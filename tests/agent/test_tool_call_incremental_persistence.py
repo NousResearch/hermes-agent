@@ -1508,6 +1508,34 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
     assert rows[0]["message_uid"] != rows[1]["message_uid"]
 
 
+def test_lost_ack_on_a_supplied_turn_uid_still_owns_the_prompt(tmp_path, monkeypatch):
+    """A turn-start flush that adopts the wire turn id (``persist_user_message_uid``) still owns its
+    prompt row: a lost acknowledgement must not insert the prompt a second time on the retry."""
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    sid = "supplied-uid-retry"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None, "wire-turn-1")
+    assert user["message_uid"] == "wire-turn-1"
+    assert agent._issued_turn_user_uid == (sid, "wire-turn-1")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db([user]) is False
+    # The retry reuses the reserved id instead of inserting a second prompt row.
+    assert agent._flush_messages_to_session_db([user])
+    rows = transcript_rows(db, sid)
+    assert [row["role"] for row in rows] == ["user"]
+    assert rows[0]["message_uid"] == "wire-turn-1"
+
+
 @pytest.mark.parametrize("extend_retry", [False, True])
 def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypatch, extend_retry):
     agent = _make_agent()

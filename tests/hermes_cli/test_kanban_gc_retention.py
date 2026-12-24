@@ -132,6 +132,29 @@ def test_cmd_gc_never_removes_the_workspaces_root_itself(board):
     assert (sibling / "work.txt").exists()
 
 
+def test_shared_workspace_resolved_once_per_check(board, monkeypatch):
+    from hermes_cli import kanban_db_workspace as kbw
+
+    shared = kb.workspaces_root() / "shared"
+    shared.mkdir(parents=True)
+    with kbc.connect_closing() as conn:
+        for i in range(5):
+            kb.create_task(conn, title=str(i), workspace_kind="dir", workspace_path=str(shared))
+        seen, resolve = [], Path.resolve
+
+        def counted(path, *args, **kwargs):
+            if path == shared:
+                seen.append(path)
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", counted)
+        for exclude in (True, False):
+            seen.clear()
+            assert not kbw._conn_uses_path(conn, "old", str(shared.parent / "free"), exclude_task_id=exclude)
+            assert seen == [shared]
+            assert kbw._conn_uses_path(conn, "old", kbw._path_key(shared.resolve()), exclude_task_id=exclude)
+
+
 def _shared_scratch(conn) -> tuple[str, str, Path]:
     archived = kb.create_task(conn, title="archived sharer")
     live = kb.create_task(conn, title="live sharer")

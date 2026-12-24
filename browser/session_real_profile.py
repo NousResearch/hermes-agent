@@ -17,7 +17,10 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, NamedTuple, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.browser_connect import RealProfileChoice
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +32,21 @@ _LOCK_TIMEOUT_S = 30.0
 # abandoned launch in one profile must never make another wait, then fall back to a signed-out browser.
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
+
+
+class ServedProfile(NamedTuple):
+    """Whose browser ``cdp_url`` is. The ONE record of that: sessions, Settings and saved logins read it, and it
+    speaks for no other browser, so one whose launch was cut short is nobody's and gets replaced."""
+
+    cdp_url: str
+    choice: RealProfileChoice  # the settings it was started for
+    identity: tuple[str, str]  # (browser, source profile)
+
+
+# Launcher key -> its running browser's record (written under the home's launch lock). The settings decide reuse, not
+# what they resolve to now: an unpinned browser keeps running when the user merely switches profile in their own
+# browser, but a changed choice is never served the old identity.
+_running: dict[str, ServedProfile] = {}
 # Extra flags on top of the launcher's base set: no hang monitor / popup blocking / repost prompts on an
 # unattended browser driving the user's own sessions.
 #
@@ -55,17 +73,40 @@ def real_profile_fallback_note(err: str) -> str:
             "tell the user if the task needs their accounts.")
 
 
+def sandbox_fallback_note(err: str) -> str:
+    """The same where the browser runs in the terminal sandbox: that one keeps its own profile between sessions."""
+    return (f"{err} Using the sandbox's own browser without the user's logins for this session instead; it may still "
+            "be signed in to sites used there before. Tell the user if the task needs their accounts.")
+
+
+_SETTINGS_CHANGED = "The user's browser profile can't be used: the browser settings changed just now. Retry."
+
+
+def real_profile_consented() -> bool:
+    """``browser.use_real_profile``, for callers that act on "off": it is off only when the config says so, and
+    ``RealProfileSettingsUnreadable`` when that can't be read (``use_real_profile`` reads as off then)."""
+    from browser.session_cloud import use_real_profile
+    from hermes_cli.browser_connect import RealProfileSettingsUnreadable, real_profile_settings
+    if use_real_profile():
+        return True
+    if real_profile_settings().get("use_real_profile"):
+        raise RealProfileSettingsUnreadable("the browser settings changed or could not be read. Retry.")
+    return False
+
+
 def _unsupported_reason(browser) -> Optional[str]:
     """Why the default browser's profile can't be used, else None. A pre-release channel lives in a profile
     dir we don't resolve; normalizing it to the stable family would drive a DIFFERENT account."""
     from hermes_cli.browser_connect import UNSUPPORTED_CHANNEL
     if browser is None:
         return (_RP + "your default browser is not a supported Chromium browser (Chrome, Edge, Brave, "
-                "Brave Origin, Chromium). Real-profile browsing requires a Chromium default; set one or turn the toggle off.")
+                "Brave Origin, Chromium). Pick an installed one with browser.real_profile_browser, set a "
+                "Chromium default, or turn the toggle off.")
     if browser == UNSUPPORTED_CHANNEL:
         return (_RP + "your default browser is a pre-release Chromium channel (Beta / Dev / Canary), which "
                 "real-profile browsing does not support. Set your default to a "
-                "stable Chrome / Edge / Brave / Brave Origin / Chromium, or turn the toggle off.")
+                "stable Chrome / Edge / Brave / Brave Origin / Chromium, pick one with "
+                "browser.real_profile_browser, or turn the toggle off.")
     return None
 
 
@@ -98,9 +139,20 @@ def terminate_real_profile_browser() -> None:
     stop_browser(real_profile_key())
 
 
-def _consent_revoked() -> tuple[None, None]:
+def _consent_revoked() -> tuple[None, Optional[str]]:
     """Consent off: stop the copy-browser and delete the snapshot store (copies of cookies/logins), so
-    revoking consent actually removes the credential copies."""
+    revoking consent actually removes the credential copies. A config that can't be read revokes nothing; it is
+    reported only where copies show the feature was in use."""
+    from hermes_cli.browser_connect import confirmed_real_profile_settings
+    from hermes_constants import get_hermes_home
+    saved = confirmed_real_profile_settings()
+    if saved is not None and saved.get("use_real_profile"):
+        return None, _SETTINGS_CHANGED
+    if saved is None:
+        if not (get_hermes_home() / "browser-profile").is_dir():
+            return None, None
+        return None, ("The user's browser profile can't be used: config.yaml could not be read, so whether it is "
+                      "turned on is unknown. The saved copies were kept. Fix the file and retry.")
     terminate_real_profile_browser()
     try:
         from hermes_cli.browser_connect import cleanup_real_profile_snapshots
@@ -159,8 +211,67 @@ def _purged_copy_error(browser_name: str, copy_dir: str, copied: int, live: int)
             "with /browser connect, or turn the toggle off.")
 
 
-def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
-    from hermes_cli.browser_connect import chromium_executable, real_profile_copy_dir, snapshot_real_profile
+def _drop_stale_snapshots(browser_name: str, source: str, choice: RealProfileChoice) -> None:
+    """Delete the copied logins of browsers/profiles no longer chosen. Never under a live browser: another
+    Hermes process may still drive one, and its copy goes on a later launch instead. Never raises: the browser
+    just launched is good, whatever is left behind. Nor when ``choice`` is no longer what config.yaml says: the
+    copies left over may be the ones now chosen."""
+    from browser.launcher import unused_profile
+    from hermes_cli.browser_connect import (
+        confirmed_real_profile_settings, delete_real_profile_snapshot, real_profile_choice_in,
+        stale_real_profile_snapshots)
+    saved = confirmed_real_profile_settings()
+    if not saved or not saved.get("use_real_profile") or real_profile_choice_in(saved) != choice:
+        return
+    try:
+        stale_dirs = stale_real_profile_snapshots(browser_name, source)
+    except OSError as exc:
+        logger.debug("real-profile: could not look for unused snapshots: %s", exc)
+        return
+    for stale in stale_dirs:
+        try:
+            with unused_profile(stale) as unused:
+                if unused:
+                    delete_real_profile_snapshot(stale)
+                    logger.info("real-profile: removed unused snapshot %s", stale)
+        except OSError as exc:
+            logger.debug("real-profile: could not remove unused snapshot %s: %s", stale, exc)
+
+
+def served_choice(cdp_url: str) -> Optional[RealProfileChoice]:
+    """The settings the real-profile browser at ``cdp_url`` was started for; None when it is not the current one."""
+    served = _running.get(real_profile_key())
+    return served.choice if served is not None and served.cdp_url == cdp_url else None
+
+
+def running_real_profile(choice: RealProfileChoice) -> Optional[tuple[str, str]]:
+    """``(browser, source profile)`` of this process's real-profile browser while it serves ``choice``, else None."""
+    from browser.launcher import get_browser
+    key = real_profile_key()
+    served, browser = _running.get(key), get_browser(key)
+    if served is None or browser is None or browser.cdp_url != served.cdp_url or served.choice != choice:
+        return None
+    return served.identity
+
+
+def superseded_copy_endpoints() -> set[str]:
+    """``host:port`` of browsers still running on copies of profiles this process does not use now (another Hermes
+    process keeps one alive): a harness daemon left on one refuses every call for the browser now chosen."""
+    from browser.launcher import _read_devtools_file
+    from hermes_cli.browser_connect import (
+        RealProfileSettingsUnreadable, real_profile_choice, stale_real_profile_snapshots)
+    try:
+        identity = running_real_profile(real_profile_choice()) or ("", "")
+        found = [_read_devtools_file(path) for path in stale_real_profile_snapshots(*identity)]
+    except (RealProfileSettingsUnreadable, OSError) as exc:
+        logger.debug("real-profile: could not look for superseded browsers: %s", exc)
+        return set()
+    return {f"127.0.0.1:{endpoint[0]}" for endpoint in found if endpoint}
+
+
+def _launch(browser_name: str, source: str) -> tuple[Optional[str], Optional[str]]:
+    from hermes_cli.browser_connect import (
+        _snapshot_source, _unknown_copy_error, chromium_executable, real_profile_copy_dir, snapshot_real_profile)
     from browser.launcher import launch_chromium
     from browser.session import ensure_screen_for_headed_chromium
     real_binary = chromium_executable(browser_name)
@@ -168,13 +279,16 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
         return None, f"{_RP}the real browser binary for '{browser_name}' could not be found. Reinstall it or turn the toggle off."
     snapshot_failure: list[str] = []
     copied_cookies: list[int] = []
-    copy_dir = real_profile_copy_dir(browser_name)
+    try:
+        copy_dir = real_profile_copy_dir(browser_name, source)
+    except OSError as exc:
+        return None, f"{_RP}{_unknown_copy_error(exc)}"
 
     def overlay() -> Optional[str]:
         # The snapshot overlay rewrites Cookies / Login Data, so it runs inside the launcher's cross-process
         # step on the copy dir: never beside another process's copy, never under a live copy-browser (maybe
         # from an earlier Hermes process; the launcher ATTACHES to that one instead).
-        copied, err = snapshot_real_profile(browser_name)
+        copied, err = snapshot_real_profile(browser_name, choice=(browser_name, source), dst=copy_dir)
         if err or not copied:
             snapshot_failure.append(_snapshot_error(err))
             return snapshot_failure[0]
@@ -200,6 +314,14 @@ def _launch(browser_name: str) -> tuple[Optional[str], Optional[str]]:
                                     prepare=overlay, verify=jar_survived)
     if launched is None:
         return None, snapshot_failure[0] if snapshot_failure else f"{_RP}the real-profile browser failed to start: {err}"
+    try:
+        holds = _snapshot_source(copy_dir)
+    except OSError as exc:
+        terminate_real_profile_browser()
+        return None, f"{_RP}{_unknown_copy_error(exc)}"
+    if holds != source:  # attached to the one dir an older Hermes keeps, now another profile's
+        terminate_real_profile_browser()
+        return None, f"{_RP}another Hermes process is using the copy in {copy_dir} for a different profile. Retry."
     logger.info("real-profile browser ready for %s at %s (%s)", browser_name, launched.http_url, launched.user_data_dir)
     return launched.cdp_url, None
 
@@ -210,29 +332,53 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
     Snapshot → launch the real binary on the copy (or attach to the one already running) → its CDP URL.
     ``(None, message)`` when it can't (callers fall back to a fresh browser and report the message);
     ``(None, None)`` when consent is off."""
-    from browser.session_cloud import use_real_profile
-    if not use_real_profile():
-        return _consent_revoked()
+    from hermes_cli.browser_connect import (
+        ENGINE_CONFLICT, RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice_in,
+        real_profile_data_dir, real_profile_settings, resolve_real_profile_browser)
+    try:
+        if not real_profile_consented():
+            return _consent_revoked()
+    except RealProfileSettingsUnreadable as exc:
+        return None, f"The user's browser profile can't be used: {exc}"
     # Lightpanda cannot load a Chromium profile; checked before default-browser detection so a host with no
     # Chromium default still reports the actionable engine conflict.
     from browser.lightpanda import using_lightpanda_engine
     if using_lightpanda_engine():
-        return None, (_RP + "browser.engine is set to 'lightpanda', which cannot load a real Chromium profile. "
-                      "Set browser.engine to 'auto' to use real-profile browsing, or turn the toggle off.")
+        return None, f"{_RP}{ENGINE_CONFLICT}, or turn the toggle off."
     lock = _home_lock()
     if not lock.acquire(timeout=_LOCK_TIMEOUT_S):
         return None, (_RP + "the real-profile browser is already being prepared by another call that has not "
                       "finished. Retry after that call completes, or restart Hermes if it was abandoned.")
     try:
         from browser.launcher import get_browser
-        running = get_browser(real_profile_key())
+        # Switch and choice from one read: a file emptied since the check above would name the default profile.
+        saved = real_profile_settings()
+        if not saved.get("use_real_profile"):
+            return None, _SETTINGS_CHANGED
+        key, choice = real_profile_key(), real_profile_choice_in(saved)
+        running = get_browser(key)
         if running is not None:
-            return running.cdp_url, None
-        from hermes_cli.browser_connect import detect_default_chromium
-        browser_name = detect_default_chromium()
+            if running_real_profile(choice):
+                return running.cdp_url, None
+            logger.info("real-profile: the chosen browser or profile changed; restarting the real-profile browser")
+            terminate_real_profile_browser()
+        browser_name, refused = resolve_real_profile_browser(choice=choice)
+        if refused:
+            return None, f"{_RP}{refused}"
         unsupported = _unsupported_reason(browser_name)
         if unsupported:
             return None, unsupported
-        return _launch(browser_name)
+        assert browser_name is not None  # _unsupported_reason names it
+        # Resolved once, here: the user's own browser may move "last used" while this launches.
+        source, refused = _resolve_source_profile(real_profile_data_dir(browser_name) or "", choice)
+        if refused or not source:
+            return None, f"{_RP}{refused}"
+        cdp_url, err = _launch(browser_name, source)
+        if cdp_url:
+            _running[key] = ServedProfile(cdp_url, choice, (browser_name, source))
+            _drop_stale_snapshots(browser_name, source, choice)
+        return cdp_url, err
+    except RealProfileSettingsUnreadable as exc:
+        return None, f"{_RP}{exc}"
     finally:
         lock.release()

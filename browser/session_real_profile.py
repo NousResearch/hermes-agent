@@ -136,9 +136,17 @@ def terminate_real_profile_browser() -> None:
     stop_browser(real_profile_key())
 
 
-def _consent_revoked() -> tuple[None, None]:
+def _consent_revoked() -> tuple[None, Optional[str]]:
     """Consent off: stop the copy-browser and delete the snapshot store (copies of cookies/logins), so
-    revoking consent actually removes the credential copies."""
+    revoking consent actually removes the credential copies. A config that can't be read revokes nothing; it is
+    reported only where copies show the feature was in use."""
+    from hermes_cli.browser_connect import real_profile_switch_readable
+    from hermes_constants import get_hermes_home
+    if not real_profile_switch_readable():
+        if not (get_hermes_home() / "browser-profile").is_dir():
+            return None, None
+        return None, ("The user's browser profile can't be used: config.yaml could not be read, so whether it is "
+                      "turned on is unknown. The saved copies were kept. Fix the file and retry.")
     terminate_real_profile_browser()
     try:
         from hermes_cli.browser_connect import cleanup_real_profile_snapshots

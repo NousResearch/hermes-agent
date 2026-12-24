@@ -431,17 +431,25 @@ def real_profile_choice() -> RealProfileChoice:
 
 def real_profile_settings() -> dict:
     """The ``browser:`` config section, or ``RealProfileSettingsUnreadable``."""
-    from hermes_cli.config_effective import load_user_config_effective
+    from browser.session_cloud import browser_section
     try:
-        # Recovery to an empty config would turn a parse failure into a request to delete the copies.
-        section = load_user_config_effective(fail_closed=True).get("browser", {})
-        if not isinstance(section, dict):
-            raise TypeError("browser is not a mapping")
-        return section
+        return browser_section()
     except Exception as e:  # health: allow BLE001 -- whatever the loader raised, the choice is unknown; re-raised as that
         raise RealProfileSettingsUnreadable(
             "the browser settings in config.yaml could not be read, so the chosen profile is unknown. "
             "Retry, or fix the file.") from e
+
+
+def real_profile_switch_readable() -> bool:
+    """Whether an "off" really is what config.yaml says. Ordinary reads recover from a broken file, with nothing to go
+    by as an empty config; that must not delete the user's copies. An empty ``browser:`` section does mean off."""
+    from hermes_cli.config_effective import load_user_config_effective
+    try:
+        section = load_user_config_effective(fail_closed=True).get("browser")
+    except Exception as e:  # health: allow BLE001 -- whatever the loader raised, the file could not be read
+        logger.debug("real-profile: config.yaml can't confirm the switch is off: %s", type(e).__name__)
+        return False
+    return section is None or isinstance(section, dict)
 
 
 def _readable_dir(path: str | None) -> bool:
@@ -1012,9 +1020,24 @@ def _snapshot_source(copy_dir: str) -> str | None:
     when the marker is there but can't be read: that copy may be complete, so nothing may rebuild or delete it."""
     try:
         with open(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER), encoding="utf-8-sig", errors="replace") as fh:
-            return fh.read().strip() or None
+            source = fh.read().strip() or None
     except (FileNotFoundError, NotADirectoryError):
         return None
+    return None if source and _emptied(copy_dir) else source
+
+
+def _emptied(copy_dir: str) -> bool:
+    """Whether the copy has no profile file left: its marker outlives them when only that could not be deleted. A
+    copy that can't be listed may be intact, so it is not."""
+    def unlisted(error: OSError) -> None:
+        raise error
+
+    try:
+        return not any(files for _dir, _dirs, files in os.walk(os.path.join(copy_dir, "Default"), onerror=unlisted))
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
 
 
 def _unknown_copy_error(exc: OSError) -> str:

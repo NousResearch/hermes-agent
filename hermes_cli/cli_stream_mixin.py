@@ -11,6 +11,7 @@ import json
 import re
 import shutil
 import textwrap
+import threading
 import time
 
 from contextlib import contextmanager
@@ -609,47 +610,54 @@ class CLIStreamMixin:
             return True
         return False
 
-    def _flush_stream(self) -> None:
+    def _flush_stream(self, *, blocking: bool = True) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
-        from agent.markdown_tables import is_table_divider, looks_like_table_row
-        from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
-        # Still inside a "reasoning block" at end-of-stream = false positive (the model
-        # mentioned a tag in prose and never closed it): recover the buffer as regular text.
-        if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
-            self._in_reasoning_block = False
-            self._emit_stream_text(self._stream_prefilt)
-            self._stream_prefilt = ""
-        self._close_reasoning_box()  # in case no content tokens arrived
-        self._drop_stream_preview()  # before the rest prints (that repaint clears it)
-        # A trailing partial table row joins the table buffer so the whole block is re-aligned
-        # together (else the final row prints under-padded).
-        if (
-            self._stream_buf
-            and getattr(self, "_in_stream_table", False)
-            and (looks_like_table_row(self._stream_buf) or is_table_divider(self._stream_buf))):
-            self._stream_table_buf.append(self._stream_buf)
-            self._stream_buf = ""
-        if getattr(self, "_stream_table_buf", None):
-            self._flush_stream_table_buf()
-        if self._stream_buf:
-            source = self._stream_buf
-            line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
-            self._emit_stream_line(line, source_row=source)
-            self._stream_buf = ""
-        if self._stream_box_opened and getattr(self, "_stream_box_live", False):
-            if getattr(self, "_modern_layout", False):
-                from hermes_cli.cli_modern_layout import closing_separator
-                _cprint(closing_separator(True))
-            else:
-                w = self._scrollback_box_width()
-                _cprint(f"{_ACCENT}╰{'─' * (w - 2)}╯{_RST}")
-        self._stream_box_live = False
-        self._release_held_status_lines()
+        lock = self.__dict__.setdefault("_stream_flush_lock", threading.Lock())
+        if not lock.acquire(blocking=blocking):
+            return
+        try:
+            from agent.markdown_tables import is_table_divider, looks_like_table_row
+            from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
+            # Still inside a "reasoning block" at end-of-stream = false positive (the model
+            # mentioned a tag in prose and never closed it): recover the buffer as regular text.
+            if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
+                self._in_reasoning_block = False
+                self._emit_stream_text(self._stream_prefilt)
+                self._stream_prefilt = ""
+            self._close_reasoning_box()  # in case no content tokens arrived
+            self._drop_stream_preview()  # before the rest prints (that repaint clears it)
+            # A trailing partial table row joins the table buffer so the whole block is re-aligned
+            # together (else the final row prints under-padded).
+            if (
+                self._stream_buf
+                and getattr(self, "_in_stream_table", False)
+                and (looks_like_table_row(self._stream_buf) or is_table_divider(self._stream_buf))):
+                self._stream_table_buf.append(self._stream_buf)
+                self._stream_buf = ""
+            if getattr(self, "_stream_table_buf", None):
+                self._flush_stream_table_buf()
+            if self._stream_buf:
+                source = self._stream_buf
+                line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
+                self._emit_stream_line(line, source_row=source)
+                self._stream_buf = ""
+            if self._stream_box_opened and getattr(self, "_stream_box_live", False):
+                if getattr(self, "_modern_layout", False):
+                    from hermes_cli.cli_modern_layout import closing_separator
+                    _cprint(closing_separator(True))
+                else:
+                    w = self._scrollback_box_width()
+                    _cprint(f"{_ACCENT}╰{'─' * (w - 2)}╯{_RST}")
+            self._stream_box_live = False
+            self._release_held_status_lines()
+        finally:
+            lock.release()
 
     def _reply_before_card(self, unstreamed: str) -> None:
-        """A job card is about to open under this turn's reply: print the streamed reply's unfinished last
-        line and close its box (the settlement's own flush then has nothing left to print), or print the
-        *unstreamed* text's reply box (``display.streaming: false``)."""
+        """A job card is about to open under this turn's reply, or a streamed reply's ``message.complete``
+        arrived: print the streamed reply's unfinished last line and close its box (the settlement's own
+        flush then has nothing left to print), or print the *unstreamed* text's reply box
+        (``display.streaming: false``, job card only)."""
         self._flush_stream()
         if unstreamed:
             from hermes_cli.cli_chat_turn_mixin import print_reply_box

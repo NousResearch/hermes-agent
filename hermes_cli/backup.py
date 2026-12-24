@@ -115,12 +115,10 @@ _EXCLUDED_ROOT_DIRS = LOCAL_RUNTIME_ROOT_DIRS | (PM_RUNTIME_ROOT_DIRS - {"cache"
 # user data. Backup-only: do not fold into LOCAL_RUNTIME_ROOT_DIRS (clone-all identity contract).
 _EXCLUDED_BACKUP_ROOT_DIRS = frozenset({"browser_profiles", *SECRET_CACHE_FILES})
 
-# ``cache/`` at those same roots mixes regenerable state (model/plugin catalogs, stamps, browser
-# profiles with locked SQLite, tool-output spill) with durable artifacts nothing can rebuild: media
-# the gateway delivered to or received from the user (``gateway.platforms.base``'s media-delivery
-# subdirs) and the grounded-citations evidence ledger. Only these subdirs are archived.
+# Preserve delivered media, citation evidence and tool results referenced by state.db, not rebuildable cache data.
+_SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
 _KEPT_CACHE_SUBDIRS = {
-    "images", "audio", "videos", "documents", "screenshots", "citations", GENERATED_SUBDIR}
+    "images", "audio", "videos", "documents", "screenshots", "citations", GENERATED_SUBDIR, *_SAVED_TOOL_RESULTS}
 
 
 def _in_excluded_root_dir(rel_path: Path) -> bool:
@@ -622,7 +620,7 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
 
 
 def _import_skipped(rel: str, root: Path = Path()) -> bool:
-    """Skip runtime and host-managed state, PM roots and SQLite sidecars. At publication,
+    """Skip runtime and host-managed state except saved tool results. Exclude SQLite sidecars. At publication,
     *root* also lets us check the actual destination of import state. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
@@ -630,8 +628,10 @@ def _import_skipped(rel: str, root: Path = Path()) -> bool:
         parts = tuple(normalize_archive_parts(rel))
     except ValueError:
         return False  # A rejected traversal is still reported by the import itself.
+    home_parts = parts[2:] if len(parts) >= 3 and parts[0] == "profiles" else parts
+    kept_cache = len(home_parts) >= 3 and home_parts[0] == "cache" and home_parts[1] in _SAVED_TOOL_RESULTS
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
-            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
+            (profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS and not kept_cache) or is_proxy_token_path(parts) or
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(root.joinpath(*parts)))
 
 

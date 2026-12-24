@@ -1230,7 +1230,7 @@ function attachReturnAndSessionBackstop(params: {
     }
   }
 
-  const scheduleBackstop = () => {
+  const scheduleBackstop = (delayMs = SESSIONS_VISIBLE_BACKSTOP_MS) => {
     clearBackstop()
 
     if (document.visibilityState === 'hidden') {
@@ -1244,9 +1244,17 @@ function attachReturnAndSessionBackstop(params: {
         return
       }
 
+      const now = Date.now()
+
+      if (isTypingBurstActive(now)) {
+        scheduleBackstop(Math.max(1, remainingTypingQuietMs(now)))
+
+        return
+      }
+
       void refreshSessions()
       scheduleBackstop()
-    }, SESSIONS_VISIBLE_BACKSTOP_MS)
+    }, delayMs)
   }
 
   const onReturn = () => {

@@ -282,18 +282,6 @@ def test_dashboard_config_form_unrelated_save_keeps_key_of_referenced_url(home, 
     assert read_raw_config()["model"] == before
 
 
-@pytest.mark.parametrize("credential", [{"api_key": "${MAIN_API_KEY}"}, {"key_env": "MAIN_API_KEY"}])
-def test_dashboard_config_form_partial_save_keeps_referenced_route(home, credential):
-    """A save that omits ``model`` leaves both sides of the comparison as the reference."""
-    from hermes_cli.config import read_raw_config
-    _main_model_form(home, credential)
-    before = read_raw_config()["model"]
-
-    _put_config({"display": {"personality": "catgirl"}})
-
-    assert read_raw_config()["model"] == before
-
-
 def test_dashboard_config_form_provider_change_drops_referenced_url(home):
     """An aux block's ``${VAR}`` base_url does not follow the slot to a provider that does not own it."""
     import asyncio

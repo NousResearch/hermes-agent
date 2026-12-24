@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 392
+   "undecided": 394
   },
   "rpc": {
    "authority": 128,
@@ -66,6 +66,7 @@
   {"current_path": "hermes_cli.web_routers.config_env:get_config_issues", "decision": "undecided", "handler": "GET /api/config/issues", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.analytics:get_config_raw", "decision": "undecided", "handler": "GET /api/config/raw", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:get_schema", "decision": "undecided", "handler": "GET /api/config/schema", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.ops:model_accounts", "decision": "undecided", "handler": "GET /api/credentials/accounts/{provider}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_credential_pool", "decision": "undecided", "handler": "GET /api/credentials/pool", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:list_cron_blueprints", "decision": "undecided", "handler": "GET /api/cron/blueprints", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:get_cron_delivery_targets", "decision": "undecided", "handler": "GET /api/cron/delivery-targets", "kind": "http", "ref": ""},
@@ -241,6 +242,7 @@
   {"current_path": "hermes_cli.web_routers.cloud:start_cloud_agent", "decision": "undecided", "handler": "POST /api/cloud/agents/{agent_id}/start", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cloud:mint_cloud_agent_token", "decision": "undecided", "handler": "POST /api/cloud/agents/{agent_id}/token", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cloud:refresh_cloud_machines", "decision": "undecided", "handler": "POST /api/cloud/machines/refresh", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.ops:change_model_account", "decision": "undecided", "handler": "POST /api/credentials/accounts/{provider}", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:add_credential_pool_entry", "decision": "undecided", "handler": "POST /api/credentials/pool", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:instantiate_blueprint", "decision": "undecided", "handler": "POST /api/cron/blueprints/instantiate", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.cron:cron_fire_webhook", "decision": "undecided", "handler": "POST /api/cron/fire", "kind": "http", "ref": ""},

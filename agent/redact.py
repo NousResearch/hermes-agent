@@ -615,6 +615,8 @@ _TELEGRAM_RE = re.compile(
     r"\\U[0-9a-fA-F]{8}|%[0-9a-fA-F]{2}|(?P<csi>(?:\x1b|\\x1b|\\u001[bB]|\\033)\[[0-?]*[ -/]*[@-~])|(?<![A-Za-z_\d]))"
     r"(?P<bot>bot)?(?P<id>\d{8,}):(?P<body>[-A-Za-z0-9_]{30,})"
 )
+_ESCAPED_SEP = r"(?:[0-2][0-9a-fA-F]|3[a-fA-F]|40|5[b-eB-E]|60|7[b-fB-F])"
+_ESCAPED_BOUNDARY = rf"(?<=\\[nrtbfv])|(?<=%{_ESCAPED_SEP})|(?<=\\x{_ESCAPED_SEP})|(?<=\\u(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))|(?<=\\U0000(?:00{_ESCAPED_SEP}|20[0-6][0-9a-fA-F]))"
 
 
 def _redact_telegram_token(match: re.Match) -> str:
@@ -872,7 +874,7 @@ def _compile_prefix_matcher(patterns: list) -> re.Pattern[str]:
     # ``(?![A-Za-z0-9_-])`` failed ``ghp_…[A-Za-z0-9]{10,}`` at the body's end and at every
     # backtrack step, so a token followed by ``_``/``-`` was missed and shipped in cleartext
     # (#142852). A pattern without a ``[...]`` class falls back to the shared class.
-    return re.compile(r"(?<![A-Za-z0-9_-])(" + "|".join(f"(?:{p}){_trailing_guard(p)}" for p in patterns) + r")")
+    return re.compile(f"(?=[{re.escape(''.join({p[0] for p in patterns}))}])(?:(?<![A-Za-z0-9_-])|{_ESCAPED_BOUNDARY})(" + "|".join(f"(?:{p}){_trailing_guard(p)}" for p in patterns) + r")")
 
 
 def _compile_prefix_sub_matcher(patterns: list) -> re.Pattern[str]:
@@ -888,7 +890,7 @@ def _compile_prefix_sub_matcher(patterns: list) -> re.Pattern[str]:
     for pattern in patterns:
         by_first.setdefault(pattern[0], []).append(f"(?:{pattern[1:]}){_trailing_guard(pattern)}")
     body = "|".join(f"{re.escape(c)}(?:{'|'.join(rest)})" for c, rest in by_first.items())
-    return re.compile(r"(?<![A-Za-z0-9])(" + body + r")")
+    return re.compile(f"(?=[{re.escape(''.join(by_first))}])(?:(?<![A-Za-z0-9])|{_ESCAPED_BOUNDARY})(" + body + r")")
 
 
 _PREFIX_RE = _compile_prefix_matcher(_PREFIX_PATTERNS)

@@ -131,3 +131,102 @@ def test_credit_notice_prints_after_closed_reply_box(streaming_gateway, monkeypa
     notice_idx = rendered.index("Low credits: 10 remaining")
     assert last_idx < footer_idx < notice_idx, screen
     assert rendered.count("╰") == 1, screen
+
+
+def test_flush_error_at_completion_does_not_discard_completed_turn(monkeypatch):
+    screen = []
+    client = StreamingClient("twelve chars", screen)
+
+    @asynccontextmanager
+    async def connect():
+        client.events = asyncio.Queue()
+        yield client
+
+    conn = GatewayConnection(connect=connect)
+    conn.start(5)
+    conn.reattach(SID)
+    try:
+        cli = _cli(monkeypatch, screen)
+        agent = GatewayAgent(connection=conn, session_id=SID, stream_delta_callback=cli._stream_delta)
+
+        def broken_flush(_unstreamed=""):
+            raise OSError("broken pipe")
+
+        agent.reply_before_card_callback = broken_flush
+        result = agent.run_conversation("hi")
+        assert client.at_receipt is not None, "prompt.receipt was skipped after flush error"
+        assert result["final_response"] == "twelve chars"
+        assert result.get("completed") is True
+    finally:
+        conn.close()
+
+
+def test_credit_notice_prints_after_closed_reply_box_on_disconnect(monkeypatch):
+    screen = []
+
+    class DisconnectClient(sessions.FakeClient):
+        async def rpc(self, method, *, _timeout=None, **params):
+            if method == "prompt.submit":
+                self.events.put_nowait({"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.delta", "session_id": SID, "admission_id": "adm-1",
+                    "payload": {"text": "first line\nsecond line"}}})
+                self.events.put_nowait(ConnectionError("gateway disconnected"))
+                return {"admission_id": "adm-1", "status": "queued", "execution_generation": 7}
+            return await super().rpc(method, _timeout=_timeout, **params)
+
+    client = DisconnectClient()
+
+    @asynccontextmanager
+    async def connect():
+        client.events = asyncio.Queue()
+        yield client
+
+    conn = GatewayConnection(connect=connect)
+    conn.start(5)
+    conn.reattach(SID)
+    try:
+        cli = _cli(monkeypatch, screen)
+        cli._pending_credit_notices = [("warn", "Low credits: 10 remaining")]
+        agent = GatewayAgent(connection=conn, session_id=SID, stream_delta_callback=cli._stream_delta)
+        agent.reply_before_card_callback = cli._reply_before_card
+        result = agent.run_conversation("hi")
+        assert result.get("failure_reason") == "gateway_connection"
+
+        cli._flush_credit_notices()
+        cli._flush_stream()
+
+        rendered = "\n".join(screen)
+        assert rendered.index("second line") < rendered.index("╰") < rendered.index("Low credits: 10 remaining"), screen
+        assert rendered.count("╰") == 1, screen
+    finally:
+        conn.close()
+
+
+def test_abandoned_nonblocking_flush_does_not_duplicate_active_flush(monkeypatch):
+    screen = []
+    entered = threading.Event()
+    release = threading.Event()
+    cli = _cli(monkeypatch, screen)
+    cli._stream_delta("tail")
+
+    def blocking_cprint(s=""):
+        text = re.sub(r"\x1b\[[0-9;]*m", "", str(s))
+        if "tail" in text:
+            entered.set()
+            assert release.wait(5), "worker flush was never released"
+        screen.append(text)
+
+    monkeypatch.setattr(cli_module, "_cprint", blocking_cprint)
+    worker = threading.Thread(target=cli._flush_stream, daemon=True)
+    worker.start()
+    assert entered.wait(5), "worker did not enter _flush_stream"
+
+    # Settling an abandoned turn must not block on the stuck printer or print the tail a second time.
+    cli._flush_stream(blocking=False)
+    release.set()
+    worker.join(5)
+    assert not worker.is_alive()
+
+    rendered = "\n".join(screen)
+    assert rendered.count("tail") == 1, screen
+    assert rendered.count("╰") == 1, screen

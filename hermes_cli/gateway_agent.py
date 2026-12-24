@@ -1020,6 +1020,7 @@ class GatewayAgent:
             if self._owns(turn):
                 self._generation_done()
         if isinstance(outcome, Exception) and self._owns(turn):
+            self._flush_streamed_reply()
             return self._failed(history, user_message, str(outcome) or DISCONNECTED,
                                 failure_reason="gateway_connection")
         result = self._result(history, user_message, outcome, turn) if self._owns(turn) else None
@@ -1027,7 +1028,17 @@ class GatewayAgent:
             return self._failed(history, user_message, "A later turn took over this terminal.")
         if turn.gapped:
             self._paint_owed(turn, result, outcome, stream_callback)
+        self._flush_streamed_reply()
         return result
+
+    def _flush_streamed_reply(self) -> None:
+        """Flush a streamed reply's buffered tail; a paint error must never discard the turn result."""
+        if self.stream_delta_callback is None:
+            return
+        try:
+            self._reply_before_card()
+        except Exception:
+            logger.debug("reply flush at turn end failed", exc_info=True)
 
     def _drain_stale(self):
         """Frames left from an earlier turn of this viewer (a late settlement) are not this turn's. A
@@ -1129,11 +1140,11 @@ class GatewayAgent:
                 self._generation = params["execution_generation"]
                 self._state().execution_generation = params["execution_generation"]
             if kind == "message.complete":
-                if not turn.gapped and self.stream_delta_callback is not None:
+                if not turn.gapped:
                     # No delta follows the completion: the streamed reply's unfinished last line prints
                     # now, not after the receipt read and this thread's teardown. A gapped turn still
-                    # owes text (``_paint_owed``), so its line waits for the CLI's settle flush.
-                    self._reply_before_card()
+                    # owes text (``_paint_owed``), so its line waits for the end-of-turn flush.
+                    self._flush_streamed_reply()
                 return payload
             if kind == "session.replay_gap":
                 outcome = self._recover(turn)

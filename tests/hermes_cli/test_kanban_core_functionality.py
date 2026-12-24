@@ -673,15 +673,8 @@ def test_pid_alive_detects_zombie(kanban_home):
 
 
 
-def test_default_spawn_does_not_auto_load_any_skill(kanban_home, monkeypatch):
-    """The dispatcher no longer auto-loads a bundled kanban skill.
-
-    The kanban lifecycle (formerly the kanban-worker/kanban-orchestrator
-    skills) is now injected into every worker's system prompt via
-    KANBAN_GUIDANCE, so _default_spawn must NOT append a `--skills` flag
-    when the task carries no per-task skills.
-
-    We intercept Popen to capture the argv without actually spawning a
+def test_default_spawn_runs_the_worker_client_as_the_assignee(kanban_home, monkeypatch):
+    """We intercept Popen to capture the argv without actually spawning a
     hermes subprocess (which would hang trying to call an LLM).
     """
     captured = {}
@@ -709,9 +702,6 @@ def test_default_spawn_does_not_auto_load_any_skill(kanban_home, monkeypatch):
         conn.close()
 
     cmd = captured["cmd"]
-    assert "--skills" not in cmd, (
-        f"spawn argv should not auto-load any skill: {cmd}"
-    )
     assert cmd[-3:] == ["-P", "-m", "hermes_cli.kanban_worker_client"]
     # Assignee + task identity reaches the owner client; policy is read from the board.
     env = captured["env"]

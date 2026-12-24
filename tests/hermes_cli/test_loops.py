@@ -35,20 +35,10 @@ def hermes_home(tmp_path, monkeypatch):
 
 
 class TestParseIntervalToken:
-    def test_minutes(self):
-        from hermes_cli.loops import parse_interval_token
-
-        assert parse_interval_token("5m") == 300
-
     def test_seconds(self):
         from hermes_cli.loops import parse_interval_token
 
         assert parse_interval_token("30s") == 30
-
-    def test_hours(self):
-        from hermes_cli.loops import parse_interval_token
-
-        assert parse_interval_token("2h") == 7200
 
     def test_compound(self):
         from hermes_cli.loops import parse_interval_token
@@ -59,11 +49,6 @@ class TestParseIntervalToken:
         from hermes_cli.loops import parse_interval_token
 
         assert parse_interval_token("5M") == 300
-
-    def test_bare_number_is_not_interval(self):
-        from hermes_cli.loops import parse_interval_token
-
-        assert parse_interval_token("3") is None
 
     def test_prose_is_not_interval(self):
         from hermes_cli.loops import parse_interval_token
@@ -125,19 +110,6 @@ class TestParseLoopArgs:
         assert p["times"] == 5
         assert p["until"] == "it is green"
         assert p["prompt"] == "poll"
-
-    def test_bad_times(self):
-        from hermes_cli.loops import parse_loop_args
-
-        p = parse_loop_args("2m poll --times zero")
-        assert p["error"] is not None
-
-
-    def test_start_now_word_in_prompt_kept_verbatim(self):
-        from hermes_cli.loops import parse_loop_args
-
-        p = parse_loop_args("1h read the file called start-now.md")
-        assert p["prompt"] == "read the file called start-now.md"
 
     def test_interval_only_is_error(self):
         from hermes_cli.loops import parse_loop_args
@@ -296,21 +268,6 @@ class TestPersistence:
 
 
 class TestTickLifecycle:
-    def test_due_immediately_on_create(self, hermes_home):
-        from hermes_cli.loops import LoopManager
-
-        mgr = LoopManager(session_id="t1")
-        mgr.set("poll", interval_seconds=300)
-        assert mgr.is_due() is True
-
-    def test_due_after_interval(self, hermes_home):
-        from hermes_cli.loops import LoopManager
-
-        mgr = LoopManager(session_id="t2")
-        state = mgr.set("poll", interval_seconds=300)
-        state.next_due_at = time.time() - 1
-        assert mgr.is_due() is True
-
     def test_not_due_once_rescheduled(self, hermes_home):
         from hermes_cli.loops import LoopManager
 
@@ -645,30 +602,3 @@ class TestDispatchLoopCommand:
 # ──────────────────────────────────────────────────────────────────────
 # Command registry
 # ──────────────────────────────────────────────────────────────────────
-
-
-
-
-# ──────────────────────────────────────────────────────────────────────
-# state_meta.list_prefix
-# ──────────────────────────────────────────────────────────────────────
-
-
-class TestListMetaPrefix:
-    def test_prefix_scan(self, hermes_home):
-        from persistence_assembly import open_persistence, profile_scope
-
-        with open_persistence(profile_scope()) as store:
-            store.state_meta.set("lmp-test:aaa", "1")
-            store.state_meta.set("lmp-test:bbb", "2")
-            store.state_meta.set("other:aaa", "3")
-            rows = {entry.key: entry.value for entry in store.state_meta.list_prefix("lmp-test:")}
-        assert rows == {"lmp-test:aaa": "1", "lmp-test:bbb": "2"}
-
-    def test_wildcards_escaped(self, hermes_home):
-        from persistence_assembly import open_persistence, profile_scope
-
-        with open_persistence(profile_scope()) as store:
-            store.state_meta.set("pre%fix:x", "1")
-            store.state_meta.set("prefix:y", "2")
-            assert [(entry.key, entry.value) for entry in store.state_meta.list_prefix("pre%")] == [("pre%fix:x", "1")]

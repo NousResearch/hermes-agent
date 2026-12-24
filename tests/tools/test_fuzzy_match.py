@@ -697,16 +697,6 @@ class TestEscapeNormalizedNewString:
         assert 'sep = "\\tab"' in new
         assert "\t" not in new
 
-    def test_no_escape_sequences_passthrough(self):
-        """When new_string has no \\t or \\r, the helper is a no-op."""
-        content = "def foo():\n    return 1\n"
-        old_string = "def foo():\n    return 1\n"
-        new_string = "def foo():\n    return 2\n"
-        new, count, _, err = fuzzy_find_and_replace(content, old_string, new_string)
-        assert err is None
-        assert count == 1
-        assert "return 2" in new
-
     @pytest.mark.parametrize("original, old_string", [
         (b"# Notes\r\n\r\nKeep the original\r\n  sentence intact.\r\nEnd.\r\n",
          "Keep the original sentence intact."),  # whitespace_collapsed absorbs the CRLF

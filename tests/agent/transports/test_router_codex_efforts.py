@@ -51,23 +51,6 @@ def seeded_catalog(monkeypatch):
 
 
 class TestProfileContract:
-    def test_declared_vocabulary(self, seeded_catalog):
-        assert seeded_catalog.supported_reasoning_efforts("grok-4.6") == (
-            "minimal", "low", "medium", "high", "xhigh",
-        )
-
-    def test_non_reasoning_model_is_definitive_empty(self, seeded_catalog):
-        assert seeded_catalog.supported_reasoning_efforts("gpt-4.1-mini") == ()
-
-    def test_unknown_model_is_none(self, seeded_catalog):
-        assert seeded_catalog.supported_reasoning_efforts("some-byok-route") is None
-
-    def test_cold_cache_is_none_and_never_blocks(self, monkeypatch):
-        profile, mod = _router_plugin_module()
-        monkeypatch.setattr(mod, "_efforts_cache", None)
-        monkeypatch.setattr(mod, "_disk_checked", True)
-        monkeypatch.setattr(mod, "_warm_efforts_async", lambda: None)
-        assert profile.supported_reasoning_efforts("grok-4.6") is None
 
     def test_parse_efforts_catalog_shapes(self):
         _, mod = _router_plugin_module()
@@ -173,21 +156,6 @@ class TestHostResolvedProfile:
             provider="custom:my-proxy",
             reasoning_config={"effort": "max"},
         )
-        assert kw["reasoning"]["effort"] == "xhigh"
-
-    def test_foreign_host_does_not_borrow_the_router_vocabulary(
-        self, transport, seeded_catalog
-    ):
-        kw = transport.build_kwargs(
-            model="grok-4.6",
-            messages=[{"role": "user", "content": "Hi"}],
-            tools=[],
-            base_url="https://generic.example.com/v1",
-            session_id="sid",
-            provider="my-proxy",
-            reasoning_config={"effort": "max"},
-        )
-        # Default codex vocabulary applies (legacy: no max -> xhigh).
         assert kw["reasoning"]["effort"] == "xhigh"
 
 

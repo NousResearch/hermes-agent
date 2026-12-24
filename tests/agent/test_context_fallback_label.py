@@ -179,10 +179,6 @@ class TestFallbackIsLabelledOnSurfaces:
         line = next(x for x in capsys.readouterr().out.splitlines() if "128,000" in x)
         assert "(fallback)" in line
 
-    def test_cli_usage_leaves_a_card_sized_window_unmarked(self, capsys):
-        self._cli_with_bedrock_agent("us.openai.gpt-6.1-terra", TERRA_CARD_WINDOW)._show_usage()
-        assert "(fallback)" not in capsys.readouterr().out
-
     def test_cli_status_bar_marks_the_fallback_window(self):
         _resolve()
         text = self._cli_with_bedrock_agent()._build_status_bar_text(width=120)

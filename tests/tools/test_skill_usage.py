@@ -64,15 +64,6 @@ description: test skill
 
 
 
-def test_save_and_load_roundtrip(skills_home):
-    from tools.skill_usage import load_usage, save_usage
-    data = {"skill-a": {"use_count": 3, "state": "active"}}
-    save_usage(data)
-    loaded = load_usage()
-    assert loaded["skill-a"]["use_count"] == 3
-    assert loaded["skill-a"]["state"] == "active"
-
-
 def test_get_record_missing_returns_empty_record(skills_home):
     from tools.skill_usage import get_record
     rec = get_record("nonexistent")

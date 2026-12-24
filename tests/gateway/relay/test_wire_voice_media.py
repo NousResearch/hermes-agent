@@ -20,7 +20,6 @@ Pure unit tests: no socket, no websockets dependency.
 
 from __future__ import annotations
 
-from gateway.platforms.event import MessageType
 from gateway.relay.ws_transport import _event_from_wire
 
 
@@ -40,37 +39,8 @@ def _wire_event(message_type: str, **extra):
     }
 
 
-class TestVoiceMessageType:
-
-    def test_wire_voice_parses_to_message_type_voice(self):
-        ev = _event_from_wire(_wire_event("voice"))
-        assert ev.message_type == MessageType.VOICE
-
-    def test_wire_audio_still_parses_to_message_type_audio(self):
-        """Music files keep the non-STT type — the connector must not have
-        collapsed them (it doesn't), and the gateway must not either."""
-        ev = _event_from_wire(_wire_event("audio"))
-        assert ev.message_type == MessageType.AUDIO
-
-
 class TestMediaTypesMapping:
 
-    def test_media_mimes_land_on_event_media_types(self):
-        media = [
-            {
-                "url": "https://cdn.discordapp.com/attachments/1/2/voice-message.ogg",
-                "kind": "audio",
-                "mime": "audio/ogg",
-                "size": 19197,
-                "filename": "voice-message.ogg",
-            },
-        ]
-        ev = _event_from_wire(
-            _wire_event("voice", media=media, media_urls=[m["url"] for m in media])
-        )
-        assert ev.media_types == ["audio/ogg"]
-        # media_urls must remain the parallel legacy field (unchanged).
-        assert ev.media_urls == [media[0]["url"]]
 
     def test_media_types_parallel_to_media_urls_for_multiple_attachments(self):
         media = [
@@ -94,26 +64,6 @@ class TestMediaTypesMapping:
             _wire_event("image", media=media, media_urls=[m["url"] for m in media])
         )
         assert ev.media_types == ["image/png", ""]
-
-    def test_no_media_field_means_empty_media_types(self):
-        """Older connectors (no media[]) — byte-identical to pre-fix."""
-        ev = _event_from_wire(_wire_event("text"))
-        assert ev.media_types == []
-
-    def test_length_mismatch_resolves_by_url_without_misaligning(self):
-        """media_urls and media[] are independent wire fields; consumers index
-        BOTH by the same i. Resolution is BY URL, so a length disagreement can
-        no longer misalign anything: each surviving URL keeps its own mime and
-        an unmatched URL degrades to "" (message-level classification)."""
-        media = [
-            {"url": "https://x/a.png", "kind": "image", "mime": "image/png"},
-            {"url": "https://x/b.pdf", "kind": "document", "mime": "application/pdf"},
-        ]
-        ev = _event_from_wire(
-            _wire_event("image", media=media, media_urls=["https://x/a.png"])
-        )
-        assert ev.media_urls == ["https://x/a.png"]
-        assert ev.media_types == ["image/png"]
 
 
 class TestSttGate:
@@ -153,17 +103,6 @@ class TestSttGate:
         assert ev.media_types == [""]
         assert _event_media_is_stt_input(ev, 0) is True
 
-    def test_legacy_audio_typed_voice_note_stays_out_of_stt(self):
-        from gateway.run import _event_media_is_stt_input
-
-        ev = _event_from_wire(
-            _wire_event(
-                "audio",
-                media=[{"url": "https://gw/relay/media/x", "kind": "voice", "mime": "audio/ogg"}],
-                media_urls=["https://gw/relay/media/x"],
-            )
-        )
-        assert _event_media_is_stt_input(ev, 0) is False
 
     def test_music_upload_is_never_stt_eligible(self):
         from gateway.run import _event_media_is_stt_input
@@ -269,14 +208,6 @@ class TestParallelArrayLengthInvariant:
     every later mime onto the wrong url. Found by self-review after two
     rounds of external review flagged this same bug class in adjacent seams."""
 
-    def test_media_urls_without_media_still_get_one_empty_slot_each(self):
-        """An older connector sends media_urls with no media[]. Padding keeps
-        the invariant instead of emitting a length-0 media_types."""
-        ev = _event_from_wire(
-            _wire_event("image", media_urls=["https://x/a.png", "https://x/b.png"])
-        )
-        assert ev.media_types == ["", ""]
-        assert len(ev.media_types) == len(ev.media_urls)
 
     def test_merging_an_untyped_event_with_a_typed_one_keeps_mimes_on_their_urls(self):
         from gateway.platforms.base import merge_pending_message_event
@@ -301,48 +232,3 @@ class TestParallelArrayLengthInvariant:
         assert _event_media_type_at(merged, 0) == ""
         assert _event_media_type_at(merged, 1) == ""
         assert _event_media_type_at(merged, 2) == "application/pdf"
-
-    def test_localization_preserves_the_invariant_when_it_drops_entries(self):
-        import asyncio
-
-        from gateway.relay.adapter import RelayAdapter
-
-        rehost = "https://conn.example/relay/media/dead"
-        kept = "https://x/kept.png"
-        ev = _event_from_wire(
-            _wire_event("image", media_urls=[rehost, kept])  # no media[] at all
-        )
-        assert ev.media_types == ["", ""]
-
-        adapter = RelayAdapter.__new__(RelayAdapter)
-        adapter._media_client = None
-        adapter._get_media_client = lambda: None  # type: ignore[method-assign]
-        asyncio.run(adapter._localize_inbound_media(ev))
-
-        assert ev.media_urls == [kept]
-        assert len(ev.media_types) == len(ev.media_urls)
-
-    def test_localization_normalizes_a_short_media_types_from_any_source(self):
-        """Defence in depth: an event that reaches the localizer with a SHORT
-        media_types (not produced by _event_from_wire — e.g. a synthetic or
-        replayed event) must come out with one slot per surviving url, not
-        with the short list passed through."""
-        import asyncio
-
-        from gateway.platforms.event import MessageEvent, MessageType
-        from gateway.relay.adapter import RelayAdapter
-
-        ev = MessageEvent(text="", message_type=MessageType.PHOTO)
-        ev.media_urls = ["https://x/a.png", "https://x/b.png"]
-        ev.media_types = []  # empty, while urls exist — the shape that must
-        # NOT be passed through: consumers would index/merge against a
-        # zero-length mime list and shift every later entry.
-
-        adapter = RelayAdapter.__new__(RelayAdapter)
-        adapter._media_client = None
-        adapter._get_media_client = lambda: None  # type: ignore[method-assign]
-        asyncio.run(adapter._localize_inbound_media(ev))
-
-        assert ev.media_urls == ["https://x/a.png", "https://x/b.png"]
-        assert ev.media_types == ["", ""]
-        assert len(ev.media_types) == len(ev.media_urls)

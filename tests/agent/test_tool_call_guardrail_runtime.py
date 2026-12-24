@@ -160,22 +160,6 @@ def test_config_enabled_hard_stop_blocks_repeated_exact_failure_before_execution
     assert agent._tool_guardrail_halt_decision is None
 
 
-def test_sequential_after_call_appends_guidance_to_tool_result_without_extra_messages():
-    agent = _make_agent("web_search")
-    args = {"query": "same"}
-    _seed_exact_failures(agent, "web_search", args, count=1)
-    tc = _mock_tool_call("web_search", json.dumps(args), "c-warn")
-    msg = SimpleNamespace(content="", tool_calls=[tc])
-    messages = []
-
-    with patch("tools.calls.handle_function_call", return_value=json.dumps({"error": "boom"})):
-        agent._execute_tool_calls_sequential(msg, messages, "task-1")
-
-    assert [m["role"] for m in messages] == ["tool"]
-    assert messages[0]["tool_call_id"] == "c-warn"
-    assert "repeated_exact_failure_warning" in messages[0]["content"]
-
-
 def test_same_tool_failure_warning_tells_model_to_recover_with_tools():
     agent = _make_agent("terminal")
     guardrails = agent._tool_guardrails

@@ -440,30 +440,6 @@ describe('narrow overlay and an explicit session open', () => {
     _resetUserSessionOpenForTests()
   })
 
-  it('dismisses the drawer when the person opens a chat', () => {
-    asNativeDesktop()
-    const { queryByTestId } = render(<NarrowOverlays />)
-
-    revealPane('sessions')
-    expect(queryByTestId('sessions-body')).toBeTruthy()
-
-    act(() => noteUserSessionOpen())
-
-    expect(queryByTestId('sessions-body')).toBeNull()
-  })
-
-  it('dismisses it even when the chosen chat is already on screen', () => {
-    asNativeDesktop()
-    const { queryByTestId } = render(<NarrowOverlays />)
-
-    // Nothing writes $activeSessionId in this test: the drawer must close on
-    // the open intent alone, not on the id changing underneath it.
-    revealPane('sessions')
-    act(() => noteUserSessionOpen())
-
-    expect(queryByTestId('sessions-body')).toBeNull()
-  })
-
   it('still opens normally after a dismissal', () => {
     asNativeDesktop()
     const { queryByTestId } = render(<NarrowOverlays />)

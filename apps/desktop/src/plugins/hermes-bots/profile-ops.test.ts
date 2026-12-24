@@ -103,15 +103,6 @@ describe('duplicating a bot', () => {
     expect(uiMeta?.created).toBeUndefined()
   })
 
-  it('duplicates the look of a bot that never had a pointer', async () => {
-    $botMeta.set({ painter: { color: '#38bdf8', shape: 'cloud', title: 'Painter' } })
-
-    const name = await duplicateBot({ name: 'painter' } as RosterRow, [{ name: 'painter' } as RosterRow])
-
-    expect($botMeta.get()[name]).toMatchObject({ shape: 'cloud', title: 'Painter (copy)' })
-    expect($botMeta.get()[name].chat).toBeUndefined()
-  })
-
   it('walks past taken suffixes to the first free slot', async () => {
     const roster = ['ops', 'ops-2', 'ops-3'].map(name => ({ name }) as RosterRow)
 

@@ -45,7 +45,7 @@ async function reconcileOne(request: GatewayRequest, key: string): Promise<void>
         key,
         request,
         'session.resume',
-        primaryResumeParams(key, false, undefined, profile)
+        primaryResumeParams(key, false, profile)
       ),
     { scope: owner }
   ).catch(() => null)

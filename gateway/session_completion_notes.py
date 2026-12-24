@@ -143,7 +143,7 @@ _BUDGETED_INTERACTIVE_PREFIX = "budgeted_job_interactive:"
 
 
 def _budgeted_job_active(authority, session_id, policy) -> bool:
-    if not (policy and policy.budgeted_job):
+    if not bool(getattr(policy, 'budgeted_job', False)):
         return False
     from gateway.session_persistence import authority_persistence
     return not authority_persistence(authority).state_meta.get(_BUDGETED_INTERACTIVE_PREFIX + session_id)
@@ -163,7 +163,7 @@ async def note_if_unviewed(authority, ref, row):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
         if ('local_automation_v1' not in row['payload'] and not row['payload'].get('finite')
-                and policy and policy.budgeted_job):
+                and bool(getattr(policy, 'budgeted_job', False))):
             from gateway.session_persistence import authority_persistence
             meta_key = _BUDGETED_INTERACTIVE_PREFIX + ref.session_id
             await tracked_write(authority, partial(authority_persistence(authority).state_meta.set, meta_key, "1"))

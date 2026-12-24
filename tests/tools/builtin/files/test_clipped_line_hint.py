@@ -54,7 +54,7 @@ def test_clipped_line_hint_command_returns_the_next_slice(tmp_path, monkeypatch,
 
 def test_no_slice_command_without_a_clamped_line(tmp_path):
     plain = tmp_path / "plain.txt"
-    plain.write_text("one\ntwo\n")
+    plain.write_text("one\ntwo\n", encoding="utf-8")
     assert "_hint" not in json.loads(read_file_tool(str(plain), task_id="clip-hint-none"))
     transcoded = tmp_path / "utf16.txt"  # on-disk bytes are not the text the model saw
     transcoded.write_text("x" * (2 * get_max_line_length()) + "\n", encoding="utf-16")

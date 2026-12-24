@@ -24,7 +24,7 @@ from typing import Any, Optional
 
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
-from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields, policy_stop_fields
+from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path, expired_archive_fields, get_max_line_length, policy_stop_fields
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
@@ -173,7 +173,6 @@ def _clipped_line_hint(content: str, path: str, python: str = "python3") -> "str
     read_file does. *python* is the backend's interpreter (``_python_interpreter_cmd``: the agent's
     own on local, which dodges the Windows Store ``python3`` stub). *path* is the path the backend
     read; a leading ``~/`` stays unquoted so the backend's shell expands it."""
-    from tools.results import get_max_line_length
     width = get_max_line_length()
     clipped = [int(n) for n in re.findall(
         r'^(\d+)\|.{' + str(width) + r'}\.\.\. \[truncated\]$', content or "", re.MULTILINE)]
@@ -541,7 +540,6 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     from tools.builtin.files.extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
         extract_document_bytes, is_extractable_document)
-    from tools.results import get_max_line_length
     from tools.results import is_pruned_archive, pageable_archive_text
     if hosted_scope() is not None:
         return None  # extraction parses the bytes in host temp files and host tools; the binary guard answers

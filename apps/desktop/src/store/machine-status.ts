@@ -119,25 +119,33 @@ export function useMachineState(connectionId: null | string): MachineState {
   return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures, sockets))
 }
 
-/**
- * Whether this window holds a LIVE link to *connectionId*'s machine right now (null = the window's own
- * machine). Unlike `useMachineState`, a sleeping or signed-out Cloud row that is merely dialable is
- * not live: a write must reach the machine now, not after a wake.
- */
-export function useMachineLinkOpen(connectionId: null | string): boolean {
+/** `useMachineLinkOpen` as a lookup, for a reader that asks about several machines in one render. */
+export function useMachineLinkCheck(): (connectionId: null | string) => boolean {
   const registry = useStore($connectionsRegistry)
   const active = useStore($activeConnectionId)
   const primaryRoute = useStore($primaryGatewayRoute)
   const gatewayState = useStore($gatewayState)
   const sockets = useStore($connectionSockets)
   const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
-  const row = connectionId ?? windowRow
 
-  if (machineOrderKey(row) === machineOrderKey(windowRow)) {
-    return gatewayState === 'open'
+  return connectionId => {
+    const row = connectionId ?? windowRow
+
+    if (machineOrderKey(row) === machineOrderKey(windowRow)) {
+      return gatewayState === 'open'
+    }
+
+    return Boolean(row && sockets[row] === 'open')
   }
+}
 
-  return Boolean(row && sockets[row] === 'open')
+/**
+ * Whether this window holds a LIVE link to *connectionId*'s machine right now (null = the window's own
+ * machine). Unlike `useMachineState`, a sleeping or signed-out Cloud row that is merely dialable is
+ * not live: a write must reach the machine now, not after a wake.
+ */
+export function useMachineLinkOpen(connectionId: null | string): boolean {
+  return useMachineLinkCheck()(connectionId)
 }
 
 /** `machineRowFacts` for *connectionId* from the stores' current values, for a reader outside

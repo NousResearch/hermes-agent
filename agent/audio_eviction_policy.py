@@ -235,6 +235,7 @@ def prepare_audio_for_route(agent: Any, api_messages: list) -> list:
 
 def _prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     from agent.media_input import decide_media_input_mode
+    from agent.native_video import attach_native_videos
     from hermes_cli.config import load_config
 
     cfg = load_config()
@@ -242,6 +243,8 @@ def _prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     if decide_media_input_mode("video", route["provider"], route["model"], cfg,
                                requested_provider=getattr(agent, "requested_provider", "") or "") != "native":
         api_messages, _ = collapse_video_groups(api_messages, "this model does not take video input")
+    else:  # before the audio steps: a video sent as its file carries its own soundtrack
+        api_messages = attach_native_videos(agent, api_messages, cfg)
     takes_audio = decide_media_input_mode(
         "audio", route["provider"], route["model"], cfg,
         requested_provider=getattr(agent, "requested_provider", "") or "", api_mode=getattr(agent, "api_mode", "") or "",

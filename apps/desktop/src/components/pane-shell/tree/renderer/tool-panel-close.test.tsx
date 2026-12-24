@@ -32,9 +32,10 @@ const disposers: (() => void)[] = []
 beforeEach(async () => {
   window.localStorage.clear()
 
-  // Per-test isolation: earlier cases dismiss / hide panes, and both records
-  // live in module state that survives into the next test.
+  // Per-test isolation: earlier cases dismiss / hide / minimize panes, and all
+  // three live in module state that survives into the next test.
   const { $dismissedPanes, $hiddenTreePanes } = await import('../store')
+  $layoutTree.set(null)
   $dismissedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
 

@@ -479,7 +479,7 @@ export function noteHoveredTreeGroup(groupId: null | string) {
  *  into it; the rungs below are why the keys still work when you're pointing
  *  at nothing. One resolver so the number keys, ⌃Tab, and the ⌘W / ⌘T family
  *  can never disagree about which zone is "the" zone. */
-function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
+export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
   const tree = $layoutTree.get()
 
   if (!tree) {

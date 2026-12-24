@@ -252,11 +252,125 @@ describe('focused chat zone drives the tab verbs', () => {
     expect(closeFocusedTreeTab()).toBe(false)
     expect(closed).toEqual([])
 
-    // Pointer drifted over workspace while right panel is still focused and open:
-    // still closes the selected right pane instead of the chat.
-    tree.setTreeSideCollapsed('right', false)
-    tree.noteHoveredTreeGroup('grp-main')
+    // Layout edit mode reveals collapsed sides: ⌘W can close a visible pane there.
+    const { $layoutEditMode } = await import('@/components/pane-shell/edit-mode')
+    $layoutEditMode.set(true)
     expect(closeFocusedTreeTab()).toBe(true)
     expect(closed).toEqual(['files'])
+    $layoutEditMode.set(false)
+  })
+
+  it('hovering workspace claims ⌘W for main instead of closing a previously focused split chat', async () => {
+    const { closeFocusedTreeTab, model, tree } = await setup()
+
+    tree.noteActiveTreeGroup('grp-side')
+    tree.noteHoveredTreeGroup('grp-main')
+
+    // Hovered workspace yields to closeWorkspaceTab() — split chat stays open.
+    expect(closeFocusedTreeTab()).toBe(false)
+    expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('session-tile:b')
+  })
+
+  it('skips minimized side and bottom zones even when still recorded as active or hovered', async () => {
+    const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    const model = await import('@/components/pane-shell/tree/model')
+    const { registry } = await import('@/contrib/registry')
+
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'session-tile:a',
+      render: () => null,
+      title: 'Other chat'
+    })
+    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' })
+    registry.register({ area: 'panes', data: { placement: 'bottom' }, id: 'logs', render: () => null, title: 'Logs' })
+
+    const closed: string[] = []
+    tree.registerPaneCloser('files', () => closed.push('files'))
+    tree.markCollapsePane('logs')
+    tree.registerPaneCloser('logs', () => closed.push('logs'))
+
+    tree.$layoutTree.set(
+      model.split('column', [
+        model.split('row', [
+          model.group(['workspace', 'session-tile:a'], { active: 'session-tile:a', id: 'grp-main' }),
+          model.group(['files'], { active: 'files', id: 'grp-right' })
+        ]),
+        model.group(['logs'], { active: 'logs', id: 'grp-tools' })
+      ])
+    )
+
+    // Minimized right zone in $activeTreeGroup + minimized bottom zone in $hoveredTreeGroup:
+    // both are skipped and ⌘W targets the visible chat tab instead.
+    tree.setTreeGroupMinimized('grp-right', true)
+    tree.setTreeGroupMinimized('grp-tools', true)
+    tree.noteActiveTreeGroup('grp-right')
+    tree.noteHoveredTreeGroup('grp-tools')
+
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual([])
+    expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('session-tile:a')
+  })
+
+  it('keeps the side expanded when closing Files leaves Overview shown in the same zone', async () => {
+    const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    const model = await import('@/components/pane-shell/tree/model')
+    const { registry } = await import('@/contrib/registry')
+
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'right', uncloseable: true },
+      id: 'portal-overview',
+      render: () => null,
+      title: 'Overview'
+    })
+    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' })
+
+    const closed: string[] = []
+    // Simulate real bindLayoutSides + closeFilesPane: closing Files hides Files
+    // AND collapses the right side column.
+    tree.registerPaneCloser('files', () => {
+      closed.push('files')
+      tree.setTreePaneHidden('files', true)
+      tree.setTreeSideCollapsed('right', true)
+    })
+    tree.registerPaneCloser('portal-overview', () => {
+      closed.push('portal-overview')
+      tree.setTreePaneHidden('portal-overview', true)
+    })
+
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+        model.group(['portal-overview', 'files'], { active: 'files', id: 'grp-right' })
+      ])
+    )
+    tree.noteActiveTreeGroup('grp-right')
+
+    // 1st ⌘W closes Files; right side stays expanded because Overview is still shown.
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual(['files'])
+    expect(tree.$collapsedTreeSides.get().has('right')).toBe(false)
+
+    // 2nd ⌘W closes Overview instead of falling through to the chat.
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual(['files', 'portal-overview'])
   })
 })

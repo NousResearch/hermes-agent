@@ -224,15 +224,51 @@ const PROFILE_INDEPENDENT_QUERY_ROOTS = new Set<string>([
   'contrib-logs-tail'
 ])
 
+// Query roots whose cache keys already include the exact owning scope
+// (connection + profile, or connection for connection-wide rosters). On a
+// same-connection profile switch these stay separate per agent instead of
+// forcing every visited agent to refetch on return; connection switches and
+// reconnects still call invalidateProfileScopedQueries() with no options and
+// clear them.
+function isScopedForSameConnectionSwitch(key: readonly unknown[]): boolean {
+  const root = key[0]
+
+  if (root === 'model-options') {
+    // modelOptionsQueryKey is ['model-options', profileKey, sessionId|'global', ...].
+    // Keep the legacy 2-element ['model-options', 'global'] key invalidated.
+    return key.length >= 3 && typeof key[1] === 'string' && key[1] !== 'global'
+  }
+
+  if (root === 'slash-completions') {
+    return typeof key[1] === 'string' && key[1].includes('::')
+  }
+
+  if (root === 'hermes-bots') {
+    return key[1] === 'roster' && key.length >= 3
+  }
+
+  return false
+}
+
 // Invalidate profile-scoped query caches on a profile / gateway switch, leaving
 // account/global caches intact. Replaces a keyless invalidateQueries() that
 // refetched everything (billing, marketplace, onboarding) on every switch.
-export function invalidateProfileScopedQueries(): void {
+export function invalidateProfileScopedQueries(options?: { profileOnly?: boolean }): void {
+  const profileOnly = options?.profileOnly === true
+
   void queryClient.invalidateQueries({
     predicate: query => {
       const root = query.queryKey[0]
 
-      return typeof root !== 'string' || !PROFILE_INDEPENDENT_QUERY_ROOTS.has(root)
+      if (typeof root === 'string' && PROFILE_INDEPENDENT_QUERY_ROOTS.has(root)) {
+        return false
+      }
+
+      if (profileOnly && isScopedForSameConnectionSwitch(query.queryKey)) {
+        return false
+      }
+
+      return true
     }
   })
 }

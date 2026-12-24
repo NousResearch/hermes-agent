@@ -1,7 +1,6 @@
 import { atom } from 'nanostores'
 
 import { queryClient } from '@/lib/query-client'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 
 // Root for every cached `/` completion response — the bare-slash catalog and
 // each typed query. Not in PROFILE_INDEPENDENT_QUERY_ROOTS, so a profile or
@@ -90,18 +89,3 @@ export function invalidateSlashCompletions(): void {
   void queryClient.invalidateQueries({ queryKey: [SLASH_COMPLETIONS_KEY] })
   $slashCompletionsEpoch.set($slashCompletionsEpoch.get() + 1)
 }
-
-// Each profile has its own skills directory, so a cached catalog is only valid
-// for the profile that produced it. Dropped at the source rather than in the
-// composer so it holds whether or not a chat is mounted at switch time.
-let cachedProfile: null | string = null
-
-$activeGatewayProfile.subscribe(value => {
-  const key = normalizeProfileKey(value)
-
-  if (cachedProfile !== null && cachedProfile !== key) {
-    invalidateSlashCompletions()
-  }
-
-  cachedProfile = key
-})

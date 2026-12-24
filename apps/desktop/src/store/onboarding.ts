@@ -1021,9 +1021,12 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
   }
 
   if (runtime.ready) {
+    const wasConfigured = $desktopOnboarding.get().configured === true
     completeDesktopOnboarding()
     await applyFreeTierIntro(ctx, runtime)
-    ctx.onCompleted?.()
+    if (!wasConfigured) {
+      ctx.onCompleted?.()
+    }
 
     return true
   }

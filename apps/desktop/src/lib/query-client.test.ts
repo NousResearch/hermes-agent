@@ -47,6 +47,40 @@ describe('invalidateProfileScopedQueries', () => {
     }
   })
 
+  it('preserves owner-scoped model-options, slash-completions, and bot roster on profileOnly invalidation', () => {
+    const preserved = [
+      ['model-options', 'default', 'global'],
+      ['model-options', 'research', 'rt:1', 'owner', 'remote-a'],
+      ['slash-completions', 'catalog:remote-a::research'],
+      ['hermes-bots', 'roster', 'remote-a']
+    ]
+    const stillInvalidated = [
+      ['model-options', 'global'],
+      ['slash-completions', 'catalog:unscoped'],
+      ['hermes-config-record'],
+      ['skills-list']
+    ]
+
+    for (const key of [...preserved, ...stillInvalidated]) {
+      queryClient.setQueryData(key, { seeded: true })
+    }
+
+    invalidateProfileScopedQueries({ profileOnly: true })
+
+    for (const key of preserved) {
+      expect(invalidated(key), `${JSON.stringify(key)} should survive profileOnly`).toBe(false)
+    }
+    for (const key of stillInvalidated) {
+      expect(invalidated(key), `${JSON.stringify(key)} should still be invalidated`).toBe(true)
+    }
+
+    // Full invalidation (connection switch / reconnect) still clears everything.
+    invalidateProfileScopedQueries()
+    for (const key of preserved) {
+      expect(invalidated(key), `${JSON.stringify(key)} should clear on full invalidation`).toBe(true)
+    }
+  })
+
   it('invalidates unknown/non-string-rooted keys by default (correctness-safe)', () => {
     queryClient.setQueryData(['some-future-profile-query'], 1)
     queryClient.setQueryData([{ scope: 'weird' }], 1)

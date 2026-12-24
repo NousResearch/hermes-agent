@@ -20,7 +20,8 @@ import {
 import { $slashCompletionsEpoch, cachedSlashCompletion, hasCachedSlashCompletion } from '@/lib/slash-completion-cache'
 import { normalize } from '@/lib/text'
 import { onboardingChatStore } from '@/store/onboarding-session'
-import { $sessions } from '@/store/session'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection, $sessions } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { completionOwner, completionOwnerKey, requestCompletion } from './completion-route'
@@ -121,8 +122,10 @@ export function useSlashCompletions(options: {
    *  come from here, not the backend (whose skin list is CLI/TUI-only). */
   skinThemes?: DesktopThemeCommandOption[]
   activeSkin?: string
+  /** Skip eager catalog warm-up while a session switch or gateway swap is in flight. */
+  deferWarmup?: boolean
 }): SlashCompletions {
-  const { gateway, sessionId, profile, skinThemes, activeSkin } = options
+  const { gateway, sessionId, profile, skinThemes, activeSkin, deferWarmup = false } = options
   const { locale } = useI18n()
   const enabled = Boolean(gateway)
   const epoch = useStore($slashCompletionsEpoch)
@@ -137,14 +140,22 @@ export function useSlashCompletions(options: {
   // backend is never replayed for another.
   const keysFor = useCallback(() => {
     const owner = completionOwner(sessionId)
-    const scopeKey = sessionId ? `${completionOwnerKey(owner)}:${sessionId}` : profile ? `profile:${profile}` : ''
+    const conn = $connection.get()
+    const connKey = conn?.connectionId || (conn ? `${conn.mode ?? 'local'}:${conn.baseUrl ?? ''}` : 'default')
+    const rawOwnerKey = owner ? completionOwnerKey(owner) : ''
+    const ownerKey = owner
+      ? rawOwnerKey.includes('::')
+        ? rawOwnerKey
+        : `${connKey}::${rawOwnerKey}`
+      : `${connKey}::${profile?.trim() || $activeGatewayProfile.get() || 'default'}`
+    const scopeKey = sessionId ? `${ownerKey}:${sessionId}` : ownerKey
 
     return { catalogKey: scopeKey ? `catalog:${scopeKey}` : 'catalog', owner, scopeKey }
   }, [sessionId, profile])
 
   // Warm argument_mode before the first `/` so Space treats /review as text.
   useEffect(() => {
-    if (!gateway) {
+    if (!gateway || deferWarmup) {
       return
     }
 
@@ -159,7 +170,7 @@ export function useSlashCompletions(options: {
       .catch(() => {
         // Next keystroke retries; don't block the composer on a warm-up miss.
       })
-  }, [gateway, epoch, keysFor, sessionId, sessionParams])
+  }, [deferWarmup, gateway, epoch, keysFor, sessionId, sessionParams])
 
   const fetcher = useCallback(
     async (query: string): Promise<CompletionPayload> => {

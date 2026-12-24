@@ -530,6 +530,13 @@ function sessionHasHistory(sessions: ReturnType<typeof $sessions.get>, id: null 
   return Boolean(id && sessions.some(row => sessionMatchesStoredId(row, id) && sessionShouldHaveTranscript(row)))
 }
 
+const shouldDeferModelOptions = (
+  activeSessionId: null | string | undefined,
+  selectedSessionId: null | string | undefined,
+  isRoutedSessionView: boolean,
+  gatewaySwapTarget: unknown
+): boolean => Boolean((!activeSessionId && (selectedSessionId || isRoutedSessionView)) || gatewaySwapTarget)
+
 const ChatViewContent = memo(function ChatViewContent({
   className,
   gateway,
@@ -716,13 +723,13 @@ const ChatViewContent = memo(function ChatViewContent({
   const awaitingInput = useStore(composerScope.$awaitingInput)
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
-
   const chatBarState = useChatBarState({
     activeGatewayProfile,
     activeSessionId,
     contextSuggestions,
     currentModel,
     currentProvider,
+    deferModelOptions: shouldDeferModelOptions(activeSessionId, selectedSessionId, isRoutedSessionView, gatewaySwapTarget),
     gateway,
     gatewayOpen,
     modelMenuContent,

@@ -86,3 +86,9 @@ export const controlsDisabled = (
   backendTransition: BackendTransitionKind | null,
   sessionLoading = false
 ) => disabled || sessionLoading || changesBackend(backendTransition)
+
+export const shouldDeferCompletionWarmup = (backendTransition: unknown, sessionLoading: unknown): boolean =>
+  Boolean(backendTransition || sessionLoading)
+
+export const shouldEnableHistorySuggest = (autopredict: boolean, deferWarmup: boolean): boolean =>
+  autopredict && !deferWarmup

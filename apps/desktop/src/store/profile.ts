@@ -619,27 +619,57 @@ $selectedStoredSessionId.listen(storedId => {
 // previous profile so pages refetch against the right backend. Fires once
 // immediately (no real change → no invalidation), so single-profile users just
 // get "default" (→ the primary backend) with no extra fetches.
+function isSameSharedBackend(prev: HermesConnection | null, next: HermesConnection | null): boolean {
+  if (!prev || !next) {
+    return false
+  }
+
+  return (
+    prev.baseUrl === next.baseUrl &&
+    profileListSource(prev) === profileListSource(next) &&
+    (prev.sharedPrimary === true ||
+      prev.sharedRemote === true ||
+      next.sharedPrimary === true ||
+      next.sharedRemote === true)
+  )
+}
+
 let _lastRoutedProfile: string | null = null
+let _lastRoutedConnection: HermesConnection | null = null
+
+$connection.subscribe(conn => {
+  if (_lastRoutedConnection === null && conn !== null) {
+    _lastRoutedConnection = conn
+  }
+})
 
 $activeGatewayProfile.subscribe(value => {
   const key = normalizeProfileKey(value)
+  const conn = $connection.get()
+  const source = profileListSource(conn)
   setApiRequestProfile(key)
 
   if (_lastRoutedProfile !== null && _lastRoutedProfile !== key) {
+    const sameSource = source !== null && profileListSource(_lastRoutedConnection) === source
+    const sameSharedBackend = isSameSharedBackend(_lastRoutedConnection, conn)
     // Profile-scoped settings + the unified session list are now stale.
     // Narrowed so account/marketplace/onboarding caches don't refetch on
-    // every profile switch.
-    invalidateProfileScopedQueries()
+    // every profile switch; on the same connection, queries already keyed by
+    // (connection, profile) stay isolated per agent.
+    invalidateProfileScopedQueries({ profileOnly: sameSource })
     resetStarmapGraph()
     // setApiRequestProfile above already routes requests to the new profile.
     reloadOpenStarmapGraph()
-    // /api/profiles now routes to a different backend: strand any in-flight
-    // profile-list fetch so the previous backend's late answer can't clobber
-    // the rail (the #85731 class — same guard as the connection-apply wipe).
-    invalidateProfileListFetches()
+    if (!sameSharedBackend) {
+      // /api/profiles now routes to a different backend: strand any in-flight
+      // profile-list fetch so the previous backend's late answer can't clobber
+      // the rail (the #85731 class — same guard as the connection-apply wipe).
+      invalidateProfileListFetches()
+    }
   }
 
   _lastRoutedProfile = key
+  _lastRoutedConnection = conn
 })
 
 // Target profile while a gateway swap is mid-flight (spawning/reconnecting that

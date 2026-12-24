@@ -41,6 +41,35 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
+  it('coalesces concurrent identical non-refresh requests on the same gateway but separates profiles and refresh', async () => {
+    const gatewayPayload = {
+      model: 'hermes-4',
+      provider: 'nous',
+      providers: [{ models: ['hermes-4'], name: 'Nous', slug: 'nous' }]
+    }
+    let resolveFirst!: (value: typeof gatewayPayload) => void
+    const gateway = {
+      request: vi
+        .fn()
+        .mockImplementationOnce(() => new Promise(resolve => (resolveFirst = resolve)))
+        .mockResolvedValue(gatewayPayload)
+    }
+
+    const p1 = requestModelOptions({ gateway: gateway as never, profile: 'a', sessionId: null })
+    const p2 = requestModelOptions({ gateway: gateway as never, profile: 'a', sessionId: null })
+    const pOther = requestModelOptions({ gateway: gateway as never, profile: 'b', sessionId: null })
+    const pRefresh = requestModelOptions({ gateway: gateway as never, profile: 'a', refresh: true, sessionId: null })
+
+    expect(gateway.request).toHaveBeenCalledTimes(3)
+    resolveFirst(gatewayPayload)
+    await expect(Promise.all([p1, p2, pOther, pRefresh])).resolves.toEqual([
+      gatewayPayload,
+      gatewayPayload,
+      gatewayPayload,
+      gatewayPayload
+    ])
+  })
+
   it('keeps a gateway catalog with only an expired provider instead of falling back to REST', async () => {
     const payload = { providers: [{ models: [], name: 'Example', reauth_required: true, slug: 'example' }] }
     const gateway = { request: vi.fn().mockResolvedValue(payload) }

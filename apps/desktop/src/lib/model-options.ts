@@ -183,10 +183,13 @@ function catalogHeld(query: object) {
   return pendingCatalogs.has(query) || queuedCatalogs.has(query)
 }
 
+let catalogGeneration = 0
+
 export function queueCatalogPick(query: object | undefined, pick?: { model: string; provider: string }, after?: number) {
   if (!query) {
     return
   }
+  catalogGeneration += 1
   if (pick) {
     queuedCatalogs.set(query, { model: pick.model, provider: pick.provider, after })
   } else {
@@ -206,11 +209,16 @@ export function releaseCatalogPick(query: object | undefined, model: unknown, pr
   if (revision !== undefined && queued.after !== undefined && revision <= queued.after) {
     return false
   }
-  return queuedCatalogs.delete(query)
+  const deleted = queuedCatalogs.delete(query)
+  if (deleted) {
+    catalogGeneration += 1
+  }
+  return deleted
 }
 
 export function markCatalogPending(query: object | undefined, pending: boolean) {
   if (query) {
+    catalogGeneration += 1
     if (pending) {
       pendingCatalogs.add(query)
     } else {
@@ -307,26 +315,68 @@ export function withoutRouteUsage(providers: ModelOptionProvider[]): ModelOption
   return providers.map(({ usage: _usage, plan_usage: _planUsage, ...row }) => row)
 }
 
-export async function requestModelOptions({
-  catalog,
-  explicitOnly = true,
-  gateway,
-  pickerUsage = false,
-  profile,
-  refresh = false,
-  request,
-  sessionId
-}: ModelOptionsRequest): Promise<ModelOptionsResult> {
-  if (catalog) {
-    const query = catalog.client.getQueryCache().find<ModelOptionsResult>({ queryKey: catalog.queryKey, exact: true })
-    if (query?.state.data && catalogHeld(query)) {
-      return query.state.data
-    }
+// Coalesce concurrent identical non-refresh model.options reads targeting the
+// same gateway/dispatcher object so surfaces whose query keys momentarily
+// differ (e.g. during owner hydration) share a single RPC. Tagged with
+// `catalogGeneration` and bypassed when the caller's query is invalidated so a
+// post-switch/post-rejection refetch never joins a stale in-flight read.
+const inFlightModelOptions = new WeakMap<
+  object,
+  Map<string, { gen: number; promise: Promise<ModelOptionsResult> }>
+>()
+
+export async function requestModelOptions(req: ModelOptionsRequest): Promise<ModelOptionsResult> {
+  const { catalog, explicitOnly = true, gateway, pickerUsage = false, profile, refresh = false, request, sessionId } = req
+  const catalogQuery = catalog
+    ? catalog.client.getQueryCache().find<ModelOptionsResult>({ queryKey: catalog.queryKey, exact: true })
+    : undefined
+  if (catalogQuery?.state.data && catalogHeld(catalogQuery)) {
+    return catalogQuery.state.data
   }
+  const dispatchTarget = request ?? gateway
+  if (dispatchTarget && !refresh) {
+    const params = modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, request, sessionId })
+    const key = JSON.stringify(params)
+    const gen = catalogGeneration
+    const bypassCoalesce = Boolean(catalogQuery?.state.isInvalidated)
+    let bucket = inFlightModelOptions.get(dispatchTarget)
+    const existing = !bypassCoalesce ? bucket?.get(key) : undefined
+    if (existing && existing.gen === gen) {
+      return existing.promise
+    }
+    if (!bucket) {
+      bucket = new Map()
+      inFlightModelOptions.set(dispatchTarget, bucket)
+    }
+    const promise = executeModelOptionsRequest(req, params).finally(() => {
+      if (bucket?.get(key)?.promise === promise) {
+        bucket.delete(key)
+      }
+    })
+    bucket.set(key, { gen, promise })
+    return promise
+  }
+  return executeModelOptionsRequest(
+    req,
+    modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, request, sessionId })
+  )
+}
+
+async function executeModelOptionsRequest(
+  {
+    explicitOnly = true,
+    gateway,
+    pickerUsage = false,
+    profile,
+    refresh = false,
+    request,
+    sessionId
+  }: ModelOptionsRequest,
+  params: Record<string, unknown>
+): Promise<ModelOptionsResult> {
   const dispatch = request ?? (gateway ? gateway.request.bind(gateway) : null)
 
   if (dispatch) {
-    const params = modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, request, sessionId })
 
     let gatewayError: unknown
     let gatewayOptions: ModelOptionsResult | undefined

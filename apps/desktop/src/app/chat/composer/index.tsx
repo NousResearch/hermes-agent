@@ -82,7 +82,7 @@ import { useAtCompletions } from './hooks/use-at-completions'
 import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
 import { useComposerBusyInput } from './hooks/use-composer-busy-input'
 import { useComposerComposing } from './hooks/use-composer-composing'
-import { composerEnterGuard, controlsDisabled, useComposerConnection } from './hooks/use-composer-connection'
+import { composerEnterGuard, controlsDisabled, shouldDeferCompletionWarmup, shouldEnableHistorySuggest, useComposerConnection } from './hooks/use-composer-connection'
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
 import { useComposerEditorFlush } from './hooks/use-composer-editor-flush'
@@ -616,11 +616,18 @@ export const ChatBar = memo(function ChatBar({
   // IME composition (CJK input): a ref for the sync guards, a reactive flag for the Portal hint.
   const { clearComposing, composing, composingRef, endComposition, setComposing } = useComposerComposing()
 
+  const { t } = useI18n()
+  const connectionUnusable = composerConnectionUnusable(connection)
+  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
+    gatewayDisabled, profile, connectionUnusable
+  )
+  const deferCompletionWarmup = shouldDeferCompletionWarmup(backendTransition, sessionLoading)
   const { availableThemes, themeName } = useTheme()
   const at = useAtCompletions({ gateway: gateway ?? null, sessionId: sessionId ?? null, cwd: cwd ?? null })
 
   const slash = useSlashCompletions({
     activeSkin: themeName,
+    deferWarmup: deferCompletionWarmup,
     gateway: gateway ?? null,
     profile: profile ?? null,
     sessionId: sessionId ?? null,
@@ -629,13 +636,7 @@ export const ChatBar = memo(function ChatBar({
 
   const emoji = useEmojiCompletions()
   const composerAutopredict = useStore($composerAutopredict)
-  const historySuggest = useHistorySuggestion({ enabled: composerAutopredict, gateway, profile, sessionId })
-
-  const { t } = useI18n()
-  const connectionUnusable = composerConnectionUnusable(connection)
-  const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(
-    gatewayDisabled, profile, connectionUnusable
-  )
+  const historySuggest = useHistorySuggestion({ enabled: shouldEnableHistorySuggest(composerAutopredict, deferCompletionWarmup), gateway, profile, sessionId })
   // Runtime-bound controls (send, model/effort switch, queue actions) stay off
   // while the next chat's runtime is still coming up: the props beside them are
   // still the previous chat's. The input itself stays editable.

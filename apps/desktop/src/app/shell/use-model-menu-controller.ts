@@ -27,6 +27,7 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
+import { $gatewaySwapTarget } from '@/store/profile'
 import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
@@ -79,6 +80,8 @@ export function useModelMenuController({
   const view = useSessionView()
   const activeSessionId = useStore(view.$runtimeId)
   const storedSessionId = useStore(view.$storedId)
+  const gatewaySwapTarget = useStore($gatewaySwapTarget)
+  const deferModelOptions = Boolean((!activeSessionId && storedSessionId) || gatewaySwapTarget)
   const currentFastMode = useStore(view.$fast)
   const currentServiceTier = useStore(view.$serviceTier ?? UNKNOWN_SERVICE_TIER)
   const currentModel = useStore(view.$model)
@@ -98,7 +101,8 @@ export function useModelMenuController({
   const modelOptions = useQuery({
     queryKey: modelOptionsQueryKey(profile, activeSessionId, ownerConnectionId),
     queryFn: (catalog): Promise<ModelOptionsResult> =>
-      requestModelOptions({ catalog, gateway, profile, request: requestGateway, sessionId: activeSessionId })
+      requestModelOptions({ catalog, gateway, profile, request: requestGateway, sessionId: activeSessionId }),
+    enabled: !deferModelOptions
   })
 
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(

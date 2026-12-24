@@ -15,6 +15,8 @@ interface ChatBarStateOptions {
   contextSuggestions: ChatBarState['tools']['suggestions']
   currentModel: string
   currentProvider: string
+  /** Suppress transient global fetches while a stored session or gateway swap is still binding. */
+  deferModelOptions?: boolean
   gateway: HermesGateway | null
   gatewayOpen: boolean
   modelMenuContent?: React.ReactNode
@@ -32,6 +34,7 @@ export function useChatBarState({
   contextSuggestions,
   currentModel,
   currentProvider,
+  deferModelOptions = false,
   gateway,
   gatewayOpen,
   modelMenuContent,
@@ -54,7 +57,7 @@ export function useChatBarState({
         request: requestModelOptionsForOwner,
         sessionId: activeSessionId
       }),
-    enabled: gatewayOpen
+    enabled: gatewayOpen && !deferModelOptions
   })
 
   const quickModels = useMemo(

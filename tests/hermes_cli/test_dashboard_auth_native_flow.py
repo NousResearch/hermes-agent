@@ -738,26 +738,3 @@ def test_native_refresh_idp_outage_reaches_the_audit_log(gated_client):
     failures = [rec for rec in records
                 if rec["event"] == "refresh_failure" and rec.get("reason") == "provider_unreachable"]
     assert [rec.get("provider") for rec in failures] == ["stub", "stub"], records
-
-
-@pytest.mark.parametrize("agent, keeps", [
-    ("Hermes/54 CFNetwork/3860.200.71 Darwin/25.1.0", False),
-    ("ktor-client", False),
-    ("", True),
-    ("Mozilla/5.0 Hermes/1.1.0 Chrome/140.0 Electron/38.0 Safari/537.36", True),
-    ("node", True),
-    ("python-httpx/0.28.1", True),
-])
-def test_native_tokens_name_the_login_only_to_clients_that_decode_it(agent, keeps):
-    """The released mobile apps reject unknown keys in the token/refresh body (#174565)."""
-    from starlette.requests import Request
-
-    from hermes_cli.dashboard_auth.routes import _native_tokens
-
-    request = Request({"type": "http", "headers": [(b"user-agent", agent.encode())]})
-    session = Session(user_id="u", email="", display_name="", org_id="", provider="stub",
-                      expires_at=1, access_token="at", refresh_token="rt")
-    body = _native_tokens(request, session, "native:abc")
-    assert ("login_id" in body) is keeps
-    assert set(body) - {"login_id"} == {
-        "access_token", "refresh_token", "token_type", "expires_at", "provider", "user_id"}

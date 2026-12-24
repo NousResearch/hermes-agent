@@ -299,9 +299,21 @@ def _bearer(token):
     return {"Authorization": "Bearer " + token}
 
 
-def _renew(gated, refresh_token):
-    """``/auth/native/refresh`` from a client holding nothing but *refresh_token*."""
-    return gated.browser().post("/auth/native/refresh", json={"refresh_token": refresh_token})
+#: What Desktop v1.1.0 sends to the native routes: it has no session token there, and writes that null.
+DESKTOP_V1_1_0 = {"X-Hermes-Session-Token": "null"}
+
+
+def _app(gated, headers):
+    """A native app that sends *headers*, and no User-Agent unless they name one."""
+    app = gated.browser()
+    del app.headers["User-Agent"]
+    app.headers.update(headers)
+    return app
+
+
+def _renew(gated, refresh_token, app=None):
+    """``/auth/native/refresh`` from *app* (Desktop v1.1.0) holding nothing but *refresh_token*."""
+    return (app or _app(gated, DESKTOP_V1_1_0)).post("/auth/native/refresh", json={"refresh_token": refresh_token})
 
 
 def _refused(response):
@@ -430,9 +442,9 @@ def test_only_the_spelling_given_to_a_native_app_works(gated):
     _refused_alone(gated, f'"{access}"', f'"{refresh}"')
 
 
-def _native_app_password_sign_in(gated, *, details=False):
+def _native_app_password_answer(gated, app):
     """A whole RFC 8252 sign-in with the password provider on the Webapp's listener: the system
-    browser lands on the sign-in form and the user signs in there. Returns the app's token pair."""
+    browser lands on the sign-in form and the user signs in there. Returns the answer *app* gets."""
     import base64
     import hashlib
     from urllib.parse import parse_qs, urlsplit
@@ -448,8 +460,14 @@ def _native_app_password_sign_in(gated, *, details=False):
                                     json={"provider": "basic", "username": USER, "password": PASSWORD})
     assert signed_in.status_code == 200, signed_in.text
     code = parse_qs(urlsplit(signed_in.json()["next"]).query)["code"][0]
-    tokens = gated.browser().post("/auth/native/token", json={"code": code, "code_verifier": verifier})
-    assert tokens.status_code == 200, tokens.text
+    answer = app.post("/auth/native/token", json={"code": code, "code_verifier": verifier})
+    assert answer.status_code == 200, answer.text
+    return answer
+
+
+def _native_app_password_sign_in(gated, *, details=False):
+    """The token pair Desktop v1.1.0 gets from :func:`_native_app_password_answer`, or its whole body."""
+    tokens = _native_app_password_answer(gated, _app(gated, DESKTOP_V1_1_0))
     if details:
         return tokens.json()
     return tokens.json()["access_token"], tokens.json()["refresh_token"]
@@ -574,6 +592,48 @@ def test_native_logout_requires_the_selected_login(gated):
     assert client.post("/auth/native/logout", json=logout).json() == {"revoked": False}
     _refused_alone(gated, first["access_token"], first["refresh_token"])
     assert _renew(gated, second["refresh_token"]).json()["login_id"] == second["login_id"]
+
+
+#: The released mobile apps refuse a body with any other key (#174565).
+MOBILE_BODY = {"access_token", "refresh_token", "token_type", "expires_at", "provider", "user_id"}
+
+
+@pytest.mark.parametrize("headers", [
+    {}, {"User-Agent": "Hermes/54 CFNetwork/3860.200.71 Darwin/25.1.0"}, {"User-Agent": "ktor-client"},
+    {"User-Agent": "okhttp/4.12.0"}, {"User-Agent": "curl/8.7.1"}, {"User-Agent": "Amazon CloudFront"},
+    {"User-Agent": "Mozilla/5.0 Hermes/1.1.0 Chrome/140.0 Electron/38.0 Safari/537.36"},
+    {"User-Agent": "acme python-httpx/0.28.1"}, {"X-Hermes-Session-Token": "a-token"}], ids=str)
+def test_native_answers_name_the_login_in_a_header_alone(gated, headers):
+    app = _app(gated, headers)
+    signed_in = _native_app_password_answer(gated, app)
+    renewed = _renew(gated, signed_in.json()["refresh_token"], app)
+    assert (set(signed_in.json()), set(renewed.json())) == (MOBILE_BODY, MOBILE_BODY)
+    login = signed_in.headers["X-Hermes-Login-Id"]
+    assert login.startswith("native:") and renewed.headers["X-Hermes-Login-Id"] == login
+
+
+@pytest.mark.parametrize("headers", [
+    DESKTOP_V1_1_0, {**DESKTOP_V1_1_0, "User-Agent": "corp-proxy/1"},
+    {**DESKTOP_V1_1_0, "User-Agent": "Amazon CloudFront"}, {"User-Agent": "python-httpx/0.28.1"}], ids=str)
+def test_a_v1_1_0_client_reads_one_login_from_the_body_until_it_signs_out(gated, headers):
+    app = _app(gated, headers)
+    answers = [_native_app_password_answer(gated, app)]
+    for _ in range(3):
+        answers.append(_renew(gated, answers[-1].json()["refresh_token"], app))
+    login, last = answers[0].json()["login_id"], answers[-1].json()
+    assert {(a.json().get("login_id"), a.headers["X-Hermes-Login-Id"]) for a in answers} == {(login, login)}
+    logout = {"login_id": login, "token": last["refresh_token"], "access_token": last["access_token"]}
+    assert app.post("/auth/native/logout", json=logout).json() == {"revoked": True}
+    _refused(_renew(gated, last["refresh_token"], app))
+
+
+@pytest.mark.parametrize("headers", [DESKTOP_V1_1_0, {"User-Agent": "ktor-client"}], ids=str)
+def test_native_answers_name_no_login_where_the_server_keeps_none(gated, monkeypatch, headers):
+    monkeypatch.setattr(gated.server.app.state, "ui_surface", "dashboard")
+    app = _app(gated, headers)
+    signed_in = _native_app_password_answer(gated, app)
+    for answer in (signed_in, _renew(gated, signed_in.json()["refresh_token"], app)):
+        assert "X-Hermes-Login-Id" not in answer.headers and set(answer.json()) == MOBILE_BODY
 
 
 def test_native_logout_ends_one_login_across_renewal_and_restart(gated, monkeypatch):

@@ -5,6 +5,8 @@ const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 export interface CompositorStepAnimationOptions {
   /** Cycle duration in milliseconds (matches the original CSS animation duration). */
   durationMs: number
+  /** Start caller-paused (no running animation created until resumed). */
+  initialPaused?: boolean
   /** Compositor-only keyframes (typically `transform`). */
   keyframes: Keyframe[]
   /** Element observed for viewport/ancestor-clip visibility (defaults to `target`). */
@@ -15,8 +17,16 @@ export interface CompositorStepAnimationOptions {
   target: HTMLElement
 }
 
+export interface CompositorStepAnimationHandle {
+  dispose: () => void
+  /** Freeze or resume in place via `animation.pause()` without cancelling the
+   *  current frame; resuming re-anchors `startTime = 0` to rejoin shared phase. */
+  setPaused: (paused: boolean) => void
+}
+
 interface CompositorSubscriber {
   animation: Animation | null
+  callerPaused: boolean
   intersecting: boolean
   options: CompositorStepAnimationOptions
 }
@@ -37,20 +47,7 @@ function isGloballyPaused(): boolean {
   )
 }
 
-function startCompositorSubscriber(sub: CompositorSubscriber): void {
-  const { durationMs, keyframes, steps, target } = sub.options
-  target.dataset.animating = 'true'
-
-  if (sub.animation || typeof target.animate !== 'function') {
-    return
-  }
-
-  const animation = target.animate(keyframes, {
-    duration: durationMs,
-    easing: `steps(${steps})`,
-    iterations: Number.POSITIVE_INFINITY
-  })
-
+function anchorStartTime(animation: Animation): void {
   // Anchor every animation of the same cadence to the shared document timeline
   // origin so concurrent spinners step on the exact same compositor frame.
   if (document.timeline?.currentTime != null) {
@@ -60,8 +57,40 @@ function startCompositorSubscriber(sub: CompositorSubscriber): void {
       // Ignore timelines that disallow setting startTime directly.
     }
   }
+}
 
+function startCompositorSubscriber(sub: CompositorSubscriber): void {
+  if (sub.callerPaused) {
+    return
+  }
+
+  const { durationMs, keyframes, steps, target } = sub.options
+  target.dataset.animating = 'true'
+
+  if (sub.animation) {
+    anchorStartTime(sub.animation)
+    sub.animation.play?.()
+
+    return
+  }
+
+  if (typeof target.animate !== 'function') {
+    return
+  }
+
+  const animation = target.animate(keyframes, {
+    duration: durationMs,
+    easing: `steps(${steps})`,
+    iterations: Number.POSITIVE_INFINITY
+  })
+
+  anchorStartTime(animation)
   sub.animation = animation
+}
+
+function pauseCompositorSubscriber(sub: CompositorSubscriber): void {
+  sub.animation?.pause?.()
+  delete sub.options.target.dataset.animating
 }
 
 function stopCompositorSubscriber(sub: CompositorSubscriber): void {
@@ -73,6 +102,16 @@ function stopCompositorSubscriber(sub: CompositorSubscriber): void {
   delete sub.options.target.dataset.animating
 }
 
+function applySubscriberState(sub: CompositorSubscriber, globallyPaused: boolean): void {
+  if (globallyPaused || !sub.intersecting) {
+    stopCompositorSubscriber(sub)
+  } else if (sub.callerPaused) {
+    pauseCompositorSubscriber(sub)
+  } else {
+    startCompositorSubscriber(sub)
+  }
+}
+
 function syncCompositorSubscribers(): void {
   if (compositorSubscribers.size === 0) {
     return
@@ -81,11 +120,7 @@ function syncCompositorSubscribers(): void {
   const paused = isGloballyPaused()
 
   for (const sub of compositorSubscribers) {
-    if (paused || !sub.intersecting) {
-      stopCompositorSubscriber(sub)
-    } else {
-      startCompositorSubscriber(sub)
-    }
+    applySubscriberState(sub, paused)
   }
 }
 
@@ -105,12 +140,7 @@ function handleIntersections(entries: IntersectionObserverEntry[]): void {
       }
 
       sub.intersecting = entry.isIntersecting
-
-      if (paused || !entry.isIntersecting) {
-        stopCompositorSubscriber(sub)
-      } else {
-        startCompositorSubscriber(sub)
-      }
+      applySubscriberState(sub, paused)
     }
   }
 }
@@ -199,13 +229,14 @@ function unobserveElement(element: Element, subscriber: CompositorSubscriber): v
  * `data-animating` (releasing `will-change: transform` layers). Visible unfocused
  * windows stay smooth by default.
  */
-export function subscribeCompositorStepAnimation(options: CompositorStepAnimationOptions): () => void {
+export function createCompositorStepAnimation(options: CompositorStepAnimationOptions): CompositorStepAnimationHandle {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return () => undefined
+    return { dispose: () => undefined, setPaused: () => undefined }
   }
 
   const sub: CompositorSubscriber = {
     animation: null,
+    callerPaused: Boolean(options.initialPaused),
     intersecting: true,
     options
   }
@@ -215,22 +246,31 @@ export function subscribeCompositorStepAnimation(options: CompositorStepAnimatio
 
   const observed = options.observe ?? options.target
   observeElement(observed, sub)
+  applySubscriberState(sub, isGloballyPaused())
 
-  if (isGloballyPaused()) {
-    stopCompositorSubscriber(sub)
-  } else {
-    startCompositorSubscriber(sub)
-  }
+  return {
+    dispose: () => {
+      if (!compositorSubscribers.delete(sub)) {
+        return
+      }
 
-  return () => {
-    if (!compositorSubscribers.delete(sub)) {
-      return
+      stopCompositorSubscriber(sub)
+      unobserveElement(observed, sub)
+      detachVisibilityListeners()
+    },
+    setPaused: (nextPaused: boolean) => {
+      if (sub.callerPaused === nextPaused || !compositorSubscribers.has(sub)) {
+        return
+      }
+
+      sub.callerPaused = nextPaused
+      applySubscriberState(sub, isGloballyPaused())
     }
-
-    stopCompositorSubscriber(sub)
-    unobserveElement(observed, sub)
-    detachVisibilityListeners()
   }
+}
+
+export function subscribeCompositorStepAnimation(options: CompositorStepAnimationOptions): () => void {
+  return createCompositorStepAnimation(options).dispose
 }
 
 export function __resetActivityClockForTests(): void {

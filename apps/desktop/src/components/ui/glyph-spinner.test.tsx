@@ -25,7 +25,7 @@ import { Profiler, type ProfilerOnRenderCallback } from 'react'
 import spinners from 'unicode-animations'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { PaneVisibleContext, SplitVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { __resetActivityClockForTests } from '@/lib/shared-activity-clock'
 
 import { GLYPH_SPINNER_FRAME_HEIGHT, GlyphSpinner } from './glyph-spinner'
@@ -217,6 +217,62 @@ describe('GlyphSpinner', () => {
     rerender(<GlyphSpinner paused={false} spinner="braille" />)
 
     expect(viewport()?.hasAttribute('data-paused')).toBe(false)
+  })
+
+  it('freezes the current frame via animation.pause() when paused, drops data-animating, and resumes in phase', () => {
+    const created: Array<{
+      cancel: ReturnType<typeof vi.fn>
+      pause: ReturnType<typeof vi.fn>
+      play: ReturnType<typeof vi.fn>
+      startTime: unknown
+    }> = []
+    const origAnimate = window.HTMLElement.prototype.animate
+    const origTimeline = Object.getOwnPropertyDescriptor(window.document, 'timeline')
+    Object.defineProperty(window.document, 'timeline', { configurable: true, value: { currentTime: 640 } })
+    window.HTMLElement.prototype.animate = vi.fn(() => {
+      const rec = { cancel: vi.fn(), pause: vi.fn(), play: vi.fn(), startTime: null as unknown }
+      created.push(rec)
+
+      return rec as unknown as Animation
+    })
+
+    try {
+      const { rerender, unmount } = render(<GlyphSpinner spinner="braille" />)
+      expect(created).toHaveLength(1)
+      expect(strip().getAttribute('data-animating')).toBe('true')
+
+      // Caller pause holds the current frame without cancelling.
+      rerender(<GlyphSpinner paused spinner="braille" />)
+      expect(created[0]?.pause).toHaveBeenCalledTimes(1)
+      expect(created[0]?.cancel).not.toHaveBeenCalled()
+      expect(strip().getAttribute('data-animating')).toBeNull()
+
+      // Resuming re-anchors startTime = 0 to rejoin the shared phase and plays.
+      created[0]!.startTime = 999
+      rerender(<GlyphSpinner paused={false} spinner="braille" />)
+      expect(created).toHaveLength(1)
+      expect(created[0]?.startTime).toBe(0)
+      expect(created[0]?.play).toHaveBeenCalledTimes(1)
+      expect(strip().getAttribute('data-animating')).toBe('true')
+
+      // Collapsing the enclosing split cancels the animation so no paused animation leaks.
+      rerender(
+        <SplitVisibleContext.Provider value={false}>
+          <GlyphSpinner spinner="braille" />
+        </SplitVisibleContext.Provider>
+      )
+      expect(created[0]?.cancel).toHaveBeenCalledTimes(1)
+      expect(strip().getAttribute('data-animating')).toBeNull()
+
+      unmount()
+    } finally {
+      window.HTMLElement.prototype.animate = origAnimate
+      if (origTimeline) {
+        Object.defineProperty(window.document, 'timeline', origTimeline)
+      } else {
+        delete (window.document as unknown as { timeline?: unknown }).timeline
+      }
+    }
   })
 
   it('sizes its clip window above the fallback braille ink', () => {

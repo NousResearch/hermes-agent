@@ -3,8 +3,8 @@ import './glyph-spinner.css'
 import { type CSSProperties, useEffect, useRef } from 'react'
 import spinners, { type BrailleSpinnerName as SpinnerName } from 'unicode-animations'
 
-import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
-import { subscribeCompositorStepAnimation } from '@/lib/shared-activity-clock'
+import { usePaneVisible, useSplitVisible } from '@/components/pane-shell/pane-visibility'
+import { type CompositorStepAnimationHandle, createCompositorStepAnimation } from '@/lib/shared-activity-clock'
 import { cn } from '@/lib/utils'
 
 export type { SpinnerName }
@@ -80,10 +80,15 @@ export function GlyphSpinner({
   spinner = 'braille'
 }: GlyphSpinnerProps) {
   const spin = FRAMES_BY_NAME[spinner] ?? FRAMES_BY_NAME.braille!
-  const visible = usePaneVisible()
+  const paneVisible = usePaneVisible()
+  const splitVisible = useSplitVisible()
+  const visible = paneVisible && splitVisible
   const isPaused = paused || !visible
   const viewportRef = useRef<HTMLSpanElement | null>(null)
   const stripRef = useRef<HTMLSpanElement | null>(null)
+  const handleBox = useRef<{ active: CompositorStepAnimationHandle | null }>({ active: null }).current
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
   const frameCount = spin.frames.length
   const durationMs = frameCount * spin.interval
 
@@ -91,7 +96,7 @@ export function GlyphSpinner({
     const viewport = viewportRef.current
     const strip = stripRef.current
 
-    if (!viewport || !strip || isPaused || frameCount <= 1) {
+    if (!viewport || !strip || !visible || frameCount <= 1) {
       if (strip) {
         delete strip.dataset.animating
       }
@@ -102,8 +107,9 @@ export function GlyphSpinner({
     // Use a concrete `em` length (never a percentage or `calc(var(...))`) so
     // Chromium keeps the `steps(N)` translate on the compositor thread without
     // layout-dependent fallback or `animationiteration` main-thread syncs.
-    return subscribeCompositorStepAnimation({
+    const handle = createCompositorStepAnimation({
       durationMs,
+      initialPaused: pausedRef.current,
       keyframes: [
         { transform: 'translateY(0)' },
         { transform: `translateY(${-GLYPH_SPINNER_FRAME_HEIGHT_EM * frameCount}em)` }
@@ -112,7 +118,17 @@ export function GlyphSpinner({
       steps: frameCount,
       target: strip
     })
-  }, [durationMs, frameCount, isPaused])
+    handleBox.active = handle
+
+    return () => {
+      handleBox.active = null
+      handle.dispose()
+    }
+  }, [durationMs, frameCount, handleBox, visible])
+
+  useEffect(() => {
+    handleBox.active?.setPaused(paused)
+  }, [handleBox, paused])
 
   return (
     <span

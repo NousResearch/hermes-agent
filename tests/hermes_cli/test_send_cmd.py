@@ -393,3 +393,48 @@ def test_help_and_empty_list_hint_name_the_resolved_home(tmp_path, monkeypatch, 
     out = capsys.readouterr().out
     assert str(home / "channel_directory.json") in out
     assert "~/.hermes" not in out
+
+
+# ---------------------------------------------------------------------------
+# '-' as the message operand is stdin, never the literal text "-"
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def send_stub(monkeypatch, fake_tool):
+    """cmd_send with the fake tool and no credential load or plugin recovery."""
+    monkeypatch.setattr(send_cmd, "_load_hermes_env", lambda: None)
+    monkeypatch.setattr("hermes_cli.left_core_migration.recover_for_platform", lambda *_a: None)
+    return fake_tool
+
+
+def _run_send(argv, monkeypatch, stdin_text=None):
+    import io
+    if stdin_text is not None:
+        monkeypatch.setattr("sys.stdin", io.StringIO(stdin_text))
+    with pytest.raises(SystemExit) as exc:
+        send_cmd.cmd_send(_parse(argv))
+    return exc.value.code
+
+
+class TestDashReadsStdin:
+    """``cat body | hermes send --to X -`` used to deliver a lone "-" (with a success result and a
+    message_id) because the positional won over stdin. '-' now means stdin, as it does for --file."""
+
+    def test_dash_sends_the_piped_body(self, send_stub, monkeypatch):
+        body = "Line one\n\n[[audio_as_voice]]\nMEDIA:/tmp/a.mp3\n"
+        assert _run_send(["--to", "telegram:1", "-"], monkeypatch, body) == 0
+        assert [c["message"] for c in send_stub.calls] == [body]
+
+    def test_dash_with_empty_stdin_is_a_usage_error_not_a_dash(self, send_stub, monkeypatch):
+        assert _run_send(["--to", "telegram:1", "-"], monkeypatch, "") == 2
+        assert send_stub.calls == []
+
+    def test_dash_together_with_file_is_a_usage_error(self, send_stub, monkeypatch, tmp_path):
+        body = tmp_path / "body.txt"
+        body.write_text("from file")
+        assert _run_send(["--to", "telegram:1", "--file", str(body), "-"], monkeypatch, "from stdin") == 2
+        assert send_stub.calls == []
+
+    def test_text_that_merely_contains_a_dash_is_sent_verbatim(self, send_stub, monkeypatch):
+        assert _run_send(["--to", "telegram:1", "a - b"], monkeypatch, "ignored") == 0
+        assert [c["message"] for c in send_stub.calls] == ["a - b"]

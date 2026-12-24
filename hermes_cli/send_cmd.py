@@ -27,6 +27,10 @@ def _fail(msg: str, exit_code: int | None = None) -> int:
 def _read_message_body(positional: Optional[str], file_path: Optional[str]) -> Optional[str]:
     """Resolve the message body: positional arg, then ``--file PATH`` / ``--file -`` (stdin), then
     piped stdin when not attached to a TTY. ``None`` when nothing is available (a usage error)."""
+    if positional == "-":  # the Unix stdin operand, same as ``--file -``; never the literal text "-"
+        if file_path:
+            _fail("hermes send: pass the body once, either '-' (stdin) or --file PATH.", _USAGE_EXIT)
+        return sys.stdin.read()
     if positional:
         return positional
     if file_path:
@@ -257,7 +261,7 @@ _SEND_ARGUMENTS = (
         "'platform:chat_id', 'platform:chat_id:thread_id', or "
         "'platform:#channel-name'. Examples: telegram, "
         "telegram:-1001234567890:17585, discord:#ops, slack:C0123ABCD, signal:+15551234567."))),
-    (("message",), dict(nargs="?", default=None, help="Message text. If omitted, read from --file or stdin.")),
+    (("message",), dict(nargs="?", default=None, help="Message text; '-' reads stdin. If omitted, read from --file or stdin.")),
     (("-f", "--file"), dict(metavar="PATH", default=None, help=(
         "Read message body from PATH (text only). Use '-' to force stdin. "
         "To send an image/document as an attachment, use MEDIA:<path> in the message text instead."))),

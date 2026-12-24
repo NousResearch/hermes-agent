@@ -189,6 +189,11 @@ class TestEnsureClosedCodeFences:
         t = "````markdown\n```\ninner\n```\n````\nafter"
         assert ensure_closed_code_fences(t) == t
 
+    def test_noop_unclosed_outer_with_unclosed_inner(self):
+        """A ```` fence whose inner ``` never closes is unchanged (main behavior)."""
+        t = "````markdown\n```\ninner\n"
+        assert ensure_closed_code_fences(t) == t
+
 
     def test_four_backtick_closed_then_orphan_inline_gets_closer(self):
         """Orphan inline backtick after a closed ```` fence gets its closer."""

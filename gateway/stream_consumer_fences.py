@@ -56,8 +56,7 @@ def _strip_complete_fenced_regions(text: str) -> str:
             else:
                 k += 1
         if end is None:
-            out.append(text[i:j])
-            i = j
+            break
         else:
             i = end
     return "".join(out)

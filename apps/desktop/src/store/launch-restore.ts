@@ -4,12 +4,17 @@ import { savedResumeLastSession } from '@/app/contrib/hooks/use-resume-last-sess
 
 import { getLastFocusedChat } from './last-focused-chat'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { $remoteLaunchActive, $remoteLaunchPicture } from './remote-launch'
 import { getRememberedSessionId } from './session'
 import { isMainWindow, launchesOnThisMachine } from './windows'
 
 const reopensLastChat = (): boolean => {
   if (!isMainWindow()) {
     return false
+  }
+
+  if ($remoteLaunchActive.get()) {
+    return Boolean($remoteLaunchPicture.get()?.lastSessionId)
   }
 
   const profile = normalizeProfileKey(window.hermesDesktop?.localProfile || $activeGatewayProfile.get())
@@ -28,6 +33,12 @@ const reopensLastChat = (): boolean => {
  * started in.
  */
 export const $launchRestore = atom<'declined' | 'pending' | 'settled'>(reopensLastChat() ? 'pending' : 'settled')
+
+export function recomputeLaunchRestore(): void {
+  if ($launchRestore.get() !== 'declined') {
+    $launchRestore.set(reopensLastChat() ? 'pending' : 'settled')
+  }
+}
 
 /** Ends a pending restore: the chat has opened, or there turned out to be none to reopen. */
 export function settleLaunchRestore(to: 'declined' | 'settled' = 'settled'): void {

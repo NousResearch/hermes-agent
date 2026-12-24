@@ -124,7 +124,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import { isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
+import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -1873,7 +1873,7 @@ export function useGatewayBoot({
           clearBootRetryTimer()
           bootRetryTimer = setTimeout(() => {
             bootRetryTimer = null
-            void boot()
+            void (!initialDialCompleted && bootConnection?.mode === 'remote' ? revalidateGatewayDescriptor(desktop.revalidateConnection, { connectionId: bootConnection.connectionId ?? activeGatewayConnectionId(), force: true, primary: isMainWindow() }) : Promise.resolve()).catch(() => undefined).then(() => { if (!cancelled) { void boot() } })
           }, decision.delayMs)
 
           return

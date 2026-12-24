@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { isLightVariant } from './install-stamp'
 
@@ -53,17 +53,42 @@ export function resolveFeatureFlags(input: FeatureFlagInput): FeatureFlags {
  *  new one. The renderer keys per-launch choices on it (the redesign's rotating artwork). */
 const LAUNCH_ID = randomUUID()
 
+/** Secret-free descriptor of the remote primary a main window will dial, resolved before first paint. */
+export interface RemoteLaunchTarget {
+  connectionId: null | string
+  baseUrl: string
+  remoteKind: 'cloud' | 'ssh' | 'url'
+  authMode: 'oauth' | 'ssh' | 'token'
+  remoteHost?: string
+  sshPort?: number
+  remoteProfile?: string
+  profile: string
+  identityFingerprint: string
+  isCloud?: boolean
+}
+
+/** Domain-separated SHA-256 digest binding the single saved launch picture to one credential/identity. */
+export function remoteLaunchIdentityFingerprint(kind: 'oauth' | 'ssh' | 'token', parts: readonly string[]): string {
+  const hash = createHash('sha256')
+  hash.update(`hermes-desktop-launch-id-v2\0${kind}`)
+  for (const part of parts) {
+    hash.update(`\0${part.length}:${part}`)
+  }
+  return `${kind}:${hash.digest('hex').slice(0, 32)}`
+}
+
 export interface LaunchFacts extends FeatureFlags {
   assumeFreshInstall: boolean
   launchId: string
   /** The profile this machine serves the window's first connection as; null when that is elsewhere. */
   localProfile: null | string
   remoteOnlyBackend: boolean
+  remoteLaunch: null | RemoteLaunchTarget
 }
 
 /** What `hermes:feature-flags` answers each window's preload before its first paint. */
 export function resolveLaunchFacts(
-  input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean }
+  input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean; remoteLaunch?: null | RemoteLaunchTarget }
 ): LaunchFacts {
   const remoteOnlyBackend = isLightVariant()
 
@@ -73,6 +98,7 @@ export function resolveLaunchFacts(
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh install.
     assumeFreshInstall: !input.packaged && input.argv.includes('--fresh-install'),
     launchId: LAUNCH_ID,
-    localProfile: remoteOnlyBackend ? null : (input.localProfile ?? null)
+    localProfile: remoteOnlyBackend ? null : (input.localProfile ?? null),
+    remoteLaunch: input.remoteLaunch ?? null
   }
 }

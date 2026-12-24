@@ -50,14 +50,17 @@ import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
+import { $desktopBoot } from './store/boot'
 import { installBrowserTabIcon } from './store/browser-tab-icon'
 import { installBrowserTabTitle } from './store/browser-tab-title'
 import { showCrashRecoveryNotices } from './store/crash-recovery-notice'
+import { recomputeLaunchRestore } from './store/launch-restore'
+import { installRemoteLaunchBoot } from './store/remote-launch'
 import { installShellAttribute } from './store/shell-variant'
 import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
 import { installVisitorAccess } from './store/visitor-access'
 import { redialAfterNousSignIn } from './store/window-machine-redial'
-import { isAuxiliaryWindow } from './store/windows'
+import { isAuxiliaryWindow, isMainWindow } from './store/windows'
 import { ThemeProvider } from './themes/context'
 
 installClipboardShim()
@@ -84,8 +87,12 @@ installShellAttribute()
 // while the first session list RPC is still in flight. Auxiliary renderers
 // (session pop-outs, HUD, Browser) have no sidebar and their own boot flow;
 // hydrating a shared cache there would paint another window's rows.
-if (!isAuxiliaryWindow()) {
+if (isMainWindow()) {
   installBootFrame()
+  installRemoteLaunchBoot($desktopBoot)
+  recomputeLaunchRestore()
+}
+if (!isAuxiliaryWindow()) {
   installSidebarSnapshotBoot()
 }
 // The redesign's boot installers (accent, density, artwork, scale, sheets, browser chrome) follow

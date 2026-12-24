@@ -144,6 +144,29 @@ function updatedLaunch() {
 }
 
 describe.skipIf(process.platform !== 'linux')('the first launch after an in-app AppImage update', () => {
+  it('unpacks behind a notice instead of asking to update again', async () => {
+    const { shown, launch, cliLink, store, oldBuild } = updatedLaunch()
+
+    const result = await launch()
+
+    expect(result.linuxGuardResult).toEqual({ action: 'continue', reason: 'upgraded' })
+    expect(shown.map(box => box.message)).toEqual(['Preparing Hermes Agent 0.25.0…'])
+    expect(shown[0].signal?.aborted).toBe(true)
+    expect(fs.readlinkSync(cliLink)).toMatch(new RegExp(`^${store}/0\\.25\\.0-`))
+    await vi.waitFor(() => expect(fs.existsSync(oldBuild)).toBe(false))
+  })
+
+  it('holds the rollback timeout only while it unpacks', async () => {
+    const { launch, extraction, pausedAtChecks, image } = updatedLaunch()
+
+    await launch()
+
+    expect(fs.readFileSync(extraction, 'utf8').trim()).toBe('paused')
+    // Checked once before the unpack and once on the unpacked copy.
+    expect(pausedAtChecks).toEqual([false, false])
+    expect(fs.readdirSync(path.dirname(image))).toEqual(['Hermes.AppImage'])
+  })
+
   it('does not leave the updater flag for the processes Hermes starts later', async () => {
     const { launch } = updatedLaunch()
 

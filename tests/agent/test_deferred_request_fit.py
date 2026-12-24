@@ -134,6 +134,7 @@ def test_guarded_turn_defers_before_any_send_effect(fits):
         _assert_sent(run)
     else:
         _assert_deferred_before_send(run)
+        assert "already running" in run.result["final_response"]
 
 
 @pytest.mark.parametrize("marker", [_marker(active=False), _marker(session_id="other"), None])

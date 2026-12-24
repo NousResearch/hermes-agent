@@ -1,0 +1,18 @@
+name: capturebatch
+title: "CaptureBatch: website screenshots"
+repo: https://github.com/capturebatch/website-screenshot-mcp-server
+sha: "6650af4249f528f46ea49e676308d28d6246a8c3"
+version: "1.1.0"
+description: "Take desktop and mobile screenshots of many public web pages at once, repeat them daily, weekly or monthly, and look back through a dated 12-month history of every page. Agent Plugins v1 package (plugin.json, mcp.json and one skill), configuration only, no local code. Disclosure: every tool call goes to CaptureBatch's hosted MCP server at https://mcp.capturebatch.com/mcp, and CaptureBatch's servers then open the public pages you name and keep the captures for 12 months. It needs a CaptureBatch account: 50 captures a month are free with no card, and a paid plan has 2,000. Captures use that allowance, so the package marks the server untrusted and Hermes asks before each call that captures pages or changes a collection or schedule. A schedule keeps running on CaptureBatch's servers until it is paused. Sign in with `hermes mcp login capturebatch` (OAuth, PKCE); Hermes stores the token. The tool list is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: capturebatch
+tier: community
+category: web
+docs_url: https://capturebatch.com/docs
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

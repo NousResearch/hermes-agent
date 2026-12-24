@@ -53,6 +53,49 @@ describe('ambiguousSessionIds', () => {
     expect(ambiguousSessionIds([bare, local]).has('same')).toBe(false)
   })
 
+  it('folds two connections that reach one gateway into one owner', () => {
+    const installIds: Record<string, string> = { 'lan-direct': 'gw-shared', 'lan-ssh': 'gw-shared' }
+    const installIdOf = (connectionId: string) => installIds[connectionId]
+
+    expect(
+      ambiguousSessionIds(
+        [
+          makeSessionInfo({ connection_id: 'lan-direct', id: 'same', profile: 'default' }),
+          makeSessionInfo({ connection_id: 'lan-ssh', id: 'same', profile: 'default' })
+        ],
+        'local',
+        installIdOf
+      ).has('same')
+    ).toBe(false)
+  })
+
+  it('still flags same-ID rows whose install ids differ or are unknown', () => {
+    const installIds: Record<string, string> = { 'lan-direct': 'gw-shared' }
+    const installIdOf = (connectionId: string) => installIds[connectionId]
+
+    expect(
+      ambiguousSessionIds(
+        [
+          makeSessionInfo({ connection_id: 'lan-direct', id: 'same', profile: 'default' }),
+          makeSessionInfo({ connection_id: 'studio', id: 'same', profile: 'default' })
+        ],
+        'local',
+        installIdOf
+      ).has('same')
+    ).toBe(true)
+
+    expect(
+      ambiguousSessionIds(
+        [
+          makeSessionInfo({ connection_id: 'lan-direct', id: 'same', profile: 'default' }),
+          makeSessionInfo({ connection_id: 'lan-ssh', id: 'same', profile: 'default' })
+        ],
+        'local',
+        () => undefined
+      ).has('same')
+    ).toBe(true)
+  })
+
   it('still flags genuine same-ID twins on different machines and in different profiles', () => {
     $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
 

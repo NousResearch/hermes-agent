@@ -165,6 +165,28 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const turnActivity =
     effectivePortalOrdering(ordering) === 'updated' && !isSearching && !showArchived ? liveActivity : undefined
 
+  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
+  // the registry recorded. Two connections to one gateway share it, so they name one owner — a chat
+  // listed through both is one chat, not a twin of itself. Kept apart from the open-route guard
+  // below, whose `selectedPinnedId` depends on the pins that read this (HADESK-1258).
+  const installIdOf = useMemo(() => {
+    const ids = new Map<string, string>()
+
+    for (const connection of connectionsRegistry?.connections ?? []) {
+      if (connection.installId) {
+        ids.set(connection.id, connection.installId)
+      }
+    }
+
+    for (const source of fleetRoster?.sources ?? []) {
+      if (source.installId) {
+        ids.set(source.connectionId, source.installId)
+      }
+    }
+
+    return (connectionId: string) => ids.get(connectionId)
+  }, [connectionsRegistry, fleetRoster])
+
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
@@ -334,12 +356,23 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       showArchived
         ? []
         : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner),
+            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf),
             statusFilter,
             dotStates,
             hideMessaging
           ),
-    [all, ambientOwner, dotStates, hideMessaging, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+    [
+      all,
+      ambientOwner,
+      dotStates,
+      hideMessaging,
+      installIdOf,
+      pinIds,
+      pinWrites.value,
+      showArchived,
+      statusFilter,
+      unconfirmed
+    ]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
   // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
@@ -348,8 +381,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     id && pinnedBase.some(row => row.id === id) ? id : null
   )
   const ambiguousIds = useMemo(
-    () => ambiguousSessionIds([...all, ...rows], ambientOwner),
-    [all, ambientOwner, rows]
+    () => ambiguousSessionIds([...all, ...rows], ambientOwner, installIdOf),
+    [all, ambientOwner, installIdOf, rows]
   )
   const shared = {
     contextSessions: all,
@@ -470,24 +503,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, showArchived, truncated]
   )
 
-  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
-  // the registry recorded. Two connections to one gateway share it. A connection is unusable while
-  // unreachable or signed out: it may list the chat but cannot open it.
+  // A connection is unusable while unreachable or signed out: it may list the chat but cannot open
+  // it. The install-id fold above already names which gateway a connection reaches.
   const gateway = useMemo(() => {
-    const ids = new Map<string, string>()
     const unusable = new Set<string>()
 
-    for (const connection of connectionsRegistry?.connections ?? []) {
-      if (connection.installId) {
-        ids.set(connection.id, connection.installId)
-      }
-    }
-
     for (const source of fleetRoster?.sources ?? []) {
-      if (source.installId) {
-        ids.set(source.connectionId, source.installId)
-      }
-
       if (!source.reachable || source.needsSignIn) {
         unusable.add(source.connectionId)
       }
@@ -501,12 +522,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     }
 
     return {
-      installIdOf: (connectionId: string) => ids.get(connectionId),
+      installIdOf,
       // The click's own guard (simplified-session-list.tsx), so the kept copy is one it accepts.
       openable: (row: SessionInfo) => !open.has(row.id) || sessionOwnerOpenable(row.id, sessionOwnerRouteFromRow(row)),
       unusable
     }
-  }, [connectionsRegistry, fleetRoster, selectedPinnedId, sessionTiles])
+  }, [fleetRoster, installIdOf, selectedPinnedId, sessionTiles])
 
   // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
   // hidden agent still shows through its visible one.

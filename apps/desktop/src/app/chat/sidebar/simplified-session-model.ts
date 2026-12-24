@@ -6,13 +6,14 @@ import { sessionOwnerKey } from './simplified-session-identity'
 
 export function ambiguousSessionIds(
   rows: readonly SessionInfo[],
-  ambient = ambientOwnerConnectionId()
+  ambient = ambientOwnerConnectionId(),
+  installIdOf?: (connectionId: string) => string | undefined
 ): Set<string> {
   const seen = new Map<string, string>()
   const ambiguous = new Set<string>()
 
   for (const row of rows) {
-    const ownerKey = sessionOwnerKey(row, row.id, ambient)
+    const ownerKey = sessionOwnerKey(row, row.id, ambient, installIdOf)
 
     if (seen.has(row.id) && seen.get(row.id) !== ownerKey) {
       ambiguous.add(row.id)
@@ -30,9 +31,10 @@ export function simplifiedPins(
   pinIds: readonly string[],
   pending: ReadonlySet<string>,
   pinOverride?: (row: SessionInfo) => boolean | undefined,
-  ambient = ambientOwnerConnectionId()
+  ambient = ambientOwnerConnectionId(),
+  installIdOf?: (connectionId: string) => string | undefined
 ) {
-  const ambiguous = ambiguousSessionIds(rows, ambient)
+  const ambiguous = ambiguousSessionIds(rows, ambient, installIdOf)
   // Rank/containment in one pass: a pin drag re-sorts every row, so an indexOf per row is O(S × P).
   const rankById = new Map<string, number>()
 

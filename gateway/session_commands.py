@@ -545,13 +545,15 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
     from gateway.session_history_mount import is_history_mount, read_only
     if is_history_mount(live):
         raise read_only()  # no policy or agent to run even a read command against
-    from gateway.session_local import authorize_local_source
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    from gateway.session_local import refuse_unless_local_command
+    # Reviewed reads run for a viewer with session:read even when the session is owned by a
+    # messaging chat; writes name that chat instead of a bare permission_denied (#153927).
+    refuse_unless_local_command(
+        authority.runner, live.source, read=(verdict == 'read'), command=canonical)
+    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
     if capability != 'session:read':
         authority._require_admission_open()
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.

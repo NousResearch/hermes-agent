@@ -94,6 +94,25 @@ export function invalidateProjectsTreeForConnection(connectionId?: null | string
   }
 }
 
+/** Drop all settled and in-flight `projects.list` and `projects.tree` coalescer
+ *  entries across every profile (including `'all'`) for a connection after a local
+ *  project mutation (before optimistic update and on settle/rollback). */
+export function invalidateProjectsRpcForConnection(connectionId?: null | string): void {
+  const conn = connectionId === undefined ? null : !connectionId || connectionId === 'local' ? 'local' : connectionId
+
+  for (const key of [...settled.keys()]) {
+    if (conn === null || key.startsWith(`${conn}\u0001`)) {
+      settled.delete(key)
+    }
+  }
+
+  for (const key of [...inFlight.keys()]) {
+    if (conn === null || key.startsWith(`${conn}\u0001`)) {
+      inFlight.delete(key)
+    }
+  }
+}
+
 export function coalescedProjectsRpc<T>(
   ownerKey: string,
   method: ProjectsRpcMethod,
@@ -126,6 +145,11 @@ export function coalescedProjectsRpc<T>(
       return pending as Promise<T>
     }
   }
+
+  // Drop any older settled payload as soon as a fresh request starts so a
+  // concurrent passive follower joins the newer in-flight RPC instead of reading
+  // the pre-refresh entry.
+  settled.delete(key)
 
   let raw: Promise<T>
 

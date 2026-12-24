@@ -45,6 +45,7 @@ import { projectForCwd } from '@/store/project-cwd-match'
 import {
   coalescedProjectsRpc,
   invalidateProjectsRpcCoalesce,
+  invalidateProjectsRpcForConnection,
   projectsRpcOwnerKey
 } from '@/store/project-rpc-coalesce'
 import { $projectScope } from '@/store/project-scope'
@@ -1265,12 +1266,19 @@ interface ProjectsSnapshot {
   connectionId: null | string
 }
 
-const snapshotProjects = (): ProjectsSnapshot => ({
-  projects: $projects.get(),
-  tree: $projectTree.get(),
-  active: $activeProjectId.get(),
-  connectionId: projectTreeConnectionId
-})
+const snapshotProjects = (): ProjectsSnapshot => {
+  // Every local optimistic project mutation snapshots before mutating `$projects`.
+  // Clear cached project reads immediately so the reactive Portal sync effect
+  // cannot replay a pre-edit payload while the write is in flight.
+  invalidateProjectsRpcForConnection(projectTreeConnectionId)
+
+  return {
+    projects: $projects.get(),
+    tree: $projectTree.get(),
+    active: $activeProjectId.get(),
+    connectionId: projectTreeConnectionId
+  }
+}
 
 const restoreProjects = ({ projects, tree, active, connectionId }: ProjectsSnapshot): void => {
   projectTreeConnectionId = connectionId
@@ -1286,6 +1294,8 @@ async function persistOrRollback(snap: ProjectsSnapshot, write: () => Promise<vo
   } catch (err) {
     restoreProjects(snap)
     throw err
+  } finally {
+    invalidateProjectsRpcForConnection(snap.connectionId)
   }
 }
 
@@ -1324,6 +1334,7 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectI
     // All profiles filters the sidebar, not the owner of a new project.
     // Capture the live route so reconnecting cannot retarget the write.
     context = await activeProjectsContext(writableProjectProfile())
+    invalidateProjectsRpcForConnection(context.connectionId)
 
     res = await gatewayRequestOn<{ project: ProjectInfo | null }>(
       context.gateway,
@@ -1404,6 +1415,7 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectI
     setSidebarAgentsGrouped(true)
   }
 
+  invalidateProjectsRpcForConnection(context.connectionId)
   reconcileProjects()
 
   return created

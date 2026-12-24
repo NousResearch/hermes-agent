@@ -57,4 +57,20 @@ describe('coalescedProjectsRpc', () => {
     await coalescedProjectsRpc(owner, 'projects.list', { profile: 'default' }, run, 1_500, gwB)
     expect(calls).toBe(2)
   })
+
+  it('evicts an older settled entry when a fresh request starts so passive followers join the new in-flight RPC', async () => {
+    vi.useFakeTimers()
+    const gw = {}
+    const owner = projectsRpcOwnerKey('local', 'default')
+    const params = { profile: 'default' }
+    await coalescedProjectsRpc(owner, 'projects.tree', params, async () => ({ v: 'old' }), 0, gw)
+
+    const fresh = Promise.withResolvers<{ v: string }>()
+    const explicit = coalescedProjectsRpc(owner, 'projects.tree', params, () => fresh.promise, 0, gw)
+    const passive = coalescedProjectsRpc(owner, 'projects.tree', params, async () => ({ v: 'unexpected' }), 1_500, gw)
+
+    fresh.resolve({ v: 'new' })
+    expect(await explicit).toEqual({ v: 'new' })
+    expect(await passive).toEqual({ v: 'new' })
+  })
 })

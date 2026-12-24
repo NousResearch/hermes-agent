@@ -1179,7 +1179,8 @@ class GatewaySessionCommandsMixin:
             if not adapter:
                 return t("gateway.save.no_adapter")
             await adapter.send_document(chat_id=source.chat_id, file_path=temp_path,
-                                        caption=t("gateway.save.caption", filename=filename), file_name=filename)
+                                        caption=t("gateway.save.caption", filename=filename), file_name=filename,
+                                        metadata=self._reply_metadata(event) if source.thread_id is not None else None)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return t("gateway.save.complete")
         except Exception as e:
             logger.warning("Session /save failed: %s", e)

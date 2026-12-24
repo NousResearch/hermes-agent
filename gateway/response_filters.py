@@ -268,6 +268,66 @@ def _is_damaged_silent_marker(text: str) -> bool:
     return truncated or _within_one_edit(letters, _SILENT_LETTERS)
 
 
+# Prefix forms of the sentinel for the opening and degenerate-run rules below. The audit
+# label is a whole-response marker only (see LIVE_GATEWAY_SILENT_MARKERS), so a reply
+# opening with it is a report, never a silence verdict.
+_SENTINEL_PREFIX_MARKERS = tuple(m for m in _BRACKETED_SILENCE_MARKERS if m != "[审核]")
+# What may follow the sentinel on a degenerate line (after upper-casing): nothing, or one
+# short bare token such as ``BUFFER``. A space or any other text makes the line a note.
+_DEGENERATE_TAIL = re.compile(r"[A-Z0-9_.\-]{0,16}")
+
+
+def is_degenerate_silence_response(response: Any) -> bool:
+    """True when every line of ``response`` is a bracketed silence marker, optionally glued
+    to one short bare token: ``[SILENT]buffer\\n[SILENT]buffer\\n[SILENT]``.
+
+    That is a sampling degeneration of the no-reply verdict, not a reply. A line with text
+    after the marker (``[SILENT] nothing new``, a status note) is a note and is left alone,
+    and so is a marker in a code span or anywhere but the start of a line.
+    """
+    stripped = _strip_format_characters(response).strip() if isinstance(response, str) else ""
+    lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+    if not lines:
+        return False
+    for line in lines:
+        form = _canonical_silence_candidate(line)
+        marker = next((m for m in _SENTINEL_PREFIX_MARKERS if form.startswith(m)), None)
+        if marker is None or not _DEGENERATE_TAIL.fullmatch(form[len(marker):]):
+            return False
+    return True
+
+
+def opens_with_silence_sentinel(response: Any) -> bool:
+    """True when a reply opens with a bracketed silence sentinel (``[SILENT]``, ``[静默]``,
+    ``[沉默]``), alone or followed by a note: ``[SILENT] nothing new``. Same invisible-character,
+    case and leading code-span normalization as the autonomous prefix rule; a marker anywhere
+    but the very start is prose."""
+    stripped = _strip_format_characters(response).strip() if isinstance(response, str) else ""
+    return bool(stripped) and _canonical_silence_candidate(
+        _strip_leading_code_span(stripped)).startswith(_SENTINEL_PREFIX_MARKERS)
+
+
+# The opening sentinel as models write it: any case, padding inside the brackets, optionally in
+# a code span of its own. Matched on the text with format characters removed.
+_SENTINEL_WORDS = "|".join(re.escape(m[1:-1]) for m in _SENTINEL_PREFIX_MARKERS)
+_OPENING_SENTINEL = re.compile(rf"\s*(`*)\s*\[\s*(?:{_SENTINEL_WORDS})\s*\]\s*\1\s*", re.IGNORECASE)
+
+
+def strip_opening_silence_sentinel(response: Any) -> Any:
+    """The note after the sentinel a reply opens with: ``[SILENT] Blocked? No, CI is running``
+    gives ``Blocked? No, CI is running``. For a turn that is owed a reply, where the marker is a
+    runtime token and the note is what the model has to say. Format characters are skipped only
+    up to the note, which keeps its own (emoji joiners). A reply that does not open with the
+    sentinel, or has nothing after it, is returned unchanged."""
+    if not opens_with_silence_sentinel(response):
+        return response
+    kept = [i for i, ch in enumerate(response) if unicodedata.category(ch) != "Cf"]
+    match = _OPENING_SENTINEL.match("".join(response[i] for i in kept))
+    if match is None or match.end() >= len(kept):
+        return response
+    return response[kept[match.end()]:]
+
+
 def is_autonomous_silence_response(response: Any) -> bool:
     """Loose silence matcher for autonomous lanes (cron, webhook).
 

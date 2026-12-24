@@ -31,6 +31,7 @@ from gateway.config import (
 from gateway.response_filters import (
     is_intentional_silence_response as _is_intentional_silence_response,
     is_partial_silence_marker as _is_partial_silence_marker,
+    opens_with_silence_sentinel as _opens_with_silence_sentinel,
     ends_with_partial_silence_marker as _ends_with_partial_silence_marker,
     strip_trailing_silence_marker as _strip_trailing_silence_marker)
 from gateway.stream_consumer_directives import has_pending_media_directive, strip_image_tags_for_display
@@ -634,8 +635,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     self._flush_think_buffer()
                     # A bare intentional-silence marker (NO_REPLY / [SILENT]): the
                     # gateway's whole-response filter runs too late for a streamed
-                    # preview, so retract it here instead of finalizing.
-                    if _is_intentional_silence_response(self._clean_for_display(self._accumulated)):
+                    # preview, so retract it here instead of finalizing. A reply that opens
+                    # with the marker ([SILENT] nothing new) is retracted too and left to the
+                    # gateway: a machinery turn returns the bare marker and stays silent, a turn
+                    # owed a reply gets the note after the marker (agent/turn_final_response.py).
+                    _shown = self._clean_for_display(self._accumulated)
+                    if _is_intentional_silence_response(_shown) or _opens_with_silence_sentinel(_shown):
                         await self._suppress_silence_marker()
                         return
                     # Drop a closing marker before any overflow split: cut off on its own, it

@@ -224,6 +224,10 @@ function remoteGitVia(api: GitApi): GitBridge {
 
       shipInfo: repoPath => gitGet<HermesReviewShipInfo>('review/ship-info', { path: repoPath }),
 
+      // The inbox asks GitHub as the signed-in `gh` on this computer; a repo on
+      // another machine has no such identity here, so it reads as unavailable.
+      inbox: async () => ({ ghReady: false, items: [], repo: null }),
+
       prList: (repoPath, branches, numbers) =>
         gitPost<HermesRepoPullRequests>('review/pr-list', { branches, numbers: numbers ?? [], path: repoPath }),
 

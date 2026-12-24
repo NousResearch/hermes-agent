@@ -21,6 +21,7 @@ import {
 } from './git-repo-programs'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
+import { mergeReviewInbox, reviewInboxQuery } from './review-inbox'
 
 const COMMIT_CONTEXT_DIFF_MAX_CHARS = 120_000
 const COMMIT_CONTEXT_UNTRACKED_MAX = 80
@@ -865,6 +866,44 @@ async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string 
   return { ghReady: true, prs }
 }
 
+// Open PRs in this repository that are yours to act on: asked of you by name or
+// through a team, assigned to you, or authored by you. Uses the signed-in `gh`
+// identity; nothing it returns is a credential. Reads only.
+async function reviewInbox(repoPath, ghBin, gitBin?: string | null) {
+  const unavailable = { ghReady: false, items: [], repo: null }
+
+  if (gitBin === null) {
+    return unavailable
+  }
+
+  let cwd
+
+  try {
+    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review inbox' })
+  } catch {
+    return unavailable
+  }
+
+  const repo = await runGh(['repo', 'view', '--json', 'nameWithOwner', '-q', '.nameWithOwner'], cwd, ghBin)
+  const nameWithOwner = repo.stdout.trim()
+
+  if (!repo.ok || !/^[^/\s]+\/[^/\s]+$/.test(nameWithOwner)) {
+    return unavailable
+  }
+
+  const res = await runGh(['api', 'graphql', '-f', `query=${reviewInboxQuery(nameWithOwner)}`], cwd, ghBin)
+
+  if (!res.ok) {
+    return { ...unavailable, repo: nameWithOwner }
+  }
+
+  try {
+    return { ghReady: true, items: mergeReviewInbox(JSON.parse(res.stdout)?.data ?? {}), repo: nameWithOwner }
+  } catch {
+    return { ...unavailable, repo: nameWithOwner }
+  }
+}
+
 // Create a PR for the current branch (pushing first so gh has a remote ref),
 // letting gh fill title/body from the commits. Returns the new PR url.
 async function reviewCreatePr(repoPath, gitBin, ghBin) {
@@ -1010,6 +1049,7 @@ export {
   reviewCommitContext,
   reviewCreatePr,
   reviewDiff,
+  reviewInbox,
   reviewList,
   reviewPrList,
   reviewPush,

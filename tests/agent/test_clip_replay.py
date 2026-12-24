@@ -88,7 +88,9 @@ def test_the_newest_message_with_clips_is_resent_exactly_and_older_ones_say_so(c
 def test_a_clip_whose_file_is_gone_is_named_as_not_visible(chat):
     clip, sound = chat.attach("a.mp4"), chat.attach("a.wav", b"w" * 50)
     chat.say(_live("what happens?", video_paths=[clip], audio_paths=[sound]))
+    held = chat.request()[0]._clip_replay
     Path(clip).unlink()
+    assert "not visible in this request" in str(chat.request(_clip_replay=held)[1][0])  # a long-lived agent too
     Path(sound).write_bytes(b"other bytes")
     ((row, _now)) = chat.request()[1]
     assert isinstance(row, str) and row.count("not visible in this request") == 2

@@ -337,10 +337,12 @@ def _idle_lookup(config: dict, model, row=None, *, launch_url=None) -> int:
         window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
                                           config_context_length=pinned)
         guessed = last_defaulted_context_length() is not None
-    return _saved_window(row, model, _configured_url(config, provider, launch_url)) if guessed else int(window or 0)
+    if not guessed:
+        return int(window or 0)
+    return _saved_window(row, model, _configured_url(config, provider, launch_url), provider=provider)
 
 
-def _saved_window(row, model: str, configured_url: str) -> int:
+def _saved_window(row, model: str, configured_url: str, *, provider: str = '') -> int:
     """The window the session's agent last resolved for this model on this endpoint (saved beside its last
     provider reading), else 0: what a turn got where offline the resolver could only guess (a custom
     endpoint's own ``/models`` decides its window). The saved endpoint must match *configured_url* (the
@@ -350,6 +352,10 @@ def _saved_window(row, model: str, configured_url: str) -> int:
     ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
     window = ran.get('context_length')
     saved_url = str(ran.get('base_url') or '').rstrip('/')
+    # Native Codex's extended cap is specific to its provider. Named custom providers may
+    # persist the underlying runtime provider instead of the configured entry name.
+    if provider.strip().lower() == 'openai-codex' and str(ran.get('provider') or '').strip().lower() != 'openai-codex':
+        return 0
     same = ran.get('model') == model and bool(configured_url) and saved_url == configured_url.rstrip('/')
     return window if same and type(window) is int and window > 0 else 0
 

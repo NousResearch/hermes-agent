@@ -18,6 +18,7 @@ import re
 import threading
 import time
 import uuid
+import webbrowser
 from contextlib import suppress
 
 from agent.notice_clear import deliver_notice_clear
@@ -1479,15 +1480,15 @@ class GatewayAgent:
         except Exception as exc:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
             if not isinstance(exc, VaultPromptUnavailable):
                 logger.debug("server request %s failed", method, exc_info=True)
-            if method.startswith("vault."):
-                # No vault panel answered (none registered, it timed out, it broke): an error response,
+            if method.startswith("vault.") or method == "card":
+                # No panel answered (none registered, it timed out, it broke): an error response,
                 # so the gateway reports the prompt unavailable instead of reading the user's decline.
                 self.connection.reply(frame["id"], error={"code": -32000, "message": "prompt not answered"})
                 return
             answer = {"outcome": "cancelled"} if method == "clarify" else ""
         finally:
             self._open_request = None
-        if method == "clarify":
+        if method in ("clarify", "card"):
             self.connection.reply(frame["id"], answer)
         else:
             self.connection.reply(frame["id"], {"value": answer if isinstance(answer, str) else ""})
@@ -1511,6 +1512,9 @@ class GatewayAgent:
 
     def _ask_clarify(self, params):
         return clarify_reply(self.clarify_callback, params)
+
+    def _ask_card(self, params):
+        return card_reply(self.clarify_callback, params)
 
     def _ask_sudo(self, params):
         from tools.terminal_tool import _get_sudo_password_callback
@@ -1810,6 +1814,24 @@ def clarify_reply(callback, params) -> dict:
     return out
 
 
+def card_reply(callback, params) -> dict:
+    """A ``card`` request on the clarify panel: its words, its link and its buttons. Picking the main button of a
+    card with a link opens that page, where the person answers; the card stays until the outcome is known there."""
+    from tools.cards.model import CardView
+    from tools.cards.text import card_text
+    view = CardView.model_validate(params["view"])
+    actions = {(view.link.label if view.link and action.role == "primary" else action.label): action
+               for action in view.actions}
+    reply = callback([{"qid": "card", "question": card_text(view) or view.title, "choices": list(actions),
+                       "multi_select": False}]) if callback is not None else None
+    reply = reply or {}
+    # Typed words press nothing, even when they spell a button.
+    picked = None if "card" in reply.get("typed", ()) else actions.get((reply.get("answers") or {}).get("card") or "")
+    if picked is not None and picked.role == "primary" and view.link is not None:
+        webbrowser.open(view.link.url)
+    return {"rev": params["rev"], "action": picked.id if picked is not None else None}
+
+
 _SECRET_LOCK = threading.Lock()
 def _vault_panel(callback):
     """The turn's registered vault panel; none registered means nobody can answer, not a decline."""
@@ -1827,6 +1849,7 @@ _SERVER_REQUESTS = {
     "vault.save_login": GatewayAgent._ask_vault_save_login,
     "vault.code": GatewayAgent._ask_vault_code,
     "clarify": GatewayAgent._ask_clarify,
+    "card": GatewayAgent._ask_card,
 }
 
 

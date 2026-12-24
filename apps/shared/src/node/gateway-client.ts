@@ -54,6 +54,8 @@ export type ConnectGateway = (start: boolean, recover: boolean) => Promise<Gatew
 
 export interface GatewayClientOptions {
   connect: ConnectGateway
+  /** This client answers `card` requests (`JsonRpcRequestChannelOptions.drawsCards`). */
+  drawsCards?: boolean
   /** For a `connect` failure no retry can fix, the line to report; the client then stops retrying. */
   terminalConnectFailure?: (error: Error) => string | undefined
   /** An explicit listener to dial instead of `connect` (Ink: `HERMES_TUI_GATEWAY_URL`); read per request. */
@@ -177,6 +179,7 @@ export class GatewayClient extends EventEmitter {
     this.options = options
     this.text = options.text ?? gatewayText
     this.channel = new JsonRpcRequestChannel({
+      drawsCards: options.drawsCards,
       replySurface: options.replySurface,
       // A mid-turn socket streams deltas every second; killing the only
       // transport that carried live traffic split sessions that completed

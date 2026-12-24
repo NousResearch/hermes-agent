@@ -13537,6 +13537,392 @@
         "title": "CapabilityEntry",
         "type": "object"
       },
+      "CardAction": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "primary",
+              "secondary",
+              "decline"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "role"
+        ],
+        "title": "CardAction",
+        "type": "object"
+      },
+      "CardAnswerResult": {
+        "additionalProperties": false,
+        "properties": {
+          "rev": {
+            "title": "Rev",
+            "type": "integer"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "values": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "rev",
+          "action"
+        ],
+        "title": "CardAnswerResult",
+        "type": "object"
+      },
+      "CardFact": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "value"
+        ],
+        "title": "CardFact",
+        "type": "object"
+      },
+      "CardField": {
+        "additionalProperties": false,
+        "description": "One input. ``secret`` is masked, and its value travels only in the answer frame.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "text",
+              "secret",
+              "toggle",
+              "select"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "required": {
+            "default": false,
+            "title": "Required",
+            "type": "boolean"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "kind"
+        ],
+        "title": "CardField",
+        "type": "object"
+      },
+      "CardLink": {
+        "additionalProperties": false,
+        "description": "Where a surface that cannot answer the card itself sends the person.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "url"
+        ],
+        "title": "CardLink",
+        "type": "object"
+      },
+      "CardRequestParams": {
+        "additionalProperties": false,
+        "description": "A card that can be answered now. A later request for the same ``card_id`` replaces it.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "card_id": {
+            "title": "Card Id",
+            "type": "string"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CardState"
+          },
+          "deadline_at": {
+            "title": "Deadline At",
+            "type": "number"
+          },
+          "tool_call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Call Id"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outcome"
+          },
+          "view": {
+            "$ref": "#/components/schemas/CardView"
+          },
+          "card": {
+            "discriminator": {
+              "mapping": {
+                "grant": "#/components/schemas/GrantCard"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GrantCard"
+              }
+            ],
+            "title": "Card"
+          }
+        },
+        "required": [
+          "session_id",
+          "card_id",
+          "rev",
+          "state",
+          "deadline_at",
+          "view",
+          "card"
+        ],
+        "title": "CardRequestParams",
+        "type": "object"
+      },
+      "CardState": {
+        "enum": [
+          "open",
+          "working",
+          "done",
+          "declined",
+          "dismissed",
+          "expired",
+          "withdrawn"
+        ],
+        "title": "CardState",
+        "type": "string"
+      },
+      "CardUpdatePayload": {
+        "additionalProperties": false,
+        "description": "The card as it stands at ``rev``; a client drops a frame whose ``rev`` is not higher than the one it holds.",
+        "properties": {
+          "card_id": {
+            "title": "Card Id",
+            "type": "string"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CardState"
+          },
+          "deadline_at": {
+            "title": "Deadline At",
+            "type": "number"
+          },
+          "tool_call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Call Id"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Outcome"
+          },
+          "view": {
+            "$ref": "#/components/schemas/CardView"
+          },
+          "card": {
+            "discriminator": {
+              "mapping": {
+                "grant": "#/components/schemas/GrantCard"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GrantCard"
+              }
+            ],
+            "title": "Card"
+          }
+        },
+        "required": [
+          "card_id",
+          "rev",
+          "state",
+          "deadline_at",
+          "view",
+          "card"
+        ],
+        "title": "CardUpdatePayload",
+        "type": "object"
+      },
+      "CardView": {
+        "additionalProperties": false,
+        "properties": {
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "facts": {
+            "items": {
+              "$ref": "#/components/schemas/CardFact"
+            },
+            "title": "Facts",
+            "type": "array"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/CardField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/CardAction"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CardLink"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "CardView",
+        "type": "object"
+      },
       "CatalogAppState": {
         "description": "The desktop app a catalog plugin drives, from its ``hermes_platform`` declaration.",
         "enum": [
@@ -14089,6 +14475,11 @@
             ],
             "default": null,
             "title": "Device"
+          },
+          "cards": {
+            "default": false,
+            "title": "Cards",
+            "type": "boolean"
           }
         },
         "title": "ClientCapabilitiesParams",
@@ -21917,6 +22308,18 @@
             "default": null,
             "title": "Observe Computer"
           },
+          "cards": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cards"
+          },
           "skin_etag": {
             "default": "",
             "title": "Skin Etag",
@@ -22179,6 +22582,80 @@
           "gates"
         ],
         "title": "GoalSnapshot",
+        "type": "object"
+      },
+      "GrantCard": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "grant",
+            "title": "Type",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/GrantData"
+          }
+        },
+        "required": [
+          "type",
+          "data"
+        ],
+        "title": "GrantCard",
+        "type": "object"
+      },
+      "GrantData": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "connector": {
+            "title": "Connector",
+            "type": "string"
+          },
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "enum": [
+                "read",
+                "write",
+                "delete",
+                "watch"
+              ],
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "approve_url": {
+            "title": "Approve Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "connector",
+          "app",
+          "permissions",
+          "approve_url"
+        ],
+        "title": "GrantData",
         "type": "object"
       },
       "GroupsApproveParams": {
@@ -57764,6 +58241,24 @@
       }
     },
     {
+      "name": "card",
+      "summary": "A chat card waits for the person: answer with one of its actions, or a null action when they moved on.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CardRequestParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CardAnswerResult"
+        }
+      }
+    },
+    {
       "name": "clarify",
       "summary": "The clarify tool: ask the user 1-5 questions.",
       "params": [
@@ -58217,6 +58712,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/SideAgentCompletePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "card.update",
+      "summary": "A card changed or settled; sent to every client attached to the session.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/CardUpdatePayload"
           }
         }
       ]

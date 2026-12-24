@@ -12,6 +12,7 @@ from typing import Any, Callable, Optional
 
 from tools.connectors.catalog_tool import MANAGE_CATALOG_SCHEMA, manage_catalog
 from tools.connectors.gateway import config as gateway_config
+from tools.connectors.grants import PERMISSIONS, permissions_from, request_access
 from tools.connectors.managed import run_managed_action
 from tools.connectors.mcp import run_mcp_operation
 from tools.connectors.mcp_ops import build_mcp_status_rows
@@ -125,6 +126,7 @@ def manage_connections(
     connectors_available: Optional[Callable[[], bool]] = None,
     card_surface: bool = False,
     client_redirect_uri: Optional[str] = None,
+    card_channel: Optional[Callable[[], Any]] = None,
 ) -> str:
     action = str(args.get("action") or "status").strip().lower()
     managed, mcp_targets, target_error = normalize_targets(args.get("connectors"))
@@ -149,6 +151,18 @@ def manage_connections(
             client_redirect_uri=client_redirect_uri,
         )
 
+    if action == "request_access":
+        if connectors_available is not None and not connectors_available():
+            return tool_error("Connectors are not available in this session.")
+        if not gateway_config.connector_allowed(managed[0].name):
+            return tool_error(f"{managed[0].name} is turned off for this agent. Only the user can turn it on "
+                              "for this agent, in its Connections settings.")
+        permissions, access_error = permissions_from(args.get("access"))
+        if access_error:
+            return tool_error(access_error)
+        return request_access(managed[0].name, permissions, args.get("reason"),
+                              channel=card_channel() if card_channel is not None else None, tool_call_id=tool_call_id)
+
     return run_managed_action(
         action, managed, args,
         client_factory=client_factory, session_id=session_id, tool_call_id=tool_call_id, turn_id=turn_id,
@@ -172,7 +186,8 @@ MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
         "Connect the user's app accounts and install MCP servers. " + MANAGE_CONNECTIONS_GUIDANCE + " "
         "Action 'status' inspects hosted connectors (Nous Portal) and plain MCP servers (every install; cached; "
         "supports kind/state/query). "
-        "Hosted actions: display, connect, reconnect, rename (disconnecting is portal/desktop-only). "
+        "Hosted actions: display, connect, reconnect, rename (disconnecting is portal/desktop-only), request_access "
+        "(a connector call was refused because this agent has no access to the app: ask the user for it). "
         "Plain MCP actions (require mcp:true): install (add/update HTTP/OAuth or stdio server; pass url or "
         "command/args/cwd/headers/env/env_keys/auth; list secrets in env_keys and reference ${VAR} — never raw "
         "tokens or mcp-remote), enable, disable, remove, authorize. Plugin MCP servers are not modified here. "
@@ -186,8 +201,8 @@ MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
                 "type": "string",
                 "enum": list(ALL_ACTIONS),
                 "description": (
-                    "status checks hosted connectors and/or plain MCP servers; connect, reconnect, display and "
-                    "rename take hosted slugs; install, enable, disable, remove and authorize take mcp:true targets."
+                    "status checks hosted connectors and/or plain MCP servers; connect, reconnect, display, "
+                    "rename and request_access take hosted slugs; install, enable, disable, remove and authorize take mcp:true targets."
                 ),
                 "default": "status",
             },
@@ -283,6 +298,15 @@ MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
             "force": {
                 "type": "boolean",
                 "description": "reconnect only: restart authorization even if connected (account switch).",
+            },
+            "access": {
+                "type": "array",
+                "items": {"type": "string", "enum": list(PERMISSIONS)},
+                "description": "request_access only: the least the task needs (default read).",
+            },
+            "reason": {
+                "type": "string",
+                "description": "request_access only: one short line the user reads on the card.",
             },
         },
         "required": [],

@@ -14,13 +14,13 @@ export function setSessionsWaitingOnCard(runtimeIds: readonly string[]): void {
   }
 }
 
-// Sessions waiting on an open connection card, by runtime id. The connection store marks them here: it
-// already imports the prompt store, so the prompt store cannot read it back. The prompt store unmarks a
-// session whose turn is over, because a backend that died sends no frame that settles the card.
-export const $openConnectionSessions = atom<ReadonlySet<string>>(new Set())
+// Sessions with a chat card open, by runtime id. The card stores mark them here: they already import the
+// prompt store, so the prompt store cannot read them back. The prompt store unmarks a session whose turn is
+// over, because a backend that died sends no frame that settles the card.
+export const $openCardSessions = atom<ReadonlySet<string>>(new Set())
 
-export function setConnectionCardOpen(runtimeId: string, open: boolean): void {
-  const current = $openConnectionSessions.get()
+export function setCardOpen(runtimeId: string, open: boolean): void {
+  const current = $openCardSessions.get()
 
   if (current.has(runtimeId) !== open) {
     const next = new Set(current)
@@ -29,7 +29,7 @@ export function setConnectionCardOpen(runtimeId: string, open: boolean): void {
     } else {
       next.delete(runtimeId)
     }
-    $openConnectionSessions.set(next)
+    $openCardSessions.set(next)
   }
 }
 

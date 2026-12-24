@@ -2190,6 +2190,7 @@ export interface ClientCapabilitiesParams {
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
+  cards?: boolean
 }
 /** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
@@ -6557,9 +6558,86 @@ export interface DeviceReleaseRequestParams {
 export interface DeviceReleaseResult {
   released?: boolean
 }
+/** A card that can be answered now. A later request for the same ``card_id`` replaces it. */
+export interface CardRequestParams {
+  session_id: string
+  card_id: string
+  rev: number
+  state: CardState
+  deadline_at: number
+  tool_call_id?: string | null
+  outcome?: string | null
+  view: CardView
+  card: GrantCard
+}
+export type CardState = 'open' | 'working' | 'done' | 'declined' | 'dismissed' | 'expired' | 'withdrawn'
+export interface CardView {
+  title: string
+  detail?: string | null
+  facts?: CardFact[]
+  fields?: CardField[]
+  actions?: CardAction[]
+  link?: CardLink | null
+}
+export interface CardFact {
+  label: string
+  value: string
+}
+/** One input. ``secret`` is masked, and its value travels only in the answer frame. */
+export interface CardField {
+  id: string
+  label: string
+  kind: 'text' | 'secret' | 'toggle' | 'select'
+  required?: boolean
+  value?: string | boolean | null
+  options?: string[]
+}
+export interface CardAction {
+  id: string
+  label: string
+  role: 'primary' | 'secondary' | 'decline'
+}
+/** Where a surface that cannot answer the card itself sends the person. */
+export interface CardLink {
+  label: string
+  url: string
+}
+export interface GrantCard {
+  type: 'grant'
+  data: GrantData
+}
+export interface GrantData {
+  request_id: string
+  connector: string
+  app: string
+  permissions: ('read' | 'write' | 'delete' | 'watch')[]
+  reason?: string | null
+  approve_url: string
+}
+export interface CardAnswerResult {
+  rev: number
+  action: string | null
+  values?: Record<string, string | boolean>
+}
 export interface DisplayInstallSudoParams {
   session_id: string
   profile_key: string
+}
+export interface RequestCancelPayload {
+  id: string
+  method: string
+  reason: string
+}
+/** The card as it stands at ``rev``; a client drops a frame whose ``rev`` is not higher than the one it holds. */
+export interface CardUpdatePayload {
+  card_id: string
+  rev: number
+  state: CardState
+  deadline_at: number
+  tool_call_id?: string | null
+  outcome?: string | null
+  view: CardView
+  card: GrantCard
 }
 /** ``methods_connectors._connection_update``: one target transition (``target``/``from``/``to``/ ``actor``) or the settlement (none of those), with the full snapshot. */
 export interface ConnectionUpdatePayload {
@@ -6579,11 +6657,6 @@ export interface ConnectionUpdatePayload {
 }
 /** ``tools/connectors/contract.py::Actor``. */
 export type ConnectionActor = 'user' | 'backend_watcher' | 'clock'
-export interface RequestCancelPayload {
-  id: string
-  method: string
-  reason: string
-}
 export interface DisplayStatusPayload {
   profile: string
   supported: boolean
@@ -6626,6 +6699,7 @@ export interface GatewayReadyPayload {
   session_authority?: boolean | null
   reply_surface?: boolean | null
   observe_computer?: boolean | null
+  cards?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null
@@ -8146,6 +8220,8 @@ export type CanonicalRpcNamespace = keyof CanonicalRpcNamespaces
 export interface ServerRequestMap {
   /** A dangerous command, or a sandbox's folder or site request, awaits the user's decision. */
   approval: { params: ApprovalRequestParams; result: ApprovalResult }
+  /** A chat card waits for the person: answer with one of its actions, or a null action when they moved on. */
+  card: { params: CardRequestParams; result: CardAnswerResult }
   /** The clarify tool: ask the user 1-5 questions. */
   clarify: { params: ClarifyRequestParams; result: ClarifyResult }
   /** Ask (or, with Always allow, grant at once) before a tool call acts on the user's computer. */
@@ -8190,6 +8266,7 @@ export interface ServerRequestMap {
 export type ServerRequestMethod = keyof ServerRequestMap
 export const SERVER_REQUEST_METHODS = [
   'approval',
+  'card',
   'clarify',
   'device.authorize',
   'device.cancel',
@@ -8230,6 +8307,8 @@ export interface BackendGatewayEventMap {
   'browser.progress': BrowserProgressPayload
   /** A /btw side question was answered. */
   'btw.complete': SideAgentCompletePayload
+  /** A card changed or settled; sent to every client attached to the session. */
+  'card.update': CardUpdatePayload
   /** A connection operation opened on this session; the desktop renders its card. */
   'connection.request': ConnectionRequestPayload
   /** One transition or the settlement of an open connection operation. */
@@ -8391,6 +8470,7 @@ export const GATEWAY_EVENT_TYPES = [
   'bot_relay.outbox.pending',
   'browser.progress',
   'btw.complete',
+  'card.update',
   'connection.request',
   'connection.update',
   'cron.changed',

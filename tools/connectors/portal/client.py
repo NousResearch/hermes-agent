@@ -23,6 +23,8 @@ from tools.connectors.portal.wire import (
     ConnectorPolicyResponse,
     ConnectorPolicyWriteResponse,
     ConnectorToolsListing,
+    GrantRequestResponse,
+    GrantRequestStatus,
 )
 from tools.managed_gateway_auth import read_nous_access_token
 from tools.managed_gateway_identity import connector_headers, log_connector_outcome, response_request_id
@@ -166,6 +168,19 @@ class PortalConnectorClient:
     def set_policy(self, body: dict[str, Any]) -> ConnectorPolicyWriteResponse:
         response, status, route = self._request("PUT", "/api/v1/connectors/policy", body)
         return self._parse(ConnectorPolicyWriteResponse, response, status, route, PortalConnectorUnavailable, "portal policy unavailable")
+
+    def request_grant(self, connector: str, *, profile: str, permissions: Mapping[str, bool],
+                      reason: str | None) -> GrantRequestResponse:
+        """Ask the person to let this agent use one of their *connector* accounts."""
+        validate_slug(connector)
+        body = {"connector": connector, "profile": profile, "permissions": dict(permissions),
+                **({"reason": reason} if reason else {})}
+        response, status, route = self._request("POST", "/api/v1/grants/requests", body)
+        return self._parse(GrantRequestResponse, response, status, route, PortalConnectorUnavailable, "portal grants unavailable")
+
+    def grant_status(self, request_id: str) -> GrantRequestStatus:
+        response, status, route = self._request("GET", f"/api/v1/grants/requests/{quote(request_id, safe='')}/status")
+        return self._parse(GrantRequestStatus, response, status, route, PortalConnectorUnavailable, "portal grants unavailable")
 
     def _request(
         self,

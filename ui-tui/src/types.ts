@@ -127,7 +127,10 @@ export interface ConfirmReq {
   confirmLabel?: string
   danger?: boolean
   detail?: string
+  onCancel?: () => void
   onConfirm: () => void
+  /** The server request this answers, so its withdrawal closes the prompt. */
+  requestId?: string
   title: string
 }
 

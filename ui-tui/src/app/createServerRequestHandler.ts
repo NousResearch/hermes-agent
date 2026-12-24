@@ -4,6 +4,7 @@ import { t } from '../i18n/runtime.js'
 import { approvalJobs } from '../lib/approvalJobs.js'
 import type { ClarifyQuestion } from '../types.js'
 
+import { openCard } from './cardPrompt.js'
 import { patchOverlayState } from './overlayStore.js'
 import { rememberServerRequest } from './serverRequestStore.js'
 import { getUiState } from './uiStore.js'
@@ -13,6 +14,8 @@ export interface ServerRequestHandlerContext {
   focusedSessionId?: () => null | string
   ringPromptBell: () => void
   setStatus: (status: string) => void
+  /** Writes a line to the transcript: a card's link has to be readable where no browser can open. */
+  sys?: (text: string) => void
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -20,6 +23,7 @@ const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 // The cards this handler opens; anything else is declined below and must keep failing fast.
 const PROMPT_METHODS = new Set([
   'approval',
+  'card',
   'clarify',
   'secret',
   'sudo',
@@ -50,6 +54,12 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
     if (!request.replayed) {
       ringPromptBell()
     }
+  }
+
+  const opened = (request: ServerRequest, status: string) => {
+    open(request, status)
+
+    return true
   }
 
   // A session kept running in the background (/new mid-turn, the switcher's `+ new`) still asks its
@@ -161,6 +171,9 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
 
         return true
       }
+
+      case 'card':
+        return openCard(request, ctx.sys) && opened(request, t('session.status.waitingForInput'))
 
       default:
         return false

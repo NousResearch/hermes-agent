@@ -1,4 +1,4 @@
-import type { SetupBeat } from '@hermes/shared'
+import type { CardRequestParams, SetupBeat } from '@hermes/shared'
 
 import { $apiRequestScope } from '@/api/client'
 import {
@@ -22,6 +22,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
+import { parkCard } from '@/store/cards'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
@@ -828,6 +829,29 @@ const themePick: Handler = ctx => {
   notifyInput(ctx, translateNow(`assistant.themePicker.${picker}`))
 }
 
+const card: Handler = ctx => {
+  if (!ctx.sessionId || declineIfSessionStopped(ctx)) {
+    return
+  }
+
+  // SAFETY: the backend validates every `card` frame against CardRequestParams before it sends it.
+  const params = ctx.request.params as unknown as CardRequestParams
+
+  if (!parkCard(params, ctx.request.id)) {
+    return
+  }
+
+  rememberServerRequest(ctx.request)
+
+  // The row the card is drawn on: `tool.start` may not have arrived yet.
+  if (params.tool_call_id) {
+    ctx.deps.upsertToolCall(ctx.sessionId, { name: 'manage_connections', tool_id: params.tool_call_id }, 'running')
+  }
+
+  markNeedsInput(ctx)
+  notifyInput(ctx, params.view.title)
+}
+
 const SETUP_BEATS: readonly SetupBeat[] = ['name', 'theme', 'layout', 'connectors', 'plugins', 'tour', 'build']
 
 const setupBeat: Handler = ctx => {
@@ -884,7 +908,8 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =
@@ -926,6 +951,7 @@ const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
 export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   ...DEVICE_REQUEST_HANDLERS,
   approval,
+  card,
   clarify,
   'display.install.sudo': displayInstallSudo,
   'plugin.request': pluginRequest,

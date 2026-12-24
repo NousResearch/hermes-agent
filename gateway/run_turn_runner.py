@@ -737,6 +737,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             mem_notif = "on" if mem_notif else "off"
         agent.memory_notifications = str(mem_notif).lower() if mem_notif else "on"
         agent.clarify_callback = self._clarify_callback_sync
+        from gateway.run_turn_cards import messaging_card_channel
+        agent.card_channel = lambda: messaging_card_channel(self)  # a local viewer's turn installs its own
         from gateway.run_turn_runner_clarify_delivery import clarify_context_sink
         agent.clarify_context_callback = None if want_interim_messages else clarify_context_sink(self)
         # Thinking between tool calls is independent of tool_progress mode (Mattermost opts in

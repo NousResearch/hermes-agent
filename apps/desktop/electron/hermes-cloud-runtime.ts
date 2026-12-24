@@ -32,6 +32,7 @@ import {
 import { cloudMachineLink } from './cloud-machines-types'
 import type { NativeTokenSet } from './native-oauth'
 import { isUserWake } from './oauth-rest-request'
+import { createPortalGrants, registerPortalGrantsIpc } from './portal-grants'
 import { createPortalSession } from './portal-session'
 
 export interface HermesCloudRuntimeDeps {
@@ -138,9 +139,7 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
         }
       }
 
-      const row = deps
-        .readRegistry()
-        .connections?.find(entry => cloudMachineLink(entry) !== null && sameUrl(entry.url))
+      const row = deps.readRegistry().connections?.find(entry => cloudMachineLink(entry) !== null && sameUrl(entry.url))
 
       const link = cloudMachineLink(row)
 
@@ -159,7 +158,22 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     hasLivePortalSession: () => portalSession.hasLivePortalSession()
   })
 
-  return { portalSession, agentRegistry, agentAuth, discover, machines, tokenRoute, normalizeUrl: deps.normalizeUrl }
+  const portalGrants = createPortalGrants({
+    accessToken: () => portalSession.getPortalAccessToken(),
+    portalBaseUrl: deps.portalBaseUrl,
+    request: (url, options) => deps.fetchJson(url, null, { ...options, timeoutMs: 15_000 })
+  })
+
+  return {
+    portalSession,
+    portalGrants,
+    agentRegistry,
+    agentAuth,
+    discover,
+    machines,
+    tokenRoute,
+    normalizeUrl: deps.normalizeUrl
+  }
 }
 
 export type HermesCloudRuntime = ReturnType<typeof createHermesCloudRuntime>
@@ -207,6 +221,7 @@ export function registerHermesCloudIpc(
 ) {
   const session = cloud.portalSession
 
+  registerPortalGrantsIpc(ipcMain, cloud.portalGrants)
   ipcMain.handle('hermes:cloud:status', async () => ({
     portalBaseUrl: deps.portalBaseUrl(),
     signedIn: session.hasLivePortalSession()

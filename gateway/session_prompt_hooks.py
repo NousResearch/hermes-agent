@@ -31,7 +31,8 @@ SETTLED = "on_session_prompt_settled"
 
 # The request-frame methods a PERSON answers. Explicit on purpose: a new window request (theme,
 # tour, preview, reads) must never start notifying anyone by default.
-PERSON_METHODS = frozenset({"sudo", "secret", "clarify", "vault.unlock_prompt", "vault.code", "vault.save_login"})
+PERSON_METHODS = frozenset({"sudo", "secret", "clarify", "vault.unlock_prompt", "vault.code", "vault.save_login",
+                            "card"})
 
 _calls: queue.SimpleQueue = queue.SimpleQueue()
 _worker_lock = threading.Lock()

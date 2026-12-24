@@ -9,6 +9,7 @@ import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
+import type { PortalGrantApproval, PortalGrantRead, PortalGrantStatus } from '../electron/portal-grants-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
@@ -335,6 +336,12 @@ declare global {
         // The Webapp's browser bridge sets the renderer REST client here; native Desktop resolves the
         // same client through cloudMachinesBridge() (src/app/settings/cloud-machines-state.ts).
         machines?: CloudMachinesBridge
+      }
+      /** An agent's access request, over this app's own Portal login. Absent in the Webapp and older shells. */
+      portalGrants?: {
+        read: (requestId: string) => Promise<PortalGrantRead>
+        approve: (approval: PortalGrantApproval) => Promise<PortalGrantStatus>
+        deny: (requestId: string) => Promise<PortalGrantStatus>
       }
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>

@@ -649,6 +649,11 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener(channel, listener)
     }
   },
+  portalGrants: {
+    read: requestId => ipcRenderer.invoke('hermes:portal-grants:read', requestId),
+    approve: approval => ipcRenderer.invoke('hermes:portal-grants:approve', approval),
+    deny: requestId => ipcRenderer.invoke('hermes:portal-grants:deny', requestId)
+  },
   userDevice: {
     ...(launchFlags?.remoteOnlyBackend === true
       ? {

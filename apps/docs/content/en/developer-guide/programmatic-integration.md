@@ -153,6 +153,15 @@ Methods: `approval` → `{choice}`; `clarify` → `{answers}` keyed by question 
 
 **Advertise that you answer them (breaking for existing WebSocket integrations).** Once per connection, after `gateway.ready`, call `client.capabilities` with `{"server_requests": true}`; the result lists the request methods this backend may send. A WebSocket client that never does is treated as a build that predates server→client requests: the gateway fails every such request for it immediately (the agent sees the same "no answer" an error response produces; an approval is withdrawn, not denied) instead of stalling for the full deadline. There is no grace path — a third-party WebSocket client that answered `clarify`/`approval`/`sudo`/… before this change but never sends `client.capabilities` now has every such request refused until it adds the one call. A session with no client attached is not affected — its open questions wait in `open_requests` for the reconnect replay. The stdio TUI, the desktop app and the dashboard advertise through the shared `JsonRpcRequestChannel`.
 
+**Draw chat cards.** When `gateway.ready` says `cards: true`, call `client.capabilities` with `{"cards": true}`. The gateway then sends each card as a `card` request:
+
+- `view` holds everything needed to draw it: a title, facts, input fields, actions and an optional link. A client can draw a card type it has never seen from `view` alone. `card.type` and `card.data` are for clients that draw a type their own way.
+- Answer with `{"rev": <the rev you were sent>, "action": "<action id>", "values": {}}`. Send `"action": null` when the user moved on without choosing.
+- An answer that does not fit the card as it stands now changes nothing, and the gateway asks again.
+- `card.update` events carry the whole card at a higher `rev`. Drop one whose `rev` is not higher than yours. The states `done`, `declined`, `dismissed`, `expired` and `withdrawn` are final.
+
+A client that does not declare `cards` keeps getting what it got before.
+
 When the gateway withdraws a question (timeout, interrupt, answered from another surface) it emits `request.cancel` `{ id, method, reason }`; clear only the matching prompt. `session.resume` / `session.activate` results and `session.events.since` carry `open_requests` — the still-open frames — so a reconnecting client re-renders (and can still answer) them.
 
 ### Rebuilding the in-flight turn on reconnect

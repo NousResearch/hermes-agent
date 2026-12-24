@@ -67,6 +67,8 @@ class GatewayReadyPayload(Payload):
     reply_surface: bool | None = None
     # Local owner accepts an explicit first-turn desktop observation request.
     observe_computer: bool | None = None
+    # Sends chat cards as ``card`` requests to a client that declared ``client.capabilities {cards: true}``.
+    cards: bool | None = None
     #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
     #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
     #: exists for; a first connect has no cache either way.

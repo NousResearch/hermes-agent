@@ -203,6 +203,8 @@ export interface JsonRpcRequestChannelOptions {
    * that answered `device_bridge`; null is sent only to withdraw a device this generation declared. A host that names none (the default) sends nothing.
    */
   userDevice?: () => UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null>
+  /** This client draws `card` requests. Said once per generation, only to a backend whose ready frame said `cards`. */
+  drawsCards?: boolean
   /**
    * The folded post-upgrade handshake (``client.hello``): when ``gateway.ready`` advertises
    * ``resumed_handshake``, the channel sends `params()` as its first request and hands the answer to
@@ -360,6 +362,7 @@ export class JsonRpcRequestChannel {
   constructor(options: JsonRpcRequestChannelOptions = {}) {
     this.options = {
       clientIdentity: options.clientIdentity ?? (() => null),
+      drawsCards: options.drawsCards ?? false,
       replySurface: options.replySurface ?? null,
       createRequestId: options.createRequestId ?? ((nextId: number) => `${options.requestIdPrefix ?? 'r'}${nextId}`),
       desktopLocal: options.desktopLocal ?? (() => false),
@@ -800,6 +803,7 @@ export class JsonRpcRequestChannel {
     if (!hello || ready.payload?.resumed_handshake !== true) {
       this.capabilitiesReady = this.probeCapabilities(transport)
       this.announceClient(transport)
+      this.declareCards(ready)
 
       return
     }
@@ -826,6 +830,13 @@ export class JsonRpcRequestChannel {
       )
       .catch(() => undefined)
     this.announceClient(transport)
+    this.declareCards(ready)
+  }
+
+  private declareCards(ready: GatewayEvent<'gateway.ready'>): void {
+    if (this.options.drawsCards && ready.payload?.cards === true) {
+      void this.request('client.capabilities', { cards: true }).catch(() => undefined)
+    }
   }
 
   /**

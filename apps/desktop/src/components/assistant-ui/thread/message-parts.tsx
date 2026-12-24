@@ -10,6 +10,7 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, type FC, type ReactNode, use, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { CardHost } from '@/components/assistant-ui/cards/card-host'
 import { CatalogInstallTool } from '@/components/assistant-ui/catalog-install-tool'
 import { ClarifyTool } from '@/components/assistant-ui/clarify'
 import { ConnectorExecution, ConnectorTool } from '@/components/assistant-ui/connector-tool'
@@ -38,6 +39,7 @@ import { isTodoToolName } from '@/lib/todos'
 import { type CardToolName, isCardTool, isCardToolName } from '@/lib/tool-render-class'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
+import { toolCard } from '@/store/cards'
 import { onboardingChatStore } from '@/store/onboarding-session'
 import { $reasoningCollapsedByDefault, $showReasoning } from '@/store/reasoning-disclosure'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
@@ -128,8 +130,16 @@ const SetupBeatToolPart: FC<TimelineToolCallProps> = props => {
   return <SetupBeatTool {...props} />
 }
 
-const ConnectionsToolPart: FC<TimelineToolCallProps> = props =>
-  mcpTargets(props.toolName, props.args).length > 0 ? <McpSetupTool {...props} /> : <ConnectorTool {...props} />
+const ConnectionsToolPart: FC<TimelineToolCallProps> = props => {
+  const runtimeId = useStore(useSessionView().$runtimeId)
+  const card = useStore(useMemo(() => toolCard(runtimeId, props.toolCallId), [props.toolCallId, runtimeId]))
+
+  if (card) {
+    return <CardHost card={card} />
+  }
+
+  return mcpTargets(props.toolName, props.args).length > 0 ? <McpSetupTool {...props} /> : <ConnectorTool {...props} />
+}
 
 const TOOL_CARDS: Record<CardToolName, FC<TimelineToolCallProps>> = {
   clarify: ClarifyToolPart,

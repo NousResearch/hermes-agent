@@ -1,0 +1,158 @@
+import type { GrantData } from '@hermes/shared'
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
+
+import { Button } from '@/components/ui/button'
+import { useI18n } from '@/i18n'
+import { answerCard, type ChatCard } from '@/store/cards'
+import { notifyError } from '@/store/notifications'
+
+import type { PortalGrantRequest } from '../../../../electron/portal-grants-types'
+
+import { accessLabel } from './access-label'
+import { CardShell } from './card-shell'
+
+/**
+ * Agent Grant. The backend's card only names the request. What is asked for, by which agent, and the accounts come from
+ * the Portal over the person's own login, and Allow approves exactly that. The answer to the backend then only tells it
+ * to look.
+ */
+export function GrantBody({ card }: { card: ChatCard }) {
+  const { t } = useI18n()
+  const copy = t.connectors.grantCard
+  const data = card.card.data
+
+  const { data: read, isPending } = useQuery({
+    gcTime: 0,
+    queryFn: () => window.hermesDesktop?.portalGrants?.read(data.request_id) ?? null,
+    queryKey: ['portal-grant', data.request_id],
+    retry: 1
+  })
+
+  // A card that names another app than its request does is not one to approve from.
+  const request = read?.kind === 'request' && read.request.connector === data.connector ? read.request : null
+
+  return (
+    <CardShell card={card}>
+      {request ? (
+        <GrantChoice card={card} data={data} request={request} />
+      ) : (
+        <div className="flex gap-2">
+          <Button
+            disabled={isPending}
+            onClick={() => void window.hermesDesktop?.openExternal(data.approve_url)}
+            size="sm"
+          >
+            {copy.review}
+          </Button>
+          <NotNow card={card} onPress={() => answerCard(card, 'not_now')} />
+        </div>
+      )}
+    </CardShell>
+  )
+}
+
+interface GrantChoiceProps {
+  card: ChatCard
+  data: GrantData
+  request: PortalGrantRequest
+}
+
+function GrantChoice({ card, data, request }: GrantChoiceProps) {
+  const { t } = useI18n()
+  const copy = t.connectors.grantCard
+  const [accountId, setAccountId] = useState(request.accounts[0]?.id ?? '')
+  const [saving, setSaving] = useState(false)
+
+  // Answered in another window or on the web: the backend reads that by itself in a moment.
+  if (request.status !== 'pending') {
+    return <p className="text-sm text-(--ui-text-secondary)">{copy.answered}</p>
+  }
+
+  const allow = async () => {
+    setSaving(true)
+
+    try {
+      await window.hermesDesktop?.portalGrants?.approve({
+        accountId,
+        permissions: request.permissions,
+        requestId: data.request_id
+      })
+      answerCard(card, 'allow')
+    } catch (error) {
+      notifyError(error, copy.failed)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const refuse = async () => {
+    setSaving(true)
+    const status = await window.hermesDesktop?.portalGrants?.deny(data.request_id).catch(() => 'pending' as const)
+
+    // Someone may have allowed it first, and that answer stands: let the backend look instead of saying no.
+    answerCard(card, status === 'approved' ? 'allow' : 'not_now')
+    setSaving(false)
+  }
+
+  if (request.accounts.length === 0) {
+    return (
+      <div className="grid gap-2">
+        <p className="text-sm text-(--ui-text-secondary)">{copy.connectFirst(data.app)}</p>
+        <div className="flex gap-2">
+          <Button onClick={() => void window.hermesDesktop?.openExternal(data.approve_url)} size="sm">
+            {t.connectors.connect}
+          </Button>
+          <NotNow card={card} onPress={() => void refuse()} saving={saving} />
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <fieldset className="grid gap-1 text-sm">
+        <legend className="sr-only">{copy.account}</legend>
+        {request.accounts.map(account => (
+          <label className="flex items-center gap-2" key={account.id}>
+            {request.accounts.length > 1 ? (
+              <input
+                checked={account.id === accountId}
+                name={card.card_id}
+                onChange={() => setAccountId(account.id)}
+                type="radio"
+              />
+            ) : null}
+            <span>{account.label}</span>
+            {account.mailbox ? <span className="text-(--ui-text-tertiary)">{account.mailbox}</span> : null}
+          </label>
+        ))}
+      </fieldset>
+      <p className="text-sm text-(--ui-text-secondary)">
+        {copy.asks(request.agentName, accessLabel(request.permissions))}
+      </p>
+      <div className="flex gap-2">
+        <Button disabled={saving || card.requestId === null} loading={saving} onClick={() => void allow()} size="sm">
+          {copy.allow}
+        </Button>
+        <NotNow card={card} onPress={() => void refuse()} saving={saving} />
+      </div>
+    </>
+  )
+}
+
+interface NotNowProps {
+  card: ChatCard
+  onPress: () => void
+  saving?: boolean
+}
+
+function NotNow({ card, onPress, saving = false }: NotNowProps) {
+  const { t } = useI18n()
+
+  return (
+    <Button disabled={saving || card.requestId === null} onClick={onPress} size="sm" variant="ghost">
+      {t.connectors.skip}
+    </Button>
+  )
+}

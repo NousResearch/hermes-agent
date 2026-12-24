@@ -1069,7 +1069,7 @@ export function useMainApp(gw: GatewayClient) {
             stdout.write('\x07')
           }
         },
-        setStatus: status => patchUiState({ status })
+        setStatus: status => patchUiState({ status }), sys: text => sysRef.current(text)
       }),
     [bellOnPrompt, stdout]
   )

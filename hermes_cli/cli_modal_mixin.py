@@ -1169,7 +1169,8 @@ class CLIModalMixin:
         if result is not _TIMED_OUT:
             self._clarify_deadline = None
             outcome = "cancelled" if result is None else "submitted"
-            return {"answers": dict(state["answers"]), "outcome": outcome}
+            typed = [qid for qid, meta in state["answer_meta"].items() if (meta or {}).get("kind") == "other"]
+            return {"answers": dict(state["answers"]), "outcome": outcome, **({"typed": typed} if typed else {})}
         partial = dict(state["answers"])
         self._clarify_teardown()
         _cprint(f"\n{_DIM}{t('cli.clarify.timed_out_locked_answers', timeout=timeout)}{_RST}")
@@ -1181,6 +1182,7 @@ class CLIModalMixin:
         the blocked agent thread returns. Called from the gateway connection's thread. ``owner`` is the
         thread asking: its clarify question may still wait behind another asker's, which stays open."""
         # Each modal's response queue is an unbounded queue.Queue: put() never blocks or raises.
+        method = "clarify" if method == "card" else method  # a card is asked on the clarify panel
         if method == "clarify" and owner is not None:
             state = self._clarify_line.withdraw(owner)  # a question not yet showing never opens
             if state is not None:

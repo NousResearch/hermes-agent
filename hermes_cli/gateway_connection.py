@@ -437,6 +437,8 @@ class GatewayConnection:
                 continue
             if await self._decline_window_request(client, frame):
                 continue
+            if isinstance(params, dict) and params.get("type") == "gateway.ready" and client.cards_supported:
+                await client.rpc("client.capabilities", cards=True)
             if isinstance(params, dict) and params.get("type") == "provider.auth.changed":
                 payload = params.get("payload")
                 if isinstance(payload, dict):

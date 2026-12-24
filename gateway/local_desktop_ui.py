@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 # Agent attributes ``wire`` installs for one local-viewer turn (restored by ``local_viewer_events``).
 CALLBACK_ATTRS = ("read_terminal_callback", "read_preview_callback", "drive_preview_callback",
                   "read_window_below_callback", "theme_callback", "tour_callback", "setup_beat_callback",
-                  "connection_callback")
+                  "connection_callback", "card_channel")
 
 # main: tui_gateway/agent_callbacks.py ``_read_block`` budgets and tui_gateway/server.py's preview.act ladder.
 _TERMINAL_READ_TIMEOUT_S = 30
@@ -311,6 +311,40 @@ def _preview_action(turn, agent, payload) -> str:
     return answer or _PREVIEW_ACTION_BRIDGE_UNAVAILABLE
 
 
+class _ViewerCards:
+    """Cards for the viewers attached to one live session (``tools.cards.run.CardChannel``)."""
+
+    def __init__(self, turn):
+        self._turn = turn
+
+    def ask(self, request, on_answer):
+        from gateway.session_server_requests import ask_viewers_async
+        from persistence.core.errors import AuthorityRefusal
+        authority, session_id, generation = self._turn._approval_owner
+        try:
+            authority.check_approval_generation(session_id, generation)
+        except AuthorityRefusal:
+            on_answer(None)  # the turn is over: its card must not open in the next one
+            return lambda reason: None
+        return ask_viewers_async(authority.sessions[session_id].event_stream, session_id, "card", request, on_answer)
+
+    def publish(self, update):
+        self._turn._publish_execution("card.update", update)
+
+
+def _card_channel(turn):
+    """The channel when every attached viewer draws cards, else None: one that cannot would show nothing, while
+    the link in the tool's result reaches all of them."""
+    from gateway.session_finite import is_finite_turn
+    from tui_gateway.server_requests import draws_cards
+    if is_finite_turn():
+        return None  # one prompt and exit: nobody stays to answer
+    authority, session_id, _generation = turn._approval_owner
+    live = authority.sessions.get(session_id)
+    viewers = live.event_stream.fanout.transports() if live is not None else []
+    return _ViewerCards(turn) if viewers and all(map(draws_cards, viewers)) else None
+
+
 def wire(turn, agent):
     """Install the window bridges for one local-viewer turn; returns the registry key to release."""
     owner = getattr(turn, "_approval_owner", None)
@@ -340,6 +374,8 @@ def wire(turn, agent):
     agent.setup_beat_callback = lambda payload: _setup_beat(turn, agent, dict(payload or {}))
     # Fire-and-forget: the tool thread waits on its own operation; the card answers by op_id.
     agent.connection_callback = lambda payload: publish("connection.request", dict(payload)) and None
+    # Asked when a card opens: a viewer can attach in the middle of a turn.
+    agent.card_channel = lambda: _card_channel(turn)
     return key, publish
 
 

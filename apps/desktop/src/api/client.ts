@@ -570,6 +570,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
     })
   }
 
+  protected override drawsCards(): boolean {
+    return true
+  }
+
   protected override isDesktopLocal(): boolean {
     return this.desktopLocal
   }

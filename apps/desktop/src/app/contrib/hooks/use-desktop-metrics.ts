@@ -223,7 +223,7 @@ export function useDesktopMetrics({
     const refresh = (force = false) => {
       void captureDesktopMetricsGate(profileScope).then(async applyGate => {
         const consent = await readSharedMetricsConsent(request, {
-          cacheKey: profileScope,
+          cacheKey: `${profileScope}|${applyGate.permit}`,
           maxAgeMs: force ? 0 : 30_000
         })
 

@@ -1752,10 +1752,10 @@ function closeDesktopMetricsGate(decided: boolean): void {
 
 /** Capture before an asynchronous consent read/write. A withdrawal owns its original permit
  * even after a rename or focus change; a positive result never authorizes a newer bound owner. */
-export async function captureDesktopMetricsGate(profileScope?: string): Promise<(
+export async function captureDesktopMetricsGate(profileScope?: string): Promise<((
   next: DesktopMetricsGate,
   decided?: boolean
-) => Promise<boolean>> {
+) => Promise<boolean>) & { permit: string }> {
   const ownerScope = profileScope === undefined ? scope : scopeKey(profileScope)
   const key = `${STATE_KEY}:${ownerScope}`
   const collector = ownerScope === scope ? frameMetrics : null
@@ -1786,7 +1786,7 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
       (!revoked.after || current.active === revoked.after.active)
   }
 
-  return async (next, decided = true) => {
+  return Object.assign(async (next: DesktopMetricsGate, decided = true) => {
     if (next === 'off') {
       return withdrawCapturedConsent(decided)
     }
@@ -1820,7 +1820,7 @@ export async function captureDesktopMetricsGate(profileScope?: string): Promise<
     }
 
     return true
-  }
+  }, { permit: `${captured.epoch}:${captured.consent}` })
 }
 
 /** Only an accepted, captured consent result may create a collector. */

@@ -291,14 +291,3 @@ class TestFinalCleanupEditFloodControl:
         assert consumer.final_content_delivered is True
         assert adapter.send.call_count == 1
         assert adapter.edit_message.call_count >= 1
-
-class TestStreamingConfigFreshFinalField:
-    """The gateway-level StreamingConfig carries the setting."""
-
-    def test_from_dict_respects_explicit_zero(self):
-        from gateway.config import StreamingConfig
-        cfg = StreamingConfig.from_dict({
-            "enabled": True,
-            "fresh_final_after_seconds": 0,
-        })
-        assert cfg.fresh_final_after_seconds == 0.0

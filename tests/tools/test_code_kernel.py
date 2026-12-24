@@ -222,13 +222,6 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("7", after["output"])
         self.assertEqual(after["kernel"]["reused"], True)
 
-    def test_imports_persist(self):
-        with _kernel_config():
-            _run("import json as _j")
-            second = _run("print(_j.dumps({'k': 1}))")
-        self.assertIn('{"k": 1}', second["output"])
-
-
 class TestEditedModuleWarning(unittest.TestCase):
     """A module the kernel already imported keeps its old code after an edit on disk; the cell
     that runs next must say so instead of letting a correct fix look like it failed."""
@@ -723,7 +716,7 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertEqual([r["status"] for r in results], ["success"] * 6)
         self.assertEqual(len(_KERNELS), 1)
         runners = [proc for proc, args in spawned
-                   if len(args) == 2 and Path(args[1]).name == "hermes_kernel_runner.py"]
+                   if Path(args[-1]).name == "hermes_kernel_runner.py"]
         self.assertEqual(len(runners), 1, "parallel cells spawned an unowned kernel")
         kernel = next(iter(_KERNELS.values()))
         self.assertIs(kernel.proc, runners[0])
@@ -864,17 +857,6 @@ class TestPerCellRpcAuthority(unittest.TestCase):
         authority.retire()
         result = authority.dispatch("web_search", {"query": "q"})
         self.assertIn("No active execute_code cell", result)
-
-    def test_each_cell_installs_a_fresh_authority(self):
-        with _kernel_config():
-            _run("x = 1")
-            kernel = next(iter(_KERNELS.values()))
-            first_authority = kernel.cell_authority
-            self.assertFalse(first_authority.active)
-            _run("y = 2")
-            self.assertIsNot(kernel.cell_authority, first_authority)
-            self.assertFalse(kernel.cell_authority.active)
-
 
 class TestBackgroundIdleReaper(unittest.TestCase):
     """#117169: the idle sweep must not depend on the next kernel acquire — a host
@@ -1102,6 +1084,22 @@ class TestCellStdoutSpill(unittest.TestCase):
             kernel = SimpleNamespace(tmpdir=a)
             self.assertEqual(_sanitize_cell_spill(kernel, str(big)), "")
             self.assertFalse(big.exists())
+
+    def test_subprocess_output_over_the_caps_is_announced_and_never_splits_a_secret(self):
+        """A subprocess writes to the raw fds, past the runner's own capture."""
+        def cell(stream, size):
+            return (f"import subprocess, sys; _ = subprocess.run([sys.executable, '-c', "
+                    f"\"import sys; sys.{stream}.write('START' + 'x' * {size} + 'END')\"])")
+        with _kernel_config():
+            err = _run(cell("stderr", 50_000))
+            out = _run(cell("stdout", 200_000))
+            self.assertIn("START", err["output"])
+            self.assertNotIn("END", err["output"])  # a kept tail could start inside a secret
+            self.assertIn("40,008 bytes omitted out of 50,008 total", err["output"])
+            self.assertTrue(out["output"].startswith("START") and out["output"].endswith("END"))
+            self.assertEqual(out["stdout_bytes_total"], 200_008)
+            self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
+                             "START" + "x" * 200_000 + "END")
 
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a

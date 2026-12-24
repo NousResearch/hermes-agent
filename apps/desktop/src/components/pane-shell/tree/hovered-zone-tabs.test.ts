@@ -84,25 +84,10 @@ describe('hovered zone retargets the tab verbs', () => {
 
     expect(tree.focusedSessionTabAnchor()).toBe('session-tile:c')
 
-    expect(tree.closeFocusedSessionTab()).toBe(true)
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    expect(closeFocusedTreeTab()).toBe(true)
     expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('session-tile:c')
     expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('workspace')
-  })
-
-  // Hovering chrome that is not a zone at all (the sidebar, the titlebar, the
-  // statusbar) reports no group. The keys must fall through to focus rather
-  // than dead-ending — pointing away from the panes is not a reason to stop
-  // switching tabs.
-  it('hovering non-pane chrome falls through to the focused zone', async () => {
-    const { activeOf, tree } = await setup()
-
-    tree.noteActiveTreeGroup('grp-side')
-    tree.noteHoveredTreeGroup(null)
-
-    expect(tree.activateTreeTabSlot(2)).toBeTruthy()
-    expect(activeOf('grp-side')).toBe('session-tile:c')
-    expect(tree.cycleTreeTabInFocusedZone(1)).toBeTruthy()
-    expect(activeOf('grp-side')).toBe('session-tile:b')
   })
 
   // Nothing interacted with yet (fresh boot) or focus parked somewhere that

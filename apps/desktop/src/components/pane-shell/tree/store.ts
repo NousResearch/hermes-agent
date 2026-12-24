@@ -479,7 +479,7 @@ export function noteHoveredTreeGroup(groupId: null | string) {
  *  into it; the rungs below are why the keys still work when you're pointing
  *  at nothing. One resolver so the number keys, ⌃Tab, and the ⌘W / ⌘T family
  *  can never disagree about which zone is "the" zone. */
-function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
+export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
   const tree = $layoutTree.get()
 
   if (!tree) {
@@ -600,25 +600,6 @@ export function focusedSessionTabAnchor(): null | string {
   return active && isSessionStripPane(active) ? active : (group.panes.find(isSessionStripPane) ?? null)
 }
 
-/** ⌘W: close the FOCUSED tile zone's active tab, unless it's the uncloseable
- *  workspace itself. Any main-strip zone qualifies — a session stack, a lone
- *  Browser/page tile — while side chrome (files / terminal) in a zone of its
- *  own falls through to its own rung. Keying eligibility on the chat strip
- *  made ⌘W over a lone preview zone fall all the way through and empty the
- *  MAIN chat instead. Returns false when there's nothing to close, so ⌘W
- *  stays a no-op — it never closes the window. */
-export function closeFocusedSessionTab(): boolean {
-  const active = tabTargetGroup(group => group.panes.some(isMainStripPane))?.active
-
-  if (!active || isUncloseablePane(active)) {
-    return false
-  }
-
-  closeTreePane(active)
-
-  return true
-}
-
 /** ⌘W / zone-menu Close over a TOOL PANEL (terminal / logs): take the tab OUT
  *  of the strip like any other tab, and sync the owning store so its toggle
  *  (⌃` / the ⌘K row) stays truthful and can bring the pane back.
@@ -640,23 +621,6 @@ export function closeToolPane(paneId: string) {
 
   dismissTreePane(paneId)
   paneCloser(paneId)?.()
-}
-
-/** ⌘W over a TOOL PANEL zone (terminal / logs): close its active tab, the same
- *  as any other tab. These zones host no chat strip, so `focusedSessionGroup`
- *  skips them — without this rung ⌘W was a dead key over the terminal and the
- *  logs pane, the only tabs in the app you couldn't close from the keyboard. */
-export function closeFocusedToolTab(): boolean {
-  const group = tabTargetGroup(g => g.panes.some(isCollapsePane))
-  const active = group?.active
-
-  if (!active || !isCollapsePane(active)) {
-    return false
-  }
-
-  closeToolPane(active)
-
-  return true
 }
 
 /** Closeable siblings of `paneId` among the tabs its strip PAINTS (a toggled-off tool tab stays in

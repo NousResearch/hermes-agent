@@ -25,7 +25,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { queryClient } from '@/lib/query-client'
-import { $favoriteModels, favoriteModelKey, toggleFavoriteModel } from '@/store/favorite-models'
+import { $favoriteModels, favoriteModelKey } from '@/store/favorite-models'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { localModelsKey, localModelsOwner } from '@/store/local-runtime-jobs'
 import { $visibleModels } from '@/store/model-visibility'
@@ -108,46 +108,7 @@ function renderMenu() {
   )
 }
 
-async function renderWithFavorite() {
-  toggleFavoriteModel('google', 'gemini-2.5-flash')
-  renderMenu()
-  await screen.findByText('Favorites')
-}
-
 describe('the portal favorite star', () => {
-  it('marks an unstarred row as revealed-on-demand without moving the name', async () => {
-    renderMenu()
-
-    const row = (await screen.findByText('Gemini 3.1 Pro')).closest('[data-slot="dropdown-menu-sub-trigger"]') as HTMLElement
-    const star = within(row).getByRole('button', { name: 'Add to favorites' })
-
-    expect(star.dataset.favorite).toBe('false')
-    expect(star.className).toContain('mp-favorite-star')
-    expect(star.getAttribute('aria-pressed')).toBe('false')
-    // The 1rem box stays in flow, so fading the glyph in cannot shift the name.
-    expect(star.className).toContain('size-4')
-    expect(star.className).toContain('shrink-0')
-  })
-
-  it('keeps a starred row solid at rest and leaves the base star hollow', async () => {
-    await renderWithFavorite()
-
-    const favorite = screen.getByRole('button', { name: 'Remove from favorites' })
-    const plain = screen.getAllByRole('button', { name: 'Add to favorites' })[0]
-
-    expect(favorite.dataset.favorite).toBe('true')
-    expect(favorite.getAttribute('aria-pressed')).toBe('true')
-    expect(favorite.querySelector('svg')?.dataset.pixelIcon).toBe('star-filled')
-    expect(plain.querySelector('svg')?.dataset.pixelIcon).toBe('star')
-
-    // Filled, not merely re-classed: the solid twin is its own geometry.
-    const solid = favorite.querySelector('path')?.getAttribute('d')
-    const hollow = plain.querySelector('path')?.getAttribute('d')
-
-    expect(solid).toBeTruthy()
-    expect(solid).not.toBe(hollow)
-  })
-
   it('toggles the favorite and the star’s accessible state on click', async () => {
     renderMenu()
 

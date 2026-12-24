@@ -5,6 +5,7 @@ main's media age passes and nothing names it, so it never leaks."""
 import asyncio
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -45,6 +46,8 @@ def test_shared_path_survives_another_admissions_release_while_held(home):
     try:
         seed_session(db, 's', 'telegram')
         media = capture_native_media([_staged()])
+        alias = media_module.short_media_path(Path(media[0]['path']))
+        assert alias is not None and alias.samefile(media[0]['path'])
         row = _settle(db, media)
         # The same bytes under the same name, captured by a side verb: one retained path, no admission.
         with capture_lease():
@@ -58,6 +61,7 @@ def test_shared_path_survives_another_admissions_release_while_held(home):
         media_module._last_sweep.clear()
         release_admission_media(storage_handle(home), row.admission_id)
         assert not os.path.exists(side[0]['path'])
+        assert not alias.exists()
     finally:
         db.close()
 

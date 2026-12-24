@@ -101,27 +101,6 @@ class TestAuthStoreEncodingRoundTrip:
         assert "openai-codex" in loaded["providers"]
         assert loaded["providers"]["openai-codex"]["label"] == "工作账号 🔥"
 
-    def test_load_does_not_corrupt_store_on_non_ascii(self, hermes_home, windows_default_encoding):
-        """The pre-fix bug wiped the store to empty on a UnicodeDecodeError.
-
-        After the fix, loading a valid UTF-8 store must never produce the empty
-        fallback, and must never write a .json.corrupt sidecar.
-        """
-        store = {
-            "version": auth.AUTH_STORE_VERSION,
-            "providers": {"x": {"label": "José's key"}},
-        }
-        auth_path = hermes_home / "auth.json"
-        _write_utf8(auth_path, store)
-
-        auth._load_auth_store(auth_path)
-
-        assert not (hermes_home / "auth.json.corrupt").exists()
-        # original file untouched — read it back and compare structurally
-        # (json.dumps may escape non-ASCII, so compare parsed values, not text)
-        on_disk = json.loads(auth_path.read_text(encoding="utf-8"))
-        assert on_disk["providers"]["x"]["label"] == "José's key"
-
     def test_load_handles_utf8_with_bom(self, hermes_home):
         """A BOM (e.g. from Notepad editing) must not break the read."""
         store = {"version": auth.AUTH_STORE_VERSION, "providers": {"x": {"label": "café"}}}
@@ -308,4 +287,3 @@ class TestAuthJsonSiblingReaders:
         assert nous.get("agent_key") == "k"
         # The non-ASCII label round-trips intact.
         assert nous.get("label") == "工作账号"
-

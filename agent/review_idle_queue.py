@@ -18,7 +18,7 @@ import logging
 import threading
 import time
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Dict, Optional
 
 logger = logging.getLogger(__name__)
@@ -100,12 +100,21 @@ class ReviewIdleQueue:
     def enqueue(self, agent: Any, session_key: str, kwargs: dict[str, Any],
                 dispatch: Optional[Callable[[], None]] = None) -> None:
         """Add (or replace — newest snapshot wins) a session's pending review, keeping the ORIGINAL
-        enqueue time on coalesce so a busy session cannot push its age-out forever."""
+        enqueue time on coalesce so a busy session cannot push its age-out forever. Two automatic
+        reviews become one covering both scopes, with the higher retry count so the cap holds; a
+        plugin's ``dispatch`` item only replaces."""
         with self._lock:
             existing = self._pending.get(session_key)
             enqueued_at = existing.enqueued_at if existing is not None else self._now()
-            self._pending[session_key] = _PendingReview(
-                agent, session_key, kwargs, enqueued_at, contextvars.copy_context(), dispatch)
+            item = _PendingReview(agent, session_key, kwargs, enqueued_at, contextvars.copy_context(), dispatch)
+            if existing is not None and existing.dispatch is None and dispatch is None:
+                # A preempted review comes back with its old snapshot; the one queued since is newer.
+                newest = existing if kwargs.get("_requeue_attempts") else item
+                both = (existing.kwargs, kwargs)
+                item = replace(newest, kwargs={
+                    **newest.kwargs, "_requeue_attempts": max(kw.get("_requeue_attempts", 0) for kw in both),
+                    **{scope: any(kw.get(scope) for kw in both) for scope in ("review_memory", "review_skills")}})
+            self._pending[session_key] = item
         self._ensure_thread()
         self._wake.set()
         logger.info("Background review deferred (session=%s, queued=%d)", session_key[-12:], len(self._pending))

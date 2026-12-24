@@ -13,15 +13,24 @@ steer, stop) while a model request or a tool runs. ``[[bg-tool-loop: <n>]]`` ins
 ``terminal`` command and ends the turn; the turn its completion notice wakes runs that same loop. ``[[slow: <s>]]`` in the latest user message delays
 every reply by <s> seconds.
 
+``[[steps: <step> | <step> ...]]`` scripts a whole turn, one reply per step. A step reads
+``{thought} text > command ; command``, each piece optional: reasoning, prose, then ``terminal`` calls.
+The first step without a command ends the turn, e.g. ``[[steps: Checking. > sleep 1 | All green.]]``.
+
 Usage: fake_provider.py <port> <requests.jsonl>. Streams when asked to; logs each request's
 path, message count and last role so a scenario can assert a turn reached the model.
 
 A scenario can make the model call a tool: each ``rig-tool-call: {"name": "terminal",
 "arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
 request, which carries the tool results, gets "done" as usual.
+
+Fan-out trigger: a user turn containing ``RIGFANOUT <n>`` (and a ``delegate_task`` tool on offer) gets
+one ``delegate_task`` call with ``n`` tasks ("Rig task <k>: ..."). Each child of it answers after
+``RIG_CHILD_SECONDS`` (default 4) seconds, so a scenario can shoot the card mid-run.
 """
 
 import json
+import os
 import re
 import sys
 import time
@@ -36,7 +45,11 @@ BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
 BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
 STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
+STEPS = re.compile(r"\[\[steps: (.+?)\]\]", re.DOTALL)
+STEP = re.compile(r"\s*(?:\{(?P<thought>[^}]*)\})?\s*(?P<text>[^>]*?)\s*(?:>(?P<commands>.*))?$", re.DOTALL)
 TOOL_CALL_MARK = "rig-tool-call:"
+FANOUT = re.compile(r"RIGFANOUT (\d+)")
+CHILD = re.compile(r"Rig task \d+:")
 
 
 def _text(message: dict) -> str:
@@ -93,6 +106,39 @@ def _tool_call(msgs: list) -> tuple[dict, str | None] | None:
     return _call({"command": f"sleep 1 && echo step {step}"}), f"Working on step {step}."
 
 
+def _user_text(msgs: list) -> str:
+    return "\n".join(m["content"] for m in msgs if m.get("role") == "user" and isinstance(m.get("content"), str))
+
+
+def _fanout_call(req: dict, msgs: list) -> dict | None:
+    """The delegate_task call a RIGFANOUT turn makes, or None once its result is back."""
+    tools = {t.get("function", {}).get("name") for t in req.get("tools") or []}
+    match = FANOUT.search(_user_text(msgs[-1:]))
+    if "delegate_task" not in tools or not match:
+        return None
+    tasks = [{"goal": f"Rig task {k}: summarize section {k} of the report"} for k in range(int(match.group(1)))]
+    return {"index": 0, "id": "call_rig_fanout", "type": "function",
+            "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": tasks})}}
+
+
+def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
+    """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
+    last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
+    if last_user is None:
+        return None
+    script = STEPS.search(_text(msgs[last_user]))
+    if not script:
+        return None
+    steps = script.group(1).split(" | ")
+    done = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "assistant")
+    step = STEP.match(steps[min(done, len(steps) - 1)])
+    if not step:
+        return None
+    commands = [c.strip() for c in (step["commands"] or "").split(" ; ") if c.strip()]
+    calls = [dict(_call({"command": command}), id=f"call_{done}_{i}") for i, command in enumerate(commands)]
+    return calls, step["text"], step["thought"] or ""
+
+
 class Handler(BaseHTTPRequestHandler):
     def _send(self, ctype: str, body: bytes) -> None:
         self.send_response(200)
@@ -119,6 +165,10 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
         if calls:
             return self._tool_reply(req, calls, None, usage)
+        step = scripted_step(msgs)
+        if step is not None:
+            time.sleep(1)
+            return self._tool_reply(req, step[0], step[1], usage, step[2])
         scripted = _tool_call(msgs)
         if scripted is not None:
             call, text = scripted
@@ -126,27 +176,40 @@ class Handler(BaseHTTPRequestHandler):
         lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
         if lines and req.get("stream"):
             return self._slow_stream(int(lines.group(1)), usage)
+        call = _fanout_call(req, msgs)
+        if call is None and req.get("tools") and CHILD.search(_user_text(msgs)):
+            time.sleep(float(os.environ.get("RIG_CHILD_SECONDS", "4")))
+        delta = {"role": "assistant", "tool_calls": [call]} if call else {"role": "assistant", "content": "done"}
+        finish = "tool_calls" if call else "stop"
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
-            chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]),
-                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage=usage)]
+            chunks = [dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}]),
+                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": finish}], usage=usage)]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return self._send("text/event-stream", body.encode())
+        message = {"role": "assistant", "content": delta.get("content")}
+        if call:
+            message["tool_calls"] = [{k: v for k, v in call.items() if k != "index"}]
         reply = {"id": "x", "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage,
-                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]}
+                 "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
         return self._send("application/json", json.dumps(reply).encode())
 
-    def _tool_reply(self, req: dict, calls: list[dict], text: str | None, usage: dict) -> None:
+    def _tool_reply(self, req: dict, calls: list[dict], text: str | None, usage: dict, thought: str = "") -> None:
+        finish = "tool_calls" if calls else "stop"
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
             delta = {"role": "assistant", "content": text, "tool_calls": [dict(call, index=i) for i, call in enumerate(calls)]}
+            if thought:
+                delta["reasoning_content"] = thought
             chunks = [dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": None}]),
-                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], usage=usage)]
+                      dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": finish}], usage=usage)]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return self._send("text/event-stream", body.encode())
         message = {"role": "assistant", "content": text, "tool_calls": calls}
+        if thought:
+            message["reasoning_content"] = thought
         reply = {"id": "x", "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage,
-                 "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls"}]}
+                 "choices": [{"index": 0, "message": message, "finish_reason": finish}]}
         return self._send("application/json", json.dumps(reply).encode())
 
     def _slow_stream(self, count: int, usage: dict) -> None:

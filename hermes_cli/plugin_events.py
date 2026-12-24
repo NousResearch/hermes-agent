@@ -29,16 +29,19 @@ has nobody to deliver to: the call is a logged no-op.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
+    from hermes_cli.plugin_sdk.dashboard import DashboardHost
     from hermes_cli.plugins import PluginManager
+    from hermes_sdk import Services
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +72,38 @@ class SessionSummary:
 @dataclass(frozen=True, slots=True)
 class DashboardServices:
     plugin_id: str
+    _host: DashboardHost | None = field(default=None, repr=False, compare=False)
+
+    def _require_host(self) -> DashboardHost:
+        if self._host is None:
+            raise RuntimeError("Only a mounted dashboard backend has plugin services")
+        return self._host
+
+    @property
+    def services(self) -> Services:
+        """This plugin's own ``Services``, for the profile of the current request.
+
+        Read it inside a request handler. The result stays bound to that profile, so a background task or
+        thread may keep using it after the response. Like any plugin's services it stops working, with
+        ``RuntimeError``, once the plugin is reloaded or disabled there. Raises ``RuntimeError`` when the
+        plugin is not active in the requesting profile. A ``plugin.json`` package may read the secrets its
+        ``config_schema`` declares and save the ones marked ``required``."""
+        return self._require_host().services()
+
+    def reconcile_platforms(self) -> None:
+        """Start, restart or stop this plugin's own gateway platforms after their settings changed.
+
+        Applies to the current request's profile and leaves every other platform alone. Waits for the gateway
+        for a few seconds; called on an event loop (an ``async def`` handler) it returns at once and the change
+        is applied in the background. Does nothing when no gateway serves the profile. Raises ``RuntimeError``
+        when the plugin is not active in the requesting profile."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            wait = True
+        else:
+            wait = False  # the gateway may need this very loop to answer
+        self._require_host().reconcile_platforms(wait=wait)
 
     def recent_sessions(self, limit: int = 20) -> tuple[SessionSummary, ...]:
         """List visible sessions under the request's profile, not the profile that imported the router."""
@@ -100,7 +135,7 @@ class DashboardBackend(Protocol):
     def build_router(self, services: DashboardServices) -> APIRouter: ...
 
 
-def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
+def dashboard_router(module: ModuleType, plugin_id: str, host: DashboardHost | None = None) -> APIRouter:
     """Accept a backend factory or a legacy router, never both."""
     from fastapi import APIRouter
 
@@ -109,7 +144,7 @@ def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
     if backend is not None:
         if router is not None:
             raise ValueError("Export either dashboard_backend or router")
-        router = backend.build_router(DashboardServices(plugin_id))
+        router = backend.build_router(DashboardServices(plugin_id, host))
     if not isinstance(router, APIRouter):
         raise TypeError("Expected a dashboard APIRouter")
     return router
@@ -117,6 +152,8 @@ def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
 
 @dataclass(frozen=True, slots=True)
 class RegisteredTool:
+    """One registered tool and its toolset."""
+
     name: str
     toolset: str
     description: str
@@ -124,6 +161,8 @@ class RegisteredTool:
 
 @dataclass(frozen=True, slots=True)
 class RegisteredPlugin:
+    """One discovered plugin and whether it is enabled."""
+
     key: str
     name: str
     version: str
@@ -132,11 +171,36 @@ class RegisteredPlugin:
 
 
 @dataclass(frozen=True, slots=True)
+class RegisteredPlatform:
+    """One gateway platform and the plugin that registered it, empty for Hermes' own."""
+
+    name: str
+    plugin_name: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class PluginInventory:
     """A point-in-time listing, not permission to invoke a tool."""
 
     plugins: tuple[RegisteredPlugin, ...]
     tools: tuple[RegisteredTool, ...]
+    platforms: tuple[RegisteredPlatform, ...] = ()
+
+
+def _platforms(manager: PluginManager) -> tuple[RegisteredPlatform, ...]:
+    """Loaded platforms and those a lookup would still load, without importing one."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins_loader import _plugin_home_scope
+
+    with _plugin_home_scope(manager.owner_home):
+        pending = set(platform_registry.pending_names())
+        loaded = platform_registry.loaded_entries()
+    owners = {**dict.fromkeys(pending, ""), **{entry.name: entry.plugin_name for entry in loaded}}
+    for plugin in list(manager._plugins.values()):
+        name = manager._platform_name_from_manifest(plugin.manifest) if plugin.deferred else ""
+        if name in pending:
+            owners[name] = plugin.manifest.name
+    return tuple(RegisteredPlatform(name, owners[name]) for name in sorted(owners))
 
 
 def _inventory(manager: PluginManager) -> PluginInventory:
@@ -147,6 +211,7 @@ def _inventory(manager: PluginManager) -> PluginInventory:
     return PluginInventory(
         tuple(RegisteredPlugin(key, p.manifest.name, p.manifest.version, p.manifest.kind, p.enabled) for key, p in plugins),
         tuple(RegisteredTool(t.name, t.toolset, t.description) for t in sorted(tools, key=lambda t: t.name)),
+        _platforms(manager),
     )
 
 

@@ -16,7 +16,7 @@ from typing import Any
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
 from agent.prepared_compaction import has_deferred_prepared_guard
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
-from agent.prompt_cache_lifecycle.miss import stage_request as stage_cache_miss_request
+from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
 from utils import env_var_enabled
 
@@ -275,9 +275,8 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
 
     if not isinstance(payload, dict) or type(pressure) is not int or pressure < 0:
         return False
-    overrides = payload.get("extra_body")
-    overrides = overrides if isinstance(overrides, dict) else {}
-    body = {**payload, **overrides}
+    body = sent_body(payload)
+    overrides = payload.get("extra_body") if isinstance(payload.get("extra_body"), dict) else {}
     caps = (agent._requested_output_cap_from_api_kwargs(part) for part in (body, overrides))
     reserve = max((cap for cap in caps if cap is not None), default=0)
     wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])

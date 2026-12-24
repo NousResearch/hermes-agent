@@ -718,3 +718,40 @@ def test_a_successor_judges_rewrites_from_its_restored_engine_count():
         state = _turn(resumed, _request(turns=10), read=0, write=10_000)
         assert (state["expected"], state["surprises"]) == (3, 2), (cls.name, state)
         assert _turn(resumed, _request(turns=11), read=0, write=10_000)["surprises"] == 3, cls.name
+
+
+def test_misses_are_explained_from_the_body_the_provider_receives():
+    """``extra_body`` keys replace same-named top-level ones on the wire: a change only there is blamed, a change only to
+    a shadowed top-level value is not, telemetry's digests are reused only when no override replaces the prompt, and the
+    request is never changed."""
+    import copy
+
+    from agent.prompt_cache_lifecycle import miss
+    from agent.prompt_cache_lifecycle.divergence import request_pieces
+
+    def cause(first, second, *, staged=False):
+        agent = _agent()
+        for request, read in ((first, 9_000), (second, 0)):
+            before = copy.deepcopy(request)
+            if staged:
+                miss.stage_request(agent, request, request_pieces(request))
+            observe_request(agent, request, untouched=staged)
+            assert request == before
+            observe_response(agent, SimpleNamespace(cache_read_tokens=read, cache_write_tokens=10_000 - read,
+                                                    prompt_tokens=10_000, cache_reported=True, cache_write_reported=True))
+        return miss_payload(agent)["last"]["cause"]
+
+    def over(request=None, **extra):
+        return dict(request or _request(), extra_body=extra)
+
+    sent = _request(turns=1)["messages"]
+    other = sent[:1] + [{"role": "user", "content": "changed"}] + sent[2:]
+    assert cause(over(messages=sent), over(messages=other)) == "history_changed"
+    assert cause(over(tools=[{"name": "a"}]), over(tools=[{"name": "b"}])) == "tools_changed"
+    assert cause(over(tools=[{"name": "a"}]), over(tools=[{"name": "a"}]), staged=True) == "unexplained"
+    assert cause(over(tools=[{"name": "a"}]), over(tools=[{"name": "b"}]), staged=True) == "tools_changed"
+    assert cause(over(tools=[{"name": "a"}]), over(_request(tools=("other",)), tools=[{"name": "a"}])) == "unexplained"
+    assert cause(over(messages=sent), over(_request(turns=3), messages=sent)) == "unexplained"
+    assert cause(over(reasoning_effort="high"), over(dict(_request(), reasoning_effort="low"), reasoning_effort="high")) == "unexplained"
+    assert cause(over(reasoning={"effort": "low"}), over(reasoning={"effort": "high"})) == "effort_changed"
+    assert cause(_request(), _request(tools=("other",)), staged=True) == "tools_changed"

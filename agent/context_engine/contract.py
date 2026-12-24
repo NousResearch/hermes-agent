@@ -62,6 +62,10 @@ def automatic_compaction_status_message(
     return CompactionProgressText(text) if text else None
 
 
+class ContextEngineError(RuntimeError):
+    """Preparation failed: stop this turn rather than reuse unselected history."""
+
+
 class OwnerRole(StrEnum):
     """What the agent served by an engine instance is doing."""
 
@@ -259,6 +263,7 @@ class ContextEngine(ABC):
     def select_context(
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
+        progress: Callable[[str], None] | None = None, cancelled: Callable[[], bool] | None = None,
     ) -> list[dict[str, Any]] | None:
         """Optionally *select* (replace) the context for THIS request, pre-generation.
 
@@ -275,6 +280,15 @@ class ContextEngine(ABC):
         (system prompt + history + ephemeral prefill); ``conversation_messages`` is the
         persisted history for reference only (do not mutate); ``budget_tokens`` is the
         model's context length or 0 if unknown.
+
+        ``progress(description)`` reports real committed work to the host's activity
+        tracker (when available), never polling or synthetic heartbeat ticks.
+        ``cancelled()`` reads the live interrupt flag. Engines should check it during
+        waits and raise ``KeyboardInterrupt`` or a subclass to cancel.
+        Raise ``ContextEngineError`` when preparation fails and the original request
+        must not be sent; it ends the turn with a user-visible error. Other exceptions
+        and invalid return values retain the legacy fail-open behavior.
+        Both callbacks are optional; the host filters keywords for older engines.
         """
         return None
 
@@ -390,7 +404,7 @@ class ContextEngine(ABC):
         self, model: str, context_length: int, base_url: str = "", api_key: str = "",
         provider: str = "", api_mode: str = "",
     ) -> None:
-        """Model switch / fallback: recompute threshold_tokens (override for more).
+        """Model switch / fallback or live context-window edit: recompute threshold_tokens.
 
         Per-model threshold override (longest substring match), else the raw config
         percent — snapshotted ONCE so repeated switches fall back to the configured

@@ -1553,7 +1553,7 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     was_grace = fn is begin_iteration and bool(agent._budget_grace_call)
     verdict = fn(agent, **{n: extra[n] if n in extra else getattr(state, n) for n in params})
     if fn is begin_iteration:
-        state._iteration_budget_charged = verdict.action != "break" and not was_grace
+        state._iteration_budget_charged = verdict.action != "break" and (not was_grace or getattr(agent, "root_iteration_budget", None) is not None)
     latched = _LATCHED_VERDICT_FIELDS.get(getattr(fn, "__name__", ""), ())
     for f in fields(verdict):
         if f.name in ("action", "result"):

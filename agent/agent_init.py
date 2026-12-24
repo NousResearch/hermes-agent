@@ -29,7 +29,7 @@ from agent.agent_init_fallback import (
     walk_init_fallback_chain)
 from agent.agent_init_params import _CALLBACK_PARAMS, _GATEWAY_IDENTITY_PARAMS, _PASSTHROUGH_PARAMS
 from agent.agent_runtime_helpers import _ra
-from agent.iteration_budget import IterationBudget, normalize_budget_warning_ratio
+from agent.iteration_budget import IterationBudget, configure_root_iteration_budget, init_iteration_budget, normalize_budget_warning_ratio
 from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
@@ -1194,6 +1194,7 @@ def _apply_agent_section(agent, _agent_cfg):
         agent._skill_nudge_interval = int(_agent_cfg.get("skills", {}).get("creation_nudge_interval", 10))
 
     _agent_section = _cfg_dict(_agent_cfg, "agent")
+    configure_root_iteration_budget(agent, _agent_section.get("max_total_iterations"))
     agent.budget_warning_ratio = normalize_budget_warning_ratio(
         _agent_section.get("budget_warning_ratio")
     )
@@ -2017,7 +2018,7 @@ def init_agent(
     gateway_session_key: str | None = None, skip_context_files: bool = False,
     load_soul_identity: bool = False, skip_memory: bool = False,
     skip_background_review: bool = False, session_db=None, persistence=None, parent_session_id: str | None = None,
-    iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
+    iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None, root_iteration_budget: IterationBudget | None = None,
     fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
@@ -2040,8 +2041,7 @@ def init_agent(
     for _name in _GATEWAY_IDENTITY_PARAMS:
         setattr(agent, f"_{_name}", _params[_name])
     agent.session_cwd = cwd or None
-    # Shared iteration budget: parent creates, children inherit.
-    agent.iteration_budget = iteration_budget or IterationBudget(max_iterations)
+    init_iteration_budget(agent, max_iterations, iteration_budget, root_iteration_budget)
     # CLI replaces this with _cprint so raw ANSI status lines go through prompt_toolkit's
     # renderer (StdoutProxy would mangle them). None = builtins.print.
     agent._print_fn = None

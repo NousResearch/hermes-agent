@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
-from agent.iteration_budget import IterationBudget
+from agent.iteration_budget import reset_iteration_budget
 from agent.wire_projection import project_tool_calls
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
@@ -842,7 +842,7 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
         # gateway: init ran before this turn's callbacks / viewer print sink
         agent._replay_startup_warnings()
 
-    agent.iteration_budget = IterationBudget(agent.max_iterations)
+    reset_iteration_budget(agent)
     # Wall-clock run budget: stamped only when configured (one wrap-up notice per run).
     agent._run_budget_started_at = (
         time.time() if getattr(agent, "run_budget_seconds", None) else None

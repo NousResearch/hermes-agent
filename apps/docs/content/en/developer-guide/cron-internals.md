@@ -175,6 +175,16 @@ accounted for**: it either runs (one execution row carrying its
 dropped silently. The mechanics, in the order the due scan applies them
 (`cron/jobs.py::_evaluate_due_job`):
 
+The execution ledger and recovery policy serve different purposes. SQLite
+records attempts and occurrence identity; the due scan restores unclaimed
+slots and coalesces missed occurrences. `cron/unreachable_retry.py` persists a
+bounded retry ladder only for failures proven safe to replay (model unreachable
+before any model call, or session storage locked before any tool ran).
+An abandoned claimed attempt becomes `unknown`; it is not a generic
+compensation queue. Replaying arbitrary failed or unknown runs could repeat
+external side effects. See [automatic retries](../user-guide/features/cron.md#automatic-re-runs-when-the-model-was-unreachable)
+for the eligibility rules and backoff delays.
+
 1. **Pre-dispatch advance is provisional.** `tick()` advances `next_run_at` past
    the due occurrence *before* dispatch so a crash mid-run cannot re-fire it on
    every restart. Because that leaves a window — advanced, but no fire claim yet

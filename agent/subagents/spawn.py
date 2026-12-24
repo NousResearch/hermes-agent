@@ -342,6 +342,7 @@ def _build_child_agent(
                     session_id=session_id or getattr(child_session_db, "reserved_session_id", None),
                     tool_progress_callback=child_progress_cb,
                     iteration_budget=None,  # fresh budget per subagent
+                    root_iteration_budget=getattr(parent_agent, "root_iteration_budget", None),
                     # A profile route carries that profile's identity (its SOUL.md under the bound home).
                     **({"load_soul_identity": True} if profile_home is not None else {}),
                 )

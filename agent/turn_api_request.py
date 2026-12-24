@@ -281,7 +281,7 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
 
 
 def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
-    """Undo one unsent iteration's API counter and budget charge (never a retry or grace call)."""
+    """Undo an unsent first attempt's counter and charge, including aggregate-charged grace."""
     if state.retry_count:
         return
     state.api_call_count = max(0, state.api_call_count - 1)

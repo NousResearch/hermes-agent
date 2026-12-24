@@ -54,6 +54,10 @@ def open_stream_with_pool_recovery(req: Any, retry_kwargs: dict[str, Any], *, ta
     """Open ``req``'s stream; a credential refusal before delivery runs the ladder's credential rungs."""
     from agent import auxiliary_client as aux
 
+    if aux._task_is_local_only(task):
+        # Approval is local-only, non-streaming and one-shot: no credential recovery or re-send.
+        raise aux.AuxiliaryClientUnavailable(
+            f"Auxiliary {task}: streaming is not allowed for a local-only task")
     try:
         return _open(aux, req.client, req.kwargs, req, task)
     except Exception as exc:  # health: allow BLE001 -- classified below, re-raised unless a credential rung re-opens it

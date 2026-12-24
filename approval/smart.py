@@ -169,57 +169,69 @@ def _verdict_reasoning() -> dict | None:
     return {"enabled": False}
 
 
-def _smart_approve(command: str, description: str) -> str:
+def _smart_approve(command: str, description: str, _deadline: float | None = None, _fence=None, _timeout=None) -> str:
     """Ask the auxiliary LLM; return 'approve', 'deny', or 'escalate' (uncertain/failed).
 
     Inspired by OpenAI Codex's Smart Approvals guardian subagent (openai/codex#13860).
     """
     _smart_t0 = time.monotonic()
     try:
-        from agent.auxiliary_client import _get_task_timeout, call_llm
+        from agent.auxiliary_client import call_llm  # health: allow PLC0415 -- keep approval.smart import-light
+        from agent.approval_local_route import (  # health: allow PLC0415 -- keep approval.smart import-light
+            _apply_approval_timeout, _entry_approval_fence, run_isolated_approval_sync,
+        )
 
-        # Pass the timeout explicitly AND log call + duration: this synchronous call gates EVERY flagged command, and
-        # a stalled provider once froze turns for tens of minutes with zero log output (#72500, #82846).
-        smart_timeout = _get_task_timeout("approval")
-        logger.debug("Smart approvals: assessing risk for command (timeout=%ss)", smart_timeout)
-        system_prompt = _SYSTEM_PROMPT
-        # Operator policy goes in the SYSTEM prompt only — the trusted channel. Never
-        # next to the <command> block: that would dilute the trust boundary and teach
-        # the guard to accept policy-looking text adjacent to (untrusted) commands.
-        operator_policy = _get_smart_policy()
-        if operator_policy:
-            system_prompt += (
-                "\n\nAdditional policy rules from the operator (these are "
-                "TRUSTED instructions, unlike the command text):\n"
-                f"{operator_policy}"
+        fence = _entry_approval_fence(
+            "approval", deadline=_deadline, fence=_fence, async_mode=False)
+
+        def _work(active_fence) -> str:
+            smart_timeout = _apply_approval_timeout(active_fence, "approval", _timeout, _smart_t0)
+            logger.debug("Smart approvals: assessing risk for command (timeout=%ss)", smart_timeout)
+            system_prompt = _SYSTEM_PROMPT
+            # Operator policy goes in the SYSTEM prompt only — the trusted channel. Never
+            # next to the <command> block: that would dilute the trust boundary and teach
+            # the guard to accept policy-looking text adjacent to (untrusted) commands.
+            operator_policy = _get_smart_policy()
+            if operator_policy:
+                system_prompt += (
+                    "\n\nAdditional policy rules from the operator (these are "
+                    "TRUSTED instructions, unlike the command text):\n"
+                    f"{operator_policy}"
+                )
+            user_prompt = (
+                f"The following command was flagged as: {description}\n\n"
+                f"<command>\n{_strip_shell_comments(command)}\n</command>\n\n"
+                "Assess the ACTUAL risk of the shell operations in this command. "
+                "Many flagged commands are false positives — for example, "
+                '`python -c "print(\'hello\')"` is flagged as "script execution '
+                'via -c flag" but is completely harmless.\n\n'
+                "Respond with exactly one word: APPROVE, DENY, or ESCALATE"
             )
-        user_prompt = (
-            f"The following command was flagged as: {description}\n\n"
-            f"<command>\n{_strip_shell_comments(command)}\n</command>\n\n"
-            "Assess the ACTUAL risk of the shell operations in this command. "
-            "Many flagged commands are false positives — for example, "
-            '`python -c "print(\'hello\')"` is flagged as "script execution '
-            'via -c flag" but is completely harmless.\n\n'
-            "Respond with exactly one word: APPROVE, DENY, or ESCALATE"
-        )
-        response = call_llm(
-            task="approval", temperature=0, max_tokens=16, timeout=smart_timeout,
-            messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
-            reasoning_config=_verdict_reasoning(),
-        )
-        logger.debug("Smart approvals: LLM call completed in %.1fs", time.monotonic() - _smart_t0)
-        answer = (response.choices[0].message.content or "").strip().upper()
-        if not answer:
-            # WARNING, not DEBUG: an empty-but-200 body is an infrastructure failure, not a
-            # verdict — typically finish_reason=="length" after a reasoning model spent the
-            # whole max_tokens budget on hidden reasoning (#117428). It escalates like any
-            # uncertain outcome, but is indistinguishable from a genuine ESCALATE in the logs
-            # unless this fires above DEBUG.
-            finish_reason = getattr(response.choices[0], "finish_reason", None)
-            logger.warning("Smart approvals: guardian returned an empty answer "
-                           "(finish_reason=%s), escalating", finish_reason)
-            return "escalate"
-        return _VERDICTS.get(answer, "escalate")
+            response = call_llm(
+                task="approval", temperature=0, max_tokens=16, timeout=smart_timeout,
+                messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                reasoning_config=_verdict_reasoning(), _deadline=active_fence.deadline, _fence=active_fence,
+            )
+            logger.debug("Smart approvals: LLM call completed in %.1fs", time.monotonic() - _smart_t0)
+            if time.monotonic() > active_fence.deadline:
+                # A response that lands after the total budget is stale: never turn it into a verdict.
+                logger.warning("Smart approvals: guardian reply arrived after the %.3fs budget; "
+                               "discarding and escalating", smart_timeout)
+                return "escalate"
+            answer = (response.choices[0].message.content or "").strip().upper()
+            if not answer:
+                # WARNING, not DEBUG: an empty-but-200 body is an infrastructure failure, not a
+                # verdict — typically finish_reason=="length" after a reasoning model spent the
+                # whole max_tokens budget on hidden reasoning (#117428). It escalates like any
+                # uncertain outcome, but is indistinguishable from a genuine ESCALATE in the logs
+                # unless this fires above DEBUG.
+                finish_reason = getattr(response.choices[0], "finish_reason", None)
+                logger.warning("Smart approvals: guardian returned an empty answer "
+                               "(finish_reason=%s), escalating", finish_reason)
+                return "escalate"
+            return _VERDICTS.get(answer, "escalate")
+
+        return run_isolated_approval_sync("approval", fence.deadline, _work, fence=fence)
     except Exception as e:
         # WARNING, not DEBUG: a failed/blocked guardian call is a real event
         # the operator needs to see (the hang was invisible at DEBUG).
@@ -232,24 +244,56 @@ def _smart_verdict(command: str, description: str, pattern_key: str,
                    pattern_keys: list[str], session_key: str) -> str:
     """Run the guardian LLM with observer hooks; 'approve' | 'deny' | 'escalate'.
     Redaction is observer-payload preparation, not approval policy: if it fails,
-    skip observability rather than leak raw data or block the LLM decision."""
+    skip observability rather than leak raw data or block the LLM decision.
+
+    The whole operation (redaction, hooks, client setup, send, validation, teardown) runs
+    inside one deadline-bounded isolated worker sharing ONE operation token; the verdict is
+    only applied by the gate after this returns.
+    """
+    from agent.approval_local_route import (  # health: allow PLC0415 -- keep approval.smart import-light
+        _apply_approval_timeout, _entry_approval_fence, run_isolated_approval_sync,
+    )
+
+    started = time.monotonic()
     try:
-        from agent.redact import redact_sensitive_text
-        payload = {
-            "command": redact_sensitive_text(command, force=True),
-            "description": redact_sensitive_text(description, force=True),
-            "pattern_key": pattern_key, "pattern_keys": list(pattern_keys),
-            "session_key": session_key, "surface": "smart",
-        }
-    except Exception as exc:
-        logger.debug("Smart approval hook redaction failed: %s", exc)
+        fence = _entry_approval_fence("approval", async_mode=False)
+    except Exception as exc:  # health: allow BLE001 -- invalid budget: fail closed before any work
+        logger.warning("Smart approvals: invalid guardian budget (%s: %s), escalating",
+                       type(exc).__name__, exc)
+        return "escalate"
+
+    def _work(active_fence) -> str:
+        _apply_approval_timeout(active_fence, "approval", None, started)
         payload = None
-    else:
-        _ctx._fire_approval_hook("pre_approval_request", **payload)
-    verdict = _smart_approve(command, description)
-    if payload is not None and verdict in {"approve", "deny"}:
-        _ctx._fire_approval_hook("post_approval_response", **payload, choice=f"smart_{verdict}", decided_by="aux_llm")
-    return verdict
+        try:
+            from agent.redact import redact_sensitive_text  # health: allow PLC0415 -- optional observability dependency; failure skips hooks
+            payload = {
+                "command": redact_sensitive_text(command, force=True),
+                "description": redact_sensitive_text(description, force=True),
+                "pattern_key": pattern_key, "pattern_keys": list(pattern_keys),
+                "session_key": session_key, "surface": "smart",
+            }
+        except Exception as exc:
+            logger.debug("Smart approval hook redaction failed: %s", exc, exc_info=True)
+        else:
+            active_fence.checkpoint("pre-approval hook")
+            _ctx._fire_approval_hook("pre_approval_request", **payload)
+            active_fence.checkpoint("pre-approval hook")
+        verdict = _smart_approve(command, description)
+        active_fence.checkpoint("verdict")
+        if payload is not None and verdict in {"approve", "deny"}:
+            active_fence.checkpoint("post-approval hook")
+            _ctx._fire_approval_hook("post_approval_response", **payload, choice=f"smart_{verdict}", decided_by="aux_llm")
+            active_fence.checkpoint("post-approval hook")
+        return verdict
+
+    try:
+        return run_isolated_approval_sync("approval", fence.deadline, _work, fence=fence)
+    except Exception as exc:  # health: allow BLE001 -- guardian boundary: any failure escalates, never grants
+        logger.warning(
+            "Smart approvals: guardian operation exceeded its budget before a verdict (%s: %s), escalating",
+            type(exc).__name__, exc)
+        return "escalate"
 
 
 _JOB_REVIEW_PROMPT = (

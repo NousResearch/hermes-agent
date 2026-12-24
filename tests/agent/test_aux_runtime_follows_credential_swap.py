@@ -1,10 +1,10 @@
 """Same-turn auxiliary calls follow a credential-pool swap of the main agent.
 
 The turn publishes the main runtime (``set_runtime_main``) once, at turn start, and ``auto``
-auxiliary calls (smart approval, goal judge, plugin ``ctx.llm``) pin that runtime's key. When a
-401 mid-turn makes the main loop refresh its pooled Anthropic OAuth login, the refresh revokes the
-old access token and ``_swap_credential`` moves the agent to the new one. The published runtime
-kept the old token, so for the rest of the turn every approval call sent a revoked token, matched
+auxiliary calls (goal judge, plugin ``ctx.llm``, titles) pin that runtime's key. When a
+401 mid-turn makes the main loop refresh its pooled Anthropic OAuth login, the refresh revokes
+the old access token and ``_swap_credential`` moves the agent to the new one. The published runtime
+kept the old token, so for the rest of the turn every auxiliary call sent a revoked token, matched
 no pool entry, retried with the same pinned token and escalated to a human.
 
 Real ``AIAgent``, real ``recover_auth_failure`` and the real auxiliary ladder, against a temp auth
@@ -111,8 +111,8 @@ def test_approval_after_main_pool_refresh_sends_the_new_token(agent, pool, monke
                 api_key_hint=OLD, credential_id="seat", rotate_and_swap=lambda *_a: False)
         assert recovered is True and agent.api_key == NEW
 
-        # The same turn's smart-approval call (auxiliary task "approval" on auto -> main provider).
-        response = aux.call_llm(task="approval", messages=[{"role": "user", "content": "rm -rf build/"}])
+        # The same turn's auxiliary call on auto -> main provider (approval is local-only and never auto-routes).
+        response = aux.call_llm(task="title_generation", messages=[{"role": "user", "content": "rm -rf build/"}])
     finally:
         aux.clear_runtime_main()
         aux.shutdown_cached_clients()

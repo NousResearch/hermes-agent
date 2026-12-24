@@ -126,7 +126,7 @@ def test_async_out_of_turn_call_binds_the_explicit_main_runtime_session(monkeypa
     captured = {}
     _route_to_fake_opencode_client(monkeypatch, captured, async_mode=True)
 
-    asyncio.run(aux.async_call_llm(task="approval", main_runtime=_OPENCODE_RUNTIME, messages=_MSGS))
+    asyncio.run(aux.async_call_llm(task="title_generation", main_runtime=_OPENCODE_RUNTIME, messages=_MSGS))
 
     assert captured["extra_headers"]["x-opencode-session"] == "sess-affinity-1"
     assert aux._RUNTIME_MAIN_CONTEXT.get() is None

@@ -133,6 +133,13 @@ def set_interrupt(active: bool, thread_id: int | None = None, *, reason: str | N
             active, tid, threading.current_thread().ident, _snapshot)
 
 
+@contextlib.contextmanager
+def interrupt_admission(*thread_ids: int | None):
+    """Serialize a short, non-blocking commitment with set_interrupt. No I/O inside."""
+    with _lock:
+        yield not _interrupted_threads.isdisjoint(thread_ids)
+
+
 def is_interrupted() -> bool:
     return is_thread_interrupted(threading.current_thread().ident) or is_thread_interrupted(acting_for_tid.get())
 

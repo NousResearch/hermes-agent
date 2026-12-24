@@ -496,6 +496,12 @@
   padding-block: 0;
 }
 
+/* The buttons fill that gap edge to edge and the message root is `overflow: hidden`, so an outset
+   focus ring lost its bottom side, and its right side on the last button. */
+:root[data-shell='portal'] [data-slot='aui_msg-footer'] {
+  --portal-focus-ring-offset: var(--portal-focus-ring-inset);
+}
+
 /* ── Branched chat fork boundary marker (Figma 3159:10935) ─────────────── */
 
 :root[data-shell='portal'] [data-slot='aui_message-group']:has(+ [data-slot='branch-fork-marker']) {

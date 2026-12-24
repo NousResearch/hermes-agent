@@ -25,6 +25,7 @@ import spinners from 'unicode-animations'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { __resetActivityClockForTests } from '@/lib/shared-activity-clock'
 
 import { GLYPH_SPINNER_FRAME_HEIGHT, GlyphSpinner } from './glyph-spinner'
 
@@ -44,9 +45,13 @@ function strip(): HTMLElement {
 describe('GlyphSpinner', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'))
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    __resetActivityClockForTests()
   })
 
   afterEach(() => {
+    __resetActivityClockForTests()
     vi.clearAllTimers()
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -71,7 +76,28 @@ describe('GlyphSpinner', () => {
     expect(style.getPropertyValue('--glyph-spinner-duration')).toBe(`${BRAILLE.frames.length * BRAILLE.interval}ms`)
   })
 
-  it('creates no timer and no update-phase React commit', () => {
+  it('drives strips with synced compositor WAAPI at exact cadence, zero timers, and zero update-phase React commits', () => {
+    const created: Array<{
+      cancel: ReturnType<typeof vi.fn>
+      keyframes: Keyframe[]
+      options: KeyframeAnimationOptions
+      startTime: unknown
+    }> = []
+    const origAnimate = window.HTMLElement.prototype.animate
+    const origTimeline = Object.getOwnPropertyDescriptor(window.document, 'timeline')
+    Object.defineProperty(window.document, 'timeline', { configurable: true, value: { currentTime: 500 } })
+    window.HTMLElement.prototype.animate = vi.fn(function (this: HTMLElement, keyframes, options) {
+      const rec = {
+        cancel: vi.fn(),
+        keyframes: keyframes as Keyframe[],
+        options: options as KeyframeAnimationOptions,
+        startTime: null as unknown
+      }
+      created.push(rec)
+
+      return rec as unknown as Animation
+    })
+
     let updateCommits = 0
 
     const onRender: ProfilerOnRenderCallback = (_id, phase) => {
@@ -80,19 +106,48 @@ describe('GlyphSpinner', () => {
       }
     }
 
-    render(
-      <Profiler id="glyph-spinner" onRender={onRender}>
-        <GlyphSpinner spinner="braille" />
-      </Profiler>
-    )
+    try {
+      const { container, unmount } = render(
+        <Profiler id="glyph-spinner" onRender={onRender}>
+          <GlyphSpinner spinner="braille" />
+          <GlyphSpinner ariaLabel="Loading second" spinner="braille" />
+        </Profiler>
+      )
 
-    // The whole point: the ticker is gone, so nothing is scheduled at all.
-    expect(vi.getTimerCount()).toBe(0)
+      expect(vi.getTimerCount()).toBe(0)
+      const strips = Array.from(container.querySelectorAll<HTMLElement>('.glyph-spinner__strip'))
 
-    vi.advanceTimersByTime(5_000)
+      expect(strips[0]?.getAttribute('data-animating')).toBe('true')
+      expect(created).toHaveLength(2)
+      expect(created[0]?.keyframes).toEqual([
+        { transform: 'translateY(0)' },
+        { transform: `translateY(${-1.5 * BRAILLE.frames.length}em)` }
+      ])
+      expect(created[0]?.options).toEqual({
+        duration: BRAILLE.frames.length * BRAILLE.interval,
+        easing: `steps(${BRAILLE.frames.length})`,
+        iterations: Number.POSITIVE_INFINITY
+      })
+      expect(created[0]?.startTime).toBe(0)
+      expect(created[1]?.startTime).toBe(0)
 
-    expect(vi.getTimerCount()).toBe(0)
-    expect(updateCommits).toBe(0)
+      vi.advanceTimersByTime(5_000)
+
+      expect(vi.getTimerCount()).toBe(0)
+      expect(updateCommits).toBe(0)
+
+      unmount()
+      expect(created[0]?.cancel).toHaveBeenCalledTimes(1)
+      expect(created[1]?.cancel).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      window.HTMLElement.prototype.animate = origAnimate
+      if (origTimeline) {
+        Object.defineProperty(window.document, 'timeline', origTimeline)
+      } else {
+        delete (window.document as unknown as { timeline?: unknown }).timeline
+      }
+    }
   })
 
   it('pauses while its kept-alive pane is hidden, and resumes when shown', () => {

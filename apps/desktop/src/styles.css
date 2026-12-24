@@ -89,7 +89,6 @@
     .pet-wobble,
     .progress-slide,
     .kanban-arc,
-    .glyph-spinner__strip,
     .decode-cursor-blink
   ),
 :root[data-renderer-animations-paused] .arc-border::before,

@@ -1,12 +1,17 @@
 """Coalesce concurrent synchronous HTTP reads before threadpool admission."""
 import asyncio
 import inspect
-from functools import partial, wraps
+from functools import wraps
+from threading import Lock
 from weakref import WeakKeyDictionary
 from typing import get_type_hints
 
 from anyio.to_thread import run_sync
 from hermes_constants import get_hermes_home
+
+# Enough parallel slots for concurrent filters (and the other coalesced reads)
+# while still bounding how many workers a poll burst can tie up in the threadpool.
+_MAX_CONCURRENT_READS = 8
 
 
 def _freeze(value):
@@ -19,11 +24,37 @@ def _freeze(value):
     return (type(value), value)
 
 
+class _Flight:
+    """One in-flight read, shared by every caller awaiting the same key."""
+
+    __slots__ = ("abandoned", "guard", "started", "task", "waiters")
+
+    def __init__(self):
+        self.task: asyncio.Task
+        self.waiters = 0
+        self.started = False
+        self.guard = Lock()
+        self.abandoned = False
+
+
+class _LoopReads:
+    """Per-event-loop in-flight reads and the bounded threadpool admission gate."""
+
+    __slots__ = ("admission", "pending")
+
+    def __init__(self):
+        self.pending = {}
+        self.admission = asyncio.Semaphore(_MAX_CONCURRENT_READS)
+
+
 def coalesced_read(func, *, thread_runner=run_sync):
     """Return an async, in-flight-only wrapper around a synchronous read.
 
-    One worker per decorated function/event loop; identical home + bound
-    arguments share its result. Arguments must be hashable or built-in
+    Identical home + bound arguments share one in-flight result per decorated
+    function and event loop. Distinct keys run concurrently up to a small
+    per-loop admission bound, so one slow filter does not serialize unrelated
+    reads and a poll burst still cannot occupy the threadpool without limit.
+    Nothing is cached after completion. Arguments must be hashable or built-in
     containers of hashable values and must not be mutated during the read.
     A custom async thread_runner must await the supplied zero-argument callable
     through a context-preserving threadpool, not abandon running work.
@@ -43,23 +74,52 @@ def coalesced_read(func, *, thread_runner=run_sync):
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         key = (str(get_hermes_home()), _freeze(bound.arguments))
-        pending, admission = states.setdefault(loop, ({}, asyncio.Semaphore(1)))
-        task = pending.get(key)
-        if task is None:
+        state = states.get(loop)
+        if state is None:
+            state = _LoopReads()
+            states[loop] = state
+        flight = state.pending.get(key)
+        if flight is None or flight.task.done():
+            flight = _Flight()
+
+            def read_if_needed():
+                # The pool can queue work after our own admission gate opens.
+                with flight.guard:
+                    if flight.abandoned:
+                        return None
+                    flight.started = True
+                return func(*args, **kwargs)
+
             async def execute():
                 try:
-                    async with admission:
-                        return await thread_runner(partial(func, *args, **kwargs))
+                    async with state.admission:
+                        return await thread_runner(read_if_needed)
                 finally:
-                    pending.pop(key, None)
-                    if not pending:
+                    if state.pending.get(key) is flight:
+                        state.pending.pop(key, None)
+                    if not state.pending and states.get(loop) is state:
                         states.pop(loop, None)
+
             task = loop.create_task(execute())
-            pending[key] = task
+            flight.task = task
+            state.pending[key] = flight
             # Observe failures even if every HTTP caller has disconnected.
             task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
-        # A disconnected caller must not release admission for a live worker.
-        return await asyncio.shield(task)
+        flight.waiters += 1
+        try:
+            # A disconnected caller must not release admission for a live worker.
+            return await asyncio.shield(flight.task)
+        finally:
+            flight.waiters -= 1
+            if flight.waiters == 0 and not flight.task.done():
+                with flight.guard:
+                    flight.abandoned = not flight.started
+                if flight.abandoned:
+                    if state.pending.get(key) is flight:
+                        state.pending.pop(key, None)
+                    flight.task.cancel()
+                    if not state.pending and states.get(loop) is state:
+                        states.pop(loop, None)
 
     wrapped.__signature__ = signature
     wrapped.__annotations__ = hints

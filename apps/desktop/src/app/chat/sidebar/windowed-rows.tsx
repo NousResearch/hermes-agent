@@ -221,16 +221,13 @@ function observeScrollTop<T extends Element>(
     return
   }
 
-  let lastOffset = scroller.scrollTop
-  cb(lastOffset, false)
+  cb(scroller.scrollTop, false)
 
   return observeElementOffset(instance, (offset, isScrolling) => {
-    // The scroll-end timer can read 0 after the sidebar loses its layout box.
-    if (offset !== 0 || scroller.getClientRects().length > 0) {
-      lastOffset = offset
-    }
+    // The scroll-end timer reads 0 when the sidebar hides right after a scroll: keep the last offset.
+    const hidden = offset === 0 && scroller.getClientRects().length === 0
 
-    cb(lastOffset, isScrolling)
+    cb(hidden ? (instance.scrollOffset ?? 0) : offset, isScrolling)
   })
 }
 

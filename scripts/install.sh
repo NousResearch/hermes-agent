@@ -665,14 +665,43 @@ stage_prerequisites() {
         done
         [ -n "$_stdcxx" ] || fail "musl host: the Node.js runtime needs the system libstdc++. Install it (Alpine: apk add libstdc++, Void: xbps-install libstdc++) and re-run." libstdcxx_missing
     fi
-    # glibc Node links libatomic.so.1, absent on minimal Debian/RHEL hosts. PM
-    # installs the distro package with `sudo -n` under its install lock, so
-    # cache sudo credentials now, while the terminal can answer the prompt.
-    if [ "$NON_INTERACTIVE" != true ] && [[ "$_target" == linux-* && "$_target" != *-musl ]] \
-        && [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1 && has_terminal \
+    # glibc Node links libatomic.so.1, absent on minimal Debian/RHEL hosts,
+    # containers, CI images and LXCs. PM can repair it under its install lock
+    # with `sudo -n`, but a headless or non-interactive run has no terminal to
+    # answer a prompt and no way to obtain root. Detect that here, before the
+    # first multi-megabyte download, and either install the package or stop
+    # with the exact command instead of failing later inside `pm install`.
+    if [[ "$_target" == linux-* && "$_target" != *-musl ]] \
         && ! { ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null; } | grep -q 'libatomic\.so\.1'; then
-        log "Node.js needs libatomic.so.1; sudo may ask for your password to install it"
-        sudo -v </dev/tty || log_warn "sudo failed; if Node.js fails, install libatomic (Debian/Ubuntu: libatomic1) and re-run"
+        local _libatomic_cmd="" _candidate _mgr
+        for _candidate in \
+            "apt-get install -y libatomic1" \
+            "dnf install -y libatomic" \
+            "yum install -y libatomic" \
+            "zypper --non-interactive install libatomic1" \
+            "pacman -S --needed --noconfirm gcc-libs" \
+            "apk add libatomic"; do
+            _mgr="${_candidate%% *}"
+            if command -v "$_mgr" >/dev/null 2>&1; then _libatomic_cmd="$_candidate"; break; fi
+        done
+        if [ -z "$_libatomic_cmd" ]; then
+            fail "Node.js needs libatomic.so.1 but no supported package manager was found. Install the libatomic package for your distribution and re-run." libatomic_missing
+        fi
+        if [ "$(id -u)" -eq 0 ]; then
+            log "Node.js needs libatomic.so.1; installing it ($_libatomic_cmd)"
+            sh -c "$_libatomic_cmd" >/dev/null 2>&1 \
+                || log_warn "could not install libatomic automatically; run as root: $_libatomic_cmd"
+        elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            log "Node.js needs libatomic.so.1; installing it with passwordless sudo"
+            sudo -n sh -c "$_libatomic_cmd" >/dev/null 2>&1 \
+                || log_warn "could not install libatomic automatically; run as root: $_libatomic_cmd"
+        elif [ "$NON_INTERACTIVE" != true ] && has_terminal; then
+            log "Node.js needs libatomic.so.1; sudo may ask for your password to install it"
+            sudo -v </dev/tty && sudo -n sh -c "$_libatomic_cmd" >/dev/null 2>&1 \
+                || log_warn "sudo failed; if Node.js fails, install libatomic ($_libatomic_cmd) and re-run"
+        else
+            fail "Node.js needs libatomic.so.1 and this non-interactive install cannot obtain root. Run as root once: $_libatomic_cmd - then re-run the installer." libatomic_missing
+        fi
     fi
     log_success "prerequisites ok (git, curl)"
 }

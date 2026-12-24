@@ -619,6 +619,50 @@ class TestRunningBrowserFollowsTheChoice:
         env.choose(real_profile_pin="Default")
         assert session._choice_changed(info)
 
+    def test_repair_before_cleanup_keeps_the_copy(self, env, monkeypatch):
+        data = env.store / "chrome" / "Default" / "site-data"
+        data.parent.mkdir(parents=True)
+        data.write_text("kept")
+        (env.store.parent / "config.yaml").write_text("browser: [")
+        cleanup = env.rp._consent_revoked
+
+        def repair_then_cleanup():
+            env.choose(real_profile_pin="Default")
+            return cleanup()
+
+        monkeypatch.setattr(env.rp, "_consent_revoked", repair_then_cleanup)
+        url, error = env.rp.real_profile_cdp()
+        assert data.is_file(), "the only readable config enabled the profile"
+        assert url is None and "Retry" in error
+
+    def test_a_file_emptied_after_the_switch_was_read_launches_nobody_else(self, env, monkeypatch):
+        env.choose(real_profile_pin="Profile 2")
+        env.rp.real_profile_cdp()
+
+        def emptied():  # asked between the switch and the choice
+            (env.store.parent / "config.yaml").write_text("")
+            return False
+
+        monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", emptied)
+        url, error = env.rp.real_profile_cdp()
+        assert url is None and "Retry" in error and len(env.launches) == 1
+        assert (env.store / "chrome@Profile 2" / "Default" / "Cookies").exists()
+
+    def test_a_copy_chosen_during_a_launch_is_not_deleted_after_it(self, env, monkeypatch):
+        env.choose(real_profile_pin="Default")
+        env.rp.real_profile_cdp()
+        real_launch = env.launcher.launch_chromium
+
+        def launch(*args, **kwargs):
+            launched = real_launch(*args, **kwargs)
+            env.choose(real_profile_pin="Default")
+            return launched
+
+        monkeypatch.setattr(env.launcher, "launch_chromium", launch)
+        env.choose(real_profile_pin="Profile 2")
+        env.rp.real_profile_cdp()
+        assert (env.store / "chrome@Default" / "Default" / "Cookies").exists()
+
     def test_broken_yaml_keeps_the_existing_copy(self, env):
         copy = env.store / "chrome" / "Default"
         copy.mkdir(parents=True)

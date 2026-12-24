@@ -624,7 +624,6 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
     _write_snapshot(copy_dir, source="Default", origin="https://alice.example/login", username="alice")
 
-    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Profile 2"))
 
     # Browser lifecycle state: a browser is running, attached to the old (alice) snapshot.
     state = {"running": True}
@@ -643,7 +642,8 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
         state["running"] = True
         return ("ws://relaunched", None)
 
-    monkeypatch.setattr("browser.session_cloud.use_real_profile", lambda: True)
+    monkeypatch.setattr("browser.session_cloud.browser_section",
+                        lambda: {"use_real_profile": True, "real_profile_pin": "Profile 2"})
     monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: False)
     monkeypatch.setattr("browser.launcher.get_browser", fake_get_browser)
     monkeypatch.setattr("browser.launcher.stop_browser", fake_stop_browser)

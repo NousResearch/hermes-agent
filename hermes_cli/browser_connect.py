@@ -423,7 +423,10 @@ def real_profile_choice() -> RealProfileChoice:
     """``browser.real_profile_browser`` and ``browser.real_profile_pin`` from ONE read of the config: Settings saves
     both together, and half of each save would name a profile nobody picked. Callers read it once and pass it on.
     Raises ``RealProfileSettingsUnreadable`` when the config can't be read."""
-    section = real_profile_settings()
+    return real_profile_choice_in(real_profile_settings())
+
+
+def real_profile_choice_in(section: dict) -> RealProfileChoice:
     browser, pin = (v.strip() if isinstance(v := section.get(key), str) else ""
                     for key in ("real_profile_browser", "real_profile_pin"))
     return browser.lower() or None, pin or None
@@ -440,16 +443,19 @@ def real_profile_settings() -> dict:
             "Retry, or fix the file.") from e
 
 
-def real_profile_switch_readable() -> bool:
-    """Whether an "off" really is what config.yaml says. Ordinary reads recover from a broken file, with nothing to go
-    by as an empty config; that must not delete the user's copies. An empty ``browser:`` section does mean off."""
+def confirmed_real_profile_settings() -> dict | None:
+    """The ``browser:`` section as config.yaml itself says it now ({} for an empty one), None when that can't be read.
+    Deleting copies goes by this: ordinary reads recover from a broken file, with nothing to go by as an empty config,
+    and an earlier read may be out of date."""
     from hermes_cli.config_effective import load_user_config_effective
     try:
         section = load_user_config_effective(fail_closed=True).get("browser")
     except Exception as e:  # health: allow BLE001 -- whatever the loader raised, the file could not be read
-        logger.debug("real-profile: config.yaml can't confirm the switch is off: %s", type(e).__name__)
-        return False
-    return section is None or isinstance(section, dict)
+        logger.debug("real-profile: config.yaml can't be confirmed: %s", type(e).__name__)
+        return None
+    if section is None:
+        return {}
+    return section if isinstance(section, dict) else None
 
 
 def _readable_dir(path: str | None) -> bool:

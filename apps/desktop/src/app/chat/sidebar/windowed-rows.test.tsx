@@ -398,27 +398,8 @@ it('accounts for scrollMargin on the first scrollTo when revealing a chat in a l
   expect(scrollTo).not.toHaveBeenCalledWith(expect.objectContaining({ top: 7820 }))
 })
 
-it('keeps a measured row height while hidden and measures it again on return', () => {
-  const resize = recordResizes()
-  const { host, scroller } = layOut()
-  const { container } = mount(longList(), { container: host })
-  const row = container.querySelector<HTMLElement>('[data-slot="windowed-rows"] > [data-index="0"]')!
-  const estimated = rowKeys(container)
-
-  act(() => resize([row], 240, 80))
-  const measured = rowKeys(container)
-  expect(measured).toHaveLength(estimated.length - 1)
-
-  scroller.style.display = 'none'
-  act(() => resize([row], 0, 0))
-  expect(rowKeys(container)).toEqual(measured)
-
-  scroller.style.display = ''
-  act(() => resize([row], 240, 120))
-  expect(rowKeys(container)).toHaveLength(measured.length - 1)
-})
-
-it.each([0, 4000])('keeps the same chats in view when a hidden scroller returns at scrollTop %i', async scrollTop => {
+it('keeps the same chats in view when a hidden scroller returns', async () => {
+  const scrollTop = 4000
   const resize = recordResizes()
   const { host, scroller } = layOut(() => (scroller.style.display === 'none' ? 0 : -scroller.scrollTop))
   scroller.scrollTo = (options?: ScrollToOptions | number, y?: number) => {

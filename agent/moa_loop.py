@@ -531,9 +531,14 @@ def _reference_context_length(slot: dict[str, Any], runtime: dict[str, Any], cac
     has_cache = isinstance(cache, dict)
     if has_cache and key in cache:
         return cache[key]
+    # A key_cmd / Entra ID credential is a token source: str() of it is its repr, which the probe would
+    # send verbatim as the bearer. Pass it through; the metadata probe mints it (materialize_probe_api_key).
+    api_key = runtime.get("api_key")
+    if not callable(api_key):
+        api_key = str(api_key or "")
     try:
         context_length = get_model_context_length(
-            model=model, base_url=str(runtime.get("base_url") or ""), api_key=str(runtime.get("api_key") or ""), provider=provider,
+            model=model, base_url=str(runtime.get("base_url") or ""), api_key=api_key, provider=provider,
         )
     except Exception:
         logger.debug("MoA reference context-length resolution failed for %s", _slot_label(slot))

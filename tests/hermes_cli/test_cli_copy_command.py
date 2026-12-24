@@ -94,10 +94,11 @@ def test_copy_native_first_when_local():
 
 def test_copy_scopes_copy_raw_code_block_and_executed_command():
     """/copy code N copies one fence's raw content (fence lines and other prose excluded) from the
-    latest response that has blocks; /copy cmd N copies a shell command the latest command-running
+    latest response that has blocks, not from a compaction summary; /copy cmd N copies a shell command the latest command-running
     turn executed, never one from an earlier turn or a non-shell tool, and never one the user denied or a
     guard blocked: those are skipped, and a turn with nothing else falls back to the turn before.
     The TUI reads the same verdict from the gateway's history row (``not_run``)."""
+    from session_rules.turns import SUMMARY_PREFIX
     from tools.terminal_tool import _error_json
     from tools.terminal_tool_guards import _blocked_json
     from tui_gateway import server
@@ -123,6 +124,7 @@ def test_copy_scopes_copy_raw_code_block_and_executed_command():
         {"role": "tool", "tool_call_id": "c1", "content": '{"output": "clean", "exit_code": 0}'},
         *refused("c2", "rm -rf a", content=_error_json("BLOCKED: user denied", status="blocked")),
         {"role": "assistant", "content": "Run:\n```bash\n  pip install x\n```\nthen\n~~~py\nprint(1)\n~~~\n```unclosed"},
+        {"role": "assistant", "content": f"{SUMMARY_PREFIX}\n```py\nfrom_summary\n```", "_compressed_summary": True},
         {"role": "assistant", "content": "done, no code here"},
         {"role": "user", "content": "clean up"},
         *refused("c3", "rm -rf b", content=_blocked_json("Blocked: lifecycle guard", "error")),

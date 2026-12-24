@@ -27,11 +27,13 @@ def _text(content: Any) -> str:
 
 def latest_code_blocks(history: list[dict]) -> list[dict]:
     """Closed fences of the newest assistant message that has at least one (unclosed = still
-    streaming or malformed, never copied)."""
+    streaming or malformed, never copied). A compaction summary is not the assistant's own text."""
+    from agent.compaction_display import project_compaction_message_for_display
     for msg in reversed(history):
         if msg.get("role") != "assistant":
             continue
-        fences = [f for f in parse_code_fences(_text(msg.get("content"))) if f["closed"]]
+        own = project_compaction_message_for_display(msg) or {}
+        fences = [f for f in parse_code_fences(_text(own.get("content"))) if f["closed"]]
         if fences:
             return fences
     return []

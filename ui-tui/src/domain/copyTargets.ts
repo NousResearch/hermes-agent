@@ -13,12 +13,13 @@ export interface CopyItem {
   text: string
 }
 
-/** Closed fences of the newest assistant message that has at least one. */
-export function latestCodeBlocks(messages: readonly { role: string; text: string }[]): CopyItem[] {
+/** Closed fences of the newest assistant message that has at least one. A
+ *  `diff` row is a file edit's automatic patch, not the assistant's text. */
+export function latestCodeBlocks(messages: readonly { kind?: string; role: string; text: string }[]): CopyItem[] {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!
 
-    if (msg.role !== 'assistant') {
+    if (msg.role !== 'assistant' || msg.kind === 'diff') {
       continue
     }
 

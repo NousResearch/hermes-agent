@@ -38,6 +38,7 @@ from agent.skill_utils import (
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools import skill_ledger, skill_provenance, skill_usage
+from tools.builtin.files import fuzzy
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
@@ -623,9 +624,8 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     content = target.read_text(encoding="utf-8-sig")
 
     # Use the same fuzzy matching engine as the file patch tool.
-    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     correction_notes = []
-    new_content, match_count, _strategy, match_error = fuzzy_find_and_replace(
+    new_content, match_count, _strategy, match_error = fuzzy.fuzzy_find_and_replace(
         content, old_string, new_string, replace_all, correction_notes=correction_notes)
     if match_error:
         with suppress(Exception):
@@ -642,6 +642,10 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         "success": True,
         "message": f"Patched {target_label} in skill '{name}' ({match_count} replacement{'s' if match_count > 1 else ''}).",
         "_change": {"old": _clip(old_string, 200, "…"), "new": _clip(new_string, 200, "…")}}
+    if _strategy in fuzzy.SIMILARITY_STRATEGIES:
+        correction_notes.append(
+            f"Non-exact match in {target_label}. Similar text was replaced. "
+            "Use skill_view to check the edited passage and the lines around it.")
     if correction_notes:
         result["note"] = "\n".join(correction_notes)
     # SKILL.md grows by patches, not by creates: surface findings on the patch that crosses a line

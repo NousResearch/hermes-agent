@@ -11,6 +11,9 @@ import { refreshToolMediaOwners } from '@/store/tool-media-owners'
  * answer, so a successful RPC envelope alone never means the chat got the change.
  */
 export interface McpReloadOutcome {
+  /** Preserve the owner's explicit acknowledgement; an RPC envelope is not completion. */
+  status: ReloadMcpResult['status'] | null
+  session: ReloadMcpResult['session']
   /** A turn was running or queued: the chat keeps its servers until the turn finishes and MCP reloads
    *  again, or until it is reopened. */
   deferred: boolean
@@ -35,6 +38,8 @@ export async function reloadMcp(
   refreshToolMediaOwners()
 
   return {
+    status: result?.status ?? null,
+    session: result?.session ?? null,
     deferred: result?.session === 'busy',
     sessionServers: result?.session_servers ?? null,
     unavailable: result?.unavailable ?? []

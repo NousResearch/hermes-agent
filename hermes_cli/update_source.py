@@ -168,6 +168,23 @@ def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
     return url
 
 
+def resolve_update_origin(git_cmd: list[str], root: Path, *, has_git: bool, run, read_origin, is_fork) -> bool:
+    """Apply ``updates.repo_url`` and announce the source; True when the fork-to-official sync applies.
+
+    A configured repository is authoritative: origin follows it and the upstream sync is skipped, so
+    nothing else is pulled in. The callables are the updater's own helpers.
+    """
+    configured = apply_configured_origin(git_cmd, root, run=run) if has_git else None
+    origin_url = read_origin(git_cmd, root)
+    if not is_fork(origin_url):
+        return False
+    print("⚠ Updating from fork:" if configured is None
+          else "→ Updating from the configured source (updates.repo_url):")
+    print(f"  {origin_url}")
+    print()
+    return configured is None
+
+
 def configured_branch(config: Optional[dict] = None, home: Optional[Path] = None) -> str | None:
     """Read a short branch name, never an option, revision expression or refspec."""
     name = _updates_section(config, home).get("branch")

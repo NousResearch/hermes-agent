@@ -30,6 +30,8 @@ def endpoint():
                 self.wfile.write(b"not-json-private-canary")
                 return
             answer = "reply:" + text + "\x1b[2J"
+            if text == "invisible":
+                answer = "\u200b\u200d"
             self.wfile.write(json.dumps({"choices": [{"message": {"content": answer}}]}).encode())
 
         def log_message(self, *args):
@@ -48,10 +50,10 @@ def endpoint():
 def _run(home, port, lines, *args):
     env = dict(os.environ, HOME=str(home), HERMES_HOME=str(home / "profile"),
                HTTP_PROXY="http://127.0.0.1:1", NO_PROXY="", OPENAI_API_KEY="not-for-local-use",
-               PYTHONDONTWRITEBYTECODE="1")
+               PYTHONDONTWRITEBYTECODE="1", PYTHONIOENCODING="utf-8:surrogateescape")
     return subprocess.run(
         [sys.executable, "-m", "hermes_cli.main", "temp", "--port", str(port), "--model", "fixture", *args],
-        cwd=Path(__file__).resolve().parents[2], env=env, input=lines, text=True,
+        cwd=Path(__file__).resolve().parents[2], env=env, input=lines, text=isinstance(lines, str),
         capture_output=True, timeout=30, check=False,
     )
 
@@ -61,6 +63,7 @@ def test_history_controls_and_restart(tmp_path, endpoint):
     result = _run(tmp_path, port, "canary-71\nsecond\n/undo\n/once aside\nthird\n/status\n/clear\nclean\n/exit\nignored\n")
     assert result.returncode == 0, result.stderr
     assert "reply:canary-71" in result.stdout and "\x1b" not in result.stdout
+    assert "[2J" not in result.stdout and not (tmp_path / "profile").exists()
     assert "2 turns" in result.stderr
     assert _run(tmp_path, port, "fresh\n").returncode == 0
     assert [[m["content"] for m in data["messages"]] for _, _, data in calls] == [
@@ -112,3 +115,37 @@ def test_invalid_limits_do_not_send(tmp_path, endpoint):
     port, calls = endpoint
     result = _run(tmp_path, port, "never sent\n", "--keep", "-1")
     assert result.returncode != 0 and not calls
+
+
+def test_import_is_not_a_command(tmp_path):
+    result = subprocess.run(
+        [sys.executable, "-c", "import hermes_cli.main; print('imported')", "temp"],
+        cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True, timeout=30, check=False,
+        env=dict(os.environ, HOME=str(tmp_path), HERMES_HOME=str(tmp_path / "profile")),
+    )
+    assert result.returncode == 0 and "imported" in result.stdout, result.stderr
+
+
+def test_invisible_reply_is_not_retained(tmp_path, endpoint):
+    port, calls = endpoint
+    result = _run(tmp_path, port, "invisible\n👨‍👩‍👧\n")
+    assert result.returncode == 1 and "No text returned" in result.stderr
+    assert calls[1][2]["messages"] == [{"role": "user", "content": "👨‍👩‍👧"}]
+    assert result.stdout == "reply:👨‍👩‍👧\n"
+
+
+def test_bad_input_is_not_transmitted(tmp_path, endpoint):
+    port, calls = endpoint
+    result = _run(tmp_path, port, b"sensitive\xff\n")
+    assert result.returncode == 1 and not calls
+    assert b"UTF-8" in result.stderr and b"Traceback" not in result.stderr
+    assert b"sensitive" not in result.stdout + result.stderr
+
+
+def test_once_accepts_tabs(tmp_path, endpoint):
+    port, calls = endpoint
+    result = _run(tmp_path, port, "first\n/once\taside\nlast\n")
+    assert result.returncode == 0
+    assert [[m["content"] for m in data["messages"]] for _, _, data in calls] == [
+        ["first"], ["aside"], ["first", "reply:first", "last"],
+    ]

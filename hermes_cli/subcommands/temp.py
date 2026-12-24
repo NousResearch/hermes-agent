@@ -22,7 +22,7 @@ def _options(parser):
 
 
 def register(subparsers):
-    parser = subparsers.add_parser("temp", help=_DESCRIPTION, description=_DESCRIPTION)
+    parser = subparsers.add_parser("temp", help=_DESCRIPTION, description=_DESCRIPTION, allow_abbrev=False)
     _options(parser)
     # Only the early entrypoint can guarantee that plugins were not loaded.
     parser.set_defaults(func=lambda _: parser.error("Use hermes temp directly, without global flags."))
@@ -47,10 +47,11 @@ def _ask(port: int, model: str, messages: list[dict[str, str]]) -> str:
     except (ValueError, KeyError, IndexError, TypeError, RecursionError):
         raise ValueError("Invalid reply") from None
     content = sanitize_display_text(content) if isinstance(content, str) else ""
-    if not content.strip():
+    # Keep joiners in multilingual text and emoji, but reject invisible-only replies.
+    cleaned = "".join(c for c in content if c.isprintable() or c in "\n\t\u200c\u200d")
+    if not any(c.isprintable() and not c.isspace() for c in cleaned):
         raise ValueError("No text returned")
-    # Model text is not terminal control input.
-    return "".join(c for c in content if c.isprintable() or c in "\n\t")
+    return cleaned
 
 
 def _read_line(hidden: bool) -> str:
@@ -79,7 +80,14 @@ def _chat(args) -> int:
           + _HELP, file=sys.stderr)
     failed = False
     while True:
-        line = _read_line(args.hidden)
+        try:
+            line = _read_line(args.hidden)
+            line.encode("utf-8")  # Reject surrogate-escaped bytes before JSON can forward them.
+        except (UnicodeDecodeError, UnicodeEncodeError):
+            print("Input must be valid UTF-8.", file=sys.stderr)
+            return 1
+        if not line and sys.stdin.isatty():
+            print(file=sys.stderr)
         if not line or line.strip() == "/exit":
             return int(failed)
         text = line.strip()
@@ -97,7 +105,7 @@ def _chat(args) -> int:
         if text == "/status":
             print(f"{len(history)} turns retained (limit {args.keep}).", file=sys.stderr)
             continue
-        once = text.startswith("/once ")
+        once = len(text) > 5 and text.startswith("/once") and text[5].isspace()
         if once:
             text = text[6:].strip()
         elif text.startswith("//"):
@@ -138,4 +146,6 @@ def main(argv: list[str]) -> int:
     try:
         return _chat(args)
     except KeyboardInterrupt:
+        if sys.stdin.isatty():
+            print(file=sys.stderr)
         return 130

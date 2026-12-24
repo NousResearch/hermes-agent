@@ -48,7 +48,9 @@ import itertools
 
 _startup_fast.normalize_hermes_home_env()  # Expand quoted ~/ and $VAR before the first reader.
 # Keep temporary prompts out of session, logging and plugin startup.
-if sys.argv[1:2] == ["temp"]:
+if sys.argv[1:2] == ["temp"] and (
+    __name__ == "__main__" or os.path.basename(sys.argv[0]).lower() in {"hermes", "hermes.exe", "hermes-script.py"}
+):
     from hermes_cli.subcommands.temp import main as _temp_main
     raise SystemExit(_temp_main(sys.argv[2:]))
 

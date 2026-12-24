@@ -11,6 +11,7 @@ from gateway import session_queue_hold
 from gateway.config import Platform
 from gateway.session_completion_notes import _NOTED_PRODUCERS, _producer
 from gateway.session_operator import check_local_input, is_viewer_input
+from gateway.session_viewer_close import watched
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor
 
@@ -26,7 +27,7 @@ def _viewer_key(row):
             or display.get('reply_to')):
         return None
     cli = payload.get('cli_turn_v1', {})
-    if 'model_override' in cli:
+    if 'model_override' in cli or cli.get('observe_computer'):
         return None
     return (row['principal_id'], payload.get('local_operator_v1'), payload.get('surface_v1'),
             cli.get('turn_author'), cli.get('clarify_batch'))
@@ -54,7 +55,7 @@ def _kind(live, row):
             return None
         # A transcript-only note has no turn to batch. Keep its own identity and never
         # let an unrelated process exit turn a watch notice into an unattended wake.
-        if (live.source.platform == Platform.LOCAL and not live.subscribers
+        if (live.source.platform == Platform.LOCAL and not watched(live)
                 and not (descriptor.get('resumes_parent') or descriptor.get('wakes_parent'))):
             return None
         return 'result', (row['principal_id'], descriptor.get('turn_author'),
@@ -94,7 +95,7 @@ async def ready_batch(authority, ref, live, pending):
             # A native reply needs its own delivery envelope. Closing a chat also
             # makes results notes; a disconnected viewer alone does not.
             from gateway.session_completion_notes import _closed_by_user
-            if live.source.platform != Platform.LOCAL or (not live.subscribers and _closed_by_user(authority, ref.session_id)):
+            if live.source.platform != Platform.LOCAL or (not watched(live) and _closed_by_user(authority, ref.session_id)):
                 break
         if keys.setdefault(name, key) != key:
             break
@@ -154,6 +155,10 @@ def compile_claim(claim, batch):
             merged['display_text'] = f"{len(merged['identities'])} background results"
         if any(d.get('notification_category') != 'diagnostic' for d in descriptors):
             merged.pop('notification_category', None)
+        from session_rules.display_kinds import NOTICE_PRODUCERS, identity_producer
+        if not all(d.get('presentation', 'notice' if identity_producer(d['identity']) in NOTICE_PRODUCERS
+                         else 'user') == 'notice' for d in descriptors):
+            merged['presentation'] = 'user'  # one person's words in the batch: it paints as theirs
         for flag in ('resumes_parent', 'wakes_parent'):
             if any(d.get(flag) for d in descriptors):
                 merged[flag] = True

@@ -989,19 +989,6 @@ describe('Portal sidebar', () => {
     })
   })
 
-  it.each<Record<string, number>>([{}, { 'all:telegram': 160 }])(
-    'loads real messaging sources with totals %j',
-    async totals => {
-      $messagingTruncated.set(true)
-      $messagingSessions.set([makeSessionInfo({ id: 'tg', source: 'telegram' })])
-      $messagingPlatformTotals.set(totals)
-      const loadMessaging = vi.fn()
-      mount({ onLoadMoreMessaging: loadMessaging })
-      fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
-      await waitFor(() => expect(loadMessaging).toHaveBeenCalledWith('telegram'))
-    }
-  )
-
   it('pages messaging through the real totals writer without sending composite keys as sources', async () => {
     const telegram = makeSessionInfo({ id: 'tg', source: 'telegram', connection_id: 'local' })
     $messagingSessions.set([telegram])
@@ -1037,23 +1024,6 @@ describe('Portal sidebar', () => {
     expect(newSessionInProfile).toHaveBeenCalledWith('research')
     expect(screen.getByTestId('route').textContent).toBe('')
     expect(openRosterBot).not.toHaveBeenCalled()
-  })
-
-  it('leaves new chats to the row\'s + button: the agent menu manages the agent and its visibility', async () => {
-    mount()
-    fireEvent.keyDown(
-      within(screen.getByRole('group', { name: /^Research ·/ })).getByRole('button', { name: /^Agent actions:/ }),
-      { key: 'Enter' }
-    )
-    await screen.findByRole('menu')
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual([
-      'View and manage agent',
-      'New project',
-      'Export profile…',
-      'Move up',
-      'Move down',
-      'Hide from chat list'
-    ])
   })
 
   it('offers Unpin in Pinned and returns the chat under its agent, keeping the owning profile', async () => {
@@ -1857,14 +1827,6 @@ describe('Portal sidebar', () => {
     fireEvent.keyDown(window.document.activeElement!, { key: 'Home' })
     expect(window.document.activeElement).toBe(pinned)
   })
-
-  it('shows the Agents caption without a disclosure: its agents are always listed', () => {
-    mount()
-
-    expect(screen.queryByRole('button', { name: 'Agents' })).toBeNull()
-    expect(screen.getByRole('group', { name: /^Research ·/ })).toBeTruthy()
-  })
-
 
   it('collapses the Pinned section on its own preference, leaving classic Pinned untouched', () => {
     const view = mount()

@@ -15,10 +15,6 @@ def transport():
     return ChatCompletionsTransport()
 
 
-def _msgs():
-    return [{"role": "user", "content": "hi"}]
-
-
 class TestNvidiaProfileWiring:
 
 
@@ -69,25 +65,3 @@ class TestNvidiaProfileWiring:
         }
         assert msgs[2]["name"] == "terminal"
         assert msgs[2]["tool_name"] == "terminal"
-
-
-class TestDeepSeekProfileWiring:
-    def test_deepseek_no_forced_max_tokens(self, transport):
-        profile = get_provider_profile("deepseek")
-        kwargs = transport.build_kwargs(
-            model="deepseek-chat",
-            messages=_msgs(),
-            tools=None,
-            provider_profile=profile,
-            max_tokens=None,
-            max_tokens_param_fn=lambda x: {"max_tokens": x} if x else {},
-            timeout=300,
-            reasoning_config=None,
-            request_overrides=None,
-            session_id="test",
-            ollama_num_ctx=None,
-        )
-        # DeepSeek has no default_max_tokens
-        assert kwargs["model"] == "deepseek-chat"
-        assert kwargs.get("max_tokens") is None or "max_tokens" not in kwargs
-

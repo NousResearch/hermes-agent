@@ -259,10 +259,10 @@ _GIST_TEMPLATES = {"write_file": "write {file_path} in '{name}'", "remove_file":
 
 
 def skill_gist(action: str, name: str, *, content: str = "", file_path: str = "",
-               old_string: str = "", new_string: str = "") -> str:
+               old_string: str = "", new_string: Optional[str] = None) -> str:
     """One-line heuristic gist (no model call) for a pending skill write: create/edit use
     the frontmatter ``description:``; patch/write_file describe the size of the change."""
-    if action in {"create", "edit"} and content:
+    if (action in {"create", "edit"} or (action == "patch" and not old_string and new_string is None)) and content:
         desc = _frontmatter_description(content)
         size = f"{len(content) // 1024 + 1} KB" if len(content) >= 1024 else f"{len(content)} chars"
         return f"{'create' if action == 'create' else 'rewrite'} '{name}'{f' — {desc}' if desc else ''} ({size})"
@@ -279,14 +279,22 @@ def _frontmatter_description(content: str) -> str:
     return m.group(1).strip().strip("'\"")[:140] if m else ""
 
 
+def _skill_manager():
+    # The manager itself imports approval code. Load only for skill previews.
+    try:
+        from tools import skill_manager_tool  # health: allow PLC0415 -- defer the skill tool registry until preview
+    except Exception:
+        logger.debug("Skill manager unavailable for preview", exc_info=True)
+        return None
+    return skill_manager_tool
+
+
 def _find_skill_path(name: str) -> Optional[Path]:
     """Directory of an installed skill, or None if unknown / lookup unavailable."""
-    try:
-        from tools.skill_manager_tool import _find_skill
-    except Exception:
+    manager = _skill_manager()
+    if manager is None:
         return None
-    # Only the import is guarded (as on main); a lookup failure propagates.
-    found = _find_skill(name)
+    found = manager._find_skill(name)
     return found["path"] if found else None
 
 
@@ -306,6 +314,14 @@ def _staged_base(name: str, target_label: str, staged: Optional[dict[str, dict[s
     return ""
 
 
+def _preview_action(payload: dict[str, Any]) -> str:
+    """A content-only patch runs the same SKILL.md rewrite as legacy edit."""
+    action = payload.get("action", "")
+    if action == "patch" and payload.get("content"):
+        return "edit"
+    return action
+
+
 def skill_pending_diff(
     record: dict[str, Any], staged: Optional[dict[str, dict[str, str]]] = None
 ) -> str:
@@ -314,16 +330,29 @@ def skill_pending_diff(
     contents the earlier ops of a batch left behind, so op *i* diffs against ops 1..*i-1* and
     disk is read only for files no earlier op touched. A staged batch renders each op's diff
     under its gist header (single-op path below is unchanged)."""
-    payload = record.get("payload", {})
-    action = payload.get("action", "")
+    return _preview_op(record.get("payload", {}), staged)[0]
+
+
+def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
+    """Return display text and the action to fold, or None on a rejected patch."""
+    action = _preview_action(payload)
     name = payload.get("name", "")
+    if payload.get("action") == "patch":
+        manager = _skill_manager()
+        if manager is None:
+            return "(patch preview unavailable: skill manager could not load)", None
+        error = manager._op_shape_error("patch", payload)
+        if not error and action == "edit":
+            error = manager._validate_frontmatter(payload["content"])
+        if error:
+            return f"(patch would fail: {error})", None
     if action == "batch":
-        return _batch_pending_diff(payload)
+        return _batch_pending_diff(payload), None
     if action == "create":
-        return payload.get("content") or ""
+        return (payload.get("content") or ""), action
     if action not in {"edit", "patch", "write_file"}:
         return {"remove_file": f"remove file: {payload.get('file_path')} from skill '{name}'",
-                "delete": f"delete skill '{name}'"}.get(action, f"({action} on '{name}')")
+                "delete": f"delete skill '{name}'"}.get(action, f"({action} on '{name}')"), action
 
     # patch/write_file target a file inside the skill; edit always targets SKILL.md.
     target_label = "SKILL.md" if action == "edit" else (payload.get("file_path") or "SKILL.md")
@@ -339,13 +368,13 @@ def skill_pending_diff(
             # replace_all, whitespace-only anchor, escape drift, old_string == new_string).
             folded, patch_err = _fold_patch(current, old_s, new_s, payload.get("replace_all"))
             if patch_err:
-                return f"(patch would fail: {patch_err})"
+                return f"(patch would fail: {patch_err})", None
             new = folded
     else:
         new = payload.get("content" if action == "edit" else "file_content") or ""
     diff = difflib.unified_diff(current.splitlines(keepends=True), new.splitlines(keepends=True),
                                 fromfile=f"a/{target_label}", tofile=f"b/{target_label}")
-    return "".join(diff) or "(no textual change)"
+    return ("".join(diff) or "(no textual change)"), action
 
 
 def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = False
@@ -378,6 +407,7 @@ def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
         staged.pop(name, None)
         return
     label = "SKILL.md" if action == "edit" else (op.get("file_path") or "SKILL.md")
+    # Earlier full rewrites must supply the base for a subsequent targeted patch.
     files = staged.setdefault(name, {})
     if action in {"create", "edit"}:
         files["SKILL.md"] = op.get("content") or ""
@@ -410,8 +440,9 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
         gist = skill_gist(op_action, op_name, content=op.get("content") or "",
                           file_path=op.get("file_path") or "",
                           old_string=op.get("old_string") or "",
-                          new_string=op.get("new_string") or "")
-        diff = skill_pending_diff({"payload": {**op, "name": op_name}}, staged)
+                          new_string=op.get("new_string"))
+        diff, fold_action = _preview_op({**op, "name": op_name}, staged)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
-        _fold_staged(staged, op_action, op_name, op)
+        if fold_action is not None:
+            _fold_staged(staged, fold_action, op_name, op)
     return "\n\n".join(parts) or "(empty batch)"

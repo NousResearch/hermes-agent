@@ -13,7 +13,7 @@ import { $artworkChoice, appearanceArtBucket, type StoredArtworkChoice } from '@
 import { contributedRoutes } from '@/app/routes'
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 import { $commandPaletteOpen } from '@/store/command-palette'
-import { dropHeldConnectionOutcomes } from '@/store/desktop-connection-metrics'
+import { dropHeldConnectionOutcomes, refreshConnectionAppearance } from '@/store/desktop-connection-metrics'
 import {
   appearanceModeState,
   bindDesktopMetrics,
@@ -40,15 +40,18 @@ import { observeInstanceReady } from '@/store/ia-first-result'
 import { observeIaFlows } from '@/store/ia-flow-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $sidebarOpen, SESSION_SEARCH_FOCUS_EVENT } from '@/store/layout'
+import { $portalDensity } from '@/store/portal-density'
+import { $portalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $profiles, $profilesByConnection, normalizeProfileKey } from '@/store/profile'
 import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
+import { $sessionListDensity } from '@/store/session-list-density'
 import { $switcherOpen } from '@/store/session-switcher'
 import {
   readSharedMetricsConsent,
   type SharedMetricsConsent,
   sharedMetricsProfileRequester
 } from '@/store/shared-metrics'
-import { $portalPreferred } from '@/store/shell-variant'
+import { $portalPreferred, $portalShell } from '@/store/shell-variant'
 import {
   $sidebarEffectiveHideMessaging,
   $sidebarMessagingEligible,
@@ -149,6 +152,24 @@ function observeSlowFrames(): () => void {
   }
 
   return () => observer.disconnect()
+}
+
+/** Listen for the committed choice, not a hover preview or the pre-click value. A background
+ *  window adopting another window's settings must not win the day's sample. */
+export function observeDesktopAppearance(): () => void {
+  const refresh = () => {
+    if (document.hasFocus()) {
+      refreshConnectionAppearance()
+    }
+  }
+  const stops = [
+    $portalSidebarStyle.listen(refresh),
+    $portalDensity.listen(refresh),
+    $sessionListDensity.listen(refresh),
+    $portalShell.listen(refresh)
+  ]
+
+  return () => stops.forEach(stop => stop())
 }
 
 export function useDesktopMetrics({
@@ -307,6 +328,7 @@ export function useDesktopMetrics({
       $gatewaySwitching.listen(switching => switching && cancelPendingBackendDrop()),
       $profiles.listen(() => setDesktopBotCount(botCount())),
       $profilesByConnection.listen(() => setDesktopBotCount(botCount())),
+      observeDesktopAppearance(),
       observeSlowFrames(),
       observeOnboardingMetrics(),
       observeIaFlows(),

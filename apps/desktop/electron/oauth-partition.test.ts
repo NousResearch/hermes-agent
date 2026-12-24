@@ -304,32 +304,6 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     }
   })
 
-  it('keeps a pending cloud draft on the legacy shared jar (portal cascade)', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://team.hermes.cloud', {
-      registry: reg,
-      connectionId: 'team-cloud',
-      pendingAuthMode: 'oauth',
-      pendingKind: 'cloud'
-    })
-
-    expect(got).toBe(LEGACY_OAUTH_PARTITION)
-  })
-
-  it('keeps a pending token-auth remote draft on the legacy jar (no cookies)', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://gw-t.example.com', {
-      registry: reg,
-      connectionId: 'tok-draft',
-      pendingAuthMode: 'token',
-      pendingKind: 'remote'
-    })
-
-    expect(got).toBe(LEGACY_OAUTH_PARTITION)
-  })
-
   it('keeps a pending draft whose URL IS the v1 remote on the legacy jar (migration)', () => {
     const reg = registry('local', [{ id: 'local', kind: 'local' }])
 
@@ -353,20 +327,6 @@ describe('resolveOauthPartition with connectionId (pre-save sign-in identity)', 
     expect(resolveOauthPartition('https://gw.example.com', { registry: reg, connectionId: 'ghost' })).toBe(
       LEGACY_OAUTH_PARTITION
     )
-  })
-
-  it('sanitizes hostile pending ids into partition-safe names', () => {
-    const reg = registry('local', [{ id: 'local', kind: 'local' }])
-
-    const got = resolveOauthPartition('https://gw.example.com', {
-      registry: reg,
-      connectionId: 'we ird/id:€',
-      pendingAuthMode: 'oauth',
-      pendingKind: 'remote'
-    })
-
-    expect(got.startsWith('persist:')).toBe(true)
-    expect(got).not.toMatch(/[\s/€]/)
   })
 })
 

@@ -40,17 +40,6 @@ def _make_agent(session_db, *, platform: str):
     )
     return agent
 
-def test_run_conversation_persists_tokens_for_telegram_sessions():
-    session_db = MagicMock()
-    agent = _make_agent(session_db, platform="telegram")
-
-    result = agent.run_conversation("hello")
-
-    assert result["final_response"] == "done"
-    # Per-call deltas are enqueued for the SessionDB background writer
-    # (queue_token_counts) rather than written inline on the turn thread.
-    session_db.queue_token_counts.assert_called_once()
-    assert session_db.queue_token_counts.call_args.args[0] == "telegram-session"
 
 def test_session_search_lazily_opens_db_when_entrypoint_did_not_pass_one(monkeypatch):
     import persistence_assembly

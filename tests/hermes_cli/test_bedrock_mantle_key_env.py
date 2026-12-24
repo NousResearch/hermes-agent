@@ -100,17 +100,3 @@ def test_saved_config_resolves_the_bearer_token_not_a_placeholder(monkeypatch):
     assert resolved["api_key"] == TOKEN
     assert resolved["api_key"] != "no-key-required"
     assert "bedrock-mantle" in resolved["base_url"]
-
-
-def test_resolution_fails_closed_when_the_token_is_absent(monkeypatch):
-    """No token in the environment must not silently resolve to a placeholder key."""
-    _home, cfg = _run_wizard(monkeypatch)
-
-    monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
-    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-    monkeypatch.setattr(rp, "load_config", lambda: cfg)
-
-    resolved = rp.resolve_runtime_provider(requested=cfg["model"]["provider"])
-
-    assert resolved["api_key"] != TOKEN

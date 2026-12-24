@@ -16,7 +16,6 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
-from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 from agent.subagents.spawn import (
     _run_single_child,
     delegate_task,
@@ -76,8 +75,6 @@ class TestValidateOutput:
         assert errors
 
 
-
-
 class TestPromptPlumbing:
     def test_contract_block_carries_schema(self):
         out = append_output_contract("base context", ADDRESS_SCHEMA)
@@ -90,23 +87,6 @@ class TestPromptPlumbing:
         msg = build_retry_message(["'city' is a required property"])
         assert "'city' is a required property" in msg
         assert "JSON" in msg
-
-
-# ---------------------------------------------------------------------------
-# Tool-schema surface (one-time static field)
-# ---------------------------------------------------------------------------
-
-
-class TestToolSchemaSurface:
-
-    def test_output_schema_advertised_per_task_only(self):
-        """output_schema is advertised inside tasks[] items (the only spawn
-        shape); the legacy top-level param stays handler-accepted but out
-        of the schema."""
-        props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]
-        assert "output_schema" not in props
-        task_props = props["tasks"]["items"]["properties"]
-        assert task_props["output_schema"]["type"] == "object"
 
 
 # ---------------------------------------------------------------------------

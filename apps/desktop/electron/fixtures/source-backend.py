@@ -24,8 +24,8 @@ def main() -> None:
     root = Path(os.environ["HERMES_HOME"]) / "hermes-agent"
     root.mkdir(parents=True)
     for name in (
-        "hermes_agent", "hermes_cli", "hermes_platform", "pm", "agent", "tools", "gateway", "tui_gateway", "cron",
-        "plugins", "utils", "persistence", "session_rules", "browser", "speech", "approval", "bots",
+        "hermes_agent", "hermes_cli", "hermes_platform", "hermes_sdk", "pm", "agent", "tools", "gateway", "tui_gateway",
+        "cron", "plugins", "utils", "persistence", "session_rules", "browser", "speech", "approval", "bots",
         "terminal_backends",
     ):
         shutil.copytree(repository / name, root / name,

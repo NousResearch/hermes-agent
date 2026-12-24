@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { validateFeeds } from '../scripts/validate-feeds.mjs';
 
 const fetchedAt = new Date().toISOString();
+// The published feed is a copy of this file, so the real list must satisfy the publishing gate.
+const shippedRevocations = path.resolve(import.meta.dirname, '../../../hermes_cli/data/revoked-skills.json');
 const plugins = [
   { name: 'alpha', repo: 'https://github.com/acme/alpha', sha: '0'.repeat(40), category: 'memory', tier: 'official' },
   { name: 'beta', repo: 'https://github.com/acme/beta', sha: '1'.repeat(40), category: 'tools', tier: 'community' },
@@ -35,6 +37,7 @@ const validFeeds = () => ({
   'plugin-stars.json': { fetched_at: fetchedAt, stars: { 'acme/alpha': 3 } },
   'automation-blueprints-index.json': [{ key: 'digest', title: 'Digest', command: '/jobs add digest', appUrl: 'hermes://x' }],
   'model-catalog.json': { version: 1, providers: { openrouter: { models: [{ id: 'org/model' }] } } },
+  'revoked-skills.json': JSON.parse(readFileSync(shippedRevocations, 'utf8')),
 });
 
 const stale = new Date(Date.now() - 27 * 3600000).toISOString();
@@ -69,6 +72,13 @@ const corruptions = {
   'no blueprints': (f) => { f['automation-blueprints-index.json'] = []; },
   'a future model catalog': (f) => { f['model-catalog.json'].version = 2; },
   'a provider without models': (f) => { f['model-catalog.json'].providers.openrouter.models = []; },
+  'an empty revoked list': (f) => { f['revoked-skills.json'].revoked = []; },
+  'a revoked entry matched by name only': (f) => { f['revoked-skills.json'].revoked = [{ name: 'x', reason: 'r', date: '2026-12-23' }]; },
+  'a revoked entry without a reason': (f) => { f['revoked-skills.json'].revoked = [{ repo: 'a/b', date: '2026-12-23' }]; },
+  'a revoked entry whose action is not text': (f) => { f['revoked-skills.json'].revoked[0].action = ['x']; },
+  'a revoked entry with a full-length hash': (f) => {
+    f['revoked-skills.json'].revoked = [{ hash: `sha256:${'a'.repeat(64)}`, reason: 'r', date: '2026-12-23' }];
+  },
 };
 
 function writeFeeds(t, mutate = () => {}) {

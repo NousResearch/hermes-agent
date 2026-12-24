@@ -36,9 +36,12 @@ from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
+    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
-from agent.context_compressor_summary import SummaryDispatchMixin
+from agent.context_compressor_summary import (
+    SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
+)
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
 from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
@@ -58,7 +61,7 @@ from agent.model_metadata import (
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
-from session_rules import turns as _turns
+from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
@@ -371,7 +374,7 @@ def _archive_watermark_for(session_db: Any, session_id: str, held: list[dict[str
             return None
         if start_watermark is None:
             start_watermark = watermark_of(session_id)
-    from agent.conversation_compression import held_archive_watermark
+    from agent.conversation_compression_watermark import held_archive_watermark
     return held_archive_watermark(session_db, session_id, start_watermark, held, stale_raises=True,
                                   persistence=persistence)
 
@@ -814,8 +817,7 @@ def _typed_user_text(content: str) -> str:
 
 def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
-    collected: list[str] = []
-    used = 0
+    collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
         if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
@@ -825,10 +827,11 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
-        text = content.strip()
+        text = _voice_transcripts.user_row_content(msg, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
+        quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
         collected.append("> " + text.replace("\n", "\n> "))
         used += len(text)
     if not collected:
@@ -852,7 +855,7 @@ def _build_recovery_footer(session_id: str, region_len: int) -> str:
         "\n\n" + _LEAN_RECOVERY_HEADING + "\n"
         f"The {region_len} compacted message(s) remain fully preserved in "
         "session history. If you need any detail this summary does not carry "
-        "(exact command output, file contents, error text, earlier reasoning), recover it with: "
+        "(exact command output, file contents, error text, earlier visible messages), recover it with: "
         f"session_search(query='<keywords>', session_id='{session_id}', "
         "role_filter='user,assistant,tool', detail='full') — "
         "do not guess at lost specifics when you can look them up."
@@ -1015,17 +1018,17 @@ def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int =
 
 
 def _collect_paths_from_jsonish(obj: Any, relevant_files: list[str]) -> None:
-    """Harvest path-like values (known keys + inline mentions) from parsed tool arguments."""
-    if isinstance(obj, dict):
-        for key, val in obj.items():
-            if key in {"path", "workdir", "file_path", "output_path"} and isinstance(val, str):
+    stack: list[tuple[Any, Any]] = [(None, obj)]  # Iterative DFS: decoded arguments can exceed the recursion limit.
+    while stack and len(relevant_files) < 12:
+        key, val = stack.pop()
+        if isinstance(val, dict):
+            stack.extend(reversed(val.items()))
+        elif isinstance(val, list):
+            stack.extend((None, item) for item in reversed(val))
+        elif isinstance(val, str):
+            if key in {"path", "workdir", "file_path", "output_path"}:
                 _dedupe_append(relevant_files, val, limit=12)
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, list):
-        for val in obj:
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, str):
-        _collect_path_mentions(obj, relevant_files)
+            _collect_path_mentions(val, relevant_files)
 
 
 def _compact_fallback_turn(value: Any) -> str:
@@ -1652,28 +1655,6 @@ def _sum_skills_list(name, args, content, content_len, line_count):
     return f"[skills_list]{scope}{listed}{_result_failure_suffix(content)} ({content_len:,} chars)"
 
 
-def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
-    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
-    preview = " ".join(str(reason).split())[:80] if reason else ""
-    return f" {label}: {preview}" if preview else f" {label}"
-
-
-def _result_failure_suffix(content: str) -> str:
-    """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
-    Without the outcome in the stub a failed call compresses into the same line as a success and the
-    post-compaction agent reports the success or chases the stub text as the error (#112710,
-    #131244). Bounded to one line so the stub stays a stub."""
-    return _payload_failure_suffix(_json_dict(content))
-
-
-def _payload_failure_suffix(payload: dict) -> str:
-    """``_result_failure_suffix`` for an already-parsed payload."""
-    error = payload.get("error")
-    if not error and payload.get("success") is not False:
-        return ""
-    return _failure_suffix(error)
-
-
 def _sum_cronjob_manage(name, args, content, content_len, line_count):
     """``[cronjob] <action>``, plus the outcome of the run it triggered.
 
@@ -1766,22 +1747,13 @@ _TOOL_RESULT_SUMMARIZERS = {
 }
 
 
-def _json_dict(text: Any) -> dict:
-    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
-    try:
-        parsed = json.loads(text) if text else {}
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
     """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
     ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
     ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
     drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
     so later prune passes keep it."""
-    payload = _json_dict(content)
+    payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
     if not error and content.lstrip().startswith("BLOCKED"):
@@ -3098,22 +3070,17 @@ class ContextCompressor(
         args = _redact_compaction_text(arguments or "")
         return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
 
-    def _render_tool_call_for_summary(self, tc: Any) -> str:
-        """``  name(args)`` line for the summarizer; object-shaped calls render as ``name(...)``."""
-        if not isinstance(tc, dict):
-            fn = getattr(tc, "function", None)
-            return f"  {getattr(fn, 'name', '?') if fn else '?'}(...)"
-        fn = tc.get("function", {})
-        return f"  {fn.get('name', '?')}({self._render_tool_args_for_summary(fn.get('arguments', ''))})"
+    def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
+        return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
 
     def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
-        """Serialize turns into a list of labeled, redacted records for the summarizer."""
+        """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
         # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
         from agent.agent_runtime_helpers import strip_think_blocks
-        parts = []
+        parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = msg.get("content")
+            content = _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")
@@ -3124,10 +3091,13 @@ class ContextCompressor(
             if len(content) > self._CONTENT_MAX:
                 content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
             if role == "tool":
-                parts.append(f"[TOOL RESULT {msg.get('tool_call_id', '')}]: {content}")
+                parts.append(format_tool_result_for_summary(msg, call_index, content))
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
-                content += "\n[Tool calls:\n" + "\n".join(map(self._render_tool_call_for_summary, msg["tool_calls"])) + "\n]"
+                block, call_count = render_tool_calls_for_summary(
+                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
+                )
+                content += block
             parts.append(f"[{role.upper()}]: {content}")
         return parts
 
@@ -3162,7 +3132,7 @@ class ContextCompressor(
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
             content = msg.get("content")
-            text = _compact_fallback_turn(_typed_user_text(content) if role == "user" and isinstance(content, str) else content)
+            text = _compact_fallback_turn(_voice_transcripts.user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []
@@ -4258,17 +4228,17 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         last_visible_role = _last_template_visible_role(compressed)
         from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
-        from session_rules.turns import message_uid_or_none, record_absorbed_message
+        from session_rules.turns import message_uid_or_none, record_absorbed_message, submission_fields
         if self._has_merged_inflight_replay(inflight):
-            # Never copy a summary carrier (its metadata marks it synthetic): a plain user row, keeping only the ask stamp.
-            replay = {"role": "user", "content": task_text, "display_metadata": typed_ask_fields(inflight)}
+            # Never copy a summary carrier (its metadata marks it synthetic): a user row with its ask stamp and send ids.
+            replay = {"role": "user", "content": task_text, "display_metadata": {
+                **(typed_ask_fields(inflight) or {}), **submission_fields(inflight)} or None}
         else:
             replay = _fresh_compaction_message_copy(inflight)
         replay.pop(_COMPACTION_TAIL_MARKER, None)
-        # A restated row is NEW at the compaction boundary: never persist the
-        # in-flight turn's original timestamp, or timestamp-ordered views show
-        # the question after its own answer (#121064). Dropping it lets the
-        # store stamp compaction time (its monotonic now_ts orders it last).
+        # A restated row is NEW at the compaction boundary: never persist the in-flight turn's original
+        # timestamp, or timestamp-ordered views show the question after its own answer (#121064). Dropping
+        # it lets the store stamp compaction time (its monotonic now_ts orders it last).
         replay.pop("timestamp", None)
         if isinstance(replay.get("content"), str):
             # Plain text: rebuild from the header-stripped task text so a

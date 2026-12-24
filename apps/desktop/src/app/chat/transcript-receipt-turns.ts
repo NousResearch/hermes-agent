@@ -146,7 +146,8 @@ export interface ReceiptTurnDrop {
    * answer). The page carries that row, so the notice goes in front of the
    * page's copy and stays inside its own turn. Anchored to the next row the
    * window still holds instead, it slid below a later turn whose prompt only
-   * the page carries (a background-process completion turn).
+   * the page carries (a background-process completion turn). Rows with no stored
+   * id right before the turn are keyed by its first row for the same reason.
    */
   noticeAnchors: Map<string, number>
 }
@@ -208,6 +209,18 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
     const indices = receiptTurnIndices(window, index, pageRows, replyRows)
 
     indices.forEach(at => dropped.add(at))
+
+    // Rows with no stored id in front of the turn (an earlier send whose completion the window missed)
+    // lose the row they travelled with. Left unanchored they would trail below this newer turn.
+    const first = receiptBounds(message)?.first
+
+    for (
+      let at = (indices[0] ?? 0) - 1;
+      first !== undefined && at >= 0 && !transcriptRowIds(window[at]).length;
+      at -= 1
+    ) {
+      noticeAnchors.set(window[at].id, first)
+    }
 
     for (let at = indices[0] ?? index; at < index; at += 1) {
       const anchor = isLocalSystemNotice(window[at])

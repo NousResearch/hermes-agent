@@ -166,6 +166,7 @@ function TopCenterStack({
         'left-1/2 top-[calc(var(--titlebar-band-height)+0.75rem)] w-[min(28rem,calc(100%-2rem))] -translate-x-1/2 flex-col p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
+      data-toast-region=""
       role="region"
     >
       <NotificationDeck expanded={expanded} notifications={notifications} />
@@ -228,6 +229,7 @@ function BottomRightStack({
         'w-[min(24rem,calc(100%-2rem))] flex-col-reverse p-1',
         expanded && 'max-h-[70vh] overflow-y-auto overscroll-contain'
       )}
+      data-toast-region=""
       role="region"
     >
       {older.length > 0 && (

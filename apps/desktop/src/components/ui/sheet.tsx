@@ -7,6 +7,7 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import {
   canAnimateSheet,
   type CloseIconElements,
@@ -461,7 +462,8 @@ function useSheetExitPayload<T extends object>(live: T | null): { payload: T | n
   return { payload: live ?? retained, release }
 }
 
-function SheetContent({ onExitComplete, side = 'right', ...props }: SheetContentProps) {
+function SheetContent({ onExitComplete, onInteractOutside, side = 'right', ...rest }: SheetContentProps) {
+  const props = { ...rest, onInteractOutside: keepOpenForToast(onInteractOutside) }
   const attrs = props as Record<string, unknown>
   const isSidebar = attrs['data-sidebar'] !== undefined || attrs['data-slot'] === 'sidebar'
 

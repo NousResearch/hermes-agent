@@ -3,6 +3,7 @@ import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { keepOpenForToast } from '@/components/ui/toast-outside'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -104,6 +105,7 @@ function DialogContent({
   onOpenAutoFocus,
   onCloseAutoFocus,
   onFocusCapture,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
@@ -219,6 +221,7 @@ function DialogContent({
           data-slot="dialog-content"
           onCloseAutoFocus={handleCloseAutoFocus}
           onFocusCapture={handleFocusCapture}
+          onInteractOutside={keepOpenForToast(onInteractOutside)}
           onOpenAutoFocus={handleOpenAutoFocus}
           ref={setContentNode}
           {...props}
@@ -278,6 +281,7 @@ function DialogContent({
         data-slot="dialog-content"
         onCloseAutoFocus={handleCloseAutoFocus}
         onFocusCapture={handleFocusCapture}
+        onInteractOutside={keepOpenForToast(onInteractOutside)}
         onOpenAutoFocus={handleOpenAutoFocus}
         ref={setContentNode}
         {...props}

@@ -740,8 +740,7 @@ def _profiles_sessions_payload(
                                 active_before=active_before, max_messages=max_messages,
                                 exclude_pinned=exclude_pinned, owner=owner_rule() if exclude_pinned else None)
 
-    # Internal runs (one-shot, kanban, tool) are executions, not conversations (#151820).
-    hide_runs = not (source_filter or sources_filter or include_internal)
+    hide_runs = not (source_filter or sources_filter or include_internal or archived == "only" or row_filter.search)
 
     merged: list[dict[str, Any]] = []
     totals: dict[str, int] = {}
@@ -780,7 +779,7 @@ def _profiles_sessions_payload(
                     home, source=source_filter, sources=sources_filter,
                     exclude_sources=exclude_sources_filter))
             if hide_runs:
-                exclude = hide_internal_sources(exclude)
+                exclude = hide_internal_sources(exclude, chosen=bool(exclude_sources_filter))
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
@@ -836,9 +835,7 @@ def get_profiles_sessions(
     projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
     ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
 
-    One-shot, kanban and tool runs are left out unless ``source``/``sources`` names one or
-    ``include_internal=1`` asks for every source (they are executions, not conversations, and a
-    one-shot carries no title — #151820).
+    One-shot, kanban and tool runs are left out as in ``/api/sessions``; a ``search`` finds them too.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching

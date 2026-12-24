@@ -5,6 +5,7 @@ because the members of a group name and share its topics.
 """
 
 import asyncio
+import dataclasses
 from types import SimpleNamespace
 
 import pytest
@@ -17,14 +18,14 @@ TOPIC = "42"
 OPT_IN = {"group_topic_auto_rename": True}
 
 
-async def _title_renames(*, extra, thread_id=TOPIC, current_session="sess-1", declared=()):
+async def _title_renames(*, extra, thread_id=TOPIC, chat_type="forum", current_session="sess-1", declared=()):
     """Deliver a generated title for *thread_id*'s session; return the adapter's rename calls."""
     runner = _make_runner()
     adapter = runner.adapters[Platform.TELEGRAM]
     adapter.config.extra.update(extra)
     adapter.configured_channels.return_value = [{"id": row} for row in declared]
     runner.session_store.peek_session_id.return_value = current_session
-    source = _make_group_source(thread_id=thread_id)
+    source = dataclasses.replace(_make_group_source(thread_id=thread_id), chat_type=chat_type)
     agent = SimpleNamespace(session_id="sess-1")
     holder = SimpleNamespace(_runner=runner)
     TurnRunner._attach_session_title_callback(holder, agent, SimpleNamespace(source=source, session_key="key-1"))
@@ -38,8 +39,9 @@ async def _title_renames(*, extra, thread_id=TOPIC, current_session="sess-1", de
 
 
 @pytest.mark.asyncio
-async def test_opted_in_group_topic_takes_the_generated_title():
-    assert await _title_renames(extra=OPT_IN) == [
+@pytest.mark.parametrize("chat_type", ["forum", "group"])
+async def test_opted_in_group_topic_takes_the_generated_title(chat_type):
+    assert await _title_renames(extra=OPT_IN, chat_type=chat_type) == [
         {"chat_id": "-100123", "thread_id": TOPIC, "name": "Fix Flaky Auth Test"},
     ]
 

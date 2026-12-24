@@ -733,6 +733,12 @@ class ModelOptionProvider(OpenModel):
     usage_free_models: list[str] | None = None
     limit: ProviderLimit | None = None
     usage: ProviderUsage | None = None
+    # Per-model friendly labels (``hermes_cli/inventory.py::_apply_model_displays``): the chat
+    # picker labels its row with this when present and the model id otherwise — the same
+    # ``display`` convention the image-gen tools picker uses (#44513: per-model display names
+    # were written to config but never consumed). Additive display metadata: the dispatched
+    # id and ``models`` are untouched.
+    model_displays: dict[str, str] | None = None
 
 
 class ModelOptionsResult(Result):

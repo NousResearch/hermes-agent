@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   currentPickerSelection,
   displayModelName,
+  familyDisplayLabel,
   formatModelPillLabel,
   modelDisplayParts,
   modelVariantTag
@@ -192,6 +193,40 @@ describe('model-status-label', () => {
 
     it('falls back to the store while options are still loading', () => {
       expect(currentPickerSelection(store, undefined)).toEqual(store)
+    })
+  })
+
+  describe('familyDisplayLabel', () => {
+    const family = { fastId: null, id: 'local/gpt-oss:20b-reasoning' }
+
+    it('is empty when the catalog row carries no model_displays — the row falls back to the id', () => {
+      expect(familyDisplayLabel({}, family)).toBe('')
+      expect(familyDisplayLabel({ model_displays: null }, family)).toBe('')
+    })
+
+    it('returns the base id display label when present', () => {
+      expect(
+        familyDisplayLabel(
+          { model_displays: { 'local/gpt-oss:20b-reasoning': 'gpt-oss:20b — reasoning' } },
+          family
+        )
+      ).toBe('gpt-oss:20b — reasoning')
+    })
+
+    it('falls through to a fast/context sibling label when the base declares none', () => {
+      const withSiblings = { fastId: 'model-fast', id: 'model' }
+
+      expect(familyDisplayLabel({ model_displays: { 'model-fast': 'Model Fast' } }, withSiblings)).toBe('Model Fast')
+      expect(
+        familyDisplayLabel(
+          { model_displays: { 'model-900k': 'Model 900K' } },
+          { contextId: 'model-900k', fastId: null, id: 'model' }
+        )
+      ).toBe('Model 900K')
+    })
+
+    it('ignores blank labels and treats them as absent', () => {
+      expect(familyDisplayLabel({ model_displays: { 'local/gpt-oss:20b-reasoning': '   ' } }, family)).toBe('')
     })
   })
 })

@@ -209,6 +209,35 @@ export function displayModelName(model: string): string {
   return tag ? `${name} ${tag}` : name
 }
 
+/** The catalog's per-model friendly label for a family row, when the provider
+ *  row carries one (`model_displays`, the same `display` convention the
+ *  image-gen tools picker uses — `display || id`). Empty string when absent:
+ *  the row then falls back to the id-derived name, so a catalog without the
+ *  field keeps today's labels byte-identical. Display only — the dispatched
+ *  model id is always the family's id, never this label. */
+export function familyDisplayLabel(
+  provider: { model_displays?: Record<string, string> | null },
+  family: { contextId?: string | null; fastId: string | null; id: string }
+): string {
+  const displays = provider.model_displays
+
+  if (!displays) {
+    return ''
+  }
+
+  // The canonical (base) id leads; a fast/context sibling's label fronts the
+  // row only when the base declares none.
+  for (const id of [family.id, family.fastId, family.contextId]) {
+    const label = id ? String(displays[id] ?? '').trim() : ''
+
+    if (label) {
+      return label
+    }
+  }
+
+  return ''
+}
+
 /** The variant tag a model id carries (Fast, Flash, Thinking, Preview,
  *  Latest) — the one taxonomy both the catalog rows and the composer pill
  *  split on, so distinct ids never render as one model listed twice.

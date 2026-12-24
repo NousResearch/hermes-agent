@@ -186,6 +186,7 @@ def build_models_payload(
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
     _apply_row_aliases(rows)
+    _apply_model_displays(rows, metadata_config=metadata_config)
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(rows)
@@ -813,6 +814,49 @@ def _apply_featured(rows: list[dict], *, metadata_config: dict | None = None) ->
             featured.extend(model for _pos, _date, model in ranked[:_FEATURED_PER_LAB])
         order = {m: i for i, m in enumerate(models)}  # keep the row's model order for stable rendering
         row["featured_models"] = sorted(featured, key=lambda m: order[m])
+
+
+def _apply_model_displays(rows: list[dict], *, metadata_config: dict | None = None) -> None:
+    """Attach ``model_displays`` ({model id: friendly label}) to rows whose provider config
+    declares a per-model label under ``providers.<slug>.models.<id>`` — first non-empty of
+    ``display_name``, ``display``, ``name`` (#44513: per-model display names were written to
+    config but never consumed). DISPLAY ONLY: the chat picker labels its row with this when
+    present and the model id otherwise — the same ``display`` convention the image-gen tools
+    picker uses. The dispatched id and ``models`` are untouched; a row whose config declares
+    nothing gets no field, so the picker's fallback-to-id stays byte-identical."""
+    config = metadata_config
+    if config is None:
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            config = load_config_readonly()
+        except Exception:  # health: allow BLE001 -- a torn/legacy config must degrade to "no display labels" (the row falls back to its id); the picker must never break on a catalog read, the same boundary as _managed_runtime_url above
+            return
+    providers_cfg = (config or {}).get("providers")
+    if not isinstance(providers_cfg, dict):
+        return
+    for row in rows:
+        slug = str(row.get("slug") or "").strip()
+        if not slug or slug.lower() == "moa":
+            continue  # MoA "models" are user preset labels, not catalog ids
+        section = providers_cfg.get(slug) or providers_cfg.get(slug.lower())
+        if not isinstance(section, dict):
+            continue
+        models_cfg = section.get("models")
+        if not isinstance(models_cfg, dict):
+            continue
+        displays: dict[str, str] = {}
+        for model in row.get("models") or []:
+            entry = models_cfg.get(model)
+            if not isinstance(entry, dict):
+                continue
+            for key in ("display_name", "display", "name"):
+                label = str(entry.get(key) or "").strip()
+                if label:
+                    displays[str(model)] = label
+                    break
+        if displays:
+            row["model_displays"] = displays
 
 
 def _apply_row_aliases(rows: list[dict]) -> None:

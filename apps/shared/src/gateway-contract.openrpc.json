@@ -28883,6 +28883,21 @@
               }
             ],
             "default": null
+          },
+          "model_displays": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Displays"
           }
         },
         "required": [

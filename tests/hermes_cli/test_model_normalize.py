@@ -158,6 +158,28 @@ class TestIssue78796NvidiaPrefixRepair:
         )
 
 
+class TestCustomOllamaAliasPrefixGatedOnEndpoint:
+    """#175788: an ``ollama/`` prefix on the ``custom`` bucket is redundant only
+    on a known Ollama endpoint; without a base_url (or on a proxy) it is a
+    real routing prefix and must survive."""
+
+    def test_ollama_endpoint_strips_alias_prefix(self):
+        assert normalize_model_for_provider(
+            "ollama/muse-glimmer-1.5:latest", "custom",
+            base_url="http://127.0.0.1:11434/v1",
+        ) == "muse-glimmer-1.5:latest"
+
+    def test_no_base_url_keeps_alias_prefix(self):
+        assert normalize_model_for_provider(
+            "ollama/muse-glimmer-1.5:latest", "custom"
+        ) == "ollama/muse-glimmer-1.5:latest"
+
+    def test_proxy_endpoint_keeps_alias_prefix(self):
+        assert normalize_model_for_provider(
+            "ollama/glm-5.2", "custom", base_url="https://proxy.example.com/v1"
+        ) == "ollama/glm-5.2"
+
+
 class TestColonProviderPrefixIsStrippedLikeSlash:
     """Issue #64787: ``-m openai-codex:gpt-5.6-sol`` (Hermes's own ``provider:model`` switch syntax)
     reached the Codex wire with the prefix attached and got HTTP 400. A matching ``provider:`` prefix

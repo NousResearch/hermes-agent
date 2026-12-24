@@ -17,6 +17,7 @@ describe('imageFilename', () => {
     expect(imageFilename('data:image/png;base64,AAAA', 'slashstack-worktree-feedback-2026-08-18.png')).toBe(
       'slashstack-worktree-feedback-2026-08-18.png'
     )
+    expect(imageFilename('data:image/png;base64,AAAA', 'Captura de pantalla #2.png')).toBe('Captura de pantalla #2.png')
   })
 })
 

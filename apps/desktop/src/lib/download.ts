@@ -14,16 +14,19 @@ const KNOWN_IMAGE_EXTENSION_RE = /\.(?:apng|avif|bmp|gif|ico|jpe?g|png|svg|tiff?
 const BLOB_URL_TTL_MS = 60_000
 
 export function imageFilename(src?: string, preferredFilename?: string): string {
-  const candidate = preferredFilename || src
+  // Already a filename: parsing it as a URL would percent-encode or truncate it.
+  if (preferredFilename) {
+    return preferredFilename
+  }
 
-  if (!candidate || candidate.startsWith('data:')) {
+  if (!src || src.startsWith('data:')) {
     return 'image'
   }
 
   try {
-    return new URL(candidate, window.location.href).pathname.split('/').filter(Boolean).pop() || 'image'
+    return new URL(src, window.location.href).pathname.split('/').filter(Boolean).pop() || 'image'
   } catch {
-    return candidate.split(/[\\/]/).filter(Boolean).pop() || 'image'
+    return src.split(/[\\/]/).filter(Boolean).pop() || 'image'
   }
 }
 

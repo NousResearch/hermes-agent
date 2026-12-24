@@ -1,5 +1,7 @@
 import path from 'node:path'
 
+import { filenameFromUrl } from './url-filename'
+
 const WINDOWS_RESERVED_RE = /^(CON|PRN|AUX|NUL|COM\d|LPT\d)$/i
 const MAX_STEM = 120
 
@@ -35,4 +37,20 @@ export function safeSuggestedImageName(value: unknown, extension: string): strin
   }
 
   return `${stem}${currentExt || fallbackExt}`
+}
+
+/** The Save dialog's default name: the caller's, else whatever the URL carries. */
+export function imageSaveName(rawUrl: string, extension: string, suggestedName?: string): string {
+  return suggestedName ? safeSuggestedImageName(suggestedName, extension) : filenameFromUrl(rawUrl, `image${extension}`)
+}
+
+/** `hermes:saveImageFromUrl` takes a bare URL or `{ url, suggestedName }`. */
+export function saveImageArgs(payload: unknown): [url: string, suggestedName?: string] {
+  if (typeof payload === 'string') {
+    return [payload]
+  }
+
+  const { url, suggestedName } = (payload ?? {}) as { suggestedName?: string; url?: string }
+
+  return [String(url || ''), suggestedName]
 }

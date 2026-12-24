@@ -37,12 +37,9 @@ export function useImageDownload(src?: string, preferredFilename?: string) {
 
     try {
       if (window.hermesDesktop?.saveImageFromUrl) {
-        if (
-          await window.hermesDesktop.saveImageFromUrl({
-            url: src,
-            suggestedName: imageFilename(src, preferredFilename)
-          })
-        ) {
+        const payload = preferredFilename ? { url: src, suggestedName: preferredFilename } : src
+
+        if (await window.hermesDesktop.saveImageFromUrl(payload)) {
           notify({ kind: 'success', title: copy.imageSaved, message: imageFilename(src, preferredFilename) })
         }
 

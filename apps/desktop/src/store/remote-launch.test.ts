@@ -33,6 +33,7 @@ import {
   setSelectedStoredSessionId,
   setSessions
 } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import {
   _resetSidebarSnapshotForTests,
   isSidebarSnapshotRow,
@@ -182,6 +183,7 @@ function seedVerifiedRemote(target: RemoteLaunchTarget, sessionId = 'sess-1') {
   $activeSessionId.set(null)
   $activeGatewayProfile.set('default')
   $showAllProfiles.set(true)
+  $shellChoice.set(null)
   $desktopBoot.set(makeBoot())
   rescopeConnectionScopedStores(undefined)
 }
@@ -199,6 +201,7 @@ beforeEach(() => {
   $activeSessionId.set(null)
   $activeGatewayProfile.set('default')
   $showAllProfiles.set(true)
+  $shellChoice.set(null)
   $desktopBoot.set(makeBoot())
   rescopeConnectionScopedStores(undefined)
   delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
@@ -259,6 +262,36 @@ describe('remote-launch scoped 0-RTT boot', () => {
     expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
     expect($remoteLaunchActive.get()).toBe(false)
     expect($sessions.get()).toHaveLength(0)
+  })
+
+  it('drops stale sidebar snapshot when returning to remote A with a new token after visiting remote B (A -> B -> A2)', () => {
+    seedVerifiedRemote(TARGET_A, 'sess-secret-a1')
+    installDesktop({ remoteLaunch: TARGET_B })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
+    _resetRemoteLaunchForTests()
+    setSessions([])
+    rescopeConnectionScopedStores(null)
+
+    // Return to remote A with a rotated token: A's old sidebar snapshot must be removed.
+    installDesktop({ remoteLaunch: TARGET_A_OTHER_TOKEN })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
+    expect($remoteLaunchActive.get()).toBe(false)
+    const remainingKeys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i) ?? '')
+    expect(remainingKeys.some(k => k.includes('conn-a'))).toBe(false)
+  })
+
+  it('hydrates a verified named remote profile in classic mode when $activeGatewayProfile starts at default', () => {
+    seedVerifiedRemote(TARGET_A_WORK, 'sess-work-1')
+    saveSidebarSnapshot(sidebarSnapshotScopeKey(remoteLaunchMachineKey(TARGET_A_WORK), 'work'), [makeSession('sess-work-1', 'work')])
+    $shellChoice.set(false)
+    $activeGatewayProfile.set('default')
+    $showAllProfiles.set(false)
+    installDesktop({ remoteLaunch: TARGET_A_WORK })
+
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(true)
+    expect($remoteLaunchActive.get()).toBe(true)
+    expect($activeGatewayProfile.get()).toBe('work')
+    expect($sessions.get().map(s => s.id)).toContain('sess-work-1')
   })
 
   it('refuses saved data and clears transcript tails when another machine is chosen', () => {
@@ -411,7 +444,7 @@ describe('sanitizeSavedPreviewMessages', () => {
         id: 'a-clarify-done',
         parts: [
           { text: 'Done', type: 'text' },
-          { args: { question: 'Name?' }, result: 'Mark', toolCallId: 'c5', toolName: 'clarify', type: 'tool-call' }
+          { args: { question: 'Name?' }, result: 'Alice', toolCallId: 'c5', toolName: 'clarify', type: 'tool-call' }
         ],
         pending: false,
         role: 'assistant',

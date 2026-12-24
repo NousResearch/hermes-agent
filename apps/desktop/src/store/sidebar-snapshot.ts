@@ -739,12 +739,25 @@ export function dropSidebarSnapshotsForMachinePrefix(prefix: string): void {
     return
   }
 
+  dropSidebarSnapshotsMatching(machine => machine.startsWith(prefix))
+}
+
+/** Remove every cached sidebar page belonging to the exact `machine` coordinate. */
+export function dropSidebarSnapshotsForMachine(machine: string): void {
+  if (!machine) {
+    return
+  }
+
+  dropSidebarSnapshotsMatching(candidate => candidate === machine)
+}
+
+function dropSidebarSnapshotsMatching(matches: (machine: string) => boolean): void {
   const index = readIndex()
   const doomed = new Set<string>()
   const kept: SnapshotIndexEntry[] = []
 
   for (const entry of index) {
-    if (scopeFromKey(entry.key).machine.startsWith(prefix)) {
+    if (matches(scopeFromKey(entry.key).machine)) {
       doomed.add(entry.key)
     } else {
       kept.push(entry)
@@ -759,7 +772,7 @@ export function dropSidebarSnapshotsForMachinePrefix(prefix: string): void {
         key &&
         key !== SIDEBAR_SNAPSHOT_INDEX_KEY &&
         key.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`) &&
-        scopeFromKey(key).machine.startsWith(prefix)
+        matches(scopeFromKey(key).machine)
       ) {
         doomed.add(key)
       }

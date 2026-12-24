@@ -27,7 +27,7 @@ import type { HermesConnection } from '@/global'
 import { type ConnectionScopeDescriptor, rescopeConnectionScopedStores } from '@/lib/connection-scoped'
 import { readJson, readKey, writeJson, writeKey } from '@/lib/storage'
 
-import { $activeGatewayProfile, $sessionListProfileScope, ALL_PROFILES, normalizeProfileKey } from './profile'
+import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import {
   $activeSessionId,
   $connection,
@@ -40,6 +40,7 @@ import {
 import {
   clearAllSidebarSnapshots,
   currentSidebarSnapshotScope,
+  dropSidebarSnapshotsForMachine,
   dropSidebarSnapshotsForMachinePrefix,
   hydrateSidebarSnapshot,
   isSidebarSnapshotRow,
@@ -431,16 +432,25 @@ export function installRemoteLaunchBoot(bootStore: RemoteLaunchBootStore): boole
 
   const profile = normalizeProfileKey(target.profile)
   const machineKey = remoteLaunchMachineKey(target)
-  const entry = readVerifiedMap()[machineKey]
+  const verifiedMap = readVerifiedMap()
+  const entry = verifiedMap[machineKey]
 
-  if (!entry || entry.identity !== target.identityFingerprint || !entry.profiles.includes(profile)) {
+  if (entry && entry.identity !== target.identityFingerprint) {
+    // Returning to a machine with a different account/token (including after visiting another
+    // machine or local) must drop its cached sidebar page so old titles never flash on connect.
+    delete verifiedMap[machineKey]
+    writeVerifiedMap(verifiedMap)
+    dropSidebarSnapshotsForMachine(machineKey)
+    clearTranscriptTails()
+
     return false
   }
 
-  if (![ALL_PROFILES, profile].includes($sessionListProfileScope.get())) {
+  if (!entry || !entry.profiles.includes(profile)) {
     return false
   }
 
+  const previousProfile = $activeGatewayProfile.get()
   rescopeConnectionScopedStores(remoteLaunchConnectionDescriptor(target))
   $activeGatewayProfile.set(profile)
   seedSidebarSnapshotMachine(machineKey)
@@ -448,6 +458,8 @@ export function installRemoteLaunchBoot(bootStore: RemoteLaunchBootStore): boole
   const scope = currentSidebarSnapshotScope()
 
   if (!scope || hydrateSidebarSnapshot(scope) === 0) {
+    $activeGatewayProfile.set(previousProfile)
+
     return false
   }
 

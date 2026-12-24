@@ -165,7 +165,7 @@ async def test_declarative_event_type_matching_header_path_and_eventType():
 
     # A numeric event code still matches a numeric ``events`` entry
     for route, code_body in (({}, b'{"type":2}'), ({"event_type_path": "meta.code"}, b'{"meta":{"code":2}}')):
-        st, data = await _post_body(_adapter({"events": [2], **route}), code_body,
+        st, data = await _post_body(_adapter({"events": [2], "prompt": "code {event_type}", **route}), code_body,
                                     {"X-Hub-Signature-256": "sha256=" + _mac(code_body)})
         assert st == 202 and data["event"] == 2
 

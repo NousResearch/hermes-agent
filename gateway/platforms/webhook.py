@@ -1243,7 +1243,7 @@ class WebhookAdapter(BasePlatformAdapter):
             if key == "__raw__":
                 return _dump(key, payload, 4000)
             if key == "event_type":
-                return event_type
+                return str(event_type)
             value: Any = payload
             for part in key.split("."):
                 if not isinstance(value, dict):

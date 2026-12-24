@@ -283,9 +283,12 @@ updates:
   non_interactive_local_changes: stash  # stash | discard
   auto_switch_parked_branch: true       # auto-switch a clean, fully merged parked branch back to main
   repo_url: ""                   # repository hermes update pulls from (empty = the checkout's origin)
+  branch: ""                     # branch it follows (empty = the install channel)
 ```
 
 ### Update source repository
+
+Every `config.yaml` has `updates.repo_url` and `updates.branch`: new installs start with them, and the config migration adds them, blank, to existing files. Fill in either one and every update notice (startup banner, `hermes --version`, TUI, Desktop and dashboard) compares against that source and names it, for example `3 commits behind your-name/hermes-agent@dev-test`. A profile that leaves both blank follows the root `config.yaml`.
 
 `updates.repo_url` chooses the Git repository `hermes update` pulls from. Leave it empty (the default) to follow the checkout's own `origin`. Set it to `owner/repo` (GitHub shorthand), an `https://` or `ssh://` URL, or `git@host:path` to make that repository the only update source:
 
@@ -296,7 +299,7 @@ hermes update --check
 hermes update
 ```
 
-`updates.branch` saves a short Git branch name (for example `dev-test` or `team/preview`). Both update and check use it instead of the saved channel. An explicit `--branch` or `--channel` overrides it for one invocation. Clear it with `hermes config set updates.branch ""` to resume channel updates. Windows ZIP fallback only supports `main`. Choose a trusted repository: updating installs code from it. Clearing `updates.repo_url` does not undo a previous change to `origin`.
+`updates.branch` saves a short Git branch name (for example `dev-test` or `team/preview`). Both update and check use it instead of the saved channel. An explicit `--branch` or `--channel` overrides it for one invocation. If the branch does not exist, the check reports that instead of falling back to `main`. Clear it with `hermes config set updates.branch ""` to resume channel updates. Windows ZIP fallback only supports `main`. Choose a trusted repository: updating installs code from it. Clearing `updates.repo_url` does not undo a previous change to `origin`.
 
 The next `hermes update` points `origin` at that URL (an equivalent SSH origin for the same GitHub repository is kept, with its credentials), reads releases and channel targets from it, and skips the fork-to-official upstream sync a fork checkout normally performs, so nothing from another repository is merged in. `hermes update --check` compares against the configured repository right away. A fork without published releases has no `stable` channel; use `hermes update --set-channel main` to follow its main branch. Values that are not a repository URL (including anything starting with `-`) are ignored with a warning.
 

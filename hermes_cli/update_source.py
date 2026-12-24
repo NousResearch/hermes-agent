@@ -73,16 +73,49 @@ def _same_repo(a: Optional[str], b: Optional[str]) -> bool:
     return _norm(a) == _norm(b)
 
 
-def configured_repo_url(config: Optional[dict] = None) -> Optional[str]:
+def _names_source(updates: dict) -> bool:
+    values = (updates.get("repo_url"), updates.get("branch"))
+    return any(v is not None and not (isinstance(v, str) and not v.strip()) for v in values)
+
+
+def _updates_section(config: Optional[dict] = None, home: Optional[Path] = None) -> dict:
+    """The ``updates`` section naming the update source.
+
+    A profile that leaves both keys blank follows the root config.yaml: one checkout serves every
+    profile. The pair is read from one file, so a profile's repository never meets another's branch.
+    ``home`` reads another Hermes home than this process's own.
+    """
+    def section(cfg) -> dict:
+        updates = cfg.get("updates") if isinstance(cfg, dict) else None
+        return updates if isinstance(updates, dict) else {}
+
+    if config is not None:
+        return section(config)
+    from hermes_cli.config import load_config, require_readable_config_before_write
+    from hermes_cli.update_channel import channel_config_path
+    from hermes_constants import get_hermes_home
+
+    active = get_hermes_home()
+    if home is None or Path(home).resolve() == active.resolve():
+        home, own = active, section(load_config())
+    else:
+        own = section(require_readable_config_before_write(Path(home) / "config.yaml"))
+    root_config = channel_config_path(home)
+    if _names_source(own) or root_config.parent.resolve() == Path(home).resolve():
+        return own
+    return section(require_readable_config_before_write(root_config))
+
+
+def source_label(origin: Optional[str], target: Optional[str]) -> str:
+    """``owner/repo@branch`` for update notices; other hosts keep their URL, never its credentials."""
+    name = github_repository(origin) or re.sub(r"(?<=://)[^/@]*@", "", (origin or "").strip())
+    return f"{name}@{target}" if name and target else name or target or ""
+
+
+def configured_repo_url(config: Optional[dict] = None, home: Optional[Path] = None) -> Optional[str]:
     """The validated ``updates.repo_url``, or ``None`` when unset/invalid (never raises)."""
     try:
-        if config is None:
-            from hermes_cli.config import load_config
-
-            config = load_config() or {}
-        updates = config.get("updates") if isinstance(config, dict) else None
-        raw = updates.get("repo_url") if isinstance(updates, dict) else None
-        return normalize_repo_url(raw)
+        return normalize_repo_url(_updates_section(config, home).get("repo_url"))
     except ValueError as exc:
         if str(exc) not in _WARNED:
             _WARNED.add(str(exc))
@@ -96,6 +129,12 @@ def configured_repo_url(config: Optional[dict] = None) -> Optional[str]:
 def configured_repository(config: Optional[dict] = None) -> Optional[str]:
     """``owner/repo`` of a configured GitHub source (release lookups need a GitHub repo)."""
     return github_repository(configured_repo_url(config))
+
+
+def compare_repository() -> tuple[str, ...]:
+    """The repository argument for a GitHub commit count: the configured one, else the callee's default."""
+    repository = configured_repository()
+    return (repository,) if repository else ()
 
 
 def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
@@ -128,13 +167,10 @@ def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
     print(f"    now: {url}")
     return url
 
-def configured_branch(config=None) -> str | None:
+
+def configured_branch(config: Optional[dict] = None, home: Optional[Path] = None) -> str | None:
     """Read a short branch name, never an option, revision expression or refspec."""
-    if config is None:
-        from hermes_cli.config import load_config
-        config = load_config()
-    updates = config.get("updates") if isinstance(config, dict) else None
-    name = updates.get("branch") if isinstance(updates, dict) else None
+    name = _updates_section(config, home).get("branch")
     if name is None or (isinstance(name, str) and not name.strip()):
         return None
     if (not isinstance(name, str) or name in {"HEAD", "@"} or name.startswith(("-", "refs/"))

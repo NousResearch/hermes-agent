@@ -585,7 +585,7 @@ from hermes_cli.personality import (
 # because callers and tests import these from hermes_cli.config)
 
 from hermes_cli.config_version_stamp import (
-    check_config_version, edit_for_config_set, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config)
+    UPDATE_SOURCE_KEYS, check_config_version, edit_for_config_set, newer_stamp_message, note_first_stamp, read_config_version_stamp, stamp_missing_config)
 from hermes_cli.config_secret_display import _maskable_secret_text, redact_config_value
 
 
@@ -1126,7 +1126,7 @@ def _persist_migration(config: dict[str, Any]) -> None:
         get_config_backend().apply_in_memory(get_config_path().parent, config)
         return
     with hermes_applied_write():
-        save_config(config)
+        save_config(config, preserve_keys=set(UPDATE_SOURCE_KEYS))
 
 
 def _prompt_and_save_env(name: str, info: dict[str, Any], prompt: str, results: dict[str, Any]) -> bool:
@@ -1489,8 +1489,7 @@ def _strip_default_values(
     when equal to the default. Dicts whose every child is stripped are removed entirely so
     default-only subtrees never bloat ``config.yaml``."""
     preserve_keys = {("_config_version",)} | set(preserve_keys or ())
-    # None is a valid authored value, not a signal to remove the node.
-    dropped = object()
+    dropped = object()  # None is a valid authored value, not a signal to remove the node.
 
     def _strip(value: Any, default: Any, path: tuple[str, ...]) -> Any:
         if path in preserve_keys:
@@ -2108,7 +2107,8 @@ def save_config(
                     normalized, canonical_raw, _LAST_EXPANDED_CONFIG_BY_PATH.get(str(config_path)))
 
             if strip_defaults:
-                effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ())
+                new_file = UPDATE_SOURCE_KEYS if not _raw_for_paths and supports_file_tooling() else frozenset()
+                effective_preserve_keys = _explicit_config_paths(_raw_for_paths) | set(preserve_keys or ()) | new_file
                 normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
             _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)

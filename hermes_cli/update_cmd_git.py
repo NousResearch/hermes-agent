@@ -956,7 +956,13 @@ def _print_fetch_failure(stderr: str, *, git_cmd=None, root: Optional[Path] = No
     installer repair instead."""
     stderr = (stderr or "").strip()
     damaged = root is not None and _checkout_rejected_by_git(stderr, git_cmd, Path(root))
-    print(_damaged_checkout_message(Path(root)) if damaged else _classify_fetch_failure(stderr))
+    if damaged:
+        print(_damaged_checkout_message(Path(root)))
+    else:
+        from hermes_cli.update_source import configured_repo_url, source_label
+        source = source_label(configured_repo_url(), None)
+        diagnosis = _classify_fetch_failure(stderr)
+        print(diagnosis.replace("updates from origin", f"updates from {source}") if source else diagnosis)
     if stderr:
         lines = stderr.splitlines()
         for line in lines[:15]:

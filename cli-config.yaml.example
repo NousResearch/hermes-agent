@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 61
+_config_version: 62
 
 # =============================================================================
 # Database Configuration
@@ -2382,8 +2382,9 @@ updates:
   # read from it, and no upstream sync runs.
   # repo_url: "your-name/hermes-agent"
   repo_url: ""
-  branch: ""  # e.g. dev-test; --branch or --channel overrides this for one run
-
+  # Branch `hermes update` follows, e.g. dev-test. Empty = this install's channel.
+  # --branch or --channel overrides it for one run. Update notices name both when set.
+  branch: ""
 
 # =============================================================================
 # Web Dashboard

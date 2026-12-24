@@ -245,10 +245,11 @@ def volatile_inventory(cwd) -> dict:
     from tui_gateway import git_probe
     fields: dict = {"branch": git_probe.branch(cwd) if cwd else "", "project": _project(cwd)}
     with contextlib.suppress(Exception):
-        from hermes_cli.banner import get_update_result
+        from hermes_cli.banner import get_update_result, get_update_source
         from hermes_cli.config import recommended_update_command
         _start_update_prefetch()
         fields["update_behind"] = get_update_result(timeout=0.5)
+        fields["update_source"] = get_update_source() or None
         fields["update_command"] = recommended_update_command()
     return fields
 
@@ -258,7 +259,7 @@ def session_inventory(authority, policy, agent, cwd):
     its own, so one failing builder never blanks the others (main wrapped each in ``suppress``)."""
     from gateway.session_authorities import owner_scope
     info: dict = {"tools": {}, "skills": {}, "mcp_servers": [], "version": "", "release_date": "",
-                  "update_behind": None, "update_command": "", "branch": "", "project": None}
+                  "update_behind": None, "update_source": None, "update_command": "", "branch": "", "project": None}
     with owner_scope(authority):
         config = policy.config(authority, secrets=False) if policy is not None else {}
         if agent is not None:

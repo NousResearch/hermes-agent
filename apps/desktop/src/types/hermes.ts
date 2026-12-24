@@ -1793,6 +1793,10 @@ export interface BackendUpdateCheckResponse {
   held?: 'downgrade' | null
   /** Resolved update channel (absent/null on main/branch tracks or older backends). */
   channel?: null | string
+  /** `owner/repo@branch` this check compared; set only when config.yaml names the update source. */
+  source?: null | string
+  /** The configured GitHub `owner/repo`, for links and notes. */
+  repository?: null | string
   branch?: null | string
   /** Resolved release version for pinned release channels, e.g. `0.22.0`. */
   source_version?: null | string

@@ -34,8 +34,8 @@ afterEach((): void => {
   resetUpdateApplyState()
 })
 
-async function open(): Promise<void> {
-  $updateStatus.set({ behind: 2, commits, mechanism: 'posix-handoff', supported: true, targetSha: 'f00' })
+async function open(source?: string): Promise<void> {
+  $updateStatus.set({ behind: 2, commits, mechanism: 'posix-handoff', source, supported: true, targetSha: 'f00' })
   $updateOverlayTarget.set('client')
   $updateOverlayOpen.set(true)
   await act(async (): Promise<void> => {
@@ -133,4 +133,9 @@ it('shows each updater stage the install has reached, the newest under way', asy
   ])
   expect(rows[1].hasAttribute('data-current')).toBe(true)
   expect(rows[0].hasAttribute('data-current')).toBe(false)
+})
+
+it('names the configured repository and branch in the redesign pitch', async () => {
+  await open('someone/fork@dev-test')
+  expect(within(screen.getByRole('dialog')).getByText('someone/fork@dev-test')).toBeTruthy()
 })

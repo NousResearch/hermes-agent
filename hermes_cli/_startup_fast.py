@@ -273,16 +273,19 @@ def print_fast_version_info(*, check_updates: bool = True) -> None:
 
         status = check_for_updates(passive=True)
         behind = status.get("behind")
-        if status.get("rollback"):
+        source = status.get("source") or ""
+        if status.get("error") in ("branch-not-found", "invalid-branch"):  # a typo in config.yaml: say so
+            print(f"Update check failed: {status.get('message')}")
+        elif status.get("rollback"):
             print(f"Newer than stable release v{status.get('sourceVersion')} — "
                   f"'{recommended_update_command()}' moves back to it")
         elif behind == UPDATE_AVAILABLE_NO_COUNT:
-            print(f"Update available — run '{recommended_update_command()}'")
+            print(f"Update available{source and ' from ' + source} — run '{recommended_update_command()}'")
         elif behind and behind > 0:
             commits_word = "commit" if behind == 1 else "commits"
-            print(f"Update available: {behind} {commits_word} behind — run '{recommended_update_command()}'")
+            print(f"Update available: {behind} {commits_word} behind{source and ' ' + source} — run '{recommended_update_command()}'")
         elif behind == 0:
-            print("Up to date")
+            print(f"Up to date{source and ' with ' + source}")
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 S110 -- status is optional here (the outage is a SystemExit)
         pass
 

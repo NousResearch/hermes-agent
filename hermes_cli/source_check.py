@@ -249,6 +249,8 @@ class _Checkout:
     origin: str
     repository: Optional[str]
     dirty: bool
+    #: ``origin`` is ``updates.repo_url``: the source even before the checkout's own remote follows it.
+    configured_origin: bool = False
 
 
 def _read_json(path: Path):
@@ -288,20 +290,22 @@ def _installed_git(git: str) -> str:
     return _git_executable()
 
 
-def _read_checkout(root: Path, git: str, embedded: Optional[str]) -> _Checkout:
+def _read_checkout(root: Path, git: str, embedded: Optional[str], home: Optional[Path] = None) -> _Checkout:
     # An embedded revision has no checkout to ask: it always tracks the official repository.
     head = embedded or _git_stdout(["rev-parse", "HEAD"], cwd=root, git=git)
     current_branch = None if embedded else _git_stdout(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root, git=git)
     origin = "" if embedded else (_git_stdout(["remote", "get-url", "origin"], cwd=root, git=git) or "")
+    configured = None
     if not embedded:
         from hermes_cli.update_source import configured_repo_url
 
         # The next `hermes update` re-points origin at updates.repo_url; check against it now.
-        origin = configured_repo_url() or origin
+        configured = configured_repo_url(home=home)
+        origin = configured or origin
     match = _GITHUB_ORIGIN.fullmatch(origin)
     repository = OFFICIAL_REPOSITORY if embedded else (match[1] if match else None)
     dirty = False if embedded else bool(_git_stdout(["status", "--porcelain"], cwd=root, git=git))
-    return _Checkout(root, git, embedded, head, current_branch, origin, repository, dirty)
+    return _Checkout(root, git, embedded, head, current_branch, origin, repository, dirty, configured is not None)
 
 
 def _configured_branch(desktop_config) -> Optional[str]:
@@ -549,11 +553,8 @@ def _branch_remote(co: _Checkout, selected_branch: str) -> str:
                     and co.origin.lower().startswith(("git@", "ssh://")))
     # The public official repo does not require the user's SSH credentials.
     # Forks must keep their own origin, including its authentication.
-    if not co.embedded:
-        from hermes_cli.update_source import configured_repo_url
-
-        if configured_repo_url():  # updates.repo_url is the source even before origin follows it
-            return co.origin
+    if co.configured_origin:
+        return co.origin
     return (f"https://github.com/{OFFICIAL_REPOSITORY}.git"
             if co.embedded or (official_ssh and selected_branch != "main") else "origin")
 
@@ -603,8 +604,10 @@ def _behind_count(co: _Checkout, target: str) -> tuple[int, list[dict]]:
 
 
 def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
-                  heal: Optional[tuple[Path, dict]]) -> None:
-    """Compare the checkout with ``selected_branch``'s remote tip, falling back to main if it was deleted."""
+                  heal: Optional[tuple[Path, dict]], saved: bool = False) -> None:
+    """Compare the checkout with ``selected_branch``'s remote tip, falling back to main if it was deleted.
+
+    ``saved`` (``updates.branch``) never falls back: `hermes update` pulls that branch or fails."""
     result["branch"] = selected_branch
     remote = _branch_remote(co, selected_branch)
     target, missing, failure = _branch_tip(co.repository, selected_branch, co.root, co.git, remote)
@@ -615,11 +618,16 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
         result.update(error="branch-local-only", localOnly=True,
                       message=f"Branch '{selected_branch}' {detail}; keeping it instead of switching to main.")
         return
+    if missing and saved:
+        from hermes_cli.update_source import source_label
+        result.update(error="branch-not-found", message=f"updates.branch: {source_label(co.origin, selected_branch)} does not exist.")
+        return
     if missing and selected_branch != "main":
         result["branch"] = "main"
         if heal:
             _heal_deleted_branch(*heal)
-        target, _, failure = _branch_tip(co.repository, "main", co.root, co.git, remote if co.embedded else "origin")
+        target, _, failure = _branch_tip(co.repository, "main", co.root, co.git,
+                                         remote if co.embedded or co.configured_origin else "origin")
     if target is None:
         result.update(error="fetch-failed",
                       message=f"Could not resolve the remote branch tip: {failure}" if failure
@@ -628,6 +636,17 @@ def _check_branch(result: dict, co: _Checkout, selected_branch: str, *,
     behind, commits = _behind_count(co, target)
     result["commits"] = commits
     result.update(targetSha=target, behind=behind, updateAvailable=behind != 0)
+
+
+def _name_source(result: dict, co: _Checkout, saved_branch: bool) -> dict:
+    """Name the configured source on a status, so every notice says which repository and branch it
+    compared. Never cached: the same origin can be the checkout's own or the configured one."""
+    if co.configured_origin or saved_branch:
+        from hermes_cli.update_source import source_label
+        result["source"] = source_label(co.origin, result.get("branch") or result.get("channel"))
+        if co.repository:
+            result["repository"] = co.repository
+    return result
 
 
 def check_for_updates(*, install_root: Path | None = None, home: Path | None = None,
@@ -671,18 +690,18 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         channel_config = profile_config
     else:
         channel_config = read_channel_config(raw_home)
+    saved = False
     if not embedded and branch is None and channel is None:
         from hermes_cli.update_source import configured_branch as saved_branch
         try:
-            branch = saved_branch(profile_config if profile_config is not None else (
-                channel_config if home == root_cfg_path.parent.resolve() else require_readable_config_before_write(home / "config.yaml")))
+            branch = saved_branch(home=raw_home)
         except ValueError as exc:
             return {**result, "error": "invalid-branch", "message": str(exc)}
         if branch:
-            channel = "main"
+            channel, saved = "main", True
     channel = resolve_update_channel(channel_config, root) if channel is None else validate_name(channel)
     forward_only = rides_default_channel(channel_record(channel_config, root), channel, root)
-    co = _read_checkout(root, _installed_git(git), embedded)
+    co = _read_checkout(root, _installed_git(git), embedded, raw_home)
     desktop_config = _read_json(branch_config_path) if branch_config_path else None
     configured_branch = _configured_branch(desktop_config)
     selected_branch = branch or configured_branch or _checked_out_branch(co.current_branch, "main")
@@ -692,7 +711,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
     else:
         result["branch"] = selected_branch
     identity = {"root": str(root), "home": str(home), "head": co.head, "origin": co.origin, "branch": selected_branch,
-                "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "channelProtocol": 4,
+                "channel": channel, "embedded": embedded, "branchOverride": branch is not None, "saved": saved, "channelProtocol": 4,
                 "forwardOnly": forward_only}
     cache_file = Path(cache_path) if cache_path is not None else home / "source-checks" / f"{install_id(root)}.json"
     now = time.time()
@@ -701,7 +720,7 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         cached = {**cached, "dirty": co.dirty, "currentBranch": co.current_branch}
         if cached.get("channel"):
             _hold_refused_release(cached, co, home)
-        return cached
+        return _name_source(cached, co, saved)
     result["fetchedAt"] = int(now * 1000)
     source_target = None
     if not _is_full_sha(co.head):
@@ -715,11 +734,11 @@ def check_for_updates(*, install_root: Path | None = None, home: Path | None = N
         # Only a Desktop-configured branch the caller did not override is healed.
         heal = branch_config_path and not branch and configured_branch == selected_branch
         _check_branch(result, co, selected_branch,
-                      heal=(branch_config_path, desktop_config) if heal else None)
+                      heal=(branch_config_path, desktop_config) if heal else None, saved=saved)
     _write_cache(cache_file, identity, now, result)
     if result.get("channel"):
         _hold_refused_release(result, co, home)
-    return result
+    return _name_source(result, co, saved)
 
 
 def _load_home_dotenv(home: Path) -> None:

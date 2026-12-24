@@ -105,3 +105,18 @@ it("titles each update window with the version it updates: the backend's or the 
     cleanup()
   }
 })
+
+it('names the configured repository and branch on an available update and when up to date', async () => {
+  const source = 'someone/fork@dev-test'
+
+  await openWith({ behind: 3, branch: 'dev-test', source, updateAvailable: true })
+  expect(screen.getByText(source)).toBeTruthy()
+  cleanup()
+
+  await openWith({ branch: 'dev-test', source })
+  expect(screen.getByText(new RegExp(source))).toBeTruthy()
+  cleanup()
+
+  await openWith({ behind: 3, branch: 'main', updateAvailable: true })
+  expect(screen.queryByText(new RegExp(source))).toBeNull()
+})

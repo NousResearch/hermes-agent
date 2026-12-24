@@ -13,6 +13,11 @@ from typing import Optional, Tuple
 from hermes_cli.config_defaults import DEFAULT_CONFIG
 
 
+#: Config step 62 and a newly created config.yaml write these while blank, so the update source is
+#: there to fill in. Every other save drops a blank it did not find in the file.
+UPDATE_SOURCE_KEYS = frozenset({("updates", "repo_url"), ("updates", "branch")})
+
+
 def _coerce_config_version(value) -> int:
     """Return a safe integer config version, treating invalid values as legacy."""
     if isinstance(value, bool):

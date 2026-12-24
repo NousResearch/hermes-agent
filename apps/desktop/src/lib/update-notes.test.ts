@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { extractReleaseHighlights, latestMergedPrTitles, updateNotesSource } from './update-notes'
+import { extractReleaseHighlights, latestMergedPrTitles, updateNotesSource, updateNotesUrl } from './update-notes'
 
 describe('update notes', () => {
   it('summarizes a release as its highlight headlines, and falls back to the first bullet list', () => {
@@ -62,4 +62,15 @@ describe('update notes', () => {
     expect(updateNotesSource({ channel: 'main' })).toEqual({ kind: 'prs' })
     expect(updateNotesSource({ channel: 'stable', rollback: true, sourceVersion: '0.21.0' })).toBeNull()
   })
+})
+
+it('links a configured repository instead of the official one', () => {
+  const release = { kind: 'release', tag: 'v1.2.3' } as const
+  expect(updateNotesUrl(release, { repository: 'someone/fork' })).toBe(
+    'https://github.com/someone/fork/releases/tag/v1.2.3'
+  )
+  expect(updateNotesUrl({ kind: 'prs' }, { repository: 'someone/fork' })).toBe(
+    'https://github.com/someone/fork/commits/main'
+  )
+  expect(updateNotesUrl(release, {})).toBe('https://github.com/NousResearch/hermes-agent/releases/tag/v1.2.3')
 })

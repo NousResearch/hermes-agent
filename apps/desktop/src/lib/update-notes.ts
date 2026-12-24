@@ -7,8 +7,8 @@
  */
 
 const REPOSITORY = 'NousResearch/hermes-agent'
-const API = `https://api.github.com/repos/${REPOSITORY}`
-const SITE = `https://github.com/${REPOSITORY}`
+const api = (repository = REPOSITORY): string => `https://api.github.com/repos/${repository}`
+const site = (repository = REPOSITORY): string => `https://github.com/${repository}`
 const MAX_ITEMS = 5
 // Recent merges move constantly; re-read them, but not on every dialog open.
 const PULLS_TTL_MS = 10 * 60_000
@@ -22,6 +22,8 @@ interface NotesStatus {
   behind?: null | number
   currentSha?: string
   latestTag?: null | string
+  /** The configured update repository; the official one when absent. */
+  repository?: string
   rollback?: boolean
   sourceVersion?: string
   targetSha?: string
@@ -56,13 +58,15 @@ const isSha = (value?: string): value is string => Boolean(value && /^[0-9a-f]{7
 
 /** Where "more info" lives: the release page, or the compare view of exactly this update. */
 export function updateNotesUrl(source: UpdateNotesSource, status: NotesStatus): string {
+  const base = site(status.repository)
+
   if (source.kind === 'release') {
-    return source.tag ? `${SITE}/releases/tag/${encodeURIComponent(source.tag)}` : `${SITE}/releases/latest`
+    return source.tag ? `${base}/releases/tag/${encodeURIComponent(source.tag)}` : `${base}/releases/latest`
   }
 
   return isSha(status.currentSha) && isSha(status.targetSha)
-    ? `${SITE}/compare/${status.currentSha}...${status.targetSha}`
-    : `${SITE}/commits/main`
+    ? `${base}/compare/${status.currentSha}...${status.targetSha}`
+    : `${base}/commits/main`
 }
 
 // Full text: the dialog clamps the display and keeps the whole item for hover.
@@ -152,16 +156,16 @@ async function getJson(url: string): Promise<unknown> {
 }
 
 const releases = new Map<string, Promise<string[]>>()
-let pulls: null | { at: number; rows: Promise<readonly PullRow[]> } = null
+let pulls: null | { at: number; repository?: string; rows: Promise<readonly PullRow[]> } = null
 
-function recentPulls(): Promise<readonly PullRow[]> {
-  if (!pulls || Date.now() - pulls.at > PULLS_TTL_MS) {
+function recentPulls(repository?: string): Promise<readonly PullRow[]> {
+  if (!pulls || pulls.repository !== repository || Date.now() - pulls.at > PULLS_TTL_MS) {
     // Recently updated closed PRs hold the newest merges; one request, no auth.
-    const rows = getJson(`${API}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100`).then(
-      (json): readonly PullRow[] => (Array.isArray(json) ? json : [])
-    )
+    const rows = getJson(
+      `${api(repository)}/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100`
+    ).then((json): readonly PullRow[] => (Array.isArray(json) ? json : []))
 
-    pulls = { at: Date.now(), rows }
+    pulls = { at: Date.now(), repository, rows }
     rows.catch(() => {
       pulls = null
     })
@@ -170,16 +174,18 @@ function recentPulls(): Promise<readonly PullRow[]> {
   return pulls.rows
 }
 
-function releaseHighlights(tag: null | string): Promise<string[]> {
-  const key = tag ?? 'latest'
+function releaseHighlights(tag: null | string, repository?: string): Promise<string[]> {
+  const key = `${repository ?? ''}:${tag ?? 'latest'}`
   const cached = releases.get(key)
 
   if (cached) {
     return cached
   }
 
-  const pending = getJson(tag ? `${API}/releases/tags/${encodeURIComponent(tag)}` : `${API}/releases/latest`).then(
-    release => extractReleaseHighlights(String((release as { body?: unknown })?.body ?? ''))
+  const base = `${api(repository)}/releases`
+
+  const pending = getJson(tag ? `${base}/tags/${encodeURIComponent(tag)}` : `${base}/latest`).then(release =>
+    extractReleaseHighlights(String((release as { body?: unknown })?.body ?? ''))
   )
 
   releases.set(key, pending)
@@ -192,8 +198,8 @@ function releaseHighlights(tag: null | string): Promise<string[]> {
 export function fetchUpdateNoteItems(source: UpdateNotesSource, status: NotesStatus): Promise<string[]> {
   const items =
     source.kind === 'release'
-      ? releaseHighlights(source.tag)
-      : recentPulls().then(rows => latestMergedPrTitles(rows, status.commits ?? [], status.behind))
+      ? releaseHighlights(source.tag, status.repository)
+      : recentPulls(status.repository).then(rows => latestMergedPrTitles(rows, status.commits ?? [], status.behind))
 
   return items.catch(() => [])
 }

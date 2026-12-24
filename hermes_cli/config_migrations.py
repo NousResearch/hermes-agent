@@ -1104,6 +1104,21 @@ def _migrate_to_61(config: dict[str, Any], results: dict[str, Any], quiet: bool)
             "Set voice.gpt_live.model: gpt-live-1.1 to pin the older model everywhere.")
 
 
+def _migrate_to_62(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 61 → 62: write updates.repo_url and updates.branch so the update source is there to edit. Blank
+    # is the default (this checkout's own origin and channel), so nothing changes until one is filled in.
+    updates = config.get("updates") or {}
+    if not isinstance(updates, dict):
+        return
+    missing = [key for key in ("repo_url", "branch") if key not in updates]
+    if not missing:
+        return
+    config["updates"] = {**updates, **dict.fromkeys(missing, "")}
+    _record(results, quiet, None,  # not an option to report: both read the same blank as before
+            "  ✓ Added updates.repo_url and updates.branch to config.yaml. Blank keeps the current update "
+            "source; fill them in to follow another repository or branch.")
+
+
 _LSP_DEFAULTS = (
     ("enabled", True, False, "disabled automatic language servers",
      "  ✓ Background language servers are off. To opt back in: hermes config set lsp.enabled true"),
@@ -1285,6 +1300,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     (60, functools.partial(_rewrite_stale_defaults, section="lsp", rows=_LSP_DEFAULTS)),
     # 60 → 61: a saved GPT-Live default model follows the credential's default (see _migrate_to_61).
     (61, _migrate_to_61),
+    # 61 → 62: the update source keys are written out, blank (see _migrate_to_62).
+    (62, _migrate_to_62),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1299,7 +1316,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
 #: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
 #: v60 resets LSP once even on unstamped installs with the previous defaults written out.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60})
+#: v62 is in: it only writes keys at their blank default, which overrides no choice.
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58, 60, 62})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch
@@ -1469,7 +1487,7 @@ def run_migrations(
                     # The file save's normalization; an in-memory backend applies the document as is.
                     candidate = cfg._strip_default_values(
                         cfg._canonicalize_config(candidate), cfg.DEFAULT_CONFIG,
-                        preserve_keys=cfg._explicit_config_paths(working))
+                        preserve_keys=cfg._explicit_config_paths(working) | cfg.UPDATE_SOURCE_KEYS)
             except Exception as exc:
                 results.clear()
                 results.update(before_results)

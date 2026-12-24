@@ -138,14 +138,22 @@ function captureDeletionDraft(
     $activeGatewayProfile.get() === profile
 }
 
-function primaryConnectionOwner(): string {
+function primaryConnectionOwner(): string | undefined {
   const primary = $primaryGatewayRoute.get()
 
-  return (
-    (primary.mode === 'local' ? 'local' : primary.connectionId?.trim()) ||
-    $fleetRoster.get()?.primaryConnectionId?.trim() ||
-    'local'
-  )
+  if (primary.mode === 'local') {
+    return 'local'
+  }
+
+  const registered = primary.connectionId?.trim() || $fleetRoster.get()?.primaryConnectionId?.trim()
+
+  if (primary.mode === 'remote') {
+    // An unregistered remote primary has no connectionId — never default it to 'local',
+    // or deleting a local same-ID twin would treat the untagged remote primary row as local.
+    return registered || undefined
+  }
+
+  return registered || 'local'
 }
 
 function rowOwner(row: SessionInfo): SessionOwnerScope {
@@ -160,7 +168,13 @@ function rowOwner(row: SessionInfo): SessionOwnerScope {
   // clear an untagged local primary row, its pin, and its queued prompts.
   const profile = row.profile?.trim()
 
-  return profile ? { connectionId: primaryConnectionOwner(), profile } : undefined
+  if (!profile) {
+    return undefined
+  }
+
+  const primaryConnection = primaryConnectionOwner()
+
+  return primaryConnection ? { connectionId: primaryConnection, profile } : profile
 }
 
 /** The install id a registry connection reaches, when the roster or the registry knows it. */
@@ -192,12 +206,19 @@ function installIdForConnection(connectionId: string): string | undefined {
  *  gateway (an untagged primary row), so it resolves there before any install comparison. */
 function ownerRoute(owner: SessionOwnerScope): SessionOwnerRoute | undefined {
   if (isSessionOwnerRoute(owner)) {
-    return owner.connectionId.trim() ? owner : { ...owner, connectionId: primaryConnectionOwner() }
+    if (owner.connectionId.trim()) {
+      return owner
+    }
+
+    const primaryConnection = primaryConnectionOwner()
+
+    return primaryConnection ? { ...owner, connectionId: primaryConnection } : undefined
   }
 
   const profile = typeof owner === 'string' ? owner.trim() : ''
+  const primaryConnection = profile ? primaryConnectionOwner() : undefined
 
-  return profile ? { connectionId: primaryConnectionOwner(), profile } : undefined
+  return profile && primaryConnection ? { connectionId: primaryConnection, profile } : undefined
 }
 
 /** Owner equality for deletion. Two connections saved for ONE gateway (a direct address and an

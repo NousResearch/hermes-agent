@@ -967,3 +967,27 @@ it('deleting a tagged remote twin while that remote is in front keeps the untagg
   $apiRequestScope.set({ connectionId: null, profile: null })
   clearQueuedPrompts('twin-del')
 })
+
+it('deleting a local twin keeps an unregistered remote primary row, pin, and queued prompt', async () => {
+  $shellChoice.set(true)
+  $primaryGatewayRoute.set({ connectionId: null, mode: 'remote' })
+  $fleetRoster.set(null)
+  const remotePrimaryRow = {
+    ...row({ connectionId: 'local', profile: 'default' }),
+    connection_id: undefined,
+    id: 'twin-unreg',
+    pinned: true
+  }
+  const localRow = { ...row({ connectionId: 'local', profile: 'default' }), id: 'twin-unreg', pinned: true }
+  const view = mountDeletion({ connectionId: 'local', profile: 'default' })
+  setSessions([remotePrimaryRow, localRow])
+  $pinnedSessionIds.set(['twin-unreg'])
+  enqueueQueuedPrompt('twin-unreg', { attachments: [], text: 'keep remote primary queued' })
+
+  await act(() => view.result.current.removeSession('twin-unreg', localRow))
+
+  expect($sessions.get().map(session => session.connection_id)).toEqual([undefined])
+  expect($pinnedSessionIds.get()).toEqual(['twin-unreg'])
+  expect(getQueuedPrompts('twin-unreg')).toHaveLength(1)
+  clearQueuedPrompts('twin-unreg')
+})

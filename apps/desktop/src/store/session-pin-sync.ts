@@ -63,6 +63,7 @@ import {
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { isSessionRemovalPending } from '@/store/session-removal'
+import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -343,10 +344,14 @@ export function isUnconfirmedPinWriteForRow(
 
   const entry = unconfirmed.get(pinId) ?? unconfirmed.get(row.id)
 
-  if (entry?.profile && normalizeProfileKey(row.profile) !== entry.profile) {
-    return false
-  }
+  if (entry?.profile) {
+    const listedProfile = normalizeProfileKey(row.profile)
+    const targetProfile = normalizeProfileKey(sessionOwnerRouteFromRow(row)?.targetProfile ?? row.profile)
 
+    if (listedProfile !== entry.profile && targetProfile !== entry.profile) {
+      return false
+    }
+  }
   return true
 }
 /** The machine the primary socket's pool belongs to: `local` for a local primary, else its registry

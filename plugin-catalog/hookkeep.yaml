@@ -1,0 +1,29 @@
+name: hookkeep
+title: HookKeep
+repo: https://github.com/hookkeep/webhook-mcp-server
+sha: 7b0875101f1dec879e8adce4522e371c53123b8d
+version: "0.1.3"
+description: >-
+  Capture webhooks from Stripe, GitHub or any other sender at a permanent endpoint, then list,
+  search, open and compare what arrived and replay a stored request to a public URL you name,
+  through HookKeep's hosted MCP server (Streamable HTTP at https://mcp.hookkeep.com/mcp) plus two
+  skills, capture-webhooks and debug-webhooks. Agent Plugins v1 package (plugin.json + mcp.json +
+  skills/), configuration only. Needs a HookKeep account (a free plan needs no card) and a browser
+  sign-in with hermes mcp login hookkeep; no key is stored in the package. Disclosure — hosted-only
+  connector: every tool call goes to mcp.hookkeep.com and acts on your own account, and requests
+  sent to your endpoints are stored by HookKeep. replay_request sends a stored request to the public
+  URL you name, and delete_endpoint erases an endpoint and its history; neither can be undone, so the
+  package marks the server untrusted and Hermes asks first. Hosted replay needs the paid plan. The
+  tool set is served by the remote server at runtime and is not covered by the pinned sha.
+maintainer: hookkeep
+tier: community
+category: tools
+docs_url: https://github.com/hookkeep/webhook-mcp-server#readme
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -658,8 +658,12 @@ def _stop_gateways(token: dict, entries: list[dict]) -> None:
             _disarm(entry)
         # Every gateway still waited on is held only by background processes older than this whole
         # wait: none will finish inside it, so stop waiting now instead of at the deadline.
-        if waiting and all(e["pid"] in drained and e.get("home") and held_only_by_outlasting_processes(
-                Path(e["home"]), e["pid"], budget_s=budget) for e in waiting):
+        # Skip gateways that were already stopping so they finish exiting and disarm their supervisor.
+        if waiting and all(
+            e["pid"] in drained and str(e["pid"]) not in pre_stopping and e.get("home")
+            and held_only_by_outlasting_processes(Path(e["home"]), e["pid"], budget_s=budget)
+            for e in waiting
+        ):
             outlasted = True
             break
         for tick in ticks if waiting else ():

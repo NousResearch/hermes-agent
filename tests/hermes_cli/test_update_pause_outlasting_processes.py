@@ -110,6 +110,24 @@ class StopGatewaysWait(unittest.TestCase):
         self.assertIn("still running live work past the 1s wait", message)
         self.assertEqual(self.left, [PID])
 
+    def test_an_already_stopping_gateway_is_waited_on_and_disarmed(self):
+        _write_state(self.home, [OLD_PROCESS])
+        polls = iter((True, True, False))
+        disarmed: list = []
+        entry = {"pid": PID, "home": str(self.home), "kind": "launchd", "label": "ai.hermes.gateway"}
+        with (
+            mock.patch(
+                "gateway.control_socket.pause_gateway_for_update",
+                lambda home: {"pausing": False, "already_stopping": True, "pid": PID},
+            ),
+            mock.patch.object(pause, "_alive", lambda pid, _ct=None: next(polls, False)),
+            mock.patch.object(pause, "_disarm", lambda e: disarmed.append(e["pid"])),
+            mock.patch.object(pause, "_drain_budget", lambda: 5.0),
+        ):
+            pause._stop_gateways({}, [entry])
+        self.assertEqual(disarmed, [PID], "an already-stopping gateway must exit and disarm its supervisor")
+        self.assertEqual(self.left, [], "an already-stopping gateway must not be left running")
+
 
 if __name__ == "__main__":
     unittest.main()

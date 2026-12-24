@@ -1039,6 +1039,10 @@ def _fork_init_kwargs(agent: Any, rt: dict[str, Any], routed: bool, max_iteratio
         "request_overrides": rt.get("request_overrides") or {}, "parent_session_id": agent.session_id,
         "enabled_toolsets": getattr(agent, "enabled_toolsets", None),
         "disabled_toolsets": getattr(agent, "disabled_toolsets", None), "skip_memory": True,
+        # A routed fork builds its own system prompt: a session that opted out of AGENTS.md / SOUL.md
+        # (``--ignore-rules``) must not send them to the routed provider.
+        "skip_context_files": getattr(agent, "skip_context_files", False),
+        "load_soul_identity": getattr(agent, "load_soul_identity", False),
     }
     if isinstance(rt.get("max_tokens"), int):
         kwargs["max_tokens"] = rt["max_tokens"]

@@ -312,11 +312,13 @@ def _unstage_excluded(store: Path, working_dir, index_file: Path) -> Optional[in
     return len(paths)
 
 
-# ``projects/<hash>.json`` keys naming a commit whose tree holds no path ``info/exclude`` (at
+# ``projects/<hash>.json`` keys naming a tree sha that holds no path ``info/exclude`` (at
 # that sha256) ignores. ``ls-files --ignored --exclude-from`` reads only the index entries and
-# that file, so re-seeding the index from that commit makes ``_unstage_excluded`` a no-op.
-_CLEAN_EXCLUDE_COMMIT = "clean_exclude_commit"
+# that file, so re-seeding the index from a commit with that tree makes ``_unstage_excluded``
+# a no-op — and keying on the tree survives ``Pruner.trim`` rewriting commit SHAs at the limit.
+_CLEAN_EXCLUDE_TREE = "clean_exclude_tree"
 _CLEAN_EXCLUDE_HASH = "clean_exclude_hash"
+_ZERO_OID = "0" * 40
 
 
 def _read_project_meta(store: Path, dir_hash: str) -> dict:
@@ -327,11 +329,11 @@ def _read_project_meta(store: Path, dir_hash: str) -> dict:
     return meta if isinstance(meta, dict) else {}
 
 
-def _record_clean_exclude(store: Path, dir_hash: str, commit: str, exclude_digest: str) -> None:
+def _record_clean_exclude(store: Path, dir_hash: str, tree_sha: str, exclude_digest: str) -> None:
     meta = _read_project_meta(store, dir_hash)
-    if meta.get(_CLEAN_EXCLUDE_COMMIT) == commit and meta.get(_CLEAN_EXCLUDE_HASH) == exclude_digest:
+    if meta.get(_CLEAN_EXCLUDE_TREE) == tree_sha and meta.get(_CLEAN_EXCLUDE_HASH) == exclude_digest:
         return
-    meta[_CLEAN_EXCLUDE_COMMIT] = commit
+    meta[_CLEAN_EXCLUDE_TREE] = tree_sha
     meta[_CLEAN_EXCLUDE_HASH] = exclude_digest
     try:
         _project_meta_path(store, dir_hash).write_text(json.dumps(meta), encoding="utf-8")
@@ -341,24 +343,24 @@ def _record_clean_exclude(store: Path, dir_hash: str, commit: str, exclude_diges
 
 def _drop_excluded(
     store: Path, working_dir, index_file: Path, dir_hash: str,
-    seeded_commit: Optional[str], exclude_digest: Optional[str],
+    seeded_tree: Optional[str], exclude_digest: Optional[str],
 ) -> Optional[bool]:
-    """Run :func:`_unstage_excluded` unless the index was seeded from a commit recorded clean.
+    """Run :func:`_unstage_excluded` unless the index was seeded from a tree recorded clean.
 
-    Returns whether the index is now exactly the clean tree of ``seeded_commit`` (the
-    precondition for recording the next commit clean), or None when unstaging failed.
+    Returns whether the index is now exactly the clean tree of ``seeded_tree`` (the
+    precondition for recording the next tree clean), or None when unstaging failed.
     """
-    if seeded_commit and exclude_digest:
+    if seeded_tree and exclude_digest:
         meta = _read_project_meta(store, dir_hash)
-        if (meta.get(_CLEAN_EXCLUDE_COMMIT) == seeded_commit
+        if (meta.get(_CLEAN_EXCLUDE_TREE) == seeded_tree
                 and meta.get(_CLEAN_EXCLUDE_HASH) == exclude_digest):
             return True
     dropped = _unstage_excluded(store, working_dir, index_file)
     if dropped is None:
         return None
-    clean = bool(seeded_commit) and dropped == 0
+    clean = bool(seeded_tree) and dropped == 0
     if clean and exclude_digest:
-        _record_clean_exclude(store, dir_hash, seeded_commit, exclude_digest)
+        _record_clean_exclude(store, dir_hash, seeded_tree, exclude_digest)
     return clean
 
 
@@ -436,12 +438,27 @@ def _ref_name(dir_hash: str) -> str:
 
 def _gitlink_paths(ls_tree_z: str) -> list[str]:
     """Paths of gitlinks (nested repositories stored as a commit reference, not
-    their files) in ``git ls-tree -r -z`` output."""
+    their files) in ``git ls-tree -r [-l] -z`` output."""
     return [
         record.split("\t", 1)[1]
         for record in ls_tree_z.split("\x00")
         if record.startswith("160000 commit ") and "\t" in record
     ]
+
+
+def _oversize_tree_paths(ls_tree_l_z: str, cap_bytes: int) -> list[str]:
+    """Blob paths in ``git ls-tree -r -l -z`` whose staged size exceeds ``cap_bytes``."""
+    if cap_bytes <= 0:
+        return []
+    oversize: list[str] = []
+    for record in ls_tree_l_z.split("\x00"):
+        if "\t" not in record or " blob " not in record:
+            continue
+        header, rel = record.split("\t", 1)
+        size_token = header.rsplit(None, 1)[-1]
+        if size_token.isdigit() and int(size_token) > cap_bytes:
+            oversize.append(rel)
+    return oversize
 
 
 def _uncaptured_note(nested_repos: list[str]) -> str:
@@ -584,9 +601,25 @@ def _git_out(args: list[str], store: Path, working_dir: str, rc: Optional[set[in
     return out if ok else ""
 
 
-def _ref_tip(store: Path, working_dir: str, ref: str) -> Optional[str]:
-    """Commit sha at ``ref``, or None when the ref does not exist yet."""
-    return _git_out(["rev-parse", "--verify", ref + "^{commit}"], store, working_dir, {128}) or None
+def _ref_tip_and_tree(
+    store: Path, working_dir: str, ref: str,
+) -> tuple[bool, Optional[str], Optional[str]]:
+    """``(ok, commit_sha, tree_sha)`` at ``ref``.
+
+    ``ok=True, None, None`` means the ref genuinely does not exist yet; ``ok=False``
+    means git failed (timeout, I/O error), so the caller must abort rather than
+    treating an existing ref as absent.
+    """
+    ok, out, _ = _run_git(
+        ["for-each-ref", "--format=%(objectname) %(tree)", ref],
+        store, working_dir,
+    )
+    if not ok:
+        return False, None, None
+    parts = out.split()
+    if len(parts) == 2:
+        return True, parts[0], parts[1]
+    return True, None, None
 
 
 def _unlink_quiet(path: Path) -> None:
@@ -1637,7 +1670,10 @@ class CheckpointManager:
         index_file = _index_path(store, dir_hash)
         ref = _ref_name(dir_hash)
         # One read of the ref under store_lock: nothing else can move it before update-ref.
-        ref_commit = _ref_tip(store, working_dir, ref)
+        ok_ref, ref_commit, ref_tree = _ref_tip_and_tree(store, working_dir, ref)
+        if not ok_ref:
+            logger.debug("Checkpoint ref lookup failed for %s", working_dir)
+            return False
         seeded = self._seed_index(store, working_dir, index_file, ref_commit)
         exclude_digest = _hash_file(store / "info" / "exclude")
 
@@ -1645,7 +1681,7 @@ class CheckpointManager:
         # re-reads every tracked path, and a locked browser-profile file would fail it each time.
         _unstage_store(store, working_dir, index_file)
         clean = _drop_excluded(store, working_dir, index_file, dir_hash,
-                               ref_commit if seeded else None, exclude_digest)
+                               ref_tree if seeded else None, exclude_digest)
         if clean is None:
             logger.debug("Checkpoint could not drop newly excluded paths from the index")
             return False
@@ -1683,19 +1719,11 @@ class CheckpointManager:
                 logger.debug("Checkpoint skipped: empty tree in %s", working_dir)
                 return False
 
-        # Write tree from per-project index.
-        ok_tree, tree_sha, err = _run_git(
-            ["write-tree"], store, working_dir,
-            index_file=index_file,
-        )
-        if not ok_tree or not tree_sha:
-            logger.debug("Checkpoint write-tree failed: %s", err)
+        # Write tree from per-project index, then inspect blobs + gitlinks in one ls-tree -l.
+        tree_sha, tree_out = self._write_clean_tree(store, working_dir, index_file, ref_tree)
+        if not tree_sha:
             return False
-
-        # A nested repository is stored as a gitlink, not its files: say so in
-        # the checkpoint itself rather than only when a rollback is refused.
-        ok_ls, tree_out, _ = _run_git(["ls-tree", "-r", "-z", tree_sha], store, working_dir)
-        nested_repos = _gitlink_paths(tree_out) if ok_ls else []
+        nested_repos = _gitlink_paths(tree_out) if tree_out else []
         if nested_repos:
             logger.info("Checkpoint of %s does not capture nested git repositories: %s",
                         working_dir, ", ".join(nested_repos))
@@ -1720,10 +1748,8 @@ class CheckpointManager:
             logger.debug("Checkpoint commit-tree failed: %s", err)
             return False
 
-        # Update the per-project ref.
-        update_args = ["update-ref", ref, new_sha]
-        if has_ref:
-            update_args = ["update-ref", ref, new_sha, ref_commit]
+        # Update the per-project ref; _ZERO_OID refuses to overwrite an existing ref on first write.
+        update_args = ["update-ref", ref, new_sha, ref_commit if has_ref else _ZERO_OID]
         ok_update, _, err = _run_git(
             update_args, store, working_dir,
         )
@@ -1733,13 +1759,36 @@ class CheckpointManager:
 
         logger.debug("Checkpoint taken in %s: %s (%s)", working_dir, reason, new_sha[:8])
         if clean and exclude_digest:
-            _record_clean_exclude(store, dir_hash, new_sha, exclude_digest)
+            _record_clean_exclude(store, dir_hash, tree_sha, exclude_digest)
 
         # Count and size budgets share one failure boundary.
         if prune:
             self._prune(store, working_dir, ref)
 
         return True
+
+    def _write_clean_tree(
+        self, store: Path, working_dir: str, index_file: Path, ref_tree: Optional[str],
+    ) -> tuple[Optional[str], str]:
+        """Write the staged tree and drop any blob that grew past ``max_file_size_mb`` during add."""
+        ok_tree, tree_sha, err = _run_git(["write-tree"], store, working_dir, index_file=index_file)
+        if not ok_tree or not tree_sha:
+            logger.debug("Checkpoint write-tree failed: %s", err)
+            return None, ""
+        ok_ls, tree_out, _ = _run_git(["ls-tree", "-r", "-l", "-z", tree_sha], store, working_dir)
+        cap_bytes = self.max_file_size_mb * 1024 * 1024
+        late = _oversize_tree_paths(tree_out, cap_bytes) if ok_ls and cap_bytes > 0 else []
+        if not late:
+            return tree_sha, tree_out if ok_ls else ""
+        if not self._drop_oversize_from_index(store, working_dir, index_file, late):
+            logger.debug("Checkpoint late-oversize index cleanup failed")
+            return None, ""
+        ok_tree, tree_sha, err = _run_git(["write-tree"], store, working_dir, index_file=index_file)
+        if not ok_tree or not tree_sha or (ref_tree is not None and tree_sha == ref_tree):
+            logger.debug("Checkpoint skipped or failed after late-oversize drop: %s", err)
+            return None, ""
+        ok_ls, tree_out, _ = _run_git(["ls-tree", "-r", "-l", "-z", tree_sha], store, working_dir)
+        return tree_sha, tree_out if ok_ls else ""
 
     @staticmethod
     def _seed_index(store: Path, working_dir: str, index_file: Path, ref_commit: Optional[str]) -> bool:

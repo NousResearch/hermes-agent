@@ -794,7 +794,7 @@ class TestWarmTakeReusesProvenFacts:
         (work_dir / "main.py").write_text("print('three')\n")
         assert mgr.ensure_checkpoint(str(work_dir), "third") is True
 
-        assert sum(c[0] == "rev-parse" for c in calls) == 1
+        assert sum(c[0] in {"rev-parse", "for-each-ref"} for c in calls) == 1
         assert not any(c[:3] == ["ls-files", "--cached", "--ignored"] for c in calls)
         assert not any(c == ["ls-files", "--cached", "-z"] for c in calls)
         assert _tree(work_dir) == {"main.py", "README.md"}
@@ -853,6 +853,69 @@ class TestWarmTakeReusesProvenFacts:
         (work_dir / "main.py").write_text("print('two')\n")
         assert tight.ensure_checkpoint(str(work_dir), "tight") is True
         assert "weights.bin" not in _tree(work_dir)
+        assert "main.py" in _tree(work_dir)
+
+    def test_failed_ref_lookup_aborts_without_wiping_history(self, mgr, work_dir, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        assert mgr.ensure_checkpoint(str(work_dir), "first") is True
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "second") is True
+        before = mgr.list_checkpoints(str(work_dir))
+        assert len(before) == 2
+
+        real = cm._run_git
+
+        def fail_ref_lookup(args, *a, **kw):
+            if args and args[0] == "for-each-ref":
+                return False, "", "timed out"
+            return real(args, *a, **kw)
+
+        with monkeypatch.context() as m:
+            m.setattr(cm, "_run_git", fail_ref_lookup)
+            mgr.new_turn()
+            (work_dir / "main.py").write_text("print('three')\n")
+            assert mgr.ensure_checkpoint(str(work_dir), "failed lookup") is False
+        assert mgr.list_checkpoints(str(work_dir)) == before
+
+    def test_trimming_at_max_snapshots_keeps_exclude_cache_warm(self, work_dir, checkpoint_base, monkeypatch):
+        mgr = CheckpointManager(enabled=True, max_snapshots=2)
+        for i in range(4):
+            mgr.new_turn()
+            (work_dir / "main.py").write_text(f"print({i})\n")
+            assert mgr.ensure_checkpoint(str(work_dir), f"edit-{i}") is True
+        assert len(mgr.list_checkpoints(str(work_dir))) == 2  # Pruner.trim rewrote commits
+
+        calls = self._git_calls(monkeypatch)
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('after-trim')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "after-trim") is True
+        assert not any(c[:3] == ["ls-files", "--cached", "--ignored"] for c in calls)
+
+    def test_file_growing_past_cap_during_add_is_still_dropped(self, work_dir, checkpoint_base, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        mgr = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=1)
+        assert mgr.ensure_checkpoint(str(work_dir), "baseline") is True
+        growing = work_dir / "growing.bin"
+        growing.write_bytes(b"\0" * 1024)  # small during preflight
+        (work_dir / "main.py").write_text("print('edit')\n")
+
+        real = cm._run_git
+        grew = [False]
+
+        def grow_before_add(args, *a, **kw):
+            if args and args[0] == "add" and not grew[0]:
+                grew[0] = True
+                growing.write_bytes(b"\0" * (2 * 1024 * 1024))
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", grow_before_add)
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(work_dir), "grew during add") is True
+        assert grew[0]
+        assert "growing.bin" not in _tree(work_dir)
         assert "main.py" in _tree(work_dir)
 
 

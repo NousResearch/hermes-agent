@@ -676,7 +676,7 @@ class GatewaySessionCommandsMixin:
             session_entry.session_id, truncated, active_only=True, reject_active_turn_lease=True):
             return t("gateway.retry.failed_unchanged")
         else:  # Composite retries already reset reads through rewind_session.
-            from agent.conversation_compression import _reset_read_dedup_caches
+            from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(session_entry.session_id, session_id=session_entry.session_id)
         session_entry.last_prompt_tokens = 0  # transcript was truncated
         self._record_model_friction("retry", source, session_entry.session_id)
@@ -738,7 +738,7 @@ class GatewaySessionCommandsMixin:
             )
 
         def committed():
-            from agent.conversation_compression import _reset_read_dedup_caches
+            from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(session_id, session_id=session_id)
             self.session_store._clear_dirty_transcript(session_id)
             session_entry.last_prompt_tokens = 0  # transcript was truncated

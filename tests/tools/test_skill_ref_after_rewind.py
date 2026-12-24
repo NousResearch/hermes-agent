@@ -47,6 +47,24 @@ def test_cli(skill, command):
     assert "GUIDE TEXT" in _view(cli.session_id).get("content", "")
 
 
+def test_undo_preserves_patch_warning_after_external_edit(skill, monkeypatch):
+    from tests.hermes_cli.test_cli_init import _make_cli
+    from tests.tools.builtin.files.test_staleness import _bind_local, patch_tool, read_file_tool
+
+    _bind_local(monkeypatch, skill)
+    cli = _make_cli()
+    cli._session_db, cli.agent = None, SimpleNamespace(session_id=cli.session_id)
+    cli.conversation_history = list(TURNS)
+    target = skill / "work.txt"
+    target.write_text("one\ntwo\n")
+    assert not json.loads(read_file_tool(str(target), task_id=cli.session_id)).get("error")
+    target.write_text("external edit\ntwo\n")
+    assert cli.undo_last(prefill=False)
+    result = json.loads(patch_tool(path=str(target), old_string="two", new_string="three", task_id=cli.session_id))
+    assert target.read_text() == "external edit\nthree\n"
+    assert "modified since" in result.get("_warning", ""), result
+
+
 @pytest.mark.parametrize("ordinal", [1, -1], ids=["rewound", "refused"])
 def test_tui(skill, ordinal):
     from persistence_assembly import open_persistence, profile_scope

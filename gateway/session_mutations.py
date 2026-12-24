@@ -485,7 +485,7 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
         if operation == 'rewind' and owns_projection:
             authority.runner._evict_cached_agent(live.route)
             # The removed turn may hold the result an "unchanged" stub points at.
-            from agent.conversation_compression import _reset_read_dedup_caches
+            from agent.tool_guardrails import _reset_read_dedup_caches
             from gateway.session_ancillary import physical_target
             target = physical_target(authority, ref)
             _reset_read_dedup_caches(target, session_id=target)

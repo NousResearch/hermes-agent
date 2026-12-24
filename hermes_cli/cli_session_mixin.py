@@ -801,7 +801,7 @@ class CLISessionMixin:
         next turn re-flushes from the truncated head)."""
         self.conversation_history = truncated
         if self.session_id:  # the removed turn may hold the result an "unchanged" stub points at
-            from agent.conversation_compression import _reset_read_dedup_caches
+            from agent.tool_guardrails import _reset_read_dedup_caches
             _reset_read_dedup_caches(self.session_id, session_id=self.session_id)
         agent = self.agent
         if agent is None:

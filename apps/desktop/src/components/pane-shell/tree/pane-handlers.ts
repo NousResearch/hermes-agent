@@ -38,3 +38,17 @@ export function registerPaneOpener(paneId: string, open: () => void) {
 export const paneCloser = (paneId: string): (() => void) | undefined => paneClosers[paneId]
 
 export const paneOpener = (paneId: string): (() => void) | undefined => paneOpeners[paneId]
+
+type TabCloseHook = (paneId: string, close: () => void) => void
+
+let tabCloseHook: TabCloseHook | undefined
+
+/** ⌘⇧T's history (`store/closed-tabs.ts`) wraps every tab Close: it reads the
+ *  pane BEFORE the close (a closer may unregister it, losing what it was) and
+ *  records it AFTER, only if the close really took the pane off screen. */
+export function onTabPaneClose(hook: TabCloseHook) {
+  tabCloseHook = hook
+}
+
+export const runTabPaneClose = (paneId: string, close: () => void): void =>
+  tabCloseHook ? tabCloseHook(paneId, close) : close()

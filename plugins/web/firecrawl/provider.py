@@ -39,7 +39,7 @@ def _load_firecrawl_cls() -> type:
             pass
         except Exception as exc:
             raise ImportError(str(exc))
-        from firecrawl import Firecrawl as _cls  # noqa: WPS433 — deliberately lazy
+        from firecrawl import Firecrawl as _cls  # deliberately lazy
         _FIRECRAWL_CLS_CACHE = _cls
     return _FIRECRAWL_CLS_CACHE
 
@@ -386,4 +386,5 @@ class FirecrawlWebSearchProvider(BaseWebSearchProvider):
             "Firecrawl", "keyless/paid · optional gateway",
             "Full search + extract; supports keyless cloud, direct API, and Nous tool-gateway routing.",
             "FIRECRAWL_API_KEY", "Firecrawl API key (optional; blank = keyless cloud or self-hosted)", "https://docs.firecrawl.dev/introduction",
+            optional=True,
         )

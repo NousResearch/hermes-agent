@@ -106,6 +106,36 @@ async def test_unified_run_is_one_owned_session_row_and_detail_agrees(owner, clo
 
 
 @pytest.mark.asyncio
+async def test_run_history_keeps_each_sessions_own_ledger_outcome(owner, clock):
+    job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')['id']
+    expected = {}
+    cases = [
+        ('Earlier failure', False, None, {'status': 'failed'}),
+        ('Earlier delivery error', True, 'failed', {'status': 'completed', 'delivery_outcome': 'failed'}),
+        ('Newest success', True, 'delivered', {'status': 'completed', 'delivery_outcome': 'delivered'}),
+    ]
+    for index, (title, success, delivery, outcome) in enumerate(cases):
+        clock['seconds'] = index * 60
+        session_id, execution_id, claim = await _start_fire(owner, job)
+        owner.persistence.sessions.set_title(session_id, title)
+        _close_run(owner, session_id, claim)
+        clock['seconds'] += 5
+        jobs.save_job_output(job, '# Cron Job: report\n\nreport done')
+        executions.finish_execution(execution_id, success=success, delivery_outcome=delivery)
+        expected[session_id] = (title, execution_id, outcome)
+
+    legacy = f'cron_{job}_20261011_120000'
+    seed_session(owner.persistence, legacy, 'cron', end_reason='cron_complete')
+    response = await cron_routes.list_cron_job_runs(job, profile='default')
+    rows = {row['id']: row for row in response['runs']}
+    assert rows.keys() == expected.keys() | {legacy}  # output docs do not duplicate a chat
+    for session_id, (title, execution_id, outcome) in expected.items():
+        row = rows[session_id]
+        assert (row['title'], row['cron_execution_id'], row['execution_outcome']) == (title, execution_id, outcome)
+    assert 'execution_outcome' not in rows[legacy]
+
+
+@pytest.mark.asyncio
 async def test_detail_still_recognises_legacy_runs_and_leaves_other_sessions_alone(owner):
     job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')['id']
     legacy = f'cron_{job}_20261011_120000'

@@ -56,6 +56,20 @@ _OWNED_JOB_LOCK = threading.Lock()
 _LEDGER_LOCK = threading.Lock()
 
 
+# Process-local on purpose: an env var would make every child (a PTY chat, a tool shell) read as the backend.
+_serve_backend = False
+
+
+def mark_serve_backend() -> None:
+    """Record that this process is a ``hermes serve`` / ``hermes dashboard`` backend."""
+    global _serve_backend
+    _serve_backend = True
+
+
+def is_serve_backend() -> bool:
+    return _serve_backend
+
+
 def install_id(project_root: Optional[Path] = None) -> str:
     """Stable 12-hex identifier for THIS install (derived from its path)."""
     if project_root is None:
@@ -223,7 +237,9 @@ def spawned_by_this_process(pid: int) -> bool:
 
     try:
         tag = parse_spawn_tag(psutil.Process(int(pid)).environ().get(SPAWN_ENV_VAR))
-    except (psutil.Error, OSError):
+    # SystemError: psutil's macOS C extension can fail sysctl(KERN_PROCARGS2) without raising
+    # its own AccessDenied, surfacing "proc_environ returned a result with an exception set".
+    except (psutil.Error, OSError, SystemError):
         return False
     if tag is None or tag.spawner_pid != os.getpid():
         return False

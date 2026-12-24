@@ -9,12 +9,14 @@ import {
   collectStalePayloadCopies,
   createStablePayloadResources,
   gatewayUnitDirs,
+  listCompletedAppImageBuilds,
   type PayloadCopyHost,
   payloadCopyKey,
   payloadCopyPlan,
   preparePayloadCopy,
   runnablePayloadResources,
-  tallyTree
+  tallyTree,
+  updateCompletedAppImagePath
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 
@@ -354,6 +356,112 @@ posix(
 )
 
 posix(
+  'preparePayloadCopy preserves a CLI-linked previous build and its symlink even on low disk',
+  async (): Promise<void> => {
+    const root: string = scratch()
+    const resources: string = mountedResources(root)
+    const host: PayloadCopyHost = copyHost(root, resources, { freeBytes: async (): Promise<number> => 1024 })
+    const older: string = path.join(host.plan.root, 'older-linked')
+    const olderBin: string = path.join(older, 'agent-payload', 'bin')
+    fs.mkdirSync(olderBin, { recursive: true })
+    fs.writeFileSync(path.join(olderBin, 'hermes'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.writeFileSync(path.join(older, 'complete.json'), '{"key":"older-linked"}')
+    fs.mkdirSync(host.binDir, { recursive: true })
+    const link: string = path.join(host.binDir, 'hermes')
+    fs.symlinkSync(path.join(olderBin, 'hermes'), link)
+
+    assert.equal(await preparePayloadCopy(host), null)
+    assert.equal(fs.existsSync(older), true)
+    assert.equal(fs.readlinkSync(link), path.join(olderBin, 'hermes'))
+  }
+)
+
+posix(
+  'runnablePayloadResources background cleanup keeps an older CLI-linked build and its symlink',
+  async (): Promise<void> => {
+    const root: string = scratch()
+    const resources: string = mountedResources(root)
+    const appimage: string = fakeAppImage(root, resources)
+    const binDir: string = path.join(root, 'home', '.local', 'bin')
+    const host = {
+      platform: 'linux' as const,
+      execPath: path.join(root, 'mount', 'hermes'),
+      env: { APPIMAGE: appimage, APPDIR: path.join(root, 'mount'), XDG_DATA_HOME: path.join(root, 'data') },
+      home: path.join(root, 'home'),
+      resourcesPath: resources,
+      stamp: stamp(),
+      readMountinfo: async (): Promise<string> => fuseMountinfo(path.join(root, 'mount')),
+      binDir,
+      log: (): void => undefined,
+      freeBytes: async (): Promise<number> => Number.MAX_SAFE_INTEGER,
+      livePaths: async (): Promise<string[]> => []
+    }
+    const bundlesRoot: string = copyHost(root, resources).plan.root
+    const newerIdle: string = path.join(bundlesRoot, 'newer-unlinked')
+    const olderLinked: string = path.join(bundlesRoot, 'older-linked')
+    const oldestUnlinked: string = path.join(bundlesRoot, 'oldest-unlinked')
+    for (const [dir, age] of [
+      [newerIdle, 10],
+      [olderLinked, 30],
+      [oldestUnlinked, 50]
+    ] as const) {
+      fs.mkdirSync(path.join(dir, 'agent-payload', 'bin'), { recursive: true })
+      fs.writeFileSync(path.join(dir, 'complete.json'), JSON.stringify({ key: path.basename(dir) }))
+      const used = new Date(Date.now() - age * 60_000)
+      fs.utimesSync(path.join(dir, 'complete.json'), used, used)
+    }
+    fs.writeFileSync(path.join(olderLinked, 'agent-payload', 'bin', 'hermes'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.mkdirSync(binDir, { recursive: true })
+    const link: string = path.join(binDir, 'hermes')
+    fs.symlinkSync(path.join(olderLinked, 'agent-payload', 'bin', 'hermes'), link)
+
+    const selected: string = await runnablePayloadResources(host)
+    assert.notEqual(selected, resources)
+    // Wait until the fire-and-forget background sweep actually removes the older unlinked copy.
+    const deadline: number = Date.now() + 5000
+    while (fs.existsSync(oldestUnlinked) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(fs.existsSync(oldestUnlinked), false)
+    assert.equal(fs.existsSync(olderLinked), true)
+    assert.equal(fs.readlinkSync(link), path.join(olderLinked, 'agent-payload', 'bin', 'hermes'))
+  }
+)
+
+posix(
+  'preparePayloadCopy preserves older builds when binDir ancestor is unreadable (EACCES)',
+  async (): Promise<void> => {
+    if (process.getuid?.() === 0) {
+      return
+    }
+    const root: string = scratch()
+    const resources: string = mountedResources(root)
+    const lockedParent: string = path.join(root, 'locked-local')
+    const binDir: string = path.join(lockedParent, 'bin')
+    const host: PayloadCopyHost = copyHost(root, resources, {
+      binDir,
+      freeBytes: async (): Promise<number> => 1024
+    })
+    const older: string = path.join(host.plan.root, 'older-linked')
+    const olderBin: string = path.join(older, 'agent-payload', 'bin')
+    fs.mkdirSync(olderBin, { recursive: true })
+    fs.writeFileSync(path.join(olderBin, 'hermes'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    fs.writeFileSync(path.join(older, 'complete.json'), '{"key":"older-linked"}')
+    fs.mkdirSync(binDir, { recursive: true })
+    fs.symlinkSync(path.join(olderBin, 'hermes'), path.join(binDir, 'hermes'))
+    fs.chmodSync(lockedParent, 0o000)
+
+    try {
+      assert.equal(await preparePayloadCopy(host), null)
+      assert.equal(fs.existsSync(older), true)
+    } finally {
+      fs.chmodSync(lockedParent, 0o700)
+    }
+    assert.equal(fs.readlinkSync(path.join(binDir, 'hermes')), path.join(olderBin, 'hermes'))
+  }
+)
+
+posix(
   'cleanup keeps the current and previous builds and any build a process or gateway unit runs from',
   async (): Promise<void> => {
     const root: string = scratch()
@@ -497,4 +605,39 @@ posix('a copy removed while the app runs is prepared again, not handed out', asy
   )
   assert.equal(extractions(root).length, 2)
   assert.match(lines.join('\n'), /is gone; preparing this build's copy again/)
+})
+
+posix('staged payload copies stay marked staged until activated', async (): Promise<void> => {
+  const root: string = scratch()
+  const host: PayloadCopyHost = copyHost(root, mountedResources(root))
+
+  const build: string | null = await preparePayloadCopy({ ...host, staged: true })
+  assert.ok(build)
+  let builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds.length, 1)
+  assert.equal(builds[0]?.staged, true)
+
+  // Re-holding in staged mode keeps staged=true.
+  const heldAgain: string | null = await preparePayloadCopy({ ...host, staged: true })
+  assert.equal(heldAgain, build)
+  builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds[0]?.staged, true)
+
+  // Ordinary (non-staged) payload reuse (e.g. primary upgrade-stop-failed continuing boot)
+  // MUST preserve staged=true and MUST NOT bump mtime until explicit upgrade activation.
+  const markerPath = path.join(build, 'complete.json')
+  const fixedDate = new Date('2026-12-01T00:00:00Z')
+  fs.utimesSync(markerPath, fixedDate, fixedDate)
+  const reusedNormal: string | null = await preparePayloadCopy({ ...host })
+  assert.equal(reusedNormal, build)
+  builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds[0]?.staged, true)
+  assert.equal(Math.floor(fs.statSync(markerPath).mtimeMs), fixedDate.getTime())
+
+  // Updating appImagePath upon upgrade completion clears staged and persists the final path.
+  const activated = await updateCompletedAppImagePath(build, path.join(root, 'Apps', 'Hermes.AppImage'))
+  assert.equal(activated, true)
+  builds = await listCompletedAppImageBuilds(host.plan.root)
+  assert.equal(builds[0]?.staged, false)
+  assert.equal(builds[0]?.appImagePath, path.join(root, 'Apps', 'Hermes.AppImage'))
 })

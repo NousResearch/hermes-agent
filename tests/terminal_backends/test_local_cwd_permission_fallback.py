@@ -14,7 +14,7 @@ import tempfile
 
 import pytest
 
-from terminal_backends.local import LocalEnvironment, _cwd_usable, _resolve_safe_cwd
+from terminal_backends.local import LocalEnvironment, _resolve_safe_cwd
 
 
 @pytest.fixture
@@ -35,9 +35,6 @@ needs_non_root = pytest.mark.skipif(
 @pytest.mark.platforms("posix")  # chmod-based access denial needs POSIX
 @needs_non_root
 class TestInaccessibleCwdFallback:
-    def test_cwd_usable_rejects_unenterable_directory(self, denied_dir):
-        assert os.path.isdir(denied_dir)  # the trap: stat succeeds
-        assert _cwd_usable(str(denied_dir)) is False
 
 
     def test_resolve_safe_cwd_climbs_past_denied_ancestor(self, denied_dir, tmp_path):

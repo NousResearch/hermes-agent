@@ -19,7 +19,7 @@
  *   node bridge.js --port 3000 --session ~/.hermes/whatsapp/session
  */
 
-import { makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, DisconnectReason, DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion, downloadMediaMessage, getAggregateVotesInPollMessage, decryptPollVote, getKeyAuthor, jidNormalizedUser } from '@whiskeysockets/baileys';
 import express from 'express';
 import { Boom } from '@hapi/boom';
 import pino from 'pino';
@@ -36,12 +36,16 @@ import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, 
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
+import { installStatusAck } from './status_ack.js';
+import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
 import {
   addMentions,
   buildPollPayload,
+  createCloseBackoff,
   createReconnectScheduler,
-  createVersionResolver,
+  createVersionSelector,
   installConsoleStamps,
+  pairCloseFailure,
   buildLocationPayload,
   buildTextSendPayload,
   createBoundedMessageStore,
@@ -53,6 +57,7 @@ import {
   inferMediaType,
   mediaPayloadForFile,
   normalizeWhatsAppId,
+  parseWaVersionOverride,
   pollCreationMessageFromPayload,
   pollUpdateForAggregation,
   writeJsonLine,
@@ -132,6 +137,14 @@ const PAIR_ONLY = args.includes('--pair-only');
 const PASSKEY_REQUIRED_EXIT = 78;
 const PAIR_JSON = args.includes('--pair-json');
 const PASSKEY_BROWSER = getArg('passkey-browser', '');
+let WA_VERSION_OVERRIDE = null;
+try {
+  WA_VERSION_OVERRIDE = parseWaVersionOverride(process.env.WHATSAPP_WEB_VERSION);
+} catch (error) {
+  emitPairEvent({ event: 'error', error: error.message });
+  if (!PAIR_JSON) console.error(error.message);
+  process.exit(1);
+}
 let passkeySigner;
 try {
   passkeySigner = await loadPasskeySigner(PASSKEY_BROWSER, {
@@ -414,6 +427,26 @@ function enqueueDeliveryStatus(args) {
   }
 }
 
+// Process-wide, not per socket: a desynced session stays desynced across reconnects (#163178).
+const decryptHealth = createDecryptHealth({ onChange: reportDecryptHealth });
+
+function reportDecryptHealth(change) {
+  const health = decryptHealth.snapshot();
+  if (change === 'failing') {
+    console.error(`❌ WhatsApp cannot decrypt incoming messages: ${health.failedMessages} messages failed `
+      + `(${health.lastError}) and none decrypted since. The Signal session is out of sync. ${REPAIR_HINT}`);
+  } else {
+    console.log('✅ WhatsApp decrypted an incoming message again; session healthy.');
+  }
+}
+
+// The adapter has no /health poll while running, so every /messages response carries the current state:
+// a lost response or a batch the adapter abandoned is corrected by the next poll.
+function decryptHealthEvent() {
+  const health = decryptHealth.snapshot();
+  return { event: 'session_health', ...health, hint: health.state === 'failing' ? REPAIR_HINT : '' };
+}
+
 let sock = null;
 let connectionState = 'disconnected';
 
@@ -425,7 +458,16 @@ function emitPairEvent(event) {
 }
 
 const scheduleReconnect = createReconnectScheduler(() => startSocket());
-const getWAVersion = createVersionResolver([fetchLatestBaileysVersion, fetchLatestWaWebVersion]);
+const selectWAVersion = createVersionSelector({
+  override: WA_VERSION_OVERRIDE,
+  fetchers: [fetchLatestBaileysVersion, fetchLatestWaWebVersion],
+  fallback: DEFAULT_CONNECTION_CONFIG.version,
+});
+const closeBackoff = createCloseBackoff();
+// What the current socket presented, for close messages and /health.
+let waVersion = { version: null, source: 'not connected yet' };
+let versionRefusals = 0;
+const describeWaVersion = () => `WhatsApp Web ${waVersion.version ? waVersion.version.join('.') : 'unknown'} (${waVersion.source})`;
 
 async function confirmPasskeyCode(code, signal) {
   const terminal = createInterface({ input: process.stdin, output: process.stdout });
@@ -439,7 +481,9 @@ async function confirmPasskeyCode(code, signal) {
 
 async function startSocket() {
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-  const version = await getWAVersion();
+  waVersion = await selectWAVersion();
+  const { version } = waVersion;
+  if (!PAIR_JSON) console.log(`Connecting with ${describeWaVersion()}.`);
 
   sock = makeWASocket({
     ...(version ? { version } : {}),
@@ -449,6 +493,8 @@ async function startSocket() {
     browser: ['Hermes Agent', 'Chrome', '120.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
+    // Successes are counted where libsignal decrypts, not from upserts (Baileys also upserts local notices).
+    makeSignalRepository: (...args) => decryptHealth.wrapRepository(DEFAULT_CONNECTION_CONFIG.makeSignalRepository(...args)),
     // Required for Baileys 7.x: without this, incoming messages that need
     // E2EE session re-establishment are silently dropped (msg.message === null)
     getMessage: async (key) => {
@@ -459,6 +505,8 @@ async function startSocket() {
   });
 
   sock.ev.on('creds.update', () => { saveCreds(); lidToPhone = buildLidMap(); });
+  // Before the socket opens: the offline backlog's first <status> stanza arrives right after login.
+  installStatusAck(sock);
 
   attachPasskeyFlow(sock, { logger, signAssertion: passkeySigner, confirmCode: confirmPasskeyCode });
   sock.ev.on('connection.update', (update) => {
@@ -506,20 +554,38 @@ async function startSocket() {
           console.log('❌ Logged out. Delete session and restart to re-authenticate.');
         }
         process.exit(1);
+      } else if (PAIR_ONLY && pairCloseFailure(reason)) {
+        const error = `${pairCloseFailure(reason, lastDisconnect?.error?.message)} Tried ${describeWaVersion()}.`;
+        emitPairEvent({ event: 'error', error, reason });
+        if (!PAIR_JSON) console.log(`❌ ${error}`);
+        process.exit(1);
       } else {
         // 515 = restart requested (common after pairing). Always reconnect.
         emitPairEvent({ event: 'disconnected', reason });
+        const { delayMs, refused, hint } = closeBackoff.onClose(reason);
+        versionRefusals = refused;
         if (!PAIR_JSON) {
           if (reason === 515) {
             console.log('↻ WhatsApp requested restart (code 515). Reconnecting...');
+          } else if (reason === 405) {
+            // A refused build, not a logout: the session stays as it is.
+            console.log(`⚠️  WhatsApp refused ${describeWaVersion()} (405, ${refused} in a row). `
+              + `Reconnecting in ${Math.round(delayMs / 1000)}s...`);
+            if (hint) {
+              console.log('   The session is kept: a 405 is not a logout, so do not re-pair. ' + (WA_VERSION_OVERRIDE
+                ? 'This build is pinned by whatsapp.web_version in config.yaml: update or remove the pin, then restart the gateway.'
+                : 'Run `hermes update`, or pin a current build with whatsapp.web_version in config.yaml and restart the gateway.'));
+            }
           } else {
-            console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in 3s...`);
+            console.log(`⚠️  Connection closed (reason: ${reason}). Reconnecting in ${Math.round(delayMs / 1000)}s...`);
           }
         }
-        scheduleReconnect(reason === 515 ? 1000 : 3000);
+        scheduleReconnect(delayMs);
       }
     } else if (connection === 'open') {
       connectionState = 'connected';
+      closeBackoff.onOpen();
+      versionRefusals = 0;
       const connectedUser = sock?.user
         ? {
             id: sock.user.id || null,
@@ -607,6 +673,7 @@ async function startSocket() {
     ].filter(Boolean)));
 
     for (const msg of messages) {
+      decryptHealth.observe(msg);
       if (!msg.message) continue;
 
       const chatId = msg.key.remoteJid;
@@ -929,6 +996,7 @@ app.use(express.json());
 // Poll for new messages (long-poll style)
 app.get('/messages', (req, res) => {
   const msgs = messageQueue.splice(0, messageQueue.length).concat(deliveryQueue.splice(0, deliveryQueue.length));
+  msgs.push(decryptHealthEvent());
   res.json(msgs);
 });
 
@@ -1221,12 +1289,19 @@ app.get('/chat/:id', async (req, res) => {
 
 // Health check
 app.get('/health', (req, res) => {
+  const decrypt = decryptHealth.snapshot();
   res.json({
+    // ``status`` stays the transport state (adoption and startup wait on it); ``healthy`` also needs decrypting sessions.
     status: connectionState,
+    healthy: connectionState === 'connected' && decrypt.state === 'ok',
+    decrypt,
     queueLength: messageQueue.length,
     uptime: process.uptime(),
     scriptHash: SCRIPT_HASH,
     sendReadReceipts: SEND_READ_RECEIPTS,
+    waVersion: waVersion.version ? waVersion.version.join('.') : null,
+    waVersionSource: waVersion.source,
+    versionRefusals,
     // path.resolve, not realpath: the adapter compares against os.path.abspath, which keeps symlinks.
     session: path.resolve(SESSION_DIR),
     capabilities: { outboundMentions: true },

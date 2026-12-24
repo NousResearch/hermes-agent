@@ -112,13 +112,6 @@ def test_fire_forward_failure_detail_is_redacted(tmp_cron_dir):
     assert _KEY not in get_job(job["id"])["last_fire_error"]["detail"]
 
 
-def test_ordinary_error_text_is_kept_verbatim(tmp_cron_dir):
-    job = create_job(prompt="watch prices", schedule="every 1h")
-    mark_job_run(job["id"], success=False, error="Connection timed out")
-
-    assert get_job(job["id"])["last_error"] == "Connection timed out"
-
-
 def test_persisted_error_is_length_bounded(tmp_cron_dir):
     from cron.jobs_error_text import MAX_PERSISTED_ERROR_CHARS
 

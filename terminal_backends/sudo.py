@@ -238,6 +238,8 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
                 return password
             except Exception:
                 human.outcome = "error"
+                # Reads as a wrong password otherwise: sudo prints the same text as when nobody was asked.
+                logger.warning("sudo password prompt failed; the command continues without a password", exc_info=True)
                 return ""
             finally:
                 _sudo_prompt_command.reset(token)
@@ -272,7 +274,7 @@ def _prompt_for_sudo_password(timeout_seconds: int = 45, *, command: str = "") -
             human.outcome = "provided" if password else "skipped"
             # Newline after the hidden input, then the outcome line.
             if password:
-                print("\n  ✓ Password received (cached for this session)\n")
+                print("\n  ✓ Password received (kept in memory, passed to sudo for this session, not to the model; command output still goes to the model)\n")
             else:
                 print("\n  ⏭ Skipped - continuing without sudo\n")
             sys.stdout.flush()

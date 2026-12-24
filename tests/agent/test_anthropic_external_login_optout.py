@@ -80,3 +80,41 @@ def test_opt_out_never_reads_or_refreshes_claude_code_login(tmp_path, monkeypatc
     with redirect_stdout(out):
         auth_list_command(SimpleNamespace(provider=None))
     assert credential_sources.EXTERNAL_LOGINS_NOT_ADOPTED_NOTICE not in out.getvalue()
+
+
+def test_provider_serving_the_claude_code_login_keeps_builtin_anthropic_off_it(tmp_path, monkeypatch):
+    """A Claude Code subscription plugin owns that login: the built-in provider must not show it as
+    signed in or bill through it, and goes back to borrowing once the plugin is gone."""
+    import providers
+    from providers.base import ProviderProfile
+
+    hermes_home, claude_dir = tmp_path / "hermes", tmp_path / "claude"
+    hermes_home.mkdir()
+    claude_dir.mkdir()
+    (hermes_home / ".env").write_text("")
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude_dir))
+    (claude_dir / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {
+        "accessToken": "sk-ant-oat01-cc", "refreshToken": "sk-ant-ort01-cc",
+        "expiresAt": int(time.time() * 1000) + 3_600_000, "scopes": ["user:inference"]}}))
+    _write_config(hermes_home, adopt=None)
+    retained = load_pool("anthropic")  # a running chat's pool, loaded before the plugin was enabled
+    assert [e.source for e in retained.entries()] == ["claude_code"]
+
+    plugin = ProviderProfile(name="cc-sub", display_name="Claude Code (subscription)",
+                             serves_cli_logins=("claude_code",))
+    monkeypatch.setattr(providers, "list_providers", lambda: [plugin])
+    monkeypatch.setattr(providers, "provider_source", lambda name: "global")  # another profile's registration
+    assert ac.resolve_anthropic_token() == "sk-ant-oat01-cc"
+    monkeypatch.setattr(providers, "provider_source", lambda name: "user")  # this profile's own plugin
+    assert retained.select() is None
+    assert retained._refresh_entry(retained.entries()[0], force=True) is None
+    assert ac.resolve_anthropic_token() is None
+    assert [e.source for e in load_pool("anthropic").entries()] == []
+    out = io.StringIO()
+    with redirect_stdout(out):
+        auth_list_command(SimpleNamespace(provider=None))
+    assert "used by Claude Code (subscription)" in out.getvalue()
+
+    monkeypatch.setattr(providers, "list_providers", list)
+    assert ac.resolve_anthropic_token() == "sk-ant-oat01-cc"

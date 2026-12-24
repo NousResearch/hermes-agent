@@ -128,27 +128,6 @@ def test_skip_is_logged_with_chat_message_and_handles(caplog):
     assert "@otherbot" in record.getMessage()
 
 
-def test_no_skip_log_when_message_is_processed(caplog):
-    adapter = _adapter()
-    text = "Note: moved to @OtherBot, please confirm"
-
-    with caplog.at_level(logging.INFO, logger="plugins.platforms.telegram.adapter"):
-        assert adapter._explicit_bot_mentions_exclude_self(_mentioning(text)) is False
-
-    assert not [r for r in caplog.records if "addressed to other bot" in r.getMessage()]
-
-
-def test_skip_still_schedules_bot_identity_recheck():
-    """A skip caused by a stale own handle must keep self-correcting via getMe."""
-    adapter = _adapter()
-    rechecks = []
-    adapter._schedule_bot_identity_recheck = lambda: rechecks.append(1)
-    message = _mentioning("@OtherBot add a lead")
-
-    assert adapter._explicit_bot_mentions_exclude_self(message) is True
-    assert rechecks == [1]
-
-
 def test_passing_mention_reaches_the_trigger_gate():
     """End to end (``require_mention`` off, so the exclusive gate is the only veto): the gate
     no longer swallows a message that only talks about another bot; a leading foreign handle

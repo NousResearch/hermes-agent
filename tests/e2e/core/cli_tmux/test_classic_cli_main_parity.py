@@ -206,8 +206,10 @@ def test_classic_cli_matches_main_baseline_across_fifteen_steps(tmp_path: Path) 
             s.expect("11b_q_pipe", ["Query: hello", HELLO_REPLY, "Resume this session with:", "Session:",
                                     "Messages:"], piped.stdout)
         finally:
-            pane.kill()
-            ch.reap()
+            try:
+                pane.kill()
+            finally:
+                ch.reap()
 
     # Zero spend and one writer: every model call went to the loopback fake, and the session row
     # the gateway wrote carries the title and the conversation the screens showed.

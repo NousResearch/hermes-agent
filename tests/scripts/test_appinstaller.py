@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from scripts.bundles import release_artifacts as artifacts
 from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -29,7 +30,7 @@ def test_canary_publication_verifies_native_identity_and_uploads_bundle_before_p
             '--public-base', base]
     artifacts.main(args)
     assert r2_server.store[f'{directory}/{bundle.name}'][0] == bundle.read_bytes()
-    descriptor = ET.fromstring(r2_server.store[pointer][0])
+    descriptor = SafeET.fromstring(r2_server.store[pointer][0])
     assert descriptor.attrib == {'Uri': f'{base}/{pointer}', 'Version': version}
     assert descriptor.find('{*}MainBundle').attrib == {
         'Name': identity, 'Publisher': publisher, 'Version': version, 'Uri': f'{base}/{directory}/{bundle.name}',

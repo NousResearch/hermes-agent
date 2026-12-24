@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { SessionInfo } from '@/hermes'
+import { $confirmRequest } from '@/store/confirm'
 import { $dismissedWorktreeIds, $sidebarShowAllSessions, dismissWorktree, restoreWorktree } from '@/store/layout'
 import { listRepoBranches, removeWorktreePath, switchBranchInRepo } from '@/store/projects'
 
@@ -153,19 +155,25 @@ function commitLatestDrag() {
 
 function renderEnteredProjectWithLiveWorktree() {
   return render(
-    <EnteredProjectContent
-      project={project({ repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }] })}
-      renderRows={() => null}
-      repoWorktrees={{
-        '/repo': [
-          { branch: 'feature', detached: false, isMain: false, locked: false, path: '/repo/.worktrees/feature' }
-        ]
-      }}
-    />
+    <>
+      <EnteredProjectContent
+        project={project({ repos: [{ groups: [group()], id: '/repo', label: 'Repo', path: '/repo', sessionCount: 0 }] })}
+        renderRows={() => null}
+        repoWorktrees={{
+          '/repo': [
+            { branch: 'feature', detached: false, isMain: false, locked: false, path: '/repo/.worktrees/feature' }
+          ]
+        }}
+      />
+      <ConfirmHost />
+    </>
   )
 }
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  $confirmRequest.set(null)
+})
 
 beforeEach(() => {
   $dismissedWorktreeIds.set([])
@@ -628,37 +636,6 @@ describe('flat-list date-divider new-session drag source', () => {
       before: 'session-tile:next'
     })
   })
-
-  it('renders no divider "+" when the section lacks a plain-create handler', () => {
-    render(
-      <SidebarSessionsSection
-        {...baseProps()}
-        grouping="date"
-        onNewSessionInWorkspace={undefined}
-        onNewSessionSplit={vi.fn()}
-        sessions={datedSessions()}
-      />
-    )
-
-    expect(screen.queryByRole('button', { name: 'New session' })).toBeNull()
-  })
-
-  it('keeps the divider "+" click-only without a split handler', () => {
-    const onNewSessionInWorkspace = vi.fn()
-
-    render(
-      <SidebarSessionsSection
-        {...baseProps()}
-        grouping="date"
-        onNewSessionInWorkspace={onNewSessionInWorkspace}
-        sessions={datedSessions()}
-      />
-    )
-
-    fireEvent.pointerDown(screen.getByRole('button', { name: 'New session' }), { button: 0 })
-
-    expect(startNewSessionDrag).not.toHaveBeenCalled()
-  })
 })
 
 describe('explicit worktree dismissal', () => {
@@ -668,6 +645,25 @@ describe('explicit worktree dismissal', () => {
     expect(screen.getByTitle(/feature/)).toBeTruthy()
     dismissWorktree('/repo/.worktrees/feature')
     await waitFor(() => expect(screen.queryByTitle(/feature/)).toBeNull())
+  })
+
+  it('offers Remove from sidebar on the dirty-worktree force prompt', async () => {
+    vi.mocked(removeWorktreePath).mockRejectedValueOnce(new Error('contains modified or untracked files'))
+    renderEnteredProjectWithLiveWorktree()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Actions' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByText('Remove worktree…'))
+
+    // The first question's primary action starts the git remove…
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove worktree' }))
+
+    // …which the dirty worktree refuses, so the force prompt takes over and
+    // keeps the same "hide it instead" escape hatch.
+    expect(await screen.findByText('This worktree has changes.')).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove from sidebar' }))
+
+    await waitFor(() => expect(screen.queryByTitle(/feature/)).toBeNull())
+    expect($dismissedWorktreeIds.get()).toContain('/repo/.worktrees/feature')
   })
 
   it('hides a live lane without removing the worktree and permits explicit restore', async () => {

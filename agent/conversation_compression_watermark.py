@@ -2,14 +2,15 @@
 
 Split out of :mod:`agent.conversation_compression` (FILE_LINES ratchet): the watermark math the
 in-place compaction commit, the proactive prune and micro-compaction share. The origin module
-imports :func:`held_archive_watermark` from here; ``_held_watermark`` (the agent-bound wrapper)
-stays with its only caller in the origin module's commit path.
+imports :func:`held_watermark` (the agent-bound wrapper) from here.
 """
 
 from __future__ import annotations
 
 import logging
 from typing import Any, Optional
+
+from session_rules.turns import _loaded_view_content
 
 logger = logging.getLogger("agent.conversation_compression")
 
@@ -130,15 +131,27 @@ def held_history_predates_commit(
             if m.get(_DB_PERSISTED_MARKER) and isinstance(m.get("message_uid"), str) and m["message_uid"]}
     if persistence is None or not (exact or uids):
         return False
+    # A summary merged into a tail row keeps that row's uid (with a fresh row id), so a held uid names the
+    # live summary only when the held copy also carries the summary's text, stored or as a load returns it.
+    held = {m["message_uid"]: m.get("content") for m in rows if m.get("message_uid") in uids}
+
     try:
         archived = bool(exact) and not exact <= set(persistence.messages.active_message_ids(session_id))
         transcript = persistence.messages.read_transcript(session_id)
         archived = archived or not uids <= {row.message_uid for row in transcript if row.message_uid}
         if not archived:
             return False
-        return any(row.compressed_summary and row.id not in named and row.message_uid not in uids
+        return any(row.compressed_summary and row.id not in named
+                   and held.get(row.message_uid) not in (row.content, _loaded_view_content(row.role, row.content))
                    for row in transcript)
     except PersistenceError as exc:
         logger.warning("held-history check for session %s failed (%s); skipping this compression cycle",
                        session_id, type(exc).__name__)
         return True
+
+
+def held_watermark(agent: Any, watermark: Optional[int], messages: list, verbatim_tail: Optional[list]) -> Optional[int]:
+    """The in-place commit's cap; see :func:`held_archive_watermark`."""
+    from agent.agent_init_session import agent_interface
+    return held_archive_watermark(agent._session_db, agent.session_id, watermark, messages, verbatim_tail,
+                                  persistence=agent_interface(agent))

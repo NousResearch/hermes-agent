@@ -97,6 +97,8 @@ type FakeJar = ReturnType<typeof fakeJar>
  * before its answer arrives.
  */
 function desktop(opts: {
+  /** False for an address that signs in with bearers only (a Hermes Cloud agent). */
+  cookieLoginAllowed?: boolean
   /** Another saved connection on this host keeps cookies in the same jar. */
   hostShared?: boolean
   jar: FakeCookie[]
@@ -173,6 +175,7 @@ function desktop(opts: {
 
           return { ticket: 't-1' }
         },
+        cookieLoginAllowed: opts.cookieLoginAllowed,
         hostShared: () => opts.hostShared ?? false,
         log: () => {},
         login: () => openLoginWindow(true),
@@ -227,6 +230,22 @@ test('cookies from the backend this address used to serve are deleted once the g
 
   expect(unreadSessionCookieNames(notTheGate, 'hermes_session_rt=old-rt')).toEqual([])
   expect(unreadSessionCookieNames(refusal('no_cookie'), 'hermes_session_rt=old-rt')).toEqual(['hermes_session_rt'])
+})
+
+test('an address that never signs in with cookies gets its 401 back without a login window', async () => {
+  const names = [`hermes_session_at_${GATEWAY}`, `hermes_session_rt_${GATEWAY}`]
+
+  const app = desktop({
+    cookieLoginAllowed: false,
+    jar: [cookie(names[0], 'live-at'), cookie(names[1], 'live-rt')],
+    readsCookie: name => name.endsWith(`_${GATEWAY}`)
+  })
+
+  app.dropJarFromNetwork()
+
+  await expect(app.mintTicket()).rejects.toMatchObject({ statusCode: 401 })
+  expect(app.windows).toHaveLength(0)
+  expect(app.sentCookieHeaders).toEqual([null])
 })
 
 test('a valid cookie the network did not attach still recovers through the re-login, and nothing is deleted', async () => {

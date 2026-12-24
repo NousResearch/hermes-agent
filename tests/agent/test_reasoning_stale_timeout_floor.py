@@ -81,6 +81,19 @@ def test_mythos_models_get_their_fable_twins_floor():
         assert floor(mythos) == floor(mythos.replace("mythos", "fable")) is not None, mythos
 
 
+def test_gemini_helium_gets_gemini_4_timeout_floor():
+    """Unversioned gemini-helium and its gemini-4-helium alias share the 600s Gemini 4 floor."""
+    from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor as floor
+
+    for slug in (
+        "gemini-helium", "google/gemini-helium", "gemini/gemini-helium", "gemini-helium:free",
+        "gemini-4-helium", "google/gemini-4-helium",
+    ):
+        assert floor(slug) == floor("gemini-4-hydrogen") == 600.0, slug
+    for slug in ("gemini-exp-1206", "gemini-3.8-flash", "some-gemini-helium", "gemini-helium2"):
+        assert floor(slug) is None, slug
+
+
 # ── integration: _resolved_api_call_stale_timeout_base ─────────────────────
 
 

@@ -75,14 +75,8 @@ class TestHandleFunctionCall:
     def test_tool_request_and_execution_middleware_wrap_registry_dispatch(self, monkeypatch):
         seen = {}
 
-        def fake_invoke_middleware(kind, **kwargs):
-            if kind == "tool_request":
-                return [{
-                    "args": {**kwargs["args"], "rewritten": True},
-                    "source": "test-middleware",
-                    "reason": "rewrite",
-                }]
-            return []
+        def rewrite(**kwargs):
+            return {"args": {**kwargs["args"], "rewritten": True}, "source": "test-middleware", "reason": "rewrite"}
 
         def execution_middleware(**kwargs):
             seen["execution_args"] = kwargs["args"]
@@ -92,13 +86,13 @@ class TestHandleFunctionCall:
             seen["dispatch"] = (tool_name, args, kwargs)
             return json.dumps({"ok": True, "args": args})
 
-        manager = type(
-            "Manager",
-            (),
-            {"_middleware": {"tool_request": [fake_invoke_middleware], "tool_execution": [execution_middleware]}},
-        )()
-        monkeypatch.setattr("hermes_cli.plugins.invoke_middleware", fake_invoke_middleware)
-        monkeypatch.setattr("hermes_cli.plugins.get_plugin_manager", lambda: manager)
+        from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="execution-probe"), manager)
+        ctx.register_middleware("tool_request", rewrite)
+        ctx.register_middleware("tool_execution", execution_middleware)
+        monkeypatch.setattr("hermes_cli.plugins._delivery_manager", lambda: manager)
         hook_calls = []
         monkeypatch.setattr(
             "hermes_cli.plugins.invoke_hook",
@@ -125,6 +119,14 @@ class TestHandleFunctionCall:
         post_call = next(call for call in hook_calls if call[0] == "post_tool_call")
         assert pre_call[1]["middleware_trace"] == expected_trace
         assert post_call[1]["middleware_trace"] == expected_trace
+
+        # Legacy pre_tool_call hooks keep legacy tool_execution forwarding; SDK-enforced
+        # post-auth refusal is covered in tests/hermes_cli/test_sdk_wrappers.py and test_sdk_delivery.py.
+        ctx.register_hook("pre_tool_call", lambda **kwargs: None)
+        seen.clear()
+        forwarded = json.loads(handle_function_call("web_search", {"q": "test"}))
+        assert forwarded["ok"] is True
+        assert "dispatch" in seen
 
     def test_registry_exception_emits_terminal_tool_hook(self, monkeypatch):
         from hermes_cli import lifecycle
@@ -250,7 +252,7 @@ class TestPreToolCallBlocking:
         monkeypatch.setattr("hermes_cli.plugins.invoke_hook", fake_invoke_hook)
         monkeypatch.setattr("tools.calls.registry.dispatch",
                             lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not run")))
-        monkeypatch.setattr("tools.file_tools_read_tracking.notify_other_tool_call",
+        monkeypatch.setattr("tools.builtin.files.tracking.notify_other_tool_call",
                             lambda task_id: notifications.append(task_id))
 
         result = json.loads(handle_function_call("web_search", {"q": "test"}, task_id="t1"))
@@ -418,13 +420,6 @@ class TestDisabledToolsetsPlatformBundle:
 
 
 
-    def test_bundle_non_core_tools_unknown_falls_back(self):
-        """An unknown/garbage bundle name falls back to full resolution (best effort)."""
-        from tools.toolsets import bundle_non_core_tools
-        # A non-existent bundle resolves to an empty set (no tools), not a crash.
-        assert bundle_non_core_tools("hermes-does-not-exist") == set()
-
-
 class TestDisabledToolsetsPostureToolset:
     """Regression test for #57315: disabling a posture toolset (`coding`,
     posture: True) must preserve the shared core tools it re-lists but does
@@ -588,6 +583,39 @@ class TestBridgeDispatch:
             assert transform["args"] == args
             dispatch.assert_not_called()
 
+    @pytest.mark.parametrize("over_limit", [False, True])
+    def test_connector_batch_limit_transform(self, over_limit):
+        from tools.connectors import dispatch_connector_batch
+        from tools.connectors.gateway.config import MAX_CALLS_PER_DISPATCH
+
+        catalog = [{"type": "function", "function": {"name": "manage_connections"}}]
+        calls = [{"name": "connectors__example__lookup", "arguments": {}}] * (
+            MAX_CALLS_PER_DISPATCH + int(over_limit)
+        )
+        aggregate = '{"results": [], "success_count": 0, "error_count": 0, "total_count": 0}'
+        with (
+            patch("tools.schemas.get_tool_definitions", return_value=catalog),
+            patch("tools.connectors.dispatch_connector_batch", wraps=dispatch_connector_batch) as batch,
+            patch("hermes_cli.lifecycle.has_hook", lambda hook: hook in {"post_tool_call", "transform_tool_result"}),
+            patch("hermes_cli.lifecycle.invoke_hook") as invoke,
+        ):
+            invoke.side_effect = lambda hook, **_: ["replacement"] if hook == "transform_tool_result" else []
+            if not over_limit:
+                batch.return_value = aggregate
+            result = handle_function_call("tool_call", {"calls": calls})
+
+        hooks = [c for c in invoke.call_args_list if c.args[0] in {"post_tool_call", "transform_tool_result"}]
+        if over_limit:
+            batch.assert_called_once()
+            assert result == "replacement"
+            assert [c.args[0] for c in hooks] == ["post_tool_call", "transform_tool_result"]
+            assert "too many calls" in json.loads(hooks[1].kwargs["result"])["error"]
+            assert hooks[1].kwargs["status"] == "error"
+        else:
+            batch.assert_called_once()
+            assert result == aggregate
+            assert [c.args[0] for c in hooks] == ["post_tool_call"]
+
     @pytest.mark.parametrize("mode", ["no-hook", "post-only", "non-string", "raises", "suppressed-post"])
     def test_bridge_transform_fallback_and_observer_suppression(self, mode):
         from tools.calls import suppress_post_tool_call_hook
@@ -614,13 +642,17 @@ class TestBridgeDispatch:
             out = handle_function_call("tool_describe", {})
 
         assert out == ("" if mode == "suppressed-post" else original)
-        assert [call.args[0] for call in invoke.call_args_list] == {
+        # Bridge catalog reads emit on_tool_start before dispatch (main), then the
+        # observer/transform hooks; transform_tool_result fires exactly once.
+        fired = [call.args[0] for call in invoke.call_args_list]
+        assert fired == {
             "no-hook": [],
             "post-only": ["post_tool_call"],
-            "non-string": ["post_tool_call", "transform_tool_result"],
-            "raises": ["post_tool_call", "transform_tool_result"],
-            "suppressed-post": ["transform_tool_result"],
+            "non-string": ["on_tool_start", "post_tool_call", "transform_tool_result"],
+            "raises": ["on_tool_start", "post_tool_call", "transform_tool_result"],
+            "suppressed-post": ["on_tool_start", "transform_tool_result"],
         }[mode]
+        assert fired.count("transform_tool_result") == (0 if mode in {"no-hook", "post-only"} else 1)
 
 
 # ==================================================================

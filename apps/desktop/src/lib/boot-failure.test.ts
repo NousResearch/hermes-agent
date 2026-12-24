@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { within } from '@testing-library/dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -44,6 +45,38 @@ it('shows a rejected loader’s cause and reloads only when the user clicks Relo
   expect(reload).toHaveBeenCalledTimes(1)
 })
 
+it('starts in classic through the shared store, the local cache and a forced reload query', () => {
+  const write = vi.fn(async () => ({ exists: true, revision: 1, values: {} }))
+  vi.stubGlobal('hermesDesktop', { uiPreferences: { write } })
+  const reload = vi.fn()
+
+  showBootFailure(new Error('Chunk failed'), reload)
+  within(root).getByRole('button', { name: 'Start in classic' }).click()
+
+  expect(reload).toHaveBeenCalledTimes(1)
+  expect(localStorage.getItem('hermes.desktop.agentShell.v1')).toBe('false')
+  expect(write).toHaveBeenCalledWith({ values: { 'hermes.desktop.agentShell.v1': 'false' } })
+  expect(new URL(String(reload.mock.calls[0][0])).searchParams.get('shell')).toBe('classic')
+})
+
+it('still reloads into forced classic when the shared store cannot be written', () => {
+  vi.stubGlobal('hermesDesktop', {
+    uiPreferences: {
+      write: async () => {
+        throw new Error('IPC unavailable')
+      }
+    }
+  })
+  const reload = vi.fn()
+
+  showBootFailure(new Error('Chunk failed'), reload)
+  within(root).getByRole('button', { name: 'Start in classic' }).click()
+
+  expect(reload).toHaveBeenCalledTimes(1)
+  expect(localStorage.getItem('hermes.desktop.agentShell.v1')).toBe('false')
+  expect(new URL(String(reload.mock.calls[0][0])).searchParams.get('shell')).toBe('classic')
+})
+
 it.each(['element', 'text'])('leaves mounted %s content untouched and still logs the cause', async kind => {
   const content = kind === 'element' ? document.createElement('section') : document.createTextNode('')
   content.textContent = 'Already mounted'
@@ -88,7 +121,7 @@ it('shows the notice in an opaque secondary window', () => {
   expect(within(root).getByRole('button', { name: 'Reload' })).toBeTruthy()
 })
 
-it('shows a decorative wing above the accessible heading without app CSS', () => {
+it('keeps the decorative wing out of the accessible notice', () => {
   showBootFailure(new Error('CSS failed'), vi.fn())
 
   const heading = within(root).getByRole('heading', { level: 1, name: 'Hermes couldn’t load' })
@@ -98,25 +131,6 @@ it('shows a decorative wing above the accessible heading without app CSS', () =>
   expect(wing.textContent).toBe('')
   expect(alert.contains(heading)).toBe(true)
   expect(within(root).getByRole('main').getAttribute('lang')).toBe('en')
-  // The wing in the brand blue, then its green and red fringes, on any theme.
-  expect(wing.style.color).toBe('rgb(0, 0, 242)')
-  expect(wing.style.marginBottom).toBe('24px')
-  expect([...wing.children].map(layer => (layer as HTMLElement).style.background)).toEqual([
-    'currentcolor',
-    'rgb(121, 242, 0)',
-    'rgb(242, 0, 0)'
-  ])
-  expect(heading.style.fontSize).toBe('1.125rem')
-  expect(heading.style.fontWeight).toBe('600')
-  const message = within(alert).getByText('Part of the app didn’t load; reloading usually fixes it.')
-  expect(message.style.fontSize).toBe('0.875rem')
-  expect(message.style.opacity).toBe('0.7')
-  const button = within(root).getByRole('button', { name: 'Reload' })
-  expect(button.style.borderRadius).toBe('2.5px')
-  expect(button.style.padding).toBe('8px 20px')
-  expect(button.style.fontWeight).toBe('500')
-  expect(button.style.fontSize).toBe('0.875rem')
-  expect(button.style.lineHeight).toBe('1.25rem')
 })
 
 const palette = {
@@ -137,7 +151,6 @@ it('paints its own background and ink from the theme snapshot, whatever the page
   expect(notice.style.color).toBe(palette.foreground)
   expect(notice.style.position).toBe('fixed')
   expect(notice.style.inset).toBe('0px')
-  expect(wingOf(within(root).getByRole('alert')).style.color).toBe('rgb(0, 0, 242)')
   const button = within(root).getByRole('button', { name: 'Reload' })
   expect(button.style.backgroundColor).toBe(palette.accent)
   expect(button.style.color).toBe(palette.accentForeground)

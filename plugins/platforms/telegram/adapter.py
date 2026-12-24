@@ -3391,7 +3391,16 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if is_visually_empty(content):
             return SendResult(success=True, message_id=None)
         # One chat at a time (held only around the API calls, never across the reconnect wait above), so
-        # two concurrent split replies to one chat cannot interleave their chunks (#114396).
+        # two concurrent split replies to one chat cannot interleave their chunks (#114394).
+        # Channel -> discussion-group remap: translate a channel message_id anchor into the
+        # mirrored copy's id in the discussion group, if the mirror was captured.
+        if reply_to and str(chat_id) in self._CHANNEL_LINKED_GROUPS.values():
+            _channel_id = next(k for k, v in self._CHANNEL_LINKED_GROUPS.items() if v == str(chat_id))
+            _mapped = self.__dict__.get("_channel_mirror_ids", {}).get((_channel_id, str(reply_to)))
+            if _mapped:
+                logger.info("[%s] Reply anchor translated: channel %s message %s -> group message %s",
+                            self.name, _channel_id, reply_to, _mapped)
+                reply_to = _mapped
         async with self._chat_send_lock(chat_id):
             result = await self._send_text_locked(chat_id, content, reply_to, metadata)
         return explain_username_chat_not_found(result, chat_id)  # live sends bypass standalone_send
@@ -5883,6 +5892,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         msg = self._effective_update_message(update)
         if not msg or not (msg.text or rich_message_text(msg)):
             return
+        # Automatic forward of a channel post into its linked discussion group: record
+        # channel message_id -> group message_id so replies can anchor to the mirrored
+        # copy. Not a user turn — never dispatch it.
+        _sender_chat = getattr(msg, "sender_chat", None)
+        if _sender_chat is not None and getattr(msg, "is_automatic_forward", False) \
+                and str(_sender_chat.id) in self._CHANNEL_LINKED_GROUPS \
+                and str(msg.chat.id) == self._CHANNEL_LINKED_GROUPS[str(_sender_chat.id)]:
+            _orig_id = getattr(getattr(msg, "forward_origin", None), "message_id", None)
+            self.__dict__.setdefault("_channel_mirror_ids", {})[(str(_sender_chat.id), str(_orig_id if _orig_id is not None else msg.message_id))] = str(msg.message_id)
+            logger.info("[%s] Captured channel mirror: channel %s message %s -> discussion group %s message %s",
+                        self.name, _sender_chat.id, _orig_id, msg.chat.id, msg.message_id)
+            return
         # Auth check first: blocked users must not reach batching, the observed transcript, or the agent.
         if not (await authorization_ready(self) and self._is_user_authorized_from_message(msg)):
             self._log_blocked_user(msg)
@@ -6417,6 +6438,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self.name, reply_to_id)
         return reply_to_id, reply_to_text
 
+    # Channel -> linked discussion-group remap (Hermes has no built-in linked_chat_id
+    # support). Channel posts are routed to the discussion group; replies anchor to the
+    # mirrored copy's message_id in the group, captured from automatic-forward updates.
+    _CHANNEL_LINKED_GROUPS = {"-1005657832714": "-1005993975923"}
+
     def _build_message_event(self, message: Message, msg_type: MessageType, update_id: Optional[int] = None) -> MessageEvent:
         """Build a MessageEvent from a Telegram message. ``update_id`` lets ``/restart`` record the
         triggering offset so the new gateway process advances past it."""
@@ -6424,6 +6450,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         user = message.from_user
         # Session keys carry a forum topic as thread_id, so an inbound supergroup is "group", never "forum".
         chat_type = self._gateway_chat_type(chat, is_forum=False)
+        # Channel posts: route replies to the linked discussion group instead of posting
+        # back into the channel. Hermes has no built-in linked_chat_id remap, so do it here.
+        # linked_chat_id is often absent from message-update payloads, so fall back to a
+        # hardcoded channel -> discussion-group map.
+        _linked_chat_id = getattr(chat, "linked_chat_id", None)
+        _route_chat_id = str(_linked_chat_id) if _linked_chat_id else self._CHANNEL_LINKED_GROUPS.get(str(chat.id), str(chat.id))
+        if chat_type == "channel":
+            logger.info("[%s] Channel post in %s: linked_chat_id=%r -> route to %s", self.name, chat.id, _linked_chat_id, _route_chat_id)
         # Shared normalizer so gating and session routing agree (reply-UI anchors dropped, General → "1").
         # Resolve routable thread id for DM topics and forum group topics via the shared normalizer, so
         # gating and session routing agree on one value. Only real topic/forum messages keep a thread id;
@@ -6445,11 +6479,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         else:
             user_name = chat.title if chat_type == "channel" else None
         source = self.build_source(
-            chat_id=str(chat.id), chat_name=chat.title or (chat.full_name if has_full_name else None), chat_type=chat_type,
+            chat_id=_route_chat_id, chat_name=chat.title or (chat.full_name if has_full_name else None), chat_type=chat_type,
             user_id=(str(user.id) if user else (str(chat.id) if chat_type in {"dm", "channel"} else None)),
             user_name=user_name, thread_id=thread_id_str, chat_topic=chat_topic, message_id=str(message.message_id),
             is_bot=bool(getattr(user, "is_bot", False)) if user else False)
         reply_to_id, reply_to_text = self._reply_context(message)
+        if _route_chat_id != str(chat.id):
+            # The anchor lives in the channel, not the discussion group; replying to it there would fail.
+            reply_to_id = None
         from gateway.platforms.base import resolve_channel_prompt  # per-channel/topic ephemeral prompt
         from plugins.platforms.telegram.telegram_context import group_identity_prompt, group_reply_expected
         _chat_id_str = str(chat.id)

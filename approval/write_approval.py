@@ -443,6 +443,8 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
     staged: dict[str, dict[str, str]] = {}
     history: dict[tuple[str, str], list[str]] = {}  # each file's text before each patch so far
     aliases: dict[Path, str] = {}
+    labels: dict[Path, Optional[str]] = {}
+    manager = _skill_manager()
     parts = []
     for i, op in enumerate(ops):
         op_action, op_name = op.get("action", ""), op.get("name") or ""
@@ -451,12 +453,15 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
                           old_string=op.get("old_string") or "",
                           new_string=op.get("new_string"))
         # A qualified name and its display label can refer to the same installed skill.
-        if op_name and (path := _find_skill_path(op_name)):
-            op_name = aliases.setdefault(path, op_name)
+        owner = manager._find_skill(op_name, labels) if manager and op_name else None
+        if owner:
+            op_name = aliases.setdefault(owner["path"], op_name)
         if isinstance(label := op.get("file_path"), str) and label:
             op = {**op, "file_path": str(Path(label))}
         diff, fold_action = _preview_op({**op, "name": op_name}, staged, history)
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
         if fold_action is not None:
             _fold_staged(staged, fold_action, op_name, op, history)
+            if owner and (text := staged.get(op_name, {}).get("SKILL.md")) is not None:
+                labels[owner["path"]] = manager._frontmatter_name(text)
     return "\n\n".join(parts) or "(empty batch)"

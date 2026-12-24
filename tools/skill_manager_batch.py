@@ -4,7 +4,6 @@ through ``tools.skill_manager_tool`` so that module owns it."""
 
 from contextlib import suppress
 from contextvars import ContextVar
-from itertools import pairwise
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
 
@@ -40,15 +39,13 @@ def _stale_match_error(history: list[str], content: str, old_string: str, strate
     spans = find(content, old_string)
     if len(spans) != 1:
         return None
-    written = [False] * (history[0].count("\n") + 1)  # per line of the current text
-    for before, after in pairwise([*history, content]):
-        old, new = before.split("\n"), after.split("\n")
-        shared = min(len(old), len(new))
-        head = next((i for i in range(shared) if old[i] != new[i]), shared)
-        tail = next((i for i in range(shared - head) if old[-1 - i] != new[-1 - i]), shared - head)
-        written[head:len(old) - tail] = [True] * (len(new) - tail - head)
-    first, last = (content.count("\n", 0, pos) for pos in spans[0])
-    if any(written[first:last + 1]):
+    # A replace_all can leave untouched lessons between edits. Require the matched lines
+    # to have survived verbatim in every snapshot; ambiguous identical copies are refused.
+    start, end = spans[0]
+    left = content.rfind("\n", 0, start) + 1
+    right = content.find("\n", max(start, end - 1))
+    block = content[left:right if right >= 0 else len(content)]
+    if any(f"\n{block}\n" not in f"\n{text}\n" for text in history):
         return None
     return ("old_string is text that an earlier operation in this batch already replaced. The closest text left "
             "is a different passage, so it was not changed. Write old_string as the earlier operations leave the "

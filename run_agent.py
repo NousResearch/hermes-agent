@@ -91,7 +91,7 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 from agent.iteration_budget import IterationBudget
 from hermes_cli.env_loader import load_hermes_dotenv
-from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
 _hermes_home = get_hermes_home()  # read by agent_init via _ra()._hermes_home
 _loaded_env_paths = load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / '.env')
@@ -414,8 +414,10 @@ class AIAgent(
         full transition lifecycle instead of a bare reset.
         """
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
+        from agent.turn_usage import flush_pending_moa_usage
 
-        with session_totals_lock(self):  # a keep-alive in flight adds to these under the same lock
+        flush_pending_moa_usage(self, session_id=old_session_id)
+        with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming
             for counter in (
                 "session_total_tokens", "session_input_tokens", "session_output_tokens", "session_prompt_tokens",
@@ -578,12 +580,13 @@ class AIAgent(
 
     def _resolved_api_call_stale_timeout_base(self) -> tuple[float, bool]:
         """Base non-stream stale timeout: per-model ``stale_timeout_seconds`` > provider-wide >
-        ``HERMES_API_CALL_STALE_TIMEOUT`` > reasoning floor > 90s.
+        ``HERMES_API_CALL_STALE_TIMEOUT`` > the larger of the provider profile's default and the reasoning floor > 90s.
 
         Returns ``(seconds, uses_implicit_default)``; the implicit flag lets callers auto-disable the detector
         for local endpoints only when the user configured nothing.
         """
-        cfg = get_provider_stale_timeout(self.provider, self.model)
+        provider, model = self.provider, self.model
+        cfg = get_provider_stale_timeout(provider, model)
         if cfg is not None:
             return cfg, False
         env_timeout = os.getenv("HERMES_API_CALL_STALE_TIMEOUT")
@@ -592,9 +595,9 @@ class AIAgent(
         # Reasoning-model floor (cloud gateways idle-kill mid-think); not "implicit" so the local-endpoint
         # short-circuit does not disable stale detection here.
         from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
-        reasoning_floor = get_reasoning_stale_timeout_floor(self.model)
-        if reasoning_floor is not None:
-            return reasoning_floor, False
+        floors = (get_provider_default_stale_timeout(provider), get_reasoning_stale_timeout_floor(model))
+        if known := [floor for floor in floors if floor is not None]:
+            return max(known), False
         return 90.0, True
 
     def _compute_non_stream_stale_timeout(self, api_payload: Any) -> float:
@@ -1056,6 +1059,8 @@ class AIAgent(
         # them.
         client = getattr(self, "client", None)
         if client is not None:
+            from agent.moa_accounting import retire_moa_facade
+            retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None
 
@@ -1410,7 +1415,7 @@ class AIAgent(
             from hermes_cli.mem_trim import trim_memory
             trim_memory(reason="large tool result")
 
-    def _dispatch_delegate_task(self, function_args: dict) -> str:
+    def _dispatch_delegate_task(self, function_args: dict, request_id: Optional[str] = None) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
         from tools.delegate_task_tool import _strip_model_hidden_task_fields
         from agent.subagents.spawn import delegate_task as _delegate_task
@@ -1425,6 +1430,7 @@ class AIAgent(
             background=not (getattr(self, "_delegate_depth", 0) > 0), images=function_args.get("images"),
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
+            request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

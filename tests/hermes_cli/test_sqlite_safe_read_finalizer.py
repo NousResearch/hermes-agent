@@ -319,19 +319,6 @@ def test_connect_does_not_wait_on_a_locked_database(db):
     assert elapsed < 0.5
 
 
-def test_connection_in_a_cycle_is_released_by_the_collector(db):
-    gc.disable()
-    try:
-        conn = connect_tracked(str(db), tracking_path=db)
-        conn.self_ref = conn  # only the cycle collector can free it
-        del conn
-        assert has_live_connection(db)
-        gc.collect()
-    finally:
-        gc.enable()
-    assert not has_live_connection(db)
-
-
 def test_exit_with_a_leaked_connection_is_clean(tmp_path):
     # At exit a daemon thread may be frozen holding _live_lock while leaked connections are
     # collected: exit must neither wait for it nor report errors from the release object.

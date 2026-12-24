@@ -5,10 +5,11 @@
  * user is in another tab or app, so the title carries the same signals the
  * sidebar dots and titlebar badge do, ahead of the focused session's name:
  *
- *   (2) ⚠ Fix the flaky test · Hermes
+ *   (2) ⚠ Fix the flaky test – Hermes (Family Planner)
  *
  * a count of unread finished sessions, then one mark — `⚠` when anything is
- * blocked on the user, else `●` while a turn runs — then the session.
+ * blocked on the user, else `●` while a turn runs — then the session, its agent
+ * and, when it has a real name, that agent's machine.
  *
  * Browser-hosted only: Electron mirrors `document.title` into the native window
  * title, which is a separate decision. Unsent drafts never name the tab — their
@@ -19,18 +20,22 @@
 import { computed } from 'nanostores'
 
 import { $workspaceOwnerLabels, workspaceOwnerTitle } from '@/components/pane-shell/workspace-scope'
+import { agentNameWithMachine } from '@/lib/chat-agent-identity'
 import { hostHas } from '@/lib/host-capabilities'
 
 import { $tabFlashText } from './browser-tab-attention'
-import { normalizeProfileKey } from './profile'
+import { $connectionsRegistry } from './connection-registry-state'
+import { $activeConnectionId } from './connections'
+import { $fleetRoster } from './fleet-roster'
+import { $focusedAgentOwner, $focusedAgentProfile } from './focused-agent'
+import { $profiles } from './profile'
 import { $sessions, sessionMatchesStoredId } from './session'
 import { $unreadSessionCount } from './session-dot-state'
 import { $focusedStoredSessionId } from './session-focus'
-import { $attentionSessionIds, $sessionTiles, $workingSessionIds } from './session-states'
-
-const APP_NAME = 'Hermes'
-
+import { $attentionSessionIds, $botChatScopes, $sessionTiles, $workingSessionIds } from './session-states'
 export interface BrowserTabStatus {
+  /** The focused chat's agent, with its machine when that has a real name. */
+  agent: string
   /** The focused session's name, or empty when it has none yet. */
   caption: string
   /** Some session in this window is blocked on an approval or an answer. */
@@ -41,44 +46,78 @@ export interface BrowserTabStatus {
   working: boolean
 }
 
-export function browserTabTitle({ caption, needsInput, unread, working }: BrowserTabStatus): string {
+export function browserTabTitle({ agent, caption, needsInput, unread, working }: BrowserTabStatus): string {
   // A blocking prompt is the only state that needs the user, so it speaks over
   // a running turn rather than beside it.
   const mark = needsInput ? '⚠' : working ? '●' : ''
-  const name = caption ? `${caption} · ${APP_NAME}` : APP_NAME
+  const name = caption ? `${caption} – ${agent}` : agent
 
   return [unread > 0 ? `(${unread})` : '', mark, name].filter(Boolean).join(' ')
 }
 
 const $focusedCaption = computed(
-  [$focusedStoredSessionId, $sessions, $sessionTiles, $workspaceOwnerLabels],
-  (focused, sessions, tiles) => {
+  [$focusedStoredSessionId, $sessions, $sessionTiles, $botChatScopes, $workspaceOwnerLabels],
+  (focused, sessions, tiles, botChatScopes) => {
     if (!focused) {
       return ''
     }
 
     const row = sessions.find(session => sessionMatchesStoredId(session, focused))
-    const tile = tiles.find(candidate => candidate.storedSessionId === focused)
+    const scope = tiles.find(candidate => candidate.storedSessionId === focused) ?? botChatScopes[focused]
     // Hidden relationship chats (canonical Bot Chats) are absent from the list;
-    // their tab keeps a stable title, which the owner label then replaces.
-    const title = row?.title?.trim() || tile?.workspaceTabTitle || ''
+    // their tab or botChatScope keeps a stable title, which the owner label stands in for.
+    const title = row?.title?.trim() || scope?.workspaceTabTitle || ''
 
-    if (!title) {
-      return ''
-    }
-
-    const caption = workspaceOwnerTitle(title, tile)
-    const profile = normalizeProfileKey(row?.profile ?? tile?.ownerProfile)
-
-    // A bot's own name already says whose chat this is.
-    return caption === title && profile !== 'default' ? `${caption} — ${profile}` : caption
+    // A tab captioned with its bot's name has nothing to add to the agent's.
+    return workspaceOwnerTitle(title, scope) === title ? title : ''
   }
 )
 
+/** The agent the browser tab stands for, in its title and its icon. */
+export const $browserTabAgent = computed(
+  [
+    $focusedStoredSessionId,
+    $sessionTiles,
+    $botChatScopes,
+    $focusedAgentOwner,
+    $focusedAgentProfile,
+    $activeConnectionId,
+    $workspaceOwnerLabels
+  ],
+  (focused, tiles, botChatScopes, focusedOwner, focusedProfile, activeConnectionId, ownerLabels) => {
+    // A hidden Bot Chat has no list row to name its agent; its tile or main-pane
+    // botChatScope records the owner and workspace owner label.
+    const scope =
+      tiles.find(candidate => candidate.storedSessionId === focused) ?? (focused ? botChatScopes[focused] : undefined)
+    const owner = scope?.ownerRoute ?? focusedOwner
+
+    return {
+      connectionId: owner?.connectionId || activeConnectionId,
+      ownerLabel: ownerLabels[scope?.workspaceOwnerKey ?? ''],
+      profile: owner?.profile ?? scope?.ownerProfile ?? focusedProfile
+    }
+  }
+)
+
+const $browserTabAgentName = computed(
+  [$browserTabAgent, $activeConnectionId, $profiles, $fleetRoster, $connectionsRegistry],
+  (agent, activeConnectionId, profiles, roster, registry) =>
+    agentNameWithMachine({
+      activeConnectionId,
+      browserHost: window.location.host,
+      connectionId: agent.connectionId,
+      ownerLabel: agent.ownerLabel,
+      profile: agent.profile,
+      profiles,
+      registry,
+      roster
+    })
+)
+
 const $browserTabTitle = computed(
-  [$focusedCaption, $attentionSessionIds, $workingSessionIds, $unreadSessionCount],
-  (caption, attention, working, unread) =>
-    browserTabTitle({ caption, needsInput: attention.length > 0, unread, working: working.length > 0 })
+  [$browserTabAgentName, $focusedCaption, $attentionSessionIds, $workingSessionIds, $unreadSessionCount],
+  (agent, caption, attention, working, unread) =>
+    browserTabTitle({ agent, caption, needsInput: attention.length > 0, unread, working: working.length > 0 })
 )
 
 /** Keep the tab title in step with session status. A no-op outside a browser

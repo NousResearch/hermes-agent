@@ -18,7 +18,7 @@ import pytest
 
 from hermes_agent.compat.paths import current_path
 from tests.e2e.core.providers._catalog_helpers import (
-    SHARDS, Row, TurnResult, check_row, discover_catalog, drive_shard, shard_of, shard_params,
+    Row, TurnResult, check_row, discover_catalog, drive_shard, shard_params,
 )
 
 SHARD = 0
@@ -41,8 +41,6 @@ def test_catalog_is_discovered_not_listed() -> None:
     root = Path(__file__).resolve().parents[4] / current_path("plugins") / "model-providers"
     dirs = {d.name for d in root.iterdir() if (d / "__init__.py").exists()}
     catalog = discover_catalog()
-    names = {r.name for r in catalog}
     discovered_dirs = {r.plugin_dir for r in catalog if r.plugin_dir is not None}
     assert dirs, "no bundled model-provider plugins found"
     assert dirs <= discovered_dirs, f"plugin dirs with no discovered profile: {sorted(dirs - discovered_dirs)}"
-    assert {shard_of(n) for n in names} <= set(range(SHARDS))

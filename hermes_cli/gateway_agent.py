@@ -33,6 +33,14 @@ _POLL = 0.1
 # ``steer()`` / ``redirect()``'s reply when the owner consumed the text as a typed voice stop (TUI-26):
 # truthy, so a caller that only asks "taken?" never re-queues it.
 VOICE_STOPPED = "voice_stopped"
+# ``steer()`` / ``redirect()``'s reply when delivery could not be proved absent (bare ``rejected``
+# without ``delivered: False``, mismatched/missing generation, transport/timeout error, or an RPC
+# refusal not guaranteed pre-delivery): truthy, so callers never re-queue it as a duplicate turn.
+UNCONFIRMED = "unconfirmed"
+CONSUMED_CORRECTIONS = frozenset({VOICE_STOPPED, UNCONFIRMED})
+# Owner refusals guaranteed before the text reaches any agent (gateway/session_busy_controls.py::correct,
+# mirroring apps/shared/src/json-rpc-channel.ts UNDELIVERED_CORRECTION_REASONS).
+UNDELIVERED_CORRECTION_REASONS = frozenset({"execution_not_ready", "stale_generation", "unsupported_control"})
 
 _RESULT_DEFAULTS = {
     "final_response": "", "failed": False, "partial": False, "error": None, "failure_reason": None,
@@ -147,6 +155,8 @@ class _Turn:
         self.session_id, self.admission = session_id, None
         # Parts, joined on read: ``+=`` on an attribute copies the whole segment per delta (quadratic).
         self._shown, self._spoken = [], []
+        self.unshown = []  # the segment's deltas no consumer took (``display.streaming: false``)
+        self.shown_before_card = ""  # what of them a job card's reply box printed (``_reply_before_card``)
         self.seen, self.answered, self.gapped = set(), set(), False
         # Reasoning shown since the last boundary: the terminal's reasoning box is still open.
         self.reasoned = False
@@ -161,7 +171,7 @@ class _Turn:
 
     def close_segment(self):
         self.seen |= {self.shown.strip(), self.spoken.strip()}
-        self._shown, self._spoken = [], []
+        self._shown, self._spoken, self.unshown = [], [], []
         self.reasoned = False
 
 
@@ -228,6 +238,8 @@ class GatewayAgent:
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.
         self.viewer_turn_callback = None
+        # Set by the CLI: puts the reply so far on screen before a job card opens (``_reply_before_card``).
+        self.reply_before_card_callback = None
         # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
         # input or its cache timer, so a frame landing between turns (a background compaction's new
         # size and cold cache) otherwise stays unseen until the next keypress.
@@ -315,7 +327,26 @@ class GatewayAgent:
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
         state.suggestion_listeners.append(self._on_prompt_suggestion)
+        auth_listeners = getattr(self.connection, "provider_auth_listeners", None)
+        if isinstance(auth_listeners, list):
+            auth_listeners.append(self._on_provider_auth_payload)
+            self._hydrate_provider_auth_health()
         self._adopt_attach_usage(state)
+
+    def _on_provider_auth_payload(self, payload: dict):
+        self._on_provider_auth_changed(payload, None, None)
+
+    def _hydrate_provider_auth_health(self):
+        """Fetch initial OAuth auth-health snapshot on connect (also starts gateway monitor)."""
+        try:
+            resp = self.connection.call("provider.auth.status")
+        except Exception:  # health: allow BLE001 -- older gateways without provider.auth.status stay silent
+            return
+        providers = resp.get("providers") if isinstance(resp, dict) else None
+        if isinstance(providers, list):
+            for entry in providers:
+                if isinstance(entry, dict):
+                    self._on_provider_auth_changed(entry, None, None)
 
     # -- session-scope settings ------------------------------------------------------------------
     @property
@@ -687,8 +718,16 @@ class GatewayAgent:
         if not self._refresh_stats() and state.usage:
             self.apply_session_usage(state.usage)
 
+    def _detach_provider_auth_listener(self):
+        listeners = getattr(self.connection, "provider_auth_listeners", None)
+        if isinstance(listeners, list):
+            try:
+                listeners.remove(self._on_provider_auth_payload)
+            except ValueError:
+                pass
+
     def release_clients(self, *a, **k):
-        return None
+        self._detach_provider_auth_listener()
 
     def clear_interrupt(self, *a, **k):
         self._interrupt_requested = False
@@ -697,7 +736,7 @@ class GatewayAgent:
         return None
 
     def close(self, *a, **k):
-        return None
+        self._detach_provider_auth_listener()
 
     def _restore_primary_runtime(self, *a, **k):
         return None
@@ -724,23 +763,48 @@ class GatewayAgent:
     def hard_interrupt(self, message=None, tool_reason=None):
         self.interrupt(message)
 
+    def _unconfirmed_correction(self):
+        from agent.i18n import t
+        self._emit_print(t("cli.steer.unconfirmed"))
+        return UNCONFIRMED
+
     def _correct(self, verb, text):
-        """-> ``True`` (accepted), ``False`` (not taken: the caller queues the text), or
+        """-> ``True`` (accepted), ``False`` (provably not taken: the caller may queue the text),
         ``"voice_stopped"`` (TUI-26: the owner took a bare stop phrase as the end of this LOCAL
-        session's voice chat; the text is consumed and reaches no turn, so it is never re-queued)."""
+        session's voice chat; consumed, never re-queued), or ``"unconfirmed"`` (sent, outcome
+        unknown; never re-queued as a duplicate turn)."""
         generation = self._generation
         if generation is None:
             return False
         try:
             result = self.connection.call(f"session.{verb}", session_id=self.session_id, text=text,
                                           execution_generation=generation)
-        except GatewayClientError:
-            return False
-        if (result or {}).get("voice_stopped") is True:
+        except GatewayClientError as exc:
+            if isinstance(exc, GatewayRPCError):
+                reason = exc.data.get("reason", str(exc))
+                if (exc.code == -32601 or (exc.code is None and reason == "unknown_method")
+                        or (isinstance(reason, str) and reason in UNDELIVERED_CORRECTION_REASONS)):
+                    return False
+            elif str(exc) == NOT_SENT:
+                return False
+            return self._unconfirmed_correction()
+        if not isinstance(result, dict):
+            return self._unconfirmed_correction()
+        if result.get("voice_stopped") is True:
             from agent.i18n import t
             self._emit_print(t("cli.voice.stop_phrase_typed"))
             return VOICE_STOPPED
-        return (result or {}).get("status") in {"queued", "redirected"}
+        status = result.get("status")
+        reply_gen = result.get("execution_generation")
+        same_gen = type(reply_gen) is int and reply_gen == generation
+        if same_gen and isinstance(status, str) and status in {"queued", "redirected"}:
+            return True
+        # Only a ``rejected`` the owner marks ``delivered: False`` for this exact generation proves
+        # no live agent took it (gateway/session_busy_controls.py::correct). A bare ``rejected`` can
+        # follow delivery.
+        if same_gen and status == "rejected" and result.get("delivered") is False:
+            return False
+        return self._unconfirmed_correction()
 
     def _compress_context(self, messages, system_message=None, *, approx_tokens=None, focus_topic=None,
                           force=True, verbatim_tail=None, **_kw):
@@ -1115,6 +1179,8 @@ class GatewayAgent:
     # event handlers (agent thread) ------------------------------------------------------------
     def _on_delta(self, payload, stream_callback, starts):
         text, turn = payload.get("text"), self._turn
+        if turn is None:
+            return
         if not isinstance(text, str):
             return self._close_segment(starts, separator=True)
         if turn.gapped:
@@ -1125,6 +1191,8 @@ class GatewayAgent:
         if stream_callback is not None:
             stream_callback(text)
             turn._spoken.append(text)
+        elif self.stream_delta_callback is None:
+            turn.unshown.append(text)
 
     def _close_segment(self, starts, separator=False):
         """A segment boundary: the ``text: None`` separator, or a later boundary when it fell in a gap."""
@@ -1259,6 +1327,42 @@ class GatewayAgent:
         if self.notice_clear_callback is not None:
             deliver_notice_clear(self.notice_clear_callback, payload.get("key"), payload.get("scope"))
 
+    def _on_provider_auth_changed(self, payload, stream_callback, starts):
+        from hermes_cli.provider_auth_notice import (
+            ProviderAuthNoticeTrack,
+            apply_provider_auth_event,
+            format_restored_cli_notice,
+            format_stale_cli_notice,
+            provider_auth_notice_key,
+        )
+
+        track = getattr(self, "_provider_auth_track", None)
+        if track is None:
+            track = ProviderAuthNoticeTrack()
+            self._provider_auth_track = track
+        changed, restored = apply_provider_auth_event(track, payload)
+        if not changed:
+            return
+        provider = str(payload.get("provider") or "").strip().lower()
+        profile = payload.get("profile") if isinstance(payload.get("profile"), str) else None
+        key = provider_auth_notice_key(provider, profile)
+        if restored is not None:
+            self._on_notice_clear({"key": key, "scope": "account"}, stream_callback, starts)
+            self._on_notice(
+                {"text": format_restored_cli_notice(restored), "level": "success", "kind": "ttl",
+                 "ttl_ms": 4000, "key": f"{key}.restored"},
+                stream_callback, starts,
+            )
+            return
+        status = str(payload.get("status") or "").strip().lower()
+        if status == "stale":
+            self._on_notice(
+                {"text": format_stale_cli_notice(payload), "level": "warn", "kind": "sticky", "key": key},
+                stream_callback, starts,
+            )
+        elif status in ("healthy", "absent"):
+            self._on_notice_clear({"key": key, "scope": "account"}, stream_callback, starts)
+
     def _on_reaction(self, payload, stream_callback, starts):
         if self.reaction_callback is not None:
             self.reaction_callback(payload.get("kind"))
@@ -1276,26 +1380,48 @@ class GatewayAgent:
             return
         (self._print_fn or print)(text)
 
+    def _reply_before_card(self):
+        """A job card opens at the turn's end, after its reply but before ``message.complete``: the reply
+        goes on screen first, whole. Streamed text prints its unfinished last line; text this terminal
+        does not stream prints as its reply box, which ``_result`` then keeps from printing again."""
+        turn = self._turn
+        if turn is None or self.reply_before_card_callback is None:
+            return
+        text, turn.unshown = "".join(turn.unshown).strip(), []
+        self.reply_before_card_callback(text)
+        turn.shown_before_card = text or turn.shown_before_card
+
     def _on_approval(self, payload, stream_callback, starts):
+        if str(payload.get("approval_kind") or "").startswith("schedule"):
+            self._reply_before_card()
         from approval.prompt import callback_accepts
         from tools.terminal_tool import _get_approval_callback
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
         choice = "deny"
         if callback is not None:
+            # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
+            kind = payload.get("approval_kind")
+            extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+            if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
+                extra["jobs"] = payload["jobs"]
+            if payload.get("why") and callback_accepts(callback, "why"):
+                extra["why"] = payload["why"]
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
-                                  smart_denied=False,
-                                  **({"why": payload["why"]}
-                                     if payload.get("why") and callback_accepts(callback, "why") else {}))
+                                  smart_denied=False, **extra)
             except TypeError:
                 choice = callback(payload.get("command") or "", payload.get("description") or "")
+        # A card that lists jobs is always answered with the jobs kept: the panel's ticks, else all it showed.
+        include = (getattr(choice, "include", None) or [job["index"] for job in payload["jobs"]]) \
+            if payload.get("jobs") else None
         if choice not in choices:
             choice = "deny"
         self.connection.call("approval.respond", session_id=self.session_id,
                              execution_generation=payload.get("execution_generation", self._generation),
-                             prompt_id=payload.get("prompt_id"), choice=choice)
+                             prompt_id=payload.get("prompt_id"), choice=str(choice),
+                             **({"include": list(include)} if include and choice != "deny" else {}))
 
     def _on_clarify(self, payload, stream_callback, starts):
         answer = ""
@@ -1484,7 +1610,9 @@ class GatewayAgent:
         stored = dict(receipt.get("result") or {})
         usage = dict(receipt.get("usage") or {})
         status = (complete or {}).get("status") or (complete or {}).get("outcome")
-        out = {**_RESULT_DEFAULTS, **stored}
+        # The gateway records why it stopped, not what the user typed. Only the CLI's
+        # local interrupt queue holds follow-up input (see interrupt()).
+        out = {**_RESULT_DEFAULTS, **stored, "interrupt_message": None}
         for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
             out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
@@ -1492,8 +1620,14 @@ class GatewayAgent:
         if status in {"interrupted", "cancelled"} or (complete or {}).get("outcome") == "cancelled":
             out["interrupted"] = True
             out["completed"] = False
+            # A recovered ``/queue`` admission another client steered into a turn that then stalled:
+            # say what its delivery reached instead of a bare interrupted turn inviting a resend.
+            from agent.turn_liveness import steer_evidence_notice
+            out["steer_notice"] = steer_evidence_notice(receipt.get("steer_evidence"))
         elif status in {"error", "failed"} and not stored:
             out.update(failed=True, completed=False)
+        streamed = out.get("pre_transform_response") if out.get("response_transformed") else out.get("final_response")
+        out["shown_before_card"] = bool(turn.shown_before_card) and turn.shown_before_card == str(streamed or "").strip()
         suffix = stored.get("messages") if isinstance(stored.get("messages"), list) else None
         if suffix is not None and stored.get("_compressed"):
             out["messages"] = list(suffix)
@@ -1717,6 +1851,7 @@ _HANDLERS = {
     "moa.aggregating": _moa_handler("moa.aggregating"),
     "notification.show": GatewayAgent._on_notice,
     "notification.clear": GatewayAgent._on_notice_clear,
+    "provider.auth.changed": GatewayAgent._on_provider_auth_changed,
     "reaction": GatewayAgent._on_reaction,
     "agent.print": GatewayAgent._on_print,
     "review.summary": GatewayAgent._on_review_summary,

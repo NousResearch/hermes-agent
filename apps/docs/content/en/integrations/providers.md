@@ -165,6 +165,15 @@ borrowed login remains the fallback when no owned OAuth grant is available —
 unless `auth.adopt_external_logins: false` is set, in which case Hermes never
 reads or refreshes Claude Code's credentials (see
 [Borrowed CLI logins](../user-guide/security.md#borrowed-cli-logins)).
+
+On macOS, a Claude Code Keychain item with extra data such as MCP logins can
+be too large for Hermes to update safely. Hermes leaves it intact rather than
+spending a single-use token it cannot save. If Claude Code renews the login
+during that check, Hermes can use the new credentials when it can verify that
+they belong to the same account. Otherwise, renew the login in Claude Code on
+the Mac running Hermes, then retry the message. To use a separate login instead,
+sign in to Anthropic in Hermes or run `hermes auth add anthropic`.
+
 Auxiliary authentication recovery refreshes the credential used by the failed
 request, not an unrelated ambient login; rotating a borrowed login can otherwise
 invalidate its owner's refresh token.

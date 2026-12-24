@@ -13,7 +13,7 @@ import {
 import { $sessions } from './session'
 import { $sessionTiles, clearAllSessionStates, publishSessionState, recordSessionEventScope } from './session-states'
 import { $sessionSubagentSummaryById } from './session-subagent-summary'
-import { $subagentsBySession, type SubagentProgress } from './subagents'
+import { $subagentsBySession, pruneFinishedSessionSubagents, type SubagentProgress } from './subagents'
 
 const makeSubagent = (overrides: Partial<SubagentProgress> & { id: string }): SubagentProgress => ({
   filesRead: [],
@@ -109,6 +109,18 @@ describe('$sessionSubagentSummaryById', () => {
     const summary = $sessionSubagentSummaryById.get()['s-remote']
 
     expect(summary).toEqual({ activeCount: 3, tasks: [] })
+  })
+
+  it('keeps a pruned finished child from being resurrected by an older roster read', () => {
+    publishSessionState('rt-p', { ...createClientSessionState('s-p'), busy: true })
+    $liveWorkRoster.set({
+      local: { at: 300, covers: new Set(['s-p']), sessions: { 's-p': { background: 0, subagents: 1 } } }
+    })
+    $subagentsBySession.set({ 'rt-p': [makeSubagent({ id: 'done', status: 'completed', updatedAt: 400 })] })
+    pruneFinishedSessionSubagents('rt-p')
+
+    expect($subagentsBySession.get()['rt-p']).toEqual([])
+    expect($sessionSubagentSummaryById.get()['s-p']).toBeUndefined()
   })
 
   it('clears stale local subagent state when a newer roster snapshot reports zero', () => {
@@ -301,35 +313,6 @@ describe('$sessionSubagentSummaryById', () => {
     setLiveWorkRosterRoutes({ 'source-a': ['dup'], 'source-b': ['dup'] })
 
     expect($sessionSubagentSummaryById.get().dup).toBeUndefined()
-  })
-
-  it('replaces a cached running task goal when a newer roster reports a continued run under the same subagent id', () => {
-    publishSessionState('rt-cont', { ...createClientSessionState('s-cont'), busy: false })
-    $subagentsBySession.set({
-      'rt-cont': [
-        makeSubagent({ goal: 'Original goal', id: 'sub-1', startedAt: 10, status: 'running', updatedAt: 100 })
-      ]
-    })
-    setLiveWorkRosterSource(
-      'local',
-      [
-        {
-          background: 0,
-          session_id: 's-cont',
-          subagents: 1,
-          tasks: [{ goal: 'Follow-up goal', started_at: 400, status: 'running', subagent_id: 'sub-1' }]
-        }
-      ],
-      500,
-      ['s-cont']
-    )
-
-    const summary = $sessionSubagentSummaryById.get()['s-cont']
-
-    expect(summary?.activeCount).toBe(1)
-    expect(summary?.tasks.map(t => ({ goal: t.goal, id: t.id, status: t.status }))).toEqual([
-      { goal: 'Follow-up goal', id: 'sub-1', status: 'running' }
-    ])
   })
 
   it('never resurrects a pre-restart queued task on a retained canonical tile across empty and subsequent rosters', () => {

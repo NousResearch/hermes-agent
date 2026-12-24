@@ -39,22 +39,18 @@ from agent.surface_switch import (
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
+from agent import turn_retry_receipt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
 # skewed phase mid-turn.
-from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
+from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
-from agent.turn_api_request import build_api_request
+from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
-from agent.turn_iteration_prep import (
-    announce_api_call,
-    apply_retry_restarts,
-    begin_iteration,
-    prepare_iteration,
-)
+from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, begin_iteration, prepare_iteration
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.turn_preflight_gate import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
@@ -237,22 +233,6 @@ def _should_rearm_compression_budget(
     )
 
 
-# Modules whose presence in a traceback (without any API-call module) marks a
-# deterministic local bug not worth retrying. NEVER add "conversation_loop" or
-# "run_agent": every exception passes through them; _hit_local would be True (#66267)
-_LOCAL_PROCESSING_MODULES = frozenset({
-    "agent_runtime_helpers",
-    "message_content",
-    "message_sanitization",
-    "chat_completion_helpers",  # only local when NOT also an API-call module
-})
-_API_CALL_MODULES = frozenset({"chat_completion_helpers"})
-
-# Max outer-loop exceptions per user turn before giving up; only exceptions that
-# ESCAPE the inner retry/fallback machinery count, so this can be small (#92450).
-_MAX_OUTER_LOOP_ERRORS = 8
-
-
 def _is_interpreter_shutdown_error(exc: Exception) -> bool:
     """True for a fatal interpreter-shutdown RuntimeError. The RuntimeError type gate
     stays here: a ValueError carrying similar text must not match (#93269)."""
@@ -312,17 +292,17 @@ def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
     joined = ""
     previous_was_partial_stub = False
     for part, is_partial_stub in parts:
-        if previous_was_partial_stub and joined and part:
-            # Overlap can't exceed len(part): scan only that tail of ``joined``.
-            part = part[_continuation_overlap_length(joined[-len(part):], part):]
-        if joined and not joined[-1].isspace() and part and not part[0].isspace():
+        # Overlap can't exceed len(part): scan only that tail of ``joined``.
+        overlap = _continuation_overlap_length(joined[-len(part):], part) if previous_was_partial_stub else 0
+        # Resent text already shows what follows the cut; a newline there would split a word or code.
+        if not overlap and joined and not joined[-1].isspace() and part and not part[0].isspace():
             joined += "\n"
-        joined += part
+        joined += part[overlap:]
         previous_was_partial_stub = is_partial_stub
     return joined
 
 
-def _moa_reference_metrics_for_hook(agent: Any) -> Any:
+def _moa_reference_metrics_for_hook(agent: Any) -> list[dict[str, object]] | None:
     """Per-advisor metrics for post_api_request, or None off the MoA path (a plugin only
     sees the aggregator generation; this carries the per-slot advisor spend)."""
     client = getattr(agent, "client", None)
@@ -330,7 +310,8 @@ def _moa_reference_metrics_for_hook(agent: Any) -> Any:
     if not callable(getter):
         return None
     try:
-        return getter()
+        metrics = getter()
+        return metrics if isinstance(metrics, list) and all(isinstance(row, dict) for row in metrics) else None
     except Exception:
         return None
 
@@ -366,8 +347,11 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
         append_message(messages, {"role": "assistant", "content": visible} if visible else hidden_interrupt_placeholder_row())
     # Transcript shows the user's own words; the provider replays the scaffolded form.
     row = {"role": "user", "content": text, "api_content": correction}
+    from agent.interrupt_control import stage_redirect_row
     from agent.voice_turn_route import flag_spoken_redirect
-    append_message(messages, flag_spoken_redirect(agent, row))
+    staged_row = flag_spoken_redirect(agent, row)
+    append_message(messages, staged_row)
+    stage_redirect_row(agent, text, staged_row)
 
     # Stateful scrubber for <memory-context> spans split across stream deltas (#5719).  sanitize_context()
     # alone can't survive chunk boundaries because the block regex needs both tags in one string.
@@ -1446,8 +1430,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
     logger.warning(
         "Turn-start preflight compression timed out — ending turn with typed recovery result: %s", exc,
     )
-    # Clear the tripwire slot note_turn_start registered (the early return skips the persist
-    # funnel). The user row is deliberately NOT persisted (#7100).
+    # Clear note_turn_start's tripwire slot: the early return skips the persist funnel (#7100).
     from agent.agent_runtime_helpers import note_turn_persisted
     note_turn_persisted(agent)
     # Not _COMPRESSION_TIMEOUT_FINAL_RESPONSE — that describes a different state
@@ -1456,6 +1439,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
         str(exc), list(conversation_history or []), 0,
         failed=True, compression_exhausted=True, turn_exit_reason="context_compression_timeout",
         failure_reason="context_overflow", failure_retryable=False,
+        **({} if exc.unsent_row_id is None else {"refused_turn_boundary_row_id": exc.unsent_row_id}),
     )
 
 
@@ -1542,6 +1526,7 @@ class _LoopState:
     _llm_middleware_trace: Any = None
     api_duration: Any = None
     assistant_message: Any = None
+    _iteration_budget_charged: bool = False
 
 
 # _LoopState fields seeded from TurnContext (same name minus the leading underscore).
@@ -1565,7 +1550,10 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
     params = _PHASE_PARAMS.get(fn)
     if params is None:
         params = _PHASE_PARAMS[fn] = tuple(p for p in inspect.signature(fn).parameters if p != "agent")
+    was_grace = fn is begin_iteration and bool(agent._budget_grace_call)
     verdict = fn(agent, **{n: extra[n] if n in extra else getattr(state, n) for n in params})
+    if fn is begin_iteration:
+        state._iteration_budget_charged = verdict.action != "break" and not was_grace
     latched = _LATCHED_VERDICT_FIELDS.get(getattr(fn, "__name__", ""), ())
     for f in fields(verdict):
         if f.name in ("action", "result"):
@@ -1583,6 +1571,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
 
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
+    from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
     while s.retry_count < s.max_retries:
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
@@ -1598,6 +1587,8 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
+        except (RequestBlocked, SdkMiddlewareError, RequestDeferred) as refusal:
+            return handle_refused_api_attempt(agent, s, refusal)
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None
@@ -1624,6 +1615,7 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     the opt-in codex app-server runtime runs the whole turn in its subprocess
     (agent/transports/codex_app_server_session.py)."""
     if block_message:
+        s.thinking_spinner = stop_thinking_spinner(agent, s.thinking_spinner)
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
@@ -1664,6 +1656,7 @@ def _run_conversation_turn(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1705,6 +1698,7 @@ def _run_conversation_turn(
             persist_user_display_kind=persist_user_display_kind,
             persist_user_display_metadata=persist_user_display_metadata,
             persist_user_platform_id=persist_user_platform_id,
+            persist_user_message_uid=persist_user_message_uid,
             turn_author=turn_author,
             restore_or_build_system_prompt=_restore_or_build_system_prompt,
             install_safe_stdio=_install_safe_stdio,
@@ -1804,6 +1798,7 @@ def _run_conversation_turn(
     return result
 
 
+@turn_retry_receipt.turn_scoped
 def run_conversation(
     agent,
     user_message: Any,
@@ -1816,6 +1811,7 @@ def run_conversation(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1832,24 +1828,24 @@ def run_conversation(
     from agent.turn_finalizer import fence_result_reply, settle_held_final
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
+    from agent.interrupt_control import begin_turn_steering
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
     from agent.message_metadata import turn_token_scope
     from tools.vision_tools_history_budget import native_turn_images
+    from tools.cronjob_turn_proposals import turn_job_proposals
 
     preload_turn_completion_modules()
     agent._hold_silence_reply = hold_silence_reply is True
-    # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
-    agent._turn_user_intervened = False
+    begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
+    with native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope(), turn_job_proposals(agent) as job_turn:
         try:
-            result = _run_conversation_turn(
-                agent,
-                user_message,
+            result = job_turn.result = _run_conversation_turn(
+                agent, user_message,
                 system_message=system_message,
                 conversation_history=conversation_history,
                 task_id=task_id,
@@ -1859,11 +1855,14 @@ def run_conversation(
                 persist_user_display_kind=persist_user_display_kind,
                 persist_user_display_metadata=persist_user_display_metadata,
                 persist_user_platform_id=persist_user_platform_id,
+                persist_user_message_uid=persist_user_message_uid,
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,
             )
         finally:
+            from agent.turn_usage import flush_pending_moa_usage
+            flush_pending_moa_usage(agent)
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).
@@ -1878,6 +1877,7 @@ def run_conversation(
     if isinstance(result, dict):
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
     turn_tool_tally.export(agent, result)
+    turn_retry_receipt.export(agent, result)
     _close_durable_failed_turn(agent, result)
     from agent.reply_delivery import export_pending_reply
     export_pending_reply(agent, result)

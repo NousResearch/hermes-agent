@@ -11,6 +11,7 @@ def _make_cli_stub():
     cli._sudo_state = None
     cli._secret_state = None
     cli._approval_state = None
+    cli._connection_state = None
     cli._clarify_state = None
     cli._clarify_freetext = False
     cli._command_running = False
@@ -41,6 +42,19 @@ class TestCliSkinPromptIntegration:
         frags = cli._get_tui_prompt_fragments()
         assert frags[0][0] == "class:sudo-prompt"
         assert get_active_skin().get_branding("prompt_symbol").strip() in frags[0][1]
+
+
+    def test_working_prompt_uses_the_skin_status_prefix(self):
+        cli = _make_cli_stub()
+        cli._agent_running = True
+        previous = get_active_skin().name
+
+        try:
+            set_active_skin("ares")
+            with patch.object(HermesCLI, "_get_tui_terminal_width", return_value=50):
+                assert cli._get_tui_prompt_fragments() == [("class:prompt-working", "⚔ ")]
+        finally:
+            set_active_skin(previous)
 
 
     def test_narrow_terminals_compact_voice_recording_prompt_fragments(self):

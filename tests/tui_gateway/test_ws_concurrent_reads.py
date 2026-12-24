@@ -137,9 +137,14 @@ async def test_waiting_context_reads_keep_reader_backpressure(rig):
     finally:
         release.set()
     assert await settle(lambda: sock.inbound.empty())
+    # A drained wire can still leave a full dispatch queue. Keep the test
+    # client attached for all its replies: a hang-up intentionally drops
+    # unstarted reads (see test_hang_up_drops_reads_that_never_started).
+    assert await settle(lambda: len(sock.sent) == burst + 1, timeout=30)
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)
     assert len(sock.sent) == burst + 1  # gateway.ready + one reply per read
+    assert {frame["id"] for frame in sock.sent[1:]} == set(range(burst))
 
 
 @pytest.mark.asyncio

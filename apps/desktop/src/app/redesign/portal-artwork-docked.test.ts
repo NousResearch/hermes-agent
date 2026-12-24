@@ -28,8 +28,9 @@ describe('portal-artwork.css docked-sidebar veil scoping', () => {
     }
   })
 
-  it('keeps the 90% light Ascend docked veil scoped to stage-veil surfaces', () => {
+  it('keeps the 90% light Ascend docked veil scoped to stage-veil surfaces including .light-setup', () => {
     expect(CSS).toMatch(/\[data-artwork-light='ascend'\][\s\S]*?--portal-surface-stage-veil:\s*color-mix\([^;]*90%/)
+    expect(CSS).toMatch(/\[data-artwork-light='ascend'\][\s\S]*?\.light-setup[\s\S]*?--portal-surface-stage-veil:\s*color-mix\([^;]*90%/)
     expect(CSS).not.toContain('--artwork-sidebar-docked')
   })
 })

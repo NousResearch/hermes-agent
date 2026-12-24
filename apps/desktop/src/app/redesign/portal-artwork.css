@@ -74,7 +74,7 @@
   :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
       [data-route-covered]
     )
-    .discovery-splash-layer {
+    :is(.discovery-splash-layer, .light-setup) {
     /* token-exempt: one artwork's own veil, Figma's per-screen value */
     --portal-surface-stage-veil: color-mix(in srgb, var(--portal-raw-pure-white) 90%, transparent);
   }

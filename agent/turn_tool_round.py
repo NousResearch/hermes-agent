@@ -48,7 +48,7 @@ class ToolRoundVerdict:
 
 def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: Any) -> None:
     """Start prepare-ahead unless this turn's convergence guard has paused elective compaction."""
-    if turn_compaction_guard.allows_elective():
+    if not turn_compaction_guard.paused:
         from agent.prepared_compaction import maybe_prepare
         maybe_prepare(agent, messages, origin="tool-batch")
 

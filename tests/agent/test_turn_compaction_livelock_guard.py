@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from agent import turn_compaction_guard as guard_mod
 from agent.turn_compaction_guard import PAUSE_STRIKES, TurnCompactionGuard
@@ -68,7 +70,7 @@ def test_rereads_pause_after_strikes_with_one_warning_for_identical_and_varied_a
     assert (guard.strikes, guard.paused) == (1, False)
     # Varied arguments (a later offset) plus the repeat-read note the tool loop appends: still re-reads.
     _cycle(guard, host, [_read_row("c", offset=7, suffix=_LOOP_NOTE), _read_row("a", offset=2, suffix=_LOOP_NOTE)])
-    assert guard.strikes == PAUSE_STRIKES and guard.paused and not guard.allows_elective()
+    assert guard.strikes == PAUSE_STRIKES and guard.paused
     _cycle(guard, host, [_read_row("b")])
     assert len(host.warnings) == 1 and "rest of this turn" in host.warnings[0]
 
@@ -79,7 +81,7 @@ def test_new_output_every_cycle_never_pauses_a_long_turn():
         # Each cycle re-reads two earlier files AND reads one new file: real progress.
         earlier = [_read_row(f"f{j}") for j in range(max(0, i - 2), i)]
         _cycle(guard, host, [*earlier, _read_row(f"f{i}")])
-        assert guard.strikes == 0 and guard.allows_elective()
+        assert guard.strikes == 0 and not guard.paused
     assert host.warnings == []
 
 
@@ -124,7 +126,7 @@ def test_pre_api_gate_pauses_elective_but_never_overflow_recovery(overflow):
     agent = SimpleNamespace(
         compression_enabled=True, model="m", context_compressor=compressor, _compress_context=_compress,
         _emit_status=lambda _m: None, _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
-        _last_compression_blocked_transiently=False, _last_compression_timed_out=False,
+        _last_compression_blocked_transiently=False, _last_compression_timed_out=False, max_tokens=None,
         _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
     )
     msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
@@ -144,11 +146,73 @@ def test_pre_api_gate_pauses_elective_but_never_overflow_recovery(overflow):
     assert (out.action, len(calls)) == (("continue", 1) if overflow else ("fallthrough", 0))
 
 
+@pytest.mark.parametrize(
+    ("request_tokens", "max_tokens", "compacts"),
+    [(12_000, None, False), (60_000, None, False), (66_188, None, True), (60_000, 8_000, True)],
+    ids=["fits", "fits_uncapped", "above_window", "fits_window_but_not_output_reserve"],
+)
+def test_paused_pre_api_gate_skips_only_requests_that_fit_with_output_reserve(request_tokens, max_tokens, compacts):
+    """A paused turn may skip elective compaction only while request + output cap fits the window;
+    otherwise a clipping provider (Ollama) would answer from a silently truncated prompt."""
+    calls: list[dict[str, Any]] = []
+
+    def _compress(msgs, sys_msg, **kw):
+        calls.append(kw)
+        return ([{"role": "user", "content": "summary"}, {"role": "user", "content": "a"}], sys_msg)
+
+    compressor = SimpleNamespace(should_compress=lambda *_a, **_k: True, threshold_tokens=32_000,
+                                 context_length=64_000)
+    agent = SimpleNamespace(
+        compression_enabled=True, model="m", context_compressor=compressor, _compress_context=_compress,
+        _emit_status=lambda _m: None, _interrupt_requested=False, _last_compression_skipped_due_to_lock=False,
+        _last_compression_blocked_transiently=False, _last_compression_timed_out=False, max_tokens=max_tokens,
+        _persist_session=lambda *_a, **_k: None, iteration_budget=SimpleNamespace(refund=lambda: None),
+        _emit_warning=lambda _m: None,
+    )
+    msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
+    verdict = PreflightGateVerdict(
+        action="", pending_moa_prepared_request=None, messages=msgs, active_system_prompt="sys",
+        conversation_history=list(msgs), api_call_count=1, compression_attempts=0, final_response=None,
+        failed=False, _turn_exit_reason=None, _compression_timeout_exhausted=False,
+        _preflight_compression_blocked=False, _provider_overflow_recovery_pending=False,
+        _last_preflight_pressure=None,
+    )
+    out = run_preflight_compression(
+        agent, verdict, compressor=compressor, request_pressure_tokens=request_tokens,
+        provider_overflow_preflight=False, defer_preflight=lambda _t: False, moa_prepared_request=None,
+        system_message="sys", user_message="a", max_compression_attempts=3, effective_task_id="t",
+        turn_compaction_guard=_paused_guard(),
+    )
+    assert (out.action, len(calls)) == (("continue", 1) if compacts else ("fallthrough", 0))
+
+
+def test_paused_post_tool_gate_compacts_a_request_above_the_window(monkeypatch):
+    calls: list[int] = []
+    compressor = SimpleNamespace(
+        last_prompt_tokens=66_188, threshold_tokens=32_000, context_length=64_000,
+        should_compress=lambda _t: True, should_compress_info=lambda _t: (True, None),
+    )
+    agent = SimpleNamespace(
+        context_compressor=compressor, compression_enabled=True, _safe_print=lambda *_a: None,
+        _compress_context=lambda *_a, **_k: calls.append(1) or ([{"role": "user", "content": "s"}], "sys"),
+        _warn_context_overflow_blocked=lambda *_a: None, _emit_warning=lambda _m: None,
+        _current_turn_message_uid=None, max_tokens=None,
+    )
+    monkeypatch.setattr("agent.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    compress_after_tool_results(
+        agent, messages=[{"role": "user", "content": "ask"}], system_message="sys", user_message="ask",
+        active_system_prompt="sys", conversation_history=[], compression_attempts=0, max_compression_attempts=3,
+        effective_task_id="t", final_response="", turn_exit_reason=None, current_turn_user_idx=0,
+        turn_compaction_guard=_paused_guard(),
+    )
+    assert calls == [1]
+
+
 def test_post_tool_gate_pauses_elective_compaction(monkeypatch):
     calls: list[int] = []
 
     class Compressor:
-        last_prompt_tokens, threshold_tokens = 100, 50
+        last_prompt_tokens, threshold_tokens, context_length = 100, 50, 64_000
 
         @staticmethod
         def should_compress(_tokens):
@@ -162,7 +226,7 @@ def test_post_tool_gate_pauses_elective_compaction(monkeypatch):
     agent = SimpleNamespace(
         context_compressor=Compressor(), compression_enabled=True, _safe_print=lambda *_a: None,
         _compress_context=lambda *_a, **_k: calls.append(1) or ([], "sys"),
-        _warn_context_overflow_blocked=lambda reason, *_a: warned.append(reason),
+        _warn_context_overflow_blocked=lambda reason, *_a: warned.append(reason), max_tokens=None,
     )
     monkeypatch.setattr("agent.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
     msgs = [{"role": "user", "content": "ask"}]
@@ -204,7 +268,7 @@ def test_unchanged_compaction_never_burns_a_strike(monkeypatch):
             conversation_history=[], compression_attempts=0, max_compression_attempts=5, effective_task_id="t",
             final_response="", turn_exit_reason=None, current_turn_user_idx=0, turn_compaction_guard=guard,
         )
-    assert guard.strikes == 0 and guard.allows_elective() and warnings == []
+    assert guard.strikes == 0 and not guard.paused and warnings == []
 
 
 def test_paused_turn_skips_prepared_compaction_before_tool_batch(monkeypatch):
@@ -248,7 +312,30 @@ def test_envelopes_refusals_and_small_edit_cycles_scored_accurately():
     for _ in range(PAUSE_STRIKES + 2):
         g3.observe_tool_rows([{"role": "tool", "content": json.dumps({"ok": True, "path": "a.py"})}])
         g3.note_compaction(agent, elective=True)
-    assert g3.strikes == 0 and g3.allows_elective()
+    assert g3.strikes == 0 and not g3.paused
+
+
+# The masking contract: the leftmost-longest screenshot-path match of the original pattern.
+_SCREENSHOT_ORACLE = re.compile(r"(?:[A-Za-z]:)?[^\s\"']*screenshot[^\s\"']*\.png", re.IGNORECASE)
+
+
+@given(st.lists(st.sampled_from(["screenshot", "SCREENSHOT", ".png", ".PNG", "/", "C:", "a", " ", "\n", "'",
+                                 '"', "截", "x.png", "Screenshot_1",
+                                 "ſcreenshot", ".pnG", "\u212a", "\u0130"]), max_size=24).map("".join))
+@settings(max_examples=400, deadline=None)
+def test_summary_screenshot_masking_matches_the_path_pattern(text):
+    assert guard_mod._mask_screenshot_paths(text) == _SCREENSHOT_ORACLE.sub("<screenshot>", text)
+
+
+def test_unspaced_summary_scan_is_linear():
+    """A CJK subagent summary with no spaces and no .png made the old pattern backtrack cubically
+    (~5K chars: ~20 s before either compaction gate ran). The scan is now one pass per token."""
+    summary = ("日本語の要約screenshot" * 300) + "終わり"
+    row = {"role": "tool", "content": json.dumps({"summary": summary}, ensure_ascii=False)}
+    lines = list(guard_mod._normalized_lines(row["content"]))
+    assert lines and "<screenshot>" not in lines[0]  # no .png: nothing masked, content preserved
+    masked = guard_mod._mask_screenshot_paths("see C:/tmp/Screenshot_01.PNG, then x/screenshot.png")
+    assert masked == "see <screenshot>, then <screenshot>"
 
 
 def test_every_user_turn_builds_a_fresh_guard():
@@ -265,7 +352,7 @@ def test_every_user_turn_builds_a_fresh_guard():
 
     first = _state()
     first.turn_compaction_guard.paused = True
-    assert _state().turn_compaction_guard.allows_elective()
+    assert not _state().turn_compaction_guard.paused
 
 
 # --- real AIAgent against the scripted loopback provider ----------------------------------------------

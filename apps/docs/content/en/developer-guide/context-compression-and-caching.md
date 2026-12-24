@@ -715,7 +715,10 @@ set), and an elective (pre-API or post-tool) compaction after a cycle whose outp
 already-seen content is a strike. Re-reads with identical or slightly different arguments return the
 same lines. A cycle with genuinely new output resets the count, so long turns making progress are
 never paused. Two strikes in a row pause elective compaction for the rest of the turn with one
-warning, so the working set can fill the remaining window. Provider-proven overflow recovery and
+warning, so the working set can fill the remaining window. The pause only skips a summary while the
+request plus its output cap still fits the model window; past that (or with an unknown window) the
+elective summary runs as before, so a provider that clips instead of rejecting never answers from a
+truncated prompt. Provider-proven overflow recovery and
 manual `/compress` still run, and each user turn starts with a fresh guard on its loop state. A
 working set larger than the whole window is not solved by the pause.
 

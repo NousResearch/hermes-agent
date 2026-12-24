@@ -1,4 +1,4 @@
-import type { GatewayEvent } from '@hermes/shared'
+import { type GatewayEvent, JsonRpcGatewayError } from '@hermes/shared'
 import { QueryClient } from '@tanstack/react-query'
 import { act, cleanup, render, renderHook } from '@testing-library/react'
 import { useRef } from 'react'
@@ -159,6 +159,36 @@ function setup() {
   return { cache: result.current.cache, cached, check, event, poll, start }
 }
 
+/** Mount the hook that owns the live-status poll on the production dispatcher, and let its first poll settle. */
+async function mountBackgroundSync(
+  cache: ReturnType<typeof setup>['cache'],
+  { activeConnectionId, focused = null }: { activeConnectionId: string; focused?: null | string }
+) {
+  const requestGateway = createSessionRpcDispatcher({ ...cache, ambientRequest: vi.fn() })
+  renderHook(() =>
+    useBackgroundSync({
+      activeConnectionId,
+      activeGatewayProfile: 'default',
+      activeIsMessaging: false,
+      activeSessionId: focused,
+      activeStoredSessionId: focused,
+      freshDraftReady: false,
+      gatewayState: 'open',
+      refreshActiveTranscript: noop,
+      refreshCronJobs: noop,
+      refreshCurrentModel: noop,
+      refreshHermesConfig: noop,
+      refreshMessagingSessions: noop,
+      refreshSessions: noop,
+      requestGateway,
+      updateSessionState: cache.updateSessionState
+    })
+  )
+  await act(async () => {
+    await new Promise(resolve => setTimeout(resolve))
+  })
+}
+
 afterEach(() => {
   cleanup()
   testOverrides.requestGatewayForAgent = null
@@ -276,27 +306,7 @@ it('waits for the reconnecting owner’s poll even when the focused row only nam
   poll('absent', $sessionStates.get(), 'other')
   check('foreign poll cannot confirm completion', 'idle')
 
-  const requestGateway = createSessionRpcDispatcher({ ...cache, ambientRequest: vi.fn() })
-  renderHook(() =>
-    useBackgroundSync({
-      activeConnectionId: connectionId,
-      activeGatewayProfile: 'default',
-      activeIsMessaging: false,
-      activeSessionId: foreground,
-      activeStoredSessionId: foreground,
-      freshDraftReady: false,
-      gatewayState: 'open',
-      refreshActiveTranscript: noop,
-      refreshCronJobs: noop,
-      refreshCurrentModel: noop,
-      refreshHermesConfig: noop,
-      refreshMessagingSessions: noop,
-      refreshSessions: noop,
-      requestGateway,
-      updateSessionState: cache.updateSessionState
-    })
-  )
-  await act(async () => undefined)
+  await mountBackgroundSync(cache, { activeConnectionId: connectionId, focused: foreground })
   expect(request).toHaveBeenCalledWith('session.active_list', {})
   check('primary snapshot', 'working')
   event('tool.start', tool)
@@ -336,48 +346,42 @@ it('keeps Stop latched until a new execution starts and ignores stale tool frame
   expect(cached()).toBe(running)
 })
 
-it('attributes active_list to the owner resolved asynchronously by the dispatcher', async () => {
+it.each([
+  { answer: 'an empty list', polled: 'remote-a', row: 'idle' },
+  { answer: 'method not found', polled: 'remote-a', row: 'idle' },
+  { answer: 'method not found', polled: 'local', row: 'unread' },
+  { answer: 'a dropped socket', polled: 'local', row: 'idle' }
+] as const)('leaves a parked local turn $row when $polled answers active_list with $answer', async scenario => {
   const { cache, check, poll, start } = setup()
   act(() => {
     recordSessionEventScope({ session_id: id, connectionId: 'local', profile: 'default' })
-    $selectedStoredSessionId.set('hidden-remote')
+    $selectedStoredSessionId.set('hidden')
   })
   start()
   act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
   check('parked local turn', 'idle')
 
-  testOverrides.resolveSessionOwner = vi.fn(async () => ({ connectionId: 'remote-a', profile: 'default' }))
-  const agentRequest = vi.fn(async () => ({ sessions: [] }))
+  // The owner is unknown when the poll is sent; the dispatcher finds it first.
+  testOverrides.resolveSessionOwner = vi.fn(async () => ({ connectionId: scenario.polled, profile: 'default' }))
+  const agentRequest = vi.fn(async (connectionId: unknown) => {
+    if (connectionId !== scenario.polled) {
+      return new Promise(() => {})
+    }
+    if (scenario.answer === 'method not found') {
+      throw new JsonRpcGatewayError('Method not found', { code: -32601 })
+    }
+    if (scenario.answer === 'a dropped socket') {
+      throw new Error('WebSocket closed')
+    }
+    return { sessions: [] }
+  })
   testOverrides.requestGatewayForAgent = agentRequest
 
-  const requestGateway = createSessionRpcDispatcher({ ...cache, ambientRequest: vi.fn() })
-  renderHook(() =>
-    useBackgroundSync({
-      activeConnectionId: 'local',
-      activeGatewayProfile: 'default',
-      activeIsMessaging: false,
-      activeSessionId: null,
-      activeStoredSessionId: null,
-      freshDraftReady: false,
-      gatewayState: 'open',
-      refreshActiveTranscript: noop,
-      refreshCronJobs: noop,
-      refreshCurrentModel: noop,
-      refreshHermesConfig: noop,
-      refreshMessagingSessions: noop,
-      refreshSessions: noop,
-      requestGateway,
-      updateSessionState: cache.updateSessionState
-    })
-  )
-  await act(async () => {
-    await Promise.resolve()
-    await Promise.resolve()
-  })
-  expect(agentRequest).toHaveBeenCalledWith('remote-a', 'default', 'session.active_list', {})
-  check('remote empty poll does not settle local parked turn', 'idle')
+  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+  expect(agentRequest).toHaveBeenCalledWith(scenario.polled, 'default', 'session.active_list', {})
+  check('first poll', scenario.row)
   poll('absent', $sessionStates.get(), 'local')
-  check('local empty poll confirms', 'unread')
+  check('own empty list', 'unread')
 })
 
 it('does not reap a runtime rebound to another busy chat before an empty poll', () => {

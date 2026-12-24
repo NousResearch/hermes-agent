@@ -797,10 +797,10 @@ export function matchesParkedReconnect(runtimeId: string, storedId: string, owns
   )
 }
 
-/** Confirm parked turns absent from `workingStoredIds` for `owns` (or all when no snapshot exists). */
-export function confirmReconnectSettlesExcept(workingStoredIds: ReadonlySet<string>, owns?: ParkedOwner) {
+/** Confirm the parked turns `owns` claims that are absent from `workingStoredIds`. */
+export function confirmReconnectSettlesExcept(workingStoredIds: ReadonlySet<string>, owns: ParkedOwner) {
   for (const [storedId, { parked, runtimeId }] of unconfirmedReconnectSettles) {
-    if (!workingStoredIds.has(storedId) && (!owns || owns(runtimeId, parked))) {
+    if (!workingStoredIds.has(storedId) && owns(runtimeId, parked)) {
       unconfirmedReconnectSettles.delete(storedId)
       lightUnreadCompletion(storedId, runtimeSessionOwner(runtimeId))
     }

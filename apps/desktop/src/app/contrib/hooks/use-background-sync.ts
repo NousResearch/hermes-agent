@@ -1,4 +1,4 @@
-import { backendScopeKey } from '@hermes/shared'
+import { backendScopeKey, JsonRpcGatewayError } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
@@ -18,6 +18,7 @@ import {
   sealOpenToolParts,
   toChatMessages
 } from '@/lib/chat-messages'
+import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
 import { latestSessionTodos } from '@/lib/todos'
 import { pendingSessionReplay } from '@/store/gateway'
@@ -957,6 +958,22 @@ function applyLiveStatus(
   return true
 }
 
+const parkedOwnedBy = (scope: string) => (runtimeId: string, parked?: ClientSessionState) =>
+  matchesLiveSnapshot(runtimeId, scope, parked)
+
+/** One gateway's answer to a live-status read. `refused`: it answered without a list (an older gateway has no such
+ *  method), so no later read will confirm its parked turns either. Null: nothing came back, which proves nothing
+ *  about any turn; the next poll asks again. */
+async function readLiveList(
+  pending: Promise<LiveSessionStatusResponse>
+): Promise<{ list: LiveSessionStatusResponse; refused: boolean } | null> {
+  try {
+    return { list: await pending, refused: false }
+  } catch (error) {
+    return error instanceof JsonRpcGatewayError || isMissingRpcMethod(error) ? { list: {}, refused: true } : null
+  }
+}
+
 /** A runtime this profile's snapshot reported live LAST poll but not this one
  *  has ended: the gateway reaps a session out of `_sessions` when its turn
  *  completes and its transport goes away. Settle it through the normal publish
@@ -1025,7 +1042,7 @@ export function rehydrateLiveSessionStatuses(
   connectionId: null | string = null
 ): void {
   const scope = backendScopeKey(connectionId, profileKey)
-  const ownsParked = (id: string, parked?: ClientSessionState) => matchesLiveSnapshot(id, scope, parked)
+  const ownsParked = parkedOwnedBy(scope)
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(scope)
@@ -1564,9 +1581,9 @@ export function useBackgroundSync({
         const fallbackOwner = sessionRpcOwner($focusedStoredSessionId.get() ?? $selectedStoredSessionId.get())
         const fallbackPrimary = typeof fallbackOwner === 'string' ? primaryIdentity(fallbackOwner) : null
         const pending = requestGateway<LiveSessionStatusResponse>('session.active_list', params)
-        const response = await pending
+        const answer = await readLiveList(pending)
 
-        if (!cancelled) {
+        if (answer && !cancelled) {
           // Prefer the owner captured at dispatch time; the dispatcher can probe unlisted sessions asynchronously.
           const dispatched = dispatchedSessionRpcOwner(pending)
           const owner = dispatched ? dispatched.owner : fallbackOwner
@@ -1580,17 +1597,19 @@ export function useBackgroundSync({
               : (owner?.connectionId ?? activeConnectionId)
           // Routing a bare profile can establish that it shares the primary socket.
           const source = primary && isPrimaryRider(profile, primary) ? primary.connectionId : connectionId
-          rehydrateLiveSessionStatuses(response, Date.now(), profile, stateAtRequest, source)
+
+          if (answer.refused) {
+            // Live stream events still work as before; leave the current sidebar
+            // state untouched — except completions the reconnect reconcile parked
+            // for this gateway: they light now (the pre-#113029 behaviour) rather
+            // than never. It says nothing about another gateway's turns.
+            confirmReconnectSettlesExcept(new Set(), parkedOwnedBy(backendScopeKey(source, profile)))
+          } else {
+            rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, source)
+          }
         }
       } catch {
-        // Older gateways may not expose session.active_list. Live stream events
-        // still work as before; leave the current sidebar state untouched —
-        // except completions the reconnect reconcile parked awaiting this
-        // snapshot: with no snapshot to confirm them they light now (the
-        // pre-#113029 behaviour) rather than never.
-        if (!cancelled) {
-          confirmReconnectSettlesExcept(new Set())
-        }
+        // The route lookup failed, so no gateway was asked. The next poll retries.
       } finally {
         inFlight = false
 

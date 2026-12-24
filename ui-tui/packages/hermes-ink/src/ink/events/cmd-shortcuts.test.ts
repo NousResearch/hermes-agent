@@ -69,6 +69,21 @@ describe('enhanced keyboard modifier parsing', () => {
     expect(right.key.super).toBe(true)
   })
 
+  it.each([5, 6, 7, 8])('decodes Backspace sent as BS (8) like DEL (127) with Ctrl modifier %i', modifier => {
+    // WezTerm sends BS instead of DEL whenever Ctrl is held.
+    for (const encode of [
+      (code: number) => `\u001b[27;${modifier};${code}~`,
+      (code: number) => `\u001b[${code};${modifier}u`
+    ]) {
+      const bs = new InputEvent(parseOne(encode(8)))
+      const del = new InputEvent(parseOne(encode(127)))
+
+      expect(bs.key).toMatchObject({ backspace: true, ctrl: true })
+      expect(bs.key).toEqual(del.key)
+      expect(bs.input).toBe(del.input)
+    }
+  })
+
   it('restores uppercase for Shift+letter via kitty CSI u (Ghostty) so the composer gets "R"', () => {
     // Ghostty with TERM=xterm-ghostty reports Shift+R as CSI 82;2u. The
     // parser lowercases the keycode to name 'r' and sets shift=true; the

@@ -610,40 +610,11 @@ function keycodeToName(keycode: number): string | undefined {
     case 32:
       return 'space'
 
+    case 8: // WezTerm sends BS instead of DEL whenever Ctrl is held
     case 127:
       return 'backspace'
 
-    // Kitty keyboard protocol numpad keys (KP_0 through KP_9)
-    case 57399:
-      return '0'
-
-    case 57400:
-      return '1'
-
-    case 57401:
-      return '2'
-
-    case 57402:
-      return '3'
-
-    case 57403:
-      return '4'
-
-    case 57404:
-      return '5'
-
-    case 57405:
-      return '6'
-
-    case 57406:
-      return '7'
-
-    case 57407:
-      return '8'
-
-    case 57408:
-      return '9'
-
+    // Kitty keyboard protocol numpad keys (KP_0 through KP_9 are in default)
     case 57409: // KP_DECIMAL
       return '.'
 
@@ -666,6 +637,11 @@ function keycodeToName(keycode: number): string | undefined {
       return '='
 
     default:
+      // KP_0 through KP_9
+      if (keycode >= 57399 && keycode <= 57408) {
+        return String(keycode - 57399)
+      }
+
       // Printable ASCII characters
       if (keycode >= 32 && keycode <= 126) {
         return String.fromCharCode(keycode).toLowerCase()

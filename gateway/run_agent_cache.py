@@ -75,6 +75,7 @@ class GatewayAgentCacheMixin:
             else:
                 out[f"{section}.{key}"] = cfg_get(cfg, section, key, default=default)
         try:
+            import tools.schemas  # registers the built-ins: a generation read before them rebuilds the agent next turn
             from tools.registry import registry
             out["tools.registry_generation"] = getattr(registry, "_generation", None)
         except Exception:

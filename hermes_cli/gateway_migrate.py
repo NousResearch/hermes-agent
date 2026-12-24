@@ -453,12 +453,14 @@ def _profile_gateway_config(home: Path):
     plugin-defined platforms fall out of the guard — their credentials cannot be evaluated without
     importing the plugin; builtin bot tokens still collide.
     """
+    from agent.runtime_scope import bind_state, scope_for_profile
     from gateway.config import load_gateway_config
-    from gateway.run import _profile_runtime_scope
     from hermes_cli.plugins_discovery import suppress_plugin_discovery
     from hermes_cli.profiles import profile_is_parked
     scope = suppress_plugin_discovery() if profile_is_parked(home) else contextlib.nullcontext()
-    with _profile_runtime_scope(home), scope:
+    # What ``gateway.run._profile_runtime_scope`` binds, without importing the runner: that takes longer than
+    # reading every profile's config and exports the launch profile's settings into this process's env.
+    with bind_state(scope_for_profile(home)), scope:
         return load_gateway_config()
 
 
@@ -486,12 +488,12 @@ def _credential_probe(platform_config) -> SimpleNamespace:
 
 def _credential_claims(config) -> dict[tuple, str]:
     """``(platform, fingerprint)`` for every enabled platform with a discoverable credential."""
-    from gateway.run import GatewayRunner
+    from gateway.run_adapters import GatewayAdapterLifecycleMixin  # the runner's own, without gateway.run
     claims: dict[tuple, str] = {}
     for platform, platform_config in config.platforms.items():
         if not platform_config.enabled:
             continue
-        fp = GatewayRunner._adapter_credential_fingerprint(_credential_probe(platform_config))
+        fp = GatewayAdapterLifecycleMixin._adapter_credential_fingerprint(_credential_probe(platform_config))
         if fp is not None:
             claims[(platform.value, fp)] = platform.value
     return claims

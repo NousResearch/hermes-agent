@@ -6,6 +6,10 @@ duplicate-credential helper, so all three name the same profiles + key names (ne
 from __future__ import annotations
 
 import io
+import json
+import os
+import subprocess
+import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -72,3 +76,25 @@ def test_single_profile_diagnostics_do_not_load_gateway_plugins(homes, monkeypat
     worker.rmdir()
     monkeypatch.setattr(gm, "_profile_gateway_config", lambda home: pytest.fail("loaded gateway config"))
     assert gm.duplicate_credential_findings() == []
+
+
+_CHECK = """
+import json, os, sys
+from hermes_cli.gateway_migrate import duplicate_credential_findings
+print(json.dumps([duplicate_credential_findings(), "gateway.run" in sys.modules, "_HERMES_GATEWAY" in os.environ]))
+"""
+
+
+def test_the_duplicate_check_does_not_turn_the_cli_into_a_gateway(homes):
+    """Importing the runner marks the process, and every child it starts, as the gateway and costs more than reading
+    the profiles; ``hermes gateway status`` ran it after its last line."""
+    default, _ = homes
+    for home in homes:
+        (home / ".env").write_text(f"TELEGRAM_BOT_TOKEN={SECRET}\n", encoding="utf-8")
+    env = {**os.environ, "HOME": str(default.parent), "HERMES_HOME": str(default), "PYTHONPATH": os.getcwd()}
+    env.pop("_HERMES_GATEWAY", None)
+    child = subprocess.run([sys.executable, "-c", _CHECK], env=env, capture_output=True, text=True, timeout=60, check=False)
+    assert child.returncode == 0, child.stderr
+    findings, runner_imported, marked = json.loads(child.stdout.splitlines()[-1])
+    assert len(findings) == 1 and "TELEGRAM_BOT_TOKEN" in findings[0]
+    assert not runner_imported and not marked

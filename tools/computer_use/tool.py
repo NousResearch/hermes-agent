@@ -726,7 +726,7 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
     _remember_capture(backend, cap)
     return _capture_response(cap, session_id=session_id)
 
-def _program_element(e: UIElement) -> dict[str, Any]:
+def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str, Any]:
     row = _element_to_dict(e)
     for key in ("parent_index", "depth"):
         if type(e.attributes.get(key)) is int:
@@ -738,7 +738,10 @@ def _program_element(e: UIElement) -> dict[str, Any]:
         return row
     with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
         # click(x,y) uses screenshot coordinates, unlike native bounds on HiDPI or absolute X11 frames.
-        row["center"] = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+        center = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+        # Never move a clipped control's midpoint onto a different control (e.g. a sticky footer).
+        if (width <= 0 or 0 <= center[0] < width) and (height <= 0 or 0 <= center[1] < height):
+            row["center"] = center
     return row
 
 
@@ -751,7 +754,7 @@ def _remember_capture(backend, cap: CaptureResult) -> None:
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
-    book.elements = [_program_element(e) for e in cap.elements[:_NOTEBOOK_ROWS]]
+    book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
 
 

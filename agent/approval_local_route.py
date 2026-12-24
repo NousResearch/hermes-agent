@@ -635,32 +635,40 @@ class _CleanupLaunch:
 
 
 def _cleanup_thread_entry(client: Any, async_mode: bool, slot: object, launch: Optional[_CleanupLaunch] = None) -> None:
-    if launch is not None:
-        with _CLEANUP_LOCK:
-            if launch.state != "pending":
-                # Startup revoked this launch before the worker claimed it: no close, no release.
-                _cleanup_threads.discard(threading.current_thread())
-                return
-            launch.state = "running"
+    current = threading.current_thread()
     try:
-        if async_mode:
-            asyncio.run(_aclose_approval_client(client))
-        else:
-            _close_approval_client(client, async_mode=False)
-    except BaseException:  # health: allow BLE001 -- cleanup boundary: release the slot even if close fails
-        logger.debug("Auxiliary approval: cleanup close failed", exc_info=True)
-    finally:
-        current = threading.current_thread()
         with _CLEANUP_LOCK:
+            if launch is not None:
+                if launch.state != "pending":
+                    # Startup revoked this launch before the worker claimed it: no close, no release.
+                    return
+                launch.state = "running"
+        try:
+            if async_mode:
+                asyncio.run(_aclose_approval_client(client))
+            else:
+                _close_approval_client(client, async_mode=False)
+        except BaseException:  # health: allow BLE001 -- cleanup boundary: release the slot even if close fails
+            logger.debug("Auxiliary approval: cleanup close failed", exc_info=True)
+    finally:
+        release = False
+        with _CLEANUP_LOCK:
+            if launch is None or launch.state in ("pending", "running"):
+                if launch is not None and launch.state == "pending":
+                    # The claim itself was interrupted: take ownership so the reservation is not stranded.
+                    launch.state = "running"
+                release = True
             _cleanup_threads.discard(current)
-        _release_cleanup_slot(slot)
+        if release:
+            _release_cleanup_slot(slot)
 
 
 def _start_sync_cleanup(client: Any, slot: object, *, join_grace: float = 0.0, async_mode: bool = False) -> None:
     """Consume the client's existing cleanup reservation."""
     thread = None
-    launch = _CleanupLaunch()
+    launch = None
     try:
+        launch = _CleanupLaunch()
         args = (client, async_mode, slot, launch)
         try:
             from agent.memory_provider import spawn_context_thread
@@ -677,12 +685,13 @@ def _start_sync_cleanup(client: Any, slot: object, *, join_grace: float = 0.0, a
     except BaseException:
         revoked = False
         with _CLEANUP_LOCK:
-            if launch.state == "pending":
-                launch.state = "revoked"
+            if launch is None or launch.state == "pending":
+                if launch is not None:
+                    launch.state = "revoked"
                 if thread is not None:
                     _cleanup_threads.discard(thread)
                 revoked = True
-        # A running worker owns the release; a revoked launch releases here exactly once.
+        # A running worker owns the release; a revoked/unstarted launch releases here exactly once.
         if revoked:
             _release_cleanup_slot(slot)
         raise

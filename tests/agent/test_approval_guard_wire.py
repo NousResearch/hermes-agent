@@ -1340,3 +1340,72 @@ def test_cleanup_launch_running_worker_owns_the_release(monkeypatch):
     assert closes == ["close"]
     assert releases == [slot]
     assert route_mod._approval_cleanup_snapshot() == baseline
+
+
+def test_cleanup_launch_constructor_failure_releases_once(monkeypatch):
+    from agent import approval_local_route as route_mod
+    import agent.memory_provider as memory_provider  # noqa: F401  (must exist so the helper path is taken)
+
+    _wait_wire_cleanup_drained()
+    baseline = route_mod._approval_cleanup_snapshot()
+    slot = route_mod._reserve_cleanup_slot()
+    releases = []
+    real_release = route_mod._release_cleanup_slot
+
+    def record_release(token):
+        releases.append(token)
+        real_release(token)
+
+    class FailingLaunch:
+        def __init__(self):
+            raise KeyboardInterrupt("injected in launch constructor")
+
+    monkeypatch.setattr(route_mod, "_release_cleanup_slot", record_release)
+    monkeypatch.setattr(route_mod, "_CleanupLaunch", FailingLaunch)
+    with pytest.raises(KeyboardInterrupt):
+        route_mod._start_sync_cleanup(object(), slot)
+    assert releases == [slot]
+    assert route_mod._approval_cleanup_snapshot() == baseline
+
+
+def test_cleanup_entry_claim_interruption_takes_ownership_and_releases_once(monkeypatch):
+    from agent import approval_local_route as route_mod
+
+    _wait_wire_cleanup_drained()
+    baseline = route_mod._approval_cleanup_snapshot()
+    slot = route_mod._reserve_cleanup_slot()
+    releases, closes = [], []
+    real_release = route_mod._release_cleanup_slot
+
+    def record_release(token):
+        releases.append(token)
+        real_release(token)
+
+    class FlakyLaunch:
+        def __init__(self):
+            self.reads = 0
+            self._state = "pending"
+
+        @property
+        def state(self):
+            self.reads += 1
+            if self.reads == 1:
+                raise KeyboardInterrupt("injected during claim")
+            return self._state
+
+        @state.setter
+        def state(self, value):
+            self._state = value
+
+    class Client:
+        def close(self):
+            closes.append("close")
+
+    monkeypatch.setattr(route_mod, "_release_cleanup_slot", record_release)
+    launch = FlakyLaunch()
+    with pytest.raises(KeyboardInterrupt):
+        route_mod._cleanup_thread_entry(Client(), False, slot, launch)
+    assert closes == []
+    assert launch.state == "running"
+    assert releases == [slot]
+    assert route_mod._approval_cleanup_snapshot() == baseline

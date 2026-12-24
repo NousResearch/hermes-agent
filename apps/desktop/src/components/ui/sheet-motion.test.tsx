@@ -1,6 +1,9 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { blankDraft } from '@/app/routines/routine-draft'
+import { AdvancedFields } from '@/app/routines/routine-sheet-fields'
 import { Field, FieldHint } from '@/components/ui/field'
 import {
   Sheet,
@@ -186,6 +189,27 @@ describe('collectSheetRevealTargets', () => {
     const { lines } = collectSheetRevealTargets(root)
 
     expect(lines.map(el => el.tagName.toLowerCase())).toEqual(['div', 'section', 'section'])
+  })
+})
+
+describe('AdvancedFields reveal lines', () => {
+  it('reveals every visible row and never counts a hidden native control as a line', () => {
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { enabled: false } } })}>
+        <I18nProvider configClient={null} initialLocale="en">
+          <form>
+            <AdvancedFields draft={blankDraft('default')} routineId="routine-1" scriptOnly={false} set={() => {}} />
+          </form>
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+
+    const { lines } = collectSheetRevealTargets(container)
+    const rows = [...container.querySelectorAll('.routines-advanced > *')]
+
+    expect(container.querySelector('select[aria-hidden="true"]')).not.toBeNull()
+    expect(lines.filter(line => line.getAttribute('aria-hidden') === 'true')).toEqual([])
+    expect(rows.filter(row => !lines.some(line => row.contains(line)))).toEqual([])
   })
 })
 

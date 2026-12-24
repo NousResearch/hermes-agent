@@ -838,6 +838,8 @@ def finalize_turn(
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
     _should_review_skills = skill_review_due(agent)
+    if _should_review_memory and not interrupted:  # an interrupted turn keeps its review due
+        agent._turns_since_memory = 0
     _platform = getattr(agent, "platform", None) or ""
     _response_transformed = False
     _pre_transform_response = None
@@ -951,7 +953,7 @@ def finalize_turn(
     from agent.voice_turn_route import end_voice_turn_route
     end_voice_turn_route(agent)
 
-    if _should_review_skills:
+    if _should_review_skills and not interrupted:
         agent._iters_since_skill = 0
 
     _mirror_turn_to_memory(
@@ -971,7 +973,7 @@ def finalize_turn(
     # Memory provider on_session_end()/shutdown_all() are NOT called here:
     # run_conversation() runs once per message; CLI/gateway own session-end cleanup.
     if not getattr(agent, "_persist_disabled", False):
-        from agent.turn_observer_lifecycle import mark_turn_finished, turn_failure_fields
+        from agent.turn_observer_lifecycle import mark_turn_finished, turn_conversation_id, turn_failure_fields
         mark_turn_finished(agent, turn_id)
         _invoke_hook_safely(
             "on_session_end", logger,
@@ -984,6 +986,7 @@ def finalize_turn(
             turn_exit_reason=_turn_exit_reason,
             model=agent.model,
             platform=_platform,
+            conversation_id=turn_conversation_id(agent),
             **turn_failure_fields(result, interrupted=interrupted),
         )
 

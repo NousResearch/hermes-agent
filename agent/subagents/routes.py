@@ -327,9 +327,11 @@ def route_context() -> RouteContext:
 
 
 def _takes_context(provider: DelegationProvider) -> bool:
+    """Whether ``route_task`` declares ``context`` beside the task and the config: a backend that named its config
+    parameter ``context`` already gets the config there."""
     from agent.context_compressor_summary import accepts_keyword_argument
 
-    return accepts_keyword_argument(provider.route_task, "context", explicit=True)
+    return accepts_keyword_argument(provider.route_task, "context", explicit=True, positional=2)
 
 
 def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]], index: int,

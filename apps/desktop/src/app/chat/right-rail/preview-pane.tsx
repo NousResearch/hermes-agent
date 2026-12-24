@@ -87,6 +87,7 @@ import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
 import { type PreviewInputEvent } from './preview-input'
 import { PREVIEW_BROWSER_ATTR, registerPreviewNav } from './preview-nav'
+import { PREVIEW_PAGE_TEXT_SCRIPT } from './preview-page-text'
 import { registerPreviewPageReader } from './preview-reader'
 import { watchPreviewDocumentLifecycle } from './preview-script-runner'
 import { RealProfileConsentDialog } from './real-profile-consent-dialog'
@@ -965,7 +966,7 @@ export function PreviewPane({
       }
 
       const text = await withPreviewDeadline(
-        signal => runPreviewGuestScript(webview, 'document.body ? document.body.innerText : ""', signal),
+        signal => runPreviewGuestScript(webview, PREVIEW_PAGE_TEXT_SCRIPT, signal),
         lifetime.signal
       )
 

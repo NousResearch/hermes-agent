@@ -7,6 +7,7 @@ import pytest
 
 from persistence import FenceStale
 from persistence.core.errors import AuthorityRefusal
+from tests.fixtures.storage_holder import admission_result_key
 from tests.persistence_sqlite.authority._support import dump
 from tests.persistence_sqlite.authority._admission_support import EPOCH, admit, claim
 
@@ -72,6 +73,26 @@ def test_settlement_validation_matches_the_legacy_store(seeded, stale, outcome, 
     assert refused.value.reason == ("invalid_params" if outcome == "cancelled" else "stale_epoch")
     assert dump(path) == before
     assert store.admissions.get(admission_id=current["admission_id"]).status == "started"
+
+
+@pytest.mark.parametrize("stored", ["{bad", "[]", "null"])
+@pytest.mark.parametrize("fenced", [False, True])
+def test_unreadable_settled_result_refuses_replay(seeded, stored, fenced):
+    def seed(db, epoch):
+        _queued(db, epoch)
+        return claim(db, "1")
+
+    path, store, current = seeded(seed)
+    admission_id = current["admission_id"]
+    fence = {"epoch": EPOCH, "generation": current["generation"]}
+    store.admissions.settle(admission_id=admission_id, outcome="completed", result={}, **fence)
+    store.holder()._execute_write(lambda conn: conn.execute(
+        "UPDATE state_meta SET value=? WHERE key=?", (stored, admission_result_key(admission_id))))
+    before = dump(path)
+    with pytest.raises(AuthorityRefusal) as refused:
+        store.admissions.settled_result(admission_id=admission_id, **(fence if fenced else {}))
+    assert refused.value.reason == "storage_unavailable"
+    assert dump(path) == before
 
 
 def test_invalid_string_intent_is_refused_before_any_read(seeded):

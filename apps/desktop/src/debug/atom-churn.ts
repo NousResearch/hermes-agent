@@ -72,7 +72,9 @@ function equal(a: unknown, b: unknown, depth = 0): boolean {
   }
 
   return ka.every(
-    k => Object.hasOwn(b as object, k) && equal((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], depth + 1)
+    k =>
+      Object.hasOwn(b as object, k) &&
+      equal((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], depth + 1)
   )
 }
 

@@ -13,11 +13,24 @@ import {
   sortCatalog
 } from './catalog-query'
 
-const entry = (name: string, source: string) => ({ id: name, name, source, category: 'tools', tags: [], search: name }) as unknown as CatalogEntry
+const entry = (name: string, source: string) =>
+  ({ id: name, name, source, category: 'tools', tags: [], search: name }) as unknown as CatalogEntry
 
-const facets = (sources: string[]): CatalogFacets => ({ sources, categories: [], tags: [], installedOnly: false, updatesOnly: false })
+const facets = (sources: string[]): CatalogFacets => ({
+  sources,
+  categories: [],
+  tags: [],
+  installedOnly: false,
+  updatesOnly: false
+})
 
-const plugins = [entry('a', 'community'), entry('b', 'user'), entry('c', 'verified'), entry('d', 'bundled'), entry('e', 'official')]
+const plugins = [
+  entry('a', 'community'),
+  entry('b', 'user'),
+  entry('c', 'verified'),
+  entry('d', 'bundled'),
+  entry('e', 'official')
+]
 
 describe('plugin tier facet', () => {
   it('lists the tiers present in trust order and folds installed-only values in', () => {
@@ -26,7 +39,8 @@ describe('plugin tier facet', () => {
   })
 
   it('filters by the normalized tier', () => {
-    const names = (sources: string[]) => filterCatalog(plugins, facets(sources), '', () => false, 'plugins').map(row => row.name)
+    const names = (sources: string[]) =>
+      filterCatalog(plugins, facets(sources), '', () => false, 'plugins').map(row => row.name)
 
     expect(names(['official'])).toEqual(['d', 'e'])
     expect(names(['community'])).toEqual(['a', 'b'])
@@ -37,7 +51,10 @@ describe('plugin tier facet', () => {
     const skills = [entry('s1', 'clawhub'), entry('s2', 'official'), entry('s3', 'clawhub')]
 
     expect(catalogSources(skills, 'skills')).toEqual(['clawhub', 'official'])
-    expect(filterCatalog(skills, facets(['clawhub']), '', () => false, 'skills').map(row => row.name)).toEqual(['s1', 's3'])
+    expect(filterCatalog(skills, facets(['clawhub']), '', () => false, 'skills').map(row => row.name)).toEqual([
+      's1',
+      's3'
+    ])
   })
 })
 
@@ -95,12 +112,18 @@ describe('installed-skill usage and updates', () => {
   })
 
   it('narrows to entries with an update', () => {
-    expect(filterCatalog(rows, { ...EMPTY_FACETS, updatesOnly: true }, '', () => true, 'skills').map(row => row.name)).toEqual(['hot'])
+    expect(
+      filterCatalog(rows, { ...EMPTY_FACETS, updatesOnly: true }, '', () => true, 'skills').map(row => row.name)
+    ).toEqual(['hot'])
   })
 })
 
 describe('search relevance', () => {
-  const search = (entries: CatalogEntry[], query: string, isInstalled: (entry: CatalogEntry) => boolean = () => false) =>
+  const search = (
+    entries: CatalogEntry[],
+    query: string,
+    isInstalled: (entry: CatalogEntry) => boolean = () => false
+  ) =>
     rankCatalogMatches(
       sortCatalog(filterCatalog(entries, EMPTY_FACETS, query, isInstalled, 'plugins'), 'stars', 'plugins'),
       query,
@@ -110,8 +133,18 @@ describe('search relevance', () => {
   it('ranks an appended installed Kanban first, then name matches, then prose mentions', () => {
     const prose = 'A long analytics overview of boards, charts and reports. '.repeat(200)
     const feed = parseCatalog('plugins', [
-      { name: 'analytics-board', tier: 'community', stars: 9_000, description: `${prose}Teams can also mention kanban once here.` },
-      { name: 'roadmap-suite', tier: 'community', stars: 7_000, description: `${prose}Kanban appears once in this long overview.` },
+      {
+        name: 'analytics-board',
+        tier: 'community',
+        stars: 9_000,
+        description: `${prose}Teams can also mention kanban once here.`
+      },
+      {
+        name: 'roadmap-suite',
+        tier: 'community',
+        stars: 7_000,
+        description: `${prose}Kanban appears once in this long overview.`
+      },
       { name: 'kanban-gantt', stars: 40, tier: 'community', description: 'Gantt charts for boards.' },
       { name: 'kanban-graph', stars: 10, tier: 'community', description: 'Graph views for boards.' }
     ])
@@ -171,9 +204,14 @@ describe('search relevance', () => {
 
     // Mirrors catalogResults: filter, the chosen order, then the name-first tiers.
     const ordered = (sort: 'name' | 'relevance') =>
-      rankCatalogMatches(sortCatalog(filterCatalog(entries, EMPTY_FACETS, 'kanban', () => false, 'plugins'), sort, 'plugins'), 'kanban').map(
-        row => row.name
-      )
+      rankCatalogMatches(
+        sortCatalog(
+          filterCatalog(entries, EMPTY_FACETS, 'kanban', () => false, 'plugins'),
+          sort,
+          'plugins'
+        ),
+        'kanban'
+      ).map(row => row.name)
 
     // Relevance: most starred first inside each tier (name prefix, name contains, prose).
     expect(ordered('relevance')).toEqual(['kanban-gantt', 'kanban-board', 'alpha-kanban', 'zebra-prose'])

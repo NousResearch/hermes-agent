@@ -181,9 +181,44 @@ Email access is stricter by default than chat-style platforms:
 
 Allowlist entries match whole addresses. A bare entry such as `alice` (a chat username in `GATEWAY_ALLOWED_USERS`, say) never admits `alice@` at any domain, and mail from such an address is dropped rather than paired or declined.
 
-Hermes acts on a message only when the `Authentication-Results` header stamped by your receiving server authenticates its `From:` domain (DMARC, or aligned SPF/DKIM). This applies with open access (`EMAIL_ALLOW_ALL_USERS` / `GATEWAY_ALLOW_ALL_USERS`) too: open access admits any sender, but each conversation and every reply is keyed on `From:`, so a forged `From:` would put the attacker's text into that address's session and make Hermes mail it. Pairing codes and declines likewise need an authenticated `From:`, so neither is mailed to a forged address. If your mail server does not stamp that header, set `platforms.email.require_authenticated_sender: false` (or `EMAIL_TRUST_FROM_HEADER=true`) to accept the risk; otherwise mail from an admitted sender that carries no such header is dropped with a `Dropping sender with unauthenticated From` warning in the gateway log. The same warning, pointing at `platforms.email.authserv_id` (`EMAIL_AUTHSERV_ID`) instead, fires when the topmost `Authentication-Results` header (the one your server prepends; lower ones are never consulted) does not name exactly the pinned `authserv_id`. `authserv_id` must equal exactly the authserv-id your server writes before the first `;` of that header. Mail from an address listed in `EMAIL_ALLOWED_USERS` / `GATEWAY_ALLOWED_USERS` that fails authentication otherwise (for example a sender whose DKIM is broken, or a forwarder that breaks alignment) is dropped with the same warning and its verdict, with no opt-out hint. Other senders' failing mail, such as forged `From:` under open access, is dropped quietly, logged at debug level only.
+### Sender authentication
 
-**The `authserv_id` pin is required while sender authentication is on.** Without `platforms.email.authserv_id` (`EMAIL_AUTHSERV_ID`), Hermes cannot tell your server's `Authentication-Results` header from one the sender wrote (a self-hosted MTA that adds none of its own leaves the sender's on top), so it trusts none: every message that needs an authenticated `From:` is dropped, and the gateway log says so once, with the fix. To find the value, open a message your server delivered ("show original" / raw source) and copy the token before the first `;` of the **topmost** `Authentication-Results` header, for example `mx.google.com` for Gmail. If that token seems to change between messages, it is a per-relay hostname rather than an authserv-id: RFC 8601 defines the authserv-id as a stable name for the administrative domain, so configure your MTA to stamp one (for example `AuthservID` in OpenDKIM / OpenDMARC) and pin that. A matching id is a pin, not proof of provenance: confirm your MTA strips inbound `Authentication-Results` headers claiming its id before it prepends its own. If you cannot pin a stable id, opt out explicitly with `platforms.email.require_authenticated_sender: false` (or `EMAIL_TRUST_FROM_HEADER=true`) and accept that `From:` is then trusted as written.
+Hermes checks the domain in `From:` before dispatch, pairing or sending a decline. Open access still requires authentication. An authenticated domain does not prove ownership of an individual mailbox. Keep the sender allowlist narrow.
+
+**Pin your receiving servers.** Inspect the topmost `Authentication-Results` in a delivered message. Confirm the identifier before the first semicolon with your mail administrator. Set `EMAIL_AUTHSERV_ID=mx.google.com` for a receiver that stamps that name. For a fixed pool, use comma-separated exact IDs or a YAML list under `platforms.email.authserv_id`. A configured list replaces the environment value. Example for two relays
+
+```yaml
+platforms:
+  email:
+    authserv_id:
+      - mx1.example.net
+      - mx2.example.net
+    allow_encoded_auth_results: false
+```
+
+Names are case-insensitive and contain ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Wildcards and empty entries invalidate the whole list. Without a valid pin, authenticated delivery stops. Prefer one stable receiver ID for a changing pool. Every relay must strip incoming fields claiming **any** pinned ID before prepending its own.
+
+By default, Hermes reads only the topmost field. It accepts DMARC pass or an aligned SPF or DKIM pass. SPF envelope aliases include `smtp.mail`, `mailfrom` and `return-path`. For each passing DKIM signature the signing domain `header.d` takes precedence. Only when absent can a receiver-reported `header.i` with a single `@` supply a domain. This compatibility rule does not establish a DMARC verdict. The visible author cannot supply a DKIM identity.
+
+**Encoded results.** Leave `platforms.email.allow_encoded_auth_results` off unless the receiver writes a wholly encoded field and removes inbound copies in both plain and encoded form. Set this option to a YAML list of pinned receiver IDs to enable decoding only for those receivers. Boolean `true` enables it for every pinned receiver. Hermes decodes a complete sequence of RFC 2047 Q or B words labeled UTF-8 or US-ASCII once, accepts printable ASCII output only, and still checks the receiver ID. It never decodes embedded fragments.
+
+### Optional receiver policies
+
+Keep these options unset unless you operate the receiving servers or have verified their behavior. Each option selects a subset of `authserv_id`. An invalid selection disables that option. These settings never add a trusted receiver.
+
+```yaml
+platforms:
+  email:
+    authserv_id: ["relay-{1..4}.example.net", "submit.example.net"]
+    split_authserv_ids: ["relay-{1..4}.example.net"]
+    smtp_authserv_ids: ["submit.example.net"]
+```
+
+- **Numbered relays** are expanded once at startup. The example pins four exact names from `relay-1.example.net` through `relay-4.example.net`. Use one ascending decimal interval with a letter-led prefix, at most six digits per endpoint and no leading zeros. Each list is limited to 1,024 names before deduplication. Use a stable ID for an unbounded pool.
+- **Split results** require a receiver that removes incoming stamps claiming any trusted name and writes its own results as a contiguous block. Hermes reads up to eight adjacent fields from the same first receiver. Another header or receiver ends the block. More than eight fields from that receiver cause rejection. If every receiver uses split results, IMAP fetches the full header section once. Mixed accounts first fetch selected fields and request the full header section only for multiple stamps starting with a split-enabled receiver. Each header fetch is capped at 64 KiB. Overflow skips the message before body download.
+- **Authenticated submission** requires a receiver that validates and reports the submitting mailbox as `smtp.auth` (RFC 8601 §2.7.4). The only AUTH result must pass, the single authorization identity must match the entire From mailbox under Hermes ASCII folding, and any reported envelope identity in that clause must match too. This path applies only when the receiver reports no domain verdict or only `none`. An envelope alone, a login alias or a domain match is insufficient. This does not change how Hermes logs in to SMTP.
+
+If the receiver supplies no usable result, ask the administrator to publish a verified stamp. A DKIM signature alone is insufficient. Disabling authentication trusts an unverified From address for replies and session identity.
 
 :::warning
 **Use a dedicated inbox and configure `EMAIL_ALLOWED_USERS` for normal operation.** Email pairing is opt-in because shared inboxes often contain unrelated unread messages, and Hermes should not reply to those contacts by default.
@@ -231,7 +266,7 @@ Hermes acts on a message only when the `Authentication-Results` header stamped b
 | `EMAIL_SMTP_PORT` | No | `587` | SMTP server port |
 | `EMAIL_POLL_INTERVAL` | No | `15` | Seconds between inbox checks |
 | `EMAIL_ALLOWED_USERS` | No | — | Comma-separated allowed sender addresses |
-| `EMAIL_AUTHSERV_ID` | Yes, unless sender authentication is off | — | Exact authserv-id on your receiving server's topmost `Authentication-Results` header; without it every message needing an authenticated `From:` is dropped |
+| `EMAIL_AUTHSERV_ID` | Yes, unless sender authentication is off | — | One or more comma-separated exact receiver IDs for the topmost `Authentication-Results` header; without it every message needing an authenticated `From:` is dropped |
 | `EMAIL_HOME_ADDRESS` | No | — | Default delivery target for cron jobs |
 | `EMAIL_ALLOW_ALL_USERS` | No | `false` | Allow all senders (not recommended) |
 | `EMAIL_IMAP_SECURITY` | No | `tls` | IMAP connection security: `tls`, `starttls` or `plain` |

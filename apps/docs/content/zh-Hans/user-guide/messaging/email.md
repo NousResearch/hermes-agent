@@ -140,14 +140,53 @@ platforms:
 
 电子邮件访问遵循与所有其他 Hermes 平台相同的模式：
 
-1. **设置了 `EMAIL_ALLOWED_USERS`** → 仅处理来自这些地址的邮件
-2. **未设置白名单** → 未知发件人会收到配对码
+1. **设置了 `EMAIL_ALLOWED_USERS`** → 处理来自这些地址、全局允许名单或已配对地址的邮件
+2. **未设置允许名单** → 默认忽略未知发件人
 3. **`EMAIL_ALLOW_ALL_USERS=true`** → 接受任意发件人（请谨慎使用）
+4. **`platforms.email.unauthorized_dm_behavior: pair`** → 向通过发件人认证的未知发件人发送配对码
+5. **`platforms.email.unauthorized_dm_behavior: decline`** → 向通过发件人认证的未知发件人发送一次拒绝回复，24 小时内不重复发送
 
-**发件人认证开启时（默认），必须设置 `authserv_id` pin。** 未设置 `platforms.email.authserv_id`（`EMAIL_AUTHSERV_ID`）时，Hermes 无法区分你的服务器写入的 `Authentication-Results` 头与发件人伪造的头（自建 MTA 若不写入自己的结果，发件人的头就会位于最上层），因此不信任任何头部：所有需要已认证 `From:` 的邮件都会被丢弃，gateway 日志会给出一次带修复方法的警告。获取方法：打开一封服务器投递的邮件原文，复制**最上层** `Authentication-Results` 头中第一个 `;` 之前的标识，例如 Gmail 为 `mx.google.com`。若该标识随邮件变化，说明它是逐跳的主机名而非 authserv-id：RFC 8601 规定 authserv-id 是管理域的稳定名称，请让 MTA 写入固定值（例如 OpenDKIM / OpenDMARC 的 `AuthservID`）并 pin 该值。id 匹配只是 pin，并不证明来源：还须确认 MTA 会先移除声称该 id 的入站 `Authentication-Results` 头，再添加自己的头部。若无法 pin 稳定的 id，可显式设置 `platforms.email.require_authenticated_sender: false`（或 `EMAIL_TRUST_FROM_HEADER=true`）接受风险，此时 `From:` 将按原样被信任。
+### 发件人认证
+
+Hermes 在分发邮件、发送配对码或拒绝回复前验证 `From:` 域名。开放访问时也要验证。域名认证不能证明具体邮箱的所有权，请同时限制发件人允许名单。
+
+**配置可信接收服务器。** 查看投递邮件最上方的 `Authentication-Results` 字段，向管理员确认第一个分号前的标识。若服务器写入 `mx.google.com`，设置 `EMAIL_AUTHSERV_ID=mx.google.com`。对于固定的多个节点，可在环境变量中使用逗号分隔，或在 `platforms.email.authserv_id` 下列出标识。配置列表会替代环境变量值。下面的例子包含两个接收节点。
+
+```yaml
+platforms:
+  email:
+    authserv_id:
+      - mx1.example.net
+      - mx2.example.net
+    allow_encoded_auth_results: false
+```
+
+标识忽略大小写，首字符须为 ASCII 字母或数字，其余可包含 ASCII 字母、数字、点、下划线或连字符。通配符和空条目会使整组配置失效。没有有效标识时，需认证的邮件将被拒绝。节点经常变化时优先配置稳定的统一标识。每个接收节点都要先清除声称使用任一可信标识的外部认证字段，再写入自己的认证结果。
+
+Hermes 默认只读取最上方的字段。DMARC 通过，或 SPF、DKIM 通过且域名对齐，才可通过认证。SPF 支持 `smtp.mail`、`mailfrom` 和 `return-path` 等信封身份属性。每条通过的 DKIM 签名优先使用 `header.d`。仅在该属性缺失时，才从接收方报告且只含一个 `@` 的 `header.i` 提取域名。此兼容规则不等同于 DMARC 通过。可见发件人不能提供 DKIM 身份。
+
+**编码字段。** 默认关闭 `platforms.email.allow_encoded_auth_results`。仅当服务器对整个字段编码且会清除外部明文和编码认证字段时，才可启用。建议填入需要解码的可信节点列表。YAML 布尔值 `true` 对所有可信节点启用。Hermes 只解码一次由 UTF-8 或 US-ASCII 标记的完整 RFC 2047 Q 或 B 编码词序列，要求结果是可打印 ASCII 字符，并继续核对接收方标识。不会解码明文中的局部片段。
+
+### 按接收节点启用的可选策略
+
+默认不启用。仅在自行管理接收服务器或确认过其实际行为时启用。每个选项都必须是 `authserv_id` 的子集，错误的选择会停用该项能力，不能通过这些选项新增可信接收节点。
+
+```yaml
+platforms:
+  email:
+    authserv_id: ["relay-{1..4}.example.net", "submit.example.net"]
+    split_authserv_ids: ["relay-{1..4}.example.net"]
+    smtp_authserv_ids: ["submit.example.net"]
+```
+
+- **数字编号节点**在启动时展开。示例只信任 `relay-1.example.net` 到 `relay-4.example.net` 四个编号节点及单独列出的提交服务器。编号范围须有字母开头的前缀，使用一个升序十进制区间，端点最多六位且不能有前导零。每组去重前最多 1,024 个名称。范围不固定时建议由服务器提供统一标识。
+- **分散认证结果**仅适用于会清除冒用所有可信标识的外来字段、并连续写入自身认证结果的接收方。Hermes 从最上方认证字段开始，最多读取同一节点连续写入的八条结果。遇到其他字段或不同节点即停止，连续同源字段超过八条时拒绝。所有节点都启用时，IMAP 一次读取完整邮件头。混合配置先读取指定字段，仅在有多条结果且首条来自启用此项的节点时追加一次完整邮件头读取。每次读取上限为 64 KiB。超过上限时会跳过邮件，不下载正文。
+- **已认证提交**要求接收服务器核实并通过 `smtp.auth` 报告授权邮箱（RFC 8601 第 2.7.4 节）。仅允许一条通过的 AUTH 结果。授权邮箱按 Hermes 的 ASCII 大小写规则与 From 完整地址比较，同一子句中的信封身份也必须一致。仅在没有域名认证结论或结论全为 `none` 时使用。单独的信封地址、登录别名或同域关系均不足以放行。这与 Hermes 登录 SMTP 发信服务器的方式无关。
+
+如果接收方无法提供可用结论，请联系管理员配置可信认证字段。单独存在 DKIM 签名不足以通过。关闭认证将直接信任未验证的发件人地址，并影响回信和会话身份。
 
 :::warning
-**请务必配置 `EMAIL_ALLOWED_USERS`。** 若不配置，任何知道 Agent 邮箱地址的人都可以发送命令。Agent 默认具有终端访问权限。
+**建议使用专用收件箱，并配置 `EMAIL_ALLOWED_USERS`。** 共享收件箱可能已有大量未读邮件，请谨慎开启配对或自动回复。
 :::
 
 ---
@@ -192,7 +231,7 @@ platforms:
 | `EMAIL_SMTP_PORT` | 否 | `587` | SMTP 服务器端口 |
 | `EMAIL_POLL_INTERVAL` | 否 | `15` | 收件箱检查间隔（秒） |
 | `EMAIL_ALLOWED_USERS` | 否 | — | 允许的发件人地址，逗号分隔 |
-| `EMAIL_AUTHSERV_ID` | 是（除非关闭发件人认证） | — | 接收服务器最上层 `Authentication-Results` 头中的精确 authserv-id；未设置时所有需要已认证 `From:` 的邮件都会被丢弃 |
+| `EMAIL_AUTHSERV_ID` | 是（除非关闭发件人认证） | — | 最上层 `Authentication-Results` 的精确接收方标识，多个标识用逗号分隔；未设置时所有需要已认证 `From:` 的邮件都会被丢弃 |
 | `EMAIL_HOME_ADDRESS` | 否 | — | cron 任务的默认投递目标 |
 | `EMAIL_ALLOW_ALL_USERS` | 否 | `false` | 允许所有发件人（不推荐） |
 | `EMAIL_IMAP_SECURITY` | 否 | `tls` | IMAP 连接安全方式：`tls`、`starttls` 或 `plain` |

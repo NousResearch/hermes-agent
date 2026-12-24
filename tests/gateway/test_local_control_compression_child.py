@@ -67,5 +67,8 @@ async def test_a_segment_rewind_keeps_the_owner_busy_gate(tmp_path, monkeypatch,
             'payload': {'target_message_id': target}}})
     finally:
         await connection.close()
-    assert reply.get('error', {}).get('message') in {'session_busy', 'storage_unavailable'}, reply
+    # receipt_missing: the addressed segment carries no receipt of its own, so the absent-receipt
+    # refusal (renamed from storage_unavailable by the receipt_missing split) is a legitimate
+    # terminal class here — same rationale as #158487 accepting 'not_found' on this gate.
+    assert reply.get('error', {}).get('message') in {'session_busy', 'receipt_missing', 'storage_unavailable'}, reply
     assert [m['content'] for m in transcript_rows(store, 'child-2')][-2:] == ['LIVE_Q', 'LIVE_A']

@@ -114,21 +114,36 @@ class GrokVoiceCalls:
             # first or its threads, socket and callbacks keep running for this guild.
             if guild_id in self._sessions:
                 self.stop(guild_id)
-            session_cls = GeminiVoiceSession if isinstance(cfg, GeminiVoiceSurfaceConfig) else GrokVoiceSession
-            label = "Gemini Live" if isinstance(cfg, GeminiVoiceSurfaceConfig) else "Grok Voice"
-            session = session_cls(
-                cfg,
-                on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
-                    self._on_transcript(guild_id, text, utterance), loop),
-                on_speech_started=lambda: self._on_speech_started(guild_id, loop),
-                on_speech_stopped=lambda utterance: self._on_speech_stopped(guild_id, utterance),
-                on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop, label=label),
-                on_function_call=lambda name, call_id, args: self._gate_function_call(
-                    guild_id, name, call_id, args, loop),
-                mic_factory=lambda on_frame: transport.open_mic(guild_id, on_frame),
-                playout_sink_factory=lambda: transport.open_speaker(guild_id),
-                require_local_audio=False,
-            )
+            if isinstance(cfg, GeminiVoiceSurfaceConfig):
+                label = "Gemini Live"
+                session: Any = GeminiVoiceSession(
+                    cfg,
+                    on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
+                        self._on_transcript(guild_id, text, utterance), loop),
+                    on_speech_started=lambda: self._on_speech_started(guild_id, loop),
+                    on_speech_stopped=lambda utterance: self._on_speech_stopped(guild_id, utterance),
+                    on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop, label=label),
+                    on_function_call=lambda name, call_id, args: self._gate_function_call(
+                        guild_id, name, call_id, args, loop),
+                    mic_factory=lambda on_frame: transport.open_mic(guild_id, on_frame),
+                    playout_sink_factory=lambda: transport.open_speaker(guild_id),
+                    require_local_audio=False,
+                )
+            else:
+                label = "Grok Voice"
+                session = GrokVoiceSession(
+                    cfg,
+                    on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
+                        self._on_transcript(guild_id, text, utterance), loop),
+                    on_speech_started=lambda: self._on_speech_started(guild_id, loop),
+                    on_speech_stopped=lambda utterance: self._on_speech_stopped(guild_id, utterance),
+                    on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop, label=label),
+                    on_function_call=lambda name, call_id, args: self._gate_function_call(
+                        guild_id, name, call_id, args, loop),
+                    mic_factory=lambda on_frame: transport.open_mic(guild_id, on_frame),
+                    playout_sink_factory=lambda: transport.open_speaker(guild_id),
+                    require_local_audio=False,
+                )
             self._sessions[guild_id] = session
             session.start()
             session.set_armed(True)

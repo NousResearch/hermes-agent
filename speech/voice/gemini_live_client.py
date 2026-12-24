@@ -25,6 +25,7 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from agent.memory_provider import spawn_context_thread
 from speech.voice import gemini_live
 from speech.voice.live_policy import greeting_text, voice_section
 from utils.env import is_truthy_value
@@ -102,11 +103,11 @@ class GeminiVoiceSession:
         self,
         config: GeminiVoiceSurfaceConfig,
         *,
-        on_transcript: Optional[Callable[[str, str], None]] = None,
-        on_speech_started: Optional[Callable[[], None]] = None,
-        on_speech_stopped: Optional[Callable[[str], None]] = None,
-        on_state: Optional[Callable[[str, str], None]] = None,
-        on_function_call: Optional[Callable[[str, str, str], None]] = None,
+        on_transcript: Optional[Callable[[str, str], Any]] = None,
+        on_speech_started: Optional[Callable[[], Any]] = None,
+        on_speech_stopped: Optional[Callable[[str], Any]] = None,
+        on_state: Optional[Callable[[str, str], Any]] = None,
+        on_function_call: Optional[Callable[[str, str, str], Any]] = None,
         mic_factory: Optional[Callable[[Callable[[bytes], None]], Any]] = None,
         playout_sink_factory: Optional[Callable[[], Any]] = None,
         require_local_audio: bool = False,
@@ -132,8 +133,8 @@ class GeminiVoiceSession:
         self._sink: Any = None
         self._thread: Optional[threading.Thread] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._ctrl_queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
-        self._audio_queue: "queue.Queue[bytes]" = queue.Queue(maxsize=_MAX_AUDIO_QUEUE)
+        self._ctrl_queue: queue.Queue[dict[str, Any]] = queue.Queue()
+        self._audio_queue: queue.Queue[bytes] = queue.Queue(maxsize=_MAX_AUDIO_QUEUE)
         self._ws_wake: Optional[asyncio.Event] = None
 
         self._call_names: dict[str, str] = {}
@@ -169,7 +170,7 @@ class GeminiVoiceSession:
             self._sink = self._playout_sink_factory()
         if self._mic_factory is not None:
             self._mic = self._mic_factory(self._on_mic_frame)
-        self._thread = threading.Thread(
+        self._thread = spawn_context_thread(
             target=self._run_thread,
             name="gemini-live-discord",
             daemon=True,
@@ -316,8 +317,8 @@ class GeminiVoiceSession:
             self._ws_wake = None
             try:
                 loop.close()
-            except Exception:
-                pass
+            except RuntimeError:
+                logger.debug("Gemini Live event loop close skipped", exc_info=True)
 
     async def _session_loop(self) -> None:
         import websockets
@@ -367,13 +368,13 @@ class GeminiVoiceSession:
                 if connected_at and (time.monotonic() - connected_at) >= _STABLE_CONNECTION_S:
                     attempt = 0
                 if attempt >= len(RECONNECT_DELAYS):
-                    logger.warning("Gemini Live exhausted reconnects: %s", exc)
+                    logger.warning("Gemini Live exhausted reconnects: %s", exc, exc_info=True)
                     self._alive = False
                     self._emit_state("dead", str(exc))
                     return
                 delay = RECONNECT_DELAYS[attempt]
                 attempt += 1
-                logger.warning("Gemini Live connection dropped (%s); reconnecting in %.1fs", exc, delay)
+                logger.warning("Gemini Live connection dropped (%s); reconnecting in %.1fs", exc, delay, exc_info=True)
                 self._emit_state("reconnecting", str(exc))
                 await self._sleep_interruptible(delay)
 
@@ -468,7 +469,7 @@ class GeminiVoiceSession:
                 wait_s = 0.15 if audio_stream_open else 0.25
                 try:
                     await asyncio.wait_for(wake.wait(), timeout=wait_s)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
 
     async def _recv_loop(self, ws: Any) -> None:
@@ -488,7 +489,7 @@ class GeminiVoiceSession:
             text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
             parsed = json.loads(text)
             return parsed if isinstance(parsed, dict) else None
-        except Exception:
+        except (ValueError, TypeError, UnicodeDecodeError):
             return None
 
     def _finish_input_utterance(self) -> None:
@@ -524,88 +525,96 @@ class GeminiVoiceSession:
 
         server_content = frame.get("serverContent")
         if isinstance(server_content, dict):
-            if server_content.get("interrupted"):
-                self.cancel_response()
-                self._response_had_audio = False
-
-            in_tr = server_content.get("inputTranscription")
-            if isinstance(in_tr, dict):
-                chunk = str(in_tr.get("text") or "")
-                if chunk:
-                    if not self._in_utterance:
-                        self._in_utterance = True
-                        if self._on_speech_started is not None:
-                            try:
-                                self._on_speech_started()
-                            except Exception:
-                                logger.debug("Gemini Live on_speech_started failed", exc_info=True)
-                    self._input_transcript_parts.append(chunk)
-
-            out_tr = server_content.get("outputTranscription")
-            if isinstance(out_tr, dict):
-                chunk = str(out_tr.get("text") or "")
-                if chunk:
-                    self._output_transcript_parts.append(chunk)
-
-            model_turn = server_content.get("modelTurn")
-            if isinstance(model_turn, dict):
-                # Once the model starts answering, any accumulated user utterance has ended.
-                if self._in_utterance or self._input_transcript_parts:
-                    self._finish_input_utterance()
-                parts = model_turn.get("parts") or []
-                for part in parts:
-                    if not isinstance(part, dict):
-                        continue
-                    inline = part.get("inlineData")
-                    if not isinstance(inline, dict):
-                        continue
-                    b64_data = inline.get("data")
-                    mime = str(inline.get("mimeType") or "")
-                    if b64_data and (not mime or "audio" in mime.lower()):
-                        try:
-                            pcm_24k = base64.b64decode(b64_data)
-                        except Exception:
-                            continue
-                        if pcm_24k and self._sink is not None:
-                            self._response_had_audio = True
-                            self._sink.write(pcm_24k)
-
-            if server_content.get("turnComplete"):
-                if self._in_utterance or self._input_transcript_parts:
-                    self._finish_input_utterance()
-                out_text = "".join(self._output_transcript_parts).strip()
-                self._output_transcript_parts.clear()
-                self._last_response_spoke = bool(self._response_had_audio or len(out_text.split()) >= 2)
-                self._response_had_audio = False
+            self._handle_server_content(server_content)
 
         tool_call = frame.get("toolCall")
         if isinstance(tool_call, dict):
-            if self._in_utterance or self._input_transcript_parts:
-                self._finish_input_utterance()
-            for fc in tool_call.get("functionCalls") or []:
-                if not isinstance(fc, dict):
-                    continue
-                name = str(fc.get("name") or "").strip()
-                call_id = str(fc.get("id") or f"call_{int(time.time() * 1000)}").strip()
-                args = fc.get("args")
-                args_json = json.dumps(args if isinstance(args, dict) else {})
-                if not name:
-                    continue
-                with self._call_lock:
-                    self._call_names[call_id] = name
-                if self._on_function_call is not None:
-                    try:
-                        self._on_function_call(name, call_id, args_json)
-                    except Exception:
-                        logger.warning("Gemini Live on_function_call failed", exc_info=True)
+            self._handle_tool_call(tool_call)
 
         return False
 
+    def _handle_server_content(self, server_content: dict[str, Any]) -> None:
+        if server_content.get("interrupted"):
+            self.cancel_response()
+            self._response_had_audio = False
+
+        in_tr = server_content.get("inputTranscription")
+        if isinstance(in_tr, dict):
+            chunk = str(in_tr.get("text") or "")
+            if chunk:
+                if not self._in_utterance:
+                    self._in_utterance = True
+                    if self._on_speech_started is not None:
+                        try:
+                            self._on_speech_started()
+                        except Exception:
+                            logger.debug("Gemini Live on_speech_started failed", exc_info=True)
+                self._input_transcript_parts.append(chunk)
+
+        out_tr = server_content.get("outputTranscription")
+        if isinstance(out_tr, dict):
+            chunk = str(out_tr.get("text") or "")
+            if chunk:
+                self._output_transcript_parts.append(chunk)
+
+        model_turn = server_content.get("modelTurn")
+        if isinstance(model_turn, dict):
+            self._handle_model_turn(model_turn)
+
+        if server_content.get("turnComplete"):
+            if self._in_utterance or self._input_transcript_parts:
+                self._finish_input_utterance()
+            out_text = "".join(self._output_transcript_parts).strip()
+            self._output_transcript_parts.clear()
+            self._last_response_spoke = bool(self._response_had_audio or len(out_text.split()) >= 2)
+            self._response_had_audio = False
+
+    def _handle_model_turn(self, model_turn: dict[str, Any]) -> None:
+        if self._in_utterance or self._input_transcript_parts:
+            self._finish_input_utterance()
+        for part in model_turn.get("parts") or []:
+            if not isinstance(part, dict):
+                continue
+            inline = part.get("inlineData")
+            if not isinstance(inline, dict):
+                continue
+            b64_data = inline.get("data")
+            mime = str(inline.get("mimeType") or "")
+            if not b64_data or (mime and "audio" not in mime.lower()):
+                continue
+            try:
+                pcm_24k = base64.b64decode(b64_data)
+            except (ValueError, TypeError):
+                continue
+            if pcm_24k and self._sink is not None:
+                self._response_had_audio = True
+                self._sink.write(pcm_24k)
+
+    def _handle_tool_call(self, tool_call: dict[str, Any]) -> None:
+        if self._in_utterance or self._input_transcript_parts:
+            self._finish_input_utterance()
+        for fc in tool_call.get("functionCalls") or []:
+            if not isinstance(fc, dict):
+                continue
+            name = str(fc.get("name") or "").strip()
+            if not name:
+                continue
+            call_id = str(fc.get("id") or f"call_{int(time.time() * 1000)}").strip()
+            args = fc.get("args")
+            args_json = json.dumps(args if isinstance(args, dict) else {})
+            with self._call_lock:
+                self._call_names[call_id] = name
+            if self._on_function_call is not None:
+                try:
+                    self._on_function_call(name, call_id, args_json)
+                except Exception:
+                    logger.warning("Gemini Live on_function_call failed", exc_info=True)
+
 
 __all__ = [
-    "GeminiVoiceSession",
-    "GeminiVoiceSurfaceConfig",
     "INPUT_SAMPLE_RATE",
     "OUTPUT_SAMPLE_RATE",
+    "GeminiVoiceSession",
+    "GeminiVoiceSurfaceConfig",
     "load_gemini_surface_config",
 ]

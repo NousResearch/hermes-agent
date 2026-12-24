@@ -103,6 +103,15 @@ describe('setDisabledTools', () => {
   })
 })
 
+it('a filter written as one string keeps its mode through a change and a save', () => {
+  const turnOffA = (tools: Record<string, unknown>) => readToolsFilter(toggleToolInServer({ tools }, 'a'))
+
+  expect(turnOffA({ include: 'a' })).toEqual({ exclude: undefined, include: [] })
+  expect(turnOffA({ exclude: 'b' })).toEqual({ exclude: ['b', 'a'], include: undefined })
+  expect(turnOffA({ exclude: '' })).toEqual({ exclude: ['a'], include: undefined })
+  expect(readToolsFilter({ tools: { include: '' } }).include).toEqual([])
+})
+
 describe('countEnabledTools', () => {
   it('counts enabled tools out of a discovered list', () => {
     const server = { tools: { exclude: ['b'] } }

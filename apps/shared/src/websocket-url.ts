@@ -36,6 +36,18 @@ export function isGatewayReauthRequired(error: unknown): error is GatewayReauthR
   )
 }
 
+/** The sentence a failure carries. A gateway re-auth crosses preload as a plain object (an Error's own
+ *  fields do not cross the bridge), so `message` is read off any object, not only an Error. */
+export function errorMessageOf(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message
+  }
+
+  const message = typeof error === 'object' && error !== null ? (error as { message?: unknown }).message : undefined
+
+  return typeof message === 'string' ? message : String(error)
+}
+
 export async function resolveGatewayWsUrl(deps: ResolveGatewayWsUrlDeps, conn: GatewayWsConnection): Promise<string> {
   const mint = deps.getGatewayWsUrl
   const profile = conn.profile ?? null

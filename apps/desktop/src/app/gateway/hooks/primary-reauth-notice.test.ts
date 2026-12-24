@@ -2,6 +2,7 @@
 import { cloudSignInIpcSentinel, GatewayReauthRequiredError, unwrapCloudSignInIpc } from '@hermes/shared'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { isRemoteReauthFailure } from '@/components/boot-failure-reauth'
 import { en } from '@/i18n/en'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 import { $notifications, clearNotifications } from '@/store/notifications'
@@ -111,4 +112,32 @@ it("latches a Cloud machine's refused Nous login on the primary and offers the N
   reauth.clear()
   expect(reauth.getError()).toBeNull()
   stop()
+})
+
+// #174323: main's gateway re-auth reaches the renderer as a plain object (an Error's fields do not cross
+// the bridge); its message is still the sentence the overlay and the toast show.
+it('shows the real message for the gateway re-auth preload throws, never [object Object]', () => {
+  const message = 'The remote Hermes machine uses OAuth, but you are not signed in.'
+  let rejection: unknown
+
+  try {
+    unwrapCloudSignInIpc({ hermesIpc: 'gateway-reauth', message })
+  } catch (error) {
+    rejection = error
+  }
+
+  const reauth = createPrimaryReauthState({
+    isBootCompleted: () => true,
+    isCancelled: () => false,
+    markBootCompleted: vi.fn()
+  })
+
+  expect(reauth.recordFailure(rejection)).toBe(rejection)
+  expect(reauth.getError()).toBe(message)
+  expect(errorToasts()[0]?.detail).toBe(message)
+
+  // With the session still shown as connected, only the sentence tells the overlay this is a re-auth.
+  const config = { mode: 'remote', remoteAuthMode: 'oauth', remoteOauthConnected: true, remoteUrl: 'https://box:9119' }
+
+  expect(isRemoteReauthFailure(config as never, reauth.getError())).toBe(true)
 })

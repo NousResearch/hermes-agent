@@ -251,6 +251,7 @@ export * from './user-device'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,
+  errorMessageOf,
   type GatewayAuthMode,
   GatewayReauthRequiredError,
   type GatewayWsConnection,

@@ -273,6 +273,31 @@ describe('BootFailureOverlay', () => {
     }
   })
 
+  it.each([
+    ['The remote Hermes machine uses OAuth, but you are not signed in.', true],
+    ['[object Object]', false]
+  ])('with the session still shown connected, "%s" offers the direct sign-in: %s', async (error, offered) => {
+    const restore = stubDesktop(
+      {
+        ...remoteToken,
+        remoteAuthMode: 'oauth',
+        remoteOauthConnected: true,
+        remoteTokenSet: false,
+        remoteUrl: 'http://100.116.104.53:9191'
+      },
+      { probeConnectionConfig: vi.fn().mockResolvedValue({ providers: [{ id: 'basic', type: 'password' }] }) }
+    )
+
+    try {
+      $desktopBoot.set({ ...$desktopBoot.get(), error, phase: 'renderer.error', running: false, visible: true })
+      render(<BootFailureOverlay />)
+      await screen.findByRole('button', { name: /retry/i })
+      expect(screen.queryByRole('button', { name: /sign out & sign in/i }) !== null).toBe(offered)
+    } finally {
+      restore()
+    }
+  })
+
   it('recovers a cloud connection through the portal cascade instead of native OAuth', async () => {
     const gatewayUrl = 'https://agent-1.agents.nousresearch.com'
     const logout = vi.fn().mockResolvedValue({ ok: true, connected: false })

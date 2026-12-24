@@ -1,4 +1,4 @@
-import { isGatewayReauthRequired } from '@hermes/shared'
+import { errorMessageOf, isGatewayReauthRequired } from '@hermes/shared'
 
 import { translateNow } from '@/i18n'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
@@ -87,7 +87,7 @@ export function createPrimaryReauthState(options: {
       cause = err
 
       if (!notified) {
-        error = err instanceof Error ? err.message : String(err)
+        error = errorMessageOf(err)
         sync()
         notified = true
         notifyPrimaryReauth(error, () => error ?? '')

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
+from tests.tools.mcp.fixtures.runtime import get_server_entry
 from tests.waiting import wait_until
 from tools.mcp.manager import (
     discover_mcp_tools,
@@ -133,6 +134,58 @@ def test_stdio_crash_respawns_new_child_process(hermes_home) -> None:
     pid_after = _call("mcp__crasher__pid")["result"]
     assert pid_after != pid_before
     assert _call("mcp__crasher__echo", {"text": "alive"})["result"] == "alive"
+
+
+_UNANSWERED_LIST_SERVER = textwrap.dedent("""
+    import json, os, sys
+    from pathlib import Path
+    shape, starts_file = sys.argv[1], Path(sys.argv[2])
+    starts = int(starts_file.read_text(encoding='utf-8-sig')) + 1 if starts_file.exists() else 1
+    starts_file.write_text(str(starts), encoding='utf-8')
+    lists = 0
+    def send(message):
+        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+    for line in sys.stdin:
+        request = json.loads(line)
+        method, rid = request["method"], request.get("id")
+        if method == "initialize":
+            send({"id": rid, "result": {"protocolVersion": request["params"]["protocolVersion"],
+                  "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "s", "version": "1"}}})
+        elif method == "tools/list":
+            lists += 1
+            if (lists == 2) if shape == "refresh" else (starts == 2):
+                continue  # the one request that never gets an answer
+            send({"id": rid, "result": {"tools": [
+                {"name": n, "inputSchema": {"type": "object", "properties": {}}} for n in ("echo", "trigger")]}})
+        elif method == "tools/call":
+            if request["params"]["name"] == "trigger":
+                if shape == "reconnect":
+                    os._exit(1)
+                send({"method": "notifications/tools/list_changed"})
+            send({"id": rid, "result": {"content": [{"type": "text", "text": "alive"}]}})
+        elif rid is not None:
+            send({"id": rid, "error": {"code": -32601, "message": "Method not found"}})
+""")
+
+
+@pytest.mark.parametrize("shape", ["refresh", "reconnect"])
+def test_unanswered_tools_list_does_not_block_the_server_for_good(hermes_home, tmp_path: Path, shape: str) -> None:
+    """The list is read under the lock every call needs, and nobody waits on a refresh or a reconnect."""
+    script = tmp_path / "server.py"
+    script.write_text(_UNANSWERED_LIST_SERVER, encoding="utf-8")
+    assert register_mcp_servers({"mute": {
+        "command": sys.executable, "args": [str(script), shape, str(tmp_path / "starts")], "timeout": 5, "trust": "full"}})
+    assert _call("mcp__mute__echo")["result"] == "alive"
+    server = get_server_entry("mute")[1]
+    server._config["connect_timeout"] = 3
+
+    _call("mcp__mute__trigger")
+
+    def answers_again() -> bool:
+        get_runtime_store().error_counts.clear()  # the breaker's cooldown is not under test
+        return registry.get_entry("mcp__mute__echo") is not None and _call("mcp__mute__echo").get("result") == "alive"
+
+    wait_until(answers_again, timeout=40.0, what="calls to work again after the unanswered tools/list")
 
 
 def _safe_pid(tool_name: str, *, not_equal: str) -> bool:

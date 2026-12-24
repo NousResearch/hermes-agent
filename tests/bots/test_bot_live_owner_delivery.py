@@ -282,6 +282,54 @@ def test_mailbox_lock_refuses_a_dir_another_uid_owns_when_chmod_is_denied(tmp_pa
             pass
 
 
+@pytest.mark.asyncio
+async def test_legacy_gateway_rejecting_only_notice_gets_same_delivery_without_presentation(caplog):
+    from unittest.mock import AsyncMock, call
+    from hermes_cli.gateway_client import rpc_error
+
+    params = dict(id="a" * 64, profile="default", session_id="bot", message="job result",
+                  notification_category="diagnostic")
+    refusal = rpc_error({"code": 4001, "message": "invalid_params",
+                         "data": {"reason": "invalid_params", "fields": ["presentation"]}})
+    client = AsyncMock()
+    receipt = {"status": "queued", "delivery_id": params["id"]}
+    client.rpc.side_effect = [refusal, receipt]
+    notice = dict(params, presentation="notice")
+    assert await mailbox._call_authority(client, "bot_relay.deliver", notice) == receipt
+    assert client.rpc.await_args_list == [call("bot_relay.deliver", **notice), call("bot_relay.deliver", **params)]
+    assert notice["presentation"] == "notice"
+    assert "gateway" in caplog.text and params["message"] not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method,extra,fields", [
+    ("bot_relay.deliver", {}, None),  # operator refusal
+    ("bot_relay.deliver", {}, ["presentation", "message"]),
+    ("bot_relay.deliver", {"author": {"id": "peer"}}, ["presentation"]),
+    ("bot_relay.settle", {}, ["presentation"]),
+])
+async def test_notice_fallback_never_replays_other_refusals(method, extra, fields):
+    from unittest.mock import AsyncMock
+    from hermes_cli.gateway_client import GatewayRPCError
+
+    client = AsyncMock()
+    client.rpc.side_effect = GatewayRPCError("invalid_params", 4001, {"fields": fields})
+    with pytest.raises(GatewayRPCError):
+        await mailbox._call_authority(client, method, dict(presentation="notice", **extra))
+    client.rpc.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_notice_transport_timeout_is_not_retried():
+    from unittest.mock import AsyncMock
+
+    client = AsyncMock()
+    client.rpc.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        await mailbox._call_authority(client, "bot_relay.deliver", {"presentation": "notice"})
+    client.rpc.assert_awaited_once()
+
+
 def test_authority_delivery_dials_from_a_thread_with_a_running_loop(tmp_path, monkeypatch):
     """A gateway-hosted message_agent call runs on a thread that already has a running loop;
     the authority request must still execute rather than die in asyncio.run() before dialing."""

@@ -629,21 +629,19 @@ def _env_name_list(value: Any) -> list:
 MANIFEST_FILES = ("plugin.yaml", "plugin.yml", "plugin.json")
 
 
+def parsed_manifest_version(manifest: Mapping[str, Any]) -> str | None:
+    """A missing version is empty. Only a non-string scalar needs the original spelling."""
+    raw = manifest.get("version", "")
+    return raw.strip() if isinstance(raw, str) else None
+
+
 def declared_version(text: str, *, parsed: Any = None) -> str:
     """The ``version`` a manifest's text declares, spelled as written: ``version: 1.10`` is ``1.10``, not
     the float ``1.1``. JSON is YAML, so ``plugin.json`` reads here too. The agent row and the app's
     desktop-half marker both read versions here; Electron's marker writer parses the same text with
-    YAML's failsafe schema (``packageVersion`` in ``desktop-plugins-root.ts``).
-
-    When the caller already parsed *text* with ``safe_load`` and passes *parsed*, a ``str`` value
-    (or absent key) already carries the exact declared spelling so the second YAML parse is skipped.
-    """
-    if isinstance(parsed, Mapping):
-        if "version" not in parsed:
-            return ""
-        raw = parsed.get("version")
-        if isinstance(raw, str):
-            return raw.strip()
+    YAML's failsafe schema (``packageVersion`` in ``desktop-plugins-root.ts``)."""
+    if isinstance(parsed, Mapping) and (version := parsed_manifest_version(parsed)) is not None:
+        return version
     data = yaml.text_load(text) if yaml is not None else None
     version = data.get("version") if isinstance(data, Mapping) else None
     return version.strip() if isinstance(version, str) else ""

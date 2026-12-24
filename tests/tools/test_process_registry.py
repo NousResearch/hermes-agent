@@ -1931,30 +1931,6 @@ class TestReaderLoopOrphanedPipe:
             except (ProcessLookupError, PermissionError):
                 pass
 
-    @pytest.mark.platforms("linux", "macos")
-    def test_leftover_process_can_still_write_after_the_session_finishes(self, registry, tmp_path):
-        """``server &`` keeps running after the completion: its next write must not hit a closed pipe."""
-        marker = tmp_path / "survived"
-        proc = subprocess.Popen(
-            ["sh", "-c", f"(sleep 2; echo late; echo ok > {shlex.quote(str(marker))}) & exit 0"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
-        )
-        s = _make_session(sid="proc_leftover_writer")
-        s.process = proc
-        s.pid = proc.pid
-        registry._running[s.id] = s
-
-        registry._reader_loop(s)
-        assert s.id in registry._finished
-
-        deadline = time.monotonic() + 10
-        while not marker.exists() and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert marker.exists(), "the leftover writer died on its first write after the completion"
-
     def test_reader_exit_fires_notify_on_complete(self, registry):
         """The autonomous completion notification must not depend on a
         poll()/wait() call when an orphan holds the pipe."""

@@ -52,6 +52,9 @@ class _BoundedOutputCollector:
     # Longest control line held back (a path); past it the prefix is plain output.
     _CONTROL_SCAN_CHARS = 4096
 
+    # The drain stopped while a process the command left running still held the pipe.
+    pipe_held = False
+
     def __init__(self, max_chars: int, spill_path: Path | None = None, control_marker: str = "",
                  scrubber: ExactValueStreamScrubber | None = None, trailing_markers: tuple[str, ...] = (),
                  watch: RawTextWatch | None = None):
@@ -538,8 +541,8 @@ def _drain_stdout(proc: ProcessHandle, output: _BoundedOutputCollector, stop: th
     # holds it — so the drain thread never returns and the tool hangs for the full lifetime of the
     # grandchild (issue #8340: users reported indefinite hangs when restarting uvicorn with ``setsid ... &
     # disown``). The fix: select() with a short poll interval, and stop draining shortly after ``bash``
-    # exits even if the pipe hasn't EOF'd yet. Any output the grandchild writes after that point goes to an
-    # orphaned pipe (harmless — the kernel reaps it when our end closes). Decoding: we ``os.read()`` raw
+    # exits even if the pipe hasn't EOF'd yet. Any output the grandchild writes after that point is discarded
+    # (``leftover_pipe``): closing our end would kill it on its next write. Decoding: we ``os.read()`` raw
     # bytes in fixed-size chunks (4096) so a single multibyte UTF-8 character can split across reads. An
     # incremental decoder buffers partial sequences across chunks, and ``errors="replace"`` mirrors the
     # baseline ``TextIOWrapper`` (which was constructed with ``encoding="utf-8", errors="replace"`` on
@@ -603,6 +606,7 @@ def _drain_fd_waiter(proc, fd: int, waiter, output: _BoundedOutputCollector, dec
             # for a buffered tail, then stop (a grandchild may hold the pipe).
             idle_after_exit += 1
             if idle_after_exit >= 3:
+                output.pipe_held = True
                 return
 
 
@@ -650,6 +654,7 @@ def _drain_fd_windows(proc, fd: int, output: _BoundedOutputCollector, decoder, s
         if proc.poll() is not None:
             idle_after_exit += 1
             if idle_after_exit >= 3:
+                output.pipe_held = True
                 return
         time.sleep(0.1)
 

@@ -39,6 +39,7 @@ from terminal_backends.environment_session_env import (
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
+from terminal_backends.leftover_pipe import drain_leftover_pipe
 from terminal_backends.sudo import SUDO_DIAGNOSTIC_CUES, SUDO_DIAGNOSTIC_RE
 from terminal_backends.sudo_askpass import fill_timeout_token, sudo_askpass_supported_once
 from utils import atomic_json_write, env_var_enabled, file_signature, read_json_or_empty
@@ -543,7 +544,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         """
         if output is None:
             output = _new_output_collector(proc, bounded_capture)
-        drain_stop = threading.Event() if yield_handler is not None else None
+        drain_stop = threading.Event()
         drain_thread = _start_drain_thread(proc, output, drain_stop)
         _now = time.monotonic()
         deadline = _now + timeout
@@ -605,8 +606,13 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # The drain thread exits promptly after bash does (~300ms idle check);
         # a long join here would itself indicate a bug in the drain loop.
         drain_thread.join(timeout=2)
+        if drain_thread.is_alive():  # a process the command left running never lets the pipe go idle
+            output.pipe_held = True
+            drain_stop.set()
+            drain_thread.join(timeout=1)
         try:
-            proc.stdout.close()
+            if not (output.pipe_held and drain_leftover_pipe(proc.stdout)):
+                proc.stdout.close()
         except Exception:
             pass
         trace.natural_exit(proc.returncode)

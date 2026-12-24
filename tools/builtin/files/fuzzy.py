@@ -173,6 +173,9 @@ def _map_normalized_positions(original: str, normalized: str,
     return original_matches
 
 
+_BLANK_LINE = re.compile(r"(?:\n|\r(?!\n))[ \t]*(?=[\r\n])")
+
+
 # ── Strategies ───────────────────────────────────────────────────────────
 # Each takes ``(content, pattern)`` and returns ``(start, end)`` spans in the
 # ORIGINAL content.
@@ -470,6 +473,13 @@ def _run_strategy_chain(content: str, old_string: str, new_string: str, replace_
         if not matches:
             continue
 
+        if strategy_name == "whitespace_collapsed":
+            # Reject the whole edit: filtering spans could redirect it to another block or a weaker strategy.
+            shown = len(_BLANK_LINE.findall(old_string))
+            if any(len(_BLANK_LINE.findall(content, start, end)) > shown for start, end in matches):
+                return content, 0, None, (
+                    "The file contains extra blank lines inside the match. Re-read the block and include "
+                    "those blank lines in old_string.")
         if len(matches) > 1 and not replace_all:
             _note_edit_match(None, "ambiguous")
             locations = _format_match_locations(content, matches)

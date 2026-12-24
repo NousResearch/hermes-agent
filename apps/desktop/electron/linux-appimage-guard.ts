@@ -30,7 +30,7 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
-import { markPendingAppImageRollbackRequested, ownAppImage } from './relaunch-target'
+import { APPIMAGE_IN_APP_UPDATE_ENV, markPendingAppImageRollbackRequested, ownAppImage } from './relaunch-target'
 import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
 import {
   formatStateCompatBlockDetail,
@@ -630,6 +630,42 @@ async function finalizeLinuxUpgradeAfterSwap(
   return null
 }
 
+/**
+ * Restart to update was the user's yes, and the updater has already replaced the installed file.
+ * Hermes' children can inherit the flag, so an installed file this launch would still replace asks.
+ */
+function finishesInAppUpdate(
+  env: NodeJS.ProcessEnv,
+  existing: ExistingLinuxBundleInfo,
+  runningAppImage: string
+): boolean {
+  return (
+    env[APPIMAGE_IN_APP_UPDATE_ENV] === 'true' &&
+    (!existing.appImagePath ||
+      sameResolvedFile(existing.appImagePath, runningAppImage) ||
+      !fs.existsSync(existing.appImagePath))
+  )
+}
+
+async function confirmLinuxUpgrade(
+  deps: LinuxAppImageGuardDeps,
+  existing: ExistingLinuxBundleInfo,
+  runningVersion: string
+): Promise<boolean> {
+  const { response } = await deps.dialog.showMessageBox({
+    type: 'question',
+    title: `Update ${deps.appName}`,
+    message: `Update installed ${deps.appName} from ${existing.version} to ${runningVersion}?`,
+    detail: buildLinuxUpgradeDetail(deps.appName, existing, runningVersion),
+    buttons: ['Update installed app', deps.isSecondaryHandoff ? 'Cancel' : 'Keep running here'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true
+  })
+
+  return response === 0
+}
+
 async function verifyLinuxStateCompat(
   deps: Pick<
     LinuxAppImageGuardDeps,
@@ -691,18 +727,10 @@ async function performLinuxUpgrade(
   runningVersion: string,
   env: NodeJS.ProcessEnv
 ): Promise<LinuxAppImageGuardResult> {
-  const { response } = await deps.dialog.showMessageBox({
-    type: 'question',
-    title: `Update ${deps.appName}`,
-    message: `Update installed ${deps.appName} from ${existing.version} to ${runningVersion}?`,
-    detail: buildLinuxUpgradeDetail(deps.appName, existing, runningVersion),
-    buttons: ['Update installed app', deps.isSecondaryHandoff ? 'Cancel' : 'Keep running here'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true
-  })
-
-  if (response !== 0) {
+  if (
+    !finishesInAppUpdate(env, existing, runningAppImage) &&
+    !(await confirmLinuxUpgrade(deps, existing, runningVersion))
+  ) {
     deps.log(`[install] user declined Linux AppImage upgrade (${existing.version} -> ${runningVersion})`)
 
     return deps.isSecondaryHandoff

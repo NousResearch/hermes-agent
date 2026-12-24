@@ -55,6 +55,7 @@ import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
 import {
+  APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   cleanupPendingAppImageRollback,
   markPendingAppImageRollbackRequested,
@@ -1143,6 +1144,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     }
 
     cleanupPendingAppImageRollback()
+    delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 
   void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)

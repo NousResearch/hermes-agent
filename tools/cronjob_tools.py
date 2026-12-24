@@ -67,6 +67,7 @@ from cron.job_args import (
     _validate_cron_base_url,
     _validate_cron_script_path)
 from cron.inbox import default_deliver as _inbox_default_deliver
+from cron.inbox import is_inbox_token, script_inbox
 from cron.inbox import script_job_error as _inbox_script_job_error
 from cron import scheduler_preflight, scheduler_provider
 from agent.subagents.config import _get_max_async_children
@@ -411,13 +412,15 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
         finally:
             _registered = False
             release_running_job(job_id, owner=registration_owner)
-        refreshed = get_job(job_id) or {}
         execution = None
         execution_id = job.get("execution_id")
         if execution_id:
             from cron.executions import get_execution
 
             execution = get_execution(str(execution_id))
+        if script_inbox(job):
+            return _script_run_result(processed, execution or {})
+        refreshed = get_job(job_id) or {}
         last_status = refreshed.get("last_status")
         # "delivery_failed": the run succeeded but output never reached the user — not a
         # success for the caller; surface last_delivery_error.
@@ -561,18 +564,29 @@ def _run_session_usage(job_id: str, execution_id: Optional[str]) -> dict[str, An
     return {"api_calls": sum(int(r.api_call_count or 0) for r in rows), **({"model": model} if model else {})}
 
 
+def _script_run_result(processed, execution):
+    # A one-shot may already be gone, or the job may now describe a different run.
+    outcome = execution.get('delivery_outcome') or 'unverified'
+    ok = processed and execution.get('status') == 'completed' and outcome in {'queued', 'delivered', 'suppressed'}
+    return {'claimed': True, 'success': bool(ok), 'delivery_outcome': outcome,
+            'error': None if ok else 'Script or Inbox delivery failed; see local cron output.'}
+
+
 def _manual_run_completion(
     res: dict[str, Any], job_id: str, job_name: str, deliver: str, started_at: float,
-    execution_id: Optional[str] = None) -> dict[str, Any]:
+    execution_id: Optional[str] = None, *, no_agent: bool = False) -> dict[str, Any]:
     """Async-delegation completion block for a finished background manual run. Model and API
     calls come from the run's own session; without one they are omitted, never guessed."""
     duration = round(time.time() - started_at, 2)
-    refreshed = get_job(job_id) or {}
+    script_report = no_agent and is_inbox_token(deliver)
+    refreshed = {} if script_report else get_job(job_id) or {}
+    note = (f" (Inbox delivery: {res.get('delivery_outcome') or 'unverified'})" if script_report
+            else _manual_run_delivery_note(deliver, refreshed))
     lines = [
         f"Cron job '{job_name}' ({job_id}) finished its manual run.",
         f"Result: {'ok' if res.get('success') else 'FAILED'}"
         + (f" — {res.get('error')}" if res.get("error") else ""),
-        f"Delivery target: {deliver}" + _manual_run_delivery_note(deliver, refreshed),
+        f"Delivery target: {deliver}" + note,
     ]
     if refreshed.get("next_run_at"):
         lines.append(f"Next scheduled run: {refreshed['next_run_at']}")
@@ -584,14 +598,15 @@ def _manual_run_completion(
     excerpt = None
     if not deliver or deliver == "local":
         excerpt = _latest_job_output_excerpt(job_id)
-    elif (execution_id and refreshed.get("last_delivery_reached_none")
+    elif (execution_id and not script_report and refreshed.get("last_delivery_reached_none")
           and refreshed.get("last_delivery_reached_none_execution_id") == execution_id):
         excerpt = _latest_job_output_excerpt(job_id, execution_id=execution_id)
     if excerpt:
         lines += ["--- JOB OUTPUT ---", excerpt]
     return {
         "status": "completed" if res.get("success") else "error", "summary": "\n".join(lines),
-        "error": res.get("error"), "duration_seconds": duration, **_run_session_usage(job_id, execution_id),
+        "error": res.get("error"), "duration_seconds": duration,
+        **({} if no_agent else _run_session_usage(job_id, execution_id)),
     }
 
 
@@ -677,7 +692,7 @@ def _try_dispatch_background_run(
         res = _run_claimed_job(claimed_job, extra_prompt=extra_prompt)
         # run_one_job stamps the fire's ledger id onto this claimed snapshot.
         return _manual_run_completion(res, job_id, job_name, deliver, started_at,
-                                      (claimed_job or {}).get("execution_id"))
+                                      claimed_job.get("execution_id"), no_agent=bool(claimed_job.get('no_agent')))
 
     dispatch = dispatch_async_delegation(
         goal=f"Manual run of cron job '{job_name}' ({job_id})",
@@ -721,6 +736,13 @@ def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optiona
     return result
 
 
+def _failure_route(no_agent, deliver, failure):
+    # Omission must not resolve to the parent cron's outbound destination.
+    if no_agent and is_inbox_token(deliver) and not failure:
+        return None
+    return _resolve_cron_context_deliver(failure)
+
+
 def _action_create(a: dict[str, Any]) -> str:
     prompt, script = a["prompt"], a["script"]
     deliver = _normalize_deliver_param(a["deliver"])
@@ -728,6 +750,7 @@ def _action_create(a: dict[str, Any]) -> str:
         return tool_error("schedule is required for create", success=False)
     canonical_skills = _canonical_skills(a["skill"], a["skills"])
     _no_agent = bool(a["no_agent"])
+    failure = _normalize_deliver_param(a["failure_deliver"])
     # no_agent=True -> the script IS the job (prompt/skills optional); else prompt or skills.
     if _no_agent:
         if not script:
@@ -750,8 +773,8 @@ def _action_create(a: dict[str, Any]) -> str:
         # bot-chat targets are machine-local: fail the CREATE, not the run.
         or _validate_bot_chat_deliver(deliver)
         # failure_deliver shares deliver's grammar and validators.
-        or _validate_bot_chat_deliver(_normalize_deliver_param(a["failure_deliver"]))
-        or _inbox_script_job_error(_no_agent, deliver, _normalize_deliver_param(a["failure_deliver"]))
+        or _validate_bot_chat_deliver(failure)
+        or _inbox_script_job_error(_no_agent, deliver, failure)
         or (a["context_from"] and _validate_context_from_refs(
             [a["context_from"]] if isinstance(a["context_from"], str) else a["context_from"])))
     if error:
@@ -785,7 +808,7 @@ def _action_create(a: dict[str, Any]) -> str:
             grace_minutes=a["grace_minutes"],
             jitter_seconds=a["jitter_seconds"],
             pinned=bool(a["pinned"]),
-            failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
+            failure_deliver=_failure_route(_no_agent, deliver, failure),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
             # A model-initiated create asks inside create_job, once the record is final and valid.
             approve=(job_consent := consent.NewJobConsent(a["raw_args"] or {})) if a["approve"] else None,
@@ -1090,7 +1113,8 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
         return tool_error("No updates provided.", success=False)
     # Checked on the job as it will be stored: either field may be the one this update changes.
     inbox_error = _inbox_script_job_error(bool(_pick(updates, job, "no_agent")),
-                                          _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"))
+                                          _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"),
+                                          inherited=not job.get("no_agent") and "deliver" not in updates)
     if inbox_error:
         return tool_error(inbox_error, success=False)
     shown_next_run = shown_inputs = None
@@ -1297,7 +1321,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "deliver": {
                 "type": "string",
-                "description": "Where the job's output is POSTED as a one-way message (the job itself always runs in a fresh session with no chat context). Omit to address the chat/topic this job was created from. Otherwise: 'local' (save only, no delivery), 'all' (every connected home channel, resolved at fire time), 'bot-chat' or 'bot-chat:<profile>' (inject into a Bot Chat as a real message), 'room:<room_id>' (post into a Bot Mode Group Chat; it starts a round only for members the output @mentions), 'inbox' (file the run into the Desktop/Web Inbox, where the user can reply to it), or platform:chat_id:thread_id (e.g. 'telegram:-1001234567890:17585'). Comma-combine like 'origin,all'. From a CLI or TUI chat the default writes the result into that chat's history as a note, seen when the chat is reopened and by its next turn, not as a live message; from a Desktop/Web chat (not Bot Chat) the default is 'inbox'."
+                "description": "Where the job's output is POSTED as a one-way message (the job itself always runs in a fresh session with no chat context). Omit to address the chat/topic this job was created from. Otherwise: 'local' (save only, no delivery), 'all' (every connected home channel, resolved at fire time), 'bot-chat' or 'bot-chat:<profile>' (inject into a Bot Chat as a real message), 'room:<room_id>' (post into a Bot Mode Group Chat; it starts a round only for members the output @mentions), 'inbox' (file the run into the Desktop/Web Inbox for replies; for no_agent, explicitly use it alone for successful, non-silent stdout only, never failure_deliver), or platform:chat_id:thread_id (e.g. 'telegram:-1001234567890:17585'). Comma-combine like 'origin,all'. From a CLI or TUI chat the default writes the result into that chat's history as a note, seen when the chat is reopened and by its next turn, not as a live message; from a Desktop/Web chat (not Bot Chat) the default is 'inbox'."
             },
             "failure_deliver": {
                 "type": "string",

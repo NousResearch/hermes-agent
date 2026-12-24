@@ -1474,13 +1474,11 @@ def _run_no_agent_job(
     header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
 
     if not ok:
-        # Deliver the error: a silently broken watchdog is the worst-case outcome.
-        alert = (
-            f"⚠ Cron watchdog '{job_name}' script failed\n\n"
-            f"{output}\n\n"
-            f"Time: {now_iso}"
-        )
-        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, output
+        # Manual completion re-enters the invoking chat. Keep diagnostics in the local archive.
+        from cron.inbox import script_inbox
+        error = 'Script failed; see local cron output.' if script_inbox(job) else output
+        alert = f"⚠ Cron watchdog '{job_name}' script failed\n\n{error}\n\nTime: {now_iso}"
+        return False, f"{header}**Status:** script failed\n\n{output}\n", alert, error
 
     # wakeAgent=false is a silent signal, same as empty stdout.
     if not _parse_wake_gate(output):
@@ -2937,7 +2935,8 @@ def _save_compose_deliver(
         return
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
     execution_id = job.get('execution_id')
-    if execution_id and not job.get('no_agent'):
+    from cron.inbox import script_inbox
+    if execution_id and (not job.get('no_agent') or (d.success and script_inbox(job))):
         from cron.delivery_queue import enqueue
         # Nothing to send: an origin-less job is ``not_configured``, never a queued "delivery".
         if d.unresolved_origin or _normalize_deliver_value(

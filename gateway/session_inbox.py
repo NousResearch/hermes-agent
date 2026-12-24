@@ -25,6 +25,7 @@ from functools import partial
 from persistence.core.errors import AuthorityRefusal
 
 from cron.inbox import INBOX_MARKER
+from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence
 from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
 
@@ -57,9 +58,13 @@ def continuing_surface(actor, transport):
     return 'gui' if not terminal and 'session:operator' in getattr(actor, 'capabilities', ()) else 'cli'
 
 
-def _item(store, session_id):
+def _item(store, session_id, actor):
     record = store.sessions.get(session_id)
     if record is None or not isinstance(marker := (record.model_config or {}).get(INBOX_MARKER), dict):
+        return None
+    # Match local history access before including a script report in previews or badge counts.
+    if ('script_execution_id' in marker and 'session:operator' not in actor.capabilities
+            and not same_owner(record.user_id, actor.subject)):
         return None
     summary = store.sessions.summary(session_id, compact_rows=True)
     # Unread means a result not yet seen. A continued item is the user's own chat now: its turns move
@@ -73,41 +78,44 @@ def _item(store, session_id):
             'unread': unread, 'running': record.ended_at is None and not continued}
 
 
-def _list(store, limit):
+def _list(store, limit, actor):
     # One bounded query returns the newest LIST_MAX live marked ids (the partial index
     # ``idx_sessions_model_config_key_live`` makes it a walk over the marked rows, not a scan of every
     # session, and a compressed root never appears: its continuation child carries the marker). Reading
     # an item costs two more queries, so only the newest LIST_MAX are read; the unread badge counts that
     # window. The page is its newest *limit* by delivery time.
     ids = store.sessions.recent_model_config_key_ids(INBOX_MARKER, LIST_MAX)
-    items = [item for sid in ids if (item := _item(store, sid)) is not None]
+    items = [item for sid in ids if (item := _item(store, sid, actor)) is not None]
     items.sort(key=lambda item: item['delivered_at'], reverse=True)
     return {'items': items[:limit], 'unread_count': sum(item['unread'] for item in items)}
 
 
 async def list_items(connection, ref, params):
-    if 'session:read' not in connection.actor.capabilities:
+    if (connection.actor.profile_id != connection.authority.profile_id
+            or 'session:read' not in connection.actor.capabilities):
         raise AuthorityRefusal('permission_denied')
     limit = params.get('limit', LIST_LIMIT)
     if type(limit) is not int or not 1 <= limit <= LIST_MAX:
         raise AuthorityRefusal('invalid_params', field='limit', detail=f'must be an integer 1..{LIST_MAX}')
-    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit)
+    return await asyncio.to_thread(_list, authority_persistence(connection.authority), limit, connection.actor)
 
 
-def _mark(store, session_id, read):
-    if _item(store, session_id) is None:
+def _mark(store, session_id, read, actor):
+    if _item(store, session_id, actor) is None:
         raise AuthorityRefusal('not_found')
     store.sessions.set_read(session_id, read)
     return {'session_id': session_id, 'unread': not read}
 
 
 async def mark_read(connection, ref, params):
-    if 'session:control' not in connection.actor.capabilities:
+    if (connection.actor.profile_id != connection.authority.profile_id
+            or 'session:control' not in connection.actor.capabilities):
         raise AuthorityRefusal('permission_denied')
     read = params.get('read', True)
     if not isinstance(params.get('session_id'), str) or type(read) is not bool:
         raise AuthorityRefusal('invalid_params')
-    return await asyncio.to_thread(_mark, authority_persistence(connection.authority), params['session_id'], read)
+    return await asyncio.to_thread(_mark, authority_persistence(connection.authority),
+                                   params['session_id'], read, connection.actor)
 
 
 def _continuable(store, session_id):

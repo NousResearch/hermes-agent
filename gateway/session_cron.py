@@ -110,9 +110,6 @@ def _create(authority, actor, params):
     from gateway.session_policy import build_policy, bind_launch_key
     from gateway.run import _load_gateway_config
     from cron.scheduler import _load_cron_job_config
-    from gateway.config import Platform
-    from gateway.session import SessionSource, SessionEntry
-    from gateway.session_lifecycle import _now
 
     if set(params) != {'job_id', 'request_id', 'extra_prompt'}:
         raise AuthorityRefusal('invalid_params')
@@ -122,7 +119,9 @@ def _create(authority, actor, params):
         raise AuthorityRefusal('invalid_params')
     execution_id, request_id = request_id, cron_request_id(jid, request_id)
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
-    if authority_persistence(authority).sessions.get(sid) is not None:
+    if (existing := authority_persistence(authority).sessions.get(sid)) is not None:
+        if _script_execution(existing):
+            raise AuthorityRefusal('not_found')  # a filed report is never an agent admission
         return restore_local_session(authority, sid), request_id
     if ':' in execution_id:
         # Fresh admissions only: ``cron:<job>:<execution>`` then splits at its one ``:`` after the
@@ -141,14 +140,67 @@ def _create(authority, actor, params):
     policy = replace(policy, source='cron', platform='cron', model=_load_cron_job_config(job, jid, job.get('name') or jid).model,
                      request_json=json.dumps({'cron_job': job, 'extra_prompt': extra, 'request_id': request_id}))
     policy = bind_launch_key(authority, sid, policy, None, config_secrets=private)
+    return _cron_receipt(authority, sid, actor.subject, request_id, policy), request_id
+
+
+def _cron_receipt(authority, sid, principal, request_id, policy):
+    from gateway.config import Platform
+    from gateway.session import SessionEntry
+    from gateway.session_lifecycle import _now
     from gateway.session_local_recovery import local_source
-    source = local_source(authority, sid, actor.subject)
+    source = local_source(authority, sid, principal)
     route = authority.runner.session_store._generate_session_key(source)
     now = _now()
     entry = SessionEntry(route, sid, now, now, origin=source, platform=Platform.LOCAL)
     # The staged creation receipt: ``operation('submit')`` commits it off the owner loop.
-    return {'profile_id': authority.profile_id, 'principal_id': actor.subject, 'request_id': request_id,
-            'session_id': sid, 'route': route, 'entry': entry.to_dict(), 'policy': asdict(policy)}, request_id
+    return {'profile_id': authority.profile_id, 'principal_id': principal, 'request_id': request_id,
+            'session_id': sid, 'route': route, 'entry': entry.to_dict(), 'policy': asdict(policy)}
+
+
+def _script_execution(record):
+    from cron.inbox import INBOX_MARKER
+    marker = (record.model_config or {}).get(INBOX_MARKER)
+    return marker.get('script_execution_id') if isinstance(marker, dict) else None
+
+
+def file_script_report(home, job_id, execution_id, report):
+    """Gateway drain only. Reserve a finished run without admitting an agent turn."""
+    from agent.runtime_cwd import resolve_agent_cwd
+    from cron.inbox import OWNER_PENDING
+    from gateway.session_authorities import owner_scope, require_serving
+    from gateway.session_policy import LocalSessionPolicy, created_surface
+    from persistence.authority.bindings import NewSessionBinding, local_session_id
+
+    if not execution_id or ':' in execution_id:
+        return 'inbox: invalid execution'
+    bound = owner_for_home(home)
+    if not bound:
+        return OWNER_PENDING
+    authority, _ = bound
+    require_serving(authority)
+    request_id = cron_request_id(job_id, execution_id)
+    sid = local_session_id(authority.profile_id, CRON_PRINCIPAL_ID, request_id)
+    store = authority_persistence(authority)
+    with owner_scope(authority):
+        # A first reply replaces request_json with the interactive launch policy. The
+        # reservation's identity and the filed marker survive that change and compression.
+        if (original := store.sessions.get(sid)) is not None:
+            saved = store.bindings.receipt(sid)
+            if (saved.request_id == request_id and saved.principal_id == CRON_PRINCIPAL_ID
+                    and saved.profile_id == authority.profile_id and saved.session_id == sid
+                    and _script_execution(original) == execution_id):
+                return None
+            return 'inbox: conflicting cron reservation'
+        # A reply resolves its own interactive policy. Do not freeze script settings or secrets.
+        cwd = str(resolve_agent_cwd())
+        policy = LocalSessionPolicy(
+            source='cron', platform='cron', cwd=cwd, model=None, toolsets=(),
+            config_json='{}', terminal_json=json.dumps({'TERMINAL_CWD': cwd}), request_json=json.dumps({
+                'cron_job': {'id': job_id, 'no_agent': True}, 'extra_prompt': None, 'request_id': request_id}))
+        receipt = _cron_receipt(authority, sid, CRON_PRINCIPAL_ID, request_id, policy)
+        binding = NewSessionBinding(**receipt, created_source=created_surface('cron'), report=report)
+        store.bindings.reserve(epoch=authority.epoch, binding=binding, owner=None)
+    return None
 
 
 # What a message typed into a scheduled job's session settles with (see ``execute``); its text is

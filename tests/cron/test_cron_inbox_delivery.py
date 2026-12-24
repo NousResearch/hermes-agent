@@ -33,7 +33,7 @@ def test_an_unreadable_bot_chat_title_keeps_the_requested_delivery(monkeypatch):
 
 @pytest.mark.parametrize("no_agent", [False, True])
 def test_a_desktop_chat_defaults_only_agent_jobs_to_the_inbox(tmp_path, monkeypatch, no_agent):
-    """A script-only fire writes no run session, so filing it into the Inbox would deliver nothing."""
+    """Script-only reports must be opted into explicitly."""
     from cron import inbox
     from gateway import session_policy
     from tools.cronjob_tools import cronjob
@@ -43,7 +43,7 @@ def test_a_desktop_chat_defaults_only_agent_jobs_to_the_inbox(tmp_path, monkeypa
     monkeypatch.setattr(session_policy, "active_policy", lambda: SimpleNamespace(source="gui"))
     monkeypatch.setattr(inbox, "_in_bot_chat", lambda: False)
     script = tmp_path / "probe.py"
-    script.write_text("print('ok')\n")
+    script.write_text("print('ok')\n", encoding='utf-8')
     monkeypatch.setattr("tools.cronjob_tools._validate_cron_script_path", lambda *a, **k: None)
     created = json.loads(cronjob(action="create", schedule="every 1h", name="probe", prompt="Check",
                                  **({"no_agent": True, "script": str(script)} if no_agent else {})))
@@ -53,28 +53,121 @@ def test_a_desktop_chat_defaults_only_agent_jobs_to_the_inbox(tmp_path, monkeypa
     assert (job.get("deliver") == "inbox") is (not no_agent)
 
 
-def test_a_script_job_cannot_target_the_inbox(tmp_path):
-    """A no_agent fire writes no run session, so ``inbox`` would fail every fire: refused at create
-    and at the update that would produce that pairing, with nothing stored."""
+def test_script_inbox_requires_explicit_standalone_success_target(tmp_path):
     from cron import jobs
     from tools import cronjob_tools
     script = tmp_path / "probe.py"
-    script.write_text("print('ok')\n")
+    script.write_text("print('ok')\n", encoding='utf-8')
 
     def call(**kwargs):
         return json.loads(cronjob_tools.registry.dispatch("cronjob_manage", kwargs))
 
     with jobs.use_cron_store(tmp_path / "cron"), pytest.MonkeyPatch.context() as mp:
         mp.setattr("tools.cronjob_tools._validate_cron_script_path", lambda *a, **k: None)
-        for target in ({"deliver": "inbox"}, {"deliver": "local,inbox"}, {"failure_deliver": "inbox"}):
+        for target in ({"deliver": "local,inbox"}, {"failure_deliver": "inbox"}):
             refused = call(action="create", schedule="every 1h", no_agent=True, script=str(script), **target)
             assert refused["success"] is False and "no_agent" in refused["error"], (target, refused)
         assert jobs.load_jobs() == []
+        parent = {'HERMES_CRON_SESSION': '1', 'HERMES_CRON_AUTO_DELIVER_PLATFORM': 'telegram',
+                  'HERMES_CRON_AUTO_DELIVER_CHAT_ID': '123'}
+        mp.setattr('gateway.session_context.get_session_env', parent.get)
+        created = call(action="create", schedule="every 1h", no_agent=True, script=str(script), deliver="inbox")
+        assert created["success"] and jobs.get_job(created["job_id"])["deliver"] == "inbox"
+        assert not jobs.get_job(created['job_id']).get('failure_deliver')
+        assert not call(action="update", job_id=created["job_id"], failure_deliver="inbox")["success"]
         agent_job = call(action="create", schedule="every 1h", prompt="Check", deliver="inbox")
         assert agent_job["success"] is True, agent_job
         flipped = call(action="update", job_id=agent_job["job_id"], no_agent=True, script=str(script))
         assert flipped["success"] is False and "no_agent" in flipped["error"], flipped
         assert jobs.get_job(agent_job["job_id"]).get("no_agent") is not True
+        assert call(action="update", job_id=agent_job["job_id"], no_agent=True,
+                    script=str(script), deliver="inbox")["success"]
+
+
+@pytest.mark.parametrize('body', ['', 'print("[SILENT]")', 'print(\'{"wakeAgent": false}\')',
+                                  'import sys; print("private"); sys.exit("diagnostic")'])
+def test_script_inbox_manual_run_keeps_silence_and_errors_local(tmp_path, monkeypatch, body):
+    from cron import executions, jobs, scheduler
+    from tools import cronjob_tools
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    (tmp_path / 'scripts').mkdir(exist_ok=True)
+    (tmp_path / 'scripts' / 'probe.py').write_text(body, encoding='utf-8')
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job(prompt=None, schedule='every 1h', script='probe.py', no_agent=True, deliver='inbox',
+                              origin={'platform': 'local', 'chat_id': 'other'})
+        result = cronjob_tools._execute_job_now(job)
+        row = executions.latest_execution(job['id'])
+        assert result['claimed'] and result['success'] == ('sys.exit' not in body)
+        assert 'private' not in str(result) and 'diagnostic' not in str(result)
+        assert row['delivery_outcome'] == 'suppressed'
+        assert scheduler.drain_delivery_queue({}, None) == 0
+        assert scheduler._resolve_delivery_targets(job, for_failure=True) == []
+        summary = cronjob_tools._manual_run_completion(
+            result, job['id'], 'probe', 'inbox', 0, row['id'], no_agent=True)['summary']
+        assert 'delivered' not in summary and 'private' not in summary and 'diagnostic' not in summary
+
+
+def test_script_completion_uses_claim_and_run_even_if_job_disappears(tmp_path, monkeypatch):
+    from cron import jobs
+    from tools import cronjob_tools as tool
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    (tmp_path / 'scripts').mkdir(exist_ok=True)
+    (tmp_path / 'scripts' / 'probe.py').write_text("print('private report')", encoding='utf-8')
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job(prompt=None, schedule='every 1h', script='probe.py', no_agent=True, deliver='inbox')
+        claimed, error = tool._claim_for_manual_run(job['id'], 'probe')
+        assert not error
+        monkeypatch.setattr(tool, 'get_job', lambda _: None)
+        result = tool._run_claimed_job(claimed)
+        assert result['success'] and result['delivery_outcome'] == 'queued'
+        monkeypatch.setattr(tool, '_run_session_usage', lambda *_: pytest.fail('no agent session'))
+        summary = tool._manual_run_completion(result, job['id'], 'probe', 'inbox', 0,
+                                              claimed['execution_id'], no_agent=True)['summary']
+        assert 'queued' in summary and 'delivered' not in summary and 'private report' not in summary
+
+
+def test_direct_job_store_rejects_mixed_script_routes_and_implicit_conversion(tmp_path):
+    from cron import jobs
+
+    with jobs.use_cron_store(tmp_path):
+        with pytest.raises(ValueError, match='no_agent'):
+            jobs.create_job(prompt=None, schedule='every 1h', script='probe.py', no_agent=True, deliver='origin,inbox')
+        job = jobs.create_job(prompt='Check', schedule='every 1h', deliver='inbox')
+        with pytest.raises(ValueError, match='no_agent'):
+            jobs.update_job(job['id'], {'no_agent': True, 'script': 'probe.py'})
+
+
+def test_legacy_mixed_route_cannot_forward_the_report_to_origin():
+    from cron import scheduler
+    from cron.delivery_outcome import _notice_lane
+
+    job = {'id': 'probe', 'execution_id': 'fire', 'no_agent': True, 'deliver': 'origin,inbox',
+           'origin': {'platform': 'local', 'chat_id': 'other'}}
+    assert scheduler._resolve_delivery_targets(job) == []
+    malformed = dict(job, deliver='inbox', failure_deliver='origin,inbox')
+    assert scheduler._resolve_delivery_targets(malformed, for_failure=True) == []
+    assert _notice_lane(malformed)[0] is None
+
+
+def test_script_inbox_redacts_title_and_body(monkeypatch):
+    from cron import inbox, scheduler
+
+    secret = 'sk-' + 'A' * 32
+    job = dict(id='probe', name='Probe ' + secret, no_agent=True, execution_id='fire', deliver='inbox')
+    filed = []
+    monkeypatch.setattr(inbox, 'file_run', lambda run, text: filed.append((run['name'], text)))
+    assert scheduler._deliver_result(job, 'Result ' + secret) is None
+    assert secret not in str(filed) and filed[0][0].startswith('Probe ') and filed[0][1].startswith('Result ')
+
+
+def test_redaction_failure_is_not_an_inbox_report(monkeypatch):
+    from cron import inbox, scheduler
+
+    job = {'id': 'probe', 'execution_id': 'fire', 'no_agent': True, 'deliver': 'inbox'}
+    monkeypatch.setattr(inbox, 'file_run', lambda *args: pytest.fail('must not file a diagnostic'))
+    assert scheduler._deliver_result(job, '[REDACTED - redaction failed]')
 
 
 def test_a_fire_without_a_run_session_reaches_its_creating_chat(monkeypatch):

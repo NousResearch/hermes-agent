@@ -1,8 +1,8 @@
 """The ``inbox`` delivery target: a finished cron run's own session filed into its profile's Inbox.
 
-The run session the scheduler already created for this fire (``gateway/session_cron.py``) IS the inbox
-item: nothing is copied. Filing stamps one marker on that row's ``model_config`` (``cron_inbox``: job id,
-job name, delivery time and a preview of the final response) and marks the row unread through the same
+An agent run's session IS the inbox item. An explicit script report has no agent session, so the
+profile owner reserves a finished one when draining the queue. Both use ``cron_inbox`` (job id,
+job name, delivery time and a preview of the final response) and mark the row unread through the same
 ``last_read_at`` watermark every session uses, so read state is backend-side and shared by every client
 (Desktop, the Web app, a future mobile app). ``gateway/session_inbox.py`` serves the list and mark-read
 RPCs and the one-time continuation of a finished item as an interactive chat.
@@ -19,9 +19,12 @@ import time
 from collections.abc import Callable
 from typing import Optional
 
+from cron.jobs_normalize import _normalize_deliver_value
+
 logger = logging.getLogger("cron.scheduler")
 
 INBOX_PLATFORM = "inbox"
+OWNER_PENDING = "inbox: waiting for profile owner"
 # ``model_config`` key of a filed run session; its presence is what makes the row an inbox item.
 INBOX_MARKER = "cron_inbox"
 PREVIEW_CHARS = 280
@@ -34,13 +37,16 @@ def is_inbox_token(part: str) -> bool:
     return (part or "").strip().lower() == INBOX_PLATFORM
 
 
-def script_job_error(no_agent: bool, *delivers: Optional[str]) -> Optional[str]:
-    """The refusal for an ``inbox`` target on a script-only job, else None: a ``no_agent`` fire writes
-    no run session, so filing would fail on every fire."""
-    if no_agent and any(is_inbox_token(part) for deliver in delivers for part in str(deliver or "").split(",")):
-        return ("deliver 'inbox' needs an agent run: a no_agent (script-only) job writes no run session "
-                "for the Inbox to file, so every fire would fail delivery. Use 'local', 'origin' or a "
-                "platform target instead.")
+def script_job_error(no_agent: bool, deliver, failure_deliver, *, inherited=False) -> Optional[str]:
+    """Do not turn an agent job's GUI default into script publication by accident."""
+    if not no_agent:
+        return None
+    success = _normalize_deliver_value(deliver)
+    failure = _normalize_deliver_value(failure_deliver)
+    if any(is_inbox_token(part) for part in failure.split(',')):
+        return "no_agent jobs cannot file failures in the Inbox."
+    if any(is_inbox_token(part) for part in success.split(',')) and (inherited or not is_inbox_token(success)):
+        return "For a no_agent report, explicitly set deliver to 'inbox' alone."
     return None
 
 
@@ -52,7 +58,7 @@ def target_for(job: dict, creating_chat: Callable[[], Optional[dict]]) -> Option
     """The Inbox target, or the chat that created the job for a fire that failed before its run session
     existed (a refused admission): that notice has nothing to file, and ``origin`` is where it went before
     the Inbox default. A job not firing (no execution id) resolves to the Inbox."""
-    if not job.get("execution_id"):
+    if job.get("no_agent") or not job.get("execution_id"):
         return inbox_target()
     from persistence_assembly import open_persistence, profile_scope
     if _run_session(open_persistence(profile_scope()), job):
@@ -95,20 +101,43 @@ def _in_bot_chat() -> bool:
         return True
 
 
+def script_inbox(job: dict) -> bool:
+    """Only a standalone, explicitly selected success lane can publish a script report."""
+    return bool(job.get('no_agent') and is_inbox_token(_normalize_deliver_value(job.get('deliver'))))
+
+
+def _marker(job: dict, content: str) -> dict:
+    return {INBOX_MARKER: {
+        "job_id": job.get("id"), "job_name": job.get("name") or job.get("id"),
+        "delivered_at": time.time(), "preview": " ".join(str(content or "").split())[:PREVIEW_CHARS]}}
+
+
 def file_run(job: dict, content: str) -> Optional[str]:
     """File this fire's run session into the inbox. None once filed, else the error."""
     from persistence_assembly import open_persistence, profile_scope
+    if job.get('no_agent'):
+        from gateway.session_cron import file_script_report
+        from hermes_constants import get_hermes_home
+        from persistence.authority.bindings import FinishedReport
+        from persistence.core.errors import AuthorityRefusal
+        if not script_inbox(job) or not job.get('execution_id'):
+            return 'inbox: missing script delivery identity'
+        marker = _marker(job, content)
+        marker[INBOX_MARKER]['script_execution_id'] = job['execution_id']
+        try:
+            return file_script_report(get_hermes_home(), job['id'], job['execution_id'], FinishedReport(content, marker))
+        except AuthorityRefusal as exc:
+            if exc.reason in {'runtime_retired', 'stale_epoch'}:
+                return OWNER_PENDING
+            raise
     store = open_persistence(profile_scope())
     session_id = _run_session(store, job)
     if not session_id:
         return "inbox: this run has no session to file"
-    preview = " ".join(str(content or "").split())[:PREVIEW_CHARS]
     # Write at the conversation's LIVE TIP, not at the id the run started with: a run that compressed
     # continues on a child, and the scheduled output belongs to the transcript the user will open. The
     # tip is returned so the unread watermark lands on the same row.
-    tip = store.sessions.patch_model_config_at_tip(session_id, {INBOX_MARKER: {
-        "job_id": job.get("id"), "job_name": job.get("name") or job.get("id"),
-        "delivered_at": time.time(), "preview": preview}})
+    tip = store.sessions.patch_model_config_at_tip(session_id, _marker(job, content))
     store.sessions.set_read(tip, False)
     return None
 

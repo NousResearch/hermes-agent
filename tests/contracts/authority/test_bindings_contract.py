@@ -124,6 +124,25 @@ def test_reserve_publishes_session_route_and_receipt_together(backend, scope_a):
     assert read == stored
 
 
+def test_finished_report_is_reserved_once_with_history_and_read_state(backend, scope_a):
+    from dataclasses import replace
+    from persistence.authority import bindings
+
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    binding = make_binding(policy={"source": "cron"}, created_source="cron")
+    report = bindings.FinishedReport("All clear", {"cron_inbox": {"job_id": "j"}})
+    binding = replace(binding, report=report)
+    sid = binding.session_id
+    assert store.bindings.reserve(epoch=epoch, binding=binding, owner=None).created
+    row = store.sessions.get(sid)
+    assert row.ended_at and row.last_read_at == 0 and row.model_config == report.model_config
+    store.sessions.set_read(sid, True)
+    assert not store.bindings.reserve(epoch=epoch, binding=binding, owner=None).created
+    assert store.sessions.get(sid).last_read_at != 0
+    assert [(m.role, m.content) for m in store.messages.read_conversation(sid)] == [("assistant", "All clear")]
+
+
 def test_a_source_that_is_no_surface_stores_no_created_source(backend, scope_a):
     from session_rules.surfaces import created_surface
 

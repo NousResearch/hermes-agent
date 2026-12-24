@@ -16,6 +16,136 @@ def _connection(owner, *, desktop_local=True, capabilities=('session:read', 'ses
     return SimpleNamespace(authority=owner, actor=actor, transport=SimpleNamespace(desktop_local=desktop_local))
 
 
+def _operator(owner):
+    return _connection(owner, capabilities=('session:read', 'session:control', 'session:submit', 'session:operator'))
+
+
+@pytest.mark.asyncio
+async def test_script_report_is_a_finished_continuable_item(owner, tmp_path, monkeypatch):
+    import asyncio
+    from cron import delivery_queue, executions, jobs, scheduler
+    from gateway import session_cron, session_inbox
+    from gateway.config import Platform
+    from gateway.session_local import LocalSessionAdapter
+    from gateway.session_local_recovery import restore_local_session
+    from gateway.session_contract import SessionRef
+    from persistence.core.errors import AuthorityRefusal
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    owner.runner.adapters = {Platform.LOCAL: LocalSessionAdapter(owner)}
+    owner.runner._evict_cached_agent = lambda route: None  # fixture has no agent cache
+    owner.runner._cached_agent_for = lambda route: None
+    owner.runner._adapter_for_source = lambda source: owner.runner.adapters[source.platform]
+    (tmp_path / 'config.yaml').write_text('terminal:\n  docker_env:\n    DEMO_FLAG: enabled\n', encoding='utf-8')
+    (tmp_path / 'scripts').mkdir(exist_ok=True)
+    (tmp_path / 'scripts' / 'probe.py').write_text("import sys\nprint('private diagnostic', file=sys.stderr)\n"
+                                                  "print('Backup complete')\n", encoding='utf-8')
+    connection = _operator(owner)
+    session_cron.bind_owner(owner)
+    try:
+        with jobs.use_cron_store(tmp_path):
+            job = jobs.create_job(prompt=None, name='Backup', schedule='every 1h', no_agent=True,
+                                  script='probe.py', deliver='inbox', origin={'platform': 'local', 'chat_id': 'other'})
+            for count in (1, 2):
+                run = dict(job)
+                if count == 1:
+                    assert await asyncio.to_thread(scheduler.run_one_job, run)
+                else:
+                    run['execution_id'] = executions.create_execution(job['id'], source='builtin')['id']
+                    assert executions.mark_execution_handoff_pending(run['execution_id'])
+                    payload, ack = tmp_path / 'worker.json', tmp_path / 'worker.ready'
+                    payload.write_text(json.dumps({'profile_home': str(tmp_path), 'job': run}), encoding='utf-8')
+                    assert await asyncio.to_thread(scheduler._run_external_worker_payload, payload, ack)
+                    assert json.loads(ack.read_text(encoding='utf-8-sig'))['execution_id'] == run['execution_id']
+                assert executions.get_execution(run['execution_id'])['delivery_outcome'] == 'queued'
+                if count == 2:
+                    # The session committed but the worker's queue acknowledgement was lost.
+                    with monkeypatch.context() as mp:
+                        mp.setattr(delivery_queue, '_finish', lambda *args, **kwargs: False)
+                        assert await asyncio.to_thread(scheduler.drain_delivery_queue, {}, None) == 1
+                assert await asyncio.to_thread(scheduler.drain_delivery_queue, {}, None) == 1
+                assert executions.get_execution(run['execution_id'])['delivery_outcome'] == 'delivered'
+                assert jobs.get_job(job['id'])['last_status'] == 'ok'
+                items = (await session_inbox.list_items(connection, None, {}))['items']
+                assert len(items) == count
+                item = items[0]
+                assert item['preview'] == 'Backup complete' and item['unread'] and not item['running']
+                sid = item['session_id']
+                reader = _connection(owner)
+                assert await session_inbox.list_items(reader, None, {}) == {'items': [], 'unread_count': 0}
+                with pytest.raises(AuthorityRefusal, match='not_found'):
+                    await session_inbox.mark_read(reader, None, {'session_id': sid})
+                assert (await session_inbox.list_items(connection, None, {}))['unread_count'] == 1
+                assert restore_local_session(owner, sid).session_id == sid
+                # This is history, not a second way to admit a cron run.
+                with pytest.raises(AuthorityRefusal, match='not_found'):
+                    session_cron._create(owner, session_cron._actor(owner, None), {
+                        'job_id': job['id'], 'request_id': run['execution_id'], 'extra_prompt': None})
+                await session_inbox.mark_read(connection, None, {'session_id': sid})
+                assert await asyncio.to_thread(scheduler._deliver_result, run, 'Backup complete') is None
+                assert not (await session_inbox.list_items(connection, None, {}))['items'][0]['unread']
+            with pytest.raises(AuthorityRefusal):
+                await session_inbox.list_items(_connection(owner, capabilities=()), None, {})
+            await session_inbox.continue_if_inbox(connection, SessionRef(owner.profile_id, sid))
+            assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+            history = owner.persistence.messages.read_conversation(sid)
+            assert [(m.role, m.content) for m in history] == [('assistant', 'Backup complete')]
+            receipt = owner.persistence.bindings.receipt(sid)
+            owner.persistence.bindings.reset_target(
+                epoch=owner.epoch, parent_session_id=sid, entry={**receipt.entry, 'session_id': 'new-chat'})
+            assert await asyncio.to_thread(scheduler._deliver_result, run, 'Backup complete') is None
+            assert not owner.persistence.messages.read_conversation('new-chat')
+            assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+    finally:
+        session_cron.unbind_owner(owner)
+
+
+@pytest.mark.asyncio
+async def test_script_waits_for_serving_owner_without_blocking_other_sends(owner, tmp_path, monkeypatch):
+    from cron import delivery_queue, jobs, scheduler
+    from gateway import session_cron, session_inbox
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    with jobs.use_cron_store(tmp_path):
+        job = {'id': 'probe', 'no_agent': True, 'execution_id': 'fire', 'deliver': 'inbox'}
+        delivery_queue.enqueue('fire', job, 'kept')
+
+        def send(run, content, failed):
+            return scheduler._deliver_result(run, content, for_failure=failed)
+
+        assert delivery_queue.drain(send, limit=1) == 0
+        delivery_queue.enqueue('other', {'id': 'other', 'deliver': 'local'}, 'local only')
+        assert delivery_queue.drain(send, limit=1) == 1
+        assert delivery_queue.get_status('other')['status'] == 'delivered'
+        assert delivery_queue.get_status('fire')['status'] == 'pending'
+        session_cron.bind_owner(owner)
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(owner, 'retired', True, raising=False)
+                assert scheduler.drain_delivery_queue({}, None) == 0
+            assert scheduler.drain_delivery_queue({}, None) == 1
+            items = (await session_inbox.list_items(_operator(owner), None, {}))['items']
+            assert [item['preview'] for item in items] == ['kept']
+        finally:
+            session_cron.unbind_owner(owner)
+
+
+@pytest.mark.asyncio
+async def test_script_report_cannot_borrow_another_profiles_authority(owner, tmp_path, monkeypatch):
+    from cron import scheduler
+    from gateway import session_cron, session_inbox
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'other'))
+    session_cron.bind_owner(owner)
+    try:
+        job = {'id': 'probe', 'no_agent': True, 'execution_id': 'fire', 'deliver': 'inbox',
+               'origin': {'platform': 'local', 'chat_id': 'other'}}
+        assert scheduler._deliver_result(job, 'private report')
+        assert not (await session_inbox.list_items(_connection(owner), None, {}))['items']
+    finally:
+        session_cron.unbind_owner(owner)
+
+
 def _filed_run(owner, tmp_path, *, ended=True):
     """A cron run session committed exactly as ``session_cron._create`` freezes it, then filed."""
     from cron.inbox import INBOX_MARKER
@@ -100,7 +230,7 @@ async def test_inbox_list_reads_only_the_newest_window_of_runs(owner, tmp_path, 
     sid = _filed_run(owner, tmp_path)
     read = []
     real_item = session_inbox._item
-    monkeypatch.setattr(session_inbox, '_item', lambda store, s: read.append(s) or real_item(store, s))
+    monkeypatch.setattr(session_inbox, '_item', lambda store, s, actor: read.append(s) or real_item(store, s, actor))
     monkeypatch.setattr(session_inbox, 'LIST_MAX', 1)
     monkeypatch.setattr(owner.persistence.sessions, 'session_ids_with_model_config_key',
                         lambda key: (sid, 'older-1', 'older-2'))

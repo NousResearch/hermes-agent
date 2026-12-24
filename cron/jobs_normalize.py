@@ -48,6 +48,18 @@ def drop_default_mark_on_tool_edit(job: dict[str, Any], updated: dict[str, Any])
         updated.pop(TOOLSETS_DEFAULTED)
 
 
+def _normalize_deliver_value(deliver) -> str:
+    """Normalize ``deliver`` to its canonical comma-separated string; ``"local"`` when falsy.
+    Lists/tuples (MCP clients, hand-edited jobs.json) are flattened — ``str(["telegram"])`` would
+    yield ``"['telegram']"`` and fail resolution silently."""
+    if deliver is None or deliver == "":
+        return "local"
+    if isinstance(deliver, (list, tuple)):
+        parts = [str(p).strip() for p in deliver if str(p).strip()]
+        return ",".join(parts) if parts else "local"
+    return str(deliver)
+
+
 def _normalize_failure_deliver(value: Any) -> Optional[str]:
     """failure_deliver shares deliver's value grammar; flatten str/list like the tool layer's
     _normalize_deliver_param for direct create_job callers. Semantic validation happens at

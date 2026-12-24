@@ -125,7 +125,10 @@ export function sidebarSnapshotMachineKey(connection: HermesConnection | null | 
   }
 
   if (connection?.mode === 'remote') {
-    return `remote:${encodeURIComponent(connection.baseUrl ?? '')}`
+    const target = connection.remoteKind === 'ssh' ? sshTargetKey(connection) : ''
+    const endpoint = target ? `ssh:${target}` : (connection.baseUrl ?? '')
+
+    return `remote:${encodeURIComponent(endpoint)}`
   }
 
   return 'local'

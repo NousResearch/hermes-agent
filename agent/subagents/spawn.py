@@ -732,6 +732,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         )
 
     cfg = delegate_tool_config._load_config()
+    if refusal := delegate_tool_config.limits_unavailable(cfg):
+        return tool_error(refusal)
     default_max_iter = delegate_tool_config._get_max_iterations()
     # Caller-supplied max_iterations is ignored: the config value is authoritative
     # so budgets stay predictable (kwarg kept for internal callers/tests).

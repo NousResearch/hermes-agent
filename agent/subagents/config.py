@@ -588,16 +588,45 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         )
     return _runtime_provider_credentials(values, explicit_request_overrides)
 
+class UnreadableDelegationConfig(dict):
+    """The ``delegation`` section served when config.yaml exists but could not be read and nothing of it was
+    recovered (no in-process or ``backups/config`` last-known-good): the defaults, which are not the user's
+    choice. Other knobs read it like any dict, as before; a new fan-out refuses on it (``limits_unavailable``)."""
+
+    def __init__(self, data: Any = (), *, reason: str):
+        super().__init__(data)
+        self.reason = reason
+
+
 def _load_config() -> dict:
     """The ``delegation`` config section (read-only — do NOT mutate; no deepcopy, since this runs on
     every get_definitions() rebuild)."""
     try:
         from hermes_cli.config import load_config_readonly
-        cfg = load_config_readonly().get("delegation") or {}
-    except Exception:
+        from hermes_cli.config_read_errors import FailedConfigRead
+        full = load_config_readonly()
+        cfg = full.get("delegation") or {}
+    except Exception as exc:
         logger.debug("delegation config unreadable; using its defaults", exc_info=True)
-        return {}
-    return cfg if isinstance(cfg, dict) else {}
+        return UnreadableDelegationConfig(reason=f"{type(exc).__name__}: {exc}")
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if isinstance(full, FailedConfigRead) and full.fallback == "defaults":
+        return UnreadableDelegationConfig(cfg, reason=f"{type(full.read_error).__name__}: {full.read_error}")
+    return cfg
+
+
+def limits_unavailable(cfg: dict) -> Optional[str]:
+    """The refusal for a new fan-out whose limits snapshot *cfg* holds no readable user choice, else None. A
+    missing config.yaml is not this: its defaults are the user's choice."""
+    if not isinstance(cfg, UnreadableDelegationConfig):
+        return None
+    from hermes_cli.config_read_errors import _backups_dir_display
+    return (
+        f"delegate_task refused: config.yaml could not be read ({cfg.reason}) and no last-known-good copy "
+        "exists, so delegation.max_concurrent_children, max_tasks_per_call and max_cost_usd_per_call are "
+        f"unknown. Fix or restore config.yaml (`hermes config check`; backups in {_backups_dir_display()}), "
+        "then retry. No subagent was started."
+    )
 
 # OpenRouter routing filters: inherited from the parent, but reset to these defaults under a pinned provider — parent
 # filters (e.g. only=["Anthropic"]) would silently force the child back onto the parent's provider.

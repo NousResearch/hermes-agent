@@ -839,6 +839,8 @@ def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]
         return []
     if not tasks and str(row.state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
         tasks = [{"task_index": i, "error": result.get("error")} for i in sorted(_task_indexes(task, "task_indexes"))]
+    if task.get("is_batch"):
+        tasks = _indexed_entries(task, tasks)
     settled = []
     for entry in tasks:
         if waiting_on_resume(entry):
@@ -847,6 +849,23 @@ def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]
         index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
         settled.append((index, str(entry.get("status") or row.state or "").lower(), entry, result))
     return settled
+
+
+def _valid_index(entry: Any) -> bool:
+    index = entry.get("task_index") if isinstance(entry, dict) else None
+    return isinstance(index, int) and not isinstance(index, bool)
+
+
+def _indexed_entries(task: dict[str, Any], entries: list) -> list:
+    """A batch row's entries, an entry that lost its ``task_index`` (corrupt or foreign row) dropped and every task
+    no readable entry covers then reported ``unknown`` (as ``_recovered_results`` does), never as task 0's."""
+    if all(_valid_index(e) for e in entries):
+        return entries
+    readable = [e for e in entries if _valid_index(e)]
+    covered = {e["task_index"] for e in readable}
+    lost = [_unfinished_entry(task, i, "unknown", "its result entry was unreadable (no valid task_index)")
+            for i in sorted(_task_indexes(task, "task_indexes") - covered)]
+    return sorted([*readable, *lost], key=lambda e: e["task_index"])
 
 
 def _failed_tasks(rows, limit: int) -> list[dict[str, Any]]:

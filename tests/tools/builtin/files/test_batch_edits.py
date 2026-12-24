@@ -172,27 +172,31 @@ def test_blank_placeholder_fields_match_patch_shape_contract(tmp_path, monkeypat
     path.write_bytes(b"alpha\nbeta\ngamma\n")
     tid = f"blank-{tmp_path.name}"
 
-    # Single edit with blank edits placeholders ([], "", [""]) succeeds.
-    for blank_edits in ([], "", [""]):
-        raw = registry.dispatch("patch", {
-            "path": str(path), "old_string": "alpha", "new_string": "ALPHA", "edits": blank_edits,
-        }, task_id=tid)
-        out = json.loads(raw) if isinstance(raw, str) else raw
-        assert out.get("success"), (blank_edits, out)
-        # Single-edit deletion with new_string="" and blank edits succeeds.
-        raw_del = registry.dispatch("patch", {
-            "path": str(path), "old_string": "ALPHA", "new_string": "", "edits": blank_edits,
-        }, task_id=tid)
-        out_del = json.loads(raw_del) if isinstance(raw_del, str) else raw_del
-        assert out_del.get("success"), (blank_edits, out_del)
-        path.write_bytes(b"alpha\nbeta\ngamma\n")
-
-    # V4A patch with blank edits succeeds.
+    # All blank placeholder shapes match single-edit, deletion, and V4A across approval + device consent.
+    all_blanks = ([], "", [""], [{}], [{"old_string": "", "new_string": ""}])
     v4a = f"*** Begin Patch\n*** Update File: {path}\n@@\n-alpha\n+V4A\n*** End Patch"
-    raw_v4a = registry.dispatch("patch", {"patch": v4a, "edits": []}, task_id=tid)
-    out_v4a = json.loads(raw_v4a) if isinstance(raw_v4a, str) else raw_v4a
-    assert out_v4a.get("success"), out_v4a
-    assert path.read_text(encoding="utf-8").startswith("V4A\n")
+    for blank_edits in all_blanks:
+        s_args = {"path": str(path), "old_string": "alpha", "new_string": "ALPHA", "edits": blank_edits}
+        assert edit_approval.build_edit_proposal("patch", s_args).new_text == "ALPHA\nbeta\ngamma\n"
+        summ, det = dispatch._describe("patch", s_args)
+        assert "replacements" not in summ and "ALPHA" in det
+        v_args = {"patch": v4a, "edits": blank_edits}
+        assert "V4A" in edit_approval.build_edit_proposal("patch", v_args).new_text
+        assert dispatch._describe("patch", v_args)[0] == "Apply a patch"
+
+    # End-to-end registry dispatch: single edit + blank object, deletion + [""], V4A + blank object.
+    out = json.loads(registry.dispatch("patch", {
+        "path": str(path), "old_string": "alpha", "new_string": "ALPHA",
+        "edits": [{"old_string": "", "new_string": ""}],
+    }, task_id=tid))
+    assert out.get("success"), out
+    out_del = json.loads(registry.dispatch("patch", {
+        "path": str(path), "old_string": "ALPHA\n", "new_string": "", "edits": [""],
+    }, task_id=tid))
+    assert out_del.get("success") and path.read_bytes() == b"beta\ngamma\n", out_del
+    path.write_bytes(b"alpha\nbeta\ngamma\n")
+    out_v4a = json.loads(registry.dispatch("patch", {"patch": v4a, "edits": [{}]}, task_id=tid))
+    assert out_v4a.get("success") and path.read_text(encoding="utf-8").startswith("V4A\n"), out_v4a
 
     # Real batch with blank single-edit fields succeeds (and builds an approval proposal).
     batch_args = {

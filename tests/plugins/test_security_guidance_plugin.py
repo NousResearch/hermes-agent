@@ -253,14 +253,31 @@ class TestPreToolCallHook:
         assert isinstance(blocked, dict) and blocked["action"] == "block"
         assert "pickle_deserialization" in blocked["message"]
 
-        # Path-only rules fire on batch calls even when new_string is empty (deletion).
-        wf_args = {
+        # Path-only rules fire identically on batch deletions and single-edit deletions (new_string="").
+        wf_batch = {
             "path": ".github/workflows/release.yml",
             "edits": [{"old_string": "old", "new_string": ""}],
         }
-        wf_blocked = mod._on_pre_tool_call(tool_name="patch", args=wf_args)
-        assert isinstance(wf_blocked, dict) and wf_blocked["action"] == "block"
-        assert "github_actions_workflow" in wf_blocked["message"]
+        wf_single = {
+            "path": ".github/workflows/release.yml",
+            "old_string": "old",
+            "new_string": "",
+        }
+        for wf_args in (wf_batch, wf_single):
+            wf_blocked = mod._on_pre_tool_call(tool_name="patch", args=wf_args)
+            assert isinstance(wf_blocked, dict) and wf_blocked["action"] == "block"
+            assert "github_actions_workflow" in wf_blocked["message"]
+
+        # Blank edit-object placeholders never act as a write payload on their own,
+        # and empty writes to non-workflow paths produce no findings.
+        for blank_obj in ([{}], [{"old_string": "", "new_string": ""}]):
+            assert mod._on_pre_tool_call(
+                tool_name="patch",
+                args={"path": ".github/workflows/release.yml", "edits": blank_obj},
+            ) is None
+        assert mod._on_pre_tool_call(
+            tool_name="patch", args={"path": "/tmp/plain.py", "old_string": "x", "new_string": ""}
+        ) is None
 
         # Malformed edits (runs pre-validation) never raise.
         for malformed in ("not-a-list", [None, 123, {"new_string": 42}]):

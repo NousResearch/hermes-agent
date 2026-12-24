@@ -10,9 +10,10 @@ def has_batch_edits(edits) -> bool:
     """True when *edits* carries a real batch rather than an empty schema placeholder.
 
     Models that fill every schema field send unused ``edits`` as ``None``, ``[]``,
-    ``""``, or ``[""]`` (after ``coerce_tool_args`` wraps ``""`` into a list).
+    ``""``, ``[""]`` (after ``coerce_tool_args`` wraps ``""`` into a list), ``[{}]``,
+    or ``[{"old_string": "", "new_string": ""}]``.
     """
-    return edits not in (None, [], "", [""])
+    return edits not in (None, [], "", [""], [{}], [{"old_string": "", "new_string": ""}])
 
 
 def validate_batch(

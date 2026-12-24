@@ -22,6 +22,7 @@ from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
     CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
 )
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -387,7 +388,7 @@ def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
     """Pricing is optional: a failed lookup books the call at unknown cost, never drops it."""
     try:
         return estimate_usage_cost(model, usage, **route)
-    except Exception:
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- pricing is optional (the outage is a SystemExit)
         logger.warning("Cost estimation failed for %s; recording unknown cost", model, exc_info=True)
         return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
 

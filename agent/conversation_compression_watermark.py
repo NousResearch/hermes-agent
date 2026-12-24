@@ -2,8 +2,7 @@
 
 Split out of :mod:`agent.conversation_compression` (FILE_LINES ratchet): the watermark math the
 in-place compaction commit, the proactive prune and micro-compaction share. The origin module
-imports :func:`held_archive_watermark` from here; ``_held_watermark`` (the agent-bound wrapper)
-stays with its only caller in the origin module's commit path.
+imports :func:`held_watermark` (the agent-bound wrapper) from here.
 """
 
 from __future__ import annotations
@@ -149,3 +148,10 @@ def held_history_predates_commit(
         logger.warning("held-history check for session %s failed (%s); skipping this compression cycle",
                        session_id, type(exc).__name__)
         return True
+
+
+def held_watermark(agent: Any, watermark: Optional[int], messages: list, verbatim_tail: Optional[list]) -> Optional[int]:
+    """The in-place commit's cap; see :func:`held_archive_watermark`."""
+    from agent.agent_init_session import agent_interface
+    return held_archive_watermark(agent._session_db, agent.session_id, watermark, messages, verbatim_tail,
+                                  persistence=agent_interface(agent))

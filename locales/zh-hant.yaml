@@ -3756,7 +3756,7 @@ tips:
   t064: "hermes sessions browse 會開啟可搜尋的互動式工作階段選擇器。"
   t065: "hermes sessions stats 會顯示各平台的工作階段數量與資料庫大小。"
   t066: "hermes sessions prune --older-than 30 會清理舊的工作階段。"
-  t067: "hermes skills search react --source skills-sh 會搜尋 skills.sh 公開目錄。"
+  t067: "hermes skills search airbnb --source browse-sh 會搜尋 browse.sh 公開目錄。"
   t068: "hermes skills check 會掃描已安裝的 hub 技能是否有上游更新。"
   t069: "hermes skills tap add myorg/skills-repo 會新增自訂的 GitHub 技能來源。"
   t070: "hermes skills snapshot export setup.json 會匯出你的技能設定，供備份或分享。"

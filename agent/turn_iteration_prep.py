@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
-from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
+from agent.interrupt_control import hand_back_unapplied_redirect, interrupt_issuer, interrupted_during_api_call_reason
 from agent.route_verdicts import route_visit
 from agent.turn_context_compaction import _reanchor
 from agent.turn_truncation import boosted_output_cap
@@ -534,11 +534,7 @@ def apply_retry_restarts(
             )
             # The correction that tripped the cap was never applied; hand it back as the
             # next user turn (result["pending_steer"]) instead of losing it to clear_interrupt().
-            _unapplied = agent._drain_pending_redirect(unapplied=True)
-            if _unapplied:
-                from agent.voice_turn_route import spoken_mode
-                _voice = spoken_mode(vars(agent).get("_redirect_last_drain_voices") or [None])
-                agent.steer(_unapplied, **({"voice": _voice} if _voice else {}))
+            hand_back_unapplied_redirect(agent)
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.

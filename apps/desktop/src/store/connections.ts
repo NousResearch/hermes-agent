@@ -48,7 +48,7 @@ import {
 } from '@/store/session'
 import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
-import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
+import { isPeerInstanceWindow, isRestartedWindow, windowProfileOverride } from '@/store/windows'
 import { activateConnectionSkins } from '@/themes/backend-sync'
 
 import { launchTargetUnreachable, servedProfileSet, startupProfileForConnection } from './startup-profile-restore'
@@ -517,7 +517,9 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * active workspace.
  */
 function hasExplicitStartupTarget(): boolean {
-  return Boolean(isPeerInstanceWindow() || windowProfileOverride() || browserDraftOwnerFromHash())
+  return Boolean(
+    isPeerInstanceWindow() || isRestartedWindow() || windowProfileOverride() || browserDraftOwnerFromHash()
+  )
 }
 
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {

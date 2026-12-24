@@ -3756,7 +3756,7 @@ tips:
   t064: "hermes sessions browse відкриває інтерактивний вибір сеансів із пошуком."
   t065: "hermes sessions stats показує кількість сеансів за платформами та розмір бази даних."
   t066: "hermes sessions prune --older-than 30 очищає старі сеанси."
-  t067: "hermes skills search react --source skills-sh шукає в публічному каталозі skills.sh."
+  t067: "hermes skills search airbnb --source browse-sh шукає в публічному каталозі browse.sh."
   t068: "hermes skills check перевіряє встановлені навички з хабу на наявність оновлень."
   t069: "hermes skills tap add myorg/skills-repo додає власне джерело навичок на GitHub."
   t070: "hermes skills snapshot export setup.json експортує вашу конфігурацію навичок для резервного копіювання або обміну."

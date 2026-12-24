@@ -174,6 +174,8 @@ export const arChat = {
     urlHintPre: 'سيقرأ Hermes الرابط ضمن السياق.',
     attach: 'إرفاق',
     queued: count => `${count} في الطابور`,
+    queuedAutomatic: count => `${count} تلقائي`,
+    queueAutomaticNote: 'تلقائي، ليس منك',
     attachmentOnly: 'إرفاق فقط',
     emptyTurn: 'اكتب رسالة أو أرفق ملفا.',
     attachments: count => `${count} مرفق`,

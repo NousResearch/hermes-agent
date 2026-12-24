@@ -13,7 +13,7 @@ import { promisify } from 'node:util'
 
 import { packagedReleaseChannel } from './app-version'
 import { mountTypeFor, payloadCopyKey } from './appimage-payload-shared.mjs'
-import { removeBundleCliLinks } from './cli-provision'
+import { hasBundleCliLinks, removeBundleCliLinks } from './cli-provision'
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
 import { ownAppImage } from './relaunch-target'
 import { bundleStampVersion, readPayloadInstallStamp } from './stable-bundle-guard'
@@ -74,6 +74,8 @@ export interface PayloadCopyHost {
   pid?: number
   /** Write `staged: true` into complete.json until an in-place upgrade finishes replacing the prior build. */
   staged?: boolean
+  /** Keep stale builds that still have a managed CLI symlink in `binDir` pointing into them. */
+  preserveCliLinked?: boolean
 }
 
 export interface RunnableResourcesHost extends Omit<PayloadCopyHost, 'plan'> {
@@ -573,6 +575,24 @@ export async function collectStalePayloadCopies(
       continue
     }
 
+    if (host.preserveCliLinked) {
+      let linked = true
+
+      try {
+        linked =
+          hasBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir) ||
+          (real !== dir && hasBundleCliLinks(path.join(real, PAYLOAD_DIR), host.binDir))
+      } catch {
+        linked = true
+      }
+
+      if (linked) {
+        host.log(`[payload] keeping ${dir}: a CLI link points into it`)
+
+        continue
+      }
+    }
+
     removeBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir)
     doomed.push(dir)
   }
@@ -639,7 +659,7 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
   let free: number = await freeBytes(root)
 
   if (free < needed) {
-    await collectStalePayloadCopies(host, false)
+    await collectStalePayloadCopies({ ...host, preserveCliLinked: host.preserveCliLinked ?? true }, false)
     free = await freeBytes(root)
   }
 
@@ -749,8 +769,8 @@ export async function runnablePayloadResources(host: RunnableResourcesHost): Pro
     return host.resourcesPath
   }
 
-  void collectStalePayloadCopies({ ...host, plan }, true).catch(error =>
-    host.log(`[payload] stale payload copy cleanup failed: ${String(error)}`)
+  void collectStalePayloadCopies({ ...host, plan, preserveCliLinked: host.preserveCliLinked ?? true }, true).catch(
+    error => host.log(`[payload] stale payload copy cleanup failed: ${String(error)}`)
   )
 
   return build

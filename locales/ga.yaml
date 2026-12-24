@@ -3756,7 +3756,7 @@ tips:
   t064: "Osclaíonn hermes sessions browse roghnóir seisiún idirghníomhach le cuardach."
   t065: "Taispeánann hermes sessions stats líon na seisiún de réir ardáin agus méid an bhunachair sonraí."
   t066: "Glanann hermes sessions prune --older-than 30 seanseisiúin."
-  t067: "Cuardaíonn hermes skills search react --source skills-sh eolaire poiblí skills.sh."
+  t067: "Cuardaíonn hermes skills search airbnb --source browse-sh eolaire poiblí browse.sh."
   t068: "Scanann hermes skills check scileanna mol suiteáilte le haghaidh nuashonruithe ón bhfoinse."
   t069: "Cuireann hermes skills tap add myorg/skills-repo foinse scileanna GitHub shaincheaptha leis."
   t070: "Easpórtálann hermes skills snapshot export setup.json do chumraíocht scileanna le haghaidh cúltaca nó roinnte."

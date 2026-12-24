@@ -4,7 +4,6 @@ Ruamel's native schema includes bare y/n booleans and rejects duplicate keys.
 Every operation owns its parser/emitter; instances must not be shared by threads.
 """
 
-import re
 from contextlib import suppress
 from io import StringIO
 from typing import Any, IO, overload
@@ -154,16 +153,6 @@ class _RoundTripEmitter(RoundTripEmitter):
         super().expect_first_flow_mapping_key()
         if closes_empty and self.flow_level == 0:
             self.no_newline = False
-
-    def write_post_comment(self, event: Any) -> bool:
-        """Comment lines under ``|``/``>`` text start left of it, or they read back as more text. ruamel
-        sees to that only for a comment on the very next line, not for one below a blank line."""
-        token = event.comment[0]
-        if token is not None and getattr(event, "style", None) in ("|", ">"):
-            excess = len(token.value.partition("#")[0].rpartition("\n")[2]) - self.indent
-            if excess >= 0:
-                token.value = re.sub(rf"(?m)^ {{1,{excess + 2}}}", "", token.value)
-        return super().write_post_comment(event)
 
 
 def _move_comments_above_empty_values(node: Any) -> None:

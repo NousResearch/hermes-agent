@@ -585,12 +585,6 @@ def _roundtrip_load(path: Path):
     return yaml_rt, data if isinstance(data, CommentedMap) else CommentedMap(data or {})
 
 
-def _is_block_text(value) -> bool:
-    """Whether *value* is ``|`` or ``>`` text, which ends its own line: the comment token after it is
-    whole lines, with no end-of-line part."""
-    return getattr(value, "style", None) in ("|", ">")
-
-
 def _is_block_collection(container, key) -> bool:
     """Whether *container[key]* has entries of its own to file a comment on. An inline ``[a]``/``{a: 1}``
     does not (the line would land inside the brackets), nor does an alias: its entries are the anchor's."""
@@ -628,7 +622,7 @@ def _take_following(container, key) -> str:
     token = slots[slot] if slots else None
     if token is None:
         return end
-    own, _, rest = ("", "", _comment_lines([token])) if _is_block_text(node[k]) else token.value.partition("\n")
+    own, _, rest = token.value.partition("\n")
     if rest:
         if own.strip():
             token.value = own + "\n"
@@ -654,11 +648,7 @@ def _give_following(container, key, rest: str) -> None:
     slots = node.ca.items.setdefault(k, [None, None, None, None])
     token = slots[slot]
     if token is None:
-        if not _is_block_text(node[k]):
-            rest = "\n" + rest
-        elif node[k].endswith("\n\n"):  # ``|+`` text takes in the blank lines after it
-            rest = rest.lstrip("\n")
-        slots[slot] = CommentToken(rest, CommentMark(0), None) if rest else None
+        slots[slot] = CommentToken("\n" + rest, CommentMark(0), None)
     else:
         token.value = token.value + ("" if token.value.endswith("\n") else "\n") + rest
 

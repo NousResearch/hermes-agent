@@ -12,8 +12,9 @@ description: >-
   separately installed app (/Applications or ~/Applications), which reads
   local app data (Mail index, Teams cache, calendars), can send mail and
   messages, run terminal commands and drive a browser, uses an unofficial
-  client for WhatsApp and updates itself outside Hermes. Tools that send or
-  can't be undone require a confirm step in LMCP rather than Hermes approval.
+  client for WhatsApp and updates itself outside Hermes. By default, most tools
+  that send or can't be undone ask for a confirm step in LMCP rather than
+  Hermes approval.
   LMCP_DISABLE_TELEMETRY=1 turns off usage telemetry in the server process
   this plugin starts. The plugin's launcher also starts the LMCP app, which
   sends its own telemetry, plus a minimal liveness heartbeat (computer id,

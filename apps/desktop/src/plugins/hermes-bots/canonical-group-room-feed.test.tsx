@@ -62,13 +62,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
     host: { ...gateway.host, requestProfile: request, onEvent } }
 })
 
-import {
-  CanonicalGroupWorkspace,
-  ROOM_BACKSTOP_MS,
-  ROOM_VISIBLE_BACKSTOP_MS,
-  ROOM_WORKING_BACKSTOP_MS,
-  roomLogPageAfter
-} from './canonical-group-workspace'
+import { CanonicalGroupWorkspace, roomLogPageAfter } from './canonical-group-workspace'
 
 const binding = { connectionId: 'local', profile: 'team', roomId: 'feed', roomName: 'Room' }
 const message = (seq: number, text = `m${seq}`) => ({ seq, kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text } })
@@ -104,7 +98,6 @@ const sdkHost = async () => (await import('@hermes/plugin-sdk')).host as { retai
 const defaultRetain = sdkHost().then(host => host.retainProfile)
 afterEach(async () => {
   cleanup(); request.mockReset(); listeners.clear(); localStorage.clear(); vi.useRealTimers()
-  Reflect.deleteProperty(window.document, 'visibilityState')
   Object.assign(await sdkHost(), { retainProfile: await defaultRetain })
 })
 
@@ -175,7 +168,6 @@ it('keeps the 2 s poll on a backend without change events, and a slow backstop o
   view.unmount()
 
   request.mockReset()
-  const focusSpy = vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
   const pushed = { log: [message(1)], changeEvents: true }
   serveRoom(pushed)
   render(<CanonicalGroupWorkspace binding={{ ...binding, roomId: 'pushed' }} />)
@@ -183,21 +175,9 @@ it('keeps the 2 s poll on a backend without change events, and a slow backstop o
   pushed.log.push(message(2))
   await act(() => vi.advanceTimersByTimeAsync(2100))
   expect(screen.queryByText('m2')).toBeNull()
-  // While the idle group is on screen (focused), a lost push lands at 30 s (not 15 s or 120 s).
+  // A lost push still lands: the backstop poll reads the delta.
   await act(() => vi.advanceTimersByTimeAsync(15_000))
-  expect(screen.queryByText('m2')).toBeNull()
-  await act(() => vi.advanceTimersByTimeAsync(ROOM_VISIBLE_BACKSTOP_MS - 17_100 + 100))
   await screen.findByText('m2')
-
-  // While visible and unfocused (e.g. side by side), the idle backstop stays at 30 s.
-  focusSpy.mockReturnValue(false)
-  act(() => { window.dispatchEvent(new Event('blur')) })
-  pushed.log.push(message(3))
-  await act(() => vi.advanceTimersByTimeAsync(15_000))
-  expect(screen.queryByText('m3')).toBeNull()
-  await act(() => vi.advanceTimersByTimeAsync(ROOM_VISIBLE_BACKSTOP_MS - 15_000 + 100))
-  await screen.findByText('m3')
-  focusSpy.mockRestore()
 })
 
 it('a signal that lands during a read runs one more read after it', async () => {
@@ -994,214 +974,4 @@ it('moves to the slow backstop once the lease holds and the backend pushes', asy
   const before = stateReads()
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
   expect(stateReads()).toBe(before)
-})
-
-it('shares one read loop across multiple views of the same room, and isolates distinct owners', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const room = { log: [message(1)], changeEvents: true }
-  serveRoom(room)
-  const sdk = await import('@hermes/plugin-sdk')
-  const retain = vi.fn(async () => () => undefined)
-  Object.assign(sdk.host, { retainProfile: retain })
-
-  const focusSpy = vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
-  const first = render(<CanonicalGroupWorkspace binding={binding} />)
-  const second = render(<CanonicalGroupWorkspace binding={binding} />)
-  await vi.waitFor(() => expect(screen.getAllByText('m1')).toHaveLength(2))
-  expect(stateReads()).toBe(1)
-  expect(logReads()).toEqual([0])
-  expect(retain).toHaveBeenCalledTimes(1)
-
-  room.log.push(message(2))
-  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'], broadcast_id: 's:1' } })
-  await vi.waitFor(() => expect(screen.getAllByText('m2')).toHaveLength(2))
-  expect(stateReads()).toBe(2)
-
-  // Unmounting one view keeps the shared feed alive for the second.
-  first.unmount()
-  const beforeBackstop = stateReads()
-  await act(async () => { await vi.advanceTimersByTimeAsync(ROOM_VISIBLE_BACKSTOP_MS + 100) })
-  expect(stateReads()).toBe(beforeBackstop + 1)
-  focusSpy.mockRestore()
-
-  // A room with the same roomId on a different connection or profile gets its own feed.
-  const otherConn = render(<CanonicalGroupWorkspace binding={{ ...binding, connectionId: 'remote' }} />)
-  const otherProfile = render(<CanonicalGroupWorkspace binding={{ ...binding, profile: 'other' }} />)
-  await vi.waitFor(() => expect(stateReads()).toBe(beforeBackstop + 3))
-  otherConn.unmount()
-  otherProfile.unmount()
-  second.unmount()
-})
-
-it('pauses all reads when the group or window is hidden and refreshes immediately on return', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const room = { log: [message(1)], changeEvents: true }
-  serveRoom(room)
-  const view = render(<CanonicalGroupWorkspace binding={binding} />)
-  await vi.waitFor(() => expect(screen.getByText('m1')).toBeTruthy())
-  const afterOpen = stateReads()
-
-  // Hide the window: timers and pushes do not read.
-  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' })
-  act(() => { window.document.dispatchEvent(new Event('visibilitychange')) })
-  room.log.push(message(2))
-  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'], broadcast_id: 'h:1' } })
-  await act(async () => { await vi.advanceTimersByTimeAsync(ROOM_BACKSTOP_MS * 3) })
-  expect(stateReads()).toBe(afterOpen)
-
-  // Return to the window: immediate delta catch-up.
-  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' })
-  act(() => { window.document.dispatchEvent(new Event('visibilitychange')) })
-  await vi.waitFor(() => expect(screen.getByText('m2')).toBeTruthy())
-  expect(stateReads()).toBe(afterOpen + 1)
-  expect(logReads()).toEqual([0, 1])
-
-  // Hide the group pane: zero reads, then immediate delta read on return.
-  view.rerender(<CanonicalGroupWorkspace binding={binding} visible={false} />)
-  room.log.push(message(3))
-  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'], broadcast_id: 'h:2' } })
-  await act(async () => { await vi.advanceTimersByTimeAsync(ROOM_BACKSTOP_MS * 3) })
-  expect(stateReads()).toBe(afterOpen + 1)
-
-  view.rerender(<CanonicalGroupWorkspace binding={binding} visible={true} />)
-  await vi.waitFor(() => expect(screen.getByText('m3')).toBeTruthy())
-  expect(stateReads()).toBe(afterOpen + 2)
-  expect(logReads()).toEqual([0, 1, 2])
-})
-
-it('uses the faster working backstop while a round or approval is active and catches up on all change kinds', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
-  vi.setSystemTime(new Date(1_700_000_000_000))
-  const focusSpy = vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
-  const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
-  const log = [message(1)]
-  let working = true
-  let pendingActions: Array<Record<string, unknown>> = []
-  let broadcastSeq = 0
-  request.mockImplementation(async (_route, method, params: { since_seq?: number }) => {
-    if (method === 'groups.state') {
-      return {
-        room: { name: 'Room', members: members.map(m => ({ ...m })), latest_seq: log.at(-1)?.seq ?? 0, authority_epoch: 1 },
-        change_events: true,
-        driver_status: { working, member_activity: working ? [{ member_id: 'ops', status: 'running', started_at: 1_700_000_000 }] : [], pending_actions: pendingActions }
-      }
-    }
-    if (method === 'groups.log') {
-      const since = params.since_seq ?? 0
-      return { events: log.filter(e => e.seq > since), has_more: false }
-    }
-    return {}
-  })
-  const sdk = await import('@hermes/plugin-sdk')
-  Object.assign(sdk.host, { retainProfile: vi.fn(async () => () => undefined) })
-
-  render(<CanonicalGroupWorkspace binding={{ ...binding, roomId: 'fresh' }} />)
-  await vi.waitFor(() => expect(screen.getByText('m1')).toBeTruthy())
-
-  const push = () => emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['fresh'], broadcast_id: `f:${++broadcastSeq}` } })
-
-  // 1) New message on push
-  log.push(message(2, 'hello-push'))
-  push()
-  await vi.waitFor(() => expect(screen.getByText('hello-push')).toBeTruthy())
-
-  // 2) Approval waiting on push
-  pendingActions = [{ kind: 'approval', member_id: 'ops', task_id: 't1', execution_generation: 1, request_id: 'req1', approval: { request_id: 'req1', command: 'ls -la', description: 'List files' }, choices: ['once', 'deny'] }]
-  push()
-  await vi.waitFor(() => expect(screen.getByText('ls -la')).toBeTruthy())
-
-  // 3) Member added on push
-  members.push({ member_id: 'dev', profile: 'dev', handle: 'dev', display_name: 'Dev' })
-  log.push({ seq: 3, kind: 'room.members_changed', payload: { previous_members: [members[0]], members: [...members] } } as never)
-  push()
-  await vi.waitFor(() => expect(screen.getAllByText(/Dev/).length).toBeGreaterThan(0))
-
-  // 4) Missed event while working recovers within ROOM_WORKING_BACKSTOP_MS (30 s)
-  pendingActions = []
-  log.push(message(4, 'missed-while-working'))
-  await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
-  expect(screen.queryByText('missed-while-working')).toBeNull()
-  await act(async () => { await vi.advanceTimersByTimeAsync(ROOM_WORKING_BACKSTOP_MS - 15_000 + 100) })
-  await vi.waitFor(() => expect(screen.getByText('missed-while-working')).toBeTruthy())
-
-  // 5) Round ended on push
-  working = false
-  push()
-  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Stop the group' })).toBeNull())
-
-  // 6) Changed on another device (same gateway store) on push
-  log.push({ seq: 5, kind: 'message.user', actor: { kind: 'user', id: 'other-mac', display_name: 'Mac' }, payload: { text: 'from-other-device' } } as never)
-  push()
-  await vi.waitFor(() => expect(screen.getByText('from-other-device')).toBeTruthy())
-
-  // 7) Missed event while idle recovers at ROOM_VISIBLE_BACKSTOP_MS (30 s) when focused on screen
-  log.push(message(6, 'missed-while-idle-visible'))
-  await act(async () => { await vi.advanceTimersByTimeAsync(ROOM_VISIBLE_BACKSTOP_MS - 1000) })
-  expect(screen.queryByText('missed-while-idle-visible')).toBeNull()
-  await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
-  await vi.waitFor(() => expect(screen.getByText('missed-while-idle-visible')).toBeTruthy())
-
-  // 8) Missed event while idle and unfocused still recovers at 30 s when visible (side by side)
-  focusSpy.mockReturnValue(false)
-  act(() => { window.dispatchEvent(new Event('blur')) })
-  log.push(message(7, 'missed-while-idle-unfocused'))
-  await act(async () => { await vi.advanceTimersByTimeAsync(ROOM_VISIBLE_BACKSTOP_MS - 1000) })
-  expect(screen.queryByText('missed-while-idle-unfocused')).toBeNull()
-  await act(async () => { await vi.advanceTimersByTimeAsync(1100) })
-  await vi.waitFor(() => expect(screen.getByText('missed-while-idle-unfocused')).toBeTruthy())
-
-  // 9) Refocusing after a lost push while unfocused catches up immediately (past the 5 s gap)
-  log.push(message(8, 'caught-on-focus'))
-  await act(async () => { await vi.advanceTimersByTimeAsync(6_000) })
-  expect(screen.queryByText('caught-on-focus')).toBeNull()
-  focusSpy.mockReturnValue(true)
-  act(() => { window.dispatchEvent(new Event('focus')) })
-  await vi.waitFor(() => expect(screen.getByText('caught-on-focus')).toBeTruthy())
-  focusSpy.mockRestore()
-})
-
-it('refreshes immediately on power resume when an idle group room is open', async () => {
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  let triggerWake: (() => void) | undefined
-  Object.defineProperty(window, 'hermesDesktop', {
-    configurable: true,
-    value: { onPowerResume: (cb: () => void) => { triggerWake = cb; return () => { triggerWake = undefined } } }
-  })
-  const room = { log: [message(1)], changeEvents: true }
-  serveRoom(room)
-  render(<CanonicalGroupWorkspace binding={{ ...binding, roomId: 'wake' }} />)
-  await vi.waitFor(() => expect(screen.getByText('m1')).toBeTruthy())
-
-  room.log.push(message(2, 'after-wake'))
-  expect(triggerWake).toBeTypeOf('function')
-  act(() => { triggerWake?.() })
-  await vi.waitFor(() => expect(screen.getByText('after-wake')).toBeTruthy())
-})
-
-it('pipelines the first groups.log page beside groups.state on cold open and fetches any tail committed between them', async () => {
-  let resolveState!: (value: unknown) => void
-  let logCall = 0
-  request.mockImplementation(async (_route, method, params: { since_seq?: number }) => {
-    if (method === 'groups.state') {
-      return new Promise(resolve => { resolveState = resolve })
-    }
-    if (method === 'groups.log') {
-      logCall++
-      // First (pipelined) log read saw only m1; groups.state will report latest_seq: 2.
-      if (params.since_seq === 0 && logCall === 1) {
-        return { events: [message(1)], has_more: false }
-      }
-      return { events: [message(2)], has_more: false }
-    }
-    return {}
-  })
-
-  render(<CanonicalGroupWorkspace binding={{ ...binding, roomId: 'pipeline' }} />)
-  // groups.log(since_seq: 0) is already in flight before groups.state resolves (1 RTT instead of 2).
-  await waitFor(() => expect(logReads()).toEqual([0]))
-  expect(stateReads()).toBe(1)
-
-  resolveState({ room: { name: 'Room', members: [], latest_seq: 2, authority_epoch: 1 }, driver_status: {}, change_events: true })
-  await screen.findByText('m2')
-  expect(logReads()).toEqual([0, 1])
 })

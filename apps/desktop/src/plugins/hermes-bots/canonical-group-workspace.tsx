@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -22,7 +22,7 @@ import type { CanonicalGroupBinding, CanonicalPendingAction, CanonicalRoom, Cano
 import { focusComposerEnd, GroupMentionInput } from './group-chat-parts'
 import { RoomBotAvatar } from './group-room-avatar'
 import type { MemberStatus } from './group-room-status'
-import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomClockActiveContext, RoomComposer, RoomReplyChip } from './group-room-ui'
+import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './group-room-ui'
 import { useRoomComposerClaim } from './room-composer-claim'
 import { useRoomEscapeStop } from './room-escape-stop'
 import { retainRouteSocket } from './route-lease'
@@ -50,425 +50,14 @@ const sameGroupPayload = (payload: Record<string, unknown>, text: string, attach
   (thread === undefined || payload.thread_id === thread)
 
 // A backend that broadcasts groups.changed (groups.state says change_events) moves the view on push; the
-// poll is then only a backstop for a lost signal (faster while work or approvals are active, slower while
-// idle). Older and forwarded backends keep the 2 s poll.
-export const ROOM_POLL_MS = 2000
-export const ROOM_WORKING_BACKSTOP_MS = 30_000
-/** Backstop while an idle group room is visible, focused or not (hidden tabs/windows pause completely). */
-export const ROOM_VISIBLE_BACKSTOP_MS = 30_000
-/** Idle backstop while visible (same 30 s focused or unfocused, so side-by-side windows stay fresh). */
-export const ROOM_BACKSTOP_MS = ROOM_VISIBLE_BACKSTOP_MS
-const ROOM_FOCUS_MIN_GAP_MS = 5_000
-
-const EMPTY_EVENTS: RoomEvent[] = []
-
-const isDocumentHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
-
-function useRoomActive(visible: boolean): boolean {
-  const [hidden, setHidden] = useState(isDocumentHidden)
-
-  useEffect(() => {
-    if (typeof document === 'undefined') {return}
-    const sync = () => setHidden(isDocumentHidden())
-    document.addEventListener('visibilitychange', sync)
-    sync()
-
-    return () => document.removeEventListener('visibilitychange', sync)
-  }, [])
-
-  return visible && !hidden
-}
+// poll is then only a backstop for a lost signal. Older backends keep the 2 s poll.
+const ROOM_POLL_MS = 2000
+const ROOM_BACKSTOP_MS = 15_000
 
 
 /** One room read: `current` settles when it ends, `next` is the one read queued behind it, `answered` once its
  *  groups.state reply is in. */
 type RoomRead = { current: Promise<void>; next?: Promise<void>; answered?: boolean }
-
-interface RoomFeedSnapshot {
-  state: RoomState | null
-  events: RoomEvent[]
-  readError: string
-}
-
-interface RoomFeedSubscriber {
-  active: boolean
-  invalidLogCursor: string
-  readFailure: (error: unknown) => string
-  onSnapshot: (snapshot: RoomFeedSnapshot) => void
-}
-
-const roomFeedKey = (binding: CanonicalGroupBinding) =>
-  JSON.stringify([binding.connectionId, binding.profile, binding.roomId])
-
-/** Shared feed for one canonical room `(connectionId, profile, roomId)` within a window: several open
- *  views share one read loop, one socket lease, one `groups.changed` listener, and one incremental log
- *  prefix. Pauses timers/listeners/lease while every view is hidden (or the window is hidden) and drops
- *  itself from `roomFeeds` once its last view unmounts. */
-class SharedRoomFeed {
-  state: RoomState | null = null
-  private stateJson = ''
-  private epoch: number | undefined = undefined
-  log: RoomEvent[] = EMPTY_EVENTS
-  readError = ''
-  private changeEvents = false
-  private lastFailed = false
-  private revision = 0
-  private reading: RoomRead | null = null
-  private timer: ReturnType<typeof setTimeout> | undefined = undefined
-  private release: (() => void) | null = null
-  private leasing = false
-  private started = false
-  private generation = 0
-  // The same broadcast reaches this window once per socket open to its backend: a broadcast_id this feed
-  // already read for is a copy, and queues no second read. A push without one (an older backend) always reads.
-  private seenBroadcasts = new LruCache<string, true>(64)
-  private unsubscribe: (() => void) | undefined = undefined
-  private unsubscribeReady: (() => void) | undefined = undefined
-  private unsubscribeWake: (() => void) | undefined = undefined
-  private lastReadAt = -Infinity
-  readonly subscribers = new Set<RoomFeedSubscriber>()
-
-  constructor(readonly key: string, readonly binding: CanonicalGroupBinding) {}
-
-  snapshot(): RoomFeedSnapshot {
-    return { state: this.state, events: this.log, readError: this.readError }
-  }
-
-  private emit() {
-    const snap = this.snapshot()
-
-    for (const sub of this.subscribers) {sub.onSnapshot(snap)}
-  }
-
-  private formatFailure(error: unknown): string {
-    const sub = this.subscribers.values().next().value
-
-    return sub ? sub.readFailure(error) : (error instanceof Error ? error.message : String(error))
-  }
-
-  private invalidCursorMessage(): string {
-    const sub = this.subscribers.values().next().value
-
-    return sub ? sub.invalidLogCursor : 'Invalid log cursor'
-  }
-
-  private backstopMs(): number {
-    const driver = this.state?.driver_status
-    const activeWork = Boolean(driver?.working || driver?.counts?.stopping || driver?.pending_actions?.length)
-
-    return activeWork ? ROOM_WORKING_BACKSTOP_MS : ROOM_VISIBLE_BACKSTOP_MS
-  }
-
-  private schedule(failed: boolean) {
-    this.lastFailed = failed
-    clearTimeout(this.timer)
-    this.timer = undefined
-
-    if (!this.started) {return}
-    // The slow backstop needs pushes that can arrive: a backend that sends them, and the route's socket
-    // held open (the lease, below). A failed read retries on the fast poll, whoever started it.
-    const delay = this.changeEvents && this.release && !failed ? this.backstopMs() : ROOM_POLL_MS
-    this.timer = setTimeout(() => this.poll(), delay)
-  }
-
-  private lease() {
-    if (this.release || this.leasing || !this.started) {return}
-    this.leasing = true
-    const gen = this.generation
-
-    // groups.changed only reaches this window over an open socket to the room's backend; a secondary
-    // route's socket otherwise closes between reads. A lease that lands after pause/close is let go.
-    void retainRouteSocket(canonicalGroupProfileRoute(this.binding)).then(granted => {
-      this.leasing = false
-
-      if (!this.started || gen !== this.generation) {
-        granted?.()
-
-        return
-      }
-
-      this.release = granted
-
-      // If the initial read finished before the lease resolved, upgrade the armed 2 s timer right away.
-      if (granted && this.changeEvents && !this.lastFailed && !this.reading && this.timer !== undefined) {
-        this.schedule(false)
-      }
-    })
-  }
-
-  // An untagged event comes from the local/legacy primary socket, which may carry this room's route too.
-  private fromThisRoute(event: unknown) {
-    const source = String((event as { connectionId?: string }).connectionId || '').trim()
-
-    return !source || source === this.binding.connectionId
-  }
-
-  private start() {
-    if (this.started) {return}
-    this.started = true
-    this.generation++
-    const gen = this.generation
-
-    this.unsubscribe = typeof host.onEvent === 'function'
-      ? host.onEvent('groups.changed', event => {
-        const { room_ids: rooms, broadcast_id: id } = (event as { payload?: { room_ids?: unknown; broadcast_id?: unknown } }).payload ?? {}
-
-        if (!this.started || gen !== this.generation || !this.fromThisRoute(event) || (Array.isArray(rooms) && !rooms.includes(this.binding.roomId))) {return}
-
-        if (typeof id === 'string' && id) {
-          if (this.seenBroadcasts.has(id)) {return}
-
-          this.seenBroadcasts.set(id, true)
-        }
-
-        this.poll()
-      })
-      : undefined
-
-    // A reconnect loses every push sent while the route's socket was down: re-read now, not at the backstop.
-    // A read dials the route itself: a gateway.ready before its groups.state reply is the read's own dial. One
-    // after the reply is a real reconnect the read may have missed, but only while the lease holds the socket
-    // open: without it every request redials, and re-reading on it would loop.
-    this.unsubscribeReady = typeof host.onEvent === 'function'
-      ? host.onEvent('gateway.ready', event => {
-        if (!this.started || gen !== this.generation || !this.fromThisRoute(event)) {return}
-        this.lease()
-
-        if (!this.reading || (this.reading.answered && this.release)) {this.poll()}
-      })
-      : undefined
-
-    const onFocus = () => {
-      if (!this.started || gen !== this.generation || isDocumentHidden()) {return}
-
-      if (Date.now() - this.lastReadAt >= ROOM_FOCUS_MIN_GAP_MS) {
-        this.poll()
-      }
-    }
-
-    const onPowerResume = () => {
-      if (!this.started || gen !== this.generation) {return}
-      this.poll()
-    }
-
-    if (typeof window !== 'undefined') {
-      window.addEventListener('focus', onFocus)
-      const offPower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
-      this.unsubscribeWake = () => {
-        window.removeEventListener('focus', onFocus)
-        offPower?.()
-      }
-    }
-
-    this.lease()
-    this.poll()
-  }
-
-  private stop() {
-    if (!this.started) {return}
-    this.started = false
-    this.generation++
-    this.revision++
-    clearTimeout(this.timer)
-    this.timer = undefined
-    this.unsubscribe?.()
-    this.unsubscribe = undefined
-    this.unsubscribeReady?.()
-    this.unsubscribeReady = undefined
-    this.unsubscribeWake?.()
-    this.unsubscribeWake = undefined
-    this.release?.()
-    this.release = null
-    this.leasing = false
-  }
-
-  syncActive() {
-    let anyActive = false
-
-    for (const sub of this.subscribers) {
-      if (sub.active) { anyActive = true; break }
-    }
-
-    if (anyActive) {this.start()} else {this.stop()}
-  }
-
-  subscribe(sub: RoomFeedSubscriber): () => void {
-    this.subscribers.add(sub)
-    this.syncActive()
-
-    return () => {
-      this.subscribers.delete(sub)
-
-      if (this.subscribers.size === 0) {
-        this.stop()
-        roomFeeds.delete(this.key)
-      } else {
-        this.syncActive()
-      }
-    }
-  }
-
-  poll() {
-    void this.refresh().catch(error => {
-      if (!this.started) {return}
-      const message = this.formatFailure(error)
-
-      if (this.readError !== message) {
-        this.readError = message
-        this.emit()
-      }
-    })
-  }
-
-  // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
-  // during a read queues ONE read after it (shared by every caller that lands meanwhile) and resolves when that
-  // read ends, so a caller never waits for a busy room to fall quiet and no two reads overlap.
-  refresh(): Promise<void> {
-    const flight = this.reading
-
-    if (flight) {
-      flight.next ??= flight.current.catch(() => undefined).then(() => this.started ? this.refresh() : undefined)
-
-      return flight.next
-    }
-
-    // Published before its first request goes out, so an event that request causes (its own dial's
-    // gateway.ready) already sees it in flight; `current` settles as the read does.
-    let settle!: (outcome: Promise<void>) => void
-    const read: RoomRead = { current: new Promise<void>(resolve => { settle = resolve }) }
-    this.reading = read
-    this.lastReadAt = Date.now()
-    clearTimeout(this.timer)
-    this.timer = undefined
-    settle(this.readRoom(read).then(
-      () => { this.schedule(false) },
-      error => {
-        this.schedule(true)
-
-        throw new Error(this.formatFailure(error))
-      }
-    ).finally(() => { if (this.reading === read) {this.reading = null} }))
-
-    return read.current
-  }
-
-  // After a mutation: a read in flight started before it, so its answer is dropped and one more read follows.
-  refreshAfterChange(): Promise<void> {
-    this.revision++
-
-    return this.refresh()
-  }
-
-  // The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
-  // the applied prefix once instead of recopied per page.
-  private async readLogAfter(cursor: number) {
-    const pages: RoomEvent[][] = []
-
-    for (;;) {
-      const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(this.binding, 'groups.log', { room_id: this.binding.roomId, since_seq: cursor, limit: 100 })
-      const fresh = roomLogPageAfter(cursor, page.events)
-
-      // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
-      if (!fresh || (page.has_more && !fresh.length)) {throw new Error(this.invalidCursorMessage())}
-
-      if (fresh.length) {
-        pages.push(fresh)
-        cursor = fresh[fresh.length - 1].seq
-      }
-
-      if (!page.has_more) {return pages}
-    }
-  }
-
-  private async readColdLogPages(
-    coldPage: Promise<{ error: unknown; ok: false } | { ok: true; page: { events: RoomEvent[]; has_more?: boolean } }>,
-    latest: number | undefined
-  ): Promise<RoomEvent[][]> {
-    const outcome = await coldPage
-
-    if (!outcome.ok) {throw outcome.error}
-    const { page } = outcome
-    const fresh = roomLogPageAfter(0, page.events)
-
-    if (!fresh || (page.has_more && !fresh.length)) {throw new Error(this.invalidCursorMessage())}
-    const pages: RoomEvent[][] = fresh.length ? [fresh] : []
-    const cursor = fresh.length ? fresh[fresh.length - 1].seq : 0
-
-    if (page.has_more || (typeof latest === 'number' && cursor < latest)) {
-      pages.push(...await this.readLogAfter(cursor))
-    }
-
-    return pages
-  }
-
-  private commitRead(snapshot: RoomState, epoch: number | undefined, log: RoomEvent[], version: number) {
-    if (this.subscribers.size === 0 || version !== this.revision) {return}
-    this.epoch = epoch
-    this.changeEvents = snapshot.change_events === true
-    const nextJson = JSON.stringify(snapshot)
-    const stateUnchanged = this.state !== null && nextJson === this.stateJson
-    const logUnchanged = log === this.log
-    const errorUnchanged = this.readError === ''
-    this.log = log
-
-    // An identical snapshot, log, and empty error keep the existing references and trigger zero re-renders.
-    if (!stateUnchanged || !logUnchanged || !errorUnchanged) {
-      if (!stateUnchanged) {
-        this.state = snapshot
-        this.stateJson = nextJson
-      }
-
-      this.readError = ''
-      this.emit()
-    }
-  }
-
-  private async readRoom(read: RoomRead) {
-    const version = ++this.revision
-    const isCold = this.log.length === 0
-    // Start groups.state first, then pipeline the first log page beside it on a cold open (cursor 0)
-    // so opening a room takes 1 RTT instead of 2. If groups.state reports an empty room (latest_seq === 0)
-    // we skip it; if a message commits between the two frames (cursor < latest with !has_more), we fetch the tail.
-    const statePromise = canonicalGroupRequest<RoomState>(this.binding, 'groups.state', { room_id: this.binding.roomId })
-    const coldPage = isCold
-      ? canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(this.binding, 'groups.log', { room_id: this.binding.roomId, since_seq: 0, limit: 100 }).then(
-          page => ({ ok: true as const, page }),
-          error => ({ ok: false as const, error })
-        )
-      : null
-    const snapshot = await statePromise
-    read.answered = true
-    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
-    // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
-    // starts it again, even when the new log is as long as the old.
-    const baseLog = epoch !== this.epoch || (latest ?? Infinity) < (this.log.at(-1)?.seq ?? 0) ? EMPTY_EVENTS : this.log
-    // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
-    const cursor = baseLog.at(-1)?.seq ?? 0
-    const pages =
-      latest === cursor
-        ? []
-        : coldPage && cursor === 0
-          ? await this.readColdLogPages(coldPage, latest)
-          : await this.readLogAfter(cursor)
-
-    // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
-    this.commitRead(snapshot, epoch, pages.length ? baseLog.concat(...pages) : baseLog, version)
-  }
-}
-
-const roomFeeds = new Map<string, SharedRoomFeed>()
-
-function acquireRoomFeed(binding: CanonicalGroupBinding): SharedRoomFeed {
-  const key = roomFeedKey(binding)
-  let feed = roomFeeds.get(key)
-
-  if (!feed) {
-    feed = new SharedRoomFeed(key, binding)
-    roomFeeds.set(key, feed)
-  }
-
-  return feed
-}
 
 /** The events of one groups.log page read after `cursor`, or null when the page would leave a hole. The log
  *  is append-only with one seq per event, so a page applies only from cursor+1 on: an event the view already
@@ -655,14 +244,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
   const [binding] = useState(() => ({ ...initialBinding }))
-  const active = useRoomActive(visible)
   const labels = useCanonicalGroupLabels()
-  const methods = useGroupMethods(binding, active)
-  const initialFeed = roomFeeds.get(roomFeedKey(binding))
-  const [state, setState] = useState<RoomState | null>(() => initialFeed?.state ?? null)
-  const [events, setEvents] = useState<RoomEvent[]>(() => initialFeed?.log ?? EMPTY_EVENTS)
+  const methods = useGroupMethods(binding, visible)
+  const [state, setState] = useState<RoomState | null>(null)
+  const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
-  const [readError, setReadError] = useState(() => initialFeed?.readError ?? '')
+  const [readError, setReadError] = useState('')
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [uploading, setUploading] = useState(false)
@@ -683,6 +270,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const stopIntent = useRef<string | null>(null)
   const [notice, setNotice] = useState<'' | 'stopped'>('')
   const [sendHint, setSendHint] = useState('')
+  const revision = useRef(0)
   // This window's typed draft while it sends the room's one pending intent another window prepared.
   const heldDraft = useRef<HeldDraft | null>(null)
   const [reply, setReply] = useState<RoomReply | null>(null)
@@ -702,7 +290,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   useEffect(() => {
     alive.current = true
 
-    return () => { alive.current = false }
+    return () => { alive.current = false; revision.current++ }
   }, [])
 
   // Send stays locked until the journal is read: a pending intent must never be sent twice. A
@@ -733,78 +321,211 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     return () => { cancelled = true }
   }, [binding, journalAttempt])
 
-  const readFailure = useCallback((error: unknown) => {
+  const readFailure = (error: unknown) => {
     const message = error instanceof Error ? error.message : String(error)
 
     return /timed out|timeout/i.test(message) ? labels.readTimedOut :
       [labels.readTimedOut, labels.invalidLogCursor].includes(message) ? message : labels.groupsUnreachable
-  }, [labels.groupsUnreachable, labels.invalidLogCursor, labels.readTimedOut])
-
-  const clearStopNoticeIfIdle = useCallback((next: RoomState | null) => {
-    if (next?.driver_status && !next.driver_status.working && !next.driver_status.counts?.stopping &&
-      !next.driver_status.pending_actions?.length) {
-      setNotice(current => current === 'stopped' ? '' : current)
-    }
-  }, [])
-
-  const feedRef = useRef<SharedRoomFeed | null>(null)
-  const subscriberRef = useRef<RoomFeedSubscriber | null>(null)
-
-  if (subscriberRef.current) {
-    subscriberRef.current.invalidLogCursor = labels.invalidLogCursor
-    subscriberRef.current.readFailure = readFailure
   }
 
-  // Subscribe to the room's shared feed for this component's lifetime so several views of the same group
-  // share one read loop, one lease, and one incremental log prefix. Toggling `active` (hidden tab/pane or
-  // hidden window) pauses timers/listeners/lease while keeping the applied log for delta catch-up on return.
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- shared feed subscription, not a store mirror
+  // The applied log and its authority epoch, read only after its last seq (the cursor): a refresh asks for what
+  // is new, not the whole room.
+  const applied = useRef<{ epoch?: number; log: RoomEvent[] }>({ log: [] })
+  const changeEvents = useRef(false)
+
+  // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
+  // during a read queues ONE read after it (shared by every caller that lands meanwhile) and resolves when that
+  // read ends, so a caller never waits for a busy room to fall quiet and no two reads overlap. A mutation's
+  // settle drops the read in flight (refreshAfterChange).
+  // `answered`: its groups.state reply is in, so a reconnect from here on may have lost pushes it did not see.
+  const reading = useRef<RoomRead | null>(null)
+  // The shown view's poll timer: every read clears it when it starts and re-arms it when it ends.
+  const pollTimer = useRef<{ started: () => void; ended: (failed: boolean) => void } | null>(null)
+
+  const refresh = (): Promise<void> => {
+    const flight = reading.current
+
+    if (flight) {
+      flight.next ??= flight.current.catch(() => undefined).then(() => alive.current ? refresh() : undefined)
+
+      return flight.next
+    }
+
+    // Published before its first request goes out, so an event that request causes (its own dial's
+    // gateway.ready) already sees it in flight; `current` settles as the read does.
+    let settle!: (outcome: Promise<void>) => void
+    const read: RoomRead = { current: new Promise<void>(resolve => { settle = resolve }) }
+    reading.current = read
+    pollTimer.current?.started()
+    settle(readRoom(read).then(
+      () => { pollTimer.current?.ended(false) },
+      error => {
+        pollTimer.current?.ended(true)
+
+        throw new Error(readFailure(error))
+      }
+    ).finally(() => { if (reading.current === read) {reading.current = null} }))
+
+    return read.current
+  }
+
+  // After a mutation: a read in flight started before it, so its answer is dropped and one more read follows.
+  const refreshAfterChange = () => {
+    revision.current++
+
+    return refresh()
+  }
+
+  // The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
+  // the applied prefix once instead of recopied per page.
+  const readLogAfter = async (cursor: number) => {
+    const pages: RoomEvent[][] = []
+
+    for (;;) {
+      const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: 100 })
+      const fresh = roomLogPageAfter(cursor, page.events)
+
+      // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
+      if (!fresh || (page.has_more && !fresh.length)) {throw new Error(labels.invalidLogCursor)}
+
+      if (fresh.length) {
+        pages.push(fresh)
+        cursor = fresh[fresh.length - 1].seq
+      }
+
+      if (!page.has_more) {return pages}
+    }
+  }
+
+  const readRoom = async (read: RoomRead) => {
+    const version = ++revision.current
+    const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
+    read.answered = true
+    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
+    const base = applied.current
+    // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
+    // starts it again, even when the new log is as long as the old.
+    let log = epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0) ? [] : base.log
+
+    // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
+    // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
+    const cursor = log.at(-1)?.seq ?? 0
+    const pages = latest === cursor ? [] : await readLogAfter(cursor)
+
+    // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
+    log = pages.length ? log.concat(...pages) : log
+
+    if (alive.current && version === revision.current) {
+      // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
+      applied.current = { epoch, log }
+      changeEvents.current = snapshot.change_events === true
+      setState(snapshot)
+
+      // The stop notice tells people to use Retry or Discard on kept turns: it stays while any wait.
+      if (snapshot.driver_status && !snapshot.driver_status.working && !snapshot.driver_status.counts?.stopping &&
+        !snapshot.driver_status.pending_actions?.length) {
+        setNotice(current => current === 'stopped' ? '' : current)
+      }
+
+      setEvents(log)
+      setReadError('')
+    }
+  }
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the shown view's poll timer, socket lease and push listeners
   useEffect(() => {
-    const feed = acquireRoomFeed(binding)
-    feedRef.current = feed
-    const apply = (snap: RoomFeedSnapshot) => {
-      setState(snap.state)
-      setEvents(snap.events)
-      setReadError(snap.readError)
-      clearStopNoticeIfIdle(snap.state)
+    if (!visible) {return}
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let release: (() => void) | null = null
+
+    const poll = () => { void refresh().catch(e => { if (!cancelled) {setReadError(readFailure(e))} }) }
+
+    // A read that ends re-arms the one timer, so a push mid-wait restarts the wait. The slow backstop needs
+    // pushes that can arrive: a backend that sends them, and the route's socket held open (the lease, below).
+    // A failed read (the route may be down, so its pushes are lost too) retries on the fast poll, whoever
+    // started it; each fast read dials the route, and that ready asks for a missing lease again.
+    pollTimer.current = {
+      started: () => clearTimeout(timer),
+      ended: failed => {
+        clearTimeout(timer)
+        timer = setTimeout(poll, changeEvents.current && release && !failed ? ROOM_BACKSTOP_MS : ROOM_POLL_MS)
+      }
     }
-    const sub: RoomFeedSubscriber = {
-      active,
-      invalidLogCursor: labels.invalidLogCursor,
-      readFailure,
-      onSnapshot: apply
+
+    // groups.changed only reaches this window over an open socket to the room's backend; a secondary
+    // route's socket (a local room under a remote primary, too) otherwise closes between reads, and the
+    // slow backstop would then be the only update. A lease that lands after the view closed is let go; one
+    // that failed is asked for again when the route reconnects.
+    let leasing = false
+
+    const lease = () => {
+      if (release || leasing) {return}
+      leasing = true
+      void retainRouteSocket(canonicalGroupProfileRoute(binding)).then(granted => {
+        leasing = false
+
+        if (cancelled) {granted?.()} else {release = granted}
+      })
     }
-    subscriberRef.current = sub
-    apply(feed.snapshot())
-    const unsubscribe = feed.subscribe(sub)
+
+    // An untagged event comes from the local/legacy primary socket, which may carry this room's route too.
+    const fromThisRoute = (event: unknown) => {
+      const source = String((event as { connectionId?: string }).connectionId || '').trim()
+
+      return !source || source === binding.connectionId
+    }
+
+    // One naming rooms refreshes only their views (no list: something process-wide moved). The same broadcast
+    // reaches this window once per socket open to its backend: a broadcast_id this view already read for is a
+    // copy, and queues no second read. A push without one (an older backend) always reads.
+    const seenBroadcasts = new LruCache<string, true>(64)  // copies land ms apart: a short memory is enough
+
+    const unsubscribe = typeof host.onEvent === 'function'
+      ? host.onEvent('groups.changed', event => {
+        const { room_ids: rooms, broadcast_id: id } = (event as { payload?: { room_ids?: unknown; broadcast_id?: unknown } }).payload ?? {}
+
+        if (cancelled || !fromThisRoute(event) || (Array.isArray(rooms) && !rooms.includes(binding.roomId))) {return}
+
+        if (typeof id === 'string' && id) {
+          if (seenBroadcasts.has(id)) {return}
+
+          seenBroadcasts.set(id, true)
+        }
+
+        poll()
+      })
+      : undefined
+
+    // A reconnect loses every push sent while the route's socket was down: re-read now, not at the backstop.
+    // A read dials the route itself: a gateway.ready before its groups.state reply is the read's own dial. One
+    // after the reply is a real reconnect the read may have missed, but only while the lease holds the socket
+    // open: without it every request (the read's log pages too) redials, so a ready during an answered read
+    // is its own dial again, re-reading on it would loop, and no push could have reached a closed socket.
+    const unsubscribeReady = typeof host.onEvent === 'function'
+      ? host.onEvent('gateway.ready', event => {
+        if (cancelled || !fromThisRoute(event)) {return}
+        lease()
+
+        if (!reading.current || (reading.current.answered && release)) {poll()}
+      })
+      : undefined
+
+    lease()
+    poll()
 
     return () => {
-      unsubscribe()
-
-      if (subscriberRef.current === sub) {subscriberRef.current = null}
-
-      if (feedRef.current === feed) {feedRef.current = null}
+      cancelled = true
+      revision.current++
+      clearTimeout(timer)
+      pollTimer.current = null
+      unsubscribe?.()
+      unsubscribeReady?.()
+      release?.()
     }
-    // The keyed parent freezes the authority binding for this lifetime; `active` updates in the effect below.
+    // The keyed parent freezes the authority binding for this lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [binding])
-
-  useEffect(() => {
-    const sub = subscriberRef.current
-    const feed = feedRef.current
-
-    if (!sub || !feed) {return}
-    sub.active = active
-    feed.syncActive()
-  }, [active])
-
-  const refresh = useCallback((): Promise<void> => {
-    return (feedRef.current ?? acquireRoomFeed(binding)).refresh()
-  }, [binding])
-
-  const refreshAfterChange = useCallback((): Promise<void> => {
-    return (feedRef.current ?? acquireRoomFeed(binding)).refreshAfterChange()
-  }, [binding])
+  }, [visible])
 
   const mutate = async (operation: () => Promise<unknown>, after: () => unknown = refreshAfterChange) => {
     if (busyRef.current) {return}
@@ -994,8 +715,6 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       if (alive.current) {
         setNotice('stopped')
         await refreshAfterChange()
-
-        if (alive.current) {clearStopNoticeIfIdle(feedRef.current?.state ?? null)}
       }
     } catch (e) {
       if (alive.current) {setError(e instanceof Error ? e.message : String(e))}
@@ -1053,10 +772,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
-  const avatarFor = useCallback(
-    (name: string, size: number, member?: CanonicalRoomMember) => <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />,
-    [binding.connectionId]
-  )
+  const avatarFor = (name: string, size: number, member?: CanonicalRoomMember) => <RoomBotAvatar connectionId={binding.connectionId} member={member} name={name} size={size} />
 
   // The Bots list row reads this room's live state while it is open, and forgets it once it closes.
   useEffect(() => holdCanonicalRoomLive(binding), [binding])
@@ -1138,26 +854,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     visible
   })
 
-  const historyActions = useRef({ continueDiscussion, replyTo, stop })
-  historyActions.current = { continueDiscussion, replyTo, stop }
-  const onHistoryReply = useCallback(
-    (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) =>
-      historyActions.current.replyTo(member, text, thread, author),
-    []
-  )
-  const onHistoryContinue = useCallback((discussionEventId: string) => historyActions.current.continueDiscussion(discussionEventId), [])
-  const onHistoryStop = useCallback(() => historyActions.current.stop(), [])
-  const downloads = offersGroupMethod(methods, 'groups.attachment.download')
-  const maxContinues = driver?.max_continues
-  // Keep CanonicalGroupHistory as a plain function export (tests spy on it) and memoize its element so
-  // status-only driver updates and unrelated re-renders do not re-render every message row.
-  const historyNode = useMemo(
-    () => <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={downloads} events={events} members={members} onReply={onHistoryReply}
-      pause={{ busy, maxContinues, onContinue: onHistoryContinue, onStop: onHistoryStop, stopping }} />,
-    [avatarFor, binding, busy, downloads, events, maxContinues, members, onHistoryContinue, onHistoryReply, onHistoryStop, stopping, visible]
-  )
-
-  return <RoomClockActiveContext.Provider value={active}><section className="flex h-full min-h-0" data-room-surface="" ref={roomSurface}>
+  return <section className="flex h-full min-h-0" data-room-surface="" ref={roomSurface}>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <CanonicalGroupHeader binding={binding} busy={busy} canDisband={offersGroupMethod(methods, 'groups.disband')} canRename={offersGroupMethod(methods, 'groups.rename')}
         canStop={canStopRoom} detailsOpen={detailsOpen} driver={driver} methods={methods} onBack={onBack}
@@ -1170,7 +867,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
-          {historyNode}
+          <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
+            pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
           <CanonicalGroupTyping connectionId={binding.connectionId} labels={labels} members={members} statuses={statuses} />
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)
@@ -1211,5 +909,5 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     </div>
     {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
     {memberEditor}
-  </section></RoomClockActiveContext.Provider>
+  </section>
 }

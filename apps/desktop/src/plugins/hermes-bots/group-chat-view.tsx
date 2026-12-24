@@ -120,7 +120,7 @@ import {
   updateGroupComposerDraft
 } from './group-panes'
 import type { GroupComposerDraft, GroupDraftSetter } from './group-panes'
-import { ROOM_AVATAR_SIZE, ROOM_COMPOSER_AREAS, ROOM_COMPOSER_INPUT_CLASS, RoomClockActiveContext, RoomComposer, RoomHeader, RoomMessage } from './group-room-ui'
+import { ROOM_AVATAR_SIZE, ROOM_COMPOSER_AREAS, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomHeader, RoomMessage } from './group-room-ui'
 import { groupReplyMentionTag, sendToGroupChat, stopGroupThread } from './group-rounds'
 import { clearGroupClarify, renameGroupClarify } from './group-turns'
 import { botsText, useBots } from './i18n'
@@ -1628,7 +1628,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   })
 
   return (
-    <RoomClockActiveContext.Provider value={visible}><div
+    <div
       className="relative flex h-full flex-col"
       data-preview-annotate-composer-key={composerKey}
       data-preview-annotate-destination="group"
@@ -1760,7 +1760,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         open={confirmDisband}
         title={b.group.disbandTitle}
       />
-    </div></RoomClockActiveContext.Provider>
+    </div>
   )
 }
 

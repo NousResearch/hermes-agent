@@ -196,92 +196,6 @@ export function mirrorExternalGroupWrites(
   })
 }
 
-const CANONICAL_DESKTOP_PROTOCOL = 'hermes-gateway-v1'
-
-/** True when a `session.resume` reply omitted its transcript rows (either via `messages_omitted`
- *  or an empty `messages` array paired with a positive `message_count`). */
-export function isGroupResumeMessagesOmitted(
-  state: { message_count?: number; messages?: unknown[]; messages_omitted?: boolean } | null | undefined
-): boolean {
-  const messages = Array.isArray(state?.messages) ? state.messages : []
-
-  return (
-    messages.length === 0 &&
-    (state?.messages_omitted === true || (typeof state?.message_count === 'number' && state.message_count > 0))
-  )
-}
-
-/** True when a `session.resume` reply came from the canonical gateway, whose omitted `message_count`
- *  reads SQLite's active row count directly (reliable for detecting an empty session, not as a
- *  cache version across history compression). */
-export function isCanonicalGroupResume(
-  state: { info?: { desktop_protocol?: string } } | null | undefined
-): boolean {
-  return state?.info?.desktop_protocol === CANONICAL_DESKTOP_PROTOCOL
-}
-
-interface SweepResumeSnapshot {
-  info?: { desktop_protocol?: string }
-  message_count?: number
-  messages?: GroupTranscriptRow[]
-  messages_omitted?: boolean
-  running?: boolean
-}
-
-async function sweepSingleExternalGroupWrite(
-  group: string,
-  member: GroupMember,
-  thread: string,
-  key: string,
-  stored: string
-): Promise<void> {
-  let state: SweepResumeSnapshot | null = null
-
-  try {
-    state = await requestForBot<SweepResumeSnapshot>(member, 'session.resume', {
-      omit_messages: true,
-      profile: member.name,
-      session_id: stored
-    })
-  } catch {
-    return // unreachable or gone: nothing to mirror from here
-  }
-
-  if (state?.running || ($groupChats.get()[group] || {}).sessions?.[key] !== stored) {
-    return
-  }
-
-  if (!isGroupResumeMessagesOmitted(state)) {
-    mirrorExternalGroupWrites(group, member, thread, state?.messages)
-
-    return
-  }
-
-  const canonical = isCanonicalGroupResume(state)
-  const omittedCount = typeof state?.message_count === 'number' ? state.message_count : undefined
-
-  if (canonical && omittedCount === 0) {
-    mirrorExternalGroupWrites(group, member, thread, [])
-
-    return
-  }
-
-  let full: SweepResumeSnapshot | null = null
-
-  try {
-    full = await requestForBot<SweepResumeSnapshot>(member, 'session.resume', {
-      profile: member.name,
-      session_id: stored
-    })
-  } catch {
-    return
-  }
-
-  if (!full?.running && ($groupChats.get()[group] || {}).sessions?.[key] === stored) {
-    mirrorExternalGroupWrites(group, member, thread, full?.messages)
-  }
-}
-
 /** Idle trigger: read every member session the room still shows a thread for
  *  and mirror what reached it, without the room driving anyone. Runs when the
  *  room is opened, so a Bot posting reports into its own room session between
@@ -309,7 +223,17 @@ export async function sweepExternalGroupWrites(group: string, members: GroupMemb
         continue
       }
 
-      await sweepSingleExternalGroupWrite(group, member, thread, key, stored)
+      let state: { messages?: GroupTranscriptRow[]; running?: boolean } | null = null
+
+      try {
+        state = await requestForBot(member, 'session.resume', { session_id: stored, profile: member.name })
+      } catch {
+        continue // unreachable or gone: nothing to mirror from here
+      }
+
+      if (!state?.running && ($groupChats.get()[group] || {}).sessions?.[key] === stored) {
+        mirrorExternalGroupWrites(group, member, thread, state?.messages)
+      }
     }
   }
 }

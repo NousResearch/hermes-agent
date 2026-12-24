@@ -1161,6 +1161,7 @@ Defaults to `false`. Only platforms whose adapter implements `delete_message` ho
 - [Weixin (WeChat)](weixin.md) (official plugin, installed by default)
 - [BlueBubbles Setup (iMessage)](bluebubbles.md)
 - [Photon Setup (iMessage)](photon.md)
+- [Claw Messenger (iMessage, RCS, SMS)](https://hermesagent.com/marketplace/claw-messenger) (community plugin, paid service)
 - [QQ Bot](qqbot.md) (official plugin, installed by default)
 - [Yuanbao](yuanbao.md) (Hermes Labs plugin)
 - [Microsoft Teams Setup](teams.md)

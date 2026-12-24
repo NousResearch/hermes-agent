@@ -163,6 +163,10 @@ _WS_CONTROL_DRAIN_WAIT_S = 5.0
 _WS_READER_PARK_DEADLINE_S = 60.0
 # Max seconds teardown waits after cancelling a stalled lane task.
 _WS_STALLED_DRAIN_WAIT_S = 1.0
+# What opening a chat needs from its compressing session: an attach and two snapshots, no change. They
+# may overtake the running summary (minutes), or a user who leaves the chat and comes back finds it
+# refusing to open; behind any other queued frame they keep their place.
+_WS_COMPRESS_OVERTAKERS = frozenset({"session.resume", "session.control.read", "approval.pending"})
 # A shared socket's frame naming a profile hot-serve is still starting (a chat opened on a profile
 # created a moment ago) waits for that start in a lane of its own: on the serial lane every later
 # control on the socket, other profiles' prompts and interrupts included, would queue behind it.
@@ -702,7 +706,7 @@ class _WSDispatchLanes:
         finally:
             del self.compressing[sid]  # no await since the last pop: a later frame takes the serial lane
 
-    async def _hold_for_compress(self, req: Any) -> bool:
+    async def _hold_for_compress(self, req: Any, method: Any) -> bool:
         """Start a session's compress lane, or queue *req* on the one its session has. The key is the
         frame's ``session_id``; another id of the same conversation is fenced by the mutation itself."""
         sid, starts = self._params(req).get("session_id"), _starts_compress(req)
@@ -710,6 +714,8 @@ class _WSDispatchLanes:
             return False
         frames = self.compressing.get(sid)
         if frames is None and not starts:
+            return False
+        if method in _WS_COMPRESS_OVERTAKERS and frames and len(frames) == 1 and _starts_compress(frames[0]):
             return False
         await self.bounded_park(self.held_room.acquire(), "held_room.acquire")
         frames = self.compressing.get(sid)  # read again: the lane may have drained while we waited
@@ -834,7 +840,7 @@ class _WSDispatchLanes:
                 # In order instead: a read for a profile still starting waits in that start's held
                 # lane like every frame naming it; a cold session's first read adopts in order.
                 self.read_admission.release()
-            if await self._hold_for_profile_start(req) or await self._hold_for_compress(req):
+            if await self._hold_for_profile_start(req) or await self._hold_for_compress(req, req_method):
                 continue
             self.active_serial_req = (req_id, req_method)
             try:

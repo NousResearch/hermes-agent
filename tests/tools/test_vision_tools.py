@@ -17,6 +17,7 @@ from tools.vision_tools import (
     _determine_mime_type,
     _image_to_base64_data_url,
     _resize_image_for_vision,
+    _run_analysis,
     _image_exceeds_dimension,
     _EMBED_MAX_DIMENSION,
     _is_image_size_error,
@@ -165,6 +166,22 @@ class TestHandleVisionAnalyze:
         assert await resolve(
             config={"auxiliary": {"vision": {}}}, env_model="fallback-model",
         ) == "fallback-model"
+
+
+@pytest.mark.asyncio
+async def test_vision_analysis_keeps_input_out_of_routine_logs(caplog):
+    source = "https://example.com/image.png?token=synthetic-media-token"
+    prompt = "Synthetic private prompt"
+    stage = AsyncMock(return_value=("analysis", None))
+
+    with caplog.at_level(logging.INFO, logger="tools.vision_tools"):
+        result = json.loads(await _run_analysis("image", source, prompt, None, stage))
+
+    assert result["analysis"] == "analysis"
+    assert stage.await_args.args[0] == prompt
+    assert "Analyzing image" in caplog.text
+    assert "synthetic-media-token" not in caplog.text
+    assert prompt not in caplog.text
 
 
 # ---------------------------------------------------------------------------

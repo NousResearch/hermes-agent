@@ -51,7 +51,14 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
-import { $panesWithCloser, paneCloser, paneOpener, registerPaneCloser, registerPaneOpener } from './pane-handlers'
+import {
+  $panesWithCloser,
+  noteTabPaneClosed,
+  paneCloser,
+  paneOpener,
+  registerPaneCloser,
+  registerPaneOpener
+} from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
@@ -664,22 +671,15 @@ export function reloadTreePane(paneId: string): void {
 }
 
 /** Close a tab the way its kind expects: a tool panel leaves the strip (and
- *  syncs its toggle), everything else routes through its owning Close. */
+ *  syncs its toggle), everything else routes through its owning Close. ⌘⇧T hears it first. */
 export function closeTabPane(paneId: string) {
-  if (isCollapsePane(paneId)) {
-    closeToolPane(paneId)
-  } else {
-    closeTreePane(paneId)
-  }
+  noteTabPaneClosed(paneId)
+  isCollapsePane(paneId) ? closeToolPane(paneId) : closeTreePane(paneId)
 }
 
-export function closeOtherTreeTabs(paneId: string): void {
-  closeableTreeSiblings(paneId).others.forEach(closeTabPane)
-}
+export const closeOtherTreeTabs = (paneId: string): void => closeableTreeSiblings(paneId).others.forEach(closeTabPane)
 
-export function closeTreeTabsToRight(paneId: string): void {
-  closeableTreeSiblings(paneId).right.forEach(closeTabPane)
-}
+export const closeTreeTabsToRight = (paneId: string): void => closeableTreeSiblings(paneId).right.forEach(closeTabPane)
 
 /** Close every closeable tab in `paneId`'s strip (the uncloseable workspace stays). */
 export function closeAllTreeTabs(paneId: string): void {

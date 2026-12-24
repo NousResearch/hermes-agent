@@ -431,12 +431,16 @@ def real_profile_choice() -> RealProfileChoice:
 
 def real_profile_settings() -> dict:
     """The ``browser:`` config section, or ``RealProfileSettingsUnreadable``."""
-    from browser.session_cloud import browser_section
+    from hermes_cli.config_effective import load_user_config_effective
     try:
-        return browser_section()
+        # Recovery to an empty config would turn a parse failure into a request to delete the copies.
+        section = load_user_config_effective(fail_closed=True).get("browser", {})
+        if not isinstance(section, dict):
+            raise TypeError("browser is not a mapping")
+        return section
     except Exception as e:  # health: allow BLE001 -- whatever the loader raised, the choice is unknown; re-raised as that
         raise RealProfileSettingsUnreadable(
-            f"the browser settings in config.yaml could not be read ({e}), so the chosen profile is unknown. "
+            "the browser settings in config.yaml could not be read, so the chosen profile is unknown. "
             "Retry, or fix the file.") from e
 
 

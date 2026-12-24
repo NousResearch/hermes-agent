@@ -107,7 +107,7 @@ class TestResolveRealProfileBrowser:
     def test_case_and_whitespace_tolerant(self, bc, tmp_path, monkeypatch):
         """A hand-edited config.yaml ('  Brave ') resolves like the canonical key."""
         _make_user_data_dir(tmp_path / "brave-data")
-        monkeypatch.setattr("browser.session_cloud.browser_section", lambda: {"real_profile_browser": "  Brave "})
+        monkeypatch.setattr(bc, "real_profile_settings", lambda: {"real_profile_browser": "  Brave "})
         monkeypatch.setattr(bc, "real_profile_data_dir",
                             lambda browser, system=None: str(tmp_path / "brave-data"))
         monkeypatch.setattr(bc, "chromium_executable", lambda browser, system=None: "/usr/bin/x")
@@ -558,7 +558,7 @@ class TestRunningBrowserFollowsTheChoice:
     def test_browser_and_profile_come_from_one_read_of_the_config(self, bc, monkeypatch):
         saves = iter([{"real_profile_browser": "chrome", "real_profile_pin": "Profile 2"},
                       {"real_profile_browser": "brave", "real_profile_pin": ""}])
-        monkeypatch.setattr("browser.session_cloud.browser_section", lambda: next(saves))
+        monkeypatch.setattr(bc, "real_profile_settings", lambda: next(saves))
         assert bc.real_profile_choice() == ("chrome", "Profile 2")
 
     @pytest.mark.parametrize("before,saved", [({}, "Profile 2"), ({"real_profile_pin": "Profile 2"}, "")])
@@ -616,14 +616,25 @@ class TestRunningBrowserFollowsTheChoice:
         env.choose(real_profile_pin="Default")
         assert session._choice_changed(info)
 
+    def test_broken_yaml_keeps_the_existing_copy(self, env):
+        copy = env.store / "chrome" / "Default"
+        copy.mkdir(parents=True)
+        (copy / "site-data").write_text("kept")
+        (env.store.parent / "config.yaml").write_text("browser: [")
+
+        url, error = env.rp.real_profile_cdp()
+
+        assert (copy / "site-data").is_file()
+        assert url is None and error and "could not be read" in error
+
     def test_settings_that_cannot_be_read_never_mean_the_default_profile(self, env, bc, monkeypatch):
         env.choose(real_profile_pin="Profile 2")
 
-        def unreadable():
+        def unreadable(**kwargs):
             raise OSError("stat failed")
 
         monkeypatch.setattr("browser.session_cloud.use_real_profile", lambda: True)
-        monkeypatch.setattr("browser.session_cloud.browser_section", unreadable)
+        monkeypatch.setattr("hermes_cli.config_effective.load_user_config_effective", unreadable)
         cdp_url, err = env.rp.real_profile_cdp()
         assert cdp_url is None and "could not be read" in err and not env.launches
         info = bc.list_real_profile_candidates(system="Linux")

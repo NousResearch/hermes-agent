@@ -145,7 +145,20 @@ def _lineage_display_rows(db, lineage, *, users_only=False, members=None):
     shown = (_in_one_read(db, partial(_lineage_user_rows, lineage)) if users_only
              else _display_set(db, _lineage_rows_sql(_DEDUPE_COLUMNS, lineage, _DISPLAY_ACTIVE_CLAUSE), lineage))
     rows = _dedupe_display_generations(db, shown, drop_removed=True, first_ids=first_ids, members=members)
+    if members is not None:
+        _add_linked_originals(shown, members)
     return [(row, first_ids.get(row["id"], row["id"])) for row in rows]
+
+
+def _add_linked_originals(rows, members):
+    """An archived original whose copy lost its uid points forward at that copy (``display_order`` > its id). The
+    dedupe skips it without a member entry, but it is still a copy of that message. Newest first, for chains."""
+    folded = {row_id: ids for ids in members.values() for row_id in ids}
+    for row in reversed(rows):
+        copy = row["display_order"] or 0
+        if row["compacted"] and not row["active"] and copy > row["id"] and copy in folded and row["id"] not in folded:
+            folded[copy].append(row["id"])
+            folded[row["id"]] = folded[copy]
 
 
 def _lineage_user_rows(lineage, conn):

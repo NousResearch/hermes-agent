@@ -8,13 +8,6 @@ Usage:
     hermes <cmd> --help        # Per-command help
 """
 
-# Loading the CLI's modules runs ~25 collections (~7 ms) that find next to no garbage, so
-# collection stays off until the end of this module.
-import gc
-
-_GC_WAS_ENABLED = gc.isenabled()
-gc.disable()
-
 # hermes_bootstrap must be the very first Hermes import — it sets up UTF-8 stdio on
 # Windows (no-op on POSIX). Guarded: after a ``git pull`` / interrupted
 # ``hermes update`` the editable install's ``.pth`` may not list it yet; crashing
@@ -34,6 +27,13 @@ from hermes_cli import _early_recovery as _early_recovery_mod
 
 if _early_recovery_mod.restore_interrupted_pull():
     _early_recovery_mod.relaunch_after_restore()
+
+# Loading the CLI's modules runs ~25 collections (~7 ms) that find next to no garbage, so
+# collection stays off until the end of this module.
+import gc
+
+_GC_WAS_ENABLED = gc.isenabled()
+gc.disable()
 
 # Windows: neutralize CPython's ``platform._syscmd_ver`` before anything else
 # imports — it shells out ``cmd /c ver`` and flashes a console when this

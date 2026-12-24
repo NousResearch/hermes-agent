@@ -112,6 +112,20 @@ def _long_session(db, n=80):
     return seed_messages(db, "long", *rows)
 
 
+def test_read_legacy_store_without_transcript_revision(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as db:
+        ids = _long_session(db, 40)
+    with sqlite3.connect(tmp_path / "state.db") as conn:
+        conn.execute("DROP TRIGGER IF EXISTS messages_transcript_revision_update")
+        conn.execute("DROP TRIGGER IF EXISTS messages_display_revision_update")
+        conn.execute("ALTER TABLE sessions DROP COLUMN transcript_revision")
+    with open_persistence_reader(tmp_path) as reader:
+        out = json.loads(session_search(session_id="long", persistence=reader))
+    assert out["success"], out
+    assert out["message_count"] == 40
+    assert [m["id"] for m in out["messages"]] == ids[:20] + ids[-10:]
+
+
 def test_truncated_read_loads_only_the_rows_it_returns(tmp_path):
     with open_persistence(profile_scope(home=tmp_path), eager=True) as db:
         ids = _long_session(db)

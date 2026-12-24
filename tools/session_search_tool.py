@@ -888,8 +888,10 @@ def _read_ends(persistence, session_id: str, head: int, tail: int) -> tuple[tupl
             if len(first) <= fits:
                 return first, len(first)
             last = messages.read_transcript(session_id, TranscriptRead(latest=True, limit=tail))
-            total = messages.conversation_revision(session_id).active_count
-            if consistent():
+            # A read-only profile may predate transcript_revision. Its transcript is still readable.
+            total = _quiet(lambda: messages.conversation_revision(session_id).active_count, None,
+                           "session count unavailable for %s; reading whole transcript", session_id)
+            if total is not None and consistent():
                 return first[:head] + last, total
     rows = messages.read_transcript(session_id)
     return (rows[:head] + rows[-tail:] if len(rows) > fits else rows), len(rows)

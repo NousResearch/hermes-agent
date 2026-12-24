@@ -9,7 +9,9 @@ import {
   caretRevealScrollTop,
   composerPlainText,
   deleteSelectionInEditor,
+  editorUsesBlockLineBreaks,
   insertComposerContentsAtCaret,
+  insertLineBreakAtCaret,
   normalizeComposerEditorDom,
   placeCaretAtOffset,
   placeCaretEnd,
@@ -624,5 +626,127 @@ describe('caret reveal after programmatic inserts', () => {
 
     expect(editor.scrollTop).toBe(220)
     expect(composerPlainText(editor)).toContain('said 29')
+  })
+})
+
+describe('WebKit line breaks — Safari stores Shift+Enter as a block', () => {
+  // Chromium stores a line break as the inline <br> the editor is modelled on; WebKit
+  // stores a block, which the cleanup reads as Chromium's junk (#152086). On WebKit the
+  // editor inserts the break itself. navigator.vendor is the engine signal; jsdom ships
+  // Safari's, so each test pins it.
+  const originalVendor = Object.getOwnPropertyDescriptor(window.navigator, 'vendor')
+  const vendor = (value: string) => {
+    Object.defineProperty(window.navigator, 'vendor', { configurable: true, value })
+  }
+
+  function editorWith(html: string): HTMLElement {
+    const editor = document.createElement('div')
+
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.contentEditable = 'true'
+    editor.innerHTML = html
+    document.body.append(editor)
+
+    return editor
+  }
+
+  function caretIsAt(node: Node, offset: number): boolean {
+    const selection = window.getSelection()!
+
+    return selection.isCollapsed && selection.anchorNode === node && selection.anchorOffset === offset
+  }
+
+  afterEach(() => {
+    document.body.replaceChildren()
+
+    if (originalVendor) {
+      Object.defineProperty(window.navigator, 'vendor', originalVendor)
+    } else {
+      delete (window.navigator as { vendor?: string }).vendor
+    }
+  })
+
+  it('recognises WebKit by its vendor string alone', () => {
+    vendor('Apple Computer, Inc.')
+    expect(editorUsesBlockLineBreaks()).toBe(true)
+
+    vendor('Google LLC')
+    expect(editorUsesBlockLineBreaks()).toBe(false)
+  })
+
+  it('ends a line with a pair of breaks, the caret between them', () => {
+    // WebKit paints nothing for a lone trailing <br> and pulls the caret back in front of
+    // it; the second break is the placeholder its own editing leaves, and draws no line.
+    const editor = editorWith('Test')
+
+    placeCaretAtEnd(editor)
+    insertLineBreakAtCaret(editor)
+
+    expect(editor.innerHTML).toBe('Test<br><br>')
+    expect(composerPlainText(editor)).toBe('Test\n\n')
+    expect(caretIsAt(editor, 2)).toBe(true)
+  })
+
+  it('breaks mid-text without touching the rest of the line', () => {
+    const editor = editorWith('abc ceci')
+    const text = editor.firstChild as Text
+    const selection = window.getSelection()!
+
+    selection.setBaseAndExtent(text, 4, text, 4)
+    insertLineBreakAtCaret(editor)
+
+    expect(editor.innerHTML).toBe('abc <br>ceci')
+    expect(composerPlainText(editor)).toBe('abc \nceci')
+    expect(caretIsAt(editor, 2)).toBe(true)
+  })
+
+  it('replaces the selected text, then breaks at the end', () => {
+    const editor = editorWith('abc ceci')
+    const text = editor.firstChild as Text
+    const selection = window.getSelection()!
+
+    selection.setBaseAndExtent(text, 4, text, 8)
+    insertLineBreakAtCaret(editor)
+
+    expect(editor.innerHTML).toBe('abc <br><br>')
+    expect(composerPlainText(editor)).toBe('abc \n\n')
+    expect(caretIsAt(editor, 2)).toBe(true)
+  })
+
+  it('with a lone trailing <br>, adds one break in front and parks the caret between the two', () => {
+    const editor = editorWith('Test<br>')
+    const text = editor.firstChild as Text
+    const selection = window.getSelection()!
+
+    selection.setBaseAndExtent(text, 4, text, 4)
+    insertLineBreakAtCaret(editor)
+
+    expect(editor.innerHTML).toBe('Test<br><br>')
+    expect(composerPlainText(editor)).toBe('Test\n\n')
+    expect(caretIsAt(editor, 2)).toBe(true)
+  })
+
+  it('with the caret after a lone trailing <br>, adds the break behind it', () => {
+    const editor = editorWith('Test<br>')
+    const selection = window.getSelection()!
+
+    selection.setBaseAndExtent(editor, 2, editor, 2)
+    insertLineBreakAtCaret(editor)
+
+    expect(editor.innerHTML).toBe('Test<br><br>')
+    expect(composerPlainText(editor)).toBe('Test\n\n')
+    expect(caretIsAt(editor, 2)).toBe(true)
+  })
+
+  it('leaves a break inside the text alone when the caret sits before a trailing one', () => {
+    const editor = editorWith('ab c<br>')
+    const text = editor.firstChild as Text
+    const selection = window.getSelection()!
+
+    selection.setBaseAndExtent(text, 2, text, 2)
+    insertLineBreakAtCaret(editor)
+
+    expect(editor.innerHTML).toBe('ab<br> c<br>')
+    expect(composerPlainText(editor)).toBe('ab\n c\n')
   })
 })

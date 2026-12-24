@@ -708,7 +708,9 @@ def _maybe_unescape_new_string(new_string: str, content: str, matches: list[Span
     if "\\r\n" in old_string and all("\\r\n" not in content[a:b] and "\r\n" in content[a:b] for a, b in matches):
         new_string = new_string.replace("\\r\n", "\r\n")
     for literal, control, typed in _UNESCAPABLE:
-        if (literal in new_string and any(typed.search(content[start:end]) for start, end in matches)
+        # A trimmed span can stop between CR and LF. Allow lookahead but never count the next character.
+        if (literal in new_string and any((hit := typed.search(content, start, end + 1)) and hit.start() < end
+                                         for start, end in matches)
                 and (literal in old_string or typed.search(old_string))):
             new_string = new_string.replace(literal, control)
     return new_string

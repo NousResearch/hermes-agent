@@ -900,6 +900,8 @@ def test_lf_copy_does_not_hide_crlf_copy():
 
 @pytest.mark.parametrize(("content", "old", "new", "expected"), [
     ("folder=C:\\reports\r\n", "folder=C:\\reports\n", "folder=D:\\reports\n", "folder=D:\\reports\r\n"),
+    ("first  \r\nfolder=C:\\reports\r\n", "first\nfolder=C:\\reports", "first\nfolder=D:\\reports",
+     "first\r\nfolder=D:\\reports\r\n"),
     ("if ready:\r\n    send()\r\n\r\nfinish()\r\n", "send()\n", "prepare()\nsend()\n",
      "if ready:\r\n    prepare()\r\n    send()\r\n\r\nfinish()\r\n"),
     ("total = 1  \r\nshow()\r\nsubtotal = 1\r\nshow()\r\n", "total = 1\nshow()", "total = 2\nshow()",

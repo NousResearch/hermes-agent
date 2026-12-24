@@ -1657,7 +1657,10 @@ export const jaOverrides = {
       searching: '検索中…',
       noResults: '一致するスキルがハブにありません。',
       installed: 'インストール済み',
-      installStarted: name => `「${name}」をインストール中…`
+      installStarted: name => `「${name}」をインストール中…`,
+      uninstallConfirmTitle: name => `「${name}」を削除しますか？`,
+      uninstallConfirmBody: name => `「${name}」をこのエージェントからアンインストールします。後でスキルハブから再インストールできます。`,
+      updateSkillStarted: name => `「${name}」を更新中…`
     },
     tabSkills: 'スキル',
     tabToolsets: 'ツールセット',

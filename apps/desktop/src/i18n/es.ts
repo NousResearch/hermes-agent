@@ -2869,6 +2869,10 @@ export const esOverrides = {
       noFindings: 'No se encontraron hallazgos de seguridad.',
       installStarted: name => `Instalando ${name}…`,
       uninstallStarted: name => `Desinstalando ${name}…`,
+      uninstallConfirmTitle: name => `¿Quitar ${name}?`,
+      uninstallConfirmBody: name =>
+        `${name} se desinstalará de este perfil. Puedes volver a instalarlo desde el hub de skills más tarde.`,
+      updateSkillStarted: name => `Actualizando ${name}…`,
       updateStarted: 'Actualizando las skills instaladas…',
       actionFailed: 'Falló la acción de la skill',
       installBlockedTitle: (name: string) => `No se pudo instalar ${name}`,

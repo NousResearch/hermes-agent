@@ -2435,6 +2435,10 @@ export const zhOverrides = {
       noFindings: '无安全发现。',
       installStarted: name => `正在安装 ${name}…`,
       uninstallStarted: name => `正在卸载 ${name}…`,
+      uninstallConfirmTitle: name => `移除 ${name}？`,
+      uninstallConfirmBody: name =>
+        `${name} 将从此配置文件中卸载。之后可从技能中心重新安装。`,
+      updateSkillStarted: name => `正在更新 ${name}…`,
       updateStarted: '正在更新已安装技能…',
       actionFailed: '技能操作失败',
       actionLog: '操作日志',

@@ -396,7 +396,7 @@ function ScopedSkillsTab({
             </span>
           )
         }}
-        renderInstalledDetail={(skill, inDialog) => {
+        renderInstalledDetail={(skill, inDialog, updateAvailable) => {
           const editing = skillEditor?.name === skill.name
 
           const inlineEditor =
@@ -431,6 +431,7 @@ function ScopedSkillsTab({
                 onEdit={() => void openSkillEditor(skill.name, Boolean(inDialog))}
                 profile={profile}
                 skill={skill}
+                updateAvailable={updateAvailable}
               />
               <p className="text-xs text-(--ui-text-tertiary)">{t.skills.changesApplyNewSessions}</p>
             </>

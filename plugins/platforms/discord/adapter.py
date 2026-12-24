@@ -3880,7 +3880,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         )
         async def slash_thread(
             interaction: discord.Interaction, name: str, message: str = "",
-            auto_archive_duration: int = 1440,
+            auto_archive_duration: Optional[int] = None,
         ):
             # defer() happens inside the handler *after* the auth gate.
             await self._handle_thread_create_slash(interaction, name, message, auto_archive_duration)
@@ -4165,7 +4165,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _handle_thread_create_slash(
         self, interaction: discord.Interaction, name: str, message: str = "",
-        auto_archive_duration: int = 1440,
+        auto_archive_duration: Optional[int] = None,
     ) -> None:
         """Create a Discord thread from a slash command and start a session in it."""
         if not await self._check_slash_authorization(interaction, "/thread"):
@@ -4695,13 +4695,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _create_thread(
         self, interaction: discord.Interaction, *, name: str, message: str = "",
-        auto_archive_duration: int = 1440,
+        auto_archive_duration: Optional[int] = None,
     ) -> dict[str, Any]:
-        """Create a thread in the current channel; falls back to seed message + create_thread on rejection (e.g. permissions)."""
+        """Create a thread in the current channel; falls back to seed message + create_thread on rejection (e.g. permissions).
+        ``auto_archive_duration`` is sent only when chosen: discord.py fills in the channel's own default."""
         name = (name or "").strip()
         if not name:
             return {"error": t("platform.discord.command.thread.error_name_required")}
-        if auto_archive_duration not in VALID_THREAD_AUTO_ARCHIVE_MINUTES:
+        if auto_archive_duration is not None and auto_archive_duration not in VALID_THREAD_AUTO_ARCHIVE_MINUTES:
             allowed = ", ".join(str(v) for v in sorted(VALID_THREAD_AUTO_ARCHIVE_MINUTES))
             return {"error": t("platform.discord.command.thread.error_invalid_archive", allowed=allowed)}
         channel = await self._resolve_interaction_channel(interaction)
@@ -4715,10 +4716,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         display_name = getattr(getattr(interaction, "user", None), "display_name", None) or "unknown user"
         reason = f"Requested by {display_name} via /thread"
         starter_message = (message or "").strip()
+        chosen = {} if auto_archive_duration is None else {"auto_archive_duration": auto_archive_duration}
         try:
-            thread = await parent_channel.create_thread(
-                name=name, auto_archive_duration=auto_archive_duration, reason=reason,
-            )
+            thread = await parent_channel.create_thread(name=name, reason=reason, **chosen)
             if starter_message:
                 await thread.send(starter_message)
             return self._thread_created(thread, name)
@@ -4726,9 +4726,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             try:
                 seed_content = starter_message or t("platform.discord.thread.seed_message", name=name)
                 seed_msg = await parent_channel.send(seed_content)
-                thread = await seed_msg.create_thread(
-                    name=name, auto_archive_duration=auto_archive_duration, reason=reason,
-                )
+                thread = await seed_msg.create_thread(name=name, reason=reason, **chosen)
                 return self._thread_created(thread, name)
             except Exception as fallback_error:
                 return {
@@ -4779,7 +4777,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         Primary path and seed-message fallback each retry once after a short backoff (transient errors).
 
         ``Cannot connect to host discord.com:443``) don't immediately burn through to the caller's failure
-        path (#20243).
+        path (#20243). No ``auto_archive_duration``: discord.py then sends the channel's own default.
         """
         thread_name = self._derive_auto_thread_name(message.content or "")
         display_name = getattr(getattr(message, "author", None), "display_name", None) or "unknown user"
@@ -4788,13 +4786,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         last_fallback_error: Exception | None = None
         for attempt in range(2):
             try:
-                thread = await message.create_thread(name=thread_name, auto_archive_duration=1440)
+                thread = await message.create_thread(name=thread_name)
                 return self._stamp_auto_thread_name(thread, thread_name)
             except Exception as direct_error:
                 last_direct_error = direct_error
                 try:
                     seed_msg = await message.channel.send(t("platform.discord.thread.seed_message", name=thread_name))
-                    thread = await seed_msg.create_thread(name=thread_name, auto_archive_duration=1440, reason=reason)
+                    thread = await seed_msg.create_thread(name=thread_name, reason=reason)
                     return self._stamp_auto_thread_name(thread, thread_name)
                 except Exception as fallback_error:
                     last_fallback_error = fallback_error
@@ -4863,7 +4861,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
         """Create a handoff thread under a text channel; thread id or ``None`` (DMs/voice/threads can't host one).
-        Seed-message fallback; text channels ask for public_thread (discord.py makes message-less ones private)."""
+        Seed-message fallback; text channels ask for public_thread (discord.py makes message-less ones private).
+        No ``auto_archive_duration``: discord.py then sends the channel's own default."""
         if not self._client or not DISCORD_AVAILABLE:
             return None
         try:
@@ -4891,7 +4890,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         try:
             if getattr(parent, "create_thread", None) is not None:
                 public = {} if self._is_forum_parent(parent) else {"type": discord.ChannelType.public_thread}
-                thread = await parent.create_thread(name=thread_name, auto_archive_duration=1440, reason=reason, **public)
+                thread = await parent.create_thread(name=thread_name, reason=reason, **public)
                 return str(thread.id)
         except Exception as direct_error:
             logger.debug(
@@ -4903,9 +4902,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if send is None:
                 return None
             seed_msg = await send(t("platform.discord.thread.handoff_seed", name=thread_name))
-            thread = await seed_msg.create_thread(
-                name=thread_name, auto_archive_duration=1440, reason=reason,
-            )
+            thread = await seed_msg.create_thread(name=thread_name, reason=reason)
             return str(thread.id)
         except Exception as fallback_error:
             logger.warning(

@@ -471,6 +471,8 @@ When enabled, every `@mention` in a regular text channel automatically creates a
 
 Messages sent in existing threads or DMs are unaffected by this setting. Channels listed in `discord.no_thread_channels`, and channels listed in `discord.free_response_channels` unless [`discord.free_response_auto_thread`](#discordfree_response_auto_thread) is `true`, also bypass auto-threading and get inline replies instead.
 
+Auto-threads, handoff threads and `/thread` without an `auto_archive_duration` use the parent channel's **Hide After Inactivity** setting from Discord's channel settings, or 24 hours when the channel has none.
+
 #### `discord.reactions`
 
 **Type:** boolean — **Default:** `true`

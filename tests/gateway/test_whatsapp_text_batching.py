@@ -79,20 +79,20 @@ def test_shared_group_senders_get_separate_batches_same_sender_coalesces():
 
 def test_poll_votes_dispatch_alone_while_texts_coalesce():
     """A merged event keeps only the first event's metadata, so a vote merged into another vote or
-    a text would lose which poll it answers."""
+    a text would lose which poll it answers. Votes on one poll can share the bridge's message ID."""
     async def run():
         adapter = _make_adapter(text_batch_delay_seconds=0.05)
         adapter.handle_message = AsyncMock()
 
-        def vote(poll_id, option, at):
+        def vote(poll_id, option):
             event = _event(option)
-            event.message_id = f"{poll_id}:update:{at}"
+            event.message_id = f"{poll_id}:update:1"
             event.metadata = {"whatsapp_native_type": "pollUpdateMessage",
                               "whatsapp_native": {"pollUpdate": {"pollId": poll_id, "selectedOptions": [option]}}}
             return event
 
-        for event in (_event("part one"), vote("POLL-A", "Yes", 1), vote("POLL-B", "Yes", 1),
-                      vote("POLL-A", "No", 2), _event("part two")):
+        for event in (_event("part one"), vote("POLL-A", "Yes"), vote("POLL-B", "Yes"),
+                      vote("POLL-A", "No"), _event("part two")):
             adapter._enqueue_text_event(event)
         await async_wait_until(lambda: not adapter._pending_text_batches and not adapter._pending_text_batch_tasks,
                                what="text batches flushed")

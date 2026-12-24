@@ -1431,7 +1431,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         the one place that says which poll was voted on."""
         key = super()._text_batch_key(event)
         if event.metadata.get("whatsapp_native_type") == "pollUpdateMessage":
-            return f"{key}:vote:{event.message_id}"
+            # Not ``message_id``: the bridge stamps it from its clock, so votes it handles in one
+            # loop can share it. The pending map holds the event, so its ``id`` stays unique there.
+            return f"{key}:vote:{id(event)}"
         return key
 
     def _may_transcribe_at_gate(self, data: dict[str, Any]) -> bool:

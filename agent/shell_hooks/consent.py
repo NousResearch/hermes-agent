@@ -8,7 +8,6 @@ import hashlib
 import json
 import logging
 import os
-import shutil
 import sys
 import threading
 from contextlib import ExitStack, contextmanager, suppress
@@ -24,6 +23,7 @@ except ImportError:  # pragma: no cover
     fcntl = None  # type: ignore[assignment]
 
 from hermes_constants import get_hermes_home
+from hermes_platform.resolver import locate_command
 from utils import atomic_json_write
 
 from agent.shell_hooks.spec import ShellHookSpec
@@ -239,7 +239,8 @@ def script_content_hash(command: str) -> Optional[str]:
     if not os.path.isfile(expanded) and os.sep not in path and "/" not in path:
         with suppress(ValueError):
             argv = split_command_line(command)
-            expanded = (shutil.which(path) or expanded) if argv and argv[0] == path else expanded
+            if argv and argv[0] == path and (found := locate_command(path).command):
+                expanded = found[0]
     try:
         with open(expanded, "rb") as fh:
             return hashlib.sha256(fh.read()).hexdigest()

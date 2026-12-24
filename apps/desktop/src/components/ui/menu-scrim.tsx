@@ -22,8 +22,88 @@ const ARIA_HIDDEN_MARKER = 'data-hermes-aria-hidden'
 const dragLockCounts = new WeakMap<Document, number>()
 const ariaHiddenCounts = new WeakMap<Element, number>()
 const ariaHiddenOriginals = new WeakMap<Element, string | null>()
+const pendingAriaHiddenRestores = new WeakMap<Element, { observer: MutationObserver; original: string | null }>()
 const activeScrimFocusStack: HTMLElement[] = []
 let reclaimSuspendedUntilMicrotask = false
+let isReclaimingFocus = false
+
+export interface ScrimSession {
+  isClosed: () => boolean
+  markClosed: () => void
+  markOpen: () => void
+  register: (callbacks: { reacquire?: () => void; release: () => void }) => () => void
+}
+
+export const ScrimSessionContext = React.createContext<ScrimSession | null>(null)
+
+function createScrimSession(): ScrimSession {
+  let closed = false
+  const listeners = new Set<{ reacquire?: () => void; release: () => void }>()
+
+  return {
+    isClosed: () => closed,
+    markClosed: () => {
+      if (closed) {
+        return
+      }
+
+      closed = true
+      suspendScrimFocusReclaim()
+
+      for (const listener of listeners) {
+        listener.release()
+      }
+    },
+    markOpen: () => {
+      if (!closed) {
+        return
+      }
+
+      closed = false
+
+      for (const listener of listeners) {
+        listener.reacquire?.()
+      }
+    },
+    register: callbacks => {
+      listeners.add(callbacks)
+
+      return () => {
+        listeners.delete(callbacks)
+      }
+    }
+  }
+}
+
+/** Coordinates synchronous teardown between a scrim-backed menu root/item
+ *  (e.g. inside `onSelect` before Radix's `flushSync` commits a newly opened
+ *  modal dialog or inline rename input) and its content hooks. */
+export function useScrimSession(): ScrimSession {
+  const [session] = React.useState(createScrimSession)
+
+  return session
+}
+
+/** Wraps a menu item's `onSelect` handler so the owning scrim session releases
+ *  `aria-hidden` and pauses focus reclaim *before* `onSelect` runs (and
+ *  re-acquires if `event.defaultPrevented` keeps the menu open). */
+export function wrapScrimMenuSelect<T extends { defaultPrevented: boolean }>(
+  session: ScrimSession | null,
+  onSelect: ((event: T) => void) | undefined
+): ((event: T) => void) | undefined {
+  if (!session) {
+    return onSelect
+  }
+
+  return event => {
+    session.markClosed()
+    onSelect?.(event)
+
+    if (event.defaultPrevented) {
+      session.markOpen()
+    }
+  }
+}
 
 /** Briefly pauses `useReclaimScrimFocus` across the current synchronous turn
  *  (e.g. inside `onOpenChange(false)` before `releaseTypingFocus()` hands focus
@@ -53,7 +133,7 @@ function isSiblingMenuOrGuard(element: Element): boolean {
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 const ALLOWED_NESTED_LAYER_SELECTOR =
-  '[data-radix-popper-content-wrapper], [data-radix-menu-content], [role="dialog"], [role="alertdialog"]'
+  '[data-radix-popper-content-wrapper], [data-radix-menu-content], [role="dialog"], [role="alertdialog"], [data-slot="dialog-content"], [data-slot="alert-dialog-content"], [data-slot="sheet-content"]'
 
 /** True when a native Radix modal `Dialog` or `Sheet` currently holds `body`
  *  scroll-lock or `pointer-events: none`. Scrim-backed overlays opened above an
@@ -153,6 +233,43 @@ function collectKeepSets(body: HTMLElement, contentNode: HTMLElement) {
   return { ancestors, keep }
 }
 
+function restoreAriaHiddenValue(node: Element, original: string | null) {
+  if (original === null) {
+    node.removeAttribute('aria-hidden')
+  } else {
+    node.setAttribute('aria-hidden', original)
+  }
+}
+
+function deferAriaHiddenRestoreUntilRadixReleases(node: Element, original: string | null) {
+  const existing = pendingAriaHiddenRestores.get(node)
+
+  if (existing) {
+    existing.observer.disconnect()
+  }
+
+  if (typeof MutationObserver !== 'function') {
+    restoreAriaHiddenValue(node, original)
+
+    return
+  }
+
+  const observer = new MutationObserver(() => {
+    if (node.hasAttribute('data-aria-hidden')) {
+      return
+    }
+
+    observer.disconnect()
+    pendingAriaHiddenRestores.delete(node)
+
+    if ((ariaHiddenCounts.get(node) ?? 0) === 0) {
+      restoreAriaHiddenValue(node, original)
+    }
+  })
+  pendingAriaHiddenRestores.set(node, { observer, original })
+  observer.observe(node, { attributeFilter: ['data-aria-hidden'], attributes: true })
+}
+
 function releaseHiddenNodes(nodes: Element[]) {
   for (const node of nodes) {
     const next = (ariaHiddenCounts.get(node) ?? 1) - 1
@@ -168,11 +285,12 @@ function releaseHiddenNodes(nodes: Element[]) {
     node.removeAttribute(ARIA_HIDDEN_MARKER)
 
     if (!node.hasAttribute('data-aria-hidden')) {
-      if (original === null) {
-        node.removeAttribute('aria-hidden')
-      } else {
-        node.setAttribute('aria-hidden', original)
-      }
+      restoreAriaHiddenValue(node, original)
+    } else {
+      // Radix's `aria-hidden` package treats elements already carrying
+      // `aria-hidden="true"` as uncontrolled and only strips `data-aria-hidden`
+      // on dialog close. Wait until Radix drops `data-aria-hidden`, then restore.
+      deferAriaHiddenRestoreUntilRadixReleases(node, original)
     }
   }
 }
@@ -204,11 +322,20 @@ function hideSiblingsFromAssistiveTech(contentNode: HTMLElement): () => void {
       const count = ariaHiddenCounts.get(child) ?? 0
 
       if (count === 0) {
-        if (child.getAttribute('aria-hidden') === 'true') {
-          continue
+        const pending = pendingAriaHiddenRestores.get(child)
+
+        if (pending) {
+          pending.observer.disconnect()
+          pendingAriaHiddenRestores.delete(child)
+          ariaHiddenOriginals.set(child, pending.original)
+        } else {
+          if (child.getAttribute('aria-hidden') === 'true') {
+            continue
+          }
+
+          ariaHiddenOriginals.set(child, child.getAttribute('aria-hidden'))
         }
 
-        ariaHiddenOriginals.set(child, child.getAttribute('aria-hidden'))
         child.setAttribute('aria-hidden', 'true')
         child.setAttribute(ARIA_HIDDEN_MARKER, 'true')
       }
@@ -235,22 +362,54 @@ function hideSiblingsFromAssistiveTech(contentNode: HTMLElement): () => void {
  *  `role="alert"` regions, matching Radix's `hideOthers`) without triggering
  *  Radix's `body.style.pointerEvents` or `data-scroll-locked` mutations. */
 export function useHideSiblingsFromScreenReaders(active: boolean, contentNode: HTMLElement | null) {
+  const session = React.useContext(ScrimSessionContext)
+
   React.useLayoutEffect(() => {
     if (!active || !contentNode) {
       return undefined
     }
 
-    return hideSiblingsFromAssistiveTech(contentNode)
-  }, [active, contentNode])
+    let release: (() => void) | null = null
+    const acquire = () => {
+      if (!release && contentNode.isConnected) {
+        release = hideSiblingsFromAssistiveTech(contentNode)
+      }
+    }
+    const drop = () => {
+      if (release) {
+        const fn = release
+        release = null
+        fn()
+      }
+    }
+
+    if (session && contentNode.getAttribute('data-state') !== 'closed') {
+      session.markOpen()
+    }
+
+    acquire()
+    const unregister = session?.register({ reacquire: acquire, release: drop })
+
+    return () => {
+      unregister?.()
+      drop()
+    }
+  }, [active, contentNode, session])
 }
 
 /** Actively reclaims focus when background code (e.g. a delayed composer focus
  *  retry) pulls focus outside the topmost open scrim-backed overlay, while
  *  respecting nested overlays and native modal dialogs. */
 export function useReclaimScrimFocus(active: boolean, contentNode: HTMLElement | null) {
+  const session = React.useContext(ScrimSessionContext)
+
   React.useLayoutEffect(() => {
     if (!active || !contentNode) {
       return undefined
+    }
+
+    if (session && contentNode.getAttribute('data-state') !== 'closed') {
+      session.markOpen()
     }
 
     const doc = contentNode.ownerDocument
@@ -263,7 +422,12 @@ export function useReclaimScrimFocus(active: boolean, contentNode: HTMLElement |
     const onFocusIn = (event: FocusEvent) => {
       const target = event.target
 
-      if (!(target instanceof HTMLElement) || contentNode.getAttribute('data-state') === 'closed') {
+      if (
+        isReclaimingFocus ||
+        !(target instanceof HTMLElement) ||
+        contentNode.getAttribute('data-state') === 'closed' ||
+        session?.isClosed()
+      ) {
         return
       }
 
@@ -286,7 +450,13 @@ export function useReclaimScrimFocus(active: boolean, contentNode: HTMLElement |
         lastInside && lastInside.isConnected && contentNode.contains(lastInside) ? lastInside : contentNode
 
       if (restoreTarget.isConnected) {
-        restoreTarget.focus({ preventScroll: true })
+        isReclaimingFocus = true
+
+        try {
+          restoreTarget.focus({ preventScroll: true })
+        } finally {
+          isReclaimingFocus = false
+        }
       }
     }
 
@@ -300,7 +470,7 @@ export function useReclaimScrimFocus(active: boolean, contentNode: HTMLElement |
         activeScrimFocusStack.splice(index, 1)
       }
     }
-  }, [active, contentNode])
+  }, [active, contentNode, session])
 }
 
 /** Cycles `Tab` / `Shift+Tab` inside a scrim-backed dialog container while

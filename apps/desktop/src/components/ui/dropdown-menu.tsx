@@ -14,9 +14,12 @@ import {
   MenuBackdropScrim,
   MenuHostedContainerContext,
   MenuModalContext,
+  ScrimSessionContext,
   useHideSiblingsFromScreenReaders,
   useReclaimScrimFocus,
-  useScrimModalMode
+  useScrimModalMode,
+  useScrimSession,
+  wrapScrimMenuSelect
 } from '@/components/ui/menu-scrim'
 import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
@@ -186,6 +189,7 @@ function useRowSearchHover(props: RowPointerHandlers) {
 
 function DropdownMenu({
   modal = true,
+  onOpenChange,
   open,
   portalContainer,
   ...props
@@ -196,15 +200,34 @@ function DropdownMenu({
   portalContainer?: HTMLElement | null
 }) {
   const [contentHosted, setContentHosted] = React.useState(false)
+  const scrimSession = useScrimSession()
   const inContext = React.useContext(DialogPortalContainerContext) !== null
   const inExplicitHost = Boolean(portalContainer && (typeof document === 'undefined' || portalContainer !== document.body))
   const useScrim = useScrimModalMode(modal, open, inContext || inExplicitHost || contentHosted)
 
+  const handleOpenChange = (next: boolean) => {
+    if (next) {
+      scrimSession.markOpen()
+    } else {
+      scrimSession.markClosed()
+    }
+
+    onOpenChange?.(next)
+  }
+
   return (
     <MenuHostedContainerContext.Provider value={setContentHosted}>
-      <MenuModalContext.Provider value={useScrim}>
-        <DropdownMenuPrimitive.Root data-slot="dropdown-menu" modal={useScrim ? false : modal} open={open} {...props} />
-      </MenuModalContext.Provider>
+      <ScrimSessionContext.Provider value={useScrim ? scrimSession : null}>
+        <MenuModalContext.Provider value={useScrim}>
+          <DropdownMenuPrimitive.Root
+            data-slot="dropdown-menu"
+            modal={useScrim ? false : modal}
+            onOpenChange={handleOpenChange}
+            open={open}
+            {...props}
+          />
+        </MenuModalContext.Provider>
+      </ScrimSessionContext.Provider>
     </MenuHostedContainerContext.Provider>
   )
 }
@@ -620,6 +643,7 @@ function DropdownMenuGroup({ ...props }: React.ComponentProps<typeof DropdownMen
 function DropdownMenuItem({
   className,
   inset,
+  onSelect,
   variant = 'default',
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Item> & {
@@ -627,6 +651,7 @@ function DropdownMenuItem({
   variant?: 'default' | 'destructive'
 }) {
   const hoverProps = useRowSearchHover(props)
+  const scrimSession = React.useContext(ScrimSessionContext)
 
   return (
     <DropdownMenuPrimitive.Item
@@ -640,6 +665,7 @@ function DropdownMenuItem({
       data-inset={inset}
       data-slot="dropdown-menu-item"
       data-variant={variant}
+      onSelect={wrapScrimMenuSelect(scrimSession, onSelect)}
       {...props}
       {...hoverProps}
     />
@@ -650,9 +676,11 @@ function DropdownMenuCheckboxItem({
   className,
   children,
   checked,
+  onSelect,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.CheckboxItem>) {
   const hoverProps = useRowSearchHover(props)
+  const scrimSession = React.useContext(ScrimSessionContext)
 
   return (
     <DropdownMenuPrimitive.CheckboxItem
@@ -665,6 +693,7 @@ function DropdownMenuCheckboxItem({
         className
       )}
       data-slot="dropdown-menu-checkbox-item"
+      onSelect={wrapScrimMenuSelect(scrimSession, onSelect)}
       {...props}
       {...hoverProps}
     >
@@ -683,9 +712,11 @@ function DropdownMenuRadioGroup({ ...props }: React.ComponentProps<typeof Dropdo
 function DropdownMenuRadioItem({
   className,
   children,
+  onSelect,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.RadioItem>) {
   const hoverProps = useRowSearchHover(props)
+  const scrimSession = React.useContext(ScrimSessionContext)
 
   return (
     <DropdownMenuPrimitive.RadioItem
@@ -697,6 +728,7 @@ function DropdownMenuRadioItem({
         className
       )}
       data-slot="dropdown-menu-radio-item"
+      onSelect={wrapScrimMenuSelect(scrimSession, onSelect)}
       {...props}
       {...hoverProps}
     >

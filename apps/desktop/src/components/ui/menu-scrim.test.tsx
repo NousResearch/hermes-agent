@@ -308,4 +308,60 @@ describe('MenuBackdropScrim for top-level DropdownMenu', () => {
     expect(globalThis.document.activeElement).toBe(input)
     box.remove()
   })
+
+  it('releases sibling aria-hidden before onSelect runs and re-acquires on defaultPrevented', () => {
+    let ariaHiddenDuringKeepOpen: string | null = 'unset'
+    let ariaHiddenDuringClose: string | null = 'unset'
+
+    const { container } = render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem
+            onSelect={event => {
+              ariaHiddenDuringKeepOpen = container.getAttribute('aria-hidden')
+              event.preventDefault()
+            }}
+          >
+            Stay open
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onSelect={() => {
+              ariaHiddenDuringClose = container.getAttribute('aria-hidden')
+            }}
+          >
+            Close and act
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    expect(container.getAttribute('aria-hidden')).toBe('true')
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Stay open' }))
+    expect(ariaHiddenDuringKeepOpen).toBeNull()
+    expect(container.getAttribute('aria-hidden')).toBe('true')
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Close and act' }))
+    expect(ariaHiddenDuringClose).toBeNull()
+    expect(container.getAttribute('aria-hidden')).toBeNull()
+  })
+
+  it('restores sibling aria-hidden after a concurrent Radix hideOthers removes data-aria-hidden', async () => {
+    const { container, unmount } = render(
+      <DropdownMenu defaultOpen>
+        <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem>Item</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    expect(container.getAttribute('aria-hidden')).toBe('true')
+    container.setAttribute('data-aria-hidden', 'true')
+    unmount()
+    expect(container.getAttribute('aria-hidden')).toBe('true')
+
+    container.removeAttribute('data-aria-hidden')
+    await waitFor(() => expect(container.getAttribute('aria-hidden')).toBeNull())
+  })
 })

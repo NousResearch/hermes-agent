@@ -6,9 +6,12 @@ import { DialogPortalContainerContext, usePopoverPortalContainer } from '@/compo
 import {
   MenuBackdropScrim,
   MenuModalContext,
+  ScrimSessionContext,
   useHideSiblingsFromScreenReaders,
   useReclaimScrimFocus,
-  useScrimModalMode
+  useScrimModalMode,
+  useScrimSession,
+  wrapScrimMenuSelect
 } from '@/components/ui/menu-scrim'
 import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
@@ -17,23 +20,32 @@ function ContextMenu({ modal = true, onOpenChange, ...props }: React.ComponentPr
   // Match DropdownMenu: at top level (when no native modal layer is active),
   // use a transparent portal scrim instead of Radix's `modal={true}` body mutations.
   const [open, setOpen] = React.useState(false)
+  const scrimSession = useScrimSession()
   const insideDialog = Boolean(React.useContext(DialogPortalContainerContext))
   const useScrim = useScrimModalMode(modal, open, insideDialog)
 
   const handleOpenChange = (next: boolean) => {
+    if (next) {
+      scrimSession.markOpen()
+    } else {
+      scrimSession.markClosed()
+    }
+
     setOpen(next)
     onOpenChange?.(next)
   }
 
   return (
-    <MenuModalContext.Provider value={useScrim}>
-      <ContextMenuPrimitive.Root
-        data-slot="context-menu"
-        modal={useScrim ? false : modal}
-        onOpenChange={handleOpenChange}
-        {...props}
-      />
-    </MenuModalContext.Provider>
+    <ScrimSessionContext.Provider value={useScrim ? scrimSession : null}>
+      <MenuModalContext.Provider value={useScrim}>
+        <ContextMenuPrimitive.Root
+          data-slot="context-menu"
+          modal={useScrim ? false : modal}
+          onOpenChange={handleOpenChange}
+          {...props}
+        />
+      </MenuModalContext.Provider>
+    </ScrimSessionContext.Provider>
   )
 }
 
@@ -127,12 +139,15 @@ function ContextMenuContent({
 function ContextMenuItem({
   className,
   inset,
+  onSelect,
   variant = 'default',
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Item> & {
   inset?: boolean
   variant?: 'default' | 'destructive'
 }) {
+  const scrimSession = React.useContext(ScrimSessionContext)
+
   return (
     <ContextMenuPrimitive.Item
       className={cn(
@@ -142,6 +157,7 @@ function ContextMenuItem({
       data-inset={inset}
       data-slot="context-menu-item"
       data-variant={variant}
+      onSelect={wrapScrimMenuSelect(scrimSession, onSelect)}
       {...props}
     />
   )
@@ -151,8 +167,11 @@ function ContextMenuCheckboxItem({
   className,
   children,
   checked,
+  onSelect,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.CheckboxItem>) {
+  const scrimSession = React.useContext(ScrimSessionContext)
+
   return (
     <ContextMenuPrimitive.CheckboxItem
       checked={checked}
@@ -161,6 +180,7 @@ function ContextMenuCheckboxItem({
         className
       )}
       data-slot="context-menu-checkbox-item"
+      onSelect={wrapScrimMenuSelect(scrimSession, onSelect)}
       {...props}
     >
       {children}

@@ -71,6 +71,33 @@ def test_plan_pooled_batches_quarantines_isolated_and_reload_mutators(tmp_path):
     assert {p.name for p in batches[0]} == {"test_normal_a.py", "test_normal_b.py"}
 
 
+def test_pooled_runner_uses_windows_duration_cache_for_batching_and_deadlines(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts import run_tests_pooled as rp
+
+    directory = tmp_path / "tests" / "pkg"
+    directory.mkdir(parents=True)
+    slow, fast = directory / "test_slow.py", directory / "test_fast.py"
+    for file in (slow, fast):
+        file.write_text("def test_it(): pass\n", encoding="utf-8")
+
+    runner = SimpleNamespace(
+        _load_durations=lambda _root: {r"tests\pkg\test_slow.py": 70, r"tests\pkg\test_fast.py": 2},
+        _parse_pytest_summary=lambda _output: {},
+    )
+    started = []
+
+    def capture_batch(_runner, files, _pytest, _root, timeout, _seed):
+        started.append((files, timeout))
+        return files, 0, "", {}, 1.0
+
+    args = SimpleNamespace(batch_size=10, shuffle=None, strict_pooled=False, jobs=1, file_timeout=60)
+    monkeypatch.setattr(rp, "_run_one_batch", capture_batch)
+    rp.execute_pooled_work(runner, [fast, slow], args, [], tmp_path, lambda *_result: None)
+
+    assert started == [([slow], 390.0), ([fast], 186.0)]
+
+
 def test_pooled_runner_executes_batches_records_durations_and_reports_failures(tmp_path):
     real = Path(__file__).resolve().parents[2]
     root = tmp_path / "repo"

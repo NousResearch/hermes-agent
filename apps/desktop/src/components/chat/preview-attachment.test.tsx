@@ -107,6 +107,24 @@ describe('PreviewAttachment local target classification (#101683)', () => {
     expect(openDir).not.toHaveBeenCalled()
   })
 
+  it('offers Open in Chrome for a local browser-viewable file and hands the path to the bridge', async () => {
+    mountDesktopStub(() => fileTarget('/work/report.html'))
+    const openInChrome = vi.fn(async () => ({ ok: true }))
+    ;(window.hermesDesktop as unknown as { openInChrome: typeof openInChrome }).openInChrome = openInChrome
+
+    render(<PreviewAttachment target="/work/report.html" />)
+
+    const chrome = await screen.findByRole('button', { name: 'Open in Chrome' })
+    expect(await buttons()).toEqual(['Open containing folder', 'Open preview', 'Open in Chrome'])
+
+    await act(async () => {
+      fireEvent.click(chrome)
+    })
+
+    expect(openInChrome).toHaveBeenCalledWith('/work/report.html')
+    expect(openPreview).not.toHaveBeenCalled()
+  })
+
   it('keeps Download and the preview action for a remote-backend file', async () => {
     isDesktopFsRemoteMode.mockReturnValue(true)
     const { openDir, revealPath } = mountDesktopStub(() => fileTarget('/srv/report.md'))

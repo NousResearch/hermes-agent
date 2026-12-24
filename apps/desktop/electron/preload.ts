@@ -542,6 +542,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     cancel: id => ipcRenderer.invoke('hermes:mcp-oauth:cancel', id)
   },
   openPreviewInBrowser: url => ipcRenderer.invoke('hermes:openPreviewInBrowser', url),
+  openInChrome: target => ipcRenderer.invoke('hermes:openInChrome', target),
   reachPreviewUrl: url => ipcRenderer.invoke('hermes:preview:reach', url),
   getConnectionTarget: profile => ipcRenderer.invoke('hermes:connection:target', profile),
   setActiveConnectionRoute: route => ipcRenderer.send('hermes:connection:active-route', route),

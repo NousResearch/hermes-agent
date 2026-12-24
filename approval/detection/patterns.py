@@ -852,6 +852,10 @@ DANGEROUS_PATTERNS = [
     # whole blank run sits between the option and its value (`-o  +foo`).
     (rf'{_GIT_PUSH}{_GIT_PUSH_ARGS}(?<!\s)(?<!\s-o)(?<!\s--push-option)\s+["\']?\+[^\s;&|\n]+',
      "git force push (rewrites remote history)"),
+    # --mirror force-updates every remote ref and deletes the ones absent locally; --prune deletes them.
+    # Unambiguous abbreviations count (`--mirr`, `--pru`); `git fetch --prune` only drops tracking refs.
+    (rf'{_GIT_PUSH}{_GIT_PUSH_ARGS}{_GIT_PUSH_ARG_START}--(?:m(?:i(?:r(?:r(?:or?)?)?)?)?|pru(?:ne?)?)(?![\w=-])',
+     "git push --mirror/--prune (deletes remote branches missing locally)"),
     # `hermes config set` can rewrite the agent's own approval policy (approvals.mode, approvals.deny,
     # command_allowlist) — gate it like the file-tool path so a default empty deny list is not an open door.
     # Anchored to a real INVOCATION: the command must BE `hermes config set <policy key>`. The

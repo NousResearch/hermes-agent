@@ -87,3 +87,55 @@ def test_execute_failure_validates_account_choice_and_drops_unknown_or_misplaced
     ):
         with pytest.raises(ValidationError):
             wire.ConnectorExecuteFailure.model_validate(bad)
+
+
+# Every contract execute code at its contract status: whether the failure says how the call ended.
+_SETTLES = {"TOOL_NOT_ALLOWED": True, "CONNECTION_REQUIRED": True, "CONNECTION_EXPIRED": True, "ALIAS_REQUIRED": True,
+            "ALIAS_UNKNOWN": True, "INVALID_ARGUMENTS": True, "TOOL_NOT_FOUND": True, "PROVIDER_ERROR": True,
+            "PROVIDER_RATE_LIMITED": True, "POLICY_UNAVAILABLE": True, "PROVIDER_TIMEOUT": False, "GATEWAY_ERROR": False}
+
+
+def test_every_contract_execute_code_is_classified_for_its_outcome():
+    """A code added to the contract table must be placed here on purpose; a backend code that does not
+    say how the call ended (a timeout, the gateway's own failure) never settles it, at its contract
+    status or inside a legacy slot."""
+    assert set(_SETTLES) == set(wire.EXECUTE_ERROR_CODES)
+    for code, (family, status) in wire.EXECUTE_ERROR_CODES.items():
+        assert wire.failure_settles_call(code, family, status) is _SETTLES[code], code
+        assert wire.failure_settles_call(code, None, None) is _SETTLES[code], code
+
+
+@pytest.mark.parametrize(("code", "family", "status", "settles"), [
+    ("HTTP_504", None, 504, False),            # a proxy's timeout page
+    ("HTTP_502", None, 502, False),
+    ("UNAVAILABLE", None, 503, False),         # a route-level 5xx
+    ("HTTP_307", None, 307, False),            # a redirect read whole
+    ("NEW_BACKEND_CODE", "backend", 502, False),
+    ("OUTCOME_UNKNOWN", "backend", 500, False),
+    ("OUTCOME_UNKNOWN", None, None, False),    # a legacy slot saying it does not know
+    ("PROVIDER_TIMEOUT", None, 400, False),    # the code wins over a 4xx
+    ("NEW_BACKEND_CODE", "backend", None, False),
+    ("RATE_LIMITED", None, 429, True),         # a 4xx refuses the request itself
+    ("TRANSPORT_ERROR", None, 422, True),
+    ("NEW_PRODUCT_CODE", "product", 502, True),
+    ("MAILBOX_FULL", None, None, True),        # a legacy slot's own failure
+])
+def test_a_whole_failure_settles_the_call_only_with_an_outcome(code, family, status, settles):
+    assert wire.failure_settles_call(code, family, status) is settles
+
+
+@pytest.mark.parametrize(("milliseconds", "seconds"), [
+    (2500, 2.5), (2500.0, 2.5), (1, 0.001),
+    (0, 1.0), (-5, 1.0), (True, 1.0), (False, 1.0), ("2500", 1.0), (None, 1.0),
+    (float("nan"), 1.0), (float("inf"), 1.0), (10 ** 400, 1.0),
+], ids=["int", "float", "one", "zero", "negative", "true", "false", "string", "absent", "nan", "inf",
+        "overflowing-int"])
+def test_a_429_without_a_retry_after_header_converts_its_milliseconds_safely(milliseconds, seconds):
+    """``retryAfterMs`` is converted as milliseconds, not read as a seconds header: only a finite,
+    positive number counts; anything else (a bool, a string, NaN, an integer too large for a float)
+    falls back to one second, and the error keeps its 429."""
+    from tools.connectors.gateway.errors import RateLimited, parse_gateway_error
+
+    body = {"code": "RATE_LIMITED"} if milliseconds is None else {"code": "RATE_LIMITED", "retryAfterMs": milliseconds}
+    error = parse_gateway_error(429, body, {})
+    assert isinstance(error, RateLimited) and error.status == 429 and error.retry_after == seconds

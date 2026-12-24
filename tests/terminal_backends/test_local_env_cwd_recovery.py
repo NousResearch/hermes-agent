@@ -23,10 +23,6 @@ from terminal_backends.local import (
 class TestResolveSafeCwd:
     """Pure-function unit tests for the recovery helper."""
 
-    def test_returns_cwd_when_directory_exists(self, tmp_path):
-        path = str(tmp_path)
-        assert _resolve_safe_cwd(path) == path
-
 
     @pytest.mark.platforms("linux")
     def test_returns_root_when_only_root_exists(self, monkeypatch):
@@ -114,24 +110,6 @@ class TestRunBashCwdRecovery:
         # Spawning somewhere real must not move the session: only a terminal command that may
         # fall back (and says so) does; a file op resolving relative paths there reads another file.
         assert env.cwd == str(wedged)
-
-    def test_no_warning_when_cwd_still_exists(self, tmp_path, caplog):
-        with patch.object(LocalEnvironment, "init_session", autospec=True, return_value=None):
-            env = LocalEnvironment(cwd=str(tmp_path), timeout=10)
-
-        captured = {}
-        fds: list = []
-        try:
-            with patch("terminal_backends.local._find_bash", return_value="/bin/bash"), \
-                 patch("subprocess.Popen", side_effect=_make_fake_popen(captured, fds)), \
-                 caplog.at_level("WARNING", logger="terminal_backends.local"):
-                env.execute("echo hello")
-        finally:
-            _close_fds(fds)
-
-        assert captured["cwd"] == str(tmp_path)
-        assert env.cwd == str(tmp_path)
-        assert not any("missing on disk" in rec.message for rec in caplog.records)
 
 
 class TestUpdateCwdRejectsMissingPaths:

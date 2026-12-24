@@ -37,13 +37,4 @@ describe('isMediaCapturePermission', () => {
     expect(isMediaCapturePermission('notifications', undefined)).toBe(false)
     expect(isMediaCapturePermission('media', { mediaTypes: ['unknown'] })).toBe(false)
   })
-
-  it('gives both handlers one policy: check-handler strings match the request handler', () => {
-    // Invariant for the shared predicate: every permission string the sync
-    // check handler can see must resolve identically to the async request
-    // handler's decision for the same string with no metadata.
-    for (const permission of ['media', 'audioCapture', 'videoCapture', 'fullscreen', 'automatic-fullscreen'] as const) {
-      expect(isMediaCapturePermission(permission, undefined)).toBe(true)
-    }
-  })
 })

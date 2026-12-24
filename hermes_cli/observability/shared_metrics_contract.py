@@ -545,6 +545,7 @@ UPDATE_STOP_CLASSES = frozenset({
     "git_index_locked",       # git refused: another git process's .git/index.lock exists
     "git_timeout",            # a network git call hit the updater's time limit
     "head_moved",             # a ref moved during the update; HEAD is not the selected commit
+    "incompatible_saved_state",  # a profile's state.db declares features the target cannot read
     "local_changes_blocked",  # local changes git could not stash, or a dirty tree the ZIP will not overwrite
     "lock_held",              # (see above)
     "managed_install",        # (see above): HERMES_MANAGED installs refuse before any receipt
@@ -554,6 +555,7 @@ UPDATE_STOP_CLASSES = frozenset({
     "parked_branch_blocked",  # the checkout is parked on another branch that is unsafe to switch
     "permission_denied",      # (see above): git could not write a file it needs (e.g. index.lock's directory)
     "stash_restore_rejected",  # re-applied local changes broke Hermes; the update stopped
+    "state_compat_unverified",  # target release or profile state.db could not be inspected
     "syntax_rollback",        # the pulled code failed the syntax check and was rolled back
     "target_syntax_error",    # the target failed the syntax check before anything moved
     "target_unresolved",      # the fetched target ref did not resolve to a commit

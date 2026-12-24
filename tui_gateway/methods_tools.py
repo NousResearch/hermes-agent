@@ -645,6 +645,8 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "display": _skill_scaffold_projection(msg)})
+        if notice := sc.revoked_command_notice(name):
+            return _err(rid, 5031, notice)  # ty: ignore[unresolved-reference]  # rebound from server.py
     return None
 
 
@@ -809,6 +811,8 @@ def _cmd_goal(rid, params, session, name, arg):
             return _exec_out(rid, result.output)
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
+            from hermes_cli.goal_command import resume_token
+            payload["goal_resume"] = resume_token(mgr.state, result.prompt)
             payload["notice"] += "\nContinuing now — taking the next step."
             payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)
@@ -1049,9 +1053,16 @@ def _slash_worker_for(rid, sid: str, session: dict):
     return worker, None
 
 
+def _cmd_exec_session(params, rid):
+    # Only the shared owner runs a command's agent with explicit files.
+    if params.get("attachments") is not None:
+        return None, _err(rid, 4000, "slash.exec attachments are not supported by this backend")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
-    session, err = _sess_nowait(params, rid)
+    session, err = _cmd_exec_session(params, rid)
     if err:
         return err
     cmd = params.get("command", "").strip()
@@ -1637,12 +1648,18 @@ def _(rid, params: dict) -> dict:
 
 # ─── Plugins ─────────────────────────────────────────────────────────────────
 def _plugin_rows() -> list[dict]:
+    # One catalog read for the listing's same-source lookups (pinned repo-link installs).
+    with _tools_mod("hermes_cli.plugins_cmd_catalog").same_source_snapshot():
+        return _plugin_rows_in_snapshot()
+
+
+def _plugin_rows_in_snapshot() -> list[dict]:
     pc = _tools_mod("hermes_cli.plugins_cmd")
     cat = _tools_mod("hermes_cli.plugins_cmd_catalog")
     enabled, disabled = pc._get_enabled_set(), pc._get_disabled_set()
     # pins power the desktop's "Update to <pin>" affordance; titles are the server-sentence display
     # names. One live-catalog resolution for the whole listing (see ``catalog_rows_maps``).
-    pins, versions, titles = cat.catalog_rows_maps()
+    pins, versions, titles, defaults = cat.catalog_rows_maps()
     ref_pins = pc._read_install_metadata()  # ``--ref`` installs: pinned_sha so the desktop can show the pin
     # git installs the last update check found behind (the gateway's daily check or `check-updates`); no
     # network here — the listing must stay fast.
@@ -1662,6 +1679,7 @@ def _plugin_rows() -> list[dict]:
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
         _dir_path = Path(str(_dir)) if _dir else None
         portable = pc._is_portable_plugin_dir(_dir)
+        provenance = cat.catalog_row_fields(_dir, pins, versions)
         out.append({
             "name": name, "key": key, "version": str(version or ""), "description": desc or "",
             "source": source, "status": status, "portable": portable,
@@ -1672,7 +1690,8 @@ def _plugin_rows() -> list[dict]:
             "servers": _plugin_server_rows(_dir_path, key, portable=portable, catalog_titles=titles),
             # Tools this package's own code registered: Desktop's tool-media renderer ownership check.
             "tools": owned_tools.get(key, []),
-            **cat.catalog_row_fields(_dir, pins, versions),
+            **provenance,
+            "catalog_default": provenance.get("catalog_name") in defaults,
             **({"update_available": True, "update_target": target}
                if _dir_path and (target := git_updates.get(_dir_path.name)) else {}),
             **({"pinned_sha": sha} if (sha := pc.pinned_revision(name, ref_pins)) else {})})
@@ -1724,7 +1743,7 @@ def _plugins_toggle(rid, params):
         return _err(rid, 4019, "plugins.toggle requires a 'key' or 'name'")
     _ensure_plugin_activation_listener()
     toggle = _tools_mod("hermes_cli.plugins_cmd").dashboard_set_agent_plugin_enabled
-    result = toggle(ident, enabled=bool(params.get("enable")))
+    result = toggle(ident, enabled=bool(params.get("enable")), force=params.get("force") is True)
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "toggle failed")
     # The toggle resolves a bare leaf / manifest name to the canonical key it wrote; report that key.
@@ -1834,7 +1853,8 @@ def _plugins_remove(rid, params):
     name = (params.get("name") or "").strip()
     if not name:
         return _err(rid, 4019, "plugins.remove requires a 'name'")
-    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(name)
+    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(
+        name, force=params.get("force") is True)
     return _ok(rid, result) if result.get("ok") else _err(rid, 5026, result.get("error") or "remove failed")
 
 

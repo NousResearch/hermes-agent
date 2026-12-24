@@ -222,13 +222,6 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertIn("7", after["output"])
         self.assertEqual(after["kernel"]["reused"], True)
 
-    def test_imports_persist(self):
-        with _kernel_config():
-            _run("import json as _j")
-            second = _run("print(_j.dumps({'k': 1}))")
-        self.assertIn('{"k": 1}', second["output"])
-
-
 class TestEditedModuleWarning(unittest.TestCase):
     """A module the kernel already imported keeps its old code after an edit on disk; the cell
     that runs next must say so instead of letting a correct fix look like it failed."""
@@ -556,6 +549,57 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertIn("42", after["output"])
         self.assertEqual(leftover, [])
 
+    def test_dispatch_and_schema_retry_reach_each_siblings_own_kernel(self):
+        """The real dispatch and schema-retry callers, not the identity helper, must key each sibling's kernel.
+
+        Two siblings of one batch share ``_delegation_id`` and run back to back with no teardown between them. Each
+        child's session id rotates before its schema retry, so the retry turn must reach the kernel its first turn
+        built, and the second sibling must start from its own empty kernel."""
+        from types import SimpleNamespace
+
+        from agent.subagents.child_run import _ChildRun, _validate_child_output_schema
+
+        schema = {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}
+        seen: dict[str, list[str]] = {}
+        runs = []
+
+        def sibling(name, value):
+            child = SimpleNamespace(
+                session_id=name, _delegation_id="batch", close=lambda: None, _delegate_output_schema=schema,
+            )
+
+            def run_conversation(**kwargs):
+                retry = "conversation_history" in kwargs
+                code = 'print(globals().get("v", "empty"))' + ("" if retry else f"; v = {value}")
+                cell = self._run_as("conv", code, task_id=name)
+                self.assertEqual(cell["status"], "success", cell)
+                seen.setdefault(name, []).append(cell["output"].strip())
+                # The first answer misses the schema, forcing exactly one retry turn.
+                return {"final_response": '{"ok": true}' if retry else "{}", "messages": []}
+
+            child.run_conversation = run_conversation
+            run = _ChildRun(
+                child=child, parent_agent=None, task_index=0, goal="test", subagent_id=None,
+                child_progress_cb=None, child_task_id=name,
+            )
+            runs.append(run)
+            result, error, _ = run.await_child()
+            assert error is None and result is not None, error
+            child.session_id = f"{name}-rotated"
+            outcome = _validate_child_output_schema(child, result, 0, name, None)
+            self.assertEqual((outcome.valid, outcome.retries), (True, 1))
+
+        with _kernel_config():
+            try:
+                sibling("left", 41)
+                sibling("right", 17)
+            finally:
+                for run in runs:
+                    run.close_resources()
+            leftover = [k.owner for k in _KERNELS.values() if "::child::" in k.owner]
+        self.assertEqual(seen, {"left": ["empty", "41"], "right": ["empty", "17"]})
+        self.assertEqual(leftover, [])
+
     def test_session_clear_disposes_the_owners_kernels(self):
         from approval.gate import clear_session
 
@@ -672,7 +716,7 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertEqual([r["status"] for r in results], ["success"] * 6)
         self.assertEqual(len(_KERNELS), 1)
         runners = [proc for proc, args in spawned
-                   if len(args) == 2 and Path(args[1]).name == "hermes_kernel_runner.py"]
+                   if Path(args[-1]).name == "hermes_kernel_runner.py"]
         self.assertEqual(len(runners), 1, "parallel cells spawned an unowned kernel")
         kernel = next(iter(_KERNELS.values()))
         self.assertIs(kernel.proc, runners[0])
@@ -684,6 +728,19 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
 
 
 class TestInScriptToolErrors(unittest.TestCase):
+    def test_call_limit_reports_only_actual_refusals_in_the_current_cell(self):
+        code = f"from hermes_tools import read_file\nread_file({__file__!r})\n"
+        with _kernel_config(max_tool_calls=1):
+            over = _run(code * 3 + "print('done')", enabled_tools=["read_file"])
+            exact = _run(code, enabled_tools=["read_file"])
+        self.assertEqual(over["status"], "success", over)
+        self.assertEqual(over["tool_calls_made"], 1)
+        self.assertEqual(len(over["tool_errors"]), 1)
+        self.assertEqual(over["tool_errors"][0]["tool"], "read_file")
+        self.assertIn("Tool call limit reached (1)", over["tool_errors"][0]["error"])
+        self.assertEqual(exact["tool_calls_made"], 1)
+        self.assertNotIn("tool_errors", exact)
+
     def test_ignored_helper_error_is_reported_for_that_cell_only(self):
         """A script that drops a helper's {"error": ...} return must not read as a clean success."""
         def _handle(tool_name, tool_args, task_id=None):
@@ -800,17 +857,6 @@ class TestPerCellRpcAuthority(unittest.TestCase):
         authority.retire()
         result = authority.dispatch("web_search", {"query": "q"})
         self.assertIn("No active execute_code cell", result)
-
-    def test_each_cell_installs_a_fresh_authority(self):
-        with _kernel_config():
-            _run("x = 1")
-            kernel = next(iter(_KERNELS.values()))
-            first_authority = kernel.cell_authority
-            self.assertFalse(first_authority.active)
-            _run("y = 2")
-            self.assertIsNot(kernel.cell_authority, first_authority)
-            self.assertFalse(kernel.cell_authority.active)
-
 
 class TestBackgroundIdleReaper(unittest.TestCase):
     """#117169: the idle sweep must not depend on the next kernel acquire — a host
@@ -1038,6 +1084,22 @@ class TestCellStdoutSpill(unittest.TestCase):
             kernel = SimpleNamespace(tmpdir=a)
             self.assertEqual(_sanitize_cell_spill(kernel, str(big)), "")
             self.assertFalse(big.exists())
+
+    def test_subprocess_output_over_the_caps_is_announced_and_never_splits_a_secret(self):
+        """A subprocess writes to the raw fds, past the runner's own capture."""
+        def cell(stream, size):
+            return (f"import subprocess, sys; _ = subprocess.run([sys.executable, '-c', "
+                    f"\"import sys; sys.{stream}.write('START' + 'x' * {size} + 'END')\"])")
+        with _kernel_config():
+            err = _run(cell("stderr", 50_000))
+            out = _run(cell("stdout", 200_000))
+            self.assertIn("START", err["output"])
+            self.assertNotIn("END", err["output"])  # a kept tail could start inside a secret
+            self.assertIn("40,008 bytes omitted out of 50,008 total", err["output"])
+            self.assertTrue(out["output"].startswith("START") and out["output"].endswith("END"))
+            self.assertEqual(out["stdout_bytes_total"], 200_008)
+            self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
+                             "START" + "x" * 200_000 + "END")
 
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a

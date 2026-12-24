@@ -8,8 +8,8 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage, VoiceAside)
+from .common import (OpenModel, PendingApproval, ProfileParams, PromptCacheMiss, SessionLiveInfo, SessionParams,
+                     TranscriptMessage, UndoRollbackHint, Usage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 
@@ -581,6 +581,7 @@ class SessionContextBreakdownResult(Result):
     model: str
     context_files: list[ContextFileSource] = []
     prompt_cache: PromptCacheWindow | None = None
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 method("session.context_breakdown", params=SessionContextBreakdownParams, result=SessionContextBreakdownResult,
@@ -666,6 +667,8 @@ class CorrectionStatus(WireEnum):
 class SessionCorrectionParams(SessionParams):
     text: str
     voice_aside: VoiceAside | None = None
+    # ``session.steer`` only: staged media ``[{path, mime}]``, the ``prompt.submit`` attachment shape.
+    attachments: list[dict[str, str]] | None = None
 
 
 class SessionCorrectionResult(Result):

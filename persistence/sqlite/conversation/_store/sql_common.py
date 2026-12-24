@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
+from persistence.conversation.search import SenderScope
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
@@ -12,17 +15,30 @@ from persistence.sqlite.conversation._store.rules import (
 )
 from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER,
-    _SUMMARY_END_MARKER,
+    _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
 )
 
 
 # Session preview = head of the first user message (shown when a session has no title).  A /skill invocation
 # embeds the whole skill body, so scaffolded rows take a wider excerpt (whole message under budget, else head +
 # tail where the typed instruction lands) and ``_shape_preview`` recovers the typed command from it.
-_PREVIEW_HEAD_CHARS = 63
+# A request compaction re-states opens with the replay frame, which ``_shape_preview`` drops: read past it.
+_PREVIEW_HEAD_CHARS = 64 + len(_INFLIGHT_TASK_REPLAY_HEADER)
 
 
 _PREVIEW_SCAFFOLD_WINDOW = 400
+
+
+def sender_scope_sql(scope: Optional[SenderScope], alias: str = "s") -> tuple[str, list]:
+    """``SenderScope`` as a predicate on the sessions row ``alias`` (same rule as ``SenderScope.admits``); ``None``
+    matches every row. A blank scope ``user_id`` matches nothing; a row with no stored ``user_id`` never equals one."""
+    if scope is None:
+        return "1", []
+    if not scope.user_id:
+        return "0", []
+    dm = f" OR {alias}.chat_type = 'dm'" if scope.include_dms else ""
+    return (f"({alias}.source = ? AND {alias}.user_id = ? AND ({alias}.chat_id = ?{dm}))",
+            [scope.source, scope.user_id, scope.chat_id])
 
 
 def escape_like(text: str) -> str:

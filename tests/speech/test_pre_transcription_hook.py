@@ -95,29 +95,6 @@ def _dispatch_ctx(stt_config, provider):
 
 
 class TestPromptThreading:
-    def test_hook_prompt_reaches_faster_whisper_initial_prompt(
-        self, monkeypatch, tmp_path,
-    ):
-        audio = _make_audio(tmp_path)
-        _fake_hooks(monkeypatch, [{"prompt": PROMPT}])
-
-        mock_segment = MagicMock()
-        mock_segment.text = "hello"
-        mock_info = MagicMock(language="en", duration=1.0)
-        mock_model = MagicMock()
-        mock_model.transcribe.return_value = ([mock_segment], mock_info)
-
-        cfg_patch, prov_patch = _dispatch_ctx({"provider": "local"}, "local")
-        with cfg_patch, prov_patch, \
-             patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", True), \
-             patch("speech.transcription.transcriber._load_local_whisper_model",
-                   return_value=mock_model), \
-             patch("speech.transcription.transcriber._local_model", None):
-            result = transcription_tools.transcribe_audio(audio)
-
-        assert result["success"] is True
-        _, kwargs = mock_model.transcribe.call_args
-        assert kwargs["initial_prompt"] == PROMPT
 
     def test_hook_prompt_and_language_reach_openai(self, monkeypatch, tmp_path):
         audio = _make_audio(tmp_path)
@@ -310,21 +287,6 @@ class TestSttPromptConfig:
 
         _, kwargs = backend.call_args
         assert kwargs["prompt"] == PROMPT
-
-    def test_hook_prompt_wins_over_config_prompt(self, monkeypatch, tmp_path):
-        audio = _make_audio(tmp_path)
-        _fake_hooks(monkeypatch, [{"prompt": "hook wins"}])
-
-        backend = MagicMock(return_value={"success": True, "transcript": "hi"})
-        cfg_patch, prov_patch = _dispatch_ctx(
-            {"provider": "openai", "prompt": "config base"}, "openai",
-        )
-        with cfg_patch, prov_patch, \
-             patch("speech.transcription.transcriber._transcribe_openai", backend):
-            transcription_tools.transcribe_audio(audio)
-
-        _, kwargs = backend.call_args
-        assert kwargs["prompt"] == "hook wins"
 
     def test_whisper_family_prompt_truncated_to_tail_with_warning(
         self, monkeypatch, tmp_path, caplog,

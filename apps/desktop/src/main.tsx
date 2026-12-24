@@ -48,6 +48,7 @@ import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
+import { installBrowserTabIcon } from './store/browser-tab-icon'
 import { installBrowserTabTitle } from './store/browser-tab-title'
 import { showCrashRecoveryNotices } from './store/crash-recovery-notice'
 import { installShellAttribute } from './store/shell-variant'
@@ -68,8 +69,9 @@ installImeEscapeGuard()
 // theme's computed colors inlined; without this guard a dark-theme selection
 // pastes as near-white text into light-background targets.
 installSelectionCopyColorGuard()
-// Browser host only: the tab carries session status while the user is away.
+// Browser host only: the tab carries session status while the user is away, and the agent's avatar.
 installBrowserTabTitle()
+installBrowserTabIcon()
 // One preferences store per machine, shared by native Desktop and its Webapp (#145213).
 startUiPreferencesSync(window.hermesDesktop?.uiPreferences)
 // <html data-shell> gates every redesign rule, including body-portalled surfaces;

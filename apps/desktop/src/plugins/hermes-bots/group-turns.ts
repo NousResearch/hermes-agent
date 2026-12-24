@@ -33,7 +33,14 @@ import {
 } from './group-round-prompt'
 import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
-import type { Attachment, GroupMember, GroupPrompt, GroupPromptQuestion, ProfileRoute } from './types'
+import type {
+  Attachment,
+  GroupApprovalJob,
+  GroupMember,
+  GroupPrompt,
+  GroupPromptQuestion,
+  ProfileRoute
+} from './types'
 
 /** "(pass)" (loosely: pass / (pass) / pass.) or empty = the member stayed silent. */
 export function isGroupPassText(text: unknown) {
@@ -170,7 +177,19 @@ interface GroupPendingApproval {
   choices?: string[]
   command?: unknown
   description?: unknown
+  jobs?: unknown
   request_id?: string
+}
+
+/** A batched schedule card's job rows, as the member's snapshot lists them; none for a command card. */
+function approvalJobs(approval: GroupPendingApproval): GroupApprovalJob[] | undefined {
+  const jobs = Array.isArray(approval.jobs)
+    ? approval.jobs.filter(
+        (job): job is GroupApprovalJob => !!job && typeof job === 'object' && Number.isInteger(job.index)
+      )
+    : []
+
+  return jobs.length ? jobs : undefined
 }
 
 /** The `session.resume` fields the room engine reads off a member's hidden
@@ -734,7 +753,14 @@ export function syncGroupClarify(
       : {
           ...base,
           kind: 'approval',
-          question: typeof approval.description === 'string' ? approval.description : '',
+          // The room card has no ticks: it lists every job, and an allow keeps every one it listed.
+          jobs: approvalJobs(approval),
+          question: [
+            typeof approval.description === 'string' ? approval.description : '',
+            ...(approvalJobs(approval) ?? []).map(job => `${job.index}. ${job.summary || job.name || ''}`)
+          ]
+            .filter(Boolean)
+            .join('\n'),
           command: typeof approval.command === 'string' ? approval.command : '',
           // The server precomputes the choice set from allow_permanent
           // (once/session/always/deny); fall back to the minimal pair.
@@ -815,6 +841,19 @@ export function renameGroupClarify(oldName: string, newName: string) {
   }
 }
 
+/** `approval.respond` for a room card: a batched schedule card's allow names every job it listed (the
+ *  gateway refuses an allow of a job list without `include`). */
+export function approvalRespondParams(entry: Extract<GroupPrompt, { kind: 'approval' }>, choice: string) {
+  const include = choice !== 'deny' ? entry.jobs?.map(job => job.index) : undefined
+
+  return {
+    session_id: entry.sessionId || undefined,
+    request_id: entry.requestId,
+    choice,
+    ...(include?.length ? { include } : {})
+  }
+}
+
 /** Answer a member's pending prompt from the room. The prompt was mirrored
  *  from the member's resume snapshot (`open_requests` / `pending_approval`), so
  *  this window never held the live server request: answer through RPCs routed
@@ -842,11 +881,7 @@ export async function answerGroupClarify(
       await requestForBot(
         member,
         'approval.respond',
-        {
-          session_id: entry.sessionId || undefined,
-          request_id: entry.requestId,
-          choice: typeof answers === 'string' && answers ? answers : 'deny'
-        },
+        approvalRespondParams(entry, typeof answers === 'string' && answers ? answers : 'deny'),
         { timeoutMs: APPROVAL_RESPOND_TIMEOUT_MS }
       )
     } else {

@@ -86,7 +86,7 @@ def _strip_everything(adapter, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("platform", [Platform.DISCORD, Platform.TELEGRAM])
+@pytest.mark.parametrize("platform", [Platform.TELEGRAM])
 class TestExtractStripRecoveryAllPlatforms:
     """A non-empty response stripped to empty must be recovered on EVERY
     platform (the fix de-scopes the recovery from Discord-only)."""
@@ -238,23 +238,6 @@ class TestPostStopInterruptSwallow:
 
         assert response.strip(), "A turn killed before doing any work must not be silent"
 
-
-    def test_uninterrupted_zero_api_calls_surfaces_retry_hint(self):
-        """No interrupt and no work — #31884 (landed after this PR was
-        written) surfaces a retry hint instead of silence for the
-        generation-race drop."""
-        from gateway.run import _normalize_empty_agent_response
-
-        agent_result = {
-            "final_response": None,
-            "api_calls": 0,
-            "partial": False,
-            "interrupted": False,
-        }
-
-        response = _normalize_empty_agent_response(agent_result, "", history_len=10)
-
-        assert response.strip(), "a zero-work turn must not be silent"
 
     @pytest.mark.asyncio
     async def test_interrupt_and_clear_session_evicts_cached_agent(

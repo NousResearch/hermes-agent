@@ -74,6 +74,8 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: '確認ページを再度開く',
   copy: 'コピー',
   defaultModel: 'デフォルトモデル',
+  defaultReadyDesc: 'デフォルトモデルは今すぐ、またはいつでもコンポーザーから変更できます。',
+  defaultUnchangedDesc: 'デフォルトモデルは変更されていません。新しいモデルはモデルピッカーから利用できます。',
   freeTier: '無料プラン',
   pro: 'Pro',
   free: '無料',

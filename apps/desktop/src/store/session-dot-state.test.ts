@@ -17,7 +17,6 @@ import {
   $delegatingSessionIds,
   $sessionDotStateById,
   $unreadSessionCount,
-  dominantLiveDotState,
   hasLiveTurn,
   showsRunningArc,
   summarizeLiveDotStates,
@@ -50,12 +49,6 @@ describe('showsRunningArc', () => {
 describe('hasLiveTurn', () => {
   it('counts a turn waiting on an answer as still live', () => {
     expect(hasLiveTurn('needs-input')).toBe(true)
-  })
-
-  it('covers everything the arc covers', () => {
-    for (const state of ['background', 'delegating', 'idle', 'needs-input', 'stalled', 'unread', 'working'] as const) {
-      expect(hasLiveTurn(state) || !showsRunningArc(state)).toBe(true)
-    }
   })
 
   it('excludes a finished session', () => {
@@ -214,22 +207,6 @@ describe('$unreadSessionCount (titlebar badge)', () => {
     $unreadWriteGuard.set(new Map())
   })
 
-  it('does not count an unread cron session — cron runs finish unwatched by design (#93552)', () => {
-    setCronSessions([storedRow('cron-1', { source: 'cron' })])
-    $unreadFinishedSessionIds.set(['cron-1'])
-
-    // The cron row itself still paints unread in the sidebar cron section...
-    expect($sessionDotStateById.get()['cron-1']).toBe('unread')
-    // ...but the titlebar badge stays quiet.
-    expect($unreadSessionCount.get()).toBe(0)
-  })
-
-  it('counts an unread regular session', () => {
-    setSessions([storedRow('reg-1', { unread: true })])
-
-    expect($unreadSessionCount.get()).toBe(1)
-  })
-
   it('counts regular + messaging but never cron', () => {
     setSessions([storedRow('reg-1', { unread: true })])
     setMessagingSessions([storedRow('msg-1')])
@@ -254,23 +231,23 @@ describe('$unreadSessionCount (titlebar badge)', () => {
   })
 })
 
-describe('dominantLiveDotState', () => {
+describe('summarizeLiveDotStates dominant state', () => {
   it('picks the highest-priority live state and ignores settled or unread rows', () => {
     const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
 
-    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'unread', c: 'draft' })).toBeNull()
-    expect(dominantLiveDotState(sessions, { a: 'unread', b: 'background', c: 'idle' })).toBe('background')
-    expect(dominantLiveDotState(sessions, { a: 'background', b: 'stalled', c: 'idle' })).toBe('stalled')
-    expect(dominantLiveDotState(sessions, { a: 'stalled', b: 'working', c: 'background' })).toBe('working')
-    expect(dominantLiveDotState(sessions, { a: 'working', b: 'needs-input', c: 'stalled' })).toBe('needs-input')
+    expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'unread', c: 'draft' }).dominant).toBeNull()
+    expect(summarizeLiveDotStates(sessions, { a: 'unread', b: 'background', c: 'idle' }).dominant).toBe('background')
+    expect(summarizeLiveDotStates(sessions, { a: 'background', b: 'stalled', c: 'idle' }).dominant).toBe('stalled')
+    expect(summarizeLiveDotStates(sessions, { a: 'stalled', b: 'working', c: 'background' }).dominant).toBe('working')
+    expect(summarizeLiveDotStates(sessions, { a: 'working', b: 'needs-input', c: 'stalled' }).dominant).toBe('needs-input')
   })
 
   it('surfaces subagent work above a background process and below a live turn (HADESK-249)', () => {
     const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
 
-    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'delegating', c: 'unread' })).toBe('delegating')
-    expect(dominantLiveDotState(sessions, { a: 'background', b: 'delegating', c: 'idle' })).toBe('delegating')
-    expect(dominantLiveDotState(sessions, { a: 'idle', b: 'unread', c: 'draft' })).toBeNull()
+    expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'delegating', c: 'unread' }).dominant).toBe('delegating')
+    expect(summarizeLiveDotStates(sessions, { a: 'background', b: 'delegating', c: 'idle' }).dominant).toBe('delegating')
+    expect(summarizeLiveDotStates(sessions, { a: 'idle', b: 'unread', c: 'draft' }).dominant).toBeNull()
   })
 })
 

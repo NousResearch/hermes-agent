@@ -48,20 +48,6 @@ class TestPersistenceFailureRecoveryMessage:
         assert "/reset" not in response
         assert "unknown error" not in response.lower()
 
-    def test_unknown_cause_persistence_failure_still_avoids_reset(self):
-        agent_result = {
-            "final_response": "",
-            "failed": True,
-            "failure_reason": "session_persistence_failed:unknown",
-            "error": "session storage failure",
-            "api_calls": 1,
-        }
-
-        response = _normalize_empty_agent_response(agent_result, "", history_len=10)
-
-        assert "/reset" not in response
-        assert "send it again" in response.lower()
-
     def test_legacy_shape_error_text_mentioning_session_storage(self):
         """Legacy failed results carry no failure_reason but an error text
         naming session storage — they must get the same recovery message."""

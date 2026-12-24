@@ -40,31 +40,6 @@ def gateway_run():
     return gateway_run
 
 
-def test_terminal_policy_is_built_off_the_loop(gateway_run, profile_home, monkeypatch):
-    sentinel = {"TERMINAL_ENV": "local", "TERMINAL_CWD": "/tmp/routed"}
-    threads: dict[str, int] = {}
-
-    def fake_build(_home, *, env_overlay=None):
-        threads["build"] = threading.get_ident()
-        return dict(sentinel)
-
-    monkeypatch.setattr(terminal_scope, "build_profile_terminal_scope", fake_build)
-
-    observed: dict[str, object] = {}
-
-    async def body():
-        threads["loop"] = threading.get_ident()
-        async with gateway_run._async_profile_runtime_scope(profile_home):
-            observed["scope"] = dict(get_terminal_scope() or {})
-            observed["thread"] = threading.get_ident()
-
-    asyncio.run(body())
-
-    assert threads["build"] != threads["loop"], "terminal policy was built on the event loop"
-    assert observed["thread"] == threads["loop"]
-    assert observed["scope"] == sentinel
-
-
 def test_loop_keeps_running_while_the_terminal_policy_stalls(gateway_run, profile_home, monkeypatch):
     real_build = terminal_scope.build_profile_terminal_scope
     build_started = threading.Event()

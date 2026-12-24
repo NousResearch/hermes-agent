@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
+import { setComposerAutopredict } from '@/store/composer-autopredict'
 import { $promptSuggestionTracks, notePromptSuggestionFrame } from '@/store/prompt-suggestion'
 
 import { RICH_INPUT_SLOT } from './rich-editor'
@@ -30,12 +31,14 @@ const state: ChatBarState = {
 
 beforeEach(() => {
   $promptSuggestionTracks.set({})
+  setComposerAutopredict(true)
   SID = `session-${++sessionCounter}`
 })
 
 afterEach(() => {
   cleanup()
   mainComposerScope.clear()
+  setComposerAutopredict(true)
   $promptSuggestionTracks.set({})
 })
 
@@ -126,6 +129,33 @@ describe('composer next-prompt suggestion', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('Tab accepts the painted suggestion once, then the next Tab moves focus on', () => {
+    const { editor, onSubmit } = openComposer()
+    finishTurn('turn-1')
+
+    let firstAllowed = true
+    act(() => {
+      firstAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+
+    // Taken: the suggestion becomes the draft and the composer keeps the caret.
+    expect(firstAllowed).toBe(false)
+    expect(editor.textContent).toBe(SUGGESTION)
+    expect(editor.ownerDocument.activeElement).toBe(editor)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Nothing is offered over a filled draft, so this Tab is the browser's and
+    // moves focus to the next control (the model picker) instead of re-filling.
+    let secondAllowed = false
+    act(() => {
+      secondAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+
+    expect(secondAllowed).toBe(true)
+    expect(editor.textContent).toBe(SUGGESTION)
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('Right arrow at the empty draft and a click on the hint accept too', () => {
     const first = openComposer()
     finishTurn('turn-1')
@@ -191,6 +221,33 @@ describe('composer next-prompt suggestion', () => {
 
     finishTurn('turn-2', 'open the report')
     expect(editor.getAttribute('data-placeholder')).toBe('open the report')
+  })
+
+  it('stays off while composer autopredict is disabled and returns when re-enabled', () => {
+    setComposerAutopredict(false)
+    const { container, editor } = openComposer()
+
+    finishTurn('turn-1')
+
+    expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+    expect(hint(container)).toBeNull()
+
+    // Tab belongs to the editor again while the ghost is off.
+    let defaultAllowed = false
+    act(() => {
+      defaultAllowed = fireEvent.keyDown(editor, { key: 'Tab' })
+    })
+    expect(defaultAllowed).toBe(true)
+    expect(editor.textContent).toBe('')
+
+    act(() => setComposerAutopredict(true))
+    expect(editor.getAttribute('data-placeholder')).toBe(SUGGESTION)
+    expect(hint(container)?.textContent).toBe('Tab')
+
+    // Turning it back off takes the painted suggestion away at once.
+    act(() => setComposerAutopredict(false))
+    expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+    expect(hint(container)).toBeNull()
   })
 
   it('never paints a suggestion for an older turn, or for another session', () => {

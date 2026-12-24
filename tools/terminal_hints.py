@@ -135,7 +135,7 @@ _FAILURE_SHAPES = re.compile(
     r"|error: could not compile"              # cargo
     r"|error: aborting due to"                # rustc summary
     r"|Traceback \(most recent call last\)"   # python
-    r"|(?m:^(?:=+ )?\d+ failed)"              # pytest summary
+    r"|(?m:^(?:=+ )?[1-9]\d* failed)"         # pytest summary (nonzero count only)
     r"|(?m:^FAILED (?:\S+::|\S+\.py))"        # pytest per-test lines
     r"|compilation terminated\."              # gcc/clang
     r"|npm ERR!"                              # npm
@@ -146,18 +146,33 @@ _FAILURE_SHAPES = re.compile(
 
 
 _DIAGNOSTIC_LINE = re.compile(
-    r"(?:^|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:|^\s*[\w.]+(?:Error|Exception):|^\s*panic:",
+    r"(?:^(?!\s*error:\s*0\s*$)|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:"
+    r"|^\s*[\w.]+(?-i:Error|Exception):|^\s*panic:",
     re.IGNORECASE,
 )
+_PYTEST_E_EXCEPTION = re.compile(r"E\s+[\w.]+(?:Error|Exception)(?::|$)")
 
 
 def first_failure_line(redacted_output: str) -> str | None:
     """Find the first diagnostic, skipping Python's uninformative traceback header."""
     # Avoid splitting a multi-megabyte log into a list or matching against a minified blob.
-    for match in re.finditer(r"[^\r\n]{6,}", redacted_output):
+    in_traceback = False
+    for match in re.finditer(r"[^\r\n]+", redacted_output):
         if match.end() - match.start() > 4096:
             continue
         line = match.group()
+        if line.strip() == "Traceback (most recent call last):":
+            in_traceback = True
+            continue
+        if in_traceback and not line[0].isspace():
+            in_traceback = False
+            name = line.partition(":")[0]
+            if name and all(part.isidentifier() for part in name.split(".")):
+                return line.strip()
+        if line.startswith("E   ") and _PYTEST_E_EXCEPTION.match(line):
+            return line.strip()
+        if len(line) < 6:
+            continue
         # Most build progress lines need neither regex. Traceback headers alone
         # deliberately don't qualify: keep looking for the exception itself.
         lower = line.lower()

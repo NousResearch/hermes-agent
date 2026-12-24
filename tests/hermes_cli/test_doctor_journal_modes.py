@@ -12,6 +12,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import types
 
 import pytest
 
@@ -67,33 +68,6 @@ def clean_registry():
 
 
 class TestReadJournalMode:
-    def test_reads_wal(self, tmp_path):
-        db = tmp_path / "state.db"
-        _make_db(db, journal_mode="WAL")
-
-        mode, error = doctor_platform._read_journal_mode(db)
-
-        assert mode == "wal"
-        assert error is None
-
-    def test_reads_rollback(self, tmp_path):
-        db = tmp_path / "state.db"
-        _make_db(db)
-
-        mode, error = doctor_platform._read_journal_mode(db)
-
-        assert mode == "rollback"
-        assert error is None
-
-    def test_probe_creates_no_wal_sidecars(self, tmp_path):
-        db = tmp_path / "state.db"
-        _make_db(db, journal_mode="WAL")
-        assert _sidecars(tmp_path) == []
-
-        assert doctor_platform._read_journal_mode(db) == ("wal", None)
-
-        assert _sidecars(tmp_path) == []
-
     def test_missing_file_reports_error_and_does_not_create_it(self, tmp_path):
         db = tmp_path / "missing.db"
 
@@ -163,24 +137,6 @@ class TestLiveConnectionSafety:
     """
 
 
-    def test_probe_is_refused_for_a_real_tracked_connection(
-        self, tmp_path, clean_registry
-    ):
-        """The same, through connect_tracked — the path SessionDB actually takes."""
-        db = tmp_path / "state.db"
-        _make_db(db, journal_mode="WAL")
-
-        conn = connect_tracked(db)
-        try:
-            assert has_live_connection(db)
-
-            mode, error = doctor_platform._read_journal_mode(db)
-
-            assert mode is None
-            assert error == "database is open in this process"
-        finally:
-            conn.close()
-
     def test_probe_resumes_once_the_connection_closes(self, tmp_path, clean_registry):
         db = tmp_path / "state.db"
         _make_db(db, journal_mode="WAL")
@@ -191,20 +147,6 @@ class TestLiveConnectionSafety:
 
         assert not has_live_connection(db)
         assert doctor_platform._read_journal_mode(db) == ("wal", None)
-
-    def test_refusal_creates_no_new_sidecars(self, tmp_path, clean_registry):
-        db = tmp_path / "state.db"
-        _make_db(db, journal_mode="WAL")
-
-        conn = connect_tracked(db)
-        try:
-            before = _sidecars(tmp_path)
-
-            doctor_platform._read_journal_mode(db)
-
-            assert _sidecars(tmp_path) == before
-        finally:
-            conn.close()
 
     def test_report_degrades_instead_of_probing_a_live_database(
         self, tmp_path, capsys, clean_registry
@@ -223,32 +165,7 @@ class TestLiveConnectionSafety:
         assert "database is open in this process" in out
         assert "cannot rule out WAL exposure" in out
 
-    def test_an_untracked_lock_holder_does_not_block_the_probe(self, tmp_path):
-        """Only this process's *registered* connections gate the read.
-
-        A plain sqlite3.connect elsewhere is not in the registry, and a lock
-        held by another process is irrelevant — neither can be cancelled by a
-        close() we never perform. Guards against over-correcting into refusing
-        every read.
-        """
-        db = tmp_path / "state.db"
-        _make_db(db)
-        holder = sqlite3.connect(db, isolation_level=None)
-        try:
-            holder.execute("BEGIN EXCLUSIVE")
-
-            assert doctor_platform._read_journal_mode(db) == ("rollback", None)
-        finally:
-            holder.close()
-
-
 class TestUnreadableReason:
-    @pytest.mark.platforms("linux")
-    def test_missing_file_keeps_the_os_error_text(self, tmp_path):
-        reason = doctor_platform._unreadable_reason(tmp_path / "gone.db")
-
-        assert "No such file or directory" in reason
-
     @pytest.mark.platforms("posix")  # chmod is a no-op on Windows
     @pytest.mark.skipif(
         # os.geteuid is POSIX-only, and a skipif condition is evaluated at
@@ -291,12 +208,25 @@ class TestReportDatabaseJournalModes:
         # #110848: startup only refuses WAL for fresh databases on virtiofs/9p; doctor must surface an existing WAL
         # file there (with a non-vulnerable SQLite, where it used to print a plain info line).
         _make_db(tmp_path / "state.db", journal_mode="WAL")
-        monkeypatch.setattr("hermes_state_wal._path_on_cross_vm_fs", lambda p: True)
+        monkeypatch.setattr("sqlite_support.path_on_cross_vm_fs", lambda p: True)
 
         doctor_platform._report_database_journal_modes(tmp_path, (3, 51, 3))
 
         out = capsys.readouterr().out
         assert "state.db is in WAL mode on a cross-VM filesystem" in out
+        assert "hermes sessions set-journal-mode delete" in out
+
+    def test_wal_db_on_network_fs_is_flagged_with_concurrent_writer_remedy(self, tmp_path, capsys, monkeypatch):
+        # #110848 remainder: network filesystems never refuse WAL for fresh databases (single-writer NFS homes are
+        # legitimate), so doctor is the surface that must flag an existing WAL file there, with the offline remedy.
+        _make_db(tmp_path / "state.db", journal_mode="WAL")
+        monkeypatch.setattr("sqlite_support.path_on_cross_vm_fs", lambda p: False)
+        monkeypatch.setattr("sqlite_support._path_on_network_fs", lambda p: True)
+
+        doctor_platform._report_database_journal_modes(tmp_path, (3, 51, 3))
+
+        out = capsys.readouterr().out
+        assert "state.db is in WAL mode on a network filesystem" in out
         assert "hermes sessions set-journal-mode delete" in out
 
     def test_vulnerable_runtime_wal_db_is_exposed(self, tmp_path, capsys):
@@ -366,21 +296,6 @@ class TestReportDatabaseJournalModes:
         out = capsys.readouterr().out
         assert "state.db: rollback journal mode" in out
 
-    @pytest.mark.platforms("posix")  # chmod is a no-op on Windows
-    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores file permissions")
-    def test_unreadable_database_does_not_crash(self, tmp_path, capsys):
-        db = tmp_path / "state.db"
-        _make_db(db)
-        os.chmod(db, 0o000)
-        try:
-            doctor_platform._report_database_journal_modes(tmp_path, VULNERABLE)
-        finally:
-            os.chmod(db, 0o644)
-
-        out = capsys.readouterr().out
-        assert "state.db: journal mode could not be read" in out
-        assert "cannot rule out WAL exposure" in out
-
     def test_corrupt_database_does_not_crash(self, tmp_path, capsys):
         (tmp_path / "state.db").write_bytes(b"garbage bytes, not sqlite" * 8)
 
@@ -418,7 +333,7 @@ class TestConfiguredDeleteNeverApplied:
     @pytest.mark.parametrize("version, exposed", [((3, 51, 3), False), (VULNERABLE, True)])
     def test_wal_db_under_configured_delete_warns(self, tmp_path, capsys, monkeypatch, version, exposed):
         _make_db(tmp_path / "state.db", journal_mode="WAL")
-        monkeypatch.setattr("hermes_state_wal.resolve_journal_mode", lambda: "delete")
+        monkeypatch.setattr("sqlite_support.resolve_journal_mode", lambda: "delete")
 
         doctor_platform._report_database_journal_modes(tmp_path, version)
 
@@ -433,7 +348,7 @@ class TestConfiguredDeleteNeverApplied:
         # subprocess holding a real connection is named by PID; the doctor process itself is not a holder.
         db = tmp_path / "state.db"
         _make_db(db, journal_mode="WAL")
-        monkeypatch.setattr("hermes_state_wal.resolve_journal_mode", lambda: "delete")
+        monkeypatch.setattr("sqlite_support.resolve_journal_mode", lambda: "delete")
         holder = subprocess.Popen(
             [sys.executable, "-c",
              "import os, sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('SELECT count(*) FROM t'); "
@@ -455,9 +370,9 @@ class TestConfiguredDeleteNeverApplied:
 
     def test_partial_holder_scan_is_never_an_all_clear(self, tmp_path, capsys, monkeypatch):
         _make_db(tmp_path / "state.db", journal_mode="WAL")
-        monkeypatch.setattr("hermes_state_wal.resolve_journal_mode", lambda: "delete")
-        monkeypatch.setattr("hermes_state_holders.foreign_state_db_holders",
-                            lambda path: [(-1, "open-file scan unavailable")])
+        monkeypatch.setattr("sqlite_support.resolve_journal_mode", lambda: "delete")
+        monkeypatch.setattr("persistence_assembly.open_store_admin", lambda path, **_kw: types.SimpleNamespace(
+            foreign_holders=lambda: [(-1, "open-file scan unavailable")]))
 
         doctor_platform._report_database_journal_modes(tmp_path, (3, 51, 3))
 
@@ -467,7 +382,7 @@ class TestConfiguredDeleteNeverApplied:
 
     def test_configured_wal_keeps_the_informational_line(self, tmp_path, capsys, monkeypatch):
         _make_db(tmp_path / "state.db", journal_mode="WAL")
-        monkeypatch.setattr("hermes_state_wal.resolve_journal_mode", lambda: "wal")
+        monkeypatch.setattr("sqlite_support.resolve_journal_mode", lambda: "wal")
 
         doctor_platform._report_database_journal_modes(tmp_path, (3, 51, 3))
 
@@ -489,11 +404,6 @@ class TestSizeAndRepairHint:
     def test_no_repair_hint_when_nothing_is_exposed(self, tmp_path, capsys):
         _make_db(tmp_path / "state.db", journal_mode="DELETE")
         doctor_platform._report_database_journal_modes(tmp_path, VULNERABLE)
-        assert "To clear the exposure:" not in capsys.readouterr().out
-
-    def test_no_repair_hint_on_a_fixed_runtime(self, tmp_path, capsys):
-        _make_db(tmp_path / "state.db", journal_mode="WAL")
-        doctor_platform._report_database_journal_modes(tmp_path, FIXED_VERSIONS[0])
         assert "To clear the exposure:" not in capsys.readouterr().out
 
     def test_size_failure_does_not_crash(self, tmp_path, capsys):

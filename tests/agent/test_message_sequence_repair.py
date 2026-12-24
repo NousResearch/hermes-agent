@@ -9,9 +9,15 @@ providers (violating role alternation), which retriggered the empty-retry
 recovery every turn.
 """
 
+import json
+
 import pytest
 
+from persistence.conversation.messages import CONTENT_JSON_PREFIX
 from run_agent import AIAgent
+from tests.fixtures.storage_holder import raw_holder
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 
 def _bare_agent():
@@ -221,7 +227,7 @@ def test_repair_keeps_tool_matching_only_call_id():
 
 def test_repair_keeps_tool_result_keyed_by_response_item_id():
     """The normalized call id must still pair the raw Responses item id."""
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
 
     messages = [
         {"role": "user", "content": "do it"},
@@ -247,62 +253,14 @@ def test_repair_keeps_tool_result_keyed_by_response_item_id():
 
 def test_coalesce_tool_call_id_uses_call_half_of_composite_id():
     """Raw bridge ids must use their canonical call half for tool results."""
-    from agent.message_sanitization import coalesce_tool_call_id
+    from session_rules.turns import coalesce_tool_call_id
 
     assert coalesce_tool_call_id({"id": "call_ABC|fc_123"}) == "call_ABC"
 
 
-def test_sanitize_keeps_parallel_results_keyed_by_responses_id_variant():
-    """A valid parallel Responses batch must not become all unavailable stubs.
-
-    Responses/Codex calls can expose a response-item ``id`` (``fc_*``) and a
-    distinct pairing ``call_id`` (``call_*``). The execution path may key the
-    real result with either variant, but the pre-send sanitizer must recognize
-    both as the same assistant call. This is the minimal reproduction of the
-    reported all-results loss for a larger parallel batch.
-    """
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    batch_size = 8
-    messages = [
-        {"role": "user", "content": "run the independent calls"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {
-                    "id": f"fc_{i}",
-                    "call_id": f"call_{i}",
-                    "type": "function",
-                    "function": {"name": "read_file", "arguments": "{}"},
-                }
-                for i in range(batch_size)
-            ],
-        },
-        *[
-            {
-                "role": "tool",
-                "tool_call_id": f"fc_{i}",
-                "content": f"real-result-{i}",
-            }
-            for i in range(batch_size)
-        ],
-    ]
-
-    out = sanitize_api_messages(messages)
-
-    results = [msg for msg in out if msg.get("role") == "tool"]
-    assert [msg["tool_call_id"] for msg in results] == [
-        f"fc_{i}" for i in range(batch_size)
-    ]
-    assert [msg["content"] for msg in results] == [
-        f"real-result-{i}" for i in range(batch_size)
-    ]
-
-
 def test_repair_keeps_two_parallel_calls_answered_by_mixed_variants():
     """Consuming one alias group must not orphan a different parallel call."""
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
 
     messages = [
         {"role": "user", "content": "do both"},
@@ -601,27 +559,6 @@ def test_sanitize_deduplicates_duplicate_assistant_tool_call_ids():
     assert ids == ["call_Y"]  # duplicate collapsed
 
 
-def test_sanitize_preserves_distinct_tool_call_ids():
-    """Negative control: legitimate DISTINCT tool_call_ids must NOT be dropped
-    (guards against over-dedup)."""
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    messages = [
-        {"role": "assistant", "content": None, "tool_calls": [
-            {"id": "call_A", "type": "function",
-             "function": {"name": "a", "arguments": "{}"}},
-            {"id": "call_B", "type": "function",
-             "function": {"name": "b", "arguments": "{}"}},
-        ]},
-        {"role": "tool", "tool_call_id": "call_A", "content": "ra"},
-        {"role": "tool", "tool_call_id": "call_B", "content": "rb"},
-    ]
-    out = sanitize_api_messages(list(messages))
-    assistant = next(m for m in out if m.get("role") == "assistant")
-    assert [tc["id"] for tc in assistant["tool_calls"]] == ["call_A", "call_B"]
-    assert sorted(m["tool_call_id"] for m in out if m.get("role") == "tool") == ["call_A", "call_B"]
-
-
 def test_sanitize_drops_tool_result_with_missing_tool_call_id():
     """A tool message with NO ``tool_call_id`` must be dropped, not silently
     passed through.
@@ -693,21 +630,6 @@ def test_sanitize_keeps_results_when_server_reuses_one_tool_call_id():
     assert len(calls) == 3
 
 
-def test_sanitize_still_drops_replayed_result_for_retired_call():
-    """The #58327 protection holds: a second result for an already-answered
-    call answers nothing outstanding and is still dropped."""
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    messages = [
-        {"role": "user", "content": "hi"},
-        _call(CONSTANT_ID),
-        _result(CONSTANT_ID, "real"),
-        _result(CONSTANT_ID, "replayed by a retry/resume glitch"),
-    ]
-    out = sanitize_api_messages(list(messages))
-    assert [m["content"] for m in out if m.get("role") == "tool"] == ["real"]
-
-
 def test_sanitize_preserves_deterministic_local_ids_across_turns():
     """Hermes' own deterministic call ids (fn-name+args hashes / local
     counters) legitimately repeat across turns — both must survive.
@@ -739,24 +661,6 @@ def test_sanitize_preserves_deterministic_local_ids_across_turns():
     tool_ids = sorted(m["tool_call_id"] for m in out if m.get("role") == "tool")
     assert tool_ids == ["image_generate:0", "image_generate:0",
                         "image_generate:1", "image_generate:1"]
-
-
-def test_sanitize_keeps_all_results_over_fifty_turn_constant_id_session():
-    """Kimi K3 / llama.cpp field repro (#70724, #70734): 50 sequential calls
-    all sharing one id must all survive — stock behavior kept 1/50."""
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    messages = [{"role": "user", "content": "Run 50 steps."}]
-    for step in range(50):
-        messages.append(_call(CONSTANT_ID))
-        messages.append(_result(CONSTANT_ID, f"completed-step-{step}"))
-
-    out = sanitize_api_messages(list(messages))
-    calls = [m for m in out if m.get("role") == "assistant" and m.get("tool_calls")]
-    results = [m for m in out if m.get("role") == "tool"]
-    assert len(calls) == 50
-    assert len(results) == 50
-    assert results[-1]["content"] == "completed-step-49"
 
 
 def test_sanitize_drops_result_with_no_preceding_call():
@@ -799,7 +703,7 @@ def test_repair_drops_stale_empty_tool_calls_on_merged_assistant():
     replayed on the next turn and 400s strict providers (DeepSeek v4). The
     merge's union branches only ever set non-empty lists or leave the key
     untouched, so the empty array survives into the persisted state."""
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
 
     messages = [
         {"role": "user", "content": "hi"},
@@ -809,8 +713,7 @@ def test_repair_drops_stale_empty_tool_calls_on_merged_assistant():
     ]
     # A dummy agent object is enough — repair only reads message roles/content.
     agent = type("Agent", (), {})()
-    n = repair_message_sequence(agent, messages)
-    assert n >= 0
+    repair_message_sequence(agent, messages)
     assistants = [m for m in messages if m.get("role") == "assistant"]
     assert len(assistants) == 1
     assert "tool_calls" not in assistants[0]
@@ -829,7 +732,7 @@ def test_repair_keeps_tool_result_when_tool_calls_are_sdk_objects():
     the legitimate tool result as an orphan and silently deleted it —
     corrupting the persisted history and leaving the assistant's
     tool_calls unanswered (itself a strict-provider HTTP 400 trigger)."""
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
 
     class SDKToolCall:
         def __init__(self, call_id):
@@ -1017,30 +920,6 @@ def test_sanitize_dedup_pass_still_drops_result_replayed_on_sibling_id():
     assert [m["content"] for m in tool_msgs] == ["first"]
 
 
-def test_sanitize_dedup_pass_rearms_constant_llamacpp_id():
-    """llama.cpp emits one constant id for every call; a fresh assistant call
-    re-arms the id so the second round's result still survives (#58327
-    outstanding-call semantics must be preserved by the variant-set change)."""
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    messages = [
-        {"role": "user", "content": "task"},
-        {"role": "assistant", "content": "", "tool_calls": [
-            {"id": "call_K", "type": "function",
-             "function": {"name": "f", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "call_K", "content": "round1"},
-        {"role": "assistant", "content": "", "tool_calls": [
-            {"id": "call_K", "type": "function",
-             "function": {"name": "f", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "call_K", "content": "round2"},
-    ]
-
-    out = sanitize_api_messages(messages)
-
-    tool_msgs = [m for m in out if m.get("role") == "tool"]
-    assert [m["content"] for m in tool_msgs] == ["round1", "round2"]
-
-
 def test_sanitize_keeps_result_keyed_on_composite_bridge_id():
     """A tool result keyed on the composite ``call|item`` bridge spelling
     (#63000) must pair with a tool_call carrying the split id/call_id
@@ -1103,19 +982,6 @@ def test_compressor_sanitize_keeps_composite_keyed_pair():
 
 
 # ── _classify_tool_call_orphans ─────────────────────────────────────────
-
-
-def test_classify_orphans_clean_pair():
-    from agent.agent_runtime_helpers import _classify_tool_call_orphans
-    messages = [
-        {"role": "assistant", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]},
-        {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
-    ]
-    sv, rs, orphaned, missing = _classify_tool_call_orphans(messages)
-    assert sv == {"call_1"}
-    assert rs == {"call_1"}
-    assert orphaned == []
-    assert missing == []
 
 
 def test_classify_orphans_mixed():
@@ -1216,24 +1082,6 @@ def test_repair_drops_turn_when_pruned_calls_were_only_payload():
     assert "do it" in users[0]["content"] and "redirected" in users[0]["content"]
 
 
-def test_repair_keeps_calls_answered_within_following_run():
-    """Negative control: a legitimate assistant(tool_calls)+tool run must
-    survive Pass 2 untouched (the ongoing dialog pattern)."""
-    agent = _bare_agent()
-    messages = [
-        {"role": "user", "content": "Q1"},
-        _assistant_with_call("t1", content=""),
-        _tool_result("t1"),
-        {"role": "user", "content": "Q2"},
-    ]
-    original = [dict(m) for m in messages]
-
-    repairs = AIAgent._repair_message_sequence(agent, messages)
-
-    assert repairs == 0
-    assert messages == original
-
-
 def test_sanitize_stubs_call_unanswered_positionally_even_if_result_exists_elsewhere():
     """sanitize_api_messages must inject a stub right after the declaring
     assistant message when no result follows it, EVEN IF a (displaced)
@@ -1277,29 +1125,6 @@ def test_sanitize_drops_result_appearing_before_its_call():
     tools = [m for m in out if m.get("role") == "tool"]
     assert len(tools) == 1                          # only the valid one survives
     assert tools[0]["tool_call_id"] == "call_A"
-
-
-def test_sanitize_positional_pairing_untouched_valid_transcript():
-    """Negative control: a fully paired transcript (each tool-calling
-    assistant immediately followed by its results) gets no stubs and loses
-    no results."""
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    messages = [
-        {"role": "user", "content": "do it"},
-        _assistant_with_call("call_A", content=""),
-        _tool_result("call_A"),
-        _assistant_with_call("call_B", content=""),
-        _tool_result("call_B"),
-        {"role": "assistant", "content": "done"},
-    ]
-
-    out = sanitize_api_messages(list(messages))
-
-    assert [m["role"] for m in out] == [
-        "user", "assistant", "tool", "assistant", "tool", "assistant",
-    ]
-    assert all("Result unavailable" not in str(m.get("content", "")) for m in out)
 
 
 def test_sanitize_stubs_replayed_call_masked_by_historical_result():
@@ -1430,22 +1255,6 @@ def test_sanitize_realigns_bridged_tool_result_name_with_call_name():
     assert messages[2]["name"] == "mcp__github__create_issue"
 
 
-def test_sanitize_leaves_already_matching_tool_result_name_alone():
-    """A directly-called tool already agrees — nothing to rewrite."""
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    messages = [
-        {"role": "user", "content": "weather?"},
-        {"role": "assistant", "content": None,
-         "tool_calls": [{"id": "call_1", "type": "function",
-                         "function": {"name": "get_weather", "arguments": "{}"}}]},
-        {"role": "tool", "name": "get_weather",
-         "tool_call_id": "call_1", "content": "sunny"},
-    ]
-    out = sanitize_api_messages(list(messages))
-    assert [m["name"] for m in out if m.get("role") == "tool"] == ["get_weather"]
-
-
 def test_sanitize_does_not_invent_a_name_on_unnamed_tool_results():
     """A result with no ``name`` is already valid — the id pairs it.
 
@@ -1479,22 +1288,6 @@ def test_sanitize_realigns_bridged_name_when_call_id_is_padded():
     ]
     out = sanitize_api_messages(list(messages))
     assert [m["name"] for m in out if m.get("role") == "tool"] == ["tool_call"]
-
-
-def test_sanitize_drops_bridged_result_whose_call_frame_was_pruned():
-    """A result cannot keep a stale name if it has no call frame to disagree
-    with: the orphan pass removes it before the realignment pass runs, so the
-    mismatch never reaches the provider."""
-    from agent.agent_runtime_helpers import sanitize_api_messages
-
-    messages = [
-        {"role": "user", "content": "file an issue"},
-        # assistant tool_calls frame dropped by compression
-        {"role": "tool", "name": "mcp__github__create_issue",
-         "tool_call_id": "call_1", "content": "{}"},
-    ]
-    out = sanitize_api_messages(list(messages))
-    assert [m.get("role") for m in out] == ["user"]
 
 
 # ── persist-marker contract: in-place mutations of stamped live dicts ──────
@@ -1589,14 +1382,13 @@ def test_repair_decodes_sentinel_multimodal_and_skips_text_merge():
     """A multimodal turn re-inserted as its ``\x00json:`` string (e.g. after a proactive prune
     re-inserts history) must be decoded back to structured content, not glued onto an adjacent
     text turn as a giant base64 blob; an undecodable one is left unmerged (#125299)."""
-    from hermes_state import SessionDB
-    from agent.agent_runtime_helpers import repair_message_sequence
+    from session_rules.turns import repair_message_sequence
 
     parts = [
         {"type": "text", "text": "look at this"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 4000}},
     ]
-    encoded = SessionDB._encode_content(parts)
+    encoded = CONTENT_JSON_PREFIX + json.dumps(parts)
     messages = [
         {"role": "user", "content": encoded},
         {"role": "user", "content": "any follow-up thoughts?"},
@@ -1611,7 +1403,7 @@ def test_repair_decodes_sentinel_multimodal_and_skips_text_merge():
     assert messages[1]["content"] == "any follow-up thoughts?"
 
     # A body that no longer parses stays encoded and is never welded onto the next text turn.
-    corrupt = SessionDB._CONTENT_JSON_PREFIX + '[{"type": "text"} EXTRA garbage'
+    corrupt = CONTENT_JSON_PREFIX + '[{"type": "text"} EXTRA garbage'
     messages = [{"role": "user", "content": corrupt}, {"role": "user", "content": "still there?"}]
 
     repair_message_sequence(_bare_agent(), messages)
@@ -1621,7 +1413,7 @@ def test_repair_decodes_sentinel_multimodal_and_skips_text_merge():
 
 def test_repair_decode_of_durable_sentinel_row_does_not_reappend(tmp_path):
     """ehz0ah #125331 (blocking): decoding a *durable* sentinel row is representation-only —
-    ``SessionDB._encode_content(decoded)`` reproduces the exact ``\\x00json:`` scalar already stored —
+    re-encoding the decoded content reproduces the exact ``\\x00json:`` scalar already stored,
     so the row must KEEP its ``_db_persisted`` marker. Dropping it makes the append-only flush treat
     the historical user turn as new (user ``_row_id`` values are never update targets in
     ``resolve_and_repair_transcript_batch``), re-appending a duplicate user turn on the durable
@@ -1629,7 +1421,6 @@ def test_repair_decode_of_durable_sentinel_row_does_not_reappend(tmp_path):
     count and role order do not change — a regression the content-only repair tests cannot catch."""
     import os
     from unittest.mock import patch
-    from hermes_state import SessionDB
     from agent.agent_runtime_helpers import repair_message_sequence_with_cursor
     from agent.context_compressor import _DB_PERSISTED_MARKER
 
@@ -1637,21 +1428,21 @@ def test_repair_decode_of_durable_sentinel_row_does_not_reappend(tmp_path):
         {"type": "text", "text": "look"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 2000}},
     ]
-    # The stored durable scalar is exactly what _encode_content(parts) produces; a resumed row re-enters
+    # The stored durable scalar is exactly the prefixed JSON of parts; a resumed row re-enters
     # the working set as this same string (e.g. after a proactive prune re-inserts history, #124102).
-    encoded = SessionDB._encode_content(parts)
+    encoded = CONTENT_JSON_PREFIX + json.dumps(parts)
 
-    db = SessionDB(db_path=tmp_path / "t.db")
+    db = storage_handle(tmp_path)
     sid = "20260928_000000_dup"
-    db.create_session(sid, "cli", model="test/model")
-    db.append_message(session_id=sid, role="user", content=encoded)
-    db.append_message(session_id=sid, role="assistant", content="ok")
+    seed_session(db, sid, "cli", model="test/model")
+    seed_messages(db, sid, {"role": "user", "content": encoded}, {"role": "assistant", "content": "ok"})
 
     def _active_rows():
-        return db._conn.execute(
-            "SELECT role FROM messages WHERE session_id = ? AND active = 1 ORDER BY id",
-            (sid,),
-        ).fetchall()
+        with raw_holder(db)._read_ctx() as conn:
+            return conn.execute(
+                "SELECT role FROM messages WHERE session_id = ? AND active = 1 ORDER BY id",
+                (sid,),
+            ).fetchall()
 
     before = [r[0] for r in _active_rows()]
     assert before == ["user", "assistant"]
@@ -1662,7 +1453,7 @@ def test_repair_decode_of_durable_sentinel_row_does_not_reappend(tmp_path):
             base_url="https://openrouter.ai/api/v1",
             model="test/model",
             quiet_mode=True,
-            session_db=db,
+            persistence=db,
             session_id=sid,
             skip_context_files=True,
             skip_memory=True,

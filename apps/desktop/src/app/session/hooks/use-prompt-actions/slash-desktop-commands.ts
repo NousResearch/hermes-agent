@@ -297,7 +297,7 @@ export function formatHistory(rows: SessionMessage[]): string {
 export function desktopReadCommandHandlers<C extends { arg: string }>(env: DesktopReadCommandEnv<C>) {
   const { requestGateway, updateSessionState } = env
 
-  return {
+  const handlers = {
     rollback: async (ctx: C) => {
       const out = await env.withSlashOutput(ctx)
 
@@ -438,16 +438,35 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
         }
       }
 
+      if (typeof file?.content !== 'string') {
+        return out.render(copy().saveUnsupported)
+      }
+
+      const filename = request.filename || file.filename || `hermes_session.${request.format}`
       const save = window.hermesDesktop?.saveTextFileAs
 
-      if (typeof file?.content !== 'string' || !save) {
-        return out.render(copy().saveUnsupported)
+      if (!save) {
+        try {
+          const mime = request.format === 'json' ? 'application/json' : 'text/markdown;charset=utf-8'
+          const blob = new Blob([file.content], { type: mime })
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = url
+          link.download = filename
+          link.click()
+          URL.revokeObjectURL(url)
+          out.render(copy().savedTo(filename))
+        } catch (err) {
+          out.render(errorText(err))
+        }
+
+        return
       }
 
       try {
         const result = await save({
           content: file.content,
-          defaultPath: request.filename || file.filename,
+          defaultPath: filename,
           filters: [SAVE_FILTERS[request.format]],
           title: copy().saveDialogTitle
         })
@@ -458,7 +477,7 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       }
     },
     export: async (ctx: C) => {
-      if (isRemoteGateway()) {
+      if (isRemoteGateway() && !window.hermesDesktop?.profile?.downloadArchive) {
         const out = await env.withSlashOutput(ctx)
 
         return out?.render(copy().exportRemote)
@@ -512,6 +531,26 @@ export function desktopReadCommandHandlers<C extends { arg: string }>(env: Deskt
       } catch (err) {
         out.render(errorText(err))
       }
+    }
+  }
+
+  return {
+    ...handlers,
+    // `/backup export|import` are the desktop's native profile-archive flows (file dialogs on this
+    // machine), the only forms the registry offers here (`desktop_subcommands`). The rest of the
+    // family (`snapshot …`) is CLI-only and slash.exec refuses it, so bare `/backup` and anything
+    // else answer with the forms that do run here.
+    backup: async (ctx: C) => {
+      const [sub = '', ...rest] = ctx.arg.trim().split(/\s+/)
+      const local = sub.toLowerCase()
+
+      if (local === 'export' || local === 'import') {
+        return handlers[local]({ ...ctx, arg: rest.join(' ') })
+      }
+
+      const out = await env.withSlashOutput(ctx)
+
+      return out?.render(copy().backupUsage)
     }
   }
 }

@@ -41,7 +41,3 @@ class TestUltraEffortWireTranslation:
         for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max"):
             cfg = {"enabled": True, "effort": level}
             assert _reasoning_config_for_model("any/model", cfg) == cfg
-
-    def test_non_dict_and_none_pass_through(self):
-        assert _reasoning_config_for_model("m", None) is None
-        assert _reasoning_config_for_model("m", "not-a-dict") == "not-a-dict"

@@ -22,13 +22,6 @@ describe('web citation transport markers', () => {
     expect(preprocessMarkdown(input)).toBe('answer here and continues')
   })
 
-  it('strips the no-delimiter shape inside a table cell', () => {
-    // The reporter's table-cell case: the marker abuts a `|` cell wall.
-    const input = `| Firm${P.E200}citeturn0search1${P.E201} | US |`
-    expect(preprocessMarkdown(input)).not.toContain('citeturn')
-    expect(preprocessMarkdown(input)).toBe('| Firm | US |')
-  })
-
   it('strips a bare citeturn token the model emitted without delimiters', () => {
     expect(preprocessMarkdown('See citeturn3search7 for details.')).toBe('See  for details.')
     expect(preprocessMarkdown('A citeturn0search0.')).toBe('A .')

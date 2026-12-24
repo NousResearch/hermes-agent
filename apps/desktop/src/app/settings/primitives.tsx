@@ -18,8 +18,8 @@ export const SettingsBreadcrumbContext = createContext(false)
 // surface (e.g. the boot-failure recovery card owns its own padding).
 export function SettingsContent({ children, bare = false }: { children: ReactNode; bare?: boolean }) {
   return (
-    <section className="min-h-0 overflow-hidden">
-      <div className={cn('h-full min-h-0 overflow-y-auto', bare ? 'px-5 pb-6' : cn('pb-20', PAGE_INSET_X))}>
+    <section className="flex min-h-0 flex-1 flex-col overflow-hidden" data-slot={bare ? undefined : 'settings-content'}>
+      <div className={cn('min-h-0 flex-1 overflow-y-auto', bare ? 'px-5 pb-6' : cn('pb-20', PAGE_INSET_X))}>
         {children}
       </div>
     </section>
@@ -176,7 +176,15 @@ export function ListRow({
     // Container-queried, not viewport-queried: the label/control split keys on
     // the row's own pane width, so a narrow detail column (messaging, split
     // views) stacks instead of squishing the label against minmax(15rem,…).
-    <div className={cn('@container', className)} data-tour={dataTour} id={id}>
+    <div
+      className={cn('@container', className)}
+      // One setting, for the Advanced disclosure's count (settings-card.tsx).
+      data-setting=""
+      data-slot="settings-row"
+      data-tour={dataTour}
+      data-wide={wide || undefined}
+      id={id}
+    >
       <div className={cn('grid gap-3 py-3', !wide && [LIST_ROW_COLUMNS, '@2xl:items-center'])}>
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-3 text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
@@ -188,7 +196,7 @@ export function ListRow({
               {description}
             </div>
           )}
-          {hint && <div className="mt-1 block font-mono text-[0.68rem] text-muted-foreground/45">{hint}</div>}
+          {hint && <div className="mt-1 block font-mono text-xs text-muted-foreground">{hint}</div>}
           {below}
         </div>
         {!wide && action && (
@@ -211,6 +219,7 @@ export function ToggleRow({
   disabled,
   hint,
   id,
+  info,
   label,
   onChange,
   wide
@@ -222,6 +231,8 @@ export function ToggleRow({
   disabled?: boolean
   hint?: ReactNode
   id?: string
+  /** Trailing ⓘ (a `Tip`) beside the label, for a why that would otherwise be a caption. */
+  info?: ReactNode
   label: string
   onChange: (on: boolean) => void
   wide?: boolean
@@ -244,7 +255,16 @@ export function ToggleRow({
       description={description}
       hint={hint}
       id={id}
-      title={label}
+      title={
+        info ? (
+          <span className="inline-flex items-center gap-1.5">
+            {label}
+            {info}
+          </span>
+        ) : (
+          label
+        )
+      }
       wide={wide}
     />
   )
@@ -299,14 +319,16 @@ export function ListRowSkeleton({ wide = false }: { wide?: boolean }) {
 // over one or more sections, each an optional heading above a run of rows.
 // `<SettingsSkeleton search sections={[{ heading, rows }]} />`.
 export function SettingsSkeleton({
+  inline = false,
   search = false,
   sections = [{ rows: 4 }]
 }: {
+  inline?: boolean
   search?: boolean
   sections?: { heading?: boolean; rows: number }[]
 }) {
-  return (
-    <SettingsContent>
+  const body = (
+    <>
       {search && <Skeleton className="mb-3 h-8 w-full" />}
       {sections.map((section, i) => (
         <section className={cn(i > 0 && 'mt-6')} key={i}>
@@ -318,8 +340,10 @@ export function SettingsSkeleton({
           </div>
         </section>
       ))}
-    </SettingsContent>
+    </>
   )
+
+  return inline ? body : <SettingsContent>{body}</SettingsContent>
 }
 
 // Canonical implementation lives in components/ui; re-exported so the many

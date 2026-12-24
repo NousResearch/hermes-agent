@@ -46,8 +46,9 @@ export function useChatBarState({
       activeSessionId,
       modelOptionsOwnerConnectionId
     ),
-    queryFn: () =>
+    queryFn: catalog =>
       requestModelOptions({
+        catalog,
         gateway: gateway || undefined,
         profile: modelOptionsProfile || activeGatewayProfile,
         request: requestModelOptionsForOwner,
@@ -61,7 +62,11 @@ export function useChatBarState({
     [currentModel, currentProvider, modelOptionsQuery.data]
   )
 
-  const supportsReasoning = currentModelCapabilities(modelOptionsQuery.data, currentProvider, currentModel)?.reasoning
+  const caps = currentModelCapabilities(modelOptionsQuery.data, currentProvider, currentModel)
+  const supportsReasoning = caps?.reasoning
+  const supportsFast = caps ? Boolean(caps.fast) : undefined
+  const supportsUltrafast = caps ? Boolean(caps.ultrafast) : undefined
+  const contextWindow = caps?.context_window
 
   return useMemo<ChatBarState>(
     () => ({
@@ -69,11 +74,14 @@ export function useChatBarState({
         model: currentModel,
         provider: currentProvider,
         canSwitch: gatewayOpen,
+        contextWindow,
         loading: !gatewayOpen || (!currentModel && !currentProvider),
         modelMenuContent,
         quickModels,
         reasoningMenuContent,
-        supportsReasoning
+        supportsFast,
+        supportsReasoning,
+        supportsUltrafast
       },
       tools: {
         enabled: true,
@@ -87,13 +95,16 @@ export function useChatBarState({
     }),
     [
       contextSuggestions,
+      contextWindow,
       currentModel,
       currentProvider,
       gatewayOpen,
       modelMenuContent,
       quickModels,
       reasoningMenuContent,
-      supportsReasoning
+      supportsFast,
+      supportsReasoning,
+      supportsUltrafast
     ]
   )
 }

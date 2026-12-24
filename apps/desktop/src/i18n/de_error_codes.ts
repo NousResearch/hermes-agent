@@ -19,5 +19,16 @@ export const deErrorCodes: Partial<ThreadCopy['errorCodes']> = {
   launch_credentials_unavailable: {
     title: 'Der API-Schlüssel dieses Chats hat sich geändert',
     body: 'Dieser Chat wurde mit einem API-Schlüssel gestartet, der inzwischen geändert oder entfernt wurde, daher wurde Ihre Nachricht nicht gesendet. Ein offener Chat wechselt nie von selbst zu einem anderen Schlüssel. Wählen Sie „Neue Session starten“, um Ihren aktuellen Schlüssel zu verwenden.'
+  },
+  local_runtime_unavailable: {
+    title: 'Lokaler Modellserver nicht erreichbar',
+    body: 'Der lokale Modellserver läuft noch nicht: Er startet möglicherweise noch. Versuchen Sie es gleich noch einmal oder wechseln Sie zu einem anderen Modell.',
+    bodyNoRetry:
+      'Wählen Sie in der Hermes-Desktop-App „Laufzeit installieren“ oder, falls sie bereits installiert ist, „Einschalten“. Sie können auch `hermes model` im Terminal ausführen oder das Modell wechseln.'
+  },
+  data_policy_denied: {
+    title: 'Dieser Chat braucht ein Modell, das nicht mit Ihren Daten trainiert',
+    body: (provider, model) =>
+      `Dieser Chat enthält ein Ergebnis aus einer verbundenen App. ${model || 'Dieses Modell'} bei ${provider} trainiert möglicherweise mit Ihren Daten, daher hat Hermes den Chat nicht gesendet. Wählen Sie ein Modell, das das nicht tut, oder starten Sie einen neuen Chat.`
   }
 }

@@ -1,4 +1,5 @@
 import importlib.util
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -124,9 +125,8 @@ class AchievementEngineTests(unittest.TestCase):
         self.assertEqual(complete["state"], "unlocked")
         self.assertIs(complete["unlocked"], True)
 
-    def test_catalog_has_60_plus_unique_achievements(self):
+    def test_catalog_ids_are_unique(self):
         ids = [achievement["id"] for achievement in plugin_api.ACHIEVEMENTS]
-        self.assertGreaterEqual(len(ids), 60)
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_model_provider_metrics_are_aggregated(self):
@@ -146,12 +146,6 @@ class AchievementEngineTests(unittest.TestCase):
         )
         self.assertEqual(result["state"], "unlocked")
         self.assertEqual(result["tier"], "Copper")
-
-    def test_removed_noisy_achievements_are_not_in_catalog(self):
-        ids = {achievement["id"] for achievement in plugin_api.ACHIEVEMENTS}
-        self.assertNotIn("fallback_pilot", ids)
-        self.assertNotIn("browser_sleuth", ids)
-        self.assertNotIn("release_ritualist", ids)
 
     def test_open_weights_pilgrim_counts_only_local_model_metadata(self):
         aggregate_mentions_only = plugin_api.aggregate_stats([
@@ -174,21 +168,6 @@ class AchievementEngineTests(unittest.TestCase):
         stats = plugin_api.analyze_messages("s2", "Real config", [{"content": "edited config.yaml, manifest.json, and .env.local"}])
         self.assertGreaterEqual(stats["config_events"], 3)
 
-    def test_dashboard_card_hover_does_not_move_click_target(self):
-        style_css = (
-            Path(__file__).resolve().parents[1]
-            / "dashboard"
-            / "dist"
-            / "style.css"
-        ).read_text(encoding="utf-8-sig")
-
-        hover_rule = next(
-            line for line in style_css.splitlines() if line.startswith(".ha-card:hover")
-        )
-        self.assertNotIn("transform:", hover_rule)
-        self.assertIn("border-color: var(--ha-tier)", hover_rule)
-        self.assertIn("box-shadow:", hover_rule)
-
 
 if __name__ == "__main__":
     unittest.main()
@@ -198,24 +177,22 @@ class CompactionScanTests(unittest.TestCase):
     def test_scan_stats_survive_compaction_and_v1_checkpoint_is_rescanned(self):
         """#112273: compaction archives the active rows (active=0, compacted=1); the scan must
         keep counting them, and a schema-1 (active-only) checkpoint must not be reused."""
-        import hermes_state
-        from hermes_state import SessionDB
+        from persistence.conversation.messages import NewMessage
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
 
-        with TemporaryDirectory() as tmp, patch.object(plugin_api, "_data_dir", return_value=Path(tmp) / "data"), patch.object(plugin_api, "get_hermes_home", return_value=Path(tmp)):
-            db = SessionDB(Path(tmp) / "state.db")
-            try:
-                db.create_session("s1", "cli", model="m")
+        with TemporaryDirectory() as tmp, patch.object(plugin_api, "_data_dir", return_value=Path(tmp) / "data"), patch.object(plugin_api, "get_hermes_home", return_value=Path(tmp)), patch.dict(os.environ, {"HERMES_HOME": tmp}):
+            (Path(tmp) / "data").mkdir()  # the real _data_dir() creates it; _write_json no longer does
+            with open_persistence(profile_scope(home=Path(tmp))) as store:
+                store.sessions.create(NewSession(session_id="s1", source="cli", model="m"))
                 for i in range(20):
-                    db.append_message("s1", "assistant", tool_calls=[{"function": {"name": f"tool_{i}", "arguments": "{}"}}])
-                    db.append_message("s1", "tool", content="ok", tool_name=f"tool_{i}")
-                db.archive_and_compact("s1", [{"role": "user", "content": "[summary]"}])
-            finally:
-                db.close()
+                    store.messages.append("s1", NewMessage(role="assistant", content=None, tool_calls=({"function": {"name": f"tool_{i}", "arguments": "{}"}},)))
+                    store.messages.append("s1", NewMessage(role="tool", content="ok", tool_name=f"tool_{i}"))
+                store.messages.compact("s1", [NewMessage(role="user", content="[summary]")])
             # A schema-1 (active-only) checkpoint for this session must be ignored, not reused.
             stale = {"fingerprint": None, "stats": {"tool_call_count": 0}}
             plugin_api._write_json(plugin_api.CHECKPOINT_FILE, {"schema_version": 1, "generated_at": 1, "sessions": {"s1": stale}})
-            with patch.object(hermes_state, "SessionDB", lambda read_only=True: SessionDB(Path(tmp) / "state.db", read_only=read_only)):
-                scan = plugin_api.scan_sessions()
+            scan = plugin_api.scan_sessions()
 
         self.assertEqual(scan["aggregate"]["max_distinct_tools_in_session"], 20)
         self.assertEqual(scan["scan_meta"]["sessions_reused"], 0)

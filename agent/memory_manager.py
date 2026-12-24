@@ -19,16 +19,18 @@ from typing import Any, Callable, Dict, List, Optional
 
 from agent.redact import redact_for_egress
 
-from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
-# Moved to agent.memory_context / agent.memory_manager_tools; still importable here because agent.memory_manager is a public
-# module for plugins (hermes_cli/plugin_validate_private_imports.py).
-from agent.memory_context import StreamingContextScrubber, build_memory_context_block, sanitize_context
+from agent.memory_caller_scope import SessionHistory, bound_scope, caller_scope, claim_instance, in_owner_home, refused_tool_message
+# Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
+# module for plugins (hermes_cli/data/plugin_api.json).
+from agent.memory_context import StreamingContextScrubber, build_memory_context_block, provider_visible_messages
+from agent.memory_cron_retention import CronRunRetention
+from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
-from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, ctx_bound, spawn_context_thread
-from agent.skill_commands import extract_user_instruction_from_skill_message
+from agent.memory_provider import MemoryProvider, PRE_COMPRESS_CHECKPOINT_API_VERSION, SessionMemory, ctx_bound, spawn_context_thread
+from session_rules.turns import extract_user_instruction_from_skill_message
 from hermes_constants import hermes_home_key
-from tools.hook_output_spill import get_spill_config, spill_if_oversized
+from agent.hook_output_spill import get_spill_config, spill_if_oversized
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -52,6 +54,9 @@ _MAX_STUCK_CALLS = 4
 # While the gate is closed, one call per interval goes through, so a recovered backend proves itself
 # without waiting for an orphan to return.
 _PROBE_INTERVAL_S = 60.0
+# Recall over this many characters spills once ``memory.prefetch_spill_enabled`` opts in and
+# hooks.output_spill sets no ``max_chars``. Recall rides every later request, so it stays below the hook default.
+_RECALL_SPILL_CHARS = 10_000
 # Hard cap on calls in flight per (home, provider), orphans included: failed probes pin one more thread
 # each, so admission (probes too) stops here and a backend that stays wedged pins a bounded number.
 _MAX_INFLIGHT_CALLS = 16
@@ -86,22 +91,23 @@ def _accepts_require_checkpoint(fn: Callable[..., Any]) -> bool:
 
 # -- Provider egress scrubbing -----------------------------------------------
 
-def _scrub(text: str) -> str:
+def _scrub(text: str, *, urls: bool = True) -> str:
     """The shared egress scrub. Like chat-platform and cron delivery it holds even when
     ``security.redact_secrets`` is off (that setting governs local logs, not what leaves the agent)
-    and fails closed."""
-    return redact_for_egress(text)
+    and fails closed. ``urls`` also masks URL query credentials: right for what a provider stores,
+    wrong for a tool argument it may fetch (a pre-signed ``?X-Amz-Signature=`` URL to index)."""
+    return redact_for_egress(text, urls=urls)
 
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9_\-./+]{16,}")
 
 
-def _redact_for_provider(*values: Any) -> Any:
+def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
     """Copies of ``values`` with every string scrubbed before it reaches a memory provider.
 
     Providers archive whatever they are handed (#115104), so each manager fan-out (turn sync, recall
     queries, session-end and pre-compress transcripts, memory-tool mirrors, delegation results, provider
-    tool args) goes through ``_scrub``. Walks dicts/lists/tuples so tool-call arguments and multimodal text
+    tool args) goes through ``_scrub``; tool args pass ``urls=False`` because the provider may act on them. Walks dicts/lists/tuples so tool-call arguments and multimodal text
     parts are covered; ``data:`` URLs (inline media) pass through. A value the scrub masked anywhere in the
     hand-off is then masked everywhere in it, so a key detected in a tool result is also caught where the
     model repeats it bare in prose. Never mutates the caller's objects: unchanged values come back as-is,
@@ -123,7 +129,7 @@ def _redact_for_provider(*values: Any) -> Any:
         return value
 
     def scrub(text: str) -> str:
-        out = _scrub(text)
+        out = _scrub(text, urls=urls)
         if out != text:
             learned.update(set(_TOKEN_RE.findall(text)) - set(_TOKEN_RE.findall(out)))
         return out
@@ -136,7 +142,10 @@ def _redact_for_provider(*values: Any) -> Any:
 
 
 def _redact_messages_for_egress(messages: Optional[list[Any]]) -> Optional[list[Any]]:
-    return None if messages is None else list(_redact_for_provider(messages))
+    """Scrubbed copies of whole transcript rows safe to hand to a memory provider."""
+    if messages is None:
+        return None
+    return list(_redact_for_provider(provider_visible_messages(messages)))
 
 
 class _StuckCallGate:
@@ -232,6 +241,12 @@ class MemoryManager:
         }
         # The profile ``initialize_all`` bound the providers to; tool calls must come from it (#140058).
         self._bound_scope: Optional[dict[str, Any]] = None
+        # Captured at initialize_all(). A fork ("subagent") holds a provider only for the checkpoint gate; its
+        # turn writes and recall must not reach the user's memory. "primary" until initialized, so the legacy
+        # construction path keeps writing.
+        self._agent_context = "primary"
+        self._history: SessionHistory | None = None
+        self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
 
     def _each_provider(self, label: str, call: Callable[[MemoryProvider], Any], *, level: int = logging.DEBUG,
@@ -250,6 +265,13 @@ class MemoryManager:
         """Whether a lifecycle hook may reach the providers: only from the profile they were initialized
         for (#140058; see ``agent/memory_caller_scope.py``). Nothing to reach, nothing to refuse."""
         return not self._providers or caller_scope(self._bound_scope, f"hook {hook}") is not None
+
+    def _fork_turn_hooks_suppressed(self) -> bool:
+        """A fork's writes and recall (on_turn_start, sync, prefetch, session-end extraction, delegation notes)
+        stay off on the host, independent of whether each provider honours ``agent_context``: before the
+        checkpoint gate armed them, forks ran with no provider at all. ``initialize``, ``on_session_switch``
+        and ``on_pre_compress`` (the checkpoint) are not gated."""
+        return self._agent_context == "subagent"
 
     def _tool_call_keywords(self, provider: MemoryProvider) -> Optional[frozenset[str]]:
         """The keywords ``provider.handle_tool_call`` declares; None when it takes any (``**kwargs``, or
@@ -289,7 +311,7 @@ class MemoryManager:
             # Recall is provider-ranked: keep it whole unless this profile opts in.
             # Snapshot both gates at registration, never re-read them mid-conversation.
             memory = load_config().get("memory", {})
-            spill_config = get_spill_config()
+            spill_config = get_spill_config(default_max_chars=_RECALL_SPILL_CHARS)
             if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True):
                 # Off by default, but keep a ceiling so a runaway provider can't overflow the context.
                 spill_config["max_chars"] = max(spill_config["max_chars"] * 10, 100_000)
@@ -303,7 +325,7 @@ class MemoryManager:
         # ``clarify``, ``delegate_task``). Reject it here, at the door, so it never enters the routing table
         # at all — matching the built-ins-always-win invariant used by the TTS/browser/search provider
         # registries. See #40466.
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.toolsets import _HERMES_CORE_TOOLS
 
         for raw_schema in schemas:
             schema = normalize_tool_schema(raw_schema)
@@ -345,6 +367,8 @@ class MemoryManager:
 
     def prefetch_all(self, query: str, *, session_id: str = "") -> str:
         """Merge non-empty prefetch context from all providers (failures are non-fatal)."""
+        if self._fork_turn_hooks_suppressed():
+            return ""
         clean_query = self._strip_skill_scaffolding(query)
         if not clean_query or not self._owner_allows("prefetch"):
             return ""
@@ -401,7 +425,7 @@ class MemoryManager:
             # Opt-in spill limits recall replayed with the user turn's api_content;
             # the registration snapshot leaves provider-ranked results intact by default.
             result = spill_if_oversized(
-                result, session_id=session_id, source=f"{provider.name} memory prefetch",
+                result, session_id=session_id, source=f"{provider.name} memory prefetch output",
                 config=self._external_prefetch_spill_config,
             )
         return result
@@ -421,6 +445,8 @@ class MemoryManager:
 
     def queue_prefetch_all(self, query: str, *, session_id: str = "") -> None:
         """Queue background prefetch on all providers for the next turn (see ``sync_all``)."""
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_followups():
+            return
         providers = list(self._providers)
         clean_query = self._strip_skill_scaffolding(query) if providers else None
         if not clean_query or not self._owner_allows("queue_prefetch"):
@@ -451,6 +477,8 @@ class MemoryManager:
         (tool outputs included) go through ``_redact_for_provider`` so secrets are never archived
         verbatim in a provider's store (#115104).
         """
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admit_turn(assistant_content):
+            return
         providers = list(self._providers)
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
         if not clean_user_content or not self._owner_allows("sync_turn"):
@@ -482,7 +510,7 @@ class MemoryManager:
                 if self._sync_executor is None and not self._shutting_down:
                     try:
                         # Daemon workers: a wedged provider must never block interpreter exit.
-                        from tools.daemon_pool import DaemonThreadPoolExecutor
+                        from agent.daemon_pool import DaemonThreadPoolExecutor
                         self._sync_executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="mem-sync")
                     except Exception as e:  # pragma: no cover - resource exhaustion
                         logger.warning("Failed to create memory sync executor: %s", e)
@@ -560,7 +588,7 @@ class MemoryManager:
     def get_all_tool_schemas(self) -> list[dict[str, Any]]:
         """Collect deduplicated tool schemas from all providers; reserved core tool names are
         skipped because :meth:`add_provider` refuses to route them."""
-        from toolsets import _HERMES_CORE_TOOLS
+        from tools.toolsets import _HERMES_CORE_TOOLS
 
         schemas: list[dict[str, Any]] = []
         seen = set()
@@ -599,7 +627,7 @@ class MemoryManager:
         accepted = self._tool_call_keywords(provider)
         if accepted is not None:
             kwargs = {k: v for k, v in kwargs.items() if k in accepted}
-        args = _redact_for_provider(args)
+        args = _redact_for_provider(args, urls=False)  # the provider may fetch a URL argument
         from hermes_cli.observability.shared_metrics_loop import record_provider_memory_call
         try:
             result = provider.handle_tool_call(tool_name, args, **kwargs)
@@ -611,9 +639,15 @@ class MemoryManager:
         return result
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        if not self._owner_allows("on_turn_start"):
+        if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_turn_start"):
             return
-        message = _redact_for_provider(message)
+        # previous_message is earlier user text, so it is scrubbed with the message (one learned-token set). The rest
+        # are identity/runtime values, raw as in sync_all: masking a phone-number author_id merges two senders.
+        if "previous_message" in kwargs:
+            message, previous = _redact_for_provider(message, kwargs["previous_message"])
+            kwargs = {**kwargs, "previous_message": previous}
+        else:
+            message = _redact_for_provider(message)
 
         def _tick(p: MemoryProvider) -> None:
             # A provider written before the author kwargs declares (turn_number, message) only; it still gets its tick.
@@ -624,10 +658,11 @@ class MemoryManager:
         self._each_provider("on_turn_start failed", _tick)
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
-        if not self._owner_allows("on_session_end"):
+        if (self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_session_end(messages)
+                or not self._owner_allows("on_session_end")):
             return
-        messages = _redact_messages_for_egress(messages or [])
-        self._each_provider("on_session_end failed", lambda p: p.on_session_end(messages), level=logging.WARNING,
+        redacted = _redact_messages_for_egress(messages or []) or []
+        self._each_provider("on_session_end failed", lambda p: p.on_session_end(redacted), level=logging.WARNING,
                             exc_info=True)
 
     def commit_session_boundary_async(self, messages: list[dict[str, Any]], *, new_session_id: str,
@@ -670,6 +705,8 @@ class MemoryManager:
         (``/undo``): same id, truncated transcript."""
         if not new_session_id or not self._owner_allows("on_session_switch"):
             return
+        if self._history is not None:
+            self._history.session_id = new_session_id
         if rewound:  # forward only when set so it never pollutes providers' **kwargs
             kwargs["rewound"] = True
         self._each_provider(
@@ -697,7 +734,9 @@ class MemoryManager:
 
         ``messages`` is the raw v1 transcript; ``evidence_messages`` is the host-normalized list handed
         only to checkpoint (v2+) providers. With ``require_checkpoint`` at least one checkpoint provider
-        must succeed — its exception propagates so the caller keeps the uncompressed transcript.
+        must succeed — its exception propagates so the caller keeps the uncompressed transcript. Not gated
+        for forks (``_fork_turn_hooks_suppressed``): the checkpoint is why a fork holds a provider, so a v2
+        provider must save here whatever its non-primary write scope.
         """
         if not self._owner_allows("on_pre_compress"):
             if require_checkpoint:  # the caller keeps the uncompressed transcript
@@ -705,7 +744,10 @@ class MemoryManager:
             return ""
         parts = []
         checkpoint_succeeded = False
-        messages, evidence_messages = _redact_for_provider(messages or [], evidence_messages)
+        messages, evidence_messages = _redact_for_provider(
+            provider_visible_messages(messages or []),
+            provider_visible_messages(evidence_messages),
+        )
         for provider in self._providers:
             version = self._checkpoint_api_version(provider)
             if version is None:
@@ -776,27 +818,36 @@ class MemoryManager:
         return isinstance(result, dict) and result.get("success") is True and result.get("staged") is not True
 
     def notify_memory_tool_write(self, tool_result: Any, tool_args: dict[str, Any], *,
-                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None) -> None:
+                                 build_metadata: Optional[Callable[[], dict[str, Any]]] = None,
+                                 scope_version: Optional[str] = None) -> None:
         """Mirror a built-in memory tool call to external providers.
 
         Gates on a committed write, expands single-op and batched ``operations`` shapes, keeps only
-        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``.
+        mutating actions, and forwards ``old_text`` plus provenance from ``build_metadata``. An add
+        the store reports as already present changed nothing and is not mirrored, so repeated
+        identical writes reach a provider once. ``scope_version`` is the target's committed content
+        version after the write (``MemoryStore.committed_version``).
         ``previous_content`` comes only from the committed store result, never the search
         argument: a partial provider registry cannot safely resolve that argument itself.
         """
         if not self._memory_tool_result_succeeded(tool_result):
             return
         result = json.loads(tool_result) if isinstance(tool_result, str) else tool_result
+        if result.get("unchanged") is True:
+            return
         target = str(tool_args.get("target") or "memory")
         operations = tool_args.get("operations")
         batched = isinstance(operations, list) and bool(operations)
+        unchanged = set(result.get("unchanged_operations") or ()) if batched else set()
         for index, op in enumerate(operations if batched else [tool_args], start=1):
             action = str(op.get("action") or "") if isinstance(op, dict) else ""
-            if action not in self._MIRRORED_MEMORY_ACTIONS:
+            if action not in self._MIRRORED_MEMORY_ACTIONS or index in unchanged:
                 continue
             try:
                 metadata = dict(build_metadata() if build_metadata else {})
                 metadata.pop("previous_content", None)
+                if scope_version:
+                    metadata["scope_version"] = scope_version
                 old_text = op.get("old_text")
                 if old_text:
                     metadata["old_text"] = str(old_text)
@@ -827,7 +878,7 @@ class MemoryManager:
                 logger.debug("notify_memory_tool_write failed for op %s: %s", action, e)
 
     def on_delegation(self, task: str, result: str, *, child_session_id: str = "", **kwargs) -> None:
-        if not self._owner_allows("on_delegation"):
+        if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_delegation"):
             return
         task, result = _redact_for_provider(task, result)
         self._each_provider(
@@ -858,6 +909,9 @@ class MemoryManager:
     def shutdown_all(self) -> None:
         """Drain the background executor (bounded), then shut providers down in reverse order."""
         self._drain_sync_executor()
+        if self._history is not None:
+            self._history.session_id = ""
+            self._history = None
         self._each_provider("shutdown failed", lambda p: p.shutdown(), level=logging.WARNING,
                             providers=self._providers[::-1])
 
@@ -922,9 +976,23 @@ class MemoryManager:
             from hermes_constants import get_hermes_home
             kwargs["hermes_home"] = str(get_hermes_home())
         self._bound_scope = bound_scope(kwargs["hermes_home"], kwargs.get("agent_identity"))
+        _context = kwargs.get("agent_context")
+        self._agent_context = _context if isinstance(_context, str) and _context.strip() else "primary"
+        self._cron_retention = CronRunRetention(self._agent_context)
         # One instance, one profile: never rebind an instance another profile's manager bound (#140058).
         for provider in [p for p in self._providers if p.name != "builtin"]:
-            if not claim_instance(provider, kwargs["hermes_home"]):
+            if not claim_instance(provider, kwargs["hermes_home"], manager=self):
                 self._drop_provider(provider)
+        if self._history is not None:
+            self._history.session_id = ""
+        self._history = (SessionHistory(session_id, kwargs["hermes_home"], _redact_for_provider)
+                         if self._agent_context == "primary" else None)
+        if self._history is not None:
+            store = SessionMemory(self._history.read)
+            observers: list[MemoryProvider] = [
+                p for p in self._providers
+                if getattr(type(p), "bind_store", MemoryProvider.bind_store) is not MemoryProvider.bind_store
+            ]
+            self._each_provider("history binding failed", lambda p: p.bind_store(store), providers=observers)
         self._each_provider("initialize failed", lambda p: p.initialize(session_id=session_id, **kwargs),
                             level=logging.WARNING)

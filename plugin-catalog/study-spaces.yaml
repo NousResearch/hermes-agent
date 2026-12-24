@@ -1,0 +1,35 @@
+name: study-spaces
+title: Study Spaces
+repo: https://github.com/whg20001/study_space_pluging
+sha: 058ae0b21fb7878edc9404b6ac4fcf83daaf1ca4
+description: "Multi-session Study Spaces (学习空间) with bookshelf PDF/image/Markdown/code close-reading in a modal reader, CAS-versioned Wiki with Unified Diff & rollback, interactive Obsidian-style Knowledge Graph, idle auto-digest, space skill promotion, select-to-quote (including Space @Bot & reader), native SDK sidebar session space menu, Dynamic Island composer badge, and a 3-pose retro pixel companion with custom skin upload. Bilingual English/Chinese UI. Disclosure — stores spaces, materials, wiki revisions and a SQLite database under <HERMES_HOME>/study-spaces/; reads <HERMES_HOME>/state.db read-only to list sessions and to read the chats you bind to a space. Two per-space switches are on by default for every new space: background digests (after a bound chat goes idle, a per-profile background thread sends its new messages and excerpts of the space's materials to your configured model and updates the space wiki) and automatic skill generation (that digest may also create or edit space skills). The model can also edit the space wiki and space skills through study_space_apply_patch. Every space skill the model or a digest creates or edits is saved disabled and stays out of prompts until you enable it; each turn of a bound chat gets the space's wiki index and its enabled skills added as context. Promote (a button you click) copies a space skill into <HERMES_HOME>/skills/study-spaces/<slug>/, where Hermes loads it like any other installed skill in every session of that profile, without Hermes' skill install scan. PDF uploads run local poppler tools (pdfinfo, pdftotext, pdftoppm) with a sanitized minimal environment (API keys and tokens stripped), a 50 MiB per-file limit (multipart forms are parsed before this check), and attachment/nosniff headers on downloads. No network calls of its own, no telemetry, no self-update. Text you quote from the full-page Space Bot or reader is added to the next chat message you send, even if you switch chats, and Space Bot quick prompts include pending quotes."
+maintainer: whg20001
+tier: community
+category: desktop
+requires_hermes: ">=0.21.6"
+version: "0.2.0"
+docs_url: https://github.com/whg20001/study_space_pluging#readme
+image: https://raw.githubusercontent.com/whg20001/study_space_pluging/058ae0b21fb7878edc9404b6ac4fcf83daaf1ca4/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/058ae0b21fb7878edc9404b6ac4fcf83daaf1ca4/docs/images/chat-companion.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/058ae0b21fb7878edc9404b6ac4fcf83daaf1ca4/docs/images/wiki-workbench.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/058ae0b21fb7878edc9404b6ac4fcf83daaf1ca4/docs/images/materials-bookshelf.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/058ae0b21fb7878edc9404b6ac4fcf83daaf1ca4/docs/images/reader-modal.jpg
+  - https://raw.githubusercontent.com/whg20001/study_space_pluging/058ae0b21fb7878edc9404b6ac4fcf83daaf1ca4/docs/images/companion-sprites.gif
+readme: true
+platforms: []
+known_issues:
+  - PDF text extraction and page rendering require local Poppler binaries (pdfinfo, pdftotext, pdftoppm); Markdown, code, text, and image materials work without Poppler.
+capabilities:
+  provides_tools:
+    - study_space_get_context
+    - study_space_read_wiki
+    - study_space_read_material
+    - study_space_apply_patch
+    - study_space_trigger_digest
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

@@ -1,17 +1,28 @@
 import { type BillingBlock, mergeUsage } from '@hermes/shared'
 
+import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
-import type { GatewayEventPayload } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  type GatewayEventPayload,
+  markQueuedPromptStarted,
+  textPart,
+  toChatMessages,
+  userTurnAttachmentRefs
+} from '@/lib/chat-messages'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
+import { executionAdmission } from '@/lib/execution-authority'
 import { triggerHaptic } from '@/lib/haptics'
 import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { setSessionCompacting } from '@/store/compaction'
+import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { noteFreeTierTurnComplete } from '@/store/free-tier-sign-in'
 import { notify } from '@/store/notifications'
+import { continueReplyPause, endContinuedReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { flashPetActivity, markPetUnread, setPetActivity } from '@/store/pet'
 import { clearAllPrompts } from '@/store/prompts'
 import { providerWaitText, setSessionProviderWait } from '@/store/provider-wait'
@@ -20,9 +31,14 @@ import { refreshSupportedSessionControlAfterTurn } from '@/store/session-control
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates } from '@/store/session-states'
 import { lightDesktopMessagingCompletion } from '@/store/session-unread'
+import { noteTaskFinished } from '@/store/starter-ideas'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { clearActiveSessionTodos } from '@/store/todos'
 
+import { continueStoppedReply } from '../interrupted-reply'
+import { segmentStamp } from '../segment-identity'
+
+import { oweTurnEndReport } from './turn-end-report'
 import type { GatewayEventContext } from './types'
 
 function firstBillingLine(text: string): string {
@@ -32,11 +48,13 @@ function firstBillingLine(text: string): string {
 /**
  * A turn failed on a billing wall (out of credits / payment required). The
  * gateway forwards the structured descriptor built by `agent/billing_links.py`;
- * we cache it per-session (drives the in-chat banner) AND raise one sticky,
+ * we cache it per-session, which drives the out-of-credits banner above the
+ * composer. A wall in a session that is NOT on screen also raises one sticky,
  * billing-specific toast — never the generic "Hermes error" — with a smart CTA
- * (Nous → in-app Settings → Billing, other providers → their billing page).
+ * (Nous → in-app Settings → Billing, other providers → their billing page); on
+ * screen the banner and the turn's card carry it, so no toast repeats them.
  */
-function surfaceBillingBlock(sessionId: string, raw: unknown): void {
+function surfaceBillingBlock(sessionId: string, raw: unknown, toast: boolean): void {
   if (!raw || typeof raw !== 'object') {
     return
   }
@@ -48,6 +66,10 @@ function surfaceBillingBlock(sessionId: string, raw: unknown): void {
   }
 
   setBillingBlock(sessionId, block)
+
+  if (!toast) {
+    return
+  }
 
   const ctaCopy = {
     addCredits: translateNow('billingBlock.addCredits'),
@@ -78,10 +100,12 @@ function turnFailure(payload: GatewayEventPayload | undefined, finalText: string
     return undefined
   }
 
+  const error = coerceGatewayText(payload.error).trim() || finalText || 'Hermes reported an error'
+
   return {
-    error: coerceGatewayText(payload.error).trim() || finalText || 'Hermes reported an error',
+    error,
     partial: Boolean(payload.partial),
-    surface: parseErrorSurface(payload.error_surface)
+    surface: parseErrorSurface(payload.error_surface, error)
   }
 }
 
@@ -124,6 +148,296 @@ function lightOwnMessagingTurn(runtimeId: string, admissionId: string | undefine
   lightDesktopMessagingCompletion(storedId, admissionId, storedId === $focusedStoredSessionId.get(), profile)
 }
 
+/** The stored chat a runtime session shows (store/paused-replies.ts is keyed by it: a backend restart changes the
+ *  runtime id between a paused turn and its continuation). */
+function chatOf(ctx: GatewayEventContext, runtimeId: string): string {
+  return ctx.deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId || runtimeId
+}
+
+/** Background turns have no optimistic prompt. Render their history card before the first tool. */
+function startMessages(
+  messages: ChatMessage[],
+  { payload, occurredAt }: GatewayEventContext,
+  beforeContinue: (messages: ChatMessage[]) => ChatMessage[] = messages => messages
+) {
+  if (payload?.display_kind === 'process_complete' || payload?.display_kind === 'async_delegation_complete') {
+    const notice = toChatMessages([
+      {
+        role: 'user',
+        message_uid: payload.turn_id,
+        timestamp: occurredAt,
+        content: payload.text ?? '',
+        display_kind: payload.display_kind,
+        display_metadata: payload.display_text ? { display_text: payload.display_text } : undefined
+      }
+    ])
+    const card = notice[0]
+
+    // A card's id is its turn's identity (`history-synthetic-system-uid-<turn_id>`),
+    // so a replay of the same turn must not append a second card. A card hydrated
+    // from stored history carries `row-<id>` as its renderer id instead, so match
+    // the durable `message_uid` (`turn_id`) too. Matching on words would also drop
+    // a different turn's card when two delegations share a goal and summary,
+    // hiding its content.
+    if (
+      card &&
+      messages.some(
+        message => message.id === card.id || (Boolean(card.messageUid) && message.messageUid === card.messageUid)
+      )
+    ) {
+      return messages
+    }
+
+    return messages.concat(notice)
+  }
+  return continueStoppedReply(beforeContinue(markQueuedPromptStarted(messages)), payload)
+}
+
+function matchesTailUserBubble(message: ChatMessage, submissionId: string, awaitingLocalStart: boolean): boolean {
+  const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
+
+  if (awaitingLocalStart) {
+    if (submissionId && message.rowId === undefined && !isProjection && message.submissionId && message.submissionId !== submissionId) {
+      return false
+    }
+
+    return true
+  }
+
+  return message.rowId === undefined && (!submissionId || isProjection)
+}
+
+function hasExistingTurnPrompt(
+  messages: readonly ChatMessage[],
+  submissionId: string,
+  awaitingLocalStart: boolean
+): boolean {
+  if (submissionId) {
+    const expectedId = `user-${submissionId}`
+
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]
+
+      if (
+        message.role === 'user' &&
+        (message.id === expectedId ||
+          message.submissionId === submissionId ||
+          Boolean(message.submissionIds?.includes(submissionId)))
+      ) {
+        return true
+      }
+    }
+  }
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+
+    if (message.hidden) {
+      continue
+    }
+
+    if (message.role === 'user') {
+      return matchesTailUserBubble(message, submissionId, awaitingLocalStart)
+    }
+
+    if (awaitingLocalStart && message.role === 'system') {
+      continue
+    }
+
+    return false
+  }
+
+  return false
+}
+
+function dedupeAttachmentRefs(extracted: readonly string[] | undefined, wireRefs: readonly string[]): string[] {
+  const merged: string[] = []
+  const seen = new Set<string>()
+
+  for (const ref of [...(extracted ?? []), ...wireRefs]) {
+    if (!seen.has(ref)) {
+      seen.add(ref)
+      merged.push(ref)
+    }
+  }
+
+  return merged
+}
+
+/** Append a visible user bubble when a peer client (e.g. Mobile) starts a turn on a session
+ *  already open here. No-op when this window already holds the optimistic/queued prompt bubble. */
+function appendPeerUserPrompt(
+  messages: ChatMessage[],
+  payload: GatewayEventPayload | undefined,
+  alreadyHasPrompt: boolean,
+  admissionId: null | string,
+  turnId: string,
+  occurredAt: number
+): ChatMessage[] {
+  if (!payload || payload.display_kind || payload.user_prompt_deferred || alreadyHasPrompt) {
+    return messages
+  }
+
+  const rawText = typeof payload.user_text === 'string' ? payload.user_text : ''
+  const wireRefs = Array.isArray(payload.user_attachment_refs)
+    ? payload.user_attachment_refs.filter((ref): ref is string => typeof ref === 'string' && ref.trim().length > 0)
+    : []
+
+  if (!rawText.trim() && wireRefs.length === 0) {
+    return messages
+  }
+
+  const submissionId = typeof payload.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+  const extracted = rawText ? userTurnAttachmentRefs(rawText) : { refs: undefined, text: '' }
+  const attachmentRefs = dedupeAttachmentRefs(extracted.refs, wireRefs)
+  // A real queue drain can have a queued-* submission id. Never give its bubble
+  // the user-queued-* namespace reserved for a projected next-turn placeholder.
+  const id =
+    submissionId && !submissionId.startsWith('queued-')
+      ? `user-${submissionId}`
+      : `user-peer-${turnId || admissionId || occurredAt}`
+
+  return [
+    ...messages,
+    {
+      id,
+      role: 'user',
+      parts: [textPart(extracted.text)],
+      timestamp: occurredAt,
+      ...(submissionId ? { submissionId } : {}),
+      ...(attachmentRefs.length ? { attachmentRefs } : {})
+    }
+  ]
+}
+
+/** message.start: arm the session for a new turn, unless it re-sends the current one. */
+function handleMessageStart(ctx: GatewayEventContext): boolean {
+  const { deps, payload, sessionId, isActiveEvent } = ctx
+  const { compactedTurnRef, flushQueuedDeltas, dropQueuedDeltas, nativeSubagentSessionsRef } = deps
+  const { sessionStateByRuntimeIdRef, updateSessionState } = deps
+
+  if (!sessionId) {
+    return true
+  }
+
+  const turnId = typeof payload?.turn_id === 'string' ? payload.turn_id : ''
+
+  // A re-sent start of the turn this session already has (reconnect replay,
+  // a superseded attempt) is not a new occurrence: resetting here would let
+  // the turn's re-sent segment paint as a second copy (#144609).
+  if (turnId && sessionStateByRuntimeIdRef.current.get(sessionId)?.streamTurnId === turnId) {
+    return true
+  }
+
+  // Turn-boundary orphan drop (#119543): when no turn is live, anything
+  // still queued belongs to a turn that already ended (a delta reordered
+  // behind its own complete or heartbeat). Flushing it would seed a bubble
+  // the new turn inherits, painting a stale duplicate of the previous
+  // reply. A still-live previous turn (steer) keeps the flush: those bytes
+  // are real output of the bubble on screen.
+  if (sessionStateByRuntimeIdRef.current.get(sessionId)?.turnLive) {
+    flushQueuedDeltas(sessionId)
+  } else {
+    dropQueuedDeltas(sessionId)
+  }
+
+  pruneFinishedSessionSubagents(sessionId)
+  // The turn a pause was waiting for (or any other) has started: the reply goes on, and a send still
+  // waits for this turn to end (store/paused-replies.ts).
+  continueReplyPause(chatOf(ctx, sessionId))
+  setSessionCompacting(sessionId, false)
+  compactedTurnRef.current.delete(sessionId)
+  nativeSubagentSessionsRef.current.delete(sessionId)
+  // A fresh turn on this session optimistically clears its billing wall;
+  // if credits are still exhausted the next failure re-raises it.
+  clearBillingBlock(sessionId)
+
+  if (isActiveEvent) {
+    triggerHaptic('streamStart')
+  }
+
+  // Submit→accept latency: seedOptimistic armed the clock at Enter; this
+  // event is the backend accepting the turn. Debug-only visibility into
+  // how long the arm actually took (the "no progress box for seconds"
+  // complaint) — reads the pre-update cache, costs nothing when clean.
+  const seededAt = sessionStateByRuntimeIdRef.current.get(sessionId)?.turnStartedAt
+
+  if (typeof seededAt === 'number') {
+    console.debug('[turn-accept-latency]', { sessionId, ms: Date.now() - seededAt })
+  }
+
+  updateSessionState(sessionId, state => {
+    // If the user clicked Stop (cancelRun set interrupted=true), don't
+    // let a stale message.start from a chained turn (goal follow-up,
+    // completion drain) or an in-flight LLM response re-arm busy.
+    // The interrupt is user intent — the backend's cooperative cancel
+    // may not have propagated yet, so its events are stale. The turn's
+    // finally block will emit session.info with running=false to clear
+    // busy for real once the agent loop actually exits.
+    if (state.interrupted) {
+      return state
+    }
+
+    // A projected queued prompt drawn before this start is this turn's
+    // prompt from here on, even while its row is still on screen. A peer
+    // client's human prompt arrives here before continueStoppedReply so it
+    // keeps any preceding stopped mark intact.
+    const admissionId = executionAdmission(ctx.event)
+    const startedMessages = markQueuedPromptStarted(state.messages)
+    const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+    const alreadyHasPrompt =
+      (state.adoptedRunningTurn && state.turnLive) ||
+      hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
+    const messages = startMessages(state.messages, ctx, messages =>
+      appendPeerUserPrompt(messages, payload, alreadyHasPrompt, admissionId, turnId, ctx.occurredAt)
+    )
+    const serverStartAdmissionId = state.turnStartedAt === null && !ctx.event.replayed ? admissionId : null
+
+    return {
+      ...state,
+      messages,
+      adoptedRunningTurn: state.adoptedRunningTurn || (payload?.user_prompt_deferred === true && !alreadyHasPrompt),
+      // A compiled queue batch defers its joined prompt to stored history. This
+      // window may still hold an optimistic bubble for the batch's FIRST send,
+      // which does not cover the later sends, so settle must hydrate even though
+      // a prompt is on screen (`hasMissingReceiptUserRow` alone would skip it).
+      deferredBatchPrompt: payload?.user_prompt_deferred === true && payload?.user_prompt_batch === true,
+      turnAnchorId: messages.at(-1)?.id ?? null,
+      turnAnchorAdmissionId: admissionId,
+      failedTurnMessageId: null,
+      busy: true,
+      awaitingResponse: true,
+      sawAssistantPayload: false,
+      interrupted: false,
+      interimBoundaryPending: false,
+      // Backend accepted the turn — the no-payload settle gate below may
+      // now treat a running=false heartbeat as a real turn end.
+      turnLive: true,
+      // A new turn is a new occurrence: the previous turn's late terminal
+      // frame (#119569) can no longer claim its heartbeat-settled bubble.
+      heartbeatSettledStreamId: null,
+      streamTurnId: turnId || null,
+      serverTurnStart: serverStartAdmissionId ? { admissionId: serverStartAdmissionId, at: ctx.occurredAt } : null,
+      // Keep the submit-time seed (submit.ts seedOptimistic) — resetting
+      // here would hide the submit→accept round trip from the timer.
+      // Backend-originated turns (queue drain elsewhere, goal follow-up)
+      // have no seed and arm here.
+      turnStartedAt: state.turnStartedAt ?? Date.now()
+    }
+  })
+
+  if (isActiveEvent) {
+    // Belt-and-suspenders mirror of the ACTIVE session's per-session
+    // clock (the load-bearing mirror is the view-sync flush in
+    // use-session-state-cache). Mirror the seeded value, not Date.now():
+    // resetting to accept-time here would visibly snap the timer back
+    // after the submit-time seed above already started it.
+    setTurnStartedAt(sessionStateByRuntimeIdRef.current.get(sessionId)?.turnStartedAt ?? Date.now())
+  }
+
+  return true
+}
+
 // health: allow CC -- usage-window limit: one guard so the error card, not a second billing toast, says it; this event switch was over target on main
 export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
@@ -142,92 +456,12 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
   } = deps
 
   if (event.type === 'message.start') {
-    if (!sessionId) {
-      return true
-    }
-
-    // Turn-boundary orphan drop (#119543): when no turn is live, anything
-    // still queued belongs to a turn that already ended (a delta reordered
-    // behind its own complete or heartbeat). Flushing it would seed a bubble
-    // the new turn inherits, painting a stale duplicate of the previous
-    // reply. A still-live previous turn (steer) keeps the flush: those bytes
-    // are real output of the bubble on screen.
-    if (sessionStateByRuntimeIdRef.current.get(sessionId)?.turnLive) {
-      flushQueuedDeltas(sessionId)
-    } else {
-      dropQueuedDeltas(sessionId)
-    }
-
-    pruneFinishedSessionSubagents(sessionId)
-    setSessionCompacting(sessionId, false)
-    compactedTurnRef.current.delete(sessionId)
-    nativeSubagentSessionsRef.current.delete(sessionId)
-    // A fresh turn on this session optimistically clears its billing wall;
-    // if credits are still exhausted the next failure re-raises it.
-    clearBillingBlock(sessionId)
-
-    if (isActiveEvent) {
-      triggerHaptic('streamStart')
-    }
-
-    // Submit→accept latency: seedOptimistic armed the clock at Enter; this
-    // event is the backend accepting the turn. Debug-only visibility into
-    // how long the arm actually took (the "no progress box for seconds"
-    // complaint) — reads the pre-update cache, costs nothing when clean.
-    const seededAt = sessionStateByRuntimeIdRef.current.get(sessionId)?.turnStartedAt
-
-    if (typeof seededAt === 'number') {
-      console.debug('[turn-accept-latency]', { sessionId, ms: Date.now() - seededAt })
-    }
-
-    updateSessionState(sessionId, state => {
-      // If the user clicked Stop (cancelRun set interrupted=true), don't
-      // let a stale message.start from a chained turn (goal follow-up,
-      // completion drain) or an in-flight LLM response re-arm busy.
-      // The interrupt is user intent — the backend's cooperative cancel
-      // may not have propagated yet, so its events are stale. The turn's
-      // finally block will emit session.info with running=false to clear
-      // busy for real once the agent loop actually exits.
-      if (state.interrupted) {
-        return state
-      }
-
-      return {
-        ...state,
-        busy: true,
-        awaitingResponse: true,
-        sawAssistantPayload: false,
-        interrupted: false,
-        interimBoundaryPending: false,
-        // Backend accepted the turn — the no-payload settle gate below may
-        // now treat a running=false heartbeat as a real turn end.
-        turnLive: true,
-        // A new turn is a new occurrence: the previous turn's late terminal
-        // frame (#119569) can no longer claim its heartbeat-settled bubble.
-        heartbeatSettledStreamId: null,
-        // Keep the submit-time seed (submit.ts seedOptimistic) — resetting
-        // here would hide the submit→accept round trip from the timer.
-        // Backend-originated turns (queue drain elsewhere, goal follow-up)
-        // have no seed and arm here.
-        turnStartedAt: state.turnStartedAt ?? Date.now()
-      }
-    })
-
-    if (isActiveEvent) {
-      // Belt-and-suspenders mirror of the ACTIVE session's per-session
-      // clock (the load-bearing mirror is the view-sync flush in
-      // use-session-state-cache). Mirror the seeded value, not Date.now():
-      // resetting to accept-time here would visibly snap the timer back
-      // after the submit-time seed above already started it.
-      setTurnStartedAt(sessionStateByRuntimeIdRef.current.get(sessionId)?.turnStartedAt ?? Date.now())
-    }
-
-    return true
+    return handleMessageStart(ctx)
   }
 
   if (event.type === 'message.delta') {
     if (sessionId) {
-      appendAssistantDelta(sessionId, coerceGatewayText(payload?.text), occurredAt)
+      appendAssistantDelta(sessionId, coerceGatewayText(payload?.text), occurredAt, segmentStamp(payload))
     }
 
     return true
@@ -243,7 +477,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       const text = coerceGatewayText(payload?.text)
 
       if (text) {
-        finalizeInterimAssistantMessage(sessionId, text, occurredAt)
+        finalizeInterimAssistantMessage(sessionId, text, occurredAt, segmentStamp(payload))
       }
     }
 
@@ -370,8 +604,9 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // Turn ended — drop any blocking prompt still open for THIS session
     // (e.g. interrupted, or the approval already resolved). Scoped to the
     // session so a background turn finishing can't wipe the active chat's
-    // prompt, and vice versa.
-    clearAllPrompts(sessionId)
+    // prompt, and vice versa. Folder and site cards stay: the sandbox, not
+    // the turn, waits on them.
+    clearAllPrompts(sessionId, 'turn-end')
     clearSettledClarifyRequest(sessionId)
     // Turn ended without a final `todo` update — drop a still-unfinished
     // list so "Tasks N/M" doesn't stay pinned above the composer with the
@@ -387,6 +622,12 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
 
     const finalText = coerceGatewayText(payload?.text) || coerceGatewayText(payload?.rendered)
 
+    // This turn's end-of-turn report is still to come, and may arrive after the
+    // next turn's message.start (turn-end-report.ts).
+    deps.updateSessionState(sessionId, state => oweTurnEndReport(state))
+
+    // The view mirrors this runtime only while bound to it (settled-turns.ts).
+    noteTurnSettled(sessionId, deps.activeSessionIdRef.current === sessionId)
     completeAssistantMessage(
       sessionId,
       finalText,
@@ -396,21 +637,35 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
       payload?.persisted_turn,
       Boolean(payload?.response_transformed),
       typeof payload?.status === 'string' ? payload.status : undefined,
-      payload?.response_reused === true
+      payload?.response_reused === true,
+      typeof payload?.failure_reason === 'string' ? payload.failure_reason : undefined
     )
+
+    // The continuation a pause waited for has ended: sends held for it go now. Interrupted to be continued
+    // by its interrupter (session.interrupt `resume`, the first pause or another one): paused, not stopped.
+    endContinuedReplyPause(chatOf(ctx, sessionId))
+
+    if (payload?.status === 'interrupted' && payload.paused === true) {
+      markReplyPaused(chatOf(ctx, sessionId))
+    }
 
     if (payload?.status === 'complete') {
       noteFreeTierTurnComplete()
+
+      // A task finished in this chat (an answer, not an error or a stop): the starter ideas count it.
+      if (finalText.trim()) {
+        noteTaskFinished($sessionStates.get()[sessionId]?.storedSessionId ?? sessionId)
+      }
     }
 
     // Structured billing wall forwarded by the gateway (out of credits /
-    // payment required) — cache it + raise a billing-specific toast. A window
+    // payment required) — cache it for the banner (toast only off screen). A window
     // plan's limit is said once, by the turn's error card (its buttons are the
     // ways on); a toast and banner would only repeat it.
     const usageWindowWall = parseErrorSurface(payload?.error_surface)?.code === 'usage_window'
 
     if (payload?.billing && !usageWindowWall) {
-      surfaceBillingBlock(sessionId, payload.billing)
+      surfaceBillingBlock(sessionId, payload.billing, !isActiveEvent)
     }
 
     // History-commit note (e.g. a mid-turn desync) the gateway chose to surface.
@@ -453,6 +708,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     // Refresh only the structured-control sessions already proven capable.
     // Initial hydration owns the unknown capability probe.
     void refreshSupportedSessionControlAfterTurn(sessionId)
+    void refreshBackgroundProcesses(sessionId)
 
     return true
   }

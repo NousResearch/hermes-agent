@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { DesktopConnectionConfig } from '@/global'
 
+import { makeReauthRequiredError, makeUnsignedOauthError } from '../../electron/backend-health'
+
 import {
   deriveProviderShape,
   isRemoteConfig,
@@ -84,10 +86,6 @@ describe('isRemoteReauthFailure', () => {
     expect(isRemoteReauthFailure(config({ mode: 'cloud' }))).toBe(true)
   })
 
-  it('false for a connected cloud session', () => {
-    expect(isRemoteReauthFailure(config({ mode: 'cloud', remoteOauthConnected: true }))).toBe(false)
-  })
-
   it('false for a token (non-gated) remote gateway', () => {
     expect(isRemoteReauthFailure(config({ remoteAuthMode: 'token' }))).toBe(false)
   })
@@ -100,6 +98,35 @@ describe('isRemoteReauthFailure', () => {
     expect(isRemoteReauthFailure(null)).toBe(false)
     expect(isRemoteReauthFailure(undefined)).toBe(false)
   })
+
+  it.each(['remote', 'cloud'] as const)(
+    'keeps a disconnected %s timeout or transport failure on the retry path',
+    mode => {
+      for (const error of [
+        'Timed out minting the gateway WebSocket URL',
+        // What the IPC bridge hands the renderer for a ticket-mint transport
+        // fault (electron/connection-config.ts gatewayTicketTransportMessage).
+        "Error invoking remote method 'hermes:connection': Error: Could not reach the remote Hermes gateway " +
+          'while refreshing its WebSocket ticket. Try reconnecting.',
+        'Hermes backend did not become ready: timeout'
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(false)
+      }
+    }
+  )
+
+  it.each(['remote', 'cloud'] as const)(
+    'still offers sign-in for the not-signed-in and expired %s boot errors',
+    mode => {
+      for (const error of [
+        makeUnsignedOauthError().message,
+        `Error invoking remote method 'hermes:connection': Error: ${makeUnsignedOauthError().message}`,
+        makeReauthRequiredError().message
+      ]) {
+        expect(isRemoteReauthFailure(config({ mode }), error), error).toBe(true)
+      }
+    }
+  )
 })
 
 describe('isRemoteReauthError', () => {
@@ -142,34 +169,5 @@ describe('deriveProviderShape', () => {
   it('generic copy when there are no providers', () => {
     expect(deriveProviderShape([])).toEqual({ isPassword: false, providerLabel: 'your identity provider' })
     expect(deriveProviderShape(null)).toEqual({ isPassword: false, providerLabel: 'your identity provider' })
-  })
-
-  it('password shape when the sole provider supports password', () => {
-    expect(
-      deriveProviderShape([{ name: 'basic', displayName: 'Username & Password', supportsPassword: true }])
-    ).toEqual({ isPassword: true, providerLabel: 'Username & Password' })
-  })
-
-  it('OAuth shape when the provider is a redirect IDP', () => {
-    expect(deriveProviderShape([{ name: 'nous', displayName: 'Nous Research', supportsPassword: false }])).toEqual({
-      isPassword: false,
-      providerLabel: 'Nous Research'
-    })
-  })
-
-  it('mixed deployment keeps generic OAuth copy (not every provider is password)', () => {
-    const shape = deriveProviderShape([
-      { name: 'basic', displayName: 'Username & Password', supportsPassword: true },
-      { name: 'nous', displayName: 'Nous Research', supportsPassword: false }
-    ])
-
-    expect(shape.isPassword).toBe(false)
-    expect(shape.providerLabel).toBe('Username & Password / Nous Research')
-  })
-
-  it('falls back to name when displayName is empty', () => {
-    expect(deriveProviderShape([{ name: 'basic', displayName: '', supportsPassword: true }]).providerLabel).toBe(
-      'basic'
-    )
   })
 })

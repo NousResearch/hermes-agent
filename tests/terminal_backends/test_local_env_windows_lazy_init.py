@@ -1,7 +1,9 @@
 """Regression tests for lazy Windows Git Bash session initialization in LocalEnvironment."""
 
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -129,24 +131,33 @@ def test_hung_login_bash_falls_back_on_first_command(tmp_path, monkeypatch):
 
 
 def test_startup_is_not_charged_to_a_short_command_timeout(tmp_path, monkeypatch):
-    """A first command, and one waiting behind it, still run when startup outlasts their timeout."""
-    orig_run = LocalEnvironment._run_bash
-    logins = []
+    """A first command, and one waiting behind it, still run when startup outlasts their timeout.
 
-    def slow_login(self, cmd, *, login=False, **kwargs):
-        if login:
-            logins.append(cmd)
-            cmd = f"sleep 9; {cmd}"
-        return orig_run(self, cmd, login=False, **kwargs)
+    The shell is faked so only startup takes time and process speed cannot decide the result."""
+    waits = []
+    finished = threading.Event()  # set early only if a command gave up on startup
 
-    monkeypatch.setattr(LocalEnvironment, "_run_bash", slow_login)
-    env = LocalEnvironment(cwd=str(tmp_path), timeout=60)
+    def fake_wait(self, proc, timeout=60, **kwargs):
+        waits.append((proc.login, timeout))
+        if proc.login:
+            finished.wait(timeout=1.5)
+        return {"output": "", "returncode": 0}
+
+    monkeypatch.setattr(
+        LocalEnvironment, "_run_bash", lambda self, cmd, *, login=False, **kwargs: SimpleNamespace(pid=None, login=login))
+    monkeypatch.setattr(LocalEnvironment, "_wait_for_process", fake_wait)
+    env = LocalEnvironment(cwd=str(tmp_path))
+
+    def run(text):
+        try:
+            return env.execute(f"echo {text}", timeout=1)
+        finally:
+            finished.set()
+
     try:
         with ThreadPoolExecutor(2) as pool:
-            results = list(pool.map(lambda text: env.execute(f"echo {text}", timeout=8), ("one", "two")))
-        for text, res in zip(("one", "two"), results, strict=True):
-            assert res["returncode"] == 0 and text in res["output"], res
-        assert env._snapshot_ready is True
-        assert len(logins) == 1
+            results = list(pool.map(run, ("one", "two")))
+        assert [res["returncode"] for res in results] == [0, 0], results
+        assert waits == [(True, env._snapshot_timeout), (False, 1), (False, 1)]
     finally:
         env.cleanup()

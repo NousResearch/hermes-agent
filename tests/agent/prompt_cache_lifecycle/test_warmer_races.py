@@ -179,6 +179,21 @@ def test_a_refresh_stops_when_session_persistence_closes(tmp_path, monkeypatch, 
         assert warmer._run is None and run.timer is None
 
 
+@pytest.mark.parametrize("restored", [True, False])
+def test_the_cache_window_is_unknown_after_session_persistence_closes(tmp_path, restored):
+    with _endpoint() as (client, _srv):
+        agent, _warmer, _run, db = _armed(tmp_path, client)
+        if not restored:
+            agent._prompt_cache_clock = None
+            agent._prompt_cache_clock_restored = False
+        db.close()
+
+        window = cache_window(agent)
+
+        assert (window.confidence, window.reason) == ("unknown", "storage_unavailable")
+        assert agent._prompt_cache_clock_restored is restored
+
+
 def test_a_refresh_propagates_an_unrelated_context_witness_error(tmp_path, monkeypatch):
     def fail(_agent):
         raise RuntimeError("context witness failed")

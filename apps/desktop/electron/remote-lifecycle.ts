@@ -1001,8 +1001,22 @@ finally:
 // complete shell word ("$HOME"'/…' or '/abs/…') embedded raw so $HOME expands
 // remotely; a second shq() would hand python the quote characters. `hermes`
 // is the same kind of word (expandRemotePath of the located executable).
+// The gate program travels on stdin, never in argv: `ssh.exec` rides the POSIX
+// ControlMaster mux socket, where ssh writes the session request and only then
+// hands our stdio descriptors over with sendmsg(SCM_RIGHTS). macOS sizes a
+// unix-stream buffer at 8 KB, and this program is ~7.5 KB — inlined with
+// `python3 -c` the request fills the buffer and leaves no room for the
+// descriptor message, so the pass fails with EMSGSIZE
+// ("mm_send_fd: sendmsg(0): Message too long", exit 255) and the fail-closed
+// gate reads it as "Could not prove that the remote Hermes install is clear
+// for SSH startup" on every attempt. The probe path got the same treatment
+// (commit 0630e548eb); the spawn path still carried the program in argv.
+//
+// Python compiles the whole program before running it and the gate never
+// reads stdin, so argv keeps the same `<marker> [payload] [hermes...]`
+// positions while the command stays a few dozen bytes however the judge grows.
 function withRemoteUpdateMutex(command, markerPath, hermes) {
-  return `python3 -c ${shq(REMOTE_MARKER_GATE_PY)} ${markerPath} ${shq(command)} ${hermes}`
+  return `python3 - ${markerPath} ${shq(command)} ${hermes}`
 }
 
 /**
@@ -1399,7 +1413,11 @@ async function spawnRemoteDashboard(
           devServer,
           startedAt: new Date().toISOString()
         }
-      })
+      }),
+      // The spawn command runs the marker gate from stdin (see
+      // withRemoteUpdateMutex): inlined in argv it exceeds the macOS 8 KB mux
+      // socket buffer and the fd handoff fails with EMSGSIZE.
+      { stdinData: REMOTE_MARKER_GATE_PY }
     )
   } catch (error) {
     try {

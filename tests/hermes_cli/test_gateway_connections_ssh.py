@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import gateway_connections_ssh as facade
+from hermes_cli.gateway_connections_ssh_programs import REMOTE_MARKER_GATE_PY
 from hermes_cli.gateway_connections_ssh_remote import (
     READY_RE,
     LockfileSkew,
@@ -306,8 +307,12 @@ def remote_home(tmp_path):
 
 
 def _run_remote(shell: str, command: str, home: Path) -> subprocess.CompletedProcess:
+    # The marker gate travels on stdin (the spawn command reads it with `python3 -`),
+    # exactly as the SSH transport ships it. Feeding it here keeps the local
+    # invocation equivalent to the remote one.
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
-    return subprocess.run([shell, "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
+    return subprocess.run([shell, "-c", command], env=env, input=REMOTE_MARKER_GATE_PY,
+                          capture_output=True, text=True, timeout=30, check=False)
 
 
 def _kill(pid: int) -> None:

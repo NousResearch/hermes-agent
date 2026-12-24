@@ -46,6 +46,8 @@ import {
   writeLockfile
 } from './remote-lifecycle'
 import { fakeSsh } from './remote-lifecycle.test-helpers'
+import { shellExec } from './remote-ssh-exec.test-helpers'
+import { REMOTE_MARKER_GATE_PY } from './remote-update-marker-programs'
 import type { SshConnection } from './ssh-connection'
 
 const OWNERSHIP_ID = '0123456789abcdef0123456789abcdef'
@@ -956,7 +958,13 @@ mv "$report.tmp" "$report"
         logPath
       })
 
-      await exec(command, { shell, env: { ...process.env, HOME: directory, HERMES_HOME: directory } })
+      // The gate program travels on stdin (`python3 -`), exactly as the SSH
+      // transport ships it; feed it here so the local run matches the remote one.
+      await shellExec(command, {
+        shell,
+        env: { ...process.env, HOME: directory, HERMES_HOME: directory },
+        stdinData: REMOTE_MARKER_GATE_PY
+      })
 
       for (let attempt: number = 0; attempt < 100; attempt += 1) {
         try {
@@ -2025,16 +2033,17 @@ test.skipIf(process.platform === 'win32')(
       })
       const argv = (await readFile(argvFile, 'utf8')).split('\0')
 
-      // argv: ['-c', <marker gate>, <marker path>, <payload>]
+      // argv: ['-', <marker path>, <payload>, <hermes>]
+      // The gate program arrives on stdin (`python3 -`), so it is not in argv.
       assert.equal(
-        argv[2],
+        argv[1],
         `${fakeHome}/.hermes/.hermes-update-in-progress`,
         'marker path must reach python fully expanded, with no quote characters'
       )
 
       // The payload assigns reservation/lock/owner_file before its mkdir loop.
       // Evaluate only that prefix the way the remote sh does; never the loop itself.
-      const payload = argv[3]
+      const payload = argv[2]
       const loopStart = payload.indexOf('i=0;')
       assert.ok(loopStart > 0, 'payload prefix sentinel missing')
 

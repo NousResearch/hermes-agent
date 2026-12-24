@@ -16,6 +16,8 @@ import {
   PROTOCOL_VERSION,
   spawnLogPath
 } from './remote-lifecycle'
+import { shellExec } from './remote-ssh-exec.test-helpers'
+import { REMOTE_MARKER_GATE_PY } from './remote-update-marker-programs'
 
 const exec = promisify(execCallback)
 const execFile = promisify(execFileCallback)
@@ -65,7 +67,9 @@ test.skipIf(process.platform === 'win32')(
           env.HERMES_DESKTOP_DEV_SERVER = remote
         }
 
-        await exec(command, { shell, env })
+        // The gate program travels on stdin (`python3 -`), exactly as the SSH
+        // transport ships it; feed it here so the local run matches the remote one.
+        await shellExec(command, { shell, env, stdinData: REMOTE_MARKER_GATE_PY })
 
         assert.equal(await readFile(reportPath, 'utf8'), expected)
       }

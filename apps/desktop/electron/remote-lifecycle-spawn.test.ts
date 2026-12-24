@@ -23,6 +23,7 @@ import {
   spawnTokenPath
 } from './remote-lifecycle'
 import { shellExec, shellSshDouble } from './remote-ssh-exec.test-helpers'
+import { REMOTE_MARKER_GATE_PY } from './remote-update-marker-programs'
 import type { SshConnection } from './ssh-connection'
 
 const exec: (command: string, options?: ExecOptionsWithStringEncoding) => Promise<{ stdout: string; stderr: string }> =
@@ -88,7 +89,10 @@ async function spawnFixture(launcher: 'setsid' | 'nohup', owned: boolean): Promi
   const localPath = (remotePath: string): string => remotePath.replace(/^~/, root)
   const env: NodeJS.ProcessEnv = { HOME: root, HERMES_HOME: path.join(root, '.hermes'), PATH: bin, LANG: 'C.UTF-8' }
 
-  const run = async (command: string): Promise<{ stdout: string; stderr: string }> => shellExec(command, { shell, env })
+  // The spawn command reads the marker gate from stdin (`python3 -`), exactly as the
+  // SSH transport ships it; feed it here so the local run matches the remote one.
+  const run = async (command: string): Promise<{ stdout: string; stderr: string }> =>
+    shellExec(command, { shell, env, stdinData: REMOTE_MARKER_GATE_PY })
 
   const ssh: Pick<SshConnection, 'exec'> = shellSshDouble({ shell, env })
 

@@ -330,8 +330,8 @@ export function refChipLabel(type: string, id: string): string {
  *  it's already a tile/main, otherwise open a stacked tab (never steals main
  *  from under the chat you're reading). Lazy-imports so the composer's rich
  *  editor can pull this module in without booting the profile/REST stack. */
-export function openSessionRef(value: string) {
-  const { sessionId } = parseSessionRefValue(value)
+export function openSessionRef(value: string, sourceStoredId?: null | string) {
+  const { profile, sessionId } = parseSessionRefValue(value)
 
   if (!sessionId) {
     return
@@ -339,7 +339,17 @@ export function openSessionRef(value: string) {
 
   triggerHaptic('selection')
   // The `tab` intent routes nothing; the visit entry uses the registered live router.
-  void import('@/app/open-session').then(({ openSession }) => openSession(sessionId, () => undefined, 'tab'))
+  void Promise.all([import('@/app/open-session'), import('@/app/session-ref-scope')]).then(
+    ([{ openSession }, { sessionRefScope }]) => {
+      const scope = sessionRefScope(sessionId, sourceStoredId, profile)
+
+      if (scope) {
+        openSession(sessionId, () => undefined, 'tab', scope)
+      } else {
+        openSession(sessionId, () => undefined, 'tab')
+      }
+    }
+  )
 }
 
 /** What activating a directive of a given kind does. The single source of truth
@@ -366,7 +376,7 @@ export const DIRECTIVE_ACTIONS: Record<string, DirectiveAction> = {
   session: {
     icon: 'link-external',
     label: t => t.composer.openDirective,
-    run: openSessionRef
+    run: value => openSessionRef(value)
   },
   url: {
     href: value => value,
@@ -381,11 +391,15 @@ export const DIRECTIVE_ACTIONS: Record<string, DirectiveAction> = {
  *  opens the session as a tab. */
 export const SessionRefChip: FC<{
   label?: string
+  /** Stored id of the chat the reference is written in. */
+  sourceStoredId?: null | string
   value: string
-}> = ({ label, value }) => {
+}> = ({ label, sourceStoredId, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
-  return <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value)} type="session" />
+  return (
+    <DirectiveChip id={value} label={resolved} onClick={() => openSessionRef(value, sourceStoredId)} type="session" />
+  )
 }
 
 /** A `@session:` reference in assistant markdown (`#session/` links rewritten
@@ -393,8 +407,10 @@ export const SessionRefChip: FC<{
  *  it mid-sentence — with the funnel icon leading the resolved title. */
 export const SessionRefLink: FC<{
   label?: string
+  /** Stored id of the chat the link is written in. */
+  sourceStoredId?: null | string
   value: string
-}> = ({ label, value }) => {
+}> = ({ label, sourceStoredId, value }) => {
   const resolved = useSessionLinkTitle(value, label)
 
   return (
@@ -405,7 +421,7 @@ export const SessionRefLink: FC<{
       onClick={event => {
         event.preventDefault()
         event.stopPropagation()
-        openSessionRef(value)
+        openSessionRef(value, sourceStoredId)
       }}
       title={value}
     >

@@ -169,6 +169,17 @@ describe('GPT-Live talk-over', () => {
     session.close()
   })
 
+  it('releases a pending local mute on opt-out without waiting for the timeout', async () => {
+    const { session, step } = await playingCall(0)
+
+    step(0, 0.2)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(true)
+    $bargeInEnabled.set(false)
+    expect(session.audio.muted).toBe(false)
+    session.close()
+  })
+
   it('over headphones the reply is muted ~200 ms into talk-over and heard again after a cough', async () => {
     const { session, step } = await playingCall(0)
 
@@ -195,6 +206,7 @@ describe('GPT-Live talk-over', () => {
     step(0, 0.2)
     step(0, 0.2)
     userSaid('Actually')
+    $bargeInEnabled.set(false) // A provider-confirmed interruption is no longer a local guess.
 
     for (let frame = 0; frame < 20; frame += 1) {
       step(0, 0.2)

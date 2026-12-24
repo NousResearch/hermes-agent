@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 
 SCRIPT_PATH = (
     Path(__file__).resolve().parents[2]
@@ -132,3 +134,20 @@ def test_diagnose_includes_decision_tree_and_saved_state(tmp_path: Path, monkeyp
     assert result["providers"]["bland"]["configured"] is True
     assert result["providers"]["vapi"]["phone_number_id"] == "vapi-abc"
     assert any(item["use"] == "Twilio" for item in result["decision_tree"])
+
+
+@pytest.mark.parametrize(
+    "number",
+    ["+155****0000", "+1 (202) 555-0123 ext. 45", "+1+2025550123", "+1202555012345678"],
+)
+def test_send_sms_rejects_ambiguous_destination_before_provider_lookup(monkeypatch, number):
+    mod = load_module()
+    monkeypatch.setattr(mod, "_resolve_twilio_number", lambda _: pytest.fail("unexpected provider lookup"))
+
+    with pytest.raises(mod.TelephonyError, match="E.164"):
+        mod._twilio_send_sms(number, "hello")
+
+
+def test_normalize_phone_accepts_formatted_international_number():
+    mod = load_module()
+    assert mod._normalize_phone("+1 (202) 555-0123") == "+12025550123"

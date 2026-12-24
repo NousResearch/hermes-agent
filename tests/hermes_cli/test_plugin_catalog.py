@@ -612,3 +612,16 @@ def test_live_merge_skips_yaml_parse_for_unchanged_manifests_and_keeps_renamed_a
     assert "live-only" in merged
     assert "same.yaml" not in parsed_files
     assert set(parsed_files) == {"hermes-renamed.yaml", "curated.yaml"}
+
+
+@pytest.mark.parametrize(("text", "header"), [
+    ("name: 'plug'  # note\r\nrepo: https://x\r\nsha: " + SHA + "\r\n", ("plug", SHA)),  # a Windows checkout
+    ("\ufeffrepo: https://x\n  name: nested\nsha: " + SHA.upper() + "\nname: plug", ("plug", SHA)),
+    ("name: one\nsha: " + SHA + "\nname: two\n", None),  # YAML decides which of two counts
+    ("name: &anchor plug\nsha: " + SHA + "\n", None),
+    ("name: plug\nsha: " + SHA + "\n---\nname: other\n", None),
+])
+def test_a_manifest_header_is_read_without_yaml_only_when_it_is_plain(tmp_path, text, header):
+    manifest = tmp_path / "plug.yaml"
+    manifest.write_bytes(text.encode("utf-8"))
+    assert pc._read_manifest_header(manifest) == header

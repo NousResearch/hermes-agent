@@ -307,8 +307,7 @@ _YAML_CACHE_LOCK = threading.Lock()
 
 # Lightweight name/sha header index so single-entry misses and live-catalog merges do not YAML-parse
 # all ~3,200 unchanged in-tree manifests.
-_TOP_NAME_RE = re.compile(r"^name:[ \t]*([^\r\n#]+?)(?:[ \t]+#.*)?$", re.MULTILINE)
-_TOP_SHA_RE = re.compile(r"^sha:[ \t]*([^\r\n#]+?)(?:[ \t]+#.*)?$", re.MULTILINE)
+_SCALAR_RE = re.compile(r"[ \t]*([^\r\n#]+?)(?:[ \t]+#.*)?\r?$", re.MULTILINE)
 _HEADER_CACHE: dict[Path, tuple[tuple[int, int, int], Optional[tuple[str, str]]]] = {}
 _INDEX_CACHE: dict[
     Path,
@@ -329,11 +328,21 @@ def _unquote_scalar(raw: str) -> Optional[str]:
     return val
 
 
+def _top_level_scalar(text: str, key: str) -> Optional[str]:
+    """The value on the one line of *text* that starts with ``key:``. A plain search finds the line: a regex tried
+    at every line of every manifest was most of a scan."""
+    lead = f"\n{key}:"
+    if text.count(lead) != 1:
+        return None
+    match = _SCALAR_RE.match(text, text.index(lead) + len(lead))
+    return _unquote_scalar(match[1]) if match else None
+
+
 def _read_manifest_header(path: Path) -> Optional[tuple[str, str]]:
     """Fast extraction of top-level ``(name, sha)`` without a full YAML parse; ``None`` means fall back."""
     try:
-        text = path.read_text(encoding="utf-8-sig")
-    except OSError:
+        text = path.read_bytes().decode("utf-8-sig")
+    except (OSError, UnicodeError):
         return None
     stripped = text.lstrip()
     if stripped.startswith("{"):
@@ -348,12 +357,7 @@ def _read_manifest_header(path: Path) -> Optional[tuple[str, str]]:
         return (name, sha) if _NAME_RE.fullmatch(name) and _SHA_RE.fullmatch(sha) else None
     if "\n---" in text or "\n<<:" in text:
         return None
-    names = _TOP_NAME_RE.findall(text)
-    shas = _TOP_SHA_RE.findall(text)
-    if len(names) != 1 or len(shas) != 1:
-        return None
-    name = _unquote_scalar(names[0])
-    sha = _unquote_scalar(shas[0])
+    name, sha = _top_level_scalar("\n" + text, "name"), _top_level_scalar("\n" + text, "sha")
     if name is None or sha is None:
         return None
     sha_lower = sha.lower()

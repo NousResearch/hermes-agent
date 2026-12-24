@@ -23,7 +23,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
@@ -79,13 +79,30 @@ def platform_env_prefixes(platform_id: str) -> tuple[str, ...]:
     return (canonical, *_PLATFORM_ENV_PREFIX_ALIASES.get(platform_id, ()))
 
 
-def _registry_entries() -> list:
+def _registry_entries(env_names: Optional[frozenset[str]] = None) -> list:
+    """The adapters registered in the current plugin scope. With *env_names*, a bundled adapter that is not
+    imported yet is left out unless it spells one of those names (importing all of them takes seconds)."""
     with contextlib.suppress(Exception):
         from hermes_cli.plugins import discover_plugins
         discover_plugins()  # idempotent per profile scope
         from gateway.platform_registry import platform_registry
-        return list(platform_registry.all_entries())
+        if env_names is None:
+            return list(platform_registry.all_entries())
+        return platform_registry.configured_entries(lambda platform: _bundled_adapter_spells(platform, env_names))
     return []
+
+
+@lru_cache(maxsize=256)
+def _bundled_adapter_spells(platform: str, env_names: frozenset[str]) -> bool:
+    """Whether the files of bundled adapter *platform* contain one of *env_names*. Bundled adapters write the
+    names they declare out in full (``test_bundled_adapters_spell_their_credential_names``). True for an adapter
+    with no bundled folder to read."""
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    folder = get_bundled_plugins_dir() / "platforms" / platform
+    if not folder.is_dir():
+        return True
+    spelled = re.compile(b"|".join(re.escape(name.encode()) for name in sorted(env_names)))
+    return any(spelled.search(path.read_bytes()) for path in folder.rglob("*") if path.suffix in {".py", ".yaml", ".yml"})
 
 
 def _left_core_platforms() -> list:
@@ -231,15 +248,16 @@ _CREDENTIAL_SUFFIXES = (
 )
 
 
-def credential_env_keys() -> dict[str, str]:
+def credential_env_keys(among: Optional[frozenset[str]] = None) -> dict[str, str]:
     """``{ENV_KEY: platform_id}`` for the keys that make an adapter CONNECT AS a bot (token / app id /
     client id / secret — the shape ``GatewayRunner._adapter_credential_fingerprint`` hashes). Enable
     flags, URLs and hosts are excluded: two profiles pointing at one Mattermost server collide only
-    when they also share the token."""
+    when they also share the token. *among* asks about those keys only, without importing bundled
+    adapters that cannot own one."""
     keys: dict[str, str] = {}
     for feature in _left_core_platforms():
         keys.update(dict.fromkeys(feature.enable_env, feature.platform))
-    entries = _registry_entries()
+    entries = _registry_entries(among)
     for entry in entries:
         keys.update(dict.fromkeys(entry.required_env, entry.name))
     with contextlib.suppress(Exception):
@@ -257,11 +275,12 @@ def credential_env_keys() -> dict[str, str]:
                 if step.token:
                     creds.add(step.token)
                 keys.update(dict.fromkeys(creds, step.platform.value))
-    return {key: pid for key, pid in keys.items() if key.endswith(_CREDENTIAL_SUFFIXES)}
+    return {key: pid for key, pid in keys.items()
+            if key.endswith(_CREDENTIAL_SUFFIXES) and (among is None or key in among)}
 
 
-def _env_values(env_path: Path, wanted: Optional[dict[str, str]] = None) -> dict[str, str]:
-    """Non-blank resolved assignments in ``env_path`` (restricted to ``wanted`` keys when given).
+def _env_values(env_path: Path) -> dict[str, str]:
+    """Non-blank resolved assignments in ``env_path``.
 
     Uses ``hermes_cli.env_loader.resolve_home_dotenv`` without the managed layer (satellite-safe lookup,
     ``home_runs_elsewhere`` respected) so ``KEY=${OTHER}`` expands identically for launch and
@@ -274,7 +293,7 @@ def _env_values(env_path: Path, wanted: Optional[dict[str, str]] = None) -> dict
     with contextlib.suppress(Exception):
         resolved = resolve_home_dotenv(env_path.parent, include_managed=False)
         for key, value in resolved.items():
-            if (wanted is None or key in wanted) and value and value.strip():
+            if value and value.strip():
                 values[key] = value.strip()
     return values
 
@@ -552,10 +571,11 @@ def shared_channel_credentials(profile_dir: Path, source_dir: Path) -> list[str]
     manager, no gateway config load, so ``hermes profile list`` can afford it per profile. A platform
     declaring ``credential_exclusive=False`` (a push relay key) never collides: the multiplexer runs
     one adapter per profile with it, so it is not reported."""
-    wanted = credential_env_keys()
-    mine = _env_values(profile_dir / ".env", wanted)
-    theirs = _env_values(source_dir / ".env", wanted)
-    shared = {wanted[key] for key in mine if theirs.get(key) == mine[key]}
+    mine = _env_values(profile_dir / ".env")
+    theirs = _env_values(source_dir / ".env")
+    same = frozenset(key for key, value in mine.items()
+                     if theirs.get(key) == value and key.endswith(_CREDENTIAL_SUFFIXES))
+    shared = set(credential_env_keys(same).values()) if same else set()
     mine_cfg = _config_platform_tokens(profile_dir / "config.yaml")
     theirs_cfg = _config_platform_tokens(source_dir / "config.yaml")
     shared.update(pid for pid, token in mine_cfg.items() if theirs_cfg.get(pid) == token)

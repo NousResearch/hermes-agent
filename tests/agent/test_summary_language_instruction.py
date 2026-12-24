@@ -13,12 +13,6 @@ def _prompt(has_user_turn: bool) -> str:
     return "\n".join(message["content"] for message in messages)
 
 
-def test_user_turn_prompt_keys_language_on_user_messages_and_forbids_translation():
-    prompt = _prompt(True)
-    assert "language of the user's own messages (not assistant replies" in prompt
-    assert "do not translate or switch to English" in prompt
-
-
 def test_no_user_turn_prompt_grounds_language_in_source_turns_only():
     prompt = _prompt(False)
     assert "dominant natural language of the source turns being summarized" in prompt

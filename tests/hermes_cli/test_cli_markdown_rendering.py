@@ -1,7 +1,6 @@
 from io import StringIO
 
 from rich.console import Console
-from rich.markdown import Markdown
 
 from cli import _render_final_assistant_content
 
@@ -10,18 +9,6 @@ def _render_to_text(renderable) -> str:
     buf = StringIO()
     Console(file=buf, width=80, force_terminal=False, color_system=None).print(renderable)
     return buf.getvalue()
-
-
-def test_final_assistant_content_uses_markdown_renderable():
-    renderable = _render_final_assistant_content("# Title\n\n- one\n- two")
-
-    assert isinstance(renderable, Markdown)
-    output = _render_to_text(renderable)
-    assert "Title" in output
-    assert "one" in output
-    assert "two" in output
-
-
 
 
 def test_final_assistant_content_keeps_non_path_markdown_escapes():

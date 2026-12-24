@@ -208,6 +208,46 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 })
 
 
+class ApprovalJob(Result):
+    """One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names."""
+
+    index: int
+    name: str = ""
+    summary: str = ""
+
+
+class ApprovalBoundaryMounts(OpenModel):
+    """What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed``
+    (``paths``: container-side targets only) or ``unknown``."""
+    scope: Literal["host", "device", "listed", "unknown"]
+    source: Literal["verified", "configured", "unknown"]
+    paths: list[str] | None = None
+    host_access: bool | None = None
+
+
+class ApprovalBoundaryNetwork(OpenModel):
+    policy: Literal["unrestricted", "on", "off", "unknown"]
+    source: Literal["verified", "configured", "unknown"]
+
+
+class ApprovalBoundary(OpenModel):
+    """``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it."""
+    host: Literal["tool_host", "device"]
+    availability: Literal["verified", "configured", "unavailable", "unknown"]
+    mounts: ApprovalBoundaryMounts
+    network: ApprovalBoundaryNetwork
+
+
+class RuleProposal(Params):
+    """The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):
+    this profile's ``command_allowlist`` entries for these detector keys. Present only when saving
+    one is safe, so a client offers "save a rule for next time" on an expired card only then."""
+
+    kind: Literal["command_patterns"]
+    scope: Literal["profile"]
+    pattern_keys: list[str]
+
+
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
@@ -222,6 +262,12 @@ class PendingApproval(OpenModel):
     smart_denied: bool | None = None
     choices: list[str] | None = None
     tool_name: str | None = None
+    kind: str | None = None  # ApprovalKind value; absent = command
+    jobs: list[ApprovalJob] | None = None  # a batched schedule card's jobs
+    runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
+    boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
+    why: str | None = None
+    rule_proposal: RuleProposal | None = None
 
 
 class MessageReaction(OpenModel):
@@ -232,6 +278,16 @@ class MessageReaction(OpenModel):
     author: str
     at: float | None = None
     seen: bool | None = None
+
+
+class VoiceAside(Params):
+    """Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` /
+    ``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live
+    voice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice
+    Chat, where Hermes still owes the spoken answer."""
+
+    spoken: bool
+    mode: Literal["live", "chained"] | None = None
 
 
 class SessionParams(Params):

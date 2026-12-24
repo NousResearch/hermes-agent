@@ -18,7 +18,11 @@ export const arSettings = {
     connections: {
       updateAllConfirmTitle: 'تحديث Hermes في كل مكان؟',
       updateAllConfirmDesc: 'يُحدَّث Hermes ويُعاد تشغيله على كل واحد من هذه. تتوقف الأدوار الجارية حتى يعود.',
-      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته'
+      updateSkippedTargetChanged: 'لم يُحدَّث: يشير الآن إلى عنوان غير الذي أكّدته',
+      updateUpToDate: 'محدّث',
+      updateAvailableShort: 'يتوفر تحديث',
+      updateAllNothing: 'كل النسخ محدّثة.',
+      updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
     },
     memoryLayers: arMemoryLayers,
     personalities: arPersonalities,
@@ -191,6 +195,7 @@ export const arSettings = {
       saving: 'جارٍ الحفظ…',
       updated: 'تم تحديث العنصر المحفوظ',
       keepSecretPlaceholder: 'اتركه فارغاً للإبقاء عليه',
+      editOutdated: 'تغيّر هذا العنصر. أغلقه ثم افتحه مجددًا لتعديل أحدث إصدار.',
       editUnsupported:
         'لا يمكن لهذا الإصدار من Hermes تعديل العناصر المحفوظة بعد. حدّث Hermes، أو احذف هذا العنصر ثم أضفه من جديد.',
       otpField: 'مفتاح المصادقة',
@@ -208,7 +213,8 @@ export const arSettings = {
         notInstalled: name => `غير مكتشف. ثبّت أداة سطر الأوامر ${name} وسجّل الدخول إليها؛ سيكتشفها Hermes تلقائيًا.`,
         disabledDesc: 'مكتشف لكنه معطّل لـ Hermes.',
         lockedDesc: 'مكتشف. سيطلب منك الوكيل فتحه عند الحاجة إلى بيانات دخول، أو افتحه الآن.',
-        unlockedDesc: 'مفتوح لهذه الجلسة. يُقفل تلقائيًا بعد 30 دقيقة من الخمول أو عند إغلاق Hermes.',
+        unlockedDesc:
+          'يبقى مفتوحًا حتى تختار «قفل» أو يتوقف Hermes عن العمل، لتحتفظ المهام المجدولة والمحادثات بإمكانية الوصول. قد تنتهي جلسات 1Password التفاعلية قبل ذلك.',
         statusLocked: 'مقفل',
         statusNotDetected: 'غير مكتشف',
         statusOff: 'متوقف',
@@ -325,7 +331,9 @@ export const arSettings = {
         'يكتم تنبيهات الاكتمال وكلمة التنبيه والتفكير التلقائية والاستجابة اللمسية وأصوات إشعارات النظام. تظل معاينات الصوت والردود المنطوقة مسموعة.',
       completionSoundTitle: 'صوت الاكتمال',
       completionSoundDesc: 'يُشغّل عند انتهاء دور الوكيل. اختر إعدادا مسبقا وعاينه هنا.',
-      completionSoundPreview: 'معاينة'
+      completionSoundPreview: 'معاينة',
+      completionSoundVolumeTitle: 'مستوى صوت الاكتمال',
+      completionSoundVolumeDesc: 'يضبط مستوى صوت تنبيه انتهاء دور الوكيل.'
     },
     sections: {
       model: 'النموذج',
@@ -403,6 +411,10 @@ export const arSettings = {
       },
       backdropTitle: 'خلفية النافذة',
       backdropDesc: 'اختيار مقدار مزج خلفية سطح المكتب مع سطح Hermes.',
+      edgeHoverRevealTitle: 'إظهار الأشرطة الجانبية المخفية عند التحويم على الحافة',
+      edgeHoverRevealDesc: 'التحويم عند حافة النافذة يُظهر الشريط الجانبي أو لوحة الملفات المخفية. عند الإيقاف تبقى مغلقة حتى تستخدم زر التبديل أو اختصار لوحة المفاتيح.',
+      composerAutopredictTitle: 'التنبؤ التلقائي في حقل الكتابة',
+      composerAutopredictDesc: 'إظهار إكمالات نصية شبحية من الطلبات السابقة واقتراحات الرسالة التالية أثناء الكتابة.',
       userBubbleTitle: 'فقاعة الرسالة',
       userBubbleDesc: 'مدى شفافية رسائلك. معتمة عند 0؛ يبقى الإطار فقط عند 100.',
       textDirectionTitle: 'اتجاه النص',
@@ -490,6 +502,23 @@ export const arSettings = {
       }
     },
     fieldLabels: {
+      'voice.voiceChatMode': 'نوع المكالمة',
+      'voice.gptLive.model': 'نموذج GPT-Live',
+      'voice.gptLive.voice': 'صوت GPT-Live',
+      'voice.gptLive.instructions': 'شخصية GPT-Live',
+      'voice.clientDirect': 'الاتصال بمزوّدي الصوت مباشرة',
+      'stt.streaming': 'التفريغ المباشر',
+      'stt.openai.streamingModel': 'نموذج OpenAI للتفريغ المباشر',
+      'stt.xai.model': 'نموذج xAI STT',
+      'stt.deepinfra.model': 'نموذج DeepInfra STT',
+      'stt.echoTranscripts': 'إعادة نشر التفريغ النصي',
+      'tts.deepinfra.model': 'نموذج DeepInfra TTS',
+      'tts.deepinfra.voice': 'صوت DeepInfra',
+      'tts.xai.autoSpeechTags': 'وسوم الكلام التلقائية في xAI',
+      'tts.xai.bitRate': 'معدل البت في xAI',
+      'tts.xai.optimizeStreamingLatency': 'تحسين زمن البث في xAI',
+      'tts.xai.sampleRate': 'معدل العينة في xAI',
+      'tts.xai.speed': 'سرعة التشغيل في xAI',
       model: 'النموذج الافتراضي',
       modelContextLength:
         'يتجاوز نافذة السياق المكتشفة لنموذج المحادثة الرئيسي فقط (بالرموز). اتركه 0 لاستخدام القيمة المكتشفة للنموذج المحدد. لا يؤثر على النماذج المساعدة أو نماذج MoA.',
@@ -529,10 +558,25 @@ export const arSettings = {
       'checkpoints.maxSnapshots': 'حد نقاط الحفظ',
       'voice.maxRecordingSeconds': 'أقصى مدة للتسجيل',
       'voice.autoTts': 'قراءة الردود صوتياً',
+      'voice.instructions': 'تعليمات الصوت',
+      'voice.conciseResponses': 'ردود منطوقة قصيرة',
+      'voice.greeting': 'الترحيب عند الاتصال',
+      'voice.grokLive.model': 'نموذج Grok Voice',
+      'voice.grokLive.voice': 'صوت Grok Voice',
+      'voice.grokLive.instructions': 'شخصية Grok Voice',
+      'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime',
+      'voice.elevenlabsLive.voice': 'صوت ElevenLabs Realtime',
+      'voice.elevenlabsLive.instructions': 'شخصية ElevenLabs Realtime',
+      'voice.geminiLive.model': 'نموذج Gemini Live',
+      'voice.geminiLive.voice': 'صوت Gemini Live',
+      'voice.geminiLive.instructions': 'شخصية Gemini Live',
+      'voice.geminiLive.googleSearch': 'بحث Google في Gemini Live',
+      'voice.geminiLive.turnDetection': 'اكتشاف الدور في Gemini Live',
       'stt.enabled': 'تحويل الكلام إلى نص',
       'stt.provider': 'مزود تحويل الكلام إلى نص',
       'stt.local.model': 'نموذج التفريغ المحلي',
       'stt.local.language': 'لغة التفريغ',
+      'stt.language': 'لغة الكلام',
       'stt.openai.model': 'نموذج OpenAI STT',
       'stt.groq.model': 'نموذج Groq STT',
       'stt.mistral.model': 'نموذج Mistral STT',
@@ -580,6 +624,22 @@ export const arSettings = {
       'updates.nonInteractiveLocalChanges': 'تغييرات التحديث داخل التطبيق'
     },
     fieldDescriptions: {
+      'voice.clientDirect':
+        'عند اتصال هذا التطبيق بجهاز بعيد، يتصل بنفسه بمزوّدي تحويل الكلام إلى نص وتحويل النص إلى كلام باستخدام إعدادات ذلك الجهاز ومفتاحه، بدل تمرير الصوت عبر الجهاز. عند الإيقاف يمر كل الصوت عبر الجهاز.',
+      'stt.streaming': 'يعرض النص أثناء حديثك (OpenAI وxAI وElevenLabs). عند أي خطأ يعود إلى التسجيل.',
+      'stt.echoTranscripts': 'ينشر التفريغ النصي الخام 🎙️ للرسائل الصوتية في المحادثة.',
+      'tts.xai.autoSpeechTags': 'يتيح لنموذج لغوي إدراج وسوم صوتية معبّرة ([laughing]، [sighs]) في النص قبل التوليف.',
+      'tts.xai.bitRate': 'معدل بت MP3 بوحدة bps. يُطبَّق فقط عندما يكون الترميز mp3.',
+      'tts.xai.optimizeStreamingLatency': 'الموازنة بين زمن الاستجابة والجودة. 0 = أفضل جودة، 2 = أقل زمن.',
+      'tts.xai.sampleRate': 'معدل عينة الصوت بالهرتز. الأعلى = جودة أفضل وملفات أكبر.',
+      'tts.xai.speed': 'سرعة التشغيل. 0.7 = أبطأ، 1.0 = عادية، 1.5 = أسرع.',
+      'voice.gptLive.instructions':
+        'جمل إضافية لشخصية الصوت المباشر (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.gptLive.model':
+        'نموذج الصوت المباشر من OpenAI. اتركه فارغًا لاستخدام gpt-live-1.2 مع أرصدة Nous وgpt-live-1.1 مع مفتاح OpenAI API؛ يستخدم تسجيل الدخول عبر ChatGPT نموذجه الخاص دائمًا. gpt-live-1 متوقف.',
+      'voice.gptLive.voice': 'الصوت المستخدم في وضع GPT-Live. تُقبل معرّفات الأصوات المخصصة.',
+      'voice.voiceChatMode':
+        'يختار «تلقائي» أول صوت مباشر أدناه يمكنه البدء (GPT-Live ثم Grok Voice ثم Gemini Live)، وإلا فالوضع المتسلسل. يحوّل الوضع المتسلسل كلامك إلى نص لـ Hermes ثم يقرأ الرد بصوت عالٍ عبر المزوّدين أدناه. تتحدث GPT-Live وGrok Voice وGemini Live عبر نموذج صوت مباشر واحد يسلّم المهام الفعلية إلى Hermes. يعمل GPT-Live بتسجيل دخول ChatGPT أو بمفتاح OpenAI API (0.05 دولار للدقيقة لطبقة الصوت)، وGrok Voice بتسجيل دخول SuperGrok / X Premium+ أو بمفتاح xAI API، وGemini Live بمفتاح Gemini API؛ وتحدد الحسابات أدناه ما يستخدمه كل منها. لا يُستخدم ElevenLabs Realtime إلا إذا اخترته: يعمل بمفتاح ElevenLabs API ورصيد خطتك (0.08 دولار للدقيقة إضافةً إلى رموز النموذج).',
       model: 'يستخدم في المحادثات الجديدة ما لم تختر نموذجاً مختلفاً من محرر الرسائل.',
       modelContextLength: 'اتركه 0 لاستخدام نافذة السياق المكتشفة للنموذج المحدد.',
       fallbackProviders: 'إدخالات احتياطية بصيغة provider:model لتجربتها إذا فشل النموذج الافتراضي.',
@@ -609,11 +669,27 @@ export const arSettings = {
       'auxiliary.compression.timeout':
         'عدد الثواني لانتظار نموذج الضغط المساعد في كل استدعاء (الافتراضي 120). ارفعه للنماذج المحلية البطيئة.',
       'voice.autoTts': 'ينطق ردود المساعد تلقائياً.',
+      'voice.instructions': 'كيف يتحدث Hermes معك في كل محادثة صوتية، بكلماتك أنت (اللغة، مستوى التفصيل، النطق). تُرسل مع كل دور منطوق وتُضاف إلى شخصية GPT-Live؛ لا تراها الرسائل المكتوبة.',
+      'voice.conciseResponses': 'يطلب بضع جمل قصيرة سهلة النطق (بلا جداول أو كتل شيفرة) عندما تُقرأ الإجابة بصوت عالٍ. أوقفه لمعاملة الإملاء الصوتي كإدخال مكتوب.',
+      'voice.greeting': 'يقول الصوت المباشر تحية قصيرة («مرحبًا، كيف أساعدك؟») فور اتصال المكالمة.',
+      'voice.grokLive.model': 'نموذج الصوت الفوري من xAI المستخدم في المحادثة الصوتية المباشرة.',
+      'voice.grokLive.voice': 'الصوت المستخدم لوضع Grok Voice.',
+      'voice.grokLive.instructions': 'جمل إضافية لشخصية Grok Voice (النبرة والسرعة واللغة). يحتفظ Hermes بموجه النظام الخاص به.',
+      'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime: ‏Mini الأسرع والأرخص، وMax يفكّر قبل أن يجيب.',
+      'voice.elevenlabsLive.voice': 'الصوت لوضع ElevenLabs Realtime (اسم صوت من ElevenLabs Realtime).',
+      'voice.elevenlabsLive.instructions': 'جمل إضافية لشخصية صوت ElevenLabs (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.geminiLive.model': 'نموذج الصوت الأصلي لـ Gemini Live المستخدم في المحادثة الصوتية المباشرة.',
+      'voice.geminiLive.voice': 'الصوت المستخدم لوضع Gemini Live.',
+      'voice.geminiLive.instructions':
+        'جمل إضافية لشخصية الصوت في Gemini Live (النبرة والسرعة واللغة). يحتفظ Hermes بموجه النظام الخاص به.',
+      'voice.geminiLive.googleSearch': 'يسمح لـ Gemini Live بالاستناد إلى بحث Google في الإجابات الصوتية السريعة.',
+      'voice.geminiLive.turnDetection': 'حساسية اكتشاف النشاط الصوتي لأدوار Gemini Live.',
       'tts.xai.voiceId': 'معرف صوت xAI مثل eve أو معرف صوت مخصص.',
       'tts.xai.language': 'رمز لغة النطق، مثل en.',
       'tts.neutts.device': 'جهاز الاستدلال المحلي لـ NeuTTS.',
       'stt.enabled': 'يفعل التفريغ الصوتي المحلي أو عبر مزود.',
       'stt.elevenlabs.languageCode': 'رمز لغة ISO-639-3 اختياري. اتركه فارغاً للاكتشاف التلقائي.',
+      'stt.language': 'اللغة التي تتحدث بها، تُرسل إلى كل مزود تفريغ كتلميح (en، es، …). اتركها فارغة ليكتشفها المزود تلقائيًا.',
       'updates.nonInteractiveLocalChanges':
         'عندما يحدّث Hermes نفسه من التطبيق دون موجه طرفية، احتفظ بتعديلات المصدر المحلية أو تجاهلها.'
     },
@@ -633,6 +709,7 @@ export const arSettings = {
         'علبة النظام غير متاحة. ستُصغّر النوافذ وتُغلق كالمعتاد. أوقف هذا الخيار ثم فعّله لإعادة المحاولة.',
       none: 'لا شيء',
       noneParen: '(لا شيء)',
+      builtinEngine: 'مدمج',
       notSet: 'غير مضبوط',
       commaSeparated: 'قيم مفصولة بفواصل',
       searchPlaceholder: 'بحث…',
@@ -694,7 +771,29 @@ export const arSettings = {
       shortcutDesc: 'يحتاج إلى مفتاح تعديل واحد على الأقل، مثل CommandOrControl+Shift+Space.',
       active: 'الاختصار مفعّل.',
       takenBy: 'يستخدم تطبيق آخر هذا الاختصار — اختر اختصارا مختلفا.',
-      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.'
+      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.',
+      ask: 'اسأل Hermes…',
+      disconnected: 'غير متصل. افتح Hermes لإعادة الاتصال.',
+      sendTo: 'إرسال إلى',
+      targetSession: 'الجلسة المستهدفة',
+      currentChat: 'المحادثة الحالية',
+      newSession: 'جلسة جديدة',
+      captureExpired: 'انتهت صلاحية لقطة النافذة.',
+      unconfirmed: 'لم يتأكد الإرسال. تحقق من المحادثة قبل إعادة الإرسال. اضغط Esc للإغلاق.',
+      sendFailed: 'تعذّر إرسال الطلب.',
+      wrongChat: 'ربما وصل الطلب إلى محادثة أخرى. تحقق قبل إعادة الإرسال.',
+      attachWindow: 'نافذة…',
+      windowSearch: 'ابحث عن نافذة بالاسم',
+      windowNone: 'لا توجد نافذة مفتوحة مطابقة.',
+      windowRemove: 'إزالة النافذة',
+      windowCaptureFailed: 'تلك النافذة مغلقة أو تعذر التقاطها. لم يُرفق شيء.',
+      windowExpired: 'قائمة النوافذ قديمة. ابحث مرة أخرى.',
+      windowPermission: 'اسمح لـ Hermes بتسجيل الشاشة لالتقاط نافذة تطبيق آخر.',
+      windowOwnerUnavailable: 'تعذّر تحديد التطبيق المالك لهذه النوافذ. اختر نافذة في تطبيق آخر.',
+      windowX11FrameUnavailable: 'تعذّر التحقّق من إطارات نوافذ X11. استخدم مدير نوافذ يخصّص إطارًا لكل نافذة أو أرسل النص فقط.',
+      windowX11Unavailable: 'تعذّر عرض النوافذ. تأكد من تشغيل X11 أو XWayland وتثبيت xprop وxwininfo.',
+      windowListFailed: 'تعذر عرض النوافذ المفتوحة.',
+      windowReattach: 'لم تُرسل صورة النافذة. أرفق النافذة مرة أخرى لتضمينها.'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',
@@ -716,6 +815,7 @@ export const arSettings = {
       clear: 'مسح'
     },
     gateway: {
+      sshRetryPaused: (seconds: number) => `أُوقفت إعادة المحاولة مؤقتًا لمدة ${seconds} ث.`,
       loading: 'جار تحميل إعدادات البوابة...',
       unavailableTitle: 'إعدادات البوابة غير متاحة',
       unavailableDesc: 'جسر IPC في سطح المكتب لا يوفّر إعدادات البوابة.',
@@ -782,6 +882,7 @@ export const arSettings = {
       connectedTo: (baseUrl, version) => `متصل بـ ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'البوابة البعيدة قابلة للوصول',
       signedOutTitle: 'تم تسجيل الخروج',
+      signOutUnconfirmed: 'تم تسجيل الخروج محليًا. لم يتم تأكيد تسجيل الخروج عن بُعد.',
       signedOutMessage: 'تم مسح جلسة البوابة البعيدة.',
       failedLoad: 'فشل تحميل إعدادات البوابة',
       signInFailed: 'فشل تسجيل الدخول',
@@ -840,13 +941,14 @@ export const arSettings = {
         title: 'التنفيذ على هذا الحاسوب',
         description:
           'اسمح لهذا الوكيل الذي يعمل على جهاز آخر بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. لكل وكيل إعداده الخاص. تظل موافقات الأوامر في Hermes سارية.',
-        modes: { off: 'إيقاف', ask: 'السؤال في كل مرة', always: 'السماح دائمًا' },
+        overviewDescription: 'تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات على هذا الحاسوب',
         status: (os, shell) => `${os} · ${shell}`,
         noGitBash:
           'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
         computerUseOn: 'التحكم في الحاسوب متاح.',
         computerUseOff: 'التحكم في الحاسوب غير مثبّت على هذا الحاسوب.',
-        failed: 'تعذر تغيير هذا الإعداد'
+        failed: 'تعذر تغيير هذا الإعداد',
+        notAsked: 'لم يُسأل بعد: سيسألك Hermes أول مرة يحاول فيها هذا الوكيل استخدام هذا الحاسوب.'
       }
     },
     keys: {
@@ -1084,6 +1186,28 @@ export const arSettings = {
       clearDirFailed: 'تعذر مسح المجلد الافتراضي'
     },
     backup: {
+      sourceChanged: 'تغيّر عنوان المصدر أو تعذّر التحقق منه. ابدأ من جديد لتأكيد المصدر قبل النقل.',
+      allowAccessTitle: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
+      allowAccessHelp: 'أنت مسجّل الدخول إلى Nous Portal. اسمح لـ Hermes هذا مرة واحدة بفتح أجهزة Hermes Cloud الخاصة بك، وستظهر هنا.',
+      allowAccess: 'السماح بالوصول إلى أجهزة Hermes Cloud الخاصة بك',
+      machinesNotListed: 'تعذّر عرض أجهزتك السحابية حتى الآن.',
+      newAgentTitle: 'جهاز سحابي جديد',
+      pitchTitle: 'لماذا الانتقال إلى Hermes Cloud؟',
+      pitchPoints: [
+        'يعمل دائمًا: يواصل وكلاؤك العمل والرد وتشغيل المهام الروتينية حتى عندما يكون هذا الحاسوب في وضع السكون أو مطفأً.',
+        'سلس على تطبيق الجوال: تحدّث مع الوكلاء أنفسهم، مع سجلهم، من هاتفك.',
+        'الوكلاء أنفسهم في كل مكان: سطح المكتب والويب والجوال تتصل كلها بمكان واحد.',
+        'يبقى حاسوبك كما هو: هذا ينسخ وكلاءك ولا ينقلهم بعيدًا.'
+      ],
+      agentsTitle: 'الوكلاء المراد نسخهم',
+      collision: (cloud, name) => `لدى ${cloud} وكيل باسم ${name} بالفعل. اختر اسمًا جديدًا لهذا الوكيل.`,
+      invalidName: 'استخدم أحرفًا لاتينية صغيرة وأرقامًا و- و_ (وليس «default»).',
+      duplicateName: 'وكيل آخر هنا سيأخذ هذا الاسم بالفعل.',
+      renameLabel: agent => `اسم جديد لـ ${agent}`,
+      copyAgents: (count, cloud) => `نسخ ${count} من الوكلاء إلى ${cloud}`,
+      doneAgents: (count, cloud) => `أصبح ${count} من الوكلاء على ${cloud}، بجانب الموجودين هناك.`,
+      signInsAgain: (providers, cloud) => `سجّل الدخول مجددًا على ${cloud} إلى ${providers}: بيانات تسجيل الدخول لا تغادر هذا الحاسوب أبدًا.`,
+      notAdded: (name, error) => `لم تتم الإضافة: ${name}. ${error}`,
       unavailableHere:
         'غير متاح لهذا الوكيل: إعداداته محفوظة في تهيئة عن بُعد بدلًا من ملف إعدادات على جهازه، والنسخ الاحتياطي والنقل ينسخان ذلك الملف.'
     },
@@ -1159,6 +1283,7 @@ export const arSettings = {
     customModel: 'نموذج مخصص',
     addCustomModelAction: 'إضافة نموذج مخصص…',
     customModelPlaceholder: 'اكتب معرّف النموذج، مثل openai/gpt-5',
+    customModelUse: (model, provider) => `استخدام «${model}» كنموذج مخصص على ${provider}`,
     today: 'اليوم',
     week: 'الأسبوع',
     month: 'الشهر',

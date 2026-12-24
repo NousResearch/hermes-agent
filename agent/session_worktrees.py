@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from persistence.workers.vocabulary import WORKTREES_MODEL_CONFIG_KEY
 
@@ -92,15 +92,32 @@ def head_branch(root: str) -> Optional[str]:
     return head[len(prefix):] if head.startswith(prefix) else None
 
 
-def main_checkout(root: str) -> str:
-    """The main checkout *root* is a linked worktree of (its ``commondir``'s parent), else *root*:
-    every worktree of one repository shares its remote, so one PR lookup answers them all."""
+def _registered_checkout(common_dir: Path, folders: Iterable[str]) -> Optional[str]:
+    """A separate git dir has no backlink to its checkout. Only a main checkout's
+    .git file points directly there; a linked tree points to its own worktrees/<id>."""
+    for folder in folders:
+        top = git_toplevel(folder)
+        if top and (Path(top) / ".git").is_file():
+            try:
+                if _git_dir(top).resolve() == common_dir:
+                    return top
+            except (OSError, ValueError, RuntimeError):
+                continue
+    return None
+
+
+def main_checkout(root: str, *, folders: Iterable[str] = ()) -> str:
+    """Main checkout for a linked worktree, else *root*. Prefer an explicit checkout
+    pointer over inferring the checkout from the name of the metadata directory."""
     try:
         git_dir = _git_dir(root)
         common = (git_dir / "commondir").read_text(encoding="utf-8-sig").strip()
-    except (OSError, ValueError):
+        common_dir = (git_dir / common).resolve()
+    except (OSError, ValueError, RuntimeError):
         return root
-    common_dir = Path(common) if os.path.isabs(common) else (git_dir / common).resolve()
+    registered = _registered_checkout(common_dir, folders)
+    if registered:
+        return registered
     return str(common_dir.parent) if common_dir.name == ".git" else root
 
 

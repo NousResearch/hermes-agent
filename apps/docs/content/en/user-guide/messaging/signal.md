@@ -109,6 +109,9 @@ SIGNAL_ALLOWED_USERS=+1234567890,+0987654321    # Comma-separated E.164 numbers 
 # Optional
 SIGNAL_GROUP_ALLOWED_USERS=groupId1,groupId2     # Enable groups (omit to disable, * for all)
 SIGNAL_HOME_CHANNEL=+1234567890                  # Default delivery target for cron jobs
+SIGNAL_REQUIRE_MENTION=false                     # true = in groups, answer only when the bot is @mentioned
+SIGNAL_REACTIONS=true                            # false = no 👀 / outcome reactions on incoming messages
+SIGNAL_IGNORE_STORIES=true                       # false = also process Signal story messages
 ```
 
 Then start the gateway:
@@ -140,6 +143,8 @@ Group access is controlled by the `SIGNAL_GROUP_ALLOWED_USERS` env var:
 | Not set (default) | All group messages are ignored. The bot only responds to DMs. |
 | Set with group IDs | Only listed groups are monitored (e.g., `groupId1,groupId2`). |
 | Set to `*` | The bot responds in any group it's a member of. |
+
+In an allowed group the bot answers every message by default. Set `SIGNAL_REQUIRE_MENTION=true` (or `require_mention: true` under `platforms.signal.extra` in `config.yaml`) to answer only messages that @mention it.
 
 ---
 
@@ -227,6 +232,7 @@ The adapter monitors the SSE connection and automatically reconnects if:
 | Problem | Solution |
 |---------|----------|
 | **"Cannot reach signal-cli"** during setup | Ensure signal-cli daemon is running: `signal-cli --account +YOUR_NUMBER daemon --http 127.0.0.1:8080` |
+| **HTTP rejection through an SSH loopback tunnel** | Use the same explicit port for the local forward, the remote loopback listener, and Hermes' Signal HTTP URL (`SIGNAL_HTTP_URL`), for example `ssh -L 18080:127.0.0.1:18080 ...`, `daemon --http 127.0.0.1:18080` and `SIGNAL_HTTP_URL=http://127.0.0.1:18080`. signal-cli 0.14.4 validates an explicit HTTP authority port against the daemon's listener port. If the port is occupied locally, choose another port on both ends rather than overriding the Host header or widening the listener's bind address. |
 | **Messages not received** | Check that `SIGNAL_ALLOWED_USERS` includes the sender's number in E.164 format (with `+` prefix) |
 | **"signal-cli not found on PATH"** | Install signal-cli and ensure it's in your PATH, or use Docker |
 | **Connection keeps dropping** | Check signal-cli logs for errors. Ensure Java 17+ is installed. |
@@ -260,3 +266,6 @@ The adapter monitors the SSE connection and automatically reconnects if:
 | `SIGNAL_GROUP_ALLOWED_USERS` | No | — | Group IDs to monitor, or `*` for all (omit to disable groups) |
 | `SIGNAL_ALLOW_ALL_USERS` | No | `false` | Allow any user to interact (skip allowlist) |
 | `SIGNAL_HOME_CHANNEL` | No | — | Default delivery target for cron jobs |
+| `SIGNAL_REQUIRE_MENTION` | No | `false` | In groups, answer only messages that @mention the bot |
+| `SIGNAL_REACTIONS` | No | `true` | React 👀 while processing and with the outcome when done; `false` disables it |
+| `SIGNAL_IGNORE_STORIES` | No | `true` | Skip Signal story messages |

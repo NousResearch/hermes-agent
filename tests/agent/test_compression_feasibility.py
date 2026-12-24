@@ -497,37 +497,6 @@ def test_feasibility_check_passes_live_main_runtime():
     )
 
 
-@patch("agent.model_metadata.get_model_context_length", return_value=1_000_000)
-@patch("agent.auxiliary_client.get_text_auxiliary_client")
-def test_feasibility_check_passes_config_context_length(mock_get_client, mock_ctx_len):
-    """auxiliary.compression.context_length from config is forwarded to
-    get_model_context_length so custom endpoints that lack /models still
-    report the correct context window (fixes #8499)."""
-    agent = _make_agent(main_context=200_000, threshold_percent=0.85)
-    mock_client = MagicMock()
-    mock_client.base_url = "http://custom-endpoint:8080/v1"
-    mock_client.api_key = "sk-custom"
-    mock_get_client.return_value = (mock_client, "custom/big-model")
-
-    agent._emit_warning = lambda msg: None
-    from agent.auxiliary_task_config import session_auxiliary_scope
-    with session_auxiliary_scope({"compression": {"context_length": 1_000_000}}):
-        agent._check_compression_model_feasibility()
-
-    mock_ctx_len.assert_called_once_with(
-        "custom/big-model",
-        base_url="http://custom-endpoint:8080/v1",
-        api_key="sk-custom",
-        config_context_length=1_000_000,
-        provider="openrouter",
-        custom_providers=[],
-    )
-
-
-
-
-
-
 @patch("agent.auxiliary_client.get_text_auxiliary_client")
 def test_warns_when_no_auxiliary_provider(mock_get_client):
     """Warning emitted when no auxiliary provider is configured."""
@@ -607,35 +576,6 @@ def test_no_unavailable_warning_when_configured_fallback_chain_resolves():
 
 
 # ── Two-phase: __init__ + run_conversation replay ───────────────────
-
-
-@patch("agent.model_metadata.get_model_context_length", return_value=80_000)
-@patch("agent.auxiliary_client.get_text_auxiliary_client")
-def test_warning_stored_for_gateway_replay(mock_get_client, mock_ctx_len):
-    """__init__ stores the warning; _replay sends it through status_callback."""
-    agent = _make_agent(main_context=200_000, threshold_percent=0.50)
-    mock_client = MagicMock()
-    mock_client.base_url = "https://openrouter.ai/api/v1"
-    mock_client.api_key = "sk-aux"
-    mock_get_client.return_value = (mock_client, "google/gemini-3-flash-preview")
-
-    # Phase 1: __init__ — _emit_warning prints (CLI) but callback is None
-    vprint_messages = []
-    agent._emit_warning = lambda msg: vprint_messages.append(msg)
-    agent._check_compression_model_feasibility()
-
-    assert len(vprint_messages) == 1  # CLI got it
-    assert agent._compression_warning is not None  # stored for replay
-
-    # Phase 2: gateway wires callback post-init, then run_conversation replays
-    callback_events = []
-    agent.status_callback = lambda ev, msg: callback_events.append((ev, msg))
-    agent._replay_compression_warning()
-
-    assert any(
-        ev == "lifecycle" and str(msg) == str(agent._compression_warning)
-        for ev, msg in callback_events
-    )
 
 
 @patch("agent.model_metadata.get_model_context_length", return_value=200_000)

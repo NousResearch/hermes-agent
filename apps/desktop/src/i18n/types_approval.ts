@@ -34,17 +34,87 @@ export interface ApprovalCopy {
     alwaysTitle: string
     alwaysDescription: string
   }
-  /** The card a remote agent's `device.authorize` raises in Ask every time mode, and the tool row badge. */
-  device: DeviceConsentCopy
+  /** A connector call's effect on its card (`ApprovalRequest.effect`). */
+  effect: ApprovalEffectCopy
+  /** The tool row badge for a call that ran on the user's computer, and the first-use card. */
+  device: UserDeviceBadgeCopy
+  schedule: {
+    title: string
+    allowSession: string
+    alwaysAllowMenu: string
+    alwaysTitle: string
+    alwaysDescription: string
+    timedOutSystemLine: string
+    editTitle: string
+    editTimedOutSystemLine: string
+    batchTitle: string
+    batchSelected: (kept: number, total: number) => string
+    batchNone: string
+    /** Beside the Undo under a reply: the job that was saved. */
+    savedJob: (name: string) => string
+    undo: string
+    undone: string
+    undoFailed: string
+  }
+  /** On a command card: the machine the command will run on (`runs_on`). */
+  runsOn: ApprovalRunsOnCopy
+  boundary: ApprovalBoundaryCopy
 }
 
-export interface DeviceConsentCopy {
-  title: string
-  allowOnce: string
-  allowSession: string
-  deny: string
+/** The facts under the runs-on line (approval/boundary.py), each labelled by how Hermes knows it. */
+export interface ApprovalBoundaryCopy {
+  hostLabel: string
+  toolHost: string
+  device: string
+  availabilityLabel: string
+  availability: Record<'verified' | 'configured' | 'unavailable' | 'unknown', string>
+  unavailableNotice: string
+  filesLabel: string
+  files: Record<'host' | 'device' | 'unknown', string>
+  filesNone: string
+  /** The listed mounts past the ones the card draws. */
+  filesMore: (count: number) => string
+  hostAccess: string
+  networkLabel: string
+  network: Record<'unrestricted' | 'on' | 'off' | 'unknown', string>
+  source: Record<'verified' | 'configured' | 'unknown', string>
+}
+
+export interface ApprovalRunsOnCopy {
+  /** `device`: the user's own computer, through this app. */
+  device: string
+  deviceHint: string
+  /** Any other backend that is not the agent's own machine. */
+  ssh: string
+  docker: string
+  sandbox: string
+  other: (name: string) => string
+  agentHint: string
+}
+
+export interface UserDeviceBadgeCopy {
   /** On a tool row whose call ran on the user's computer (`device: "user"`). */
   badge: string
   badgeHint: string
-  sendFailed: string
+  /** The card a remote agent's first reach for this computer raises (it has not been asked yet). */
+  /** *agent* is its name, *machine* the saved connection it runs on. */
+  askTitle: (agent: string, machine: string) => string
+  askBody: string
+  allow: string
+  deny: string
+  askFailed: string
+}
+
+export interface ApprovalEffectCopy {
+  sendsTo: string
+  draftFor: string
+  draftNotSent: string
+  deletesIn: string
+  actsAs: string
+  accountUnknown: string
+  undoable: string
+  notUndoable: string
+  recipientsUnread: string
+  undoUnknown: string
+  unread: string
 }

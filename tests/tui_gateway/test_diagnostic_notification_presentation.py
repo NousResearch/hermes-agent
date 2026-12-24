@@ -28,6 +28,10 @@ def test_real_tui_emitter_keeps_control_frames_and_restores_callbacks(monkeypatc
     assert frames[-1]["params"]["payload"]["text"] == "next human result"
 
 
+# A Kanban wake is a producer's result: typed and declared a notice, so no client paints it as the user's words.
+RESULT_NOTICE = {"display_kind": "internal_notification", "display_metadata": {"presentation": "notice"}}
+
+
 @pytest.mark.parametrize("suppress", [False, True])
 def test_tui_kanban_splits_diagnostics_from_results_before_wake(tmp_path, monkeypatch, suppress):
     from gateway.warning_notifications import DiagnosticText
@@ -44,7 +48,7 @@ def test_tui_kanban_splits_diagnostics_from_results_before_wake(tmp_path, monkey
     server._notif_poll_kanban("session", session)
     if not suppress:
         assert submitted[0][0][3] == "worker crash\nrequested result"
-        assert submitted[0][1] == {}
+        assert submitted[0][1] == RESULT_NOTICE
         assert session["_kanban_pending"] == []
         return
     assert submitted[0][0][3] == "worker crash"
@@ -53,4 +57,4 @@ def test_tui_kanban_splits_diagnostics_from_results_before_wake(tmp_path, monkey
     session["running"] = False
     server._notif_poll_kanban("session", session)
     assert submitted[1][0][3] == "requested result"
-    assert submitted[1][1] == {}
+    assert submitted[1][1] == RESULT_NOTICE

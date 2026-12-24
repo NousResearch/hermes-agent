@@ -48,8 +48,6 @@ export const zhRedesign: RedesignOverlay = {
     }
   },
   notifications: {
-    sharedProfileWarning:
-      '另一个 Hermes 安装实例正在使用此智能体。两个实例共享该智能体的设置和数据，因此更改可能发生冲突。你可以继续使用，也可以在更改前关闭另一个实例。',
     errors: {
       gatewayAuthFailed: '此 Hermes 不再接受你保存的登录信息。请打开“机器”重新登录（或粘贴新的访问令牌），然后重试。'
     },
@@ -59,7 +57,7 @@ export const zhRedesign: RedesignOverlay = {
       liveEndedConnectionLost: '实时语音对话连接已断开。',
       liveEndedClosed: '实时语音对话已被服务端关闭。',
       liveDelegationFailed: '无法将请求交给智能体',
-      liveUnavailable: reason => `GPT-Live 语音对话不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音对话不可用：${reason}。已改用语音转文字。`
     },
     native: {
       inputBody: '智能体正在等待你的回应。',
@@ -380,7 +378,7 @@ export const zhRedesign: RedesignOverlay = {
       }
     },
     fieldLabels: {
-      'voice.voiceChatMode': '语音对话模式'
+      'voice.voiceChatMode': '通话类型'
     },
     fieldDescriptions: {
       'display.personality': '新对话的默认助手风格。',
@@ -656,6 +654,8 @@ export const zhRedesign: RedesignOverlay = {
       grouping: '机器与智能体',
       aliasHint: '仅更改显示名称；机器和智能体名称保持不变。'
     },
+    hidePinnedDetails: '隐藏智能体和机器',
+    showPinnedDetails: '显示智能体和机器',
     profileRail: '智能体栏',
     nav: {
       cron: '例行任务',
@@ -731,6 +731,9 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngine: '语音对话引擎',
     voiceEngineChained: '语音转文字 + 智能体语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给智能体）',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给智能体）',
+    voiceEngineGrokLive: 'Grok Voice（全双工，委托给智能体）',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime（全双工，委托给智能体）',
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
@@ -801,7 +804,9 @@ export const zhRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: '已移除的机器',
     terminalGatewayRemovedBody: '此终端所在的机器已被移除，无法重新打开。请关闭此标签页。',
-    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。'
+    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
+    terminalGatewayTooOldBody: '此机器上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
+    terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的机器，此终端暂时无法打开。加载完成后会自动打开。'
   },
   preview: {
     saveScopeChanged: '请切换回原来的连接和智能体以保存此草稿。',
@@ -902,6 +907,21 @@ export const zhRedesign: RedesignOverlay = {
       reloadFailed: '服务器已保存，但重新加载 MCP 工具失败 — 将在下个对话加载'
     },
     tool: {
+      cronRow: {
+        running: '正在设置例行任务',
+        leftOutUnnamed: '未选择例行任务',
+        done: {
+          create: name => `已设置“${name}”`,
+          remove: name => `已删除“${name}”`
+        },
+        unnamed: {
+          create: '例行任务已设置',
+          update: '例行任务已更新',
+          remove: '例行任务已删除',
+          pause: '例行任务已暂停',
+          resume: '例行任务已恢复'
+        }
+      },
       titles: {
         cronjob: {
           done: '例行任务',
@@ -954,7 +974,8 @@ export const zhRedesign: RedesignOverlay = {
     cwdStagedMessage: '重启桌面后端后，工作目录更改才会应用到当前活跃对话。',
     sessionExported: '对话已导出',
     sessionExportFailed: '无法导出对话',
-    sessionOpenFailed: '无法打开此对话'
+    sessionOpenFailed: '无法打开此对话',
+    sessionReconnectFailed: '无法重新连接此对话'
   },
   tips: {
     items: {

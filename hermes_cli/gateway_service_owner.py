@@ -24,6 +24,8 @@ from xml.parsers.expat import ExpatError
 
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
+from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT, refuse_unknown_unit_account
+from hermes_cli.gateway_systemd_unit_text import account_ids, installed_unit_account
 
 
 def pinned_home(definition_path: Path) -> str | None:
@@ -101,7 +103,13 @@ def unit_belongs_to_caller(unit_path: Path, system: bool, action: str, run_as_us
             home = Path(gw._hermes_home_for_target_user(gw._system_service_identity(run_as_user)[2]))
         except ValueError:
             pass  # unknown account: generate_systemd_unit refuses it later with the real error
-    return definition_belongs_to_home(unit_path, home, action)
+    belongs = definition_belongs_to_home(unit_path, home, action)
+    if belongs and system and action == "rewrite" and refuse_unknown_unit_account(unit_path):
+        # Not rewritten, but still the unit this command acts on: the PID and restart settings read
+        # next are its home's (as systemd_unit_is_current would adopt it), not this process's.
+        gw._sync_hermes_home_from_systemd_unit(system=system)
+        return False
+    return belongs
 
 
 def foreign_systemd_unit_home(system: bool) -> str | None:
@@ -140,7 +148,10 @@ class _ServiceOperation:
     """What one service command learned adopting system units' homes (``service_operation``)."""
     caller_env: str | None  # HERMES_HOME as the operation opened (None: unset), put back at its end if it adopted
     adopted: bool = False  # True once any sync adopted a unit home during this operation
-    foreign_homes: dict[Path, str] = field(default_factory=dict)  # resolved adopted home -> its account
+    # A noted unit home (``_home_key``, and its referent then) -> (its account or None, that referent)
+    unit_homes: dict[str, tuple[str | None, str]] = field(default_factory=dict)
+    unit_replies: dict[str, dict[str, str]] = field(default_factory=dict)  # service name -> User/DynamicUser
+    noted: set[str] = field(default_factory=set)  # ``skips_write`` notes already printed
 
 
 _operation: ContextVar[_ServiceOperation | None] = ContextVar("gateway_service_operation", default=None)
@@ -187,23 +198,6 @@ def separate_service_operations():
         _operation.reset(token)
 
 
-def _system_unit_account() -> tuple[str, int | None] | None:
-    """``(User=, uid)`` of the system unit: the manager's value (drop-ins included), else the unit
-    file's. None when neither names an account; uid None when the name does not resolve here."""
-    import pwd  # windows-footgun: ok — system units are Linux systemd only
-    from hermes_cli import gateway as gw
-    user = (gw._systemctl_show(("User",), system=True).get("User", "")
-            or gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True)) or "").strip()
-    if not user:
-        return None
-    if user.isdigit():
-        return user, int(user)
-    try:
-        return user, pwd.getpwnam(user).pw_uid
-    except KeyError:
-        return user, None
-
-
 def note_adopted_system_home(unit_home: str) -> None:
     """Record whether *unit_home*, the system unit's ``HERMES_HOME`` this process is about to run with
     (``_sync_hermes_home_from_systemd_unit``, before it switches ``os.environ``), belongs to another account.
@@ -213,7 +207,8 @@ def note_adopted_system_home(unit_home: str) -> None:
     account's config and build its home skeleton. The unit's account is compared by uid (a name
     that resolves to no account here is another account); when the unit names none, the home counts
     as another account's unless it is the ``HERMES_HOME`` the operation opened with (not an adopted
-    home, nor the host scope a ``--all`` verb sets later) or this account's own default home.
+    home, nor the host scope a ``--all`` verb sets later) or this account's own default home
+    (``_unit_account``). Config loads, diagnostics and writes all go by this one decision.
     Outside a ``service_operation`` nothing is recorded.
     """
     operation = _operation.get()
@@ -230,20 +225,45 @@ def note_system_unit_home(unit_home: str | Path) -> None:
     operation = _operation.get()
     if operation is None:
         return
+    from hermes_cli import gateway as gw
     prior_home = (operation.caller_env or "").strip()
     home = Path(unit_home).expanduser().resolve()
-    account = _system_unit_account()
-    if account is not None:
-        owner = None if account[1] == os.geteuid() else account[0]  # windows-footgun: ok — systemd only
-    else:
-        own = {account_default_hermes_home().resolve()}
-        if prior_home:
-            own.add(Path(prior_home).expanduser().resolve())
-        owner = None if home in own else "the service's account"
-    if owner:
-        operation.foreign_homes[home] = owner
-    else:
-        operation.foreign_homes.pop(home, None)
+    own = {account_default_hermes_home().resolve()}
+    if prior_home:
+        own.add(Path(prior_home).expanduser().resolve())
+    if (service := gw.get_service_name()) not in operation.unit_replies:  # one query per unit
+        operation.unit_replies[service] = gw._systemctl_show(("User", "DynamicUser"), system=True)
+    account = _unit_account(operation.unit_replies[service], home in own)
+    # The spelling every consumer derives and the referent now. Within an operation a record only moves
+    # toward refusal: a foreign one stays, and an own one seen again elsewhere is no longer confirmed.
+    keys = (_home_key(unit_home), str(home))
+    records = [operation.unit_homes.get(key) for key in keys]
+    moved = any(record and record[1] != str(home) for record in records)
+    account = (next((record[0] for record in records if record and record[0]), None) or account
+               or (UNKNOWN_ACCOUNT if moved else None))
+    for key, record in zip(keys, records):
+        operation.unit_homes[key] = (account, record[1] if record else str(home))
+
+
+def _home_key(home: str | Path) -> str:
+    """*home* as ``get_hermes_home`` spells it, made lexical-canonical without touching the filesystem."""
+    return os.path.normpath(os.path.expanduser(os.path.expandvars(str(home))))
+
+
+def _unit_account(shown: dict[str, str], own_home: bool) -> str | None:
+    """The account a system unit's home belongs to, None when it is this process's: the uid systemd runs
+    the unit as (*shown*: drop-ins included; an empty ``User=`` is root) is this one. Without that
+    complete answer (``User`` and ``DynamicUser=no``) only *own_home* is this process's: a drop-in may
+    name any account."""
+    import pwd  # windows-footgun: ok — system units are Linux systemd only
+    user = shown.get("User")
+    if user is None or shown.get("DynamicUser") != "no":
+        return None if own_home else UNKNOWN_ACCOUNT
+    try:
+        uid = (int(user) if user.isdigit() else pwd.getpwnam(user).pw_uid) if user else 0  # windows-footgun: ok
+    except KeyError:
+        return user
+    return None if uid == os.geteuid() else user or "root"  # windows-footgun: ok — systemd only
 
 
 def adopted_foreign_service_account() -> str | None:
@@ -255,15 +275,43 @@ def adopted_foreign_service_account() -> str | None:
 
 def foreign_service_home_account(home: str | Path) -> str | None:
     """``adopted_foreign_service_account`` for *home* instead of the active home."""
+    return _home_decision(home)[1]
+
+
+def _home_decision(home: str | Path) -> tuple[bool, str | None]:
+    """(whether this operation judged *home*, ``foreign_service_home_account``'s answer for it)."""
     operation = _operation.get()
-    return operation.foreign_homes.get(Path(home).resolve()) if operation else None
+    if operation is None or not str(home):
+        return False, None
+    referent = str(Path(home).resolve())
+    record = operation.unit_homes.get(_home_key(home)) or operation.unit_homes.get(referent)
+    if record is None:
+        return False, None
+    # A link moved since the home was judged this process's is not judged again: fail closed.
+    return True, record[0] or (UNKNOWN_ACCOUNT if referent != record[1] else None)
 
 
 def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
     """Whether a config read for the service home *home*, run by the account *uid* (None: this process's),
     must take the file on disk instead of the selected config backend: true for another account's home,
-    where the backend's client could lock or refresh credentials in it."""
-    return (uid is not None and uid != os.geteuid()) or bool(foreign_service_home_account(home))  # windows-footgun: ok — systemd only
+    where the backend's client could lock or refresh credentials in it. For the installed unit's own
+    ``User=`` the operation's decision for the home counts (systemd's effective account, drop-ins
+    included); any other *uid* (a new or repointed unit) is compared with this process's."""
+    judged, account = _home_decision(home)
+    if account is not None:
+        return True
+    if uid is None or uid == os.geteuid():  # windows-footgun: ok — systemd only
+        return False
+    return not (judged and uid == _installed_unit_uid())
+
+
+def _installed_unit_uid() -> int | None:
+    """The uid of the installed system unit's account (``account_ids``: a numeric ``User=`` is that uid; no
+    group lookup); None when it names no account that exists here (a replacement is then a new unit)."""
+    from hermes_cli import gateway as gw
+    account = installed_unit_account(gw.get_systemd_unit_path(system=True))
+    ids = account_ids(account) if account is not None else None
+    return None if ids is None else ids[1]
 
 
 def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
@@ -281,34 +329,15 @@ def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
 
 
 def timeout_config(read_raw_config) -> dict:
-    """config.yaml for a gateway timeout lookup (read only, never mutated), from *read_raw_config*. In
-    another account's adopted home (``adopted_foreign_service_account``) the file on disk, read directly:
-    not through the selected config backend (whose client could lock or refresh credentials there),
-    and ``{}`` on a parse error without the parse-failure report, which saves a copy of the broken file
-    into the home."""
-    if not adopted_foreign_service_account():
-        return read_raw_config()
-    import hermes_yaml
-    from hermes_cli.config import get_config_path
-    from hermes_cli.config_backend import local_file_layer
-    backend, home = local_file_layer(get_config_path())
-    try:
-        data = backend.read_user_doc(home)
-    except (OSError, ValueError, hermes_yaml.YAMLError):  # absent, unreadable or unparseable: defaults apply
-        return {}
-    return data if isinstance(data, dict) else {}
+    """``gateway_service_writes.timeout_config`` (kept for callers of this release's predecessor)."""
+    from hermes_cli.gateway_service_writes import timeout_config as read
+    return read(read_raw_config)
 
 
 def api_server_config(load_gateway_config):
-    """api_server's ``PlatformConfig`` (None when absent) for a restart's port wait, from
-    *load_gateway_config*. None in another account's adopted home (``adopted_foreign_service_account``):
-    that loader would discover its plugins, bridge its settings into this process's env and back up its
-    config, and its address may come from the service's own env, which this process does not read. The
-    restart skips the wait there; the new gateway's bind retry covers a listener still draining."""
-    from gateway.config import Platform
-    if adopted_foreign_service_account():
-        return None
-    return load_gateway_config().platforms.get(Platform.API_SERVER)
+    """``gateway_service_writes.api_server_config`` (kept for callers of this release's predecessor)."""
+    from hermes_cli.gateway_service_writes import api_server_config as read
+    return read(load_gateway_config)
 
 
 def refuse_foreign_systemd_unit(action: str, system: bool) -> None:

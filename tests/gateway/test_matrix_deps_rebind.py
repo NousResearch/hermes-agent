@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import pm.extras as pm_extras
 from plugins.platforms.matrix import adapter as matrix_adapter
+from tests.gateway.platform_setup import patch_setup_env_reader
 
 
 def _fake_mautrix_types():
@@ -73,7 +74,7 @@ def test_interactive_setup_explicitly_syncs_matrix(tmp_path, monkeypatch):
     answers = iter(["https://matrix.example.test", "test-token", "@bot:example.test", "@owner:example.test", "!home:example.test"])
     monkeypatch.setattr(cli_output, "prompt", lambda *args, **kwargs: next(answers))
     monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: False)
-    monkeypatch.setattr(config, "get_env_value", lambda key: None)
+    patch_setup_env_reader(monkeypatch, {})
     monkeypatch.setattr(config, "save_env_value", lambda *args: None)
     calls = []
     monkeypatch.setattr(pm, "sync_venv", lambda extras, **kwargs: calls.append((extras, kwargs)))
@@ -103,7 +104,7 @@ def test_setup_enabling_e2ee_prepares_the_e2ee_extra(tmp_path, monkeypatch):
                     "@owner:example.test", "!home:example.test"])
     monkeypatch.setattr(cli_output, "prompt", lambda *args, **kwargs: next(answers))
     monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: True)
-    monkeypatch.setattr(config, "get_env_value", lambda key: None)
+    patch_setup_env_reader(monkeypatch, {})
     monkeypatch.setattr(config, "save_env_value", lambda *args: None)
     calls = []
     monkeypatch.setattr(pm, "sync_venv", lambda extras, **kwargs: calls.append((extras, kwargs)))

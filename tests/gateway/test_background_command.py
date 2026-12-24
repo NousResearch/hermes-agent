@@ -124,7 +124,10 @@ class TestRunBackgroundTask:
 
         mock_result = {"final_response": "Hello from background!", "messages": []}
 
+        import os
+        from concurrent.futures import ThreadPoolExecutor
         from agent.agent_init import _init_prompt_cache_config
+        from gateway import session_context as sc
         import hermes_cli.config
 
         cache_ttls = []
@@ -132,6 +135,7 @@ class TestRunBackgroundTask:
         def build_agent(**kwargs):
             from types import SimpleNamespace
             cache_agent = SimpleNamespace(_anthropic_prompt_cache_policy=lambda: (True, True), **kwargs)
+            sc.set_current_session_id(kwargs["session_id"])
             _init_prompt_cache_config(cache_agent)
             cache_ttls.append(cache_agent._cache_ttl)
             return mock_agent_instance
@@ -157,7 +161,18 @@ class TestRunBackgroundTask:
             mock_agent_instance.run_conversation.return_value = mock_result
             MockAgent.side_effect = build_agent
 
+            mp.setattr(sc, "_session_context_engaged", False)
+            mp.setenv("HERMES_SESSION_ID", "")
             await runner._run_background_task("say hello", source, "bg_test")
+
+            assert os.environ["HERMES_SESSION_ID"] == "bg_test"
+
+            def unbound_reader():
+                read = sc.bound_session_env if sc.session_context_engaged() else sc.get_session_env
+                return read("HERMES_SESSION_ID")
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                assert pool.submit(unbound_reader).result() == ""
 
         assert cache_ttls == ["5m"]
         # Should have sent the result

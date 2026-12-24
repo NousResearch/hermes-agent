@@ -16,7 +16,7 @@ import copy
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_cli.config_backend import config_cache_version, read_config_doc
+from hermes_cli.config_backend import config_cache_version, read_config_doc, versioned_cache_value
 from hermes_cli.config_read_errors import (
     _FIX_PERMS, _FIX_YAML, _backups_dir_display, _refuse_overwrite, _warn_config_parse_failure)
 
@@ -31,10 +31,7 @@ _STRICT_READ_CACHE: dict[str, tuple[Any, ...]] = {}
 
 def _strict_read_cache_hit(path_key: str, cache_key: tuple[Any, ...]) -> Optional[dict[str, Any]]:
     """The cached parse for ``path_key`` if its cache version equals ``cache_key``, else ``None``."""
-    cached = _STRICT_READ_CACHE.get(path_key)
-    if cached is not None and cached[:len(cache_key)] == cache_key:
-        return cached[len(cache_key)]
-    return None
+    return versioned_cache_value(_STRICT_READ_CACHE, path_key, cache_key)
 
 
 def require_readable_strict_config(config_path: Path) -> dict[str, Any]:

@@ -9,6 +9,9 @@ const mocks = vi.hoisted(() => ({
   clearDraft: vi.fn(),
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
   endConversation: vi.fn(async () => undefined),
+  finishDictation: vi.fn(async (): Promise<void> => undefined),
+  liveAsides: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
+  liveSteers: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   onSubmit: vi.fn(async () => true),
   resetBrowseState: vi.fn(),
   triggerHaptic: vi.fn(),
@@ -90,6 +93,7 @@ vi.mock('@/store/voice-prefs', () => ({
 }))
 
 vi.mock('@/store/wake-word', () => ({
+  pauseWakeWord: vi.fn(async () => undefined),
   resumeWakeAfterVoice: vi.fn(async () => undefined)
 }))
 
@@ -123,10 +127,35 @@ vi.mock('./use-voice-conversation', () => ({
   }
 }))
 
+vi.mock('./use-voice-live-conversation', () => ({
+  useVoiceLiveConversation: ({
+    onAside,
+    onSteer
+  }: {
+    onAside?: (text: string) => Promise<boolean> | boolean
+    onSteer?: (text: string) => Promise<boolean> | boolean
+  }) => {
+    mocks.liveAsides.push(onAside)
+    mocks.liveSteers.push(onSteer)
+
+    return {
+      end: vi.fn(async () => undefined),
+      levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+      muted: false,
+      start: vi.fn(async () => undefined),
+      status: 'idle',
+      stopTurn: vi.fn(),
+      toggleMute: vi.fn()
+    }
+  }
+}))
+
 vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     cancel: mocks.cancelDictation,
     dictate: vi.fn(),
+    finishDictation: mocks.finishDictation,
+    hasDictation: () => mocks.voiceStatus !== 'idle',
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
@@ -141,6 +170,8 @@ describe('useComposerVoice voice submission', () => {
     cleanup()
     vi.clearAllMocks()
     mocks.conversationSubmits.length = 0
+    mocks.liveAsides.length = 0
+    mocks.liveSteers.length = 0
     mocks.voiceStatus = 'idle'
   })
 
@@ -153,7 +184,6 @@ describe('useComposerVoice voice submission', () => {
           disabled: false,
           focusInput: vi.fn(),
           insertText: vi.fn(),
-          maxRecordingSeconds: 60,
           onSubmit: mocks.onSubmit,
           onTranscribeAudio: vi.fn(async () => ''),
           sessionId: 'session-1',
@@ -191,7 +221,6 @@ describe('useComposerVoice voice submission', () => {
           disabled: false,
           focusInput: vi.fn(),
           insertText: vi.fn(),
-          maxRecordingSeconds: 60,
           onSubmit: mocks.onSubmit,
           onTranscribeAudio: vi.fn(async () => ''),
           sessionId: sessionKey,
@@ -202,7 +231,7 @@ describe('useComposerVoice voice submission', () => {
       { initialProps: { handoff: false, sessionKey: 'session-a' } }
     )
 
-    act(() => hook.result.current.startConversation())
+    await act(async () => hook.result.current.startConversation())
     expect(hook.result.current.voiceConversationActive).toBe(true)
 
     hook.rerender({ handoff: false, sessionKey: 'session-b' })
@@ -213,6 +242,88 @@ describe('useComposerVoice voice submission', () => {
     expect(mocks.cancelDictation).toHaveBeenCalledTimes(1)
     expect(mocks.endConversation).toHaveBeenCalledTimes(1)
     expect(hook.result.current.voiceConversationActive).toBe(false)
+  })
+
+  it.each(['switch', 'cancel', 'end'])('drops a pending Talk hand-off on %s', async action => {
+    mocks.voiceStatus = 'recording'
+    const pending = Promise.withResolvers<void>()
+    mocks.finishDictation.mockReturnValueOnce(pending.promise)
+    const hook = renderHook(
+      sessionKey =>
+        useComposerVoice({
+          busy: false,
+          clearDraft: mocks.clearDraft,
+          disabled: false,
+          focusInput: vi.fn(),
+          insertText: vi.fn(),
+          onSubmit: mocks.onSubmit,
+          onTranscribeAudio: vi.fn(),
+          sessionId: sessionKey,
+          sessionKey,
+          target: 'tile:test'
+        }),
+      { initialProps: 'session-a' }
+    )
+
+    act(() => hook.result.current.startConversation())
+    if (action === 'switch') {
+      hook.rerender('session-b')
+    } else {
+      act(() => (action === 'cancel' ? hook.result.current.cancelDictation() : hook.result.current.endConversation()))
+    }
+
+    await act(async () => pending.resolve())
+    expect(hook.result.current.voiceConversationActive).toBe(false)
+  })
+
+  it('Talk while dictating: dictation turns off and its words land first, then the call starts and keeps them', async () => {
+    mocks.voiceStatus = 'recording'
+    let landed!: () => void
+    const insertText = vi.fn()
+
+    mocks.finishDictation.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          landed = () => {
+            insertText('what I dictated')
+            mocks.voiceStatus = 'idle'
+            resolve()
+          }
+        })
+    )
+
+    const hook = renderHook(() =>
+      useComposerVoice({
+        busy: false,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        sessionKey: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    act(() => hook.result.current.startConversation())
+    // A second press during the hand-off is the same hand-off, not a second mic.
+    act(() => hook.result.current.startConversation())
+
+    // The dictation mic is still being released: the call must not open its own yet.
+    expect(mocks.finishDictation).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.voiceConversationActive).toBe(false)
+
+    await act(async () => landed())
+
+    expect(insertText).toHaveBeenCalledWith('what I dictated')
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+
+    // The call's spoken turns never clear the dictated words out of the draft.
+    await act(async () => mocks.conversationSubmits.at(-1)!('hello there'))
+    expect(mocks.onSubmit).toHaveBeenCalledWith('hello there', { voiceTurn: true })
+    expect(mocks.clearDraft).not.toHaveBeenCalled()
   })
 
   it('keeps voice running through a fresh-draft → created-session handoff', () => {
@@ -226,7 +337,6 @@ describe('useComposerVoice voice submission', () => {
           disabled: false,
           focusInput: vi.fn(),
           insertText: vi.fn(),
-          maxRecordingSeconds: 60,
           onSubmit: mocks.onSubmit,
           onTranscribeAudio: vi.fn(async () => ''),
           sessionId: sessionKey,
@@ -241,5 +351,58 @@ describe('useComposerVoice voice submission', () => {
 
     expect(mocks.cancelDictation).not.toHaveBeenCalled()
     expect(mocks.endConversation).not.toHaveBeenCalled()
+  })
+
+  it('words a live voice kept to itself steer the running turn as the user said them, marked said to a live voice', async () => {
+    const onSteerHidden = vi.fn(async () => true)
+
+    renderHook(() =>
+      useComposerVoice({
+        busy: true,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText: vi.fn(),
+        onSteerHidden,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        sessionKey: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    await act(async () => {
+      await mocks.liveAsides.at(-1)?.('  Actually, swap Paris\nfor Rome. ')
+    })
+
+    // The steer row is what the chat shows: the backend frames it for the model in its copy only.
+    expect(onSteerHidden).toHaveBeenCalledWith('Actually, swap Paris for Rome.', { mode: 'live', spoken: true })
+  })
+
+  it("a live voice's steer redirects the turn marked said to a live voice, so its row marks where the new answer starts", async () => {
+    const onSteer = vi.fn(async () => true)
+
+    renderHook(() =>
+      useComposerVoice({
+        busy: true,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText: vi.fn(),
+        onSteer,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        sessionKey: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    await act(async () => {
+      await mocks.liveSteers.at(-1)?.('Swap Paris for Rome')
+    })
+
+    expect(onSteer).toHaveBeenCalledWith('Swap Paris for Rome', 'interrupt', { mode: 'live', spoken: true })
   })
 })

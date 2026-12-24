@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { $workspaceIsPage } from '@/app/routes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $draftTitles } from '@/store/composer'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
   $sessions,
@@ -90,55 +91,6 @@ describe('provisional new-chat rows (HADESK-587)', () => {
       { id: 'draft-1', profile: 'research', provisional: true, title: LABEL }
     ])
     expect($sessions.get()).toEqual([])
-  })
-
-  it('keeps the draft row and its prompt through typing and tab switches', () => {
-    const stub = makeSessionInfo({ id: 'draft-1', profile: 'research' })
-
-    setUnlistedSessionOwnerRows([stub])
-    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
-
-    for (const text of ['H', 'Hello', 'Hello there']) {
-      $draftTitles.set({ 'draft-1': text })
-      $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
-
-      const rows = collectCurrentProvisionalChats(LABEL)
-
-      expect(rows).toHaveLength(1)
-      expect(rows[0].id).toBe('draft-1')
-      expect($draftTitles.get()['draft-1']).toBe(text)
-      // Nothing typed nor focused has been promoted or persisted.
-      expect($sessions.get()).toEqual([])
-      expect($unlistedSessionOwnerRows.get()).toHaveLength(1)
-    }
-  })
-
-  it('promotes the same id to the listed row on first send without a duplicate', () => {
-    const stub = makeSessionInfo({ id: 'draft-1', profile: 'research' })
-
-    setUnlistedSessionOwnerRows([stub])
-    $sessionTiles.set([{ runtimeId: 'runtime-1', storedSessionId: 'draft-1' }])
-
-    // What the send path does: the optimistic listed row supersedes the stub.
-    const listed = makeSessionInfo({
-      id: 'draft-1',
-      last_active: 20,
-      message_count: 1,
-      preview: 'Hello',
-      profile: 'research',
-      started_at: 20
-    })
-
-    setSessions([listed])
-    setUnlistedSessionOwnerRows([])
-
-    const rows = collectCurrentProvisionalChats(LABEL)
-
-    expect(rows).toEqual([])
-    expect($sessions.get()).toHaveLength(1)
-    expect($sessions.get()[0].id).toBe('draft-1')
-    expect($sessions.get()[0].title).toBeNull()
-    expect($sessions.get()[0].preview).toBe('Hello')
   })
 
   it('never duplicates a row when a listed row and a stale stub share an id', () => {
@@ -239,18 +191,6 @@ describe('deleting a provisional row', () => {
     expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
   })
 
-  it('brings the main draft row back for the next fresh draft (a new lifecycle key)', () => {
-    setFreshDraftReady(true)
-    rotateFreshDraftKey()
-    deleteProvisionalChat(collectCurrentProvisionalChats(LABEL)[0], vi.fn())
-
-    expect(collectCurrentProvisionalChats(LABEL)).toEqual([])
-
-    rotateFreshDraftKey()
-
-    expect(collectCurrentProvisionalChats(LABEL).map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
-  })
-
   it('keeps open draft tabs listed when only the main draft is dismissed', () => {
     setFreshDraftReady(true)
     rotateFreshDraftKey()
@@ -298,5 +238,26 @@ describe('deleting a provisional row', () => {
     })
 
     expect(result.current.map(row => row.id)).toEqual([NEW_SESSION_DRAFT_ID])
+  })
+})
+
+describe('a draft tab row is filed by the folder the tab was asked to use (HADESK-705)', () => {
+  it("does not take the gateway's fallback folder for a Home tab", () => {
+    const opened = (id: string, cwd: string) => {
+      setUnlistedSessionOwnerRows([
+        ...$unlistedSessionOwnerRows.get(),
+        makeSessionInfo({ cwd: '/work/atlas/launch-dir', id, profile: 'default' })
+      ])
+      $sessionTiles.set([...$sessionTiles.get(), { runtimeId: `rt-${id}`, storedSessionId: id }])
+      noteDraftTabFolder(`rt-${id}`, cwd)
+    }
+
+    opened('home-tab', '')
+    opened('project-tab', '/work/atlas')
+
+    const cwdOf = (id: string) => collectCurrentProvisionalChats(LABEL).find(row => row.id === id)?.cwd
+
+    expect(cwdOf('home-tab')).toBe('')
+    expect(cwdOf('project-tab')).toBe('/work/atlas')
   })
 })

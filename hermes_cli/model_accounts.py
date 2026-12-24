@@ -1,5 +1,6 @@
 """Profile account management shared by the provider picker and classic /model."""
 import argparse
+import contextlib
 import shlex
 import sys
 import threading
@@ -78,7 +79,14 @@ def slash(cli, text):
             print("Use hermes model accounts in an interactive terminal to add credentials.")
             return
         from prompt_toolkit.application import run_in_terminal
-        run_in_terminal(submit)
+
+        def on_terminal():
+            # The chat's stdout proxy holds prints until this returns, so the sign-in link would
+            # only appear after its code prompt was answered. Write to the real terminal instead.
+            with contextlib.redirect_stdout(sys.__stdout__ or sys.stdout), \
+                    contextlib.redirect_stderr(sys.__stderr__ or sys.stderr):
+                submit()
+        run_in_terminal(on_terminal)
     else:
         submit()
 

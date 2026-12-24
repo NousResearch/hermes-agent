@@ -242,3 +242,40 @@ def test_delegated_account_without_a_provider_is_refused(rows):
     routed = account_routes([{"account": "row1"}], [route], {"allowed_accounts": {"openrouter": ["row1"]}},
                             SimpleNamespace(provider=None))
     assert "not enabled" in routed[0].error
+
+
+@pytest.mark.parametrize("action", ["add-login", "add-key"])
+def test_chat_account_setup_shows_the_link_before_asking_for_the_code(monkeypatch, action):
+    """Inside a chat stdout is prompt_toolkit's proxy, which holds prints until the terminal is
+    released: a sign-in link printed there appeared only after its code prompt was answered."""
+    import io
+    import sys
+    from types import SimpleNamespace
+    from prompt_toolkit import Application
+    from prompt_toolkit.input import create_pipe_input
+    from prompt_toolkit.output import DummyOutput
+    from prompt_toolkit.patch_stdout import patch_stdout
+    from hermes_cli import model_accounts
+
+    terminal, seen_at_prompt = io.StringIO(), []
+
+    def login(words, _current):
+        print("https://signin.example/authorize")
+        print("sign-in warning", file=sys.stderr)
+        seen_at_prompt.append(terminal.getvalue())
+
+    monkeypatch.setattr(sys, "__stdout__", terminal)
+    monkeypatch.setattr(sys, "__stderr__", terminal)
+    monkeypatch.setattr(model_accounts, "run", login)
+    with create_pipe_input() as pipe:
+        app = Application(input=pipe, output=DummyOutput())
+        cli = SimpleNamespace(provider="anthropic", _app=app)
+
+        def start():
+            model_accounts.slash(cli, f"accounts anthropic {action} Work")
+            app.loop.call_later(0.2, app.exit)
+
+        with patch_stdout():
+            app.run(pre_run=lambda: app.loop.call_soon(start))
+    assert len(seen_at_prompt) == 1
+    assert "https://signin.example/authorize" in seen_at_prompt[0] and "sign-in warning" in seen_at_prompt[0]

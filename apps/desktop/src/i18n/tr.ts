@@ -1,6 +1,7 @@
 import { defineLocale } from './define-locale'
 
-export const tr = defineLocale({
+export const tr = defineLocale(
+{
   "agents": {
     "activeCount": "{0} etkin",
     "ageDays": "{0} gün önce",
@@ -40,48 +41,48 @@ export const tr = defineLocale({
     "updatedAgo": "{0} güncellendi",
     "waitingActivity": "Etkinlik bekleniyor",
     "workers": "{0} işçi",
-    "workersActive": "{0} etkin"
+    "workersActive": "{0} etkin",
   },
   "appTour": {
     "capabilities": {
       "text": "Hermes'in kullanabildiği beceriler, araçlar ve eklentiler. Buradan daha fazlasını ekleyin.",
-      "title": "Yetenekler"
+      "title": "Yetenekler",
     },
     "composer": {
       "text": "Ne yapmak istediğinizi söyleyin. Bir dosya dahil etmek için @ yazın.",
-      "title": "Buradan isteyin"
+      "title": "Buradan isteyin",
     },
     "messaging": {
       "text": "Hermes'e Telegram, Slack, Discord ve daha fazlasından ulaşın.",
-      "title": "Mesajlaşma"
+      "title": "Mesajlaşma",
     },
     "model": {
       "text": "Size hangi modelin yanıt vereceğini seçer.",
-      "title": "Model seçici"
+      "title": "Model seçici",
     },
     "modelLocal": "Bu bilgisayar yerel olarak bir tane çalıştırabilir: Ayarlar > Sağlayıcılar > Yerel Modeller.",
     "newSession": {
       "text": "Yeni bir oturum kendi bağlamını alır. İş başına bir tane kullanın.",
-      "title": "Temiz başla"
+      "title": "Temiz başla",
     },
     "rightPane": {
       "text": "Dosyaları, terminali, incelemeyi ve uygulama içi tarayıcıyı sağda açar.",
-      "title": "Çalışma paneli"
+      "title": "Çalışma paneli",
     },
     "sessions": {
       "text": "Her konuşma burada yaşar. Herhangi birini arayın, sabitleyin veya yeniden açın.",
-      "title": "Sohbetleriniz"
-    }
+      "title": "Sohbetleriniz",
+    },
   },
   "artifactCard": {
     "generating": "Oluşturuluyor… {0} satır",
     "kind": {
       "code": "Kod",
       "html": "Etkileşimli sayfa",
-      "svg": "Grafik"
+      "svg": "Grafik",
     },
     "open": "Aç",
-    "versionBadge": "{0} sürüm"
+    "versionBadge": "{0} sürüm",
   },
   "artifactPreview": {
     "copyContent": "İçeriği kopyala",
@@ -93,7 +94,7 @@ export const tr = defineLocale({
     "olderVersion": "Daha eski sürüm",
     "openInBrowser": "Tarayıcıda aç",
     "openInBrowserFailed": "Tarayıcıda açılamadı",
-    "versionOf": "{1} tanesinden v{0}"
+    "versionOf": "{1} tanesinden v{0}",
   },
   "artifacts": {
     "chat": "Sohbet",
@@ -127,7 +128,7 @@ export const tr = defineLocale({
     "tabFiles": "Dosyalar",
     "tabImages": "Görüntüler",
     "tabLinks": "Bağlantılar",
-    "zero": "0"
+    "zero": "0",
   },
   "assistant": {
     "approval": {
@@ -137,7 +138,7 @@ export const tr = defineLocale({
         "readOnly": "Salt okunur",
         "readWrite": "Okuma ve yazma",
         "timedOut": "İstek zaman aşımına uğradı — {0} klasörüne erişim verilmedi. Hermes'ten yeniden denemesini isteyin.",
-        "title": "Klasör erişimi"
+        "title": "Klasör erişimi",
       },
       "allow": "İzin ver",
       "allowHint": "Korumalı alan kapatılana kadar",
@@ -153,7 +154,7 @@ export const tr = defineLocale({
       "denyReasonPlaceholder": "Hermes'e nedenini söyleyin (istek üzerine)",
       "device": {
         "badge": "Bilgisayarınız",
-        "badgeHint": "Bu, ajanın çalıştığı yerden değil, bilgisayarınızda çalıştı."
+        "badgeHint": "Bu, ajanın çalıştığı yerden değil, bilgisayarınızda çalıştı.",
       },
       "gatewayDisconnected": "Hermes şu an çevrimdışı. Komut hâlâ yanıtınızı bekliyor (onay zaman aşımına kadar). Yeniden bağlanın, sonra tekrar gönderin.",
       "jumpToApproval": "Onay gerekiyor",
@@ -162,14 +163,14 @@ export const tr = defineLocale({
         "alwaysDescription": "Site, bu profilin izin verilen sitelerine eklenir. Hermes hiçbir sohbette bu site için yeniden sormaz.",
         "alwaysTitle": "Bu siteye her zaman izin verilsin mi?",
         "timedOut": "İstek zaman aşımına uğradı — {0} erişimine izin verilmedi. Hermes'ten yeniden denemesini isteyin.",
-        "title": "Web sitesi erişimi"
+        "title": "Web sitesi erişimi",
       },
       "openSafetySettings": "Güvenlik ayarlarını aç",
       "reconnect": "Yeniden bağlan",
       "reject": "Reddet",
       "run": "Çalıştır",
       "sendFailed": "Yanıtınız gönderilemedi",
-      "timedOutSystemLine": "Onay zaman aşımına uğradı — komut çalıştırılmadı. Hermes'ten tekrar denemesini isteyin ya da Ayarlar → Güvenlik → Onay zaman aşımı'nı yükseltin."
+      "timedOutSystemLine": "Onay zaman aşımına uğradı — komut çalıştırılmadı. Hermes'ten tekrar denemesini isteyin ya da Ayarlar → Güvenlik → Onay zaman aşımı'nı yükseltin.",
     },
     "catalogInstall": {
       "advanced": "Gelişmiş",
@@ -184,7 +185,7 @@ export const tr = defineLocale({
       "installing": "Kuruluyor…",
       "kind": {
         "plugin": "eklenti",
-        "skill": "beceri"
+        "skill": "beceri",
       },
       "missingEnv": "Kurulumu bitirmek için {0} ayarlayın",
       "notEnabled": "Kuruldu ama açılmadı",
@@ -192,7 +193,7 @@ export const tr = defineLocale({
       "phase": {
         "downloading": "İndiriliyor…",
         "loading_tools": "Araçları yükleniyor…",
-        "python_packages": "Python paketleri kuruluyor…"
+        "python_packages": "Python paketleri kuruluyor…",
       },
       "preparing": "Kurulum hazırlanıyor…",
       "requirementsLabel": "Gereksinimler",
@@ -200,7 +201,7 @@ export const tr = defineLocale({
       "scan": {
         "failed": "Tarama başarısız",
         "passed": "Tarama geçti",
-        "warnings": "Taramada uyarı var"
+        "warnings": "Taramada uyarı var",
       },
       "securityHeading": "Güvenlik",
       "sendFailed": "Yanıtınız gönderilemedi. Yeniden deneyin.",
@@ -213,8 +214,8 @@ export const tr = defineLocale({
       "tier": {
         "community": "topluluk",
         "official": "resmi",
-        "verified": "doğrulanmış"
-      }
+        "verified": "doğrulanmış",
+      },
     },
     "clarify": {
       "confirmAndContinueLabel": "Onayla ve devam et",
@@ -231,7 +232,7 @@ export const tr = defineLocale({
       "sendFailed": "Açıklama yanıtı gönderilemedi",
       "singleSelectHint": "Birini seçin",
       "skip": "Atla",
-      "skipped": "Atlandı"
+      "skipped": "Atlandı",
     },
     "mcpSetup": {
       "authorizeAction": "Yetkilendir",
@@ -262,7 +263,7 @@ export const tr = defineLocale({
       "removed": "{0} kaldırıldı",
       "updateAction": "Güncelle",
       "updateTitle": "MCP sunucularını güncelle",
-      "updated": "{0} güncellendi"
+      "updated": "{0} güncellendi",
     },
     "themePicker": {
       "accent": "Vurgu rengi",
@@ -274,7 +275,7 @@ export const tr = defineLocale({
       "layout": "Düzen",
       "mode": "Görünüm",
       "noPick": "Seçim yok",
-      "themeAccent": "Tema varsayılanı"
+      "themeAccent": "Tema varsayılanı",
     },
     "thread": {
       "attachingFile": "Ekleniyor…",
@@ -288,11 +289,11 @@ export const tr = defineLocale({
       "errorAuthKinds": {
         "api_key": {
           "body": "Kayıtlı anahtar geçersiz veya iptal edilmiş. Güncelleyin, sonra mesajınızı tekrar gönderin.",
-          "title": "{0} API anahtarınızı reddetti"
+          "title": "{0} API anahtarınızı reddetti",
         },
         "oauth": {
-          "title": "{0} tekrar oturum açın"
-        }
+          "title": "{0} tekrar oturum açın",
+        },
       },
       "errorChooseCompressionModel": "Sıkıştırma modeli seçin",
       "errorChooseModel": "Model seç",
@@ -300,169 +301,169 @@ export const tr = defineLocale({
       "errorCodes": {
         "SESSION_NOT_OWNED": {
           "body": "Bu sohbet başka bir Hermes penceresinde ya da terminalde açık. Burada yeni bir sohbet başlatın ya da önce onu orada kapatın.",
-          "title": "Sohbet başka bir yerde açık"
+          "title": "Sohbet başka bir yerde açık",
         },
         "SESSION_OWNER_BUSY": {
           "body": "Burada başka bir tur çalışıyor ve mesajınız onun kuyruğuna eklenemedi. Hiçbir şey gönderilmedi. O tur bitince yeniden deneyin.",
-          "title": "Hermes bu sohbette meşgul"
+          "title": "Hermes bu sohbette meşgul",
         },
         "SESSION_OWNER_UNCONFIRMED": {
           "body": "Ağ geçidi mesajınızı zamanında doğrulayamadı. Kuyruğa eklendiyse, önceki tur bitince ya da çözümlenince çalışır. Tekrar göndermeden önce sohbeti kontrol edin.",
-          "title": "Mesajınız zaten kuyrukta olabilir"
+          "title": "Mesajınız zaten kuyrukta olabilir",
         },
         "agent_init_failed": {
           "body": "Hermes bu sohbet için {0} bağlanamadı. Yeniden deneyin; sürerse Ayarlar'da sağlayıcıyı kontrol edin.",
-          "title": "Bu sohbet başlatılamadı"
+          "title": "Bu sohbet başlatılamadı",
         },
         "auth": {
           "body": "Kayıtlı anahtar geçersiz veya iptal edilmiş. Güncelleyin, sonra mesajınızı tekrar gönderin.",
-          "title": "{0} API anahtarınızı reddetti"
+          "title": "{0} API anahtarınızı reddetti",
         },
         "auth_permanent": {
           "body": "Kayıtlı anahtar geçersiz veya iptal edilmiş. Güncelleyin, sonra mesajınızı tekrar gönderin.",
-          "title": "{0} API anahtarınızı reddetti"
+          "title": "{0} API anahtarınızı reddetti",
         },
         "billing": {
           "body": "{0} üzerinde ücretli modelleri kullanmaya devam etmek için kredi ekleyin.",
-          "title": "{0} kredisi bitti"
+          "title": "{0} kredisi bitti",
         },
         "content_policy_blocked": {
           "body": "{0} güvenlik süzgeci mesajı reddetti. Mesajı düzenleyin ve tekrar gönderin.",
-          "title": "{0} bu mesajı reddetti"
+          "title": "{0} bu mesajı reddetti",
         },
         "context_overflow": {
           "body": "Konuşma artık {1} bağlam penceresine sığmıyor. Devam etmek için sıkıştırın.",
-          "title": "Bu sohbet çok uzun"
+          "title": "Bu sohbet çok uzun",
         },
         "cron_session_read_only": {
           "body": "Yalnızca o işi çalıştırır, bu yüzden mesajınız çalıştırılmadı. Göndermek için yeni bir sohbet başlatın.",
-          "title": "Bu sohbet bir zamanlanmış işe ait"
+          "title": "Bu sohbet bir zamanlanmış işe ait",
         },
         "data_policy_denied": {
           "body": "Bu sohbette bağlı bir uygulamadan alınan bir sonuç var. {1} üzerinde {0}, verilerinizle eğitim yapabileceği için Hermes bunu göndermedi. Eğitim yapmayan bir model seçin ya da yeni bir sohbet başlatın.",
-          "title": "Bu sohbet, verilerinizle eğitim yapmayan bir model gerektiriyor"
+          "title": "Bu sohbet, verilerinizle eğitim yapmayan bir model gerektiriyor",
         },
         "disk_full": {
           "body": "Hermes bu konuşmayı kaydedemedi. Yer açın, sonra yeniden deneyin.",
-          "title": "Diskiniz dolu"
+          "title": "Diskiniz dolu",
         },
         "empty_response": {
           "body": "{0} bu mesaj için hiçbir şey döndürmedi. Biraz sonra yeniden deneyin.",
-          "title": "Yanıt alınamadı"
+          "title": "Yanıt alınamadı",
         },
         "format_error": {
           "body": "{0} bu konuşmanın yapısını kabul edemedi. Sağlayıcı değiştirin ya da sürerse yeni bir sohbet başlatın.",
-          "title": "{0} bu isteği reddetti"
+          "title": "{0} bu isteği reddetti",
         },
         "free_tier_at_capacity": {
           "body": "Kuyruğu atlamak için oturum açın, ücretsizdir; ya da biraz sonra tekrar deneyin.",
-          "title": "Ücretsiz kat meşgul"
+          "title": "Ücretsiz kat meşgul",
         },
         "free_tier_disabled": {
           "body": "Sohbete devam etmek için ücretsiz bir Nous hesabıyla oturum açın.",
-          "title": "Sohbete devam etmek için oturum açın"
+          "title": "Sohbete devam etmek için oturum açın",
         },
         "free_tier_model_not_free": {
           "body": "Hermes şimdilik ücretsiz modeli kullanıyor. Daha fazla model için ücretsiz bir Nous hesabıyla oturum açın.",
-          "title": "Bu model oturum açma gerektiriyor"
+          "title": "Bu model oturum açma gerektiriyor",
         },
         "free_tier_outage": {
           "body": "Bir dakika içinde mesajınızı tekrar göndermeyi deneyin.",
-          "title": "Ücretsiz model sorun yaşıyor"
+          "title": "Ücretsiz model sorun yaşıyor",
         },
         "free_tier_rate_limited": {
           "body": "Yakında yenilenir. Daha büyük bir kota için ücretsiz bir Nous hesabıyla oturum açın.",
-          "title": "Ücretsiz kota kullanıldı"
+          "title": "Ücretsiz kota kullanıldı",
         },
         "free_tier_refused": {
           "body": "Bir Nous hesabıyla oturum açmak ücretsizdir.",
-          "title": "Sohbete devam etmek için oturum açın"
+          "title": "Sohbete devam etmek için oturum açın",
         },
         "free_tier_route": {
           "body": "Ücretsiz bir Nous hesabıyla oturum açın ya da NOUS_INFERENCE_BASE_URL ayarını kontrol edin.",
-          "title": "Ücretsiz modele ulaşılamıyor"
+          "title": "Ücretsiz modele ulaşılamıyor",
         },
         "invalid_response": {
           "body": "{0} bozuk veya boş bir yanıt gönderdi. Biraz sonra yeniden deneyin.",
-          "title": "Yanıt okunamadı"
+          "title": "Yanıt okunamadı",
         },
         "launch_credentials_unavailable": {
           "body": "Bu sohbet, o zamandan beri değişmiş veya kaldırılmış bir API anahtarıyla başladı, bu yüzden mesajınız gönderilmedi. Açık bir sohbet kendi başına farklı bir anahtara geçmez. Geçerli anahtarınızı kullanmak için yeni bir oturum başlatın.",
-          "title": "Bu sohbetin API anahtarı değişti"
+          "title": "Bu sohbetin API anahtarı değişti",
         },
         "local_runtime_unavailable": {
           "body": "Yerel model sunucusu henüz yanıt vermiyor: hâlâ başlıyor olabilir. Biraz sonra yeniden deneyin ya da başka bir modele geçin.",
           "bodyNoRetry": "Yerel model sunucusu kapalı. Hermes masaüstü uygulamasından veya terminalde `hermes model` ile başlatın, ya da başka bir modele geçin.",
-          "title": "Yerel model sunucusuna ulaşılamıyor"
+          "title": "Yerel model sunucusuna ulaşılamıyor",
         },
         "loop_error": {
           "body": "Yanıt işlenirken bir şeyler ters gitti. Yeniden deneyin; tekrarlarsa ayrıntılardan tanılama verisi gönderin.",
-          "title": "Hermes bu adımı tamamlayamadı"
+          "title": "Hermes bu adımı tamamlayamadı",
         },
         "model_not_found": {
           "body": "{0} hesabınızda {1} sunmuyor. Başka bir model seçin.",
-          "title": "{1} kullanılamıyor"
+          "title": "{1} kullanılamıyor",
         },
         "no_reply": {
           "body": "Hermes bu turu tamamladı ama bu pencereye yanıt ulaşmadı. Tekrar göndermek için yeniden deneyin.",
-          "title": "Yanıt ulaşmadı"
+          "title": "Yanıt ulaşmadı",
         },
         "overloaded": {
           "body": "{0} aşırı yüklendi ve bu isteği kabul edemedi. Biraz sonra yeniden deneyin.",
-          "title": "{0} şu an meşgul"
+          "title": "{0} şu an meşgul",
         },
         "payload_too_large": {
           "body": "İstek, ekler dahil, {0} boyut sınırını aşıyor. Konuşmayı sıkıştırın veya ekleri kaldırın.",
-          "title": "Bu mesaj çok büyük"
+          "title": "Bu mesaj çok büyük",
         },
         "provider_policy_blocked": {
           "body": "{0} gizlilik ayarlarınız bu model için tüm uç noktaları hariç tutuyor. {0} üzerinde değiştirin ya da başka bir model seçin.",
-          "title": "{0} ayarları {1} engelliyor"
+          "title": "{0} ayarları {1} engelliyor",
         },
         "rate_limit": {
           "body": "{0} hız sınırına ulaştınız. Biraz bekleyin, sonra yeniden deneyin.",
-          "title": "{0} şu an meşgul"
+          "title": "{0} şu an meşgul",
         },
         "server_error": {
           "body": "{0} bir sunucu hatası döndürdü. Biraz sonra yeniden deneyin.",
-          "title": "{0} sorun yaşıyor"
+          "title": "{0} sorun yaşıyor",
         },
         "session_read_only": {
           "body": "Hermes'in gösterebildiği ama sürdüremediği saklanmış geçmiş, bu yüzden mesajınız çalıştırılmadı. Göndermek için yeni bir sohbet başlatın.",
-          "title": "Bu sohbet salt okunur"
+          "title": "Bu sohbet salt okunur",
         },
         "ssl_cert_verification": {
           "body": "Bir vekil sunucu veya eski bir sertifika deposu {0} güvenli bağlantısını engelledi. Kurulum kılavuzunda çözümü anlatılıyor.",
-          "title": "{0} bağlantısı doğrulanamıyor"
+          "title": "{0} bağlantısı doğrulanamıyor",
         },
         "stream_drop": {
           "body": "Yanıt bitmeden bağlantı kesildi. Tekrar göndermek için yeniden deneyin.",
-          "title": "Yanıt kesildi"
+          "title": "Yanıt kesildi",
         },
         "timeout": {
           "body": "Hermes {0} ulaşamadı. Bağlantınızı kontrol edin, sonra yeniden deneyin.",
-          "title": "{0} ulaşılamıyor"
+          "title": "{0} ulaşılamıyor",
         },
         "truncated": {
           "body": "{1} yanıtını bitirmeden durdu. Kaldığı yerden devam etmek için \"Devam et\" düğmesine basın.",
-          "title": "Yanıt yarım kaldı"
+          "title": "Yanıt yarım kaldı",
         },
         "upstream_blocked": {
           "body": "{0} önündeki güvenlik duvarı isteği modelca ulaşmadan reddetti. Sağlayıcı değiştirin veya özel bir User-Agent ayarlayın.",
-          "title": "{0} bu isteği engelledi"
+          "title": "{0} bu isteği engelledi",
         },
         "upstream_rate_limit": {
           "body": "{1}, {0} tarafının üst hız sınırına takıldı; hesabınız değil. Biraz sonra yeniden deneyin.",
-          "title": "{1} şu an meşgul"
+          "title": "{1} şu an meşgul",
         },
         "usage_window": {
           "body": "Planınızın dahili kullanımı yenilenene kadar bitti. Devam etmek için /topup ile kredi ekleyin.",
-          "title": "Dahili kullanım bitti"
+          "title": "Dahili kullanım bitti",
         },
         "workspace_unavailable": {
           "body": "Bu sohbetin çalıştığı klasör taşınmış veya silinmiş, bu yüzden mesajınız çalıştırılmadı. Klasörü yeniden oluşturun ya da sohbete başka bir tane vermek için Projeye taşı'yı kullanın, sonra yeniden deneyin.",
-          "title": "Bu sohbetin klasörü kayboldu"
-        }
+          "title": "Bu sohbetin klasörü kayboldu",
+        },
       },
       "errorCompressConversation": "Konuşmayı sıkıştır",
       "errorCompressFailed": "Konuşma sıkıştırılamadı",
@@ -471,7 +472,7 @@ export const tr = defineLocale({
       "errorCopyRaw": "Hatayı kopyala",
       "errorDataPolicyFreeModel": {
         "body": "Bu sohbette bağlı bir uygulamadan alınan bir sonuç var ve ücretsiz modeller verilerinizle eğitim yapabilir. Eğitim yapmayan bir model kullanmak için yükseltin ya da o sonuç olmadan yeni bir sohbet başlatın.",
-        "title": "Ücretsiz modeller bu sohbeti okuyamaz"
+        "title": "Ücretsiz modeller bu sohbeti okuyamaz",
       },
       "errorDetails": "Hata ayrıntılarını görüntüle",
       "errorDetailsCopy": "Ayrıntıları kopyala",
@@ -486,7 +487,7 @@ export const tr = defineLocale({
         "generic": "Hermes yanıtlarken bir şeyler ters gitti. Yeniden deneyin ya da sürerse ayrıntıları kopyalayın.",
         "provider": "AI hizmeti bu isteği tamamlayamadı. Biraz sonra yeniden deneyin veya sağlayıcı değiştirin.",
         "runtime": "Hermes bu yanıtı başlatırken dahili bir sorunla karşılaştı. Mesajınızı tekrar gönderin; sürerse tanılama verisi gönderin.",
-        "streaming": "Yanıt bitmeden bağlantı kesildi. Tekrar göndermek için yeniden deneyin."
+        "streaming": "Yanıt bitmeden bağlantı kesildi. Tekrar göndermek için yeniden deneyin.",
       },
       "errorLayers": {
         "auth": "Oturum açma sorunu",
@@ -497,7 +498,7 @@ export const tr = defineLocale({
         "generic": "Hermes bu yanıtı tamamlayamadı",
         "provider": "AI hizmeti bir hata döndürdü",
         "runtime": "Hermes bir sorunla karşılaştı",
-        "streaming": "Yanıt kesildi"
+        "streaming": "Yanıt kesildi",
       },
       "errorOauthExpired": "{0} oturumunuzun süresi doldu veya iptal edildi. Sohbete devam etmek için tekrar oturum açın.",
       "errorOpenBillingSettings": "Faturalandırma ayarlarını aç",
@@ -532,7 +533,7 @@ export const tr = defineLocale({
       "failedTurnRetry": {
         "action": "Yeniden gönderin",
         "after": " hâlâ gerçekleştirmemi istiyorsanız.",
-        "before": "İsteğiniz işlenmedi. "
+        "before": "İsteğiniz işlenmedi. ",
       },
       "filesChanged": "{0} dosya değişti",
       "goForward": "İleri git",
@@ -588,7 +589,7 @@ export const tr = defineLocale({
       "waitingForResponse": "Yanıt bekleniyor",
       "waitingSlowModel": "{0} bekleniyor · alışılmadık kadar uzun sürüyor",
       "waitingSlowResponse": "Alışılmadık kadar uzun sürüyor",
-      "youSaid": "Söylediğiniz:"
+      "youSaid": "Söylediğiniz:",
     },
     "tool": {
       "actions": {
@@ -602,7 +603,7 @@ export const tr = defineLocale({
         "running": "Çalıştırıyor",
         "runningCode": "Komut yazıyor",
         "searched": "Arandı",
-        "searching": "Aranıyor"
+        "searching": "Aranıyor",
       },
       "copyActivity": "Etkinliği kopyala",
       "copyCode": "Kodu kopyala",
@@ -624,7 +625,7 @@ export const tr = defineLocale({
       "outputAlt": "Araç çıktısı",
       "prefixes": {
         "browser": "Tarayıcı",
-        "web": "Web"
+        "web": "Web",
       },
       "previewSummary": "Önizleme gösteriliyor ({0} toplam)",
       "previewSummaryUnknown": "Önizleme gösteriliyor",
@@ -646,7 +647,7 @@ export const tr = defineLocale({
         "readResource": "Beceri kaynağı okundu",
         "readingResource": "Beceri kaynağı okunuyor",
         "resourceFailed": "Beceri kaynağı okunamadı",
-        "unavailable": "Beceri sonucu yok"
+        "unavailable": "Beceri sonucu yok",
       },
       "statusDone": "Bitti",
       "statusError": "Hata",
@@ -658,126 +659,126 @@ export const tr = defineLocale({
         "actionTarget": "{0} {1}",
         "prefixedDone": "{0} {1}",
         "runningPrefixedTool": "{0} {1} çalıştırılıyor",
-        "runningTool": "{0} çalıştırılıyor"
+        "runningTool": "{0} çalıştırılıyor",
       },
       "titles": {
         "browser_click": {
           "done": "Sayfa öğesine tıklandı",
           "pending": "Sayfa öğesine tıklanıyor",
-          "pendingAction": "Tıklıyor"
+          "pendingAction": "Tıklıyor",
         },
         "browser_fill": {
           "done": "Form alanı dolduruldu",
           "pending": "Form alanı dolduruluyor",
-          "pendingAction": "Dolduruyor"
+          "pendingAction": "Dolduruyor",
         },
         "browser_navigate": {
           "done": "Sayfa açıldı",
           "pending": "Sayfa açılıyor",
-          "pendingAction": "Açıyor"
+          "pendingAction": "Açıyor",
         },
         "browser_snapshot": {
           "done": "Sayfa anlık görüntüsü alındı",
           "pending": "Sayfa anlık görüntüsü alınıyor",
-          "pendingAction": "Anlık görüntü alıyor"
+          "pendingAction": "Anlık görüntü alıyor",
         },
         "browser_take_screenshot": {
           "done": "Ekran görüntüsü alındı",
           "pending": "Ekran görüntüsü alınıyor",
-          "pendingAction": "Ekran görüntüsü alıyor"
+          "pendingAction": "Ekran görüntüsü alıyor",
         },
         "browser_type": {
           "done": "Sayfaya yazıldı",
           "pending": "Sayfaya yazılıyor",
-          "pendingAction": "Yazıyor"
+          "pendingAction": "Yazıyor",
         },
         "clarify": {
           "done": "Soru soruldu",
           "pending": "Soru soruluyor",
-          "pendingAction": "Soruyor"
+          "pendingAction": "Soruyor",
         },
         "cronjob": {
           "done": "Cron işi",
           "pending": "Cron işi zamanlanıyor",
-          "pendingAction": "Zamanlıyor"
+          "pendingAction": "Zamanlıyor",
         },
         "edit_file": {
           "done": "Dosya düzenlendi",
           "pending": "Dosya düzenleniyor",
-          "pendingAction": "Düzenliyor"
+          "pendingAction": "Düzenliyor",
         },
         "execute_code": {
           "done": "Kod çalıştırıldı",
           "pending": "Komut yazılıyor",
-          "pendingAction": "Komut yazıyor"
+          "pendingAction": "Komut yazıyor",
         },
         "image_generate": {
           "done": "Görüntü oluşturuldu",
           "pending": "Görüntü oluşturuluyor",
-          "pendingAction": "Oluşturuyor"
+          "pendingAction": "Oluşturuyor",
         },
         "list_files": {
           "done": "Dosyalar listelendi",
           "pending": "Dosyalar listeleniyor",
-          "pendingAction": "Listeliyor"
+          "pendingAction": "Listeliyor",
         },
         "memory": {
           "done": "Belleğe kaydedildi",
           "pending": "Belleğe kaydediliyor",
-          "pendingAction": "Kaydediyor"
+          "pendingAction": "Kaydediyor",
         },
         "patch": {
           "done": "Dosya yamalandı",
           "pending": "Dosya yamalanıyor",
-          "pendingAction": "Yamaliyor"
+          "pendingAction": "Yamaliyor",
         },
         "read_file": {
           "done": "Dosya okundu",
           "pending": "Dosya okunuyor",
-          "pendingAction": "Okuyor"
+          "pendingAction": "Okuyor",
         },
         "search_files": {
           "done": "Dosyalarda arandı",
           "pending": "Dosyalarda aranıyor",
-          "pendingAction": "Arıyor"
+          "pendingAction": "Arıyor",
         },
         "session_search_recall": {
           "done": "Oturum geçmişinde arandı",
           "pending": "Oturum geçmişinde aranıyor",
-          "pendingAction": "Arıyor"
+          "pendingAction": "Arıyor",
         },
         "terminal": {
           "done": "Komut çalıştırıldı",
           "pending": "Komut çalıştırılıyor",
-          "pendingAction": "Çalıştırıyor"
+          "pendingAction": "Çalıştırıyor",
         },
         "todo": {
           "done": "Görevler güncellendi",
           "pending": "Görevler güncelleniyor",
-          "pendingAction": "Güncelliyor"
+          "pendingAction": "Güncelliyor",
         },
         "vision_analyze": {
           "done": "Görüntü analiz edildi",
           "pending": "Görüntü analiz ediliyor",
-          "pendingAction": "Analiz ediyor"
+          "pendingAction": "Analiz ediyor",
         },
         "web_extract": {
           "done": "Web sayfası okundu",
           "pending": "Web sayfası okunuyor",
-          "pendingAction": "Okuyor"
+          "pendingAction": "Okuyor",
         },
         "web_search": {
           "done": "Web'de arandı",
           "pending": "Web'de aranıyor",
-          "pendingAction": "Arıyor"
+          "pendingAction": "Arıyor",
         },
         "write_file": {
           "done": "Dosya düzenlendi",
           "pending": "Dosya düzenleniyor",
-          "pendingAction": "Düzenliyor"
-        }
-      }
-    }
+          "pendingAction": "Düzenliyor",
+        },
+      },
+    },
   },
   "boot": {
     "causes": {
@@ -786,7 +787,7 @@ export const tr = defineLocale({
       "installMissing": "Hermes kurulumunun bir parçası eksik. Geri getirmek için Kurulumu Onar'ı seçin.",
       "permission": "Hermes veri klasörüne yazamadı (izin sorunu).",
       "portInUse": "Başka bir program Hermes'in ihtiyaç duyduğu ağ portunu kullanıyor.",
-      "timedOut": "Hermes'in arka plan hizmeti zamanında yanıt vermedi."
+      "timedOut": "Hermes'in arka plan hizmeti zamanında yanıt vermedi.",
     },
     "desktopBootFailedWithMessage": "Masaüstü önyüklemesi başarısız: {0}",
     "errors": {
@@ -803,7 +804,7 @@ export const tr = defineLocale({
       "openLogs": "Günlükleri aç",
       "reconnectNow": "Şimdi yeniden bağlan",
       "restartHermes": "Hermes'i yeniden başlat",
-      "signInAgain": "Tekrar oturum aç"
+      "signInAgain": "Tekrar oturum aç",
     },
     "failure": {
       "back": "Geri",
@@ -840,7 +841,7 @@ export const tr = defineLocale({
       "title": "Hermes başlatılamadı",
       "useLocalGateway": "Yerel ağ geçidini kullan",
       "webappDescription": "Bu tarayıcıyı oturum açmak için bu bilgisayarda hermes webapp çalıştırın.",
-      "webappTitle": "Hermes'e oturum açın"
+      "webappTitle": "Hermes'e oturum açın",
     },
     "ready": "Hermes Desktop hazır",
     "steps": {
@@ -849,7 +850,7 @@ export const tr = defineLocale({
       "loadingSettings": "Hermes ayarları yükleniyor",
       "retryingRemoteBackend": "Uzak Hermes arka ucuna yeniden bağlanılıyor…",
       "startingDesktopConnection": "Masaüstü bağlantısı başlatılıyor",
-      "startingHermesDesktop": "Hermes Desktop başlatılıyor…"
+      "startingHermesDesktop": "Hermes Desktop başlatılıyor…",
     },
     "updateHold": {
       "checkAgain": "Tekrar denetle",
@@ -869,15 +870,15 @@ export const tr = defineLocale({
       "startAnywayRefused": "Hermes başlayamadan kurulumu tutan şey değişti. Gözden geçirin ve yeniden deneyin.",
       "title": "Önceki bir güncelleme Hermes'i hâlâ tutuyor",
       "titleUnverified": "Hermes son güncellemenin bittiğini doğrulayamıyor",
-      "unverified": "Güncelleme yardımcısı şu anda Hermes kurulumuna kimin sahip olduğunu denetleyemedi. Hermes denetlemeye devam ediyor."
+      "unverified": "Güncelleme yardımcısı şu anda Hermes kurulumuna kimin sahip olduğunu denetleyemedi. Hermes denetlemeye devam ediyor.",
     },
     "webapp": {
       "ready": "Hermes hazır",
       "steps": {
         "startingConnection": "Bağlantı başlatılıyor",
-        "startingHermes": "Hermes başlatılıyor…"
+        "startingHermes": "Hermes başlatılıyor…",
       },
-      "loadingHeadline": "Web uygulaması yükleniyor..."
+      "loadingHeadline": "Web uygulaması yükleniyor...",
     },
     "crashNotice": {
       "getHelp": "Yardım al",
@@ -887,10 +888,10 @@ export const tr = defineLocale({
       "rendererMessage": "Pencere beklenmedik şekilde durdu (Chromium bildirdi: {0}) ve Hermes yeniden yükledi. Bundan önceki sohbetler korunur.",
       "rendererTitle": "Hermes penceresini yeniden yükledi",
       "uncleanMessage": "Hermes normal bir çıkış olmadan durdu — örneğin bir çökme, zorla kapatma, bellek daralınca sistemin kapatması ya da bilgisayarın kapanması. Bunlardan önce kaydedilen sohbetler korunur.",
-      "uncleanTitle": "Hermes daha önce normal şekilde kapanmadı"
+      "uncleanTitle": "Hermes daha önce normal şekilde kapanmadı",
     },
     "loadingDesktopHeadline": "Masaüstü uygulaması yükleniyor...",
-    "loadingSubtitle": "Ajanınız hazır olunca burada açılır. Bir an sürebilir."
+    "loadingSubtitle": "Ajanınız hazır olunca burada açılır. Bir an sürebilir.",
   },
   "catalog": {
     "about": "Hakkında",
@@ -914,7 +915,7 @@ export const tr = defineLocale({
       "pitch": "Bir araç, bağlayıcı, eklenti ya da Mod mı oluşturdunuz?",
       "pitchFollowUp": "Oluşturmak istiyor ama nasıl bilmiyor musunuz?",
       "submit": "Mod Gönder",
-      "title": "Hermes için oluşturun"
+      "title": "Hermes için oluşturun",
     },
     "discover": "Keşfet",
     "discoverKind": "{0} keşfet",
@@ -972,17 +973,17 @@ export const tr = defineLocale({
     "tiers": {
       "official": {
         "blurb": "Nous Research tarafından oluşturulan ve bakımı yapılan eklentiler.",
-        "title": "Resmi Eklentiler"
+        "title": "Resmi Eklentiler",
       },
       "verified": {
         "blurb": "Entegrasyonun arkasındaki şirketten, Nous tarafından doğrulanmış.",
-        "title": "Doğrulanmış Eklentiler"
-      }
+        "title": "Doğrulanmış Eklentiler",
+      },
     },
     "tierLabels": {
       "community": "Topluluk",
       "official": "Resmi",
-      "verified": "Doğrulanmış"
+      "verified": "Doğrulanmış",
     },
     "tools": "Araçlar",
     "toolsets": {
@@ -994,26 +995,26 @@ export const tr = defineLocale({
       "themes": {
         "connect": {
           "blurb": "Hesaplar, diğer ajanlar, akıllı ev ve web'in ötesinde arama.",
-          "label": "Bağlanın ve ulaşın"
+          "label": "Bağlanın ve ulaşın",
         },
         "create": {
           "blurb": "Görüntülere ve videoya bakın, sesi transkribe edin ve medya oluşturun.",
-          "label": "Görün, duyun ve oluşturun"
+          "label": "Görün, duyun ve oluşturun",
         },
         "more": {
           "blurb": "Bu profilin açabileceği diğer her şey.",
-          "label": "Daha fazla araç"
+          "label": "Daha fazla araç",
         },
         "recall": {
           "blurb": "Hermes'in hatırladıkları ve arayabileceği beceriler ile geçmiş.",
-          "label": "Bellek ve bilgi"
+          "label": "Bellek ve bilgi",
         },
         "work": {
           "blurb": "Tarayıcıyı ve masaüstünü sürün, dosyaları düzenleyin, kod çalıştırın ve iş zamanlayın.",
-          "label": "Göz atın, çalışın ve otomasyon yapın"
-        }
+          "label": "Göz atın, çalışın ve otomasyon yapın",
+        },
       },
-      "toolCount": "{0} araç"
+      "toolCount": "{0} araç",
     },
     "tryAnother": "Başka bir arama deneyin ya da filtrelerinizi temizleyin.",
     "updateAvailable": "Güncelleme",
@@ -1023,11 +1024,11 @@ export const tr = defineLocale({
     "filtersActive": "{0} etkin filtre",
     "sortedBy": "Sırala: {0}",
     "updateAllCount": "Her şeyi güncelle ({0})",
-    "updatesFilter": "{0} güncelleme"
+    "updatesFilter": "{0} güncelleme",
   },
   "chatAgentChip": {
     "hideAgentName": "Ajan adını gizle",
-    "showAgentName": "Ajan adını göster"
+    "showAgentName": "Ajan adını göster",
   },
   "commandCenter": {
     "actionDone": "bitti",
@@ -1082,7 +1083,7 @@ export const tr = defineLocale({
       "spawning": "Ortaya çıkarılıyor…",
       "staleBackend": "Evcil hayvan oluşturmak için Hermes'i güncelleyin.",
       "startOver": "Yeniden başla",
-      "title": "Evcil hayvan oluştur"
+      "title": "Evcil hayvan oluştur",
     },
     "goTo": "Şuraya git",
     "goToSession": "Oturuma git",
@@ -1098,7 +1099,7 @@ export const tr = defineLocale({
       "loading": "Marketplace taranıyor...",
       "pageTitle": "Tema kur",
       "placeholder": "VS Code Marketplace'te ara...",
-      "title": "Tema kur…"
+      "title": "Tema kur…",
     },
     "loadingStatus": "Durum yükleniyor...",
     "loadingUsage": "Kullanım yükleniyor...",
@@ -1154,30 +1155,30 @@ export const tr = defineLocale({
       "debugShareSent": "Nous ekibine özel olarak gönderildi",
       "debugShareSentDesc": "Bu bağlantıyı yalnızca Nous çalışanları açabilir. Destek görüşmenizde bağlantıyı ya da referans numarasını paylaşın. Paket 14 gün sonra otomatik silinir.",
       "debugShareViewLink": "Çalışan bağlantısı",
-      "idCopied": "Referans kimliği kopyalandı"
+      "idCopied": "Referans kimliği kopyalandı",
     },
     "mcpServers": "MCP sunucuları",
     "nav": {
       "artifacts": {
         "detail": "Oluşturulan çıktılara göz at",
-        "title": "Artefaktlar"
+        "title": "Artefaktlar",
       },
       "capabilities": {
         "detail": "Beceriler, araçlar, MCP sunucuları ve eklentiler",
-        "title": "Yetenekler"
+        "title": "Yetenekler",
       },
       "messaging": {
         "detail": "Telegram, Slack, Discord ve daha fazlasını kur",
-        "title": "Mesajlaşma"
+        "title": "Mesajlaşma",
       },
       "newChat": {
         "detail": "Yeni bir oturum başlat",
-        "title": "Yeni oturum"
+        "title": "Yeni oturum",
       },
       "settings": {
         "detail": "Hermes masaüstünü yapılandır",
-        "title": "Ayarlar"
-      }
+        "title": "Ayarlar",
+      },
     },
     "newSessionInProject": "{0} içinde yeni oturum",
     "noDailyActivity": "Günlük etkinlik yok.",
@@ -1205,7 +1206,7 @@ export const tr = defineLocale({
       "title": "Evcil Hayvanlar",
       "toggleFailed": "Evcil hayvan açılamadı.",
       "turnOff": "Kapat",
-      "turnOn": "Aç"
+      "turnOn": "Aç",
     },
     "pinSession": "Oturumu sabitle",
     "portalBilling": "Faturalandırma ve krediler Portal üzerinden yönetilir",
@@ -1222,22 +1223,22 @@ export const tr = defineLocale({
     "sectionEntries": {
       "sessions": {
         "detail": "Oturumlarda ara, sabitle ve yönet",
-        "title": "Oturumlar paneli"
+        "title": "Oturumlar paneli",
       },
       "system": {
         "detail": "Ağ geçidi durumu, günlükler, yeniden başlatma/güncelleme",
-        "title": "Sistem paneli"
+        "title": "Sistem paneli",
       },
       "usage": {
         "detail": "Token, maliyet ve beceri etkinliği",
-        "title": "Kullanım paneli"
-      }
+        "title": "Kullanım paneli",
+      },
     },
     "sections": {
       "maintenance": "Bakım",
       "sessions": "Oturumlar",
       "system": "Sistem",
-      "usage": "Kullanım"
+      "usage": "Kullanım",
     },
     "settings": "Ayarlar",
     "settingsFields": "Ayar alanları",
@@ -1258,7 +1259,7 @@ export const tr = defineLocale({
     "troubleshooting": "Sorun giderme",
     "unpinSession": "Oturumun sabitlemesini kaldır",
     "updateHermes": "Hermes'i güncelle",
-    "versionLabel": "Sürüm"
+    "versionLabel": "Sürüm",
   },
   "common": {
     "apply": "Uygula",
@@ -1300,7 +1301,7 @@ export const tr = defineLocale({
     "set": "Ayarla",
     "skip": "Atla",
     "tryHint": "“{0}” dene",
-    "update": "Güncelle"
+    "update": "Güncelle",
   },
   "composer": {
     "addFilesOrLinks": "Dosya ya da bağlantı ekle",
@@ -1380,7 +1381,7 @@ export const tr = defineLocale({
       "/wake": "Masaüstü uyandırma sözcüğü dinleyicisini denetle [on|off|status]",
       "/whoami": "Slash komutu erişiminizi göster (admin / user)",
       "/worktree": "Yalıtılmış git çalışma ağaçlarını göster, listele, oluştur ya da budama yap",
-      "/yolo": "YOLO'yu aç/kapat — tehlikeli komutları otomatik onayla"
+      "/yolo": "YOLO'yu aç/kapat — tehlikeli komutları otomatik onayla",
     },
     "commonCommands": "Yaygın komutlar",
     "couldNotPreview": "{0} önizlenemedi",
@@ -1414,11 +1415,11 @@ export const tr = defineLocale({
         "mention": "dosyalara, klasörlere, url'lere, git'e başvur",
         "sendNewline": "gönder · yeni satır için Shift+Enter",
         "sendQueued": "kuyruktaki sonraki turu gönder",
-        "slash": "slash komut paleti"
+        "slash": "slash komut paleti",
       },
       "keybinds": {
-        "openPanel": "tüm klavye kısayolları"
-      }
+        "openPanel": "tüm klavye kısayolları",
+      },
     },
     "hotkeys": "Kısayollar",
     "images": "Görüntüler…",
@@ -1437,6 +1438,7 @@ export const tr = defineLocale({
     "openDirective": "Aç",
     "pasteImage": "Görüntü yapıştır",
     "placeholderFollowUp": "Takip mesajı gönder",
+    "useSuggestion": "Öneriyi kullan",
     "placeholderReconnecting": "Hermes'e yeniden bağlanılıyor…",
     "placeholderStarting": "Hermes başlatılıyor...",
     "preparingAudio": "Ses hazırlanıyor",
@@ -1477,18 +1479,18 @@ export const tr = defineLocale({
       "codeReview": {
         "description": "Mevcut değişikliği regresyonlar, atlanan kenar durumları ve eksik testler açısından denetleyin.",
         "label": "Kod incelemesi",
-        "text": "Lütfen bunu hatalar, regresyonlar ve eksik testler açısından inceleyin."
+        "text": "Lütfen bunu hatalar, regresyonlar ve eksik testler açısından inceleyin.",
       },
       "explainThis": {
         "description": "Seçili kodun nasıl çalıştığını anlatın ve önemli dosyalara bağlantı verin.",
         "label": "Bunu açıkla",
-        "text": "Lütfen bunun nasıl çalıştığını açıklayın ve bana önemli dosyaları gösterin."
+        "text": "Lütfen bunun nasıl çalıştığını açıklayın ve bana önemli dosyaları gösterin.",
       },
       "implementationPlan": {
         "description": "Diff odaklı kalsın diye koda dokunmadan önce bir yaklaşım ana hatlarını çıkarın.",
         "label": "Uygulama planı",
-        "text": "Lütfen kod değiştirmeden önce öz bir uygulama planı hazırlayın."
-      }
+        "text": "Lütfen kod değiştirmeden önce öz bir uygulama planı hazırlayın.",
+      },
     },
     "snippetsDesc": "Oluşturucuya bırakacak bir başlangıç istemi seçin.",
     "snippetsTitle": "İstem pasları",
@@ -1541,29 +1543,9 @@ export const tr = defineLocale({
     "wakeWordOff": "Uyandırma sözcüğü: “{0}” — kapalı",
     "wakeWordPausedVoice": "Uyandırma sözcüğü: “{0}” — sesli sohbet sırasında duraklatıldı",
     "willSendTo": "{0} ajanına gönderilecek",
-    "followUpPlaceholders": [
-      "Bir takip gönder",
-      "daha fazla bağlam ekle",
-      "İsteği iyileştir",
-      "Sırada ne var?",
-      "Devam et",
-      "Daha ileri götür",
-      "Ayarla veya devam et"
-    ],
-    "newSessionPlaceholders": [
-      "Ne inşa ediyoruz?",
-      "Hermes'e bir görev ver",
-      "Aklınızdan ne geçiyor?",
-      "Ne olduğunu anlat",
-      "Ne üzerinde çalışalım?",
-      "Her şeye soru sor",
-      "Bir hedefle başla"
-    ],
-    "portalPlaceholders": [
-      "{0}'a sorabilirsiniz",
-      "{0} bir görev verin",
-      "{0} ile bir şey otomatikleştir"
-    ],
+    "followUpPlaceholders": ["Bir takip gönder", "daha fazla bağlam ekle", "İsteği iyileştir", "Sırada ne var?", "Devam et", "Daha ileri götür", "Ayarla veya devam et"],
+    "newSessionPlaceholders": ["Ne inşa ediyoruz?", "Hermes'e bir görev ver", "Aklınızdan ne geçiyor?", "Ne olduğunu anlat", "Ne üzerinde çalışalım?", "Her şeye soru sor", "Bir hedefle başla"],
+    "portalPlaceholders": ["{0}'a sorabilirsiniz", "{0} bir görev verin", "{0} ile bir şey otomatikleştir"],
     "turnOffDictation": "Sözlü kaydı kapat",
     "voiceAccessAddKey": "API anahtarı ekle",
     "voiceAccessApiKeyOnly": "Yalnızca {0} API anahtarı",
@@ -1605,7 +1587,7 @@ export const tr = defineLocale({
     "voiceEngineSignIn": "{0} ile giriş yap",
     "wakeWordNotSaved": "Kızık kelime şu an açık ama kaydedilemedi: {0}",
     "wakeWordPhraseTaken": "{0} {1} için de ayarlı; {2} açılır",
-    "wakeWordUnspellable": "Wake modeli {0} tanıyamıyor; düz harflerle bir ifade seçin"
+    "wakeWordUnspellable": "Wake modeli {0} tanıyamıyor; düz harflerle bir ifade seçin",
   },
   "connectors": {
     "authorizedToolsUnavailable": "Yetkilendirildi. Araçlar kullanılamıyor.",
@@ -1622,7 +1604,7 @@ export const tr = defineLocale({
       "receiptNone": "Yeni bağlı uygulama yok",
       "receiptTimedOut": "10 dakika sonra kapandı",
       "signInFailed": "Bağlanılamadı. Yeniden denemek için tıklayın",
-      "suggested": "Önerilen"
+      "suggested": "Önerilen",
     },
     "disabled": "Kullanılamıyor",
     "disclaimer": "Bağlanmak isteğe bağlıdır. Yalnızca Hermes'in kullanmasını istediğiniz uygulamaları yetkilendirin.",
@@ -1648,7 +1630,7 @@ export const tr = defineLocale({
     "timeout": "Hâlâ yetkilendirme bekleniyor.",
     "title": "Uygulamalarınızı bağlayın",
     "unavailable": "Bağlayıcılar bu oturum için kullanılamıyor.",
-    "waiting": "Tarayıcınız bekleniyor…"
+    "waiting": "Tarayıcınız bekleniyor…",
   },
   "connectorsPage": {
     "accounts": {
@@ -1673,8 +1655,8 @@ export const tr = defineLocale({
         "inactive": "Etkin değil",
         "pending": "Oturum açma bekleniyor",
         "retired": "Yeniden bağlanma ile değiştirildi",
-        "revoked": "Erişim iptal edildi"
-      }
+        "revoked": "Erişim iptal edildi",
+      },
     },
     "add": {
       "action": "Kendi eklenmenizi yapın",
@@ -1707,14 +1689,14 @@ export const tr = defineLocale({
       "typeHttp": "Akışabilir HTTP",
       "typeStdio": "STDIO",
       "url": "URL",
-      "valuePlaceholder": "değer"
+      "valuePlaceholder": "değer",
     },
     "card": {
       "fact": {
         "tools": "{0} araç",
         "toolsOff": "{0} araç kapalı",
         "toolsOn": "{0} araç açık",
-        "toolsSomeOn": "{0} araç, {1} açık"
+        "toolsSomeOn": "{0} araç, {1} açık",
       },
       "inCatalog": "Hermes kataloğunda",
       "kindCustom": "MCP · Özel",
@@ -1725,7 +1707,7 @@ export const tr = defineLocale({
         "finishSignIn": "Oturum açmayı tarayıcınızda bitirin.",
         "reconnect": "Bu uygulamanın çalışmaya devam etmesi için yeniden bağlanın.",
         "serverError": "Sunucu bağlantıyı reddetti.",
-        "serverNeedsAuth": "Bu sunucunun yanıt vermesine izin vermek için oturum açın."
+        "serverNeedsAuth": "Bu sunucunun yanıt vermesine izin vermek için oturum açın.",
       },
       "state": {
         "accessExpired": "Erişim süresi doldu",
@@ -1741,7 +1723,7 @@ export const tr = defineLocale({
         "serverNeedsAuth": "Kimlik doğrulama gerekli",
         "serverOff": "Kapalı",
         "serverOn": "Açık",
-        "serverOnUnused": "Açık, kullanılmıyor"
+        "serverOnUnused": "Açık, kullanılmıyor",
       },
       "turnServerOff": "{0} kapat",
       "turnServerOn": "{0} aç",
@@ -1752,8 +1734,8 @@ export const tr = defineLocale({
         "reconnect": "Yeniden bağlan",
         "stopWaiting": "Beklemeyi bırak",
         "tryAgain": "Yeniden dene",
-        "turnBackOn": "Tekrar aç"
-      }
+        "turnBackOn": "Tekrar aç",
+      },
     },
     "categoryAll": "Tüm kategoriler",
     "dialog": {
@@ -1778,7 +1760,7 @@ export const tr = defineLocale({
       "rulesReadOnly": "Kurallar şu anda değiştirilemez.",
       "rulesSignIn": "Hermes'in burada neler yapabileceğini değiştirmek için oturum açın.",
       "tokensPerCall": "token / çağrı",
-      "usesPerMonth": "kullanım / 30 gün"
+      "usesPerMonth": "kullanım / 30 gün",
     },
     "filterCategory": "Kategori",
     "group": {
@@ -1786,7 +1768,7 @@ export const tr = defineLocale({
       "connected": "Bağlı",
       "connectedNote": "Kopuk bağlantılar önce.",
       "off": "Kapalı",
-      "offNote": "Oturum açmalar saklanır."
+      "offNote": "Oturum açmalar saklanır.",
     },
     "page": {
       "clearSearch": "Aramayı temizle",
@@ -1807,7 +1789,7 @@ export const tr = defineLocale({
       "showAllMatches": "Tüm eşleşmeleri göster",
       "signIn": "Oturum aç",
       "signInLine": "Yönetilen uygulamaları kullanmak için Nous'a oturum açın.",
-      "writeFailed": "Bu değişiklik kaydedilmedi."
+      "writeFailed": "Bu değişiklik kaydedilmedi.",
     },
     "residencyLocal": "Bu cihazda",
     "searchPlaceholder": "{0} uygulamada ara",
@@ -1815,7 +1797,7 @@ export const tr = defineLocale({
       "all": "Tümü",
       "available": "Kullanılabilir",
       "connected": "Bağlı",
-      "off": "Kapalı"
+      "off": "Kapalı",
     },
     "title": "Bağlayıcılar",
     "tools": {
@@ -1868,78 +1850,78 @@ export const tr = defineLocale({
       "toolList": "{0} araç",
       "turnToolOff": "{0} kapat",
       "turnToolOn": "{0} aç",
-      "unavailableLine": "Araç listesi kullanılamıyor."
+      "unavailableLine": "Araç listesi kullanılamıyor.",
     },
     "uncategorised": "Kategorisiz",
     "vocabulary": {
       "facetDestructive": {
         "label": "Silme",
-        "long": "Bu uygulamada bir şeyi kalıcı olarak kaldırabilir."
+        "long": "Bu uygulamada bir şeyi kalıcı olarak kaldırabilir.",
       },
       "facetRead": {
         "label": "Okuma",
-        "long": "Bu uygulamadan veri okur. Hiçbir şeyi değiştirmez."
+        "long": "Bu uygulamadan veri okur. Hiçbir şeyi değiştirmez.",
       },
       "facetUnclassified": {
         "label": "Bilinmeyen etki",
-        "long": "Uygulama bu aracın ne yaptığını hiç söylemedi."
+        "long": "Uygulama bu aracın ne yaptığını hiç söylemedi.",
       },
       "facetWrite": {
         "label": "Yazma",
-        "long": "Bu uygulamada bir şeyler oluşturur veya değiştirir."
+        "long": "Bu uygulamada bir şeyler oluşturur veya değiştirir.",
       },
       "hintCreate": {
         "label": "Oluşturur",
-        "long": "Yeni bir şey yapar."
+        "long": "Yeni bir şey yapar.",
       },
       "hintDelete": {
         "label": "Siler",
-        "long": "Bir şeyi kaldırır."
+        "long": "Bir şeyi kaldırır.",
       },
       "hintDestructive": {
         "label": "Silme",
-        "long": "Yaptığı değişiklik burada geri alınamaz."
+        "long": "Yaptığı değişiklik burada geri alınamaz.",
       },
       "hintIdempotent": {
         "label": "Tekrarlanabilir",
-        "long": "İki kez çalıştırmak, bir kez çalıştırmakla aynıdır."
+        "long": "İki kez çalıştırmak, bir kez çalıştırmakla aynıdır.",
       },
       "hintOpenWorld": {
         "label": "Dışa açık",
-        "long": "Bu uygulamanın dışındaki bir şeye ulaşır."
+        "long": "Bu uygulamanın dışındaki bir şeye ulaşır.",
       },
       "hintReadOnly": {
         "label": "Yalnızca okuma",
-        "long": "Araç yalnızca okuduğunu bildirir."
+        "long": "Araç yalnızca okuduğunu bildirir.",
       },
       "hintUpdate": {
         "label": "Günceller",
-        "long": "Zaten var olan bir şeyi değiştirir."
-      }
-    }
+        "long": "Zaten var olan bir şeyi değiştirir.",
+      },
+    },
   },
   "contextMenu": {
     "edit": {
       "addToDictionary": "Sözlüğe ekle",
       "cut": "Kes",
       "paste": "Yapıştır",
-      "selectAll": "Tümünü seç"
+      "selectAll": "Tümünü seç",
     },
     "image": {
       "copyImage": "Görüntüyü kopyala",
       "copyImageAddress": "Görüntü adresini kopyala",
-      "saveImageAs": "Görüntüyü farklı kaydet…"
+      "saveImageAs": "Görüntüyü farklı kaydet…",
     },
     "link": {
       "copyResolvedUrl": "Çözümlenmiş URL'yi kopyala",
       "copyUrl": "URL'yi kopyala",
       "openExternal": "Harici tarayıcıda aç",
-      "openInApp": "Uygulama içi tarayıcıda aç"
+      "openInApp": "Uygulama içi tarayıcıda aç",
     },
     "page": {
       "copyPageUrl": "Sayfa URL'sini kopyala",
-      "inspectElement": "Öğeyi denetle"
-    }
+      "inspectElement": "Öğeyi denetle",
+    },
   },
   "cron": {
     "actionsTitle": "Cron işi eylemleri",
@@ -1955,14 +1937,14 @@ export const tr = defineLocale({
       "scheduling": "Zamanlanıyor...",
       "startFrom": "Şuradan başla",
       "subtitle": "Hazır otomasyonlar",
-      "tab": "Şablonlar"
+      "tab": "Şablonlar",
     },
     "close": "Cron'u kapat",
     "control": {
       "catchUpChoices": {
         "default": "Varsayılanı kullan",
         "run": "Geri dönünce bir kez çalıştır",
-        "skip": "Onları atla"
+        "skip": "Onları atla",
       },
       "catchUpHint": "Hermes çalışmadığı sırada kaçırılan çalıştırmalarla ne yapılacağı.",
       "catchUpLabel": "Kaçırılan çalıştırmalar",
@@ -1972,7 +1954,7 @@ export const tr = defineLocale({
       "nothingToStop": "Devam eden bir çalıştırma yok",
       "stop": "Durdur",
       "stopped": "Çalıştırma iptal edildi",
-      "stopping": "Durduruluyor…"
+      "stopping": "Durduruluyor…",
     },
     "count": "{0} iş",
     "createAction": "Cron oluştur",
@@ -1983,16 +1965,7 @@ export const tr = defineLocale({
     "customPlaceholder": "0 9 * * * ya da hafta içi 09:00",
     "customScheduleLabel": "Özel zamanlama",
     "dayFallback": "{0} günü",
-    "days": [
-      "Pazar",
-      "Pazartesi",
-      "Salı",
-      "Çarşamba",
-      "Perşembe",
-      "Cuma",
-      "Cumartesi",
-      "Pazar"
-    ],
+    "days": ["Pazar", "Pazartesi", "Salı", "Çarşamba", "Perşembe", "Cuma", "Cumartesi", "Pazar"],
     "deleteDescPrefix": "Bu, şunu kalıcı olarak kaldıracak: ",
     "deleteDescSuffix": " İş hemen bir daha ateşlenmeyecek.",
     "deleteTitle": "Cron işi silinsin mi?",
@@ -2005,7 +1978,7 @@ export const tr = defineLocale({
       "email": "E-posta",
       "local": "Bu masaüstü",
       "slack": "Slack",
-      "telegram": "Telegram"
+      "telegram": "Telegram",
     },
     "edit": "Cron'u düzenle",
     "editDesc": "Zamanlamayı, istemi ya da teslim hedefini güncelleyin. Değişiklikler sonraki çalıştırmada uygulanır.",
@@ -2060,7 +2033,7 @@ export const tr = defineLocale({
       "hourly": "Her saatin başında",
       "monthly": "Her ayın ilk günü 09:00'da",
       "weekdays": "Pazartesi'den Cuma'ya 09:00'da",
-      "weekly": "Her Pazartesi 09:00'da"
+      "weekly": "Her Pazartesi 09:00'da",
     },
     "scheduleLabels": {
       "custom": "Özel",
@@ -2069,7 +2042,7 @@ export const tr = defineLocale({
       "hourly": "Saatlik",
       "monthly": "Aylık",
       "weekdays": "Hafta içi",
-      "weekly": "Haftalık"
+      "weekly": "Haftalık",
     },
     "scheduleRequired": "Zamanlama gerekli.",
     "scriptBadge": "betik",
@@ -2084,18 +2057,18 @@ export const tr = defineLocale({
       "error": "son çalıştırma başarısız",
       "paused": "duraklatıldı",
       "running": "çalışıyor",
-      "scheduled": "zamanlandı"
+      "scheduled": "zamanlandı",
     },
     "tabs": {
       "blueprints": "Şablonlar",
-      "jobs": "İşler"
+      "jobs": "İşler",
     },
     "title": "Zamanlanmış işler",
     "topOfHour": "Her saatin başında",
     "triggerNow": "Şimdi tetikle",
     "triggered": "Cron tetiklendi",
     "updated": "Cron güncellendi",
-    "weekdaysAt": "Hafta içi {0}"
+    "weekdaysAt": "Hafta içi {0}",
   },
   "desktop": {
     "archiveFailed": "Arşivleme başarısız",
@@ -2129,7 +2102,7 @@ export const tr = defineLocale({
       "startMessaging": "Mesajlaşmayı başlat",
       "success": "{0} devredildi. İstediğiniz zaman buradan sürdürün.",
       "systemNote": "↻ {0} devredildi — istediğiniz zaman buradan sürdürün.",
-      "timedOut": "Hermes mesajlaşma bağlantınıza ulaşamadı. Ayarlar → Mesajlaşma'dan başlatın, sonra devretmeyi yeniden deneyin."
+      "timedOut": "Hermes mesajlaşma bağlantınıza ulaşamadı. Ayarlar → Mesajlaşma'dan başlatın, sonra devretmeyi yeniden deneyin.",
     },
     "hydrationSyncing": "{0} eşitleniyor…",
     "imageAttach": "Görüntü eki",
@@ -2200,7 +2173,7 @@ export const tr = defineLocale({
     "branchHistoryMissing": "Bu adım sohbetin kayıtlı geçmişinde artık yok, bu yüzden çıkarma noktası yok.",
     "branchHistoryTooLarge": "Bu sohbet tamamen yüklenmeyecek kadar büyük, bu yüzden geçmişten bir adım çıkarılamaz. Bunun yerine daha yeni bir adım çıkarın.",
     "branchHistoryUnreadable": "Sohbetin kayıtlı geçmişi okunamadı, bu yüzden bu adım çıkarılamadı. Tekrar deneyin.",
-    "sttCheckFailed": "Bu ajan için konuşma metnine çevirme açık olup olmadığını kontrol edemedi. Tekrar deneyin."
+    "sttCheckFailed": "Bu ajan için konuşma metnine çevirme açık olup olmadığını kontrol edemedi. Tekrar deneyin.",
   },
   "errors": {
     "boundaryDesc": "Görünüm beklenmeyen bir hatayla karşılaştı. Sohbetleriniz ve ayarlarınız güvende.",
@@ -2209,7 +2182,7 @@ export const tr = defineLocale({
     "genericFailure": "Bir şeyler ters gitti",
     "openLogs": "Günlükleri aç",
     "reloadWindow": "Pencereyi yeniden yükle",
-    "sendDiagnostics": "Tanılama verileri gönder"
+    "sendDiagnostics": "Tanılama verileri gönder",
   },
   "externalOpenFailed": {
     "close": "Kapat",
@@ -2217,9 +2190,9 @@ export const tr = defineLocale({
     "message": "Bu adresi açmak için kayıtlı bir tarayıcı yok. Bağlantıyı kopyalayın ve elle açın.",
     "missing": {
       "message": "Bu dosya mevcut değil — silinmiş veya taşınmış olabilir ya da başka bir makinede bulunuyor olabilir.",
-      "title": "Dosya bulunamadı"
+      "title": "Dosya bulunamadı",
     },
-    "title": "Bu bağlantı açılamadı"
+    "title": "Bu bağlantı açılamadı",
   },
   "fileMenu": {
     "copyPath": "Yolu kopyala",
@@ -2239,11 +2212,11 @@ export const tr = defineLocale({
     "revealFinder": "Finder'da göster",
     "revealInSidebar": "Dosya ağacında göster",
     "revealMissing": "Bu klasör bu bilgisayarda değil",
-    "revealUnavailable": "Bu yol bu bilgisayarda değil — arka uç makinesinde. “Dosya ağacında göster” kullanın."
+    "revealUnavailable": "Bu yol bu bilgisayarda değil — arka uç makinesinde. “Dosya ağacında göster” kullanın.",
   },
   "findInPage": {
     "next": "Sonraki eşleşme",
-    "previous": "Önceki eşleşme"
+    "previous": "Önceki eşleşme",
   },
   "firstRun": {
     "answerRefused": "Yanıt kabul edilmedi",
@@ -2254,7 +2227,7 @@ export const tr = defineLocale({
       "name": "Ad",
       "plugins": "Eklentiler",
       "theme": "Vurgu rengi",
-      "tour": "Tur"
+      "tour": "Tur",
     },
     "guide": {
       "appearance": "Görünüm",
@@ -2273,20 +2246,20 @@ export const tr = defineLocale({
       "resume": "Kuruluma devam et",
       "skip": "Kurulumu atla",
       "title": "Ajanınızı kurun",
-      "upgradeRequired": "Bu makinedeki Hermes'in oturumsuz kurulum için güncellenmesi gerekiyor. O makinede hermes update çalıştırın, Hermes'i yeniden başlatın ve yeniden deneyin. Sohbetleriniz değişmedi."
+      "upgradeRequired": "Bu makinedeki Hermes'in oturumsuz kurulum için güncellenmesi gerekiyor. O makinede hermes update çalıştırın, Hermes'i yeniden başlatın ve yeniden deneyin. Sohbetleriniz değişmedi.",
     },
     "install": "Kur",
     "installed": "Kuruldu",
     "intro": {
       "greeting": "Merhaba, ben Hermes.",
-      "plan": "Haydi sizin için ayarlayalım. Sonra havalı bir şeyler başarırız."
+      "plan": "Haydi sizin için ayarlayalım. Sonra havalı bir şeyler başarırız.",
     },
     "loading": "Yükleniyor…",
     "localModel": {
       "notNow": "Şimdi değil",
       "setUp": "Kur",
       "text": "{0} ({1}) donanımınıza sığıyor. Ücretsiz çalışır ve sohbetleriniz bu bilgisayarda kalır.",
-      "title": "Bu bilgisayar yerel bir model çalıştırabilir"
+      "title": "Bu bilgisayar yerel bir model çalıştırabilir",
     },
     "namePlaceholder": "Adınız",
     "noAnswer": "Yanıt yok",
@@ -2296,7 +2269,7 @@ export const tr = defineLocale({
       "action": "Tekrar çalıştır",
       "description": "İlk çalıştırma adımlarını mevcut modelinizle adım adım gözen yeni bir kurulum sohbeti açın.",
       "failed": "Tanıtım başlatılamadı",
-      "title": "Tanıtımı tekrar çalıştır"
+      "title": "Tanıtımı tekrar çalıştır",
     },
     "skip": "Kurulumu atla",
     "skipFailed": "Kurulum atlanamadı",
@@ -2307,9 +2280,9 @@ export const tr = defineLocale({
     "tours": {
       "full": "Her şeyi göster",
       "quick": "Hızlı tur",
-      "skip": "Atla, bir şeyler inşa edelim"
+      "skip": "Atla, bir şeyler inşa edelim",
     },
-    "useName": "“{0}” kullan"
+    "useName": "“{0}” kullan",
   },
   "freeTier": {
     "alreadySignedInBody": "Bu Hermes zaten bir Nous hesabına oturum açtı.",
@@ -2333,7 +2306,7 @@ export const tr = defineLocale({
       "body": "Ücretsiz kotadasınız. Hermes'i kullanmaya devam ederseniz limitlere yakalanmaya başlayacaksınız. Daha büyük bir kota için ücretsiz bir Nous hesabıyla oturum açın.",
       "heading": "Hermes ile devam edin",
       "notNow": "Şimdi değil",
-      "signIn": "Oturum aç"
+      "signIn": "Oturum aç",
     },
     "openConnectors": "Bağlayıcıları aç",
     "openModelPicker": "Model seçiciyi aç",
@@ -2357,7 +2330,7 @@ export const tr = defineLocale({
       "serverError": "Nous hizmetinde küçük bir aksilik oldu. Biraz sonra Yeniden dene'ye dokunun ya da şimdilik başka bir sağlayıcı bağlayın.",
       "signInBelow": "Oturum açmak ücretsizdir. Aşağıdan Nous'u seçin.",
       "tryAgain": "Yeniden dene",
-      "unreachable": "Hermes Nous hizmetine ulaşamadı. İnternet bağlantınızı kontrol edin, sonra Yeniden dene'ye dokunun. Ya da şimdilik başka bir sağlayıcı bağlayın."
+      "unreachable": "Hermes Nous hizmetine ulaşamadı. İnternet bağlantınızı kontrol edin, sonra Yeniden dene'ye dokunun. Ya da şimdilik başka bir sağlayıcı bağlayın.",
     },
     "signIn": "Oturum aç",
     "signInHeading": "Daha fazla model ve araç için bir Nous hesabıyla oturum açın.",
@@ -2371,7 +2344,7 @@ export const tr = defineLocale({
     "timedOutHeading": "Bu oturum açma bağlantısının süresi doldu",
     "tryAgain": "Yeniden dene",
     "unreachableBody": "Hermes sizi oturum açtırmayı bitirmek için Nous hizmetine ulaşamadı. İnternet bağlantınızı kontrol edip yeniden deneyin. Oturumunuz burada duruyor.",
-    "waiting": "Oturum açma bekleniyor…"
+    "waiting": "Oturum açma bekleniyor…",
   },
   "gatewayAutostart": {
     "applyFailed": "Arka planda çalıştırma açılamadı. Bunu daha sonra Ayarlar'dan değiştirebilirsiniz.",
@@ -2385,7 +2358,7 @@ export const tr = defineLocale({
       "activeLaunchd": "Etkin · macOS LaunchAgent",
       "activeSystemd": "Etkin · systemd kullanıcı hizmeti",
       "activeWindows": "Etkin · Windows oturum açma başlatması",
-      "updating": "Güncelleniyor…"
+      "updating": "Güncelleniyor…",
     },
     "title": "Oturum açıldığında Hermes arka planda çalışsın",
     "tooltip": "Rutinler ve telefon bağlantıları uygulamayı açmadan çalışır. Bu kapalıyken bunları kullanmak için oturum açtıktan sonra Hermes'i açın.",
@@ -2393,13 +2366,13 @@ export const tr = defineLocale({
       "aliasUnavailable": "Windows Ayarları > Uygulamalar > Gelişmiş uygulama ayarları > Uygulama yürütme diğer adları bölümünden Hermes uygulaması yürütme diğer adını açın, sonra yeniden deneyin.",
       "container": "Hermes bir kapsayıcıda çalışırken kullanılamaz.",
       "managed": "Sistem yapılandırmanız bunu yönetiyor; Hermes burada değiştiremez.",
-      "unsupported": "Bu bilgisayar Hermes'i oturum açıldığında arka planda çalıştıramaz."
-    }
+      "unsupported": "Bu bilgisayar Hermes'i oturum açıldığında arka planda çalıştıramaz.",
+    },
   },
   "gatewayGroupOpen": {
     "lookupFailed": "Bu grup ağ geçidinde aranamadı. Yeniden deneyin.",
     "missing": "Bu ağ geçidi grubu artık yok.",
-    "opening": "Ağ geçidi grubu açılıyor…"
+    "opening": "Ağ geçidi grubu açılıyor…",
   },
   "githubPrLink": {
     "branch": "Dal",
@@ -2407,7 +2380,7 @@ export const tr = defineLocale({
     "stateClosed": "Kapalı",
     "stateDraft": "Taslak",
     "stateMerged": "Birleştirildi",
-    "stateOpen": "Açık"
+    "stateOpen": "Açık",
   },
   "inbox": {
     "emptyDesc": "Bu Gelen Kutusu, bu profilin zamanlanmış işlerinin buraya gönderdiği sonuçları gösterir. İşin teslim ayarlarını ve son çalıştırmalarını Zamanlanmış işler bölümünden denetleyin.",
@@ -2423,7 +2396,7 @@ export const tr = defineLocale({
     "running": "Çalışıyor",
     "title": "Gelen Kutusu",
     "unread": "Okunmadı",
-    "unreadCount": "{0} okunmamış"
+    "unreadCount": "{0} okunmamış",
   },
   "install": {
     "activeDesc": "Bu tek seferlik bir kurulum. Hermes yükleyicisi bağımlılıkları indiriyor ve makinenizi yapılandırıyor. Sonraki başlatmalarda bu adım atlanır.",
@@ -2487,7 +2460,7 @@ export const tr = defineLocale({
       "pending": "Bekliyor",
       "running": "Kuruluyor",
       "skipped": "Atlandı",
-      "succeeded": "Bitti"
+      "succeeded": "Bitti",
     },
     "testConnection": "Bağlantıyı denetle",
     "testSucceeded": "{0} ({1}) bağlandı.",
@@ -2497,34 +2470,34 @@ export const tr = defineLocale({
     "unsupportedDesc": "{0} üzerinde otomatik ilk açılış kurulumu henüz yok. Terminal'i açıp aşağıdaki komutu çalıştırın, sonra bu uygulamayı yeniden başlatın. Sonraki başlatmalarda bu adım atlanır.",
     "useLocalDesc": "Bu makinede zaten bir Hermes çalışma zamanı kurulu — tek tıkla başlatın. Hiçbir şey indirilmez.",
     "useLocalTitle": "Bu bilgisayardaki Hermes'i kullan",
-    "viewDocs": "Kurulum belgelerini gör"
+    "viewDocs": "Kurulum belgelerini gör",
   },
   "interfaceMode": {
     "actions": {
       "currentlyAdvanced": "Şu anda Gelişmiş",
       "currentlySimple": "Şu anda Basit",
       "switchToAdvanced": "Gelişmiş moda geç",
-      "switchToSimple": "Basit moda geç"
+      "switchToSimple": "Basit moda geç",
     },
     "advanced": {
       "description": "Geliştiriciler için. Terminal, dosyalar, farklar, durum çubuğu ve düzenler — sizin ayarlarınız.",
-      "label": "Gelişmiş"
+      "label": "Gelişmiş",
     },
     "hint": "Hermes'in yapabileceklerini değil, gösterilenleri değiştirir.",
     "sessionNote": "Basit mod tarafından ayarlandı. Buradaki değişiklik bu oturum için geçerlidir; kalıcı yapmak için Gelişmiş'e geçin.",
     "simple": {
       "description": "Hermes ile konuşmak için. Kenar çubuğu ve sohbet; terminal, dosya veya fark panelleri yok.",
-      "label": "Basit"
+      "label": "Basit",
     },
-    "title": "Arayüz modu"
+    "title": "Arayüz modu",
   },
   "keybinds": {
     "actions": {
       "agents": {
-        "new": "Yeni profil (Profiller sayfası)"
+        "new": "Yeni profil (Profiller sayfası)",
       },
       "appearance": {
-        "toggleMode": "Açık / koyu arasında geçiş yap"
+        "toggleMode": "Açık / koyu arasında geçiş yap",
       },
       "composer": {
         "cancel": "Açılır pencereyi kapat · çalıştırmayı iptal et",
@@ -2542,17 +2515,17 @@ export const tr = defineLocale({
         "sendQueued": "Kuyruktaki sonraki turu gönder",
         "slash": "Slash komut paleti",
         "steer": "Çalışan turu yönlendir",
-        "voice": "Sesli konuşmayı başlat / durdur"
+        "voice": "Sesli konuşmayı başlat / durdur",
       },
       "conversation": {
         "scrollPageDown": "Konuşmayı bir sayfa aşağı kaydır",
-        "scrollPageUp": "Konuşmayı bir sayfa yukarı kaydır"
+        "scrollPageUp": "Konuşmayı bir sayfa yukarı kaydır",
       },
       "hud": {
-        "snapToPointer": "HUD'u imlece taşı (global, HUD açıkken)"
+        "snapToPointer": "HUD'u imlece taşı (global, HUD açıkken)",
       },
       "keybinds": {
-        "openPanel": "Klavye kısayollarını aç"
+        "openPanel": "Klavye kısayollarını aç",
       },
       "nav": {
         "agents": "Ajanları aç",
@@ -2565,7 +2538,7 @@ export const tr = defineLocale({
         "forward": "İleri git",
         "messaging": "Mesajlaşmayı aç",
         "profiles": "Profilleri aç",
-        "settings": "Ayarları aç"
+        "settings": "Ayarları aç",
       },
       "profile": {
         "create": "Profil oluştur",
@@ -2574,6 +2547,14 @@ export const tr = defineLocale({
         "prev": "Önceki profil",
         "switch": {
           "1": "1 numaralı profile geç",
+          "2": "2 numaralı profile geç",
+          "3": "3 numaralı profile geç",
+          "4": "4 numaralı profile geç",
+          "5": "5 numaralı profile geç",
+          "6": "6 numaralı profile geç",
+          "7": "7 numaralı profile geç",
+          "8": "8 numaralı profile geç",
+          "9": "9 numaralı profile geç",
           "10": "10 numaralı profile geç",
           "11": "11 numaralı profile geç",
           "12": "12 numaralı profile geç",
@@ -2583,16 +2564,8 @@ export const tr = defineLocale({
           "16": "16 numaralı profile geç",
           "17": "17 numaralı profile geç",
           "18": "18 numaralı profile geç",
-          "2": "2 numaralı profile geç",
-          "3": "3 numaralı profile geç",
-          "4": "4 numaralı profile geç",
-          "5": "5 numaralı profile geç",
-          "6": "6 numaralı profile geç",
-          "7": "7 numaralı profile geç",
-          "8": "8 numaralı profile geç",
-          "9": "9 numaralı profile geç"
         },
-        "toggleAll": "Tüm profiller görünümünü aç/kapat"
+        "toggleAll": "Tüm profiller görünümünü aç/kapat",
       },
       "session": {
         "archive": "Geçerli oturumu arşivle",
@@ -2611,10 +2584,10 @@ export const tr = defineLocale({
           "6": "6 numaralı son oturuma geç",
           "7": "7 numaralı son oturuma geç",
           "8": "8 numaralı son oturuma geç",
-          "9": "9 numaralı son oturuma geç"
+          "9": "9 numaralı son oturuma geç",
         },
         "togglePin": "Geçerli oturumu sabitle / sabitlemeyi kaldır",
-        "undoArchive": "geri al arşiv"
+        "undoArchive": "geri al arşiv",
       },
       "view": {
         "closeTab": "Sekmeyi kapat",
@@ -2641,7 +2614,7 @@ export const tr = defineLocale({
           "6": "6 numaralı sekmeye geç",
           "7": "7 numaralı sekmeye geç",
           "8": "8 numaralı sekmeye geç",
-          "9": "9 numaralı sekmeye geç"
+          "9": "9 numaralı sekmeye geç",
         },
         "terminalCopy": "Terminal seçimini kopyala",
         "terminalPaste": "Terminale yapıştır",
@@ -2652,19 +2625,19 @@ export const tr = defineLocale({
         "toggleSidebar": "Oturum kenar çubuğunu aç/kapat",
         "toggleSimpleMode": "Basit modu aç/kapat",
         "toggleStatusbar": "Durum çubuğunu aç/kapat",
-        "toggleTabStrip": "Sekmeleri aç/kapat"
+        "toggleTabStrip": "Sekmeleri aç/kapat",
       },
       "workspace": {
         "newWorktree": "Yeni çalışma ağacı",
-        "openFolder": "Klasörü proje olarak aç"
-      }
+        "openFolder": "Klasörü proje olarak aç",
+      },
     },
     "categories": {
       "composer": "Oluşturucu",
       "navigation": "Gezinme",
       "profiles": "Profiller",
       "session": "Oturum",
-      "view": "Görünüm"
+      "view": "Görünüm",
     },
     "clear": "Temizle",
     "conflictWith": "Ayrıca “{0}” için de atanmış",
@@ -2675,7 +2648,7 @@ export const tr = defineLocale({
     "search": "Kısayollarda ara…",
     "set": "ayarla",
     "subtitle": "Yeniden atamak için bir kısayola tıklayın · {0} bu paneli yeniden açar.",
-    "title": "Klavye kısayolları"
+    "title": "Klavye kısayolları",
   },
   "language": {
     "description": "Masaüstü arayüzü için dili seçin.",
@@ -2684,7 +2657,7 @@ export const tr = defineLocale({
     "saveError": "Dil güncellenemedi",
     "saving": "Dil kaydediliyor…",
     "searchPlaceholder": "Dil ara…",
-    "switchTo": "Dili değiştir"
+    "switchTo": "Dili değiştir",
   },
   "linearIssueLink": {
     "assignee": "Atanan",
@@ -2699,7 +2672,7 @@ export const tr = defineLocale({
     "stateCompleted": "Bitti",
     "stateStarted": "Sürüyor",
     "stateTriage": "Ön değerlendirme",
-    "stateUnstarted": "Yapılacak"
+    "stateUnstarted": "Yapılacak",
   },
   "messaging": {
     "addListEntry": "Bir tane daha ekle",
@@ -2713,7 +2686,7 @@ export const tr = defineLocale({
     "catalog": {
       "badges": {
         "official": "Resmî",
-        "verified": "Doğrulandı"
+        "verified": "Doğrulandı",
       },
       "disclosure": "Açıklama:",
       "install": "Kur",
@@ -2725,7 +2698,7 @@ export const tr = defineLocale({
       "lazyOff": "Otomatik eklenti kurulumları kapalı (security.allow_lazy_installs); Hermes bunu buradan kurmaz.",
       "notInstalled": "Kurulmadı",
       "runCommand": "Bir terminalden kurun:",
-      "sectionTitle": "Kurulabilir"
+      "sectionTitle": "Kurulabilir",
     },
     "clearConfirmDesc": "{0} bu kayıtlı değeri yitirir. Geri yüklemek için yeniden yapıştırın.",
     "clearConfirmTitle": "{0} temizlensin mi?",
@@ -2748,125 +2721,125 @@ export const tr = defineLocale({
     "fieldCopy": {
       "BLUEBUBBLES_ALLOW_ALL_USERS": {
         "help": "İzin listesi olmadan tüm BlueBubbles kullanıcılarına izin verin",
-        "label": "Tüm BlueBubbles kullanıcılarına izin verilsin mi? (true/false)"
+        "label": "Tüm BlueBubbles kullanıcılarına izin verilsin mi? (true/false)",
       },
       "DISCORD_ALLOWED_USERS": {
         "help": "Botu kullanmasına izin verilen, virgülle ayrılmış Discord kullanıcı kimlikleri",
-        "label": "İzin verilen Discord kullanıcı kimlikleri (virgülle ayrılmış)"
+        "label": "İzin verilen Discord kullanıcı kimlikleri (virgülle ayrılmış)",
       },
       "DISCORD_ALLOW_ALL_USERS": {
         "help": "Herhangi bir Discord kullanıcısının botu tetiklemesine izin verin (yalnızca geliştirme)",
-        "label": "Tüm kullanıcılara izin verilsin mi? (true/false)"
+        "label": "Tüm kullanıcılara izin verilsin mi? (true/false)",
       },
       "DISCORD_BOT_TOKEN": {
         "help": "Geliştirici Portalı'ndaki Discord bot jetonu",
-        "label": "Discord bot jetonu"
+        "label": "Discord bot jetonu",
       },
       "DISCORD_HOME_CHANNEL": {
         "help": "Zamanlanmış görev ve bildirim teslimi için varsayılan kanal kimliği",
-        "label": "Ana kanal kimliği"
+        "label": "Ana kanal kimliği",
       },
       "DISCORD_HOME_CHANNEL_NAME": {
         "help": "Discord ana kanalının görünen adı",
-        "label": "Ana kanal görünen adı"
+        "label": "Ana kanal görünen adı",
       },
       "DISCORD_REPLY_TO_MODE": {
         "help": "Discord yanıt dizisi kipi: 'off' (yanıt başvurusu yok), 'first' (yalnızca ilk parçada yanıt; varsayılan), 'all' (her parçada yanıt)",
-        "label": "Yanıt kipi"
+        "label": "Yanıt kipi",
       },
       "MATRIX_ACCESS_TOKEN": {
-        "label": "Matrix erişim jetonu"
+        "label": "Matrix erişim jetonu",
       },
       "MATRIX_ALLOWED_USERS": {
         "help": "Botu kullanmasına izin verilen, virgülle ayrılmış Matrix kullanıcı kimlikleri (@kullanıcı:sunucu biçiminde)",
-        "label": "İzin verilen Matrix kullanıcı kimlikleri (virgülle ayrılmış)"
+        "label": "İzin verilen Matrix kullanıcı kimlikleri (virgülle ayrılmış)",
       },
       "MATRIX_HOMESERVER": {
         "label": "Matrix ana sunucu adresi",
-        "placeholder": "https://matrix.org"
+        "placeholder": "https://matrix.org",
       },
       "MATRIX_USER_ID": {
         "label": "Matrix kullanıcı kimliği (@kullanıcı:sunucu)",
-        "placeholder": "@hermes:example.org"
+        "placeholder": "@hermes:example.org",
       },
       "MATTERMOST_ALLOWED_USERS": {
         "help": "Botu kullanmasına izin verilen, virgülle ayrılmış Mattermost kullanıcı kimlikleri",
-        "label": "İzin verilen Mattermost kullanıcı kimlikleri (virgülle ayrılmış)"
+        "label": "İzin verilen Mattermost kullanıcı kimlikleri (virgülle ayrılmış)",
       },
       "MATTERMOST_ALLOW_ALL_USERS": {
-        "label": "Tüm kullanıcılara izin verilsin mi? (true/false)"
+        "label": "Tüm kullanıcılara izin verilsin mi? (true/false)",
       },
       "MATTERMOST_HOME_CHANNEL": {
-        "label": "Ana kanal kimliği"
+        "label": "Ana kanal kimliği",
       },
       "MATTERMOST_TOKEN": {
-        "label": "Mattermost bot jetonu"
+        "label": "Mattermost bot jetonu",
       },
       "MATTERMOST_URL": {
         "label": "Mattermost sunucu adresi",
-        "placeholder": "https://mattermost.example.com"
+        "placeholder": "https://mattermost.example.com",
       },
       "QQBOT_HOME_CHANNEL": {
         "help": "Zamanlanmış görev ve bildirim teslimi için varsayılan kanal ya da grup.",
-        "label": "QQ ana kanalı"
+        "label": "QQ ana kanalı",
       },
       "QQBOT_HOME_CHANNEL_NAME": {
-        "label": "QQ ana kanal adı"
+        "label": "QQ ana kanal adı",
       },
       "QQ_ALLOW_ALL_USERS": {
-        "label": "Tüm kullanıcılara izin verilsin mi? (true/false)"
+        "label": "Tüm kullanıcılara izin verilsin mi? (true/false)",
       },
       "SIGNAL_ACCOUNT": {
         "help": "E.164 biçiminde Signal hesap telefon numarası (ör. +15551234567)",
-        "label": "Signal hesap numarası"
+        "label": "Signal hesap numarası",
       },
       "SIGNAL_ALLOWED_USERS": {
         "help": "Bota özel mesaj göndermesine izin verilen, virgülle ayrılmış telefon numaraları ya da UUID'ler",
-        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)"
+        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)",
       },
       "SIGNAL_HTTP_URL": {
         "help": "signal-cli HTTP deamon adresi (ör. http://127.0.0.1:8080)",
         "label": "signal-cli HTTP adresi",
-        "placeholder": "http://127.0.0.1:8080"
+        "placeholder": "http://127.0.0.1:8080",
       },
       "SLACK_ALLOWED_USERS": {
         "help": "Hermes'i kullanmasına izin verilen, virgülle ayrılmış Slack üye kimlikleri, ör. U01ABCDEF. Bu olmadan Slack bağlanabilir ama mesajları varsayılan olarak reddeder.",
-        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)"
+        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)",
       },
       "SLACK_APP_TOKEN": {
         "help": "Socket Mode için Slack uygulama düzeyi jetonu (xapp-). Temel Bilgiler → Uygulama Düzeyi Jetonları'ndan alın. Ayrıca Olay Abonelikleri'nin message.im ve message.channels içerdiğinden emin olun.",
         "label": "Slack uygulama düzeyi jetonu",
-        "placeholder": "Slack uygulama tokenını yapıştırın"
+        "placeholder": "Slack uygulama tokenını yapıştırın",
       },
       "SLACK_BOT_TOKEN": {
         "help": "Slack bot jetonu (xoxb-). Uygulamanızı kurduktan sonra OAuth ve İzinler'den alın. Gerekli kapsamlar: chat:write, app_mentions:read, channels:history, groups:history",
         "label": "Slack bot jetonu",
-        "placeholder": "Slack bot tokenını yapıştırın"
+        "placeholder": "Slack bot tokenını yapıştırın",
       },
       "TELEGRAM_ALLOWED_USERS": {
         "help": "Hemen izin verilen, virgülle ayrılmış sayısal Telegram kullanıcı kimlikleri (isteğe bağlı; boş bırakırsanız yeni kullanıcılar DM eşleştirmesiyle onaylanır)",
-        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)"
+        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)",
       },
       "TELEGRAM_BOT_TOKEN": {
         "help": "@BotFather ile oluşturulan tam Telegram bot jetonu (sayısal bot kimliği, iki nokta ve gizli anahtar)",
         "label": "Telegram bot jetonu",
-        "placeholder": "Telegram bot tokenını yapıştırın"
+        "placeholder": "Telegram bot tokenını yapıştırın",
       },
       "TELEGRAM_PROXY": {
         "help": "Telegram bağlantıları için vekil sunucu adresi (HTTPS_PROXY'yı geçersiz kılar). http://, https://, socks5:// destekler",
-        "label": "Telegram vekil sunucusu adresi"
+        "label": "Telegram vekil sunucusu adresi",
       },
       "WHATSAPP_ALLOWED_USERS": {
         "help": "Botla görüşmesine izin verilen, virgülle ayrılmış WhatsApp kullanıcı kimlikleri",
-        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)"
+        "label": "İzin verilen kullanıcılar (virgülle ayrılmış)",
       },
       "WHATSAPP_ENABLED": {
         "help": "WhatsApp bağdaştırıcısını etkinleştirin (Node.js köprüsünün çalışması gerekir)",
-        "label": "WhatsApp etkin olsun mu? (true/false)"
+        "label": "WhatsApp etkin olsun mu? (true/false)",
       },
       "WHATSAPP_MODE": {
-        "label": "Köprü kipi"
-      }
+        "label": "Köprü kipi",
+      },
     },
     "filter": "Süzgeç",
     "filterShow": "Göster",
@@ -2917,7 +2890,7 @@ export const tr = defineLocale({
       "unlinkConfirmDesc": "{0}, yeniden bağlanana kadar {1} üzerinde Hermes'e ileti gönderemez.",
       "unlinkConfirmTitle": "Bu hesap bağlantısı kesilsin mi?",
       "unlinkFailed": "Bu hesabın bağlantısı kesilemedi",
-      "waiting": "Botun mesajınızı görmesi bekleniyor. Kod bir kez çalışır."
+      "waiting": "Botun mesajınızı görmesi bekleniyor. Kod bir kez çalışır.",
     },
     "removeListEntry": "Kaldır",
     "replaceValue": "Geçerli değeri değiştir",
@@ -2942,7 +2915,7 @@ export const tr = defineLocale({
     "search": "Mesajlaşmada ara...",
     "sections": {
       "notSetUp": "Kurulmadı",
-      "setUp": "Kuruldu"
+      "setUp": "Kuruldu",
     },
     "setUp": "Kur",
     "setupSaved": "{0} kurulumu kaydedildi",
@@ -2957,14 +2930,14 @@ export const tr = defineLocale({
       "not_configured": "Kurulum gerekli",
       "pending_restart": "Yeniden başlatma gerekli",
       "retrying": "Yeniden deneniyor",
-      "startup_failed": "Başlatma başarısız"
+      "startup_failed": "Başlatma başarısız",
     },
     "statusFilter": {
       "all": "Tümü",
       "bad": "Hatalar",
       "good": "Bağlı",
       "muted": "Etkin değil",
-      "warn": "Dikkat gerekiyor"
+      "warn": "Dikkat gerekiyor",
     },
     "telegramQr": {
       "add": "Ekle",
@@ -2992,20 +2965,20 @@ export const tr = defineLocale({
       "subtitle": "Her iki seçenek de sizin kontrolünüzde olan bir botu bağlar ve kimlik bilgilerini yalnızca bu Hermes kurulumuna kaydeder.",
       "title": "Telegram botunuzu nasıl bağlayacağınızı seçin",
       "userIdPlaceholder": "Telegram kullanıcı kimliği",
-      "waiting": "Telegram bekleniyor…"
+      "waiting": "Telegram bekleniyor…",
     },
     "turnOn": "{0} seçeneğini aç",
     "unknown": "Bilinmiyor",
     "unsavedChanges": "Kaydedilmemiş değişiklikler",
     "waitingChip": "{0} bekleniyor",
-    "waitingSince": "{0} dk önce"
+    "waitingSince": "{0} dk önce",
   },
   "modelAssignment": {
     "confirmAction": "Onayla",
     "confirmDetail": "Yalnızca bu ödünü kabul ediyorsanız onaylayın.",
     "confirmTitle": "Model Seçimi Uyarısı",
     "declined": "Model değişikliği iptal edildi — veri eğitimi katmanı uyarısını reddettiniz.",
-    "saveFailed": "Hermes bu model değişikliğini kaydetmedi."
+    "saveFailed": "Hermes bu model değişikliğini kaydetmedi.",
   },
   "modelPicker": {
     "addCustomModelAction": "Özel model ekle…",
@@ -3022,7 +2995,7 @@ export const tr = defineLocale({
       "day": "günlük",
       "month": "aylık",
       "top_tier": "aylık büyük model",
-      "week": "haftalık"
+      "week": "haftalık",
     },
     "limitReached": "{0} sınırına ulaşıldı",
     "limitThenCredits": "ücretli modeller artık kredilerinizi kullanıyor (kullandıkça öde)",
@@ -3055,7 +3028,7 @@ export const tr = defineLocale({
     "usageMultiplierTip": "Her istekte {1} modeline kıyasla planınızın kullanımından yaklaşık {0}× daha fazlasını kullanır.",
     "wasPrice": "önceden",
     "week": "Hafta",
-    "customModelUse": "{0} adlı modeli {1} üzerinde özel model olarak kullan"
+    "customModelUse": "{0} adlı modeli {1} üzerinde özel model olarak kullan",
   },
   "modelVisibility": {
     "addCustomModel": "Özel model ekle",
@@ -3067,7 +3040,7 @@ export const tr = defineLocale({
     "resetDescription": "Gösterilen ve gizlediğiniz model seçimleri temizlenir ve her sağlayıcının varsayılan listesi geri gelir. Eklediğiniz özel modeller korunur ve gösterilir.",
     "resetToDefaults": "Varsayılanlara sıfırla",
     "search": "Model ara",
-    "title": "Modeller"
+    "title": "Modeller",
   },
   "notifications": {
     "actions": {
@@ -3075,7 +3048,7 @@ export const tr = defineLocale({
       "openKeys": "Anahtarları aç",
       "openMaintenance": "Bakımı aç",
       "restartHermes": "Hermes'i yeniden başlat",
-      "undoArchive": "geri al"
+      "undoArchive": "geri al",
     },
     "backendOutOfDateMessage": "Hermes arka uçunuz bu masaüstü derlemesinden daha eski ve düzgün çalışmayabilir. Eşleştirmek için güncelleyin.",
     "backendOutOfDateTitle": "Arka uç güncel değil",
@@ -3083,7 +3056,7 @@ export const tr = defineLocale({
     "compressDeferredDone": "Bağlam sıkıştırma tamamlandı",
     "configIssues": {
       "message": "Hermes config.yaml dosyasında {0} sorun buldu. Bu ayarlar düzeltilene kadar yok sayılabilir.",
-      "title": "config.yaml sorunları"
+      "title": "config.yaml sorunları",
     },
     "copyDetail": "Ayrıntıyı kopyala",
     "copyDetailFailed": "Bildirim ayrıntısı kopyalanamadı",
@@ -3111,7 +3084,7 @@ export const tr = defineLocale({
       "gatewayNotConnected": "Hermes henüz bağlı değil. Biraz sonra tekrar deneyin.",
       "gatewayRestarting": "Hermes yeniden başlatılıyor. Bir süre sonra tekrar deneyin.",
       "gatewayUnreachable": "Hermes'e ulaşılamıyor. Çalıştığından emin olup tekrar deneyin.",
-      "noSttProvider": "Bu ajan için konuşma metnine çevirme sağlayıcısı hazır değil. Ayarlar → Ses alanından birini seçin."
+      "noSttProvider": "Bu ajan için konuşma metnine çevirme sağlayıcısı hazır değil. Ayarlar → Ses alanından birini seçin.",
     },
     "hide": "Gizle",
     "installMethodUnsupportedTitle": "Desteklenmeyen kurulum yöntemi",
@@ -3124,7 +3097,7 @@ export const tr = defineLocale({
       "needsAuthMessage": "{0} MCP yeniden kimlik doğrulama gerektiriyor.",
       "needsAuthTitle": "MCP sunucusu yeniden kimlik doğrulama gerektiriyor",
       "signIn": "Oturum aç",
-      "view": "Görüntüle"
+      "view": "Görüntüle",
     },
     "more": "{0} bildirim daha",
     "native": {
@@ -3148,7 +3121,7 @@ export const tr = defineLocale({
       "rejectAction": "Reddet",
       "turnDoneBody": "Mesaj tamamlandı.",
       "turnDoneTitle": "Hermes bitti",
-      "turnErrorTitle": "Tur başarısız"
+      "turnErrorTitle": "Tur başarısız",
     },
     "region": "Bildirimler",
     "seeWhatsNew": "Yenilikleri gör",
@@ -3185,7 +3158,7 @@ export const tr = defineLocale({
       "transcriptionUnavailable": "Ses transkripsiyonu henüz kullanılamıyor.",
       "tryRecordingAgain": "Tekrar kaydetmeyi deneyin.",
       "unavailable": "Ses kullanılamıyor",
-      "ackCode": "Working açık it.",
+      "ackCode": "İşte üzerindeyim.",
       "ackDefault": "Bir saniye.",
       "ackSteer": "Anladım, bunu ekliyorum.",
       "ackWeb": "Şimdi kontrol ediyorum.",
@@ -3197,8 +3170,8 @@ export const tr = defineLocale({
       "liveCallAgain": "Yeniden ara",
       "liveEndedSessionLimit": "Canlı ses çağrısı hizmetin 10 dakikalık sınırına ulaştı.",
       "progressCode": "Hâlâ üzerinde, ayrıntılara şu anda bakıyor.",
-      "progressCodeLater": "Still working, putting it Tümü (buton/etiket anlamında) together.",
-      "progressDefault": "Still working açık it.",
+      "progressCodeLater": "Hâlâ çalışıyorum ve her şeyi bir araya getiriyorum.",
+      "progressDefault": "Hâlâ çalışıyor.",
       "progressDefaultLater": "Hâlâ üzerinde, bu biraz sürer.",
       "progressRead": "Hâlâ araştırıyor, ayrıntıları şu anda okuyuyor.",
       "progressReadLater": "Hâlâ okuyor, önemlilerini çıkarıyor.",
@@ -3211,35 +3184,35 @@ export const tr = defineLocale({
       "speechProviderUnknown": "ses sağlayıcısı",
       "speechUnavailable": "Yanıtları konuşamıyorum: bu ajan için bir ses kurulu değil. Yanıtlar sohbette kalır.",
       "subscriptionRefused": "{0} planınız bu {1} çağrısını başlatmadı: ses izni bitti veya ses dahil değil.",
-      "useApiKey": "{0} API anahtarını kullan"
-    }
+      "useApiKey": "{0} API anahtarını kullan",
+    },
   },
   "onboarding": {
     "apiKeyOptions": {
       "fireworks": {
         "description": "Fireworks AI tarafından barındırılan modellere doğrudan erişim.",
-        "short": "doğrudan model API"
+        "short": "doğrudan model API",
       },
       "gemini": {
         "description": "Google Gemini modellerine doğrudan erişim.",
-        "short": "Gemini modelleri"
+        "short": "Gemini modelleri",
       },
       "local": {
         "description": "Hermes'i yerel ya da kendi barındırdığınız bir OpenAI uyumlu uç noktaya yönlendirin (vLLM, llama.cpp, Ollama, vb).",
-        "short": "kendi sununuzda barındıran"
+        "short": "kendi sununuzda barındıran",
       },
       "openai": {
         "description": "OpenAI modellerine doğrudan erişim.",
-        "short": "GPT sınıfı modeller"
+        "short": "GPT sınıfı modeller",
       },
       "openrouter": {
         "description": "Yüzlerce modeli tek bir anahtar ardında barındırır. Yeni kurulumlar için iyi bir varsayılan.",
-        "short": "tek anahtar, çok model"
+        "short": "tek anahtar, çok model",
       },
       "xai": {
         "description": "xAI Grok modellerine doğrudan erişim.",
-        "short": "Grok modelleri"
-      }
+        "short": "Grok modelleri",
+      },
     },
     "authorizeThere": "Hermes'i orada yetkilendirin.",
     "backToSignIn": "Oturum açmaya geri dön",
@@ -3264,7 +3237,7 @@ export const tr = defineLocale({
     "flowSubtitles": {
       "device_code": "Tarayıcınızda bir doğrulama sayfası açar — Hermes otomatik bağlanır",
       "external": "Terminalinizde bir kez oturum açın, sonra sohbete geri dönün",
-      "pkce": "Tarayıcınızda oturum açmanızı açar, sonra burada devam eder"
+      "pkce": "Tarayıcınızda oturum açmanızı açar, sonra burada devam eder",
     },
     "free": "Ücretsiz",
     "freeTier": "Ücretsiz kat",
@@ -3330,8 +3303,8 @@ export const tr = defineLocale({
       "stateRateLimited": "Plan sınırına ulaşıldı · {0} sonra dön",
       "stateReady": "Hazır",
       "stateSignedOut": "Giriş yok",
-      "waiting": "Tarayıcıda bitirmenizi bekliyor…"
-    }
+      "waiting": "Tarayıcıda bitirmenizi bekliyor…",
+    },
   },
   "pageDescriptions": {
     "agent": "Bu ajanın neler yapabildiği, neler bildiği ve kendi başına ne zaman çalıştığı.",
@@ -3340,7 +3313,7 @@ export const tr = defineLocale({
     "mainModel": "Yeni sohbetlerin başladığı model ve ne kadar derin düşündüğü.",
     "projectsDiscovery": "Ajanlarınızın bu bilgisayarda nerede çalıştığı ve Hermes'in projeler için hangi klasörlere baktığı.",
     "providers": "Ajanlarınızın çalıştığı yapay zekâ hizmetleri. Bir hesapla oturum açın ya da bir anahtar ekleyin.",
-    "toolsKeys": "Ajanlarınızın web arama ya da ses gibi dış araçları kullanmasını sağlayan anahtarlar."
+    "toolsKeys": "Ajanlarınızın web arama ya da ses gibi dış araçları kullanmasını sağlayan anahtarlar.",
   },
   "preview": {
     "binaryBody": "{0} önizlemesi okunamaz metin gösterebilir.",
@@ -3364,7 +3337,7 @@ export const tr = defineLocale({
       "sendToChat": "Sohbete gönder",
       "sentMessage": "{0} günlük girdisi oluşturucuya eklendi",
       "sentTitle": "Sohbete gönderildi",
-      "title": "Önizleme Konsolu"
+      "title": "Önizleme Konsolu",
     },
     "diff": "FARK",
     "discardReload": "Vazgeç ve yeniden yükle",
@@ -3462,7 +3435,7 @@ export const tr = defineLocale({
       "vaultTitle": "{0} için kayıtlı oturumlar",
       "vaultUnlock": "{0} kilidini aç",
       "watchFailed": "Önizleme dosyası izlenemedi: {0}",
-      "workspaceReloading": "Çalışma alanı değişti, önizleme yeniden yükleniyor"
+      "workspaceReloading": "Çalışma alanı değişti, önizleme yeniden yükleniyor",
     },
     "reportExport": {
       "button": "Dışa aktar",
@@ -3475,7 +3448,7 @@ export const tr = defineLocale({
       "formats": {
         "docx": "Word (.docx)",
         "md": "Markdown (.md)",
-        "pdf": "PDF (.pdf)"
+        "pdf": "PDF (.pdf)",
       },
       "openCopy": "Kopyayı aç",
       "openPdf": "PDF'i aç",
@@ -3486,7 +3459,7 @@ export const tr = defineLocale({
         "needs_word": "Word dışa aktarımı gerekli ve kullanılamıyor",
         "not_written": "Dışa aktarım bu biçimi yazmadı",
         "python_docx_missing": "python-docx kurulu değil",
-        "remote_workspace": "Bu dosya bir SSH çalışma alanında; dışa aktarım Hermes'i çalıştıran bilgisayarda çalışır"
+        "remote_workspace": "Bu dosya bir SSH çalışma alanında; dışa aktarım Hermes'i çalıştıran bilgisayarda çalışır",
       },
       "showInFolder": "Klasörde göster",
       "skipped": "Dışa aktarılmadı: {0}",
@@ -3494,8 +3467,8 @@ export const tr = defineLocale({
       "tip": "Bu raporu Markdown, Word veya PDF olarak dışa aktar",
       "title": "Bu sürümü dışa aktar",
       "unsupported": "Bu arka uç raporları dışa aktaramaz. Etkinleştirmek için Hermes'i güncelleyin.",
-      "unverified": "Bağlantılar veya alıntılar şu biçimlerde kalmadı: {0}"
-    }
+      "unverified": "Bağlantılar veya alıntılar şu biçimlerde kalmadı: {0}",
+    },
   },
   "profiles": {
     "actions": "Eylemler",
@@ -3559,7 +3532,7 @@ export const tr = defineLocale({
       "installDeviceTitle": "Hermes bu cihaza kurulsun mu?",
       "localDevice": "Bu cihaz (yerel arka uç — Hermes yoksa kurar, varsa yeni bir oturum açar)",
       "onGateway": "{0} · {1}",
-      "switchTo": "{0} {1} üzerinde aç"
+      "switchTo": "{0} {1} üzerinde aç",
     },
     "importProfile": "Profil içe aktar…",
     "imported": "Profil içe aktarıldı",
@@ -3607,7 +3580,7 @@ export const tr = defineLocale({
       "updateToken": "Yeni token gir…",
       "urlInvalid": "http:// veya https:// ile başlayan tam bir adres girin",
       "urlLabel": "Uzak adres",
-      "urlPlaceholder": "https://hermes.example.com"
+      "urlPlaceholder": "https://hermes.example.com",
     },
     "rename": "Yeniden adlandır",
     "renameDescPrefix": "Yeniden adlandırma, profil dizinini ve şu konumdaki sarmalayıcı betikleri günceller: ",
@@ -3636,14 +3609,14 @@ export const tr = defineLocale({
     "status": {
       "needsInput": "{0} oturum yanıtınızı bekliyor",
       "unread": "{0} okunmamış oturum",
-      "working": "{0} oturum çalışıyor"
+      "working": "{0} oturum çalışıyor",
     },
     "switchConnectionFailed": "{0} bağlanılamadı",
     "switchToConnection": "{0} geç",
     "switchToProfile": "{0} geç",
     "title": "Profiller",
     "unsavedChanges": "Kaydedilmemiş değişiklikler",
-    "unfinishedDelete": "Silme işlemi tamamlanmadı"
+    "unfinishedDelete": "Silme işlemi tamamlanmadı",
   },
   "prompts": {
     "gatewayDisconnected": "Hermes şu an çevrimdışı. Yeniden bağlanın, sonra tekrar gönderin.",
@@ -3680,7 +3653,7 @@ export const tr = defineLocale({
     "vaultUnlockKeepLocked": "Kilitli tut",
     "vaultUnlockPlaceholder": "Ana parola",
     "vaultUnlockSendFailed": "Ana parola gönderilemedi",
-    "vaultUnlockTitle": "{0} kilidini aç"
+    "vaultUnlockTitle": "{0} kilidini aç",
   },
   "rightSidebar": {
     "addToChat": "Sohbete ekle",
@@ -3739,12 +3712,12 @@ export const tr = defineLocale({
     "unreadableBody": "Bu klasör okunamadı ({0}).",
     "unreadableTitle": "Okunamıyor",
     "terminalGatewayTooOldBody": "Bu ağ geçidinin Hermes'i uzak terminaller için çok eski. Hermes'i orada güncelleyin, ardından yeni bir terminal açın.",
-    "terminalGatewayUnresolvedBody": "Masaüstü kayıtlı ağ geçidini yükleyemedi, bu bu terminal henüz açılmaz. Yükledikten sonra açılır."
+    "terminalGatewayUnresolvedBody": "Masaüstü kayıtlı ağ geçidini yükleyemedi, bu bu terminal henüz açılmaz. Yükledikten sonra açılır.",
   },
   "sandbox": {
     "restarting": "Korumalı alan yeniden başlatılıyor…",
     "starting": "Korumalı alan başlatılıyor…",
-    "stopping": "Korumalı alan durduruluyor…"
+    "stopping": "Korumalı alan durduruluyor…",
   },
   "sendDiagnostics": {
     "cancel": "İptal",
@@ -3758,13 +3731,13 @@ export const tr = defineLocale({
     "links": {
       "discord": "Discord",
       "github": "GitHub Sorunları",
-      "portal": "Nous Portal Desteği"
+      "portal": "Nous Portal Desteği",
     },
     "privacyNotice": "Bu, hata ayıklama paketini Nous iç depolamasına yükler (herkese açık bir yapıştırma değil). Sistem bilgilerini (işletim sistemi, sürümler, sağlayıcı, hangi API anahtarlarının yapılandırıldığı — asla anahtarların kendileri değil) ve tam ajan, ağ geçidi ile masaüstü günlüklerini (biri en fazla 512 KB) içerir; bunlar büyük olasılıkla sohbet içeriği, araç çıktıları ve dosya yolları içerir. Yüklemeden önce gizli bilgiler gizlenir. Paket yalnızca Nous personeli ve izinli Discord moderatörleri tarafından görüntülenebilir ve 14 gün sonra otomatik silinir.",
     "title": "Tanılama verilerini Nous'a gönder",
     "upload": "Yükle",
     "uploadIdFallback": "Görüntüleme bağlantısı dönmedi — desteke yükleme kimliğini {0} belirtin",
-    "uploading": "Yükleniyor…"
+    "uploading": "Yükleniyor…",
   },
   "sessionImport": {
     "action": "Oturum içe aktar",
@@ -3797,7 +3770,7 @@ export const tr = defineLocale({
     "snapshot": "Bu konuşma zaten Hermes'te. Devam etmek için var olan kopyanızı açın.",
     "subtitle": "Bir konuşmayı Hermes'e getirin ve kaldığınız yerden sürdürün.",
     "title": "Başka bir uygulamadan devam edin",
-    "you": "Siz"
+    "you": "Siz",
   },
   "settings": {
     "about": {
@@ -3826,12 +3799,12 @@ export const tr = defineLocale({
         "packagedCanaryDescription": "Bu paket, gece Canary önizleme sürümlerine uyar. Yaygın sürümler de isterseniz Stable'ı yan yana kurun.",
         "packagedChannelDescription": "Bu paket {0} kanalı için inşa edildi. Yaygın sürümler de isterseniz Stable'ı yan yana kurun.",
         "packagedStableDescription": "Bu paket Stable sürümlerine uyar. Bu uygulamayı değiştirmeden gece önizleme sürümlerini denemek için Canary'ı yan yana kurun.",
-        "packagedStoreDescription": "Microsoft Store bu Stable derlemesinin güncellemelerini yönetir. Canary, gece önizleme sürümlerini denemek için ayrı ve yan yana kurulan bir derlemedir."
+        "packagedStoreDescription": "Microsoft Store bu Stable derlemesinin güncellemelerini yönetir. Canary, gece önizleme sürümlerini denemek için ayrı ve yan yana kurulan bir derlemedir.",
       },
       "prestageDesc": "Hermes çalışırken uygulama güncellemelerini indirip hazırlayın; böylece yeniden başlatma saniyeler sürer.",
       "prestageFailed": "Arka plan güncelleme ayarı kaydedilemedi",
       "prestageTitle": "Güncellemeleri arka planda hazırlayın",
-      "updates": "Güncellemeler"
+      "updates": "Güncellemeler",
     },
     "appearance": {
       "appActionsDesc": "Ayarlar, Düzen ve HUD'un başlık çubuğunda nerede duracağı. Sağ, solda sekmeler için yer bırakır.",
@@ -3910,7 +3883,7 @@ export const tr = defineLocale({
         "turnOnFailed": "Evcil hayvan açılamadı.",
         "uninstall": "{0} kaldır",
         "uninstallFailed": "{0} kaldırılamadı",
-        "unreachable": "Petdex galerisine ulaşılamadı. Bağlantınızı kontrol edin ve bu sayfayı yeniden açın."
+        "unreachable": "Petdex galerisine ulaşılamadı. Bağlantınızı kontrol edin ve bu sayfayı yeniden açın.",
       },
       "product": "Ürün",
       "productDesc": "Özeti çıkar.",
@@ -3923,7 +3896,7 @@ export const tr = defineLocale({
         "introSplashTitle": "Karşılama ekranı",
         "product": "Basit",
         "toolViewDesc": "Basit, ham araç verilerini gizler; Teknik, tam girdiyi/çıktıyı gösterir.",
-        "toolViewTitle": "Araç çağrıları"
+        "toolViewTitle": "Araç çağrıları",
       },
       "removeTheme": "Temayı kaldır",
       "resumeLastSessionDesc": "Etkinleştirildiğinde, uygulama soğuk başlatmada en son sohbetinizi yeniden açar. Her zaman yeni bir sohbetle başlamak için kapatın.",
@@ -3948,7 +3921,7 @@ export const tr = defineLocale({
       "textDirection": {
         "auto": "Otomatik",
         "ltr": "Soldan sağa",
-        "rtl": "Sağdan sola"
+        "rtl": "Sağdan sola",
       },
       "textDirectionDesc": "Sohbet mesajlarının ve oluşturucunun yönünü seçer. Otomatik her paragrafın ilk harfine göre izler; karışık metinler yanlış hizalandığında bir yön seçin. Kod her zaman soldan sağa kalır.",
       "textDirectionTitle": "Metin yönü",
@@ -3970,7 +3943,7 @@ export const tr = defineLocale({
         "header": "Parıltı",
         "popover": "Yumuşak",
         "titlebar": "Parlak",
-        "under-window": "Derin"
+        "under-window": "Derin",
       },
       "translucencyFrostTitle": "Donukluk",
       "translucencyGlassDesc": "Mat cam: masaüstü yumuşak bir bulanıklıkla görünür, metin keskin kalır. Açık ve koyu için ayrı ayarlanır.",
@@ -3978,7 +3951,7 @@ export const tr = defineLocale({
       "translucencyModeGlass": "Cam",
       "translucencyScope": {
         "sidebar": "Yalnızca kenar çubuğu",
-        "window": "Tüm pencere"
+        "window": "Tüm pencere",
       },
       "translucencyScopeTitle": "Alan",
       "translucencyTintTitle": "Ton",
@@ -3990,7 +3963,9 @@ export const tr = defineLocale({
       "vibeHeartsDesc": "Teşekkür ettiğinizde, ily, good bot dediğinizde veya bir kalp gönderdiğinizde yüzen kalpler. Yukarıdaki Mesaj Tepkilerinden ayrıdır.",
       "vibeHeartsTitle": "Vibe Kalpleri",
       "edgeHoverRevealDesc": "İşaretçi bir pencere kenarına temas ederse, gizli bir kenar çubuğu veya dosya paneli kayar. Kapalı, etkinleştireceğiniz anahtar veya kısayol kullanana kadar kapalı kalır.",
-      "edgeHoverRevealTitle": "Reveal Hidden Sidebars açık Edge Hover"
+      "edgeHoverRevealTitle": "Kenar üzerine gelince gizli kenar çubuklarını göster",
+      "composerAutopredictDesc": "Yazarken geçmiş istemlerden gelen tamamlamaları ve sonraki mesaj için önerileri soluk metin olarak göster.",
+      "composerAutopredictTitle": "Yazma alanında otomatik öneriler",
     },
     "backup": {
       "acknowledge": "Bunun {0} yerine geçeceğini anlıyorum",
@@ -4045,23 +4020,10 @@ export const tr = defineLocale({
       "undoing": "Geri alınıyor…",
       "undoneHelp": "{0} eski hâline döndü.",
       "undoneTitle": "Geri alındı",
-      "keeps": [
-        "Nous Portal girişi",
-        "Modeli ve sağlayıcısı",
-        "Hermes Bulut araçları",
-        "Zamanlama ayarları"
-      ],
-      "replaces": [
-        "Bellek",
-        "Kişilik",
-        "Beceriler",
-        "Görüşmeler",
-        "Zamanlanmış işler",
-        "Ayarlar",
-        "API anahtarları ve girişler"
-      ],
+      "keeps": ["Nous Portal girişi", "Modeli ve sağlayıcısı", "Hermes Bulut araçları", "Zamanlama ayarları"],
+      "replaces": ["Bellek", "Kişilik", "Beceriler", "Görüşmeler", "Zamanlanmış işler", "Ayarlar", "API anahtarları ve girişler"],
       "restoreUnknown": "Geri yüklemenin bitip bitmediğini doğrulayamadık. Ajan ayrılmış kalıyor. Geri yüklemeyi yeniden başlatmadan durumunu kontrol etmek için \"Yeniden kontrol et\"i seçin.",
-      "sourceChanged": "Kaynak adresi değişti veya doğrulanamadı. Aktarmadan önce kaynağı onaylamak için yeniden başlatın."
+      "sourceChanged": "Kaynak adresi değişti veya doğrulanamadı. Aktarmadan önce kaynağı onaylamak için yeniden başlatın.",
     },
     "billing": {
       "amountValidation": {
@@ -4070,7 +4032,7 @@ export const tr = defineLocale({
         "maximum": "{0}: en çok {1} olmalıdır.",
         "minimum": "{0}: en az {1} olmalıdır.",
         "positive": "{0}: tutar $0'dan büyük olmalıdır.",
-        "reloadTo": "Yükleme hedefi"
+        "reloadTo": "Yükleme hedefi",
       },
       "autoReload": {
         "cancel": "İptal",
@@ -4085,7 +4047,7 @@ export const tr = defineLocale({
         "turnOff": "Kapat",
         "turnOffConfirm": "Otomatik yükleme kapatılsın mı?",
         "turnedOff": "Otomatik yükleme kapatıldı.",
-        "updated": "Otomatik yükleme güncellendi."
+        "updated": "Otomatik yükleme güncellendi.",
       },
       "buyCredits": {
         "added": "{0} eklendi. Bakiye yenileniyor.",
@@ -4095,7 +4057,7 @@ export const tr = defineLocale({
         "portalAction": "Kredi satın al",
         "processing": "İşleniyor… gerçekleşme denetleniyor",
         "retry": "Yeniden dene",
-        "title": "Hemen kredi satın al"
+        "title": "Hemen kredi satın al",
       },
       "charge": {
         "added": "${0} eklendi.",
@@ -4111,81 +4073,81 @@ export const tr = defineLocale({
         "unconfirmedBody": "{0} Son tahsilatınızın sonucu doğrulanamadı - yeniden denemeden önce bakiyenizi/geçmişinizi kontrol edin.",
         "unconfirmedTitle": "Tahsilatın sonucu doğrulanamadı",
         "untrackedBody": "Faturalandırma hizmeti isteği kabul etti ama bir tahsilat kimliği döndürmedi.",
-        "untrackedTitle": "Tahsilat izlenemedi"
+        "untrackedTitle": "Tahsilat izlenemedi",
       },
       "creditsPerMonth": "{0} kredi/ay",
       "errors": {
         "cliBillingDisabled": {
           "message": "Bu hesap için uzak harcama kapalı — bir faturalandırma yöneticisi portalın Hermes Agent sayfasından açabilir.",
-          "title": "Uzak harcama kapalı"
+          "title": "Uzak harcama kapalı",
         },
         "consentRequired": {
           "message": "Bu kartı terminal tahsilatları için portalda onaylayın",
-          "title": "Kart onayı gerekli"
+          "title": "Kart onayı gerekli",
         },
         "default": {
           "message": "Faturalandırma isteği başarısız.",
-          "title": "Faturalandırma isteği başarısız"
+          "title": "Faturalandırma isteği başarısız",
         },
         "endpointUnavailable": {
           "message": "Faturalandırma uç noktası JSON olmayan bir yanıt döndürdü (bu dağıtımda kullanılamıyor olabilir).",
-          "title": "Faturalandırma uç noktası kullanılamıyor"
+          "title": "Faturalandırma uç noktası kullanılamıyor",
         },
         "idempotencyConflict": {
           "message": "🔴 O tahsilat anahtarı zaten farklı bir tutar için kullanılmış. Yeni bir ek kredi satın alma başlatın.",
-          "title": "Yeni bir ek kredi satın alma başlatın"
+          "title": "Yeni bir ek kredi satın alma başlatın",
         },
         "insufficientScope": {
           "message": "Bunun için Uzak Harcamanın izin verilmesi gerekir. İzin vermek için bir ek kredi satın alın, sonra yeniden deneyin.",
-          "title": "Uzak Harcama onay gerektiriyor"
+          "title": "Uzak Harcama onay gerektiriyor",
         },
         "monthlyCapExceeded": {
           "messageHeadroom": "🔴 Aylık harcama sınırına ulaşıldı — ${0} pay bırakıldı.",
           "messageReached": "🔴 Aylık harcama sınırına ulaşıldı.",
-          "title": "Aylık harcama sınırına ulaşıldı"
+          "title": "Aylık harcama sınırına ulaşıldı",
         },
         "noPaymentMethod": {
           "message": "💳 Henüz terminal tahsilatları için kayıtlı bir kart yok. Portalda bir tane ayarlayın (tek seferlik kredi alımları yeniden kullanılabilir bir kart kaydetmez).",
-          "title": "Kayıtlı kart yok"
+          "title": "Kayıtlı kart yok",
         },
         "orgAccessDenied": {
           "message": "Bu token yönetebileceğiniz bir orga bağlı değil",
-          "title": "Org erişimi reddedildi"
+          "title": "Org erişimi reddedildi",
         },
         "rateLimited": {
           "message": "🟡 Şu anda çok fazla tahsilat var. Bu bir ödeme hatası değildir.",
-          "title": "Şu anda çok fazla tahsilat var"
+          "title": "Şu anda çok fazla tahsilat var",
         },
         "remoteSpendingReconnect": "{0} Bu cihazı yeniden yetkilendirmek için Ayarlar -> Ağ Geçidi'nden yeniden bağlanın.",
         "remoteSpendingRevoked": {
           "messageByAdmin": "Bir yönetici bu terminal için uzak harcamayı durdurdu.",
           "messageBySelf": "Bu terminal için uzak harcamayı durdurdunuz.",
-          "title": "Uzak harcama durduruldu"
+          "title": "Uzak harcama durduruldu",
         },
         "roleRequired": {
           "message": "Para eklemek bir org yöneticisi/sahibi gerektirir. Bir yöneticiden isteyin ya da portalda yönetin.",
-          "title": "Yönetici rolü gerekli"
+          "title": "Yönetici rolü gerekli",
         },
         "sessionRevoked": {
           "message": "Oturumunuzdan çıkıldı. Ayarlar → Ağ Geçidi'nden tekrar oturum açın.",
-          "title": "Oturumdan çıkıldı"
+          "title": "Oturumdan çıkıldı",
         },
         "stripeUnavailable": {
           "message": "Stripe sorun yaşıyor — biraz sonra yeniden deneyin",
-          "title": "Stripe sorun yaşıyor"
+          "title": "Stripe sorun yaşıyor",
         },
         "timeout": {
           "message": "Faturalandırma isteği zaman aşımına uğradı.",
-          "title": "Faturalandırma isteği zaman aşımına uğradı"
+          "title": "Faturalandırma isteği zaman aşımına uğradı",
         },
         "transport": {
           "message": "Faturalandırma isteği ağ geçidine ulaşmadan başarısız oldu.",
-          "title": "Faturalandırma bağlantısı başarısız"
+          "title": "Faturalandırma bağlantısı başarısız",
         },
         "upgradeCapExceeded": {
           "message": "Günlük plan değiştirme sınırına ulaşıldı — yarın yeniden deneyin",
-          "title": "Günlük plan değiştirme sınırına ulaşıldı"
-        }
+          "title": "Günlük plan değiştirme sınırına ulaşıldı",
+        },
       },
       "freeTier": {
         "caption": "nous/welcome üzerinde çalışır, bağlayıcılar dahil. Oturum açmak bağlayıcılarınızı korur ve hesap gerektiren araçlarla diğer tüm modelleri ekler.",
@@ -4197,7 +4159,7 @@ export const tr = defineLocale({
         "name": "Nous · ücretsiz kat",
         "plan": "Ücretsiz kat",
         "signIn": "Oturum aç",
-        "title": "Nous ücretsiz kategorisindesiniz"
+        "title": "Nous ücretsiz kategorisindesiniz",
       },
       "keepGoingOnCredits": {
         "approveInBrowser": "Bunu değiştirmek için tarayıcınızda Uzak Harcamayı onaylayın. Onaylarınız anında uygulanır.",
@@ -4206,7 +4168,7 @@ export const tr = defineLocale({
         "description": "Dahili kullanım bittiğinde kredilerinizi kullanın. Kapalı: Hermes sıfırlanmayı bekler.",
         "openAgain": "Tekrar aç",
         "title": "Krediyle devam et",
-        "tryAgain": "Yeniden dene"
+        "tryAgain": "Yeniden dene",
       },
       "perMonth": "{0}/ay",
       "plan": {
@@ -4228,14 +4190,14 @@ export const tr = defineLocale({
         "tryAgain": "Yeniden dene",
         "undo": "Geri al",
         "undoing": "Geri alınıyor…",
-        "viewPlans": "Planları gör"
+        "viewPlans": "Planları gör",
       },
       "preview": "önizleme",
       "sections": {
         "invoices": "Faturalar",
         "paymentAndCredits": "Ödeme ve krediler",
         "plan": "Plan",
-        "usage": "Kullanım"
+        "usage": "Kullanım",
       },
       "state": {
         "autoRefill": {
@@ -4249,23 +4211,23 @@ export const tr = defineLocale({
           "offPill": "Kapalı",
           "reconcileAction": "Mutabık kıl ↗",
           "title": "Azaldığında doldur",
-          "turnOnCaption": "Otomatik yüklemeyi portalda açın"
+          "turnOnCaption": "Otomatik yüklemeyi portalda açın",
         },
         "buyCredits": {
-          "description": "Kartınızdan tek bir tahsilat, bakiyenize bugün eklenir."
+          "description": "Kartınızdan tek bir tahsilat, bakiyenize bugün eklenir.",
         },
         "notice": {
           "loggedOut": {
             "action": "Oturum aç",
             "message": "Bakiyenizi, planınızı ve kullanımınızı burada görmek için Nous hesabınızla oturum açın.",
-            "title": "Nous hesabınızı bağlayın"
+            "title": "Nous hesabınızı bağlayın",
           },
           "noCard": {
             "action": "Kart ekle ↗",
             "message": "Kayıtlı bir kart olmadan ek kredi satın alma ve otomatik yükleme devre dışı kalır. Portalda bir tane ekleyin.",
-            "title": "Kayıtlı ödeme yöntemi yok"
+            "title": "Kayıtlı ödeme yöntemi yok",
           },
-          "openPortal": "Portalı aç ↗"
+          "openPortal": "Portalı aç ↗",
         },
         "paymentMethod": {
           "addAction": "Ödeme yöntemi ekle",
@@ -4276,10 +4238,10 @@ export const tr = defineLocale({
             "autoRefill": "otomatik yükleme kartı",
             "customerDefault": "müşteri varsayılanı",
             "subPin": "abonelik kartı",
-            "suffix": " - {0}"
+            "suffix": " - {0}",
           },
           "title": "Ödeme yöntemi",
-          "updateAction": "Güncelle"
+          "updateAction": "Güncelle",
         },
         "planCard": {
           "adjustPlanAction": "Planı ayarla ↗",
@@ -4289,7 +4251,7 @@ export const tr = defineLocale({
           "freeTier": "Ücretsiz",
           "noSubscriptionCaption": "Etkin abonelik yok — ücretli modeller ek kredileri tüketir.",
           "renewsCaption": "{0} yenilenir",
-          "unavailableCaption": "Abonelik ayrıntıları kullanılamıyor; portalı açmak hâlâ mümkün."
+          "unavailableCaption": "Abonelik ayrıntıları kullanılamıyor; portalı açmak hâlâ mümkün.",
         },
         "usage": {
           "monthlyCap": {
@@ -4297,18 +4259,18 @@ export const tr = defineLocale({
             "captionDefault": "Varsayılan tavan",
             "captionSpending": "Aylık uzak harcama",
             "title": "Aylık harcama sınırı",
-            "valueUsed": "{1} tanesinden {0} kullanıldı"
+            "valueUsed": "{1} tanesinden {0} kullanıldı",
           },
           "subscriptionCredits": {
             "barLabel": "Kalan abonelik kredisi",
             "captionResets": "{0} sıfırlanır",
             "title": "Abonelik kredileri",
             "valueOf": "{1} tanesinden {0} kaldı",
-            "valueOver": "{1} tanesinden {0} kaldı · {2} aşım"
+            "valueOver": "{1} tanesinden {0} kaldı · {2} aşım",
           },
           "topupCredits": {
             "caption": "Süresi dolmaz",
-            "title": "Ek krediler"
+            "title": "Ek krediler",
           },
           "window": {
             "barLabel": "{0} dahili kullanımı kullanıldı",
@@ -4322,9 +4284,9 @@ export const tr = defineLocale({
             "today": "Bugün",
             "topTier": "Büyük modeller (aylık)",
             "valueUsed": "{0} kullanıldı",
-            "week": "Bu hafta"
-          }
-        }
+            "week": "Bu hafta",
+          },
+        },
       },
       "stepUp": {
         "deniedBody": "Doğrulama, bu terminal için Uzak Harcamanın izin verilmesine olur vermeden tamamlandı.",
@@ -4334,24 +4296,24 @@ export const tr = defineLocale({
         "successBody": "Bu terminal için Uzak Harcama izin verildi.",
         "successTitle": "Doğrulama tamamlandı",
         "verify": "Devam etmek için doğrula",
-        "waiting": "Doğrulama bağlantısı bekleniyor…"
+        "waiting": "Doğrulama bağlantısı bekleniyor…",
       },
       "summary": {
         "autoRefill": "Otomatik yükleme",
         "balance": "Bakiye",
-        "plan": "Plan"
+        "plan": "Plan",
       },
       "title": "Faturalandırma",
       "usage": {
-        "title": "Kullanım"
+        "title": "Kullanım",
       },
-      "usageLabel": "{0} kullanım"
+      "usageLabel": "{0} kullanım",
     },
     "closeSettings": "Ayarları kapat",
     "computerUse": {
       "accessibility": "Erişilebilirlik",
       "driverHealth": "Sürücü durumu",
-      "screenRecording": "Ekran Kaydı"
+      "screenRecording": "Ekran Kaydı",
     },
     "config": {
       "alwaysExternalLinksDesc": "Tıkladığınız her bağlantıyı uygulama içi tarayıcı yerine sistem tarayıcınızda açın. Sağ tıklama menüsündeki “Uygulama içi tarayıcıda aç” hâlâ çalışır.",
@@ -4391,7 +4353,7 @@ export const tr = defineLocale({
       "toolsetsWipeConfirm": "Etkin tüm araç setleri kaldırılsın mı? Bu, yeniden etkinleştirene kadar bellek, terminal, web araması, yetki devri ve diğer araçların çoğunu devre dışı bırakır.",
       "voiceShortcutHintDesc": "Ses kaydı kısayolunu Ayarlar → Klavye Kısayolları'nda ayarlayın (\"Sesli konuşmayı başlat / durdur\"). voice.record_key yapılandırma değeri yalnızca CLI ve TUI için geçerlidir.",
       "voiceShortcutHintTitle": "Ses kaydı kısayolu",
-      "builtinEngine": "Gömülü"
+      "builtinEngine": "Gömülü",
     },
     "connections": {
       "addConnection": "Bağlantı ekle",
@@ -4456,7 +4418,7 @@ export const tr = defineLocale({
       "updateAllNothing": "Tüm örnekler güncel.",
       "updateAllUnknown": "Kontrol edilemediği olduğu gibi bırakıldı",
       "updateAvailableShort": "Güncelleme mevcut",
-      "updateUpToDate": "Güncel"
+      "updateUpToDate": "Güncel",
     },
     "credentials": {
       "couldNotSave": "Kimlik bilgisi kaydedilemedi.",
@@ -4466,7 +4428,7 @@ export const tr = defineLocale({
       "pasteKey": "Anahtarı yapıştır",
       "pasteLabelKey": "{0} anahtarını yapıştır",
       "remove": "Kaldır",
-      "saving": "Kaydediliyor"
+      "saving": "Kaydediliyor",
     },
     "customEndpoints": {
       "activationFailed": "Etkinleştirme başarısız",
@@ -4498,7 +4460,7 @@ export const tr = defineLocale({
         "endpointUrl": "Uç nokta URL'si",
         "name": "Ad",
         "providerId": "Sağlayıcı kimliği",
-        "useNewChats": "Yeni sohbetler için kullan"
+        "useNewChats": "Yeni sohbetler için kullan",
       },
       "namePlaceholder": "Axet Proxy",
       "newEndpoint": "Yeni uç nokta",
@@ -4507,7 +4469,7 @@ export const tr = defineLocale({
       "test": "Denetle",
       "title": "Özel Uç Noktalar",
       "use": "Kullan",
-      "validationFailed": "Doğrulama başarısız"
+      "validationFailed": "Doğrulama başarısız",
     },
     "envActions": {
       "actions": "Eylemler",
@@ -4517,68 +4479,68 @@ export const tr = defineLocale({
       "manageInKeys": "API Anahtarları'nda yönet",
       "replace": "Değiştir",
       "revealValue": "Değeri göster",
-      "set": "Ayarla"
+      "set": "Ayarla",
     },
     "exportConfig": "Yapılandırmayı dışa aktar",
     "exportFailed": "Dışa aktarma başarısız",
     "fieldDescriptions": {
       "agent": {
         "imageInputMode": "Görüntü eklerinin modele nasıl gönderildiğini denetler.",
-        "maxTurns": "Hermes'in bir çalıştırmayı durdurmadan önceki araç çağrısı turlarının üst sınırı."
+        "maxTurns": "Hermes'in bir çalıştırmayı durdurmadan önceki araç çağrısı turlarının üst sınırı.",
       },
       "approvals": {
         "mode": "Hermes'in açık onay gerektiren komutları nasıl ele aldığı.",
-        "timeout": "Onay istemlerinin zaman aşımına uğramadan önce bekleme süresi."
+        "timeout": "Onay istemlerinin zaman aşımına uğramadan önce bekleme süresi.",
       },
       "auxiliary": {
         "compression": {
-          "timeout": "Yardımcı sıkıştırma modelini çağrı başına beklenecek saniye (varsayılan 120). Yavaş yerel modeller için artırın."
-        }
+          "timeout": "Yardımcı sıkıştırma modelini çağrı başına beklenecek saniye (varsayılan 120). Yavaş yerel modeller için artırın.",
+        },
       },
       "browser": {
-        "useRealProfile": "Yerel gezinme gerçek girişlerinizi kullanır. Hermes varsayılan tarayıcınızın profilini (çerezler, girişler, tercihler) yönetilen bir anlık görüntüye kopyalar ve paketlenmiş Chromium'uyla sürer — canlı profiliniz asla doğrudan açılmaz ve kopya her çalıştırmada ondan yenilenir. Ayrıca bulut tarayıcı arka ucu yapılandırılmış olsa bile ajanın istek üzerine yerel gerçel-profil oturumu açmasına izin verir. Yalnızca Chromium tarayıcıları (Chrome, Edge, Brave, Brave Origin, Chromium) desteklenir; Chromium olmayan bir varsayılan net bir mesajla başarısız olur. Varsayılan olarak kapalıdır."
+        "useRealProfile": "Yerel gezinme gerçek girişlerinizi kullanır. Hermes varsayılan tarayıcınızın profilini (çerezler, girişler, tercihler) yönetilen bir anlık görüntüye kopyalar ve paketlenmiş Chromium'uyla sürer — canlı profiliniz asla doğrudan açılmaz ve kopya her çalıştırmada ondan yenilenir. Ayrıca bulut tarayıcı arka ucu yapılandırılmış olsa bile ajanın istek üzerine yerel gerçel-profil oturumu açmasına izin verir. Yalnızca Chromium tarayıcıları (Chrome, Edge, Brave, Brave Origin, Chromium) desteklenir; Chromium olmayan bir varsayılan net bir mesajla başarısız olur. Varsayılan olarak kapalıdır.",
       },
       "checkpoints": {
-        "enabled": "Dosya düzenlemelerinden önce geri alma anlık görüntüleri oluştur."
+        "enabled": "Dosya düzenlemelerinden önce geri alma anlık görüntüleri oluştur.",
       },
       "codeExecution": {
-        "mode": "Kod yürütmesinin mevcut projeye ne kadar sıkı şekilde kapsandırıldığı."
+        "mode": "Kod yürütmesinin mevcut projeye ne kadar sıkı şekilde kapsandırıldığı.",
       },
       "compression": {
         "codexGpt55Autoraise": "Desteklenen ChatGPT Codex OAuth modelleri için sıkıştırmayı %85'e yükselt.",
-        "enabled": "Konuşmalar büyüdüğünde eski bağlamı özetle."
+        "enabled": "Konuşmalar büyüdüğünde eski bağlamı özetle.",
       },
       "context": {
-        "engine": "Bağlam sınırına yakın uzun konuşmaları yönetme stratejisi."
+        "engine": "Bağlam sınırına yakın uzun konuşmaları yönetme stratejisi.",
       },
       "desktop": {
         "repoScanEnabled": "Projeler'de gösterilmek için yerel klasörlerde Git depolarını tara.",
         "repoScanExcludePaths": "Dep keşfi sırasında atlanacak klasörler ve onların altındakiler.",
-        "repoScanRoots": "Taranacak klasörler. Ana dizininizi taramak için boş bırakın."
+        "repoScanRoots": "Taranacak klasörler. Ana dizininizi taramak için boş bırakın.",
       },
       "display": {
         "personality": "Yeni oturumlar için varsayılan asistan stili.",
-        "showReasoning": "Arka uç düşünme bölümleri sağladığında göster."
+        "showReasoning": "Arka uç düşünme bölümleri sağladığında göster.",
       },
       "fallbackProviders": "Varsayılan model başarısız olursa denenecek yedek sağlayıcı:model girdileri.",
       "fileReadMaxChars": "Hermes'in tek bir dosya isteğinden okuyabileceği en fazla karakter.",
       "memory": {
         "memoryEnabled": "Gelecek oturumalara yardımcı olabilecek kalıcı anılar kaydet.",
-        "userProfileEnabled": "Kullanıcı tercihlerinin küçük bir profilini koru."
+        "userProfileEnabled": "Kullanıcı tercihlerinin küçük bir profilini koru.",
       },
       "model": "Oluşturucuda farklı bir model seçmediğiniz sürece yeni sohbetler için kullanılır.",
       "modelContextLength": "Yalnızca ANA sohbet modelinin algılanan bağlam penceresini geçersiz kılar (token). Seçili modelin algılanan değerini kullanmak için 0'da bırakın. Yardımcı/MoA modellerini etkilemez.",
       "security": {
-        "redactSecrets": "Mümkün olduğunda algılanan gizli bilgileri model tarafından görülebilir içerikten gizle."
+        "redactSecrets": "Mümkün olduğunda algılanan gizli bilgileri model tarafından görülebilir içerikten gizle.",
       },
       "stt": {
         "echoTranscripts": "Ses mesajlarının ham 🎙️ transkriptini sohbete geri gönder.",
         "elevenlabs": {
-          "languageCode": "İsteğe bağlı ISO-639-3 dil kodu. Boş, ElevenLabs'in otomatik algılamasına izin verir."
+          "languageCode": "İsteğe bağlı ISO-639-3 dil kodu. Boş, ElevenLabs'in otomatik algılamasına izin verir.",
         },
         "enabled": "Yerel veya sağlayıcı destekli konuşma transkripsiyonunu etkinleştir.",
         "streaming": "Konuşurken metni göster (OpenAI, xAI, ElevenLabs). Herhangi bir hatada kayda geri döner.",
-        "language": "Konuştuğunuz dil, her konuşma metnine çevirme sağlayıcısına bir ipucu olarak gönderilir (en, es, …). Sağlayıcının kendini algılaması için boş bırakın."
+        "language": "Konuştuğunuz dil, her konuşma metnine çevirme sağlayıcısına bir ipucu olarak gönderilir (en, es, …). Sağlayıcının kendini algılaması için boş bırakın.",
       },
       "terminal": {
         "cwd": "Araç ve terminal çalışması için varsayılan proje klasörü.",
@@ -4587,12 +4549,12 @@ export const tr = defineLocale({
         "envPassthrough": "Araç yürütmesine aktarılacak ortam değişkenleri.",
         "modalImage": "Yürütme arka ucu Modal olduğunda kullanılan görüntü.",
         "persistentShell": "SSH arka ucu: komutlar arasında aktarılan değişkenleri koru. Kapalı, her komutu giriş ortamından başlatır; çalışma dizini her zaman taşınır.",
-        "singularityImage": "Yürütme arka ucu Singularity olduğunda kullanılan görüntü."
+        "singularityImage": "Yürütme arka ucu Singularity olduğunda kullanılan görüntü.",
       },
       "timezone": "IANA saat dilimi tanımlayıcısı. Boş, sistem saat dilimini kullanır.",
       "tts": {
         "neutts": {
-          "device": "NeuTTS için yerel çıkarım cihazı."
+          "device": "NeuTTS için yerel çıkarım cihazı.",
         },
         "xai": {
           "autoSpeechTags": "Bir LLM'in sentezden önce metne ifadelendirici ses etiketleri ([laughing], [sighs]) eklemesine izin verin.",
@@ -4601,17 +4563,17 @@ export const tr = defineLocale({
           "optimizeStreamingLatency": "Gecikme ile kalite arasındaki ödün. 0 = en iyi kalite, 2 = en düşük gecikme.",
           "sampleRate": "Hz cinsinden ses örnekleme hızı. Daha yüksek = daha iyi kalite, daha büyük dosyalar.",
           "speed": "Oynatma hızı. 0.7 = daha yavaş, 1.0 = normal, 1.5 = daha hızlı.",
-          "voiceId": "xAI ses kimliği (örn. eve) veya özel bir ses kimliği."
-        }
+          "voiceId": "xAI ses kimliği (örn. eve) veya özel bir ses kimliği.",
+        },
       },
       "updates": {
-        "nonInteractiveLocalChanges": "Hermes uygulama içinden kendini güncellediğinde (terminal istemi olmadan) yerel kaynak düzenlemelerini sakla (stash) veya at (discard). Terminal güncellemeleri her zaman sorar."
+        "nonInteractiveLocalChanges": "Hermes uygulama içinden kendini güncellediğinde (terminal istemi olmadan) yerel kaynak düzenlemelerini sakla (stash) veya at (discard). Terminal güncellemeleri her zaman sorar.",
       },
       "voice": {
         "autoTts": "Asistan yanıtlarını otomatik olarak sesli oku.",
         "gptLive": {
           "instructions": "Canlı ses kişiliği için ek cümleler (ton, tempo, dil). Hermes kendi sistem istemini korur.",
-          "voice": "GPT-Live modu için ses. Özel ses kimlikleri kabul edilir."
+          "voice": "GPT-Live modu için ses. Özel ses kimlikleri kabul edilir.",
         },
         "voiceChatMode": "zincirli: konuşmadan metne → Hermes → metinden konuşmaya, aşağıdaki sağlayıcılarla. gpt-live: tam çift yönlü bir OpenAI ses modeli (gpt-live-1) dinler ve konuşur, her gerçek isteği Hermes'e devreder — seçtiğiniz her model tüm araç setiyle yanıtlar. Bir OpenAI API anahtarı gerekir; ses katmanı dakikada $0.05 faturalandırır.",
         "clientDirect": "Bu uygulama uzak bir Hermes arka ucuna bağlıysa, konuşma metnine çevirme ve metinden konuşma sağlayıcılarını arka ucun ayarları ve anahtarıyla kendi çağırır; ses altyapıyı arka ucundan geçirmek yerine.",
@@ -4619,23 +4581,23 @@ export const tr = defineLocale({
         "elevenlabsLive": {
           "instructions": "ElevenLabs ses kişiliği için ek cümleler (ton, hız, dil). Hermes kendi sistem istemini korur.",
           "model": "ElevenLabs Realtime modeli: Mini en hızlı ve en ucuz, Max yanıttan önce gerekçelendirir.",
-          "voice": "ElevenLabs Realtime modu için ses (bir ElevenLabs Realtime ses adı)."
+          "voice": "ElevenLabs Realtime modu için ses (bir ElevenLabs Realtime ses adı).",
         },
         "geminiLive": {
           "googleSearch": "Gemini Live'in mevcut sorularını Hermes'i sormak yerine kendi Google Search'üyle yanıtlamasına izin verin.",
           "instructions": "Gemini Live ses kişiliği için ek cümleler (ton, hız, dil). Hermes kendi sistem istemini korur.",
           "model": "Tam-duplex ses sohbeti için kullanılan Gemini Live yerli ses modeli.",
           "turnDetection": "Gemini Live turuları için konuşma etkinliği algılama hassasiyeti.",
-          "voice": "Gemini Live modu için ses."
+          "voice": "Gemini Live modu için ses.",
         },
         "greeting": "Canlı ses, bir çağrı bağlanır hemen kısa bir selam çalar (\"Merhaba, ne yapabilirim?\").",
         "grokLive": {
           "instructions": "Grok Voice kişiliği için ek cümleler (ton, hız, dil). Hermes kendi sistem istemini korur.",
           "model": "Tam-duplex ses sohbeti için kullanılan xAI gerçek zamanlı ses modeli.",
-          "voice": "Grok Voice modu için ses."
+          "voice": "Grok Voice modu için ses.",
         },
-        "instructions": "Her sesli sohbette Hermes'in sizinle nasıl konuşması gerektiğini kendi cümlelerinizle belirtin (dil, ayrıntı, telaffuz). Her konuşulan turda gönderilir ve her canlı sesin kişiliğine eklenir; yazılı mesajlar için ayrı olarak kullanılır."
-      }
+        "instructions": "Her sesli sohbette Hermes'in sizinle nasıl konuşması gerektiğini kendi cümlelerinizle belirtin (dil, ayrıntı, telaffuz). Her konuşulan turda gönderilir ve her canlı sesin kişiliğine eklenir; yazılı mesajlar için ayrı olarak kullanılır.",
+      },
     },
     "fieldLabels": {
       "agent": {
@@ -4643,29 +4605,29 @@ export const tr = defineLocale({
         "imageInputMode": "Görüntü Eki",
         "maxTurns": "Maks. ajan adımı",
         "serviceTier": "Hizmet Katmanı",
-        "toolUseEnforcement": "Araç Kullanımı Zorlaması"
+        "toolUseEnforcement": "Araç Kullanımı Zorlaması",
       },
       "approvals": {
         "mcpReloadConfirm": "MCP Yeniden Yüklemelerini Onayla",
         "mode": "Onay Modu",
-        "timeout": "Onay Zaman Aşımı"
+        "timeout": "Onay Zaman Aşımı",
       },
       "auxiliary": {
         "compression": {
-          "timeout": "Sıkıştırma modeli zaman aşımı (s)"
-        }
+          "timeout": "Sıkıştırma modeli zaman aşımı (s)",
+        },
       },
       "browser": {
         "allowPrivateUrls": "Tarayıcı Özel URL'leri",
         "autoLocalForPrivateUrls": "Özel URL'ler İçin Yerel Tarayıcı",
-        "useRealProfile": "Gerçek Tarayıcı Profilimi Kullan"
+        "useRealProfile": "Gerçek Tarayıcı Profilimi Kullan",
       },
       "checkpoints": {
         "enabled": "Dosya Kontrol Noktaları",
-        "maxSnapshots": "Kontrol Noktası Sınırı"
+        "maxSnapshots": "Kontrol Noktası Sınırı",
       },
       "codeExecution": {
-        "mode": "Kod Yürütme Modu"
+        "mode": "Kod Yürütme Modu",
       },
       "commandAllowlist": "Komut İzin Listesi",
       "compression": {
@@ -4673,10 +4635,10 @@ export const tr = defineLocale({
         "enabled": "Otomatik Sıkıştırma",
         "protectLastN": "Korumalı Son Mesajlar",
         "targetRatio": "Sıkıştırma Hedefi",
-        "threshold": "Sıkıştırma Eşiği"
+        "threshold": "Sıkıştırma Eşiği",
       },
       "context": {
-        "engine": "Bağlam Motoru"
+        "engine": "Bağlam Motoru",
       },
       "delegation": {
         "childTimeoutSeconds": "Alt Ajan Zaman Aşımı",
@@ -4684,16 +4646,16 @@ export const tr = defineLocale({
         "maxIterations": "Alt Ajan Tur Sınırı",
         "model": "Alt Ajan Modeli",
         "provider": "Alt Ajan Sağlayıcı",
-        "reasoningEffort": "Alt Ajan Akıl Yürütme Çabası"
+        "reasoningEffort": "Alt Ajan Akıl Yürütme Çabası",
       },
       "desktop": {
         "repoScanEnabled": "Otomatik Dep Keşfi",
         "repoScanExcludePaths": "Hariç Tutulan Dep Yolları",
-        "repoScanRoots": "Dep Keşfi Kökleri"
+        "repoScanRoots": "Dep Keşfi Kökleri",
       },
       "display": {
         "personality": "Kişilik",
-        "showReasoning": "Düşünme Blokları"
+        "showReasoning": "Düşünme Blokları",
       },
       "fallbackProviders": "Yedek Modeller",
       "fileReadMaxChars": "Dosya Okuma Sınırı",
@@ -4702,50 +4664,50 @@ export const tr = defineLocale({
         "memoryEnabled": "Kalıcı Bellek",
         "provider": "Bellek Sağlayıcı",
         "userCharLimit": "Profil Bütçesi",
-        "userProfileEnabled": "Kullanıcı Profili"
+        "userProfileEnabled": "Kullanıcı Profili",
       },
       "model": "Varsayılan Model",
       "modelContextLength": "Ana model bağlam penceresi (geçersiz kıl)",
       "security": {
         "allowPrivateUrls": "Özel URL'lere İzin Ver",
-        "redactSecrets": "Gizli Bilgileri Gizle"
+        "redactSecrets": "Gizli Bilgileri Gizle",
       },
       "stt": {
         "deepinfra": {
-          "model": "DeepInfra STT Modeli"
+          "model": "DeepInfra STT Modeli",
         },
         "echoTranscripts": "Transkriptleri Yankıla",
         "elevenlabs": {
           "diarize": "Konuşmacı Ayırma",
           "languageCode": "ElevenLabs Dili",
           "modelId": "ElevenLabs STT Modeli",
-          "tagAudioEvents": "Ses Olaylarını İşaretle"
+          "tagAudioEvents": "Ses Olaylarını İşaretle",
         },
         "enabled": "Konuşmayı Metne Çevir",
         "groq": {
-          "model": "Groq STT Modeli"
+          "model": "Groq STT Modeli",
         },
         "local": {
           "language": "Transkripsiyon Dili",
-          "model": "Yerel Transkripsiyon Modeli"
+          "model": "Yerel Transkripsiyon Modeli",
         },
         "mistral": {
-          "model": "Mistral STT Modeli"
+          "model": "Mistral STT Modeli",
         },
         "openai": {
           "model": "OpenAI STT Modeli",
-          "streamingModel": "OpenAI Canlı Transkripsiyon Modeli"
+          "streamingModel": "OpenAI Canlı Transkripsiyon Modeli",
         },
         "provider": "Konuşmadan-Metne Sağlayıcı",
         "streaming": "Canlı Transkripsiyon",
         "xai": {
-          "model": "xAI STT Modeli"
+          "model": "xAI STT Modeli",
         },
         "gemini": {
           "mode": "Gemini Transkripsiyon Modu",
-          "model": "Gemini STT Modeli"
+          "model": "Gemini STT Modeli",
         },
-        "language": "Konuşulan Dil"
+        "language": "Konuşulan Dil",
       },
       "terminal": {
         "backend": "Yürütme Arka Ucu",
@@ -4756,53 +4718,53 @@ export const tr = defineLocale({
         "modalImage": "Modal Görüntüsü",
         "persistentShell": "Kalıcı Kabuk",
         "singularityImage": "Singularity Görüntüsü",
-        "timeout": "Komut Zaman Aşımı"
+        "timeout": "Komut Zaman Aşımı",
       },
       "timezone": "Saat Dilimi",
       "toolOutput": {
         "maxBytes": "Terminal Çıktı Sınırı",
         "maxLineLength": "Satır Uzunluğu Sınırı",
-        "maxLines": "Dosya Sayfa Sınırı"
+        "maxLines": "Dosya Sayfa Sınırı",
       },
       "toolsets": "Etkin Araç Setleri",
       "tts": {
         "deepinfra": {
           "model": "DeepInfra TTS Modeli",
-          "voice": "DeepInfra Sesi"
+          "voice": "DeepInfra Sesi",
         },
         "edge": {
-          "voice": "Edge Sesi"
+          "voice": "Edge Sesi",
         },
         "elevenlabs": {
           "modelId": "ElevenLabs Modeli",
-          "voiceId": "ElevenLabs Sesi"
+          "voiceId": "ElevenLabs Sesi",
         },
         "gemini": {
           "model": "Gemini TTS Modeli",
-          "voice": "Gemini Sesi"
+          "voice": "Gemini Sesi",
         },
         "kittentts": {
           "model": "KittenTTS Modeli",
-          "voice": "KittenTTS Sesi"
+          "voice": "KittenTTS Sesi",
         },
         "minimax": {
           "model": "MiniMax TTS Modeli",
-          "voiceId": "MiniMax Sesi"
+          "voiceId": "MiniMax Sesi",
         },
         "mistral": {
           "model": "Mistral TTS Modeli",
-          "voiceId": "Mistral Sesi"
+          "voiceId": "Mistral Sesi",
         },
         "neutts": {
           "device": "NeuTTS Cihazı",
-          "model": "NeuTTS Modeli"
+          "model": "NeuTTS Modeli",
         },
         "openai": {
           "model": "OpenAI TTS Modeli",
-          "voice": "OpenAI Sesi"
+          "voice": "OpenAI Sesi",
         },
         "piper": {
-          "voice": "Piper Sesi"
+          "voice": "Piper Sesi",
         },
         "provider": "Metinden-Konuşmaya Sağlayıcı",
         "xai": {
@@ -4812,17 +4774,17 @@ export const tr = defineLocale({
           "optimizeStreamingLatency": "xAI Akış Gecikmesi İyileştirmesi",
           "sampleRate": "xAI Örnekleme Hızı",
           "speed": "xAI Oynatma Hızı",
-          "voiceId": "xAI (Grok) Sesi"
-        }
+          "voiceId": "xAI (Grok) Sesi",
+        },
       },
       "updates": {
-        "nonInteractiveLocalChanges": "Uygulama İçi Güncellemede Yerel Değişiklikler"
+        "nonInteractiveLocalChanges": "Uygulama İçi Güncellemede Yerel Değişiklikler",
       },
       "voice": {
         "autoTts": "Yanıtları Sesli Oku",
         "gptLive": {
           "instructions": "GPT-Live Kişiliği",
-          "voice": "GPT-Live Sesi"
+          "voice": "GPT-Live Sesi",
         },
         "maxRecordingSeconds": "Maks. Kayıt Uzunluğu",
         "voiceChatMode": "Sesli Sohbet Modu",
@@ -4831,23 +4793,23 @@ export const tr = defineLocale({
         "elevenlabsLive": {
           "instructions": "ElevenLabs Realtime Kişiliği",
           "model": "ElevenLabs Realtime Modeli",
-          "voice": "ElevenLabs Realtime Sesi"
+          "voice": "ElevenLabs Realtime Sesi",
         },
         "geminiLive": {
           "googleSearch": "Gemini Live Google ara",
           "instructions": "Gemini Live Kişiliği",
           "model": "Gemini Live Modeli",
           "turnDetection": "Gemini Live Tur Algılama",
-          "voice": "Gemini Live Sesi"
+          "voice": "Gemini Live Sesi",
         },
         "greeting": "Greet açık bağlan",
         "grokLive": {
           "instructions": "Grok Voice Kişiliği",
           "model": "Grok Voice Modeli",
-          "voice": "Grok Voice Sesi"
+          "voice": "Grok Voice Sesi",
         },
-        "instructions": "Ses Talimatları"
-      }
+        "instructions": "Ses Talimatları",
+      },
     },
     "gateway": {
       "applyFailed": "Ağ geçidi ayarları uygulanamadı",
@@ -4968,7 +4930,7 @@ export const tr = defineLocale({
         "section": "Bilgisayarınız",
         "status": "{0} · {1}",
         "title": "Bu bilgisayarda çalıştırma",
-        "overviewDescription": "Bu bilgisayarda komut çalıştır, dosya düzenle ve uygulamalar kullan"
+        "overviewDescription": "Bu bilgisayarda komut çalıştır, dosya düzenle ve uygulamalar kullan",
       },
       "webAccess": {
         "failed": "Web erişimi değiştirilemedi",
@@ -5000,7 +4962,7 @@ export const tr = defineLocale({
           "building": "Web uygulaması derleniyor. Bu birkaç dakika sürebilir.",
           "preparing": "Web uygulaması hazırlanıyor. Derleme birkaç dakika sürebilir.",
           "registering": "Bu adres için Nous oturum açması kuruluyor.",
-          "restarting": "Web uygulamasını sunmak için ağ geçidi yeniden başlatılıyor."
+          "restarting": "Web uygulamasını sunmak için ağ geçidi yeniden başlatılıyor.",
         },
         "startTimedOut": "Ağ geçidi web uygulamasını 90 saniye içinde sunamadı.",
         "starting": "Başlıyor",
@@ -5010,7 +4972,7 @@ export const tr = defineLocale({
         "stopping": "Durduruluyor",
         "title": "Web erişimi",
         "unavailable": "Kullanılamıyor",
-        "unavailableDetail": "Ağ geçidi web uygulamasını sunamadı: {0}"
+        "unavailableDetail": "Ağ geçidi web uygulamasını sunamadı: {0}",
       },
       "webappHostDesc": "Webapp her zaman onu sunan Hermes ana bilgisayarını kullanır. Ağ geçidi değiştirmek için Hermes Cloud'a oturum açın veya kayıtlı bağlantıları yönetmek için Hermes Desktop uygulamasını kullanın.",
       "webappHostTitle": "Hermes ana bilgisayarı",
@@ -5019,8 +4981,8 @@ export const tr = defineLocale({
         "failed": "Oturum açma tamamlanamadı",
         "finish": "Bitir",
         "placeholder": "http://127.0.0.1:…/webapp/gateway-connections/oauth/callback?…",
-        "title": "Oturum açmayı bitirin"
-      }
+        "title": "Oturum açmayı bitirin",
+      },
     },
     "hudModifier": {
       "description": "Mac'te ⌘ + Option veya Windows/Linux'ta Ctrl + Alt tuşlarına dokunup bırakın; HUD her uygulamadan öne gelir. Varsayılan olarak kapalıdır; yalnızca bu cihaza uygulanır.",
@@ -5028,7 +4990,7 @@ export const tr = defineLocale({
       "permission": "Sistem Ayarları → Gizlilik ve Güvenlik → Girdi İzleme'de Hermes'e izin verin, sonra yeniden deneyin. Bu hareket tuş vuruşlarını kaydetmez veya ekranınızı yakalar.",
       "title": "HUD'u çağırmak için dokunun",
       "unavailable": "HUD hareket yardımcısı başlatılamadı veya beklenmedik şekilde durdu. Yeniden deneyin veya Hermes'i yeniden başlatın. HUD kısayolu Hermes içinde hâlâ çalışır.",
-      "unsupportedSession": "Bu masaüstü oturumu global değiştirici dokunuşlarını desteklemiyor. Linux için X11 gerekir; Wayland desteklenmiyor."
+      "unsupportedSession": "Bu masaüstü oturumu global değiştirici dokunuşlarını desteklemiyor. Linux için X11 gerekir; Wayland desteklenmiyor.",
     },
     "importConfig": "Yapılandırmayı içe aktar",
     "keys": {
@@ -5042,7 +5004,7 @@ export const tr = defineLocale({
       "empty": "Bu kategoride henüz yapılandırılmış bir şey yok.",
       "failedLoad": "API anahtarları yüklenemedi",
       "invalidKeyName": "Yalnızca harfler, rakamlar ve alt çizgiler kullanın (harf ya da alt çizgiyle başlamalıdır).",
-      "loading": "API anahtarları ve kimlik bilgileri yükleniyor..."
+      "loading": "API anahtarları ve kimlik bilgileri yükleniyor...",
     },
     "localModels": {
       "activateDoneToast": "Yeni sohbetler {0} kullanıyor.",
@@ -5132,7 +5094,7 @@ export const tr = defineLocale({
       "recommendedReason": {
         "best-quality-resident": "Tam hızda tamamen GPU'nuzda çalışan en yüksek kaliteli model. Seçimler, kaliteyi bu donanımda tahmini hızla tartar.",
         "product-default": "Bu makine için üreticisi tarafından seçilen varsayılan model.",
-        "speed-gated-quality": "Daha yüksek kaliteli bir model bu makineye sığıyor ama bellek bant genişliğinde çok yavaş yanıtlar verirdi — bu, hızlı kalan en iyi modeldir."
+        "speed-gated-quality": "Daha yüksek kaliteli bir model bu makineye sığıyor ama bellek bant genişliğinde çok yavaş yanıtlar verirdi — bu, hızlı kalan en iyi modeldir.",
       },
       "runtimeInstalled": "llama.cpp çalışma zamanı kuruldu",
       "runtimeInstalledDetail": "{0} derlemesi, {1} arka ucu. Hermes sunucuyu sizin için başlatır ve yönetir.",
@@ -5160,7 +5122,7 @@ export const tr = defineLocale({
       "updateTitle": "Motor güncellemesi var",
       "updating": "Motor güncelleniyor…",
       "useAction": "Kullan",
-      "vram": "{0} GPU belleği"
+      "vram": "{0} GPU belleği",
     },
     "managedUpdates": {
       "alreadyRunning": "Güncelleme zaten sürüyor",
@@ -5177,7 +5139,7 @@ export const tr = defineLocale({
       "title": "Yönetilen güncellemeler",
       "update": "Güncelle",
       "updated": "Güncellendi",
-      "updating": "Güncelleniyor…"
+      "updating": "Güncelleniyor…",
     },
     "mcp": {
       "allServers": "Tüm sunucular",
@@ -5215,7 +5177,7 @@ export const tr = defineLocale({
       "statusNeedsAuth": "Kimlik doğrulama gerekli",
       "statusOff": "Kapalı",
       "test": "Bağlantıyı denetle",
-      "usage30d": "{0} kullanım/30g"
+      "usage30d": "{0} kullanım/30g",
     },
     "memoryLayers": {
       "activeProvider": "Etkin bellek sağlayıcı",
@@ -5238,24 +5200,24 @@ export const tr = defineLocale({
         "missing": "kurulu değil",
         "needs_config": "kurulum gerekli",
         "ready": "hazır",
-        "unavailable": "kullanılamıyor"
+        "unavailable": "kullanılamıyor",
       },
       "statusUnavailable": "Bellek durumu kullanılamıyor",
-      "statusUnavailableDesc": "Hangi bellek sağlayıcısının etkin olduğunu veya hazır olup olmadığını okuyamadı."
+      "statusUnavailableDesc": "Hangi bellek sağlayıcısının etkin olduğunu veya hazır olup olmadığını okuyamadı.",
     },
     "modeOptions": {
       "dark": {
         "description": "Düşük parıltılı çalışma alanı",
-        "label": "Koyu"
+        "label": "Koyu",
       },
       "light": {
         "description": "Parlak masaüstü yüzeyleri",
-        "label": "Açık"
+        "label": "Açık",
       },
       "system": {
         "description": "İşletim sistemi görünümünü izle",
-        "label": "Sistem"
-      }
+        "label": "Sistem",
+      },
     },
     "model": {
       "appliesDesc": "Yeni oturumlara uygulanır. Etkin sohbeti sıcak değiştirmek için oluşturucudaki model seçiciyi kullanın.",
@@ -5369,7 +5331,7 @@ export const tr = defineLocale({
           "errors": {
             "duplicate": "Başka bir rota zaten bu adı kullanıyor",
             "required": "Gerekli",
-            "spaces": "Boşluk olmaz"
+            "spaces": "Boşluk olmaz",
           },
           "inUse": "Kullanımda",
           "inactiveModelMap": "Model rotaları her alt ajanın modelini seçer. Rota seçmeyen alt ajanlar “{0}” kullanır.",
@@ -5390,16 +5352,16 @@ export const tr = defineLocale({
           "modes": {
             "default": {
               "description": "Her alt ajan aşağıdaki alt ajan modeli üzerinde çalışır.",
-              "label": "Varsayılan"
+              "label": "Varsayılan",
             },
             "model_map": {
               "description": "Birkaç model adı verin. Ajan her alt ajan için birini seçer.",
-              "label": "Model rotaları"
+              "label": "Model rotaları",
             },
             "profile_routes": {
               "description": "Alt ajanlar profillerinizden biri olarak çalışır; kendi modeli, becerileri ve anahtarlarıyla.",
-              "label": "Profil rotaları"
-            }
+              "label": "Profil rotaları",
+            },
           },
           "nameHint": "Kısa, boşluksuz. Ajan rotaları bu adla seçer.",
           "nameLabel": "Ad",
@@ -5428,55 +5390,55 @@ export const tr = defineLocale({
           "tierNormal": "Normal",
           "tierUltrafast": "Ultra hızlı",
           "title": "Yönlendirme",
-          "useDefault": "Varsayılan'a geç"
-        }
+          "useDefault": "Varsayılan'a geç",
+        },
       },
       "tasks": {
         "approval": {
           "hint": "Akıllı otomatik onay",
-          "label": "Onay"
+          "label": "Onay",
         },
         "compression": {
           "hint": "Bağlam sıkıştırma",
-          "label": "Sıkıştırma"
+          "label": "Sıkıştırma",
         },
         "curator": {
           "hint": "Beceri kullanımı incelemesi",
-          "label": "Küratör"
+          "label": "Küratör",
         },
         "kanban_decomposer": {
           "hint": "Görev ayrıştırma",
-          "label": "Kanban parçalayıcısı"
+          "label": "Kanban parçalayıcısı",
         },
         "mcp": {
           "hint": "MCP araç yönlendirmesi",
-          "label": "MCP"
+          "label": "MCP",
         },
         "profile_describer": {
           "hint": "Otomatik profil açıklamaları",
-          "label": "Profil betimleyicisi"
+          "label": "Profil betimleyicisi",
         },
         "review": {
           "hint": "/review inceleyici alt ajanı",
-          "label": "İnceleme"
+          "label": "İnceleme",
         },
         "title_generation": {
           "hint": "Oturum başlıkları",
-          "label": "Başlık üretimi"
+          "label": "Başlık üretimi",
         },
         "triage_specifier": {
           "hint": "Kanban spesifikasyonu geliştirme",
-          "label": "Triyaj belirleyicisi"
+          "label": "Triyaj belirleyicisi",
         },
         "vision": {
           "hint": "Görüntü analizi",
-          "label": "Görü"
+          "label": "Görü",
         },
         "voice_chat": {
           "hint": "Sözlü ses modu yanıtları",
-          "label": "Sesli sohbet"
-        }
-      }
+          "label": "Sesli sohbet",
+        },
+      },
     },
     "nav": {
       "about": "Hakkında",
@@ -5501,7 +5463,7 @@ export const tr = defineLocale({
       "sessions": "Oturumlar",
       "system": "Sistem",
       "usage": "Kullanım",
-      "vault": "Parolalar ve Girişler"
+      "vault": "Parolalar ve Girişler",
     },
     "notifications": {
       "browserPermission": {
@@ -5511,9 +5473,9 @@ export const tr = defineLocale({
           "denied": "Bu tarayıcının site ayarlarında engellendi. Sekme başlığı hâlâ yanıp söner.",
           "granted": "İzin verildi. Bu sekme arka plandayken uyarılar gösterilir; sekme başlığı da yanıp söner.",
           "insecure": "HTTPS gerekir, örneğin Tailscale serve. Düz HTTP'de sekme başlığı hâlâ yanıp söner.",
-          "unsupported": "Bu tarayıcı bildirim gösteremez. Sekme başlığı hâlâ yanıp söner."
+          "unsupported": "Bu tarayıcı bildirim gösteremez. Sekme başlığı hâlâ yanıp söner.",
         },
-        "title": "Tarayıcı bildirimleri"
+        "title": "Tarayıcı bildirimleri",
       },
       "completionSoundDesc": "Bir ajan turu bittiğinde çalar. Bir ön ayar seçin ve burada önizleyin.",
       "completionSoundPreview": "Önizle",
@@ -5525,36 +5487,36 @@ export const tr = defineLocale({
       "kinds": {
         "approval": {
           "description": "Bir komut onaylamanızı ya da reddetmenizi bekliyor.",
-          "label": "Onay gerekiyor"
+          "label": "Onay gerekiyor",
         },
         "backgroundDone": {
           "description": "Arka plana alınan bir terminal komutu tamamlandı.",
-          "label": "Arka plan görevi bitti"
+          "label": "Arka plan görevi bitti",
         },
         "credits": {
           "description": "Kredi erişimi duraklatıldı ya da geri yüklendi.",
-          "label": "Kredi uyarıları"
+          "label": "Kredi uyarıları",
         },
         "inbox": {
           "description": "Zamanlanmış bir iş bitti ve sonucu Gelen Kutusu'nda.",
-          "label": "Zamanlanmış iş sonuçları"
+          "label": "Zamanlanmış iş sonuçları",
         },
         "input": {
           "description": "Hermes bir soru sordu ya da bir parola ya da gizli bilgi gerekiyor.",
-          "label": "Girdi gerekli"
+          "label": "Girdi gerekli",
         },
         "plugin": {
           "description": "Bir masaüstü eklentisi Hermes arka plandayken bildirim gönderdi.",
-          "label": "Eklenti bildirimleri"
+          "label": "Eklenti bildirimleri",
         },
         "turnDone": {
           "description": "Hermes arka plandayken bir tur bitti.",
-          "label": "Yanıt hazır"
+          "label": "Yanıt hazır",
         },
         "turnError": {
           "description": "Arka plan turlarındaki hatalar.",
-          "label": "Tur başarısız"
-        }
+          "label": "Tur başarısız",
+        },
       },
       "muteSoundsDesc": "Otomatik tamamlama, uyandırma sözcüğü ve düşünme işaretlerini, dokunsal geri bildirimi ve işletim sistemi bildirim seslerini sessize alır. Ses önizlemeleri ve sözlü yanıtlar etkilenmez.",
       "muteSoundsTitle": "Arayüz seslerini sessize al",
@@ -5565,7 +5527,7 @@ export const tr = defineLocale({
         "unsupported": "Telefon bildirimleri bu arka uçtaki etkinlikten etkilenmez.",
         "watchingComputer": "Bu pencerede bir konuşma açıkken Hermes'e bu bilgisayarı en son ne zaman kullandığınız söylenir. Son giriş {0} önce.",
         "watchingWindow": "Bu pencerede bir konuşma açıkken Hermes'e bu pencereyi en son ne zaman kullandığınız söylenir. Son giriş {0} önce.",
-        "watchingWindowNoInput": "Bu pencerede bir konuşma açıkken Hermes'e bu pencereyi en son ne zaman kullandığınız söylenir. Henüz giriş görülmedi."
+        "watchingWindowNoInput": "Bu pencerede bir konuşma açıkken Hermes'e bu pencereyi en son ne zaman kullandığınız söylenir. Henüz giriş görülmedi.",
       },
       "test": "Deneme bildirimi gönder",
       "testBody": "Bildirimler çalışıyor.",
@@ -5574,7 +5536,7 @@ export const tr = defineLocale({
       "testUnsupported": "Bu sistem yerel bildirimleri desteklemiyor.",
       "title": "Bildirimler",
       "completionSoundVolumeDesc": "Tur sonu tamamlama sesinin ne kadar yüksek sesle çalındığını ayarlar.",
-      "completionSoundVolumeTitle": "Tamamlama sesi ses düzeyi"
+      "completionSoundVolumeTitle": "Tamamlama sesi ses düzeyi",
     },
     "personalities": {
       "cancel": "İptal et",
@@ -5594,7 +5556,7 @@ export const tr = defineLocale({
         "nameInvalid": "Tek sözcük kullanın: harfler, rakamlar, - ya da _.",
         "nameRequired": "Bir ad girin.",
         "nameTaken": "Bu adda bir kişilik zaten var.",
-        "promptRequired": "Bir sistem isteği girin."
+        "promptRequired": "Bir sistem isteği girin.",
       },
       "name": "Ad",
       "nameHint": "Tek sözcük: harfler, rakamlar, - ya da _. Her sohbette /personality ile geçin.",
@@ -5602,7 +5564,7 @@ export const tr = defineLocale({
       "optional": "istek üzerine",
       "save": "Kaydet",
       "systemPrompt": "Sistem isteği",
-      "systemPromptPlaceholder": "Hermes'in nasıl konuşması ve davranması gerektiğini açıklayın."
+      "systemPromptPlaceholder": "Hermes'in nasıl konuşması ve davranması gerektiğini açıklayın.",
     },
     "pluginPages": {
       "agentSettings": "Ajan ayarları",
@@ -5610,7 +5572,7 @@ export const tr = defineLocale({
       "empty": "Henüz hiçbir eklentinin ayarı yok.",
       "manage": "Eklentileri yönet",
       "missing": "Bu eklentinin ayar sayfası yok. Devre dışı veya kaldırılmış olabilir.",
-      "pageCount": "{0} sayfa"
+      "pageCount": "{0} sayfa",
     },
     "plugins": {
       "failed": "başarısız",
@@ -5673,21 +5635,21 @@ export const tr = defineLocale({
         "verified": "Doğrulanmış",
         "versionLabel": "Sürüm",
         "viewPluginFiles": "Eklenti dosyalarını gör",
-        "viewRepository": "Depoyu gör"
+        "viewRepository": "Depoyu gör",
       },
       "kinds": {
         "bundled": "paketli",
         "disk": "diskte",
-        "runtime": "çalışma zamanı"
+        "runtime": "çalışma zamanı",
       },
       "openFolder": "Masaüstü eklentileri klasörünü aç",
       "rescan": "Yeniden tara",
       "reveal": "Dosya yöneticisinde göster",
-      "title": "Masaüstü eklentileri"
+      "title": "Masaüstü eklentileri",
     },
     "profileScope": {
       "appliesTo": "Şununa uygulanır:",
-      "editsProfile": "Bu sayfadaki değişiklikler “{0}” profiline uygulanır."
+      "editsProfile": "Bu sayfadaki değişiklikler “{0}” profiline uygulanır.",
     },
     "providers": {
       "collapse": "Daralt",
@@ -5704,7 +5666,7 @@ export const tr = defineLocale({
       "loading": "Sağlayıcılar yükleniyor...",
       "localEndpoint": {
         "description": "Hermes'i herhangi bir OpenAI uyumlu uç noktaya (Zyphra, vLLM, llama.cpp, Ollama, vb.) yönlendirin.",
-        "title": "Yerel / özel uç nokta"
+        "title": "Yerel / özel uç nokta",
       },
       "manageConnections": "Bağlı uygulamaları yönet",
       "noKeysMatch": "Aramanızla eşleşen sağlayıcı yok.",
@@ -5722,7 +5684,7 @@ export const tr = defineLocale({
       "revokeFailedTitle": "Yerel kimlik bilgileri kaldırıldı — uzaktan iptal başarısız oldu",
       "searchKeys": "Sağlayıcılarda ara…",
       "signOutConfirm": "Bu hesaba oturum açmış diğer cihazlar bağlı kalır.",
-      "signOutLocal": "Bu cihazda oturumu kapat"
+      "signOutLocal": "Bu cihazda oturumu kapat",
     },
     "quickEntry": {
       "active": "Kısayol etkin.",
@@ -5753,7 +5715,7 @@ export const tr = defineLocale({
       "windowSearch": "Pencereyi adıyla bul",
       "windowX11FrameUnavailable": "X11 pencere çerçevelerini doğrulayamıyorum. Her pencereye kendi çerçevesini veren bir pencere yöneticisi kullanın veya yalnızca metin gönderin.",
       "windowX11Unavailable": "Pencereleri listeleyemiyorum. X11 veya XWayland çalışıyor ve xprop ile xwininfo kurulu olup olmadığını kontrol edin.",
-      "wrongChat": "İstem başka bir sohbete ulaşmış olabilir. Yeniden göndermeden önce kontrol edin."
+      "wrongChat": "İstem başka bir sohbete ulaşmış olabilir. Yeniden göndermeden önce kontrol edin.",
     },
     "resetConfirm": "Tüm ayarlar Hermes varsayılanlarına sıfırlansın mı?",
     "resetFailed": "Sıfırlama başarısız",
@@ -5776,7 +5738,7 @@ export const tr = defineLocale({
       "screenPermission": "Ekran Kaydı izni, Hermes'in bu kısayolu kullandığınızda öndeki uygulama penceresini yakalamasını sağlar. Sistem Ayarları → Gizlilik ve Güvenlik → Ekran Kaydı'da Hermes'e izin verin, sonra buraya dönüp yeniden deneyin. macOS sorarsa Hermes'i yeniden başlatın.",
       "starting": "Kısayol dinleyicisi başlatılıyor. Henüz hazır değil.",
       "statusTitle": "Ekran görüntüsü kısayolu durumu",
-      "unavailable": "Ekran görüntüsü kısayolu kullanılamıyor. Yeniden deneyin veya kapatın."
+      "unavailable": "Ekran görüntüsü kısayolu kullanılamıyor. Yeniden deneyin veya kapatın.",
     },
     "search": {
       "advancedPlaceholder": "Gelişmişte ara…",
@@ -5787,7 +5749,7 @@ export const tr = defineLocale({
       "noResults": "“{0}” ile eşleşen ayar yok",
       "pill": "Ara",
       "placeholder": "Tüm ayarlarda ara…",
-      "searchAll": "Tüm ayarlarda ara"
+      "searchAll": "Tüm ayarlarda ara",
     },
     "searchPlaceholder": {
       "about": "Hermes Desktop Hakkında",
@@ -5795,7 +5757,7 @@ export const tr = defineLocale({
       "gateway": "Ağ geçidi bağlantısı...",
       "keys": "API anahtarlarında ara...",
       "mcp": "MCP sunucularında ara...",
-      "sessions": "Arşivlenmiş oturumlarda ara..."
+      "sessions": "Arşivlenmiş oturumlarda ara...",
     },
     "sections": {
       "advanced": "Gelişmiş",
@@ -5805,7 +5767,7 @@ export const tr = defineLocale({
       "model": "Model",
       "safety": "Güvenlik",
       "voice": "Ses",
-      "workspace": "Çalışma alanı"
+      "workspace": "Çalışma alanı",
     },
     "sessions": {
       "archivedIntro": "Arşivlenmiş sohbetler kenar çubuğundan gizlenir ama tüm mesajlarını saklar. Arşivlemek için kenar çubuğunda bir sohbete Alt/⌥+Shift+tık yapın.",
@@ -5835,7 +5797,7 @@ export const tr = defineLocale({
       "restored": "Geri yüklendi",
       "unarchive": "Arşivden çıkar",
       "unarchiveFailed": "Arşivden çıkarma başarısız",
-      "updateDirFailed": "Varsayılan dizin güncellenemedi"
+      "updateDirFailed": "Varsayılan dizin güncellenemedi",
     },
     "subpages": {
       "advancedDelegation": "Alt ajanlar",
@@ -5886,7 +5848,7 @@ export const tr = defineLocale({
       "voiceTranscription": "Konuşmayı metne çevirme",
       "workspaceFiles": "Dosyalar ve yürütme",
       "workspaceProjects": "Projeler ve keşif",
-      "workspaceShell": "Kabuk ortamı"
+      "workspaceShell": "Kabuk ortamı",
     },
     "toolsets": {
       "activeBackend": "Etkin",
@@ -5907,7 +5869,7 @@ export const tr = defineLocale({
           "dontShowAgain": "Bir daha gösterme",
           "enable": "Profilimi kullan",
           "notNow": "Şimdi değil",
-          "title": "Sitelerinizde oturum açık kalin"
+          "title": "Sitelerinizde oturum açık kalin",
         },
         "reimportSignins": "Oturum açmalarını yeniden içe aktar",
         "signinsFailed": "Oturum açmalar uygulama içi tarayıcıya içe aktarılamadı",
@@ -5915,7 +5877,7 @@ export const tr = defineLocale({
         "signinsImportedTitle": "Uygulama içi tarayıcı oturum açmaları",
         "signinsRemote": "Bu arka uç başka bir makinede çalışıyor; bu nedenle tarayıcı profili uygulama içi tarayıcıya aktarılmaz.",
         "unavailable": "Kullanılamaz: Hermes'i çalıştıran makinenin varsayılan tarayıcısı olarak Chrome, Edge, Brave ya da Chromium ayarlanmamış; kopyalanacak profil yok. Bulut ajanlarında hiç yoktur.",
-        "unavailableNoProfile": "Henüz kullanılamaz: Hermes'i çalıştıran makinenin varsayılan tarayıcısı hiç açılmamış; kopyalanacak profili yok. Bir tane oluşturmak için bir kez açın, sonra geri dönün."
+        "unavailableNoProfile": "Henüz kullanılamaz: Hermes'i çalıştıran makinenin varsayılan tarayıcısı hiç açılmamış; kopyalanacak profili yok. Bir tane oluşturmak için bir kez açın, sonra geri dönün.",
       },
       "failedLoad": "Araç yapılandırması yüklenemedi",
       "failedRemove": "{0} kaldırılamadı",
@@ -5991,7 +5953,7 @@ export const tr = defineLocale({
         "unavailable": "Kullanılamıyor",
         "unavailableMessage": "Hermes şu anda kabuk komutlarını çalıştıramıyor: {0} hazır değil. Yerel'e geçin ya da {0} kurmayı bitirip yeniden deneyin.",
         "unavailableTitle": "Terminal komutları kullanılamıyor",
-        "useLocal": "Yerel'i kullan"
+        "useLocal": "Yerel'i kullan",
       },
       "useBackend": "Bu arka ucu kullan",
       "webCapabilitySelectedMessage": "{0} artık web {1} işliyor.",
@@ -6004,7 +5966,7 @@ export const tr = defineLocale({
       "webUsedForSearch": "Arama arka ucu",
       "oauthAuthDoneMessage": "Giriş tamamlandı. Bu arka uç kullanıma hazır.",
       "oauthAuthDoneTitle": "{0} bağlandı",
-      "oauthAuthFailed": "{0} girişi tamamlanmadı"
+      "oauthAuthFailed": "{0} girişi tamamlanmadı",
     },
     "uninstallSection": {
       "appLabel": "Uygulama:",
@@ -6021,22 +5983,22 @@ export const tr = defineLocale({
         "full": {
           "consequence": "HER ŞEY — Sohbet Arayüzü, Hermes ajanı ve tüm yapılandırmanız, sohbetleriniz, gizli bilgileriniz ve günlükleriniz",
           "description": "Uygulamayı, ajanı ve tüm kullanıcı verilerini kaldırın — yapılandırma, sohbetler, zamanlanmış işler, gizli bilgiler, günlükler.",
-          "title": "Her şeyi kaldır"
+          "title": "Her şeyi kaldır",
         },
         "gui": {
           "consequence": "masaüstü Sohbet Arayüzü (bu uygulama ve verileri)",
           "description": "Bu masaüstü uygulamasını kaldırın. Hermes ajanı, yapılandırmanız ve sohbetleriniz hep kalır.",
-          "title": "Yalnızca Sohbet Arayüzünü kaldır"
+          "title": "Yalnızca Sohbet Arayüzünü kaldır",
         },
         "lite": {
           "consequence": "Sohbet Arayüzü ve Hermes ajanı (yapılandırma, sohbetler ve gizli bilgiler saklanır)",
           "description": "Uygulamayı ve Hermes ajanını kaldırın ama gelecekteki bir yeniden kurulum için yapılandırmayı, sohbetleri ve gizli bilgileri saklayın.",
-          "title": "Arayüzü + ajanı kaldır, verilerimi tut"
-        }
+          "title": "Arayüzü + ajanı kaldır, verilerimi tut",
+        },
       },
       "uninstallHermes": "Hermes'i kaldır",
       "uninstalling": "Kaldırılıyor…",
-      "yesUninstall": "Evet, kaldır"
+      "yesUninstall": "Evet, kaldır",
     },
     "vault": {
       "add": "Ekle",
@@ -6074,14 +6036,14 @@ export const tr = defineLocale({
       "identifierTypes": {
         "email": "E-posta",
         "phone": "Telefon",
-        "username": "Kullanıcı adı"
+        "username": "Kullanıcı adı",
       },
       "keepSecretPlaceholder": "Korumak için boş bırakın",
       "kindField": "Tür",
       "kinds": {
         "address": "Adres",
         "login": "Giriş",
-        "payment": "Ödeme kartı"
+        "payment": "Ödeme kartı",
       },
       "labelField": "Etiket",
       "labelPlaceholder": "örn. GitHub iş hesabı",
@@ -6117,14 +6079,14 @@ export const tr = defineLocale({
         "unlockTitle": "{0} kilidini aç",
         "unlocked": "{0} bu oturum için açıldı.",
         "unlockedDesc": "Bu oturum için açıldı. 30 dakika boşta kalınca ya da Hermes kapanınca otomatik kilitlenir.",
-        "unlocking": "Kilit açılıyor…"
+        "unlocking": "Kilit açılıyor…",
       },
       "stateField": "Eyalet / bölge",
       "title": "Parolalar ve Girişler",
       "twoFactorBadge": "2FA otomatik",
       "updated": "Kayıtlı öğe güncellendi",
-      "editOutdated": "Bu öğe değişti. En son sürümü düzenlemek için kapatıp yeniden açın."
-    }
+      "editOutdated": "Bu öğe değişti. En son sürümü düzenlemek için kapatıp yeniden açın.",
+    },
   },
   "sharedMetrics": {
     "collectedActivity": "Oturumlar: süre, sonuç, hata türü, günlük aktif süre",
@@ -6147,12 +6109,12 @@ export const tr = defineLocale({
     "stripBody": "Yalnızca sayımlar. Mesajlarınız veya dosyalarınız asla gönderilmez.",
     "stripChoices": {
       "off": "Hayır, teşekkürler",
-      "share": "Nous ile paylaş"
+      "share": "Nous ile paylaş",
     },
     "stripDetails": "Ayrıntılar",
     "stripReaskBody": "Bir kez daha soruyoruz: önceki bir sürüm, bunu göremeden önce “Hayır, teşekkürler” kaydedebilirdi.",
     "unavailable": "Bu ayarı değiştirmek için Hermes arka ucunu güncelleyin.",
-    "whatIsCollected": "Neler sayılır"
+    "whatIsCollected": "Neler sayılır",
   },
   "shell": {
     "appControls": "Uygulama denetimleri",
@@ -6168,7 +6130,7 @@ export const tr = defineLocale({
       "smartDescription": "Eylemleri otomatik değerlendir ve gerektiğinde sor",
       "title": "Onay modu",
       "unread": "Bilinmiyor",
-      "unreadDescription": "Bu ajan şu anda bağlı değil, bu yüzden onay modu henüz okunamıyor."
+      "unreadDescription": "Bu ajan şu anda bağlı değil, bu yüzden onay modu henüz okunamıyor.",
     },
     "gatewayMenu": {
       "address": "Adres",
@@ -6202,7 +6164,7 @@ export const tr = defineLocale({
       "troubleshootConnection": "Bağlantı sorununu gider",
       "viewActivity": "Etkinliği görüntüle",
       "viewAllLogs": "Tüm günlükleri gör →",
-      "cloudMachine": "Hermes Bulut Makinesi"
+      "cloudMachine": "Hermes Bulut Makinesi",
     },
     "modelMenu": {
       "addFavorite": "Favorilere ekle",
@@ -6219,7 +6181,7 @@ export const tr = defineLocale({
       "localSetup": {
         "action": "Kur",
         "text": "{0} bu makineye sığıyor · {1} indirme",
-        "title": "Yerelde çalıştır · ücretsiz, özel"
+        "title": "Yerelde çalıştır · ücretsiz, özel",
       },
       "modelLimitedTip": "Bu model kendi sınırına ulaştı ve {0} sıfırlanıyor. Buradaki diğer modeller hâlâ çalışır.",
       "modelResets": "{0} sıfırlar",
@@ -6244,7 +6206,7 @@ export const tr = defineLocale({
       "sessionExpiredDetail": "Oturumun süresi doldu. Devam etmek için yeniden bağlanın.",
       "signInExpired": "Giriş süresi doldu",
       "usageLastKnown": "%{0} kaldı ({1})",
-      "usageUnavailable": "Kullanım geçici olarak kullanılamıyor"
+      "usageUnavailable": "Kullanım geçici olarak kullanılamıyor",
     },
     "modelOptions": {
       "daybreak": "Daybreak",
@@ -6267,7 +6229,7 @@ export const tr = defineLocale({
       "updateFailed": "Model seçeneği güncellenemedi",
       "useStandardSpeed": "Standart hızı kullan",
       "xhigh": "Çok yüksek",
-      "persistent": "Kalıcı"
+      "persistent": "Kalıcı",
     },
     "paneControls": "Panel denetimleri",
     "statusbar": {
@@ -6299,7 +6261,7 @@ export const tr = defineLocale({
           "skills": "Beceriler",
           "subagent_definitions": "Alt ajan tanımları",
           "system_prompt": "Sistem istemi",
-          "tool_definitions": "Araç tanımları"
+          "tool_definitions": "Araç tanımları",
         },
         "compact": {
           "action": "Konuşmayı sıkıştır",
@@ -6308,7 +6270,7 @@ export const tr = defineLocale({
           "hint": "Yer açmak için eski bağlamı özetleyin. Aynı konuşmada devam edin.",
           "question": "Bu sohbet bir özete sıkıştırılsın mı?",
           "questionNamed": "“{0}” bir özete sıkıştırılsın mı?",
-          "working": "Sıkıştırılıyor…"
+          "working": "Sıkıştırılıyor…",
         },
         "empty": "Henüz bağlam verisi yok",
         "loading": "Döküm yükleniyor…",
@@ -6323,8 +6285,8 @@ export const tr = defineLocale({
           "throttled": "Kullanım okumaları hız sınırına ulaştı (bir sonraki denemede {0})",
           "title": "Plan ötesi hakkı",
           "unavailable": "Kullanım şu anda kullanılamıyor",
-          "used": "%{0} kullanıldı"
-        }
+          "used": "%{0} kullanıldı",
+        },
       },
       "cron": "Cron",
       "customizeTitle": "Durum çubuğunda göster",
@@ -6376,7 +6338,7 @@ export const tr = defineLocale({
         "ram": "RAM",
         "title": "Sistem Kaynakları",
         "toggle": "Sistem kaynakları",
-        "unifiedNote": "Birleşik bellek — GPU ve sistem bu havuzu paylaşır."
+        "unifiedNote": "Birleşik bellek — GPU ve sistem bu havuzu paylaşır.",
       },
       "toggleApprovalMode": "Onaylar",
       "toggleBackendVersion": "Arka uç sürümü",
@@ -6400,9 +6362,9 @@ export const tr = defineLocale({
       "webhooks": "Webhooks",
       "yoloOff": "YOLO kapalı. Shift+tık global olarak değiştirir.",
       "yoloOn": "YOLO açık — tehlikeli komutlar otomatik onaylanıyor. Shift+tık global olarak değiştirir.",
-      "moreProjects": "Daha fazla proje"
+      "moreProjects": "Daha fazla proje",
     },
-    "windowControls": "Pencere denetimleri"
+    "windowControls": "Pencere denetimleri",
   },
   "sidebar": {
     "allPinned": "Buradaki her şey sabitlenmiş. Son çalıştıklarda göstermek için bir sohbetin sabitlemesini kaldırın.",
@@ -6413,7 +6375,7 @@ export const tr = defineLocale({
       "thisMonth": "Bu ay, daha önce",
       "thisWeek": "Bu hafta, daha önce",
       "today": "Bugün, daha önce",
-      "yesterday": "Dün"
+      "yesterday": "Dün",
     },
     "files": "Dosyalar",
     "filter": {
@@ -6448,7 +6410,7 @@ export const tr = defineLocale({
       "working": "Çalışıyor",
       "hideMessagingChats": "Mesajlaşma sohbetlerini gizle",
       "messagingChatsHidden": "Mesajlaşma sohbetleri gizli",
-      "source": "Kaynak"
+      "source": "Kaynak",
     },
     "gatewayGroups": {
       "actions": "Grup eylemleri",
@@ -6459,7 +6421,7 @@ export const tr = defineLocale({
       "moveUp": "Yukarı taşı",
       "rename": "Grubu yeniden adlandır",
       "reorder": "Grubu yeniden sırala",
-      "resetName": "Adı sıfırla"
+      "resetName": "Adı sıfırla",
     },
     "groupAriaGrouped": "Oturumları tek liste olarak göster",
     "groupAriaUngrouped": "Oturumları çalışma alanına göre grupla",
@@ -6478,7 +6440,7 @@ export const tr = defineLocale({
       "cron": "Zamanlanmış işler",
       "inbox": "Gelen Kutusu",
       "messaging": "Mesajlaşma",
-      "new-session": "Yeni oturum"
+      "new-session": "Yeni oturum",
     },
     "newSessionIn": "{0} içinde yeni oturum",
     "noFilterMatches": "Bu filtrelerle eşleşen oturum yok",
@@ -6574,7 +6536,7 @@ export const tr = defineLocale({
       "lowDiskNeeded": "Gerekli",
       "lowDiskRepo": "Depo",
       "lowDiskTitle": "Yeni bir worktree için yeterli disk alanı yok",
-      "menuClearActive": "temizle active"
+      "menuClearActive": "temizle active",
     },
     "results": "Sonuçlar",
     "review": "İnceleme",
@@ -6643,7 +6605,7 @@ export const tr = defineLocale({
       "unreadFailed": "Okunmamış durumu güncellenemedi",
       "untitledChat": "Sohbet {0}",
       "untitledPlaceholder": "Adsız oturum",
-      "waitingForAnswer": "Yanıtınız bekleniyor"
+      "waitingForAnswer": "Yanıtınız bekleniyor",
     },
     "searchAria": "Oturumlarda ara",
     "searchPlaceholder": "Oturumlarda ara…",
@@ -6654,19 +6616,19 @@ export const tr = defineLocale({
     "showSessions": "Oturumları göster",
     "statusDivider": {
       "done": "Bitti",
-      "working": "Çalışıyor"
+      "working": "Çalışıyor",
     },
     "storageCorrupt": {
       "action": "Bu profilde Hermes'ten çıkın, sonra dosyayı değiştirmeden inceleyin veya bir anlık görüntüyü geri yükleyin:",
       "body": "Hermes, {0} için oturum geçmişinin tamamını okuyamıyor. Bu listede eksik sohbetler silinmemiştir; saklandıkları dosya bozuk.",
       "guide": "Kurtarma kılavuzu",
-      "title": "Oturum veritabanı bozuk"
+      "title": "Oturum veritabanı bozuk",
     },
     "terminal": "Terminal",
     "toolCallCount": "{0} araç çağrısı",
     "hidePinnedDetails": "Profili ve ağ geçidini gizle",
     "resizePinned": "Sabitleri yeniden boyutlandır (çift tıkla sıfırla)",
-    "showPinnedDetails": "Profili ve ağ geçidini göster"
+    "showPinnedDetails": "Profili ve ağ geçidini göster",
   },
   "simplifiedAgents": {
     "agents": "Ajanlar",
@@ -6681,7 +6643,7 @@ export const tr = defineLocale({
       "missing_features": "İhtiyacım olan bir özellik eksikti",
       "other": "Başka bir neden",
       "performance": "Yavaş veya hatalıydı",
-      "prefer_classic": "Klasik arayüzü tercih ediyorum"
+      "prefer_classic": "Klasik arayüzü tercih ediyorum",
     },
     "feedbackThanks": "Geri bildiriminiz için teşekkürler.",
     "feedbackTitle": "Neden geri dönüyorsunuz? (isteğe bağlı)",
@@ -6697,7 +6659,7 @@ export const tr = defineLocale({
     "showPanel": "Paneli göster",
     "switchBackToClassic": "Klasiğe dön",
     "title": "Yeniden tasarlanan arayüz",
-    "clearSearchToCollapse": "Sohbetleri daraltmak için aramayı temizleyin"
+    "clearSearchToCollapse": "Sohbetleri daraltmak için aramayı temizleyin",
   },
   "skillDeepLink": {
     "destinationChanged": "Hedef değişti. Bu iletişim kutusunu kapatıp kurulum bağlantısını tekrar açın.",
@@ -6708,7 +6670,7 @@ export const tr = defineLocale({
     "installed": "Kuruldu",
     "installing": "Kuruluyor…",
     "source": "Kaynak",
-    "thisComputer": "Bu bilgisayar"
+    "thisComputer": "Bu bilgisayar",
   },
   "skills": {
     "agentScopeHint": "Değişiklikler yalnızca bu araca uygulanır. Var olan konuşmalar şimdiki araçlarını korur.",
@@ -6768,7 +6730,7 @@ export const tr = defineLocale({
       "trust": {
         "builtin": "yerleşik",
         "community": "topluluk",
-        "trusted": "güvenilir"
+        "trusted": "güvenilir",
       },
       "uninstall": "Kaldır",
       "uninstallStarted": "{0} kaldırılıyor...",
@@ -6779,7 +6741,7 @@ export const tr = defineLocale({
       "verdictCaution": "Dikkat",
       "verdictDangerous": "Tehlikeli",
       "verdictSafe": "Güvenli",
-      "viewScan": "Taramayı görüntüle"
+      "viewScan": "Taramayı görüntüle",
     },
     "inventoryScopeHint": "Kurulumlar seçili ajana ve makineye kapsamlanır. Ajana özgü araç etkinleştirmeleri ve geçersiz kılmalar Ajan ayarlarında durur. Barındırılan bağlayıcı hesapları, aynı Nous hesabını kullanan ajanlar tarafından paylaşılır.",
     "loading": "Yetenekler yükleniyor...",
@@ -6830,7 +6792,7 @@ export const tr = defineLocale({
         "revokeFailed": "{0} için klasör erişimi geri alınamadı",
         "revokeLabel": "{0} erişimini geri al",
         "revoked": "{0} artık {1} kullanamaz.",
-        "title": "Klasör erişimi"
+        "title": "Klasör erişimi",
       },
       "halfAgent": "Ajan",
       "halfAgentIn": "{0} içindeki ajan",
@@ -6872,7 +6834,7 @@ export const tr = defineLocale({
         "no_interactive_session": "etkileşimli oturum yok",
         "unknown": "durum bilinmiyor",
         "unsupported_gpu": "GPU desteklenmiyor",
-        "version_too_old": "sürüm çok eski"
+        "version_too_old": "sürüm çok eski",
       },
       "settingsForm": {
         "optional": "(isteğe bağlı)",
@@ -6881,7 +6843,7 @@ export const tr = defineLocale({
         "saveFailed": "{0} ayarları kaydedilemedi",
         "saved": "{0} ayarları kaydedildi.",
         "secretSet": "•••••••• (ayarlı)",
-        "secretStoredAs": "Profilin .env dosyasında {0} olarak saklanır, asla config.yaml'de değil; geçerli değeri korumak için boş bırakın."
+        "secretStoredAs": "Profilin .env dosyasında {0} olarak saklanır, asla config.yaml'de değil; geçerli değeri korumak için boş bırakın.",
       },
       "settingsToggle": "Ayarlar: {0}",
       "toggleFailed": "{0} değiştirilemedi",
@@ -6927,14 +6889,14 @@ export const tr = defineLocale({
       "pinInspectionMismatch": "Commit {0} incelenmedi. Kurmadan önce incelemeyi tekrar deneyin.",
       "pluginOptions": "Eklenti seçenekleri",
       "reloadLocalPlugins": "Yerel eklentileri yeniden yükle",
-      "reloadLocalPluginsHint": "Re-okunur manual edits from disk",
+      "reloadLocalPluginsHint": "Diskteki manuel düzenlemeleri yeniden oku",
       "updatesSection": "Güncellemeler",
-      "useDesktopHalfInApp": "Uygulamada {0} kullan"
+      "useDesktopHalfInApp": "Uygulamada {0} kullan",
     },
     "provenance": {
       "agent": "Öğrenildi",
       "bundled": "Yerleşik",
-      "hub": "Hub"
+      "hub": "Hub",
     },
     "refresh": "Becerileri yenile",
     "refreshing": "Beceriler yenileniyor",
@@ -6964,7 +6926,7 @@ export const tr = defineLocale({
     "unlockedHint": "Ajanın bu beceriyi değiştirmesini durdurmak için kilitleyin. Siz yine de kendiniz düzenleyebilirsiniz.",
     "usageCount": "{0}× kullanıldı",
     "visionModelHint": "Görüntü, yardımcı model yapılandırmanızı kullanır — görüntüye uygun model orada seçilir, burada sağlayıcı bazında değil.",
-    "visionModelLink": "Ayarlar → Modeller'de görüntü modelini seçin"
+    "visionModelLink": "Ayarlar → Modeller'de görüntü modelini seçin",
   },
   "starmap": {
     "close": "Bellek grafiğini kapat",
@@ -6991,7 +6953,7 @@ export const tr = defineLocale({
     "shareTitle": "Haritayı içe / dışa aktar",
     "subtitle": "{1} kategoride {0} beceri",
     "title": "Bellek Grafiği",
-    "viewGraph": "Grafik"
+    "viewGraph": "Grafik",
   },
   "statusStack": {
     "agents": "Ajanlar",
@@ -7047,7 +7009,7 @@ export const tr = defineLocale({
       "viewAsTree": "Ağaç olarak gör",
       "worktrees": "Çalışma ağaçları",
       "pinnedTo": "{0} yapışık",
-      "pinnedToOtherChat": "Başka bir sohbete yapışık"
+      "pinnedToOtherChat": "Başka bir sohbete yapışık",
     },
     "control": {
       "actionFailed": "Eylem başarısız: {0}",
@@ -7140,7 +7102,7 @@ export const tr = defineLocale({
       "continueGoal": "{0} turu daha devam et",
       "dismissGoal": "kapat goal",
       "goalIdleDays": "boşta {0} gün",
-      "goalIdleHours": "boşta {0} saat"
+      "goalIdleHours": "boşta {0} saat",
     },
     "dismiss": "Kapat",
     "exit": "{0} çık",
@@ -7158,53 +7120,53 @@ export const tr = defineLocale({
     "subagents": "{0} Alt ajan",
     "tasksRunning": "{0} görev çalışıyor",
     "todos": "Görevler {0}/{1}",
-    "goalNeedsYou": "Hedef sizi bekliyor"
+    "goalNeedsYou": "Hedef sizi bekliyor",
   },
   "tips": {
     "close": "Bu ipucunu bir daha gösterme",
     "items": {
       "artifacts": {
         "text": "Her oturumdan görüntüler, dosyalar ve bağlantılar, tek bir yerde dizinlenir.",
-        "title": "Hermes'in yaptığı her şey"
+        "title": "Hermes'in yaptığı her şey",
       },
       "command-palette": {
         "text": "Oturumlar, ayarlar, beceriler ve komutların hepsi palete yanıt verir.",
-        "title": "Her şey için tek kutu"
+        "title": "Her şey için tek kutu",
       },
       "composer-mentions": {
         "text": "Bir dosyayı sohbete dahil etmek için @, bir komut çalıştırmak için / yazın.",
-        "title": "Ekleyin ve komut verin"
+        "title": "Ekleyin ve komut verin",
       },
       "cron": {
         "text": "Bir istemi saatlik, gecelik veya bir cron ifadesiyle zamanlayın.",
-        "title": "Kendini çalışan işler"
+        "title": "Kendini çalışan işler",
       },
       "local-runtime-update": {
         "action": "Şimdi güncelle",
         "text": "Yerel modellerinizi çalıştıran motoru güncelleyin. Etkin yerel istekler kesintiye uğrayabilir.",
-        "title": "Yerel motor güncellemesi mevcut"
+        "title": "Yerel motor güncellemesi mevcut",
       },
       "messaging": {
         "text": "Telegram, Discord, Slack ve daha fazlasını bağlayın — aynı ajan, aynı bellek.",
-        "title": "Hermes masanızdan uzağınızda"
+        "title": "Hermes masanızdan uzağınızda",
       },
       "new-session": {
         "text": "Yeni bir sohbet kendi bağlamını, terminalini ve çalışma dizinini alır.",
-        "title": "Temiz başla"
+        "title": "Temiz başla",
       },
       "profiles": {
         "text": "Her biri kendi Hermes'i — kendi anahtarları, kendi belleği, kendi oturumları.",
-        "title": "Profiller ayrıdır"
+        "title": "Profiller ayrıdır",
       },
       "right-pane": {
         "text": "Dosyalar, terminal, inceleme ve uygulama içi tarayıcı sağ taraftar paylaşır.",
-        "title": "Çalışma paneli"
+        "title": "Çalışma paneli",
       },
       "skills": {
         "text": "Beceriler, Hermes'in iş gerektiğinde yüklediği talimat klasörleridir.",
-        "title": "Bir kez öğretin"
-      }
-    }
+        "title": "Bir kez öğretin",
+      },
+    },
   },
   "titlebar": {
     "enterHud": "HUD modu",
@@ -7223,29 +7185,29 @@ export const tr = defineLocale({
     "showSidebar": "Kenar çubuğunu göster",
     "swapSidebarSides": "Kenar çubuğu taraflarını değiştir",
     "unmuteHaptics": "Dokunsal geri bildirimi aç",
-    "unreadSessions": "{0} okunmamış oturum"
+    "unreadSessions": "{0} okunmamış oturum",
   },
   "ui": {
     "logs": {
       "bottom": "Günlüğün sonu",
       "search": "Günlüklerde ara…",
-      "top": "Günlüğün başı"
+      "top": "Günlüğün başı",
     },
     "pagination": {
       "label": "sayfalandırma",
       "next": "Sonraki",
       "nextAria": "Sonraki sayfaya git",
       "previous": "Önceki",
-      "previousAria": "Önceki sayfaya git"
+      "previousAria": "Önceki sayfaya git",
     },
     "search": {
-      "clear": "Aramayı temizle"
+      "clear": "Aramayı temizle",
     },
     "sidebar": {
       "description": "Mobil kenar çubuğunu görüntüler.",
       "title": "Kenar çubuğu",
-      "toggle": "Kenar çubuğunu göster/gizle"
-    }
+      "toggle": "Kenar çubuğunu göster/gizle",
+    },
   },
   "updates": {
     "allSetTitle": "Her şey hazır",
@@ -7257,7 +7219,7 @@ export const tr = defineLocale({
       "owed": "Arka uç güncellendi ama hâlâ borçlu: {0}. Bitirmek için `hermes update` komutunu tekrar çalıştırın.",
       "preparing": "Arka uç güncelleniyor…",
       "pulling": "Arka uç güncelleniyor…",
-      "restarting": "Güncellemeyi yüklemek için arka uç yeniden başlatılıyor…"
+      "restarting": "Güncellemeyi yüklemek için arka uç yeniden başlatılıyor…",
     },
     "applyingBody": "Hermes güncelleyicisi kendi penceresinde devam eder ve bitince Hermes'i otomatik olarak yeniden açar. Güncelleme sürerken Hermes'i kendiniz yeniden açmayın.",
     "applyingBodyAppInstaller": "Hermes kapanacak ve Windows güncellemeyi bitirecek. Hermes bitince yeniden açılacak — sizin bir şey yapmanız gerekmiyor.",
@@ -7289,7 +7251,7 @@ export const tr = defineLocale({
     "changeLogOther": "Diğer iyileştirmeler",
     "channels": {
       "canary": "Canary",
-      "stable": "Kararlı"
+      "stable": "Kararlı",
     },
     "checkFailedTitle": "Güncellemeler denetlenemedi",
     "checkNow": "Şimdi denetle",
@@ -7365,7 +7327,7 @@ export const tr = defineLocale({
       "pydeps": "Son rötuşlar yapılıyor…",
       "rebuild": "Masaüstü uygulaması yeniden derleniyor…",
       "restart": "Hermes yeniden başlatılıyor…",
-      "update": "Hermes güncelleniyor…"
+      "update": "Hermes güncelleniyor…",
     },
     "tapCheck": "Güncellemeleri aramak için \"Şimdi denetle\"ye dokunun.",
     "technicalDetails": "Teknik ayrıntılar",
@@ -7426,8 +7388,8 @@ export const tr = defineLocale({
       "waitingBody": "Canlı iş hiçbir zaman kesintiye uğratılmaz. Bunlar bitince güncelleme otomatik olarak devam eder.",
       "waitingCountdown": "Bekleme süresi: {0} kaldı",
       "waitingForAnswer": "Yanıtınız gerekiyor",
-      "waitingTitle": "Etkin işin bitmesi bekleniyor"
-    }
+      "waitingTitle": "Etkin işin bitmesi bekleniyor",
+    },
   },
   "webhooks": {
     "all": "(tümü)",
@@ -7452,7 +7414,7 @@ export const tr = defineLocale({
       "github_comment": "GitHub yorumu",
       "log": "Günlük",
       "slack": "Slack",
-      "telegram": "Telegram"
+      "telegram": "Telegram",
     },
     "disableRow": "Kapat",
     "disabled": "Devre dışı: \"{0}\"",
@@ -7495,11 +7457,11 @@ export const tr = defineLocale({
       "generic": "Genel (zaman damgalı)",
       "github": "GitHub",
       "gitlab": "GitLab",
-      "linear": "Linear"
+      "linear": "Linear",
     },
     "subscriptions": "Abonelikler ({0})",
     "toggleFailed": "\"{0}\" ayarı değiştiren işlem başarısız oldu",
-    "webhookUrl": "Webhook URL'si"
+    "webhookUrl": "Webhook URL'si",
   },
   "zones": {
     "closeAll": "Tümünü kapat",
@@ -7549,9 +7511,1788 @@ export const tr = defineLocale({
     "zoneCount": "{0} bölge",
     "zoneEditorTitle": "Bölge düzenleyici",
     "zoneMenuLabel": "{0} için bölge seçenekleri",
-    "zoneTag": "{0} bölge"
+    "zoneTag": "{0} bölge",
   },
   "intro": {
-    "custom": "()=>[]"
-  }
-})
+    "custom": "()=>[]",
+  },
+  "billingBlock": {
+    "addCredits": "Kredi ekle",
+    "dismiss": "Kapat",
+    "fallbackMessage": "Hesabınızın kredisi bitti. Devam etmek için kredi ekleyin.",
+    "openBilling": "Faturalandırmayı aç",
+    "titleNous": "Nous kredisi bitti",
+    "titleProvider": "Kredi bitti — {0}",
+  },
+  "butterbar": {
+    "goTo": "Bildirimi göster: {0} / {1}",
+    "legal": {
+      "after": ".",
+      "before": "Hermes Agent kullanımı şu koşullara tabidir: ",
+      "between": " ve ",
+      "privacy": "Gizlilik Politikası",
+      "terms": "Hizmet Şartları",
+    },
+  },
+  "connectorOffer": {
+    "body": "Gmail veya Slack gibi bağlandığınız uygulamaları hesabınızda tutmak için ücretsiz bir Nous hesabıyla oturum açın.",
+    "heading": "Bağlı uygulamalarınızı koruyun",
+  },
+  "freePlanLimit": {
+    "body": "Ücretsiz kullanımınız {0} zamanında yenileniyor. Planlar ayda $20'dan başlıyor; her modelde dâhil kullanım ve bilgisayarınız kapalıyken bile çalışmaya devam eden, buluttaki Hermes sunulur.",
+    "sendPrompt": "Önceki isteği gönder",
+    "sendWhenResets": "Sıfırlandığında gönder",
+    "sendsAt": "{0} zamanında gönderilir",
+    "status": "Ücretsiz sınırına ulaşıldı · {0} zamanında yenileniyor",
+    "title": "Ücretsiz sınırınıza ulaştınız",
+    "viewPlans": "Planları görüntüle",
+    "welcomeBack": "Tekrar hoş geldiniz! Önceki isteğinizi göndermemi ister misiniz?",
+  },
+  "keepAwakeOffer": {
+    "action": "Çalışırken uyanık tut",
+    "message": "Hermes bir görev çalışırken bilgisayarınızı uyanık tutabilir. Ekran yine de kapanır ve pil ile çalışırken bilgisayarınız yine uyuyabilir.",
+    "title": "Hermes çalışırken bilgisayarınız uyudu",
+  },
+  "promptNotices": {
+    "compactedTurnUnavailable": "Bu sohbet sıkıştırıldığında o mesaj özetlendi, bu yüzden artık geri yüklenemez veya düzenlenemez.",
+    "desktopCommands": {
+      "agentsEmpty": "Bu sohbette etkin alt ajan ya da arka plan süreci yok.",
+      "backupUsage": "kullanım: /backup export [profil] | /backup import — /backup snapshot terminalde çalışır",
+      "checkpointsDisabled": "Bu oturum için kontrol noktaları etkin değil (config.yaml'da checkpoints.enabled ayarlayın).",
+      "checkpointsEmpty": "Bu çalışma dizini için henüz kontrol noktası yok.",
+      "checkpointsHeader": "Kontrol noktaları (en yeniden eskiye):",
+      "checkpointsHint": "Geri yüklemek için /rollback <n> [dosya] (--all ekleyerek kendi düzenlemelerinizin üzerine de yazılır); önizlemek için /rollback diff <n>.",
+      "configDefaults": "(varsayılanlar)",
+      "configFooter": "Ayarları Ayarlar'dan değiştirin ya da ağ geçidi ana bilgisayarında `hermes config edit` ile config.yaml'yi düzenleyin.",
+      "configHeader": "Yapılandırma (ekran, onaylar, yapıştırma ve ses ayarları; diğer her şey gösterilmez):",
+      "error": "hata: {0}",
+      "exportRemote": "/export bir profili ağ geçidi ana bilgisayarından paketler, ki bu makine değildir. O ana bilgisayarda `hermes profile export` çalıştırın.",
+      "historyEmpty": "Henüz mesaj yok.",
+      "historyHeader": "Konuşma geçmişi ({0} mesaj):",
+      "historyHermes": "Hermes",
+      "historyYou": "Siz",
+      "importRemote": "/import bir profili ağ geçidi ana bilgisayarına kurar, ki bu makine değildir. O ana bilgisayarda `hermes profile import <arşiv>` çalıştırın.",
+      "noDiff": "O kontrol noktasından beri değişiklik yok.",
+      "processesHeader": "Arka plan süreçleri ({0}):",
+      "reopenForRewind": "Geri sarılan konuşmayı görmek için bu sohbeti yeniden açın.",
+      "restored": "{0} kontrol noktası geri yüklendi.",
+      "rewound": "Bu konuşmadan {0} mesaj geri sarıldı.",
+      "rollbackFailed": "Geri alma başarısız: {0}",
+      "rollbackUsage": "kullanım: /rollback [list] | diff <n|hash> | <n|hash> [dosya] [--all]",
+      "saveCancelled": "Kaydedilmedi (iptal edildi).",
+      "saveDialogTitle": "Konuşmayı kaydet",
+      "saveLegacyRefused": "Kaydedilmedi: bu ağ geçidi gizli bilgileri gizlenmiş, adlandırılmış ya da JSON olmayan bir kopyayı dışa aktaramıyor. Ağ geçidini güncelleyin ya da ham JSON'u ağ geçidi ana bilgisayarına yazdırmak için /save komutunu seçenek olmadan çalıştırın.",
+      "saveUnsupported": "hata: bu masaüstü derlemesi dosya kaydedemez",
+      "saveUsage": "kullanım: /save [json|md|html] [dosyaadı] [redact]",
+      "savedOnHost": "Ağ geçidi ana bilgisayarına kaydedildi: {0}",
+      "savedTo": "Konuşma şuraya kaydedildi: {0}",
+      "statusRunning": "çalışıyor",
+      "subagentFallback": "alt ajan",
+      "subagentsHeader": "Alt ajanlar ({0}):",
+      "timestampsOff": "Zaman damgaları: kapalı (bu pencere; korumak için config.yaml'da display.timestamps ayarlayın)",
+      "timestampsOn": "Zaman damgaları: açık (bu pencere; korumak için config.yaml'da display.timestamps ayarlayın)",
+      "timestampsUsage": "kullanım: /timestamps [on|off|status]",
+      "toolCalls": "{0} araç çağrısı",
+      "unknownError": "bilinmeyen hata",
+      "unknownPath": "(bilinmeyen yol)",
+    },
+    "legacySendUnconfirmed": "Bu sunucu bu mesajın önceki gönderimini doğrulayamadı, bu yüzden zaten çalışmış olabilir. Tekrar göndermeden önce konuşmayı kontrol edin.",
+    "mcpReloadDeferred": "Bu sohbet meşgul: MCP değişikliği, turu bitince ve MCP yeniden yüklendiğinde ya da sohbeti yeniden açtığınızda uygulanır",
+    "mcpReloadUnavailable": "Bağlanılmadı: {0}",
+    "restoredDraftAttachmentsDropped": "Gönderilmemiş mesajınızın ekleri geri yüklenmedi. Göndermeden önce onları tekrar ekleyin.",
+    "sessionCommands": {
+      "busy": "oturum meşgul — Hermes hâlâ yanıtlıyor. Önce mevcut yanıtı durdurun (Durdur düğmesi ya da terminalde Ctrl+C), sonra /{0} çalıştırın.",
+      "busyCompressing": "oturum meşgul — bir /compress çalışıyor; bitince /{0} çalıştırın.",
+      "countOne": "{0} kuyruktaki mesaj",
+      "countOther": "{0} kuyruktaki mesaj",
+      "queueEditKept": "Düzenlemeniz kaydedilmeden önce başlatıldı ya da reddedildi. Düzenlediğiniz metin oluşturucuda.",
+      "queueEditKeptTitle": "Kuyruktaki mesaj değiştirilmedi",
+      "queueEditUnconfirmed": "Hermes düzenlemenizi doğrulayamadı. Aynı düzenlemeyi yeniden denemek için tekrar kaydedin; asla iki kez kuyruğa alınmaz.",
+      "queueEditUnconfirmedTitle": "Düzenleme doğrulanmadı",
+      "queueFailed": "mesaj kuyruğa eklenemedi",
+      "queued": "kuyruğa alındı: \"{0}\"",
+      "retryNothing": "yeniden denenecek bir şey yok",
+      "retryUnsupported": "/retry: yeniden deneme medyayı veya bilinmeyen içerik parçalarını desteklemez",
+      "steerNoActiveTurn": "etkin tur yok — sonrakisi için kuyruğa alındı: \"{0}\"",
+      "steerQueued": "yönlendirme kuyruğa alındı — sonraki araç çağrısından sonra gelir: \"{0}\"",
+      "steerRejected": "yönlendirme reddedildi — etkin tur yok, sonraki tur için kuyruğa alındı",
+      "steerUsage": "kullanım: /steer <istem>",
+      "titleCleared": "Oturum başlığı temizlendi.",
+      "titleSet": "Oturum başlığı ayarlandı: {0}",
+      "undidOne": "{0} mesajı geri alındı — kaldırılan mesaj oluşturucuda",
+      "undidOther": "{0} mesajı geri alındı — kaldırılan mesaj oluşturucuda",
+      "undoNothing": "geri alınacak bir şey yok",
+      "undoUsage": "kullanım: /undo [N]",
+    },
+    "staleTurnUnavailable": "Bu mesaj artık bu sohbetin geçmişinde yok.",
+  },
+  "redesign": {
+    "agentCapability": {
+      "connectors": {
+        "addServer": "MCP sunucusu ekle",
+        "bannerBody": "Bir kez giriş yapın, her ajanda kullanın.",
+        "bannerTitle": "Uygulamalarınızı sohbete katın",
+        "browse": "Uygulamaları bağlayın ve MCP sunucusu ekleyin",
+        "connected": "Bağlı uygulamalar",
+        "connectedDesc": "Her ajana tek bir girişle bağlıdır. Bu ajanda kullanmayacağınız olanları kapatın.",
+        "servers": "MCP sunucuları",
+        "serversDesc": "Yalnızca bu ajana kurulur; kendi sunucu adresi ve argümanlarıyla.",
+      },
+      "less": "Azalt",
+      "moreTools": "+{0} daha fazla",
+      "notAdded": "Bu ajana eklenmedi",
+      "notAddedDesc": "Katalogda var, ancak bu ajana henüz eklenmedi.",
+      "plugins": {
+        "bannerBody": "Nous ve topluluktan {0} eklenti.",
+        "bannerTitle": "Eklentilerle Hermes’i genişletin",
+        "browse": "Eklenti katalogunu göz atın",
+        "inApp": "Uygulamada çalışır",
+        "inAppDesc": "Masaüstü eklentileri her ajana aynı anda çalışır. Buradan birini geçişdirmek veya kaldırmak hepsi için geçerli olur.",
+        "onAgent": "Bu ajanda",
+        "onAgentDesc": "Her eklentinin bu ajandaki kopyası. Buradan birini kaldırmak diğer ajanları etkilemez.",
+      },
+      "showAll": "Tümünü göster {0}",
+      "skills": {
+        "added": "Katalogdan eklendi",
+        "addedDesc": "Yalnızca bu ajana kurulur. Birini kaldırmak diğer ajanları etkilemez.",
+        "bannerBody": "Hazır beceriler, tek tıkla eklenir: {0} tane hazır beceri.",
+        "bannerTitle": "Bu ajana yeni bir uzmanlık ekleyin",
+        "browse": "Beceri katalogunu göz atın",
+        "builtIn": "Yerleşik",
+        "builtInDesc": "Her ajana birlikte gelir. {0} adet yerleşik beceri, toplam {1}.",
+        "summary": "{0} beceri bu ajana açık. Kullanmayacağınız olanları kapatın.",
+      },
+      "tools": {
+        "bannerBody": "Arama, medya, masaüstü kontrolü ve daha fazlası. Hepsini hazır içeriyor.",
+        "bannerTitle": "Katalogda daha fazla araç seti",
+        "offDesc": "{0} adet araç açık, toplam {1}. Bu ajana araç vermek için birini açın.",
+        "onDesc": "Bir araç seti, tüm araçlarını birlikte açar veya kapatır.",
+        "otherKeys": "Diğer",
+        "summary": "{0} araç seti ve {1} araç açık. Bu ajanda kullanmayacağınız olanları kapatın.",
+      },
+    },
+    "agentDirectory": {
+      "addSection": "Bölüm ekle",
+      "createAgent": "Ajan oluştur",
+      "importAgent": "Ajanı dosyadan içe aktar…",
+      "sectionDialog": {
+        "create": "Bölüm oluştur",
+        "helper": "Ajanları “Müşteriler” gibi bir başlık altına yerleştirin. Oluşturduktan sonra bir ajanın menüsünden buraya taşıyabilirsiniz.",
+        "name": "Bölüm adı",
+        "title": "Bölüm ekle",
+      },
+    },
+    "agentOverview": {
+      "actions": "Eylemler",
+      "actionsDescription": "İnternette arama veya kod çalıştırma gibi yapabildiği işler",
+      "actionsValue": "{0} / {1} açık",
+      "advanced": "Gelişmiş",
+      "aiModel": "AI modeli",
+      "askBeforeActing": "Eylemden önce sor",
+      "askBeforeActingDescription": "Önce sizinle kontrol ettiğinde",
+      "attentionChatApp": "{0} bağlı değil.",
+      "attentionNoProvider": "Hiçbir AI sağlayıcısı yapılandırılmış değil. Sohbet başlatmak için bir tane ekleyin.",
+      "attentionRoutine": "{0} son çalıştırmada başarısız oldu.",
+      "browserPageDescription": "Bu ajanın gömülü tarayıcıda oturum açabildiği siteler.",
+      "bulkDone": "{0} öğe {1} durumuna çevrildi",
+      "chatApps": "Sohbet uygulamaları",
+      "chatAppsDescription": "Telegram, Discord veya Slack üzerinden onunla konuşun",
+      "connectedApps": "Bağlı uygulamalar",
+      "connectedAppsDescription": "Google Docs gibi okuyabildiği ve içinde işlem yapabildiği uygulamalar",
+      "contextEngineLink": "Bağlam motoru Bellek & Bağlam içinde seçilir",
+      "conversationStyle": "Sohbet stili",
+      "couldNotLoad": "Yüklenemedi",
+      "defaultOption": "Varsayılan",
+      "deleteAgent": "Ajanı sil",
+      "deleteAgentDescription": "Bu, ajanı ve sohbetlerini, belleğini ve becerilerini de kapsayan klasörünü siler. Bu işlem geri alınamaz.",
+      "deleteAgentTitle": "{0} silinsin mi?",
+      "discardChanges": "Değişiklikleri yürürlükten kaldır",
+      "failed": "Başarısız",
+      "findMore": "Daha fazla bul",
+      "fix": "Düzelt",
+      "generalPageDescription": "Bu ajanın adı, klasörü ve yönetim işlemleri.",
+      "howItThinks": "Nasıl düşündüğü",
+      "howItWorksOnItsOwn": "Nasıl kendi başına çalışıyor",
+      "instructions": "Yönergeler",
+      "instructionsLeaveDescription": "Yönergelerde yaptığınız değişiklikler kaybolur.",
+      "instructionsLeaveTitle": "Kaydetmeden çıksın mı?",
+      "instructionsPageDescription": "Bu ajan için sistem istemi ve kişiliği. Her yeni sohbet buradan başlar.",
+      "keepEditing": "Devam et",
+      "limitsPageDescription": "Bu ajanın komutlarının nerede çalışacağı ve bir çalıştırmanın ne kadar ileri gidebileceği.",
+      "loadFailed": "Bu liste yüklenemedi.",
+      "machineOffline": "{0} çevrimdışı. Yeni bağlanınca ayarları tekrar gösterilecek.",
+      "memory": "Bellek",
+      "memoryDescription": "Sohbetler arasındaki neyi hatırladığı",
+      "memoryPageDescription": "Bu ajanın sohbetler arasındaki neyi hatırladığı.",
+      "messagingPageDescription": "Hermes dışında bu ajanla konuşabileceğiniz kanallar.",
+      "moreSettings": "Daha fazla ayar",
+      "nameColor": "Ad & renk",
+      "needsAttention": "Dikkatinizi gerekiyor",
+      "needsKey": "Anahtar gerekiyor",
+      "needsSetupSummary": "{0} ve daha {1} kurulum gerekiyor",
+      "noItems": "Burada henüz bir şey yok.",
+      "noModels": "Henüz kullanılabilir model yok.",
+      "notSetUp": "Kurulu değil",
+      "off": "Kapalı",
+      "on": "Açık",
+      "openInSettings": "Ayarlarda aç",
+      "plugins": "Eklentiler",
+      "pluginsDescription": "Hermes Market’ten gelen ek özellikler",
+      "pluginsNone": "Yok",
+      "providers": "AI sağlayıcıları & anahtarlar",
+      "providersDescription": "Tüm ajanlarınız arasında paylaşılır",
+      "providersPageDescription": "Bu ajanın modellere ulaşmak için kullandığı hesaplar ve anahtarlar.",
+      "retry": "Tekrar dene",
+      "routines": "Rutinler",
+      "routinesDescription": "Belirli bir programda çalıştırdığı görevler",
+      "routinesFailing": "{0} başarısız",
+      "routinesValue": "{0} rutin",
+      "runsInApp": "Uygulamada çalışır",
+      "runsInAppHint": "Burada yapmanız veya kaldımanız tüm ajanlara uygulanır.",
+      "runtimeLimits": "Çalışma zamanı & sınırlar",
+      "saveFailed": "Kaydedilemedi. Anahtar önceki durumuna getirildi.",
+      "searchPlaceholder": "{0} {1} ara",
+      "setUp": "Kurulum",
+      "settings": "Ayarlar",
+      "sheetAskDescription": "Bu ajanın eyleme geçmeden önce sizinle ne zaman kontrol ettiği.",
+      "sheetCouldNotSave": "Kaydedilemedi. Değişikliğiniz geri alındı.",
+      "sheetModelDescription": "Bu ajanın hangi modelle düşündüğü.",
+      "sheetNameColorDescription": "Bu ajanın nasıl göründüğünü ve neyle adlandırıldığını anlatır.",
+      "sheetStyleDescription": "Bu ajanın her sohbette ortaya koyduğu kişiliği.",
+      "skills": "Beceriler",
+      "skillsDescription": "Belirli bir görev türünde uyguladığı bilgi birikimi",
+      "skillsValue": "{0} / {1} açık",
+      "tryAgain": "Tekrar dene",
+      "turnAllOff": "Tümünü kapat",
+      "turnAllOn": "Tümünü aç",
+      "undo": "Geri al",
+      "usage": "Kullanım",
+      "usageValue": "{0} token",
+      "voice": "Ses",
+      "websiteLogins": "Site girişleri",
+      "websiteLoginsDescription": "Gömülü tarayıcıda oturum açabildiği siteler",
+      "whatItCanUse": "Ne kullanabildiği",
+      "whoItIs": "Kim olduğu",
+      "workspace": "Çalışma alanı",
+      "workspacePageDescription": "Bu ajanın nerede çalışacağı ve kodunun nasıl çalıştığı.",
+    },
+    "agentSettings": {
+      "approvalMode": "Onay modu",
+      "approvals": "Erişim",
+      "back": "Sohbete dön",
+      "behavior": "Davranış",
+      "capabilities": "Yetenekler",
+      "channels": "Kanallar",
+      "configured": "Yapılandırılmış",
+      "connected": "Bağlı",
+      "connections": "Bağlantılar",
+      "connectors": "Konektörler & MCP",
+      "disconnected": "Bağlı değil",
+      "fallbacks": "Yedekler",
+      "history": "Geçmiş",
+      "instructions": "Yönergeler",
+      "memory": "Bellek",
+      "model": "Model",
+      "openAgent": "Ajanı aç",
+      "openAgentDescription": "Bu ajanın genel bakışını görmek ve ayarlarını değiştirmek için açın.",
+      "openChat": "Ajanla sohbet et",
+      "overview": "Genel Bakış",
+      "primary": "Birincil",
+      "provider": "Sağlayıcı",
+      "recent": "Son aktivite",
+      "retry": "Tekrar dene",
+      "skills": "Beceriler",
+      "tools": "Araçlar",
+      "unavailable": "Kullanılamaz",
+      "viewHistory": "Tümünü Geçmiş’te gör",
+      "voice": "Ses",
+    },
+    "agentSettingsEditor": {
+      "access": "Erişim",
+      "browser": "Tarayıcı & Girişler",
+      "characters": "Karakter sayısı",
+      "descriptions": {
+        "browser": "Bu ajanın kullanabildiği kayıtlı girişler ve tarayıcısının nasıl davrandığı.",
+        "chat": "Bu ajanın sizinle nasıl konuşduğunu ve size gönderdiğiniz her şeyi nasıl ele aldığı.",
+        "general": "Adı, rengi ve bu ajanın nerede çalıştığı.",
+        "instructions": "Bu ajan için sistem istemi ve kişiliği. Her yeni sohbet buradan başlar.",
+        "limits": "Bu ajanın komutlarının nerede çalıştığı ve bir çalıştırmanın ne kadar ileri gidebileceği.",
+        "memory": "Bu ajanın sohbetler arasındaki neyi hatırladığını ve uzun sohbetleri nasıl ele aldığı.",
+        "messaging": "Hermes dışında bu ajanla konuşabileceğiniz kanallar.",
+        "model": "Bu ajanın hangi modelleri kullandığı ve bir model başarısız olduğunda ne olacağı.",
+        "plugins": "Bu ajan için kurulu eklentiler.",
+        "providers": "Bu ajanın modellere ulaşmak için kullandığı hesaplar ve anahtarlar.",
+        "safety": "Bu ajanın ne zaman önce sizi sorduğu ve neyi görüp nereye erişebildiği.",
+        "schedules": "Bu ajanın programlandığı görevler ve sonuçları nereye gönderdiği.",
+        "skills": "Bu ajanın kullanabileceği becerileri seçin.",
+        "tools": "Bu ajanın kullanmaması gereken araçları kapatın.",
+        "voice": "Bu ajanın nasıl duyup nasıl yanıt verdiği.",
+        "workspace": "Bu ajanın nerede çalıştığı ve kodunun nasıl çalıştığı.",
+      },
+      "duplicate": "Kopyala",
+      "general": "Genel",
+      "generalPage": {
+        "color": "Renk",
+        "colorDescription": "Ajan listesinde bu ajanın rengini belirler.",
+        "colorSwatch": "Renk",
+        "defaultAgent": "Varsayılan ajan",
+        "defaultAgentDescription": "Bir ajan seçmezseniz yeni sohbetlerde kullanılır.",
+        "deleteDescription": "Bu ajanı ve ayarlarını kalıcı olarak kaldırır.",
+        "deleteTitle": "Ajanı sil",
+        "duplicateDescription": "Bunun bir kopyasından yeni bir ajan başlatın.",
+        "editKeys": "Anahtarları düzenle",
+        "envKeys": "Ortam anahtarları",
+        "envKeysDescription": "Bu ajanın .env dosyasındaki değişkenler ve API anahtarları.",
+        "folder": "Ajan klasörü",
+        "folderDescription": "Bu ajanın yapılandırmasının, SOUL.md ve belleğinin saklandığı yer.",
+        "identity": "Kimlik",
+        "isDefaultAgentDescription": "Bir ajan seçmezseniz yeni sohbetlerde kullanılır. Değiştirmek için başka bir ajanı varsayılan yapın.",
+        "manage": "Yönet",
+        "nameDescription": "Ajan listesinde ve sohbet başlıklarında görünür.",
+        "profile": "Dosyalar",
+      },
+      "invalid": "Bu ayar bu ajanın parçası değil. Aşağıdan bir bölüm seçin.",
+      "limits": "Çalışma Zamanı & Sınırlar",
+      "providers": "Sağlayıcılar & Anahtarlar",
+      "runtime": "Çalışma zamanı",
+      "safety": "Güvenlik & Onaylar",
+      "soulDescription": "Düz metin veya Markdown. Değişiklikler yeni sohbetlerde geçerli olur.",
+      "sttAutomatic": "Otomatik: {0}",
+      "sttAutomaticNone": "Otomatik: hazır olan yok",
+      "sttAutomaticOff": "Otomatik (konuşma metnine çevirme kapalı)",
+      "sttNotEntitled": "Nous planınız konuşma metnine çevirmeyi kapsamıyor. Planınızı değiştirin veya başka bir sağlayıcı seçin.",
+      "sttNotInPlan": "Planınızda yok",
+      "sttNotReady": "{0} bu ajan için henüz hazır değil. Aşağıdaki kurulumu tamamlayana kadar ses girişi çalışmaz.",
+      "sttNothingReady": "Bu ajan için henüz çalıştırabilecek konuşma metnine çevirme sağlayıcısı yok. Bir tane kurulana kadar ses girişi çalışmaz: aşağıdaki Yerel Whisper’ı seçin ya da bir sağlayıcı bağlayın.",
+      "sttOrApiKey": "Veya buna yerine bir API anahtarı kullanın:",
+      "sttViewPlans": "Planları gör",
+      "voiceAdvancedDescription": "Kayıt, konuşma metnine çevirme ve sağlayıcı seçenekleri",
+      "voiceGroups": {
+        "conversation": "Konuşma",
+        "listening": "Dinleme",
+        "speaking": "Seslendirme",
+      },
+      "voiceModeDescription": "Sesli çağrılar iki türde. Canlı ses (GPT-Live, Grok Voice, Gemini Live) sizinle anında konuşur ve gerçek işleri ajana iletir; bunun için bir ChatGPT veya xAI oturumu, ya da OpenAI, xAI veya Gemini’den alınmış bir API anahtarı gerekir (OpenAI API anahtarı ses katmanı için dakika başına 0,05 $ fatura eder). Canlı olmayan Sohbet (Voice Chat) sizi duyar, ajanın yanıtlamasına izin verir, ardından yanıtı sesli okur; bunu aşağıdaki konuşma metnine çevirme ve metinden sese çevirme ayarlarıyla yapar.",
+    },
+    "agentSettingsLayout": {
+      "groups": {
+        "execution": "Çalıştırma",
+        "longChats": "Uzun sohbetler",
+        "memory": "Bellek",
+        "project": "Proje",
+        "responses": "Yanıtlar",
+      },
+      "rows": {
+        "agent": {
+          "max_turns": {
+            "0": "Azami ajan adımı",
+            "1": "Bir çalıştırma durmadan önceki en fazla araç çağırma turu.",
+          },
+        },
+        "code_execution": {
+          "mode": {
+            "0": "Kod çalıştırma modu",
+            "1": "Kodun mevcut projenin içinde ne kadar sıkı kalması.",
+          },
+        },
+        "compression": {
+          "enabled": {
+            "0": "Otomatik sıkıştırma",
+            "1": "Bir sohbet uzandığında eski bağlamı özetleyin.",
+          },
+        },
+        "context": {
+          "engine": {
+            "0": "Bağlam motoru",
+            "1": "Uzun sohbetlerin modelin bağlamı içinde kalmasını ne sağlar.",
+          },
+        },
+        "display": {
+          "personality": {
+            "0": "Kişilik",
+            "1": "Yeni sohbetlerin varsayılan stili. Her sohbette tonu hâlâ yönlendirebilirsiniz.",
+          },
+          "show_reasoning": {
+            "0": "Düşünmeyi göster",
+            "1": "Modelin düşünmesinin, paylaştığında nasıl görünacağı.",
+          },
+        },
+        "memory": {
+          "memory_enabled": {
+            "0": "Kalıcı bellek",
+            "1": "Gelecek sohbetlere yararlanacak kalıcı bilgileri kaydedin.",
+          },
+          "provider": {
+            "0": "Bellek sağlayıcısı",
+            "1": "Belleklerin nerede saklandığı.",
+          },
+          "user_profile_enabled": {
+            "0": "Kullanıcı profili",
+            "1": "Tercihlerinizin özet bir profilini tutun.",
+          },
+        },
+        "stt": {
+          "enabled": {
+            "0": "Konuşma metnine çevirme",
+            "1": "Sesli mesajlarınızı metne çevirin.",
+          },
+          "provider": {
+            "0": "Konuşma metnine çevirme sağlayıcısı",
+            "1": "Dediğinizi yazıya dökür.",
+          },
+        },
+        "terminal": {
+          "backend": {
+            "0": "Çalıştırma arka planı",
+            "1": "Terminal komutlarının nerede çalıştığı.",
+          },
+          "cwd": {
+            "0": "Çalışma dizini",
+            "1": "Bu ajanın araç ve terminal işleri için varsayılan klasörü.",
+          },
+        },
+        "tts": {
+          "provider": {
+            "0": "Metinden sese çevirme sağlayıcısı",
+            "1": "Yanıtları sese çevirir.",
+          },
+        },
+        "vault": {
+          "0": "Şifreler & girişler",
+          "1": "Tarayıcı ajanının kullanabildiği kimlik bilgileri.",
+        },
+        "voice": {
+          "auto_tts": {
+            "0": "Yanıtları sesli oku",
+            "1": "Bu ajanın yanıtlarını otomatik olarak sesli oku.",
+          },
+        },
+      },
+      "summaries": {
+        "browser": "Tarayıcı profili ve özel ağ erişimi",
+        "chat": "Ekler ve saat dilimi",
+        "limits": "Tekrar denemeler, zaman aşımı ve çıktı sınırları",
+        "memory": "Bütçeler ve sıkıştırma ayarlaması",
+        "model": "Bağlam penceresi, alt ajanlar ve çoklu model yapılandırmaları",
+        "providers": "Özel uç noktaları ve ortam değişkenleri",
+        "safety": "Zaman aşımı, izin listeleri ve geri dönüş",
+        "tools": "Bazı araç setlerinin çağırdığı hizmetler için API anahtarları ve uç noktalar",
+        "workspace": "Depo keşfi, kabuk ortamı ve dosya sınırları",
+      },
+    },
+    "appearanceAdvanced": {
+      "bubble": {
+        "0": "Mesaj balonu şeffaflığı",
+        "1": "Yüzde 0’dada düz, yüzde 100’de yalnızca kontur.",
+      },
+      "chatFont": {
+        "0": "Sohbet yazı tipi",
+        "1": "OpenDyslexic gibi okunabilirlik için bir yazı tipiyle değiştirin.",
+      },
+      "collapseThinking": {
+        "0": "Düşünmeyi küçült",
+        "1": "Hermes’ın gerekçesini, açana kadar arka planda saklar.",
+      },
+      "density": {
+        "0": "Boşluk",
+        "1": "Liste ve kenar çubuğunda satırların ne kadar yer kapladığını belirler.",
+      },
+      "groups": {
+        "chat": "Sohbet",
+        "device": "Bu cihaz",
+        "layout": "Düzen",
+        "text": "Yazı",
+      },
+      "hideCodeDiffs": {
+        "0": "Kod farklarını gizle",
+        "1": "Dosya düzenlemelerini, eklenen ve kaldılan satırları tek satırlık bir özet olarak gösterin.",
+      },
+      "interfaceScale": {
+        "0": "Arayüz ölçeği",
+        "1": "Menü ve denetim boyutunu ayarlar. Ctrl/Cmd + ile de yapılabilir.",
+      },
+      "linkPreviews": {
+        "0": "Bağlantı önizlemeleri",
+        "1": "YouTube ve X gibi sitelerden zengin gömümler.",
+      },
+      "pricing": {
+        "0": "Model fiyatlandırması",
+        "1": "Model seçicisinde milyon token başına fiyatları gösterin.",
+      },
+      "reactions": {
+        "0": "Mesaj tepkileri",
+        "1": "Mesajlara iki yönden emoji tepki verir.",
+      },
+      "readingWidth": {
+        "0": "Okuma genişliği",
+        "1": "Büyük monitörlerde sohbet mesajlarının ve yazma alanının ne kadar geniş olduğunu belirler.",
+      },
+      "textDirection": {
+        "0": "Yazı yönü",
+        "1": "Otomatik, her paragrafın ilk harfine göre seçer. Kod soldan sağa kalır.",
+      },
+      "timeline": {
+        "0": "Konu zaman çizgisi",
+        "1": "Bir konuşmanın sağ kenarında yer alan gezinme çubukları.",
+      },
+      "toolCalls": {
+        "0": "Araç çağrıları",
+        "1": "Basit, ham verileri gizler; Teknik, tam girdiyi ve çıktıyı gösterir.",
+      },
+      "vibeHearts": {
+        "0": "İçtenlik kalpleri",
+        "1": "Teşekkür ettiğinizde havada kalan kalpler.",
+      },
+      "welcome": {
+        "0": "Hoşgeldiniz ekranı",
+        "1": "Boş bir sohbette marka yazısı ve istem.",
+      },
+    },
+    "appearanceOverview": {
+      "advancedDescription": "Temalar, ölçek, yazı tipleri, sohbet ayrıntıları ve pencere düzeni",
+      "artwork": "Arka plan sanat eseri",
+      "artworkDescription": "Arka planda bir sanat eseri çizer. Kapalı olduğunda düz arka plan ve dokusu kalır.",
+      "artworkDisabledNote": "Arka plan sanat eseri yalnızca varsayılan Portal temasıyla kullanılabilir.",
+      "defaultBadge": "Varsayılan",
+      "intro": "Hermes’ın görünümünü seçin. Temel ayarlar aşağıda; diğer her şey Gelişmiş’te.",
+      "languageDescription": "Arayüz dili. Sohbetler, yazdığınız dilde kalır.",
+      "reading": "Okuma ve görüntüleme",
+      "size": "Yazı boyutu",
+      "sizeDescription": "Sohbet yazısını ve yazma alanını ölçeklendirir.",
+      "switchToPortal": "Portal’a geçin",
+      "tips": "İpuçları ve rehberli turlar",
+      "tipsDescription": "Uygulamayı öğrenirken ara sıra ipucu verir. 30 gün sonra kapanır.",
+    },
+    "appearanceTheme": {
+      "accent": {
+        "0": "Vurgu rengi",
+        "1": "Vurguları ve seçili denetimleri renklendirir.",
+      },
+      "colorMode": {
+        "0": "Renk modu",
+        "1": "Açık veya koyu renkler kullanın veya sistem ayarınıza uyun.",
+      },
+      "sidebarView": "Kenar çubuğu görünümü",
+      "sidebarViews": {
+        "cards": {
+          "0": "Varsayılan",
+          "1": "Geniş kartlar; tek bir cihazda birkaç ajan çalıştırıyorsanız en iyisi.",
+        },
+        "rows": {
+          "0": "Ekstra sıkı",
+          "1": "Ekranı mümkün olduğunca çok sohbetle doldurmak için en yüksek yoğunluk.",
+        },
+        "slim": {
+          "0": "Sade",
+          "1": "Konforlu nefes payı bırakan daha ince satırlar.",
+        },
+      },
+    },
+    "capabilitiesPage": {
+      "0": "Hermes’ın kullanabildiği her şey: ne var, neye izin veriliyor ve nerede oturum açılmış.",
+      "1": " Bir ajan için bir şeyi açmak ya da kapatmak için ",
+      "2": ".",
+    },
+    "chatItems": {
+      "allItems": "Tüm öğeler",
+      "artifactsIntro": "Bu sohbette oluşturulan sayfalar, grafikler ve uzun kodlar. Aynı parçanın yeni sürümü aynı kartta kalır.",
+      "close": "Kapat",
+      "emptyDescription": "Ajanın bu sohbette oluşturduğu veya bulduğu sayfalar, dosyalar ve bağlantılar burada görünür.",
+      "emptyTitle": "Burada henüz bir şey yok",
+      "itemsButton": "{0} öğe",
+      "madeForYou": "Sizin için hazırlanmış",
+      "noChat": "Ne ürettiğini görmek için bir sohbet açın.",
+      "pane": "Öğeler",
+      "seeAll": "{0} için hepsini gör",
+      "seeAllShort": "Hepsini gör",
+      "tabs": {
+        "all": "Tümü",
+        "artifacts": "Kitaplık",
+        "files": "Dosyalar",
+        "web": "Web",
+      },
+      "tabsLabel": "Sohbet öğeleri",
+      "version": "v{0}",
+    },
+    "cloudMachines": {
+      "accountMenu": "Hesap seçenekleri: {0}",
+      "accountProvider": "Bu Hermes'in kendi Nous girişi",
+      "desc": "Nous hesabınızın çalıştığı makineler Hermes Cloud üzerinde. Her biri hazır olduğunda ajanlarıyla birlikte buraya kaydedilir.",
+      "disconnect": "Bağlantıyı kes",
+      "disconnectConfirmDesc": "{0} bu uygulamadan bağlantı kesilecek; eğer bu pencere bu cihazdaysa ({1}) bu cihaza geri döner. Hermes otomatik olarak geri eklemeyecek, dilerseniz buradan yeniden bağlayabilirsiniz. Nous hesabınız girişte kalır.",
+      "disconnectConfirmTitle": "Makineyi bağlantıdan kes",
+      "disconnectFailed": "Makine bağlantısını kestiremedi",
+      "disconnectHandSavedDesc": "{0} bu uygulamadan kaldırılacak; eğer bu pencere bu cihazdaysa ({1}) bu cihaza geri döner. Hermes otomatik olarak geri eklemeyecek, dilerseniz buradan yeniden bağlayabilirsiniz. Nous hesabınız girişte kalır.",
+      "disconnected": "Bağlantı kesildi",
+      "editorSignedIn": "Hermes Cloud makineleriniz otomatik olarak kaydedilir ve bu sayfada Hermes Cloud altında listelenir.",
+      "errors": {
+        "account_deletion_pending": "Nous hesabınız silinmek üzere planlanmış. Makine başlatmak için Nous Portal'dan geri yükleyin.",
+        "agent_manage_forbidden": "Bu makineleri görebiliyorsunuz ama başlatamazsınız. Sahibine ya da bir ekip yöneticisine danışın.",
+        "agent_not_found": "Bu makine artık bu ekiptede değil. Listeyi yenileyin.",
+        "busy": "Bu makine başka bir değişiklikle meşgul. Birkaç saniye sonra tekrar deneyin.",
+        "forbidden": "Hesabınız bu ekipte Hermes Cloud makinelerini yönetemiyor. Erişim için bir ekip yöneticisine danışın.",
+        "insufficient_balance": "Bir makine başlatmak için en az {0} tutarındaki bir bakiye gerekiyor. Nous Portal'dan kredi ekleyip tekrar deneyin.",
+        "insufficient_scope": "Bu girişle makineler başlatılamaz. Nous'ta yeniden giriş yapın (Sağlayıcı ayarları, veya `hermes auth add nous`), sonra tekrar deneyin.",
+        "internal_error": "Hermes Cloud bir hata ile karşılaştı. Tekrar deneyin.",
+        "invalid_agent_id": "Hermes Cloud bu makineyi tanımıyor. Listeyi yenileyin.",
+        "migration_in_progress": "Bu makine taşınıyor. Birkaç dakika sonra tekrar deneyin.",
+        "not_connectable": "Bu makine henüz bağlanmaya hazır değil. Başlatmayı bitardıktan sonra listeyi bir kez yenileyin.",
+        "not_startable": "Bu makine şu anda başlatılamaz. Durumunu görmek için listeyi yenileyin.",
+        "org_access_denied": "Bu ekibe artık erişim yok. İçinde bir hesap ile Nous'ta yeniden giriş yapın.",
+        "org_not_found": "Bu ekip Hermes Cloud'ta artık yok.",
+        "org_selection_required": "Bu giriş tek bir ekibe sabitlenmemiş. Nous'ta yeniden giriş yapıp bir ekip seçin.",
+        "owner_left_team": "Bu makinenin sahibi ekipten çıktı, bu yüzden başlatılamaz. Bir ekip yöneticisine danışın.",
+        "portal_error": "Nous Portal bu makineyi başlatırken bir hata ile karşılaştı. Tekrar deneyin.",
+        "portal_signin_required": "Nous girişiniz süresi doldu. Tekrar giriş yapın (Sağlayıcı ayarları, veya `hermes auth add nous`).",
+        "portal_unreachable": "Nous Portal'a ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.",
+        "rate_limited": "Hermes Cloud'a çok fazla istek gönderildi. Bir an bekleyip tekrar deneyin.",
+        "temporarily_unavailable": "Hermes Cloud geçici olarak kullanılmıyor. Bir an sonra tekrar deneyin.",
+        "unknown": "Bir şeyler ters gitti. Tekrar deneyin.",
+        "unknown_account": "Bu makine, Hermes artık girişinde olmadığı bir Nous hesabına ait. Listeyi yenileyin.",
+      },
+      "health": {
+        "degraded": "Kısıtlı",
+        "unhealthy": "Sağlıksız",
+      },
+      "listStale": "Yenileme başarısız oldu ({0}). Son liste gösteriliyor.",
+      "loadFailed": "Hermes Cloud hesaplarınız okunamadı.",
+      "loading": "Hermes Cloud makineleri yükleniyor",
+      "missing": "Bu ekipte artık yok",
+      "noGateway": "Hermes Cloud için bu bilgisayardaki Hermes'in çalışması gerekir, ama yanıt vermedi.",
+      "noMachines": "Bu ekipte henüz makine yok.",
+      "page": {
+        "active": "Bu pencerede aktif",
+        "savedDesc": "Elle kaydettiğiniz makineler. Varsayılanınızı değiştirmeden bunlardan birini kullanın.",
+        "savedTitle": "Kaydedilmiş Cloud makineleri",
+        "signInDesc": "Hermes'i Nous'a giriş yapın (Sağlayıcı ayarları, veya `hermes auth add nous`) ve o hesaptaki her makine burada görünür.",
+        "thisDevice": "Bu cihaz",
+        "thisDeviceDesc": "Şu anda kullandığınız makine. Bir bağlantı olarak kaydedilmez.",
+        "useMachine": "Makineyi kullan",
+      },
+      "providerSignOutHint": "Bu, modeller için Hermes'in kullandığı hesabıdır. Model ayarlarından çıkış yapın.",
+      "reconnect": "Yeniden bağlan",
+      "reconnectFailed": "Makine yeniden bağlanamadı",
+      "refresh": "Yenile",
+      "refreshFailed": "Hermes Cloud makinelerini yenileyemedi",
+      "removeAutoDesc": "{0} bu uygulamadan bağlantı kesilecek ve Hermes, {1} makinelerini listelerken otomatik olarak geri eklemeyecek. Dilerseniz Hermes Cloud'dan yeniden bağlayabilirsiniz.",
+      "removeAutoLegacyDesc": "{0} bu uygulamadan kaldırıldı, ancak Hermes bir sonraki {1} makinelerini listelediğinde yeniden ekleyecek.",
+      "retry": "Tekrar dene",
+      "rowTeam": "Hermes Cloud · {0}",
+      "saved": "Kaydedildi",
+      "scopeRequiredHint": "Bu giriş Hermes Cloud erişiminden önce yapılmıştır. Makineleri bu hesaptan açmak için Nous'ta yeniden giriş yapın (Sağlayıcı ayarları, veya `hermes auth add nous`).",
+      "signInAgain": "Tekrar giriş yap",
+      "signInNous": "Nous'a giriş yap",
+      "start": "Başlat",
+      "startFailed": "Makine başlatılamadı",
+      "status": {
+        "error": "Hata",
+        "running": "Çalışıyor",
+        "sleeping": "Uyku modunda",
+        "starting": "Başlıyor",
+        "stopped": "Durduruldu",
+      },
+      "title": "Hermes Cloud",
+      "tooOld": "Bu Hermes, Cloud makinelerinizi listeler için çok eskidir. Onları burada görmek için güncelleyin.",
+      "waking": "{0} uyandırılıyor… Bu işlem bir dakikaya kadar sürebilir.",
+    },
+    "connections": {
+      "badges": {
+        "destructive": "Yıkıcı",
+        "off": "Kapalı",
+        "read": "Okunur",
+        "write": "Yazar",
+      },
+      "bulk": {
+        "someOn": "Bazı açık",
+        "turnAllOff": "Tümünü kapat",
+        "turnAllOn": "Tümünü aç",
+        "undo": "Geri al",
+      },
+      "card": {
+        "add": "Ekle",
+        "connect": "Bağlan",
+        "connected": "Bağlı",
+        "disconnect": "Bağlantıyı kes",
+        "manage": "Yönet",
+        "menu": "Daha fazla seçenek",
+        "notConnected": "Bağlı değil",
+        "reconnect": "Yeniden bağlan",
+        "refreshTools": "Araç listesini yenile",
+        "remove": "Kaldır",
+        "rename": "Yeniden adlandır",
+        "toolsOff": "{0} araç kapalı",
+        "toolsOn": "{0} araç açık",
+        "toolsSomeOn": "{0} araç açık, toplam {1} araç",
+        "waiting": "Giriş bekleniyor",
+      },
+      "categories": {
+        "customers-growth": {
+          "name": "Müşteriler ve büyüme",
+          "subtitle": "Pazarlama, satış ve destek.",
+        },
+        "data-analytics": {
+          "name": "Veri ve analitik",
+          "subtitle": "Ürününüzü ve verinizi anlayın.",
+        },
+        "design-content": {
+          "name": "Tasarım ve içerik",
+          "subtitle": "Oluşturun, tasarlayın ve yayımlayın.",
+        },
+        "engineering": {
+          "name": "Mühendislik",
+          "subtitle": "Geliştirin, barındırın ve izleyin.",
+        },
+        "google": {
+          "name": "Google",
+          "subtitle": "Gmail, Calendar, Drive ve Google hesabınızın diğer bölümleri.",
+        },
+        "model-providers": {
+          "name": "Model sağlayıcıları",
+          "subtitle": "AI aboneliğine giriş yapın ve Hermes'te modellerini kullanın.",
+        },
+        "money": {
+          "name": "Para",
+          "subtitle": "Ödemeler, bankacılık ve yatırımlar.",
+        },
+        "reference": {
+          "name": "Referans",
+          "subtitle": "Sohbetten çıkmadan bilgi arayın.",
+        },
+        "travel-fitness": {
+          "name": "Seyahat ve fitness",
+          "subtitle": "Seyahat planlayın ve antrenmanınızı takip edin.",
+        },
+        "work-productivity": {
+          "name": "İş ve verimlilik",
+          "subtitle": "Belgeler, projeler, toplantılar ve ekibinizin çalıştığı uygulamalar.",
+        },
+      },
+      "disconnect": {
+        "accounts": "Bu hesaplar artık çalışmaz: {0}.",
+        "body": "Her ajan {0} erişimini kaybeder. İstediğiniz zaman yeniden bağlanabilirsiniz.",
+        "cancel": "İptal",
+        "changed": "Bu pencereyi açtıktan sonra hesaplar değişti. Listeyi kontrol edin, ardından tekrar onaylayın.",
+        "chooseOne": "Bunun yerine bir hesap kaldırın",
+        "confirm": "Bağlantıyı kes",
+        "keeps": "Bağlantıyı kesmek Hermes'te hiçbir şey silmez: {0} kullanmış sohbetler ve dosyalar siz silene kadar kalır. {0} hesabınızın güvenlik ayarlarından Hermes'in artık listede olmadığını kontrol edin.",
+        "loading": "Bu çıkış işlemiyle çıkış yapılacak hesaplar yükleniyor…",
+        "title": "{0} bağlantısını kesilsin mi?",
+        "unavailable": "{0} hesapları yüklenemedi, bu nedenle hiçbir bağlantı kesildi.",
+      },
+      "errors": {
+        "connectBody": "Girişi tamamlamayı bitirdiğinizden emin olun, sonra tekrar deneyin.",
+        "connectTitle": "{0} bağlanamadı",
+        "dismiss": "Kapat",
+        "loadBody": "Uygulamalarınızı kontrol edemedik. Daha önce yüklendikleriniz hâlâ burada.",
+        "loadTitle": "Bağlantılar yüklenemedi",
+        "tryAgain": "Tekrar deneyin",
+      },
+      "facetTooltips": {
+        "destructive": "Yıkıcı: verileri silebilir veya işi geri alabilir.",
+        "read": "Okunur: verinize bakabilir ama onu değiştiremez.",
+        "write": "Yazar: veri oluşturabilir ve değiştirebilir.",
+      },
+      "filters": {
+        "activeFilters": "{0} filtre",
+        "addMcpServer": "MCP sunucusu ekle",
+        "all": "Tümü",
+        "allCategories": "Tüm kategoriler",
+        "apply": "Sonuçları göster",
+        "backToConnections": "Bağlantılar",
+        "button": "Filtreler",
+        "categories": "Kategoriler",
+        "categoryChipLabel": "Kategori",
+        "chooseOne": "Birini seçin",
+        "clear": "Tümünü temizle",
+        "close": "Kapat",
+        "findCategory": "Kategori bul",
+        "noResultsBody": "Bu filtrelerle hiçbir şey eşleşmiyor. Tüm uygulamalarını görmek için filtreleri temizleyin.",
+        "noResultsQuery": "“{0}” ile hiçbir şey eşleşmiyor. Başka bir arama deneyin veya filtrelerinizi temizleyin.",
+        "noResultsTitle": "Eşleşen bağlantı yok",
+        "resultCount": "{0} bağlantı",
+        "searchCategory": "{0} içinde ara",
+        "selectedCount": "{0} seçili",
+        "showConnections": "{0} bağlantı göster",
+        "status": "Durum",
+        "statusAny": "Tümü",
+        "statusChipLabel": "Durum",
+        "statusConnected": "Bağlı",
+        "statusNotConnected": "Bağlı değil",
+        "title": "Filtreler",
+      },
+      "page": {
+        "appsTab": "Uygulamalar",
+        "subtitle": "Kullandığınız uygulamalarla bağlantı kurun. Bağlantılar hesabınızı takip eder; her birini hangi ajanların kullanacağını Ajan ayarlarından seçin.",
+        "title": "Bağlantılar",
+      },
+      "provider": {
+        "account": "{0} hesabı",
+        "chooseMainModel": "Ana modeli seç",
+        "descriptions": {
+          "chatgpt": "ChatGPT Plus veya Pro planındaki modelleri kullanın",
+        },
+        "disconnectBody": "Bu işlem, bu makinede bu ajan için kaydedilen her {0} hesabından çıkış yapar ve modelleri model seçiciden çıkarır. Bu ajanın {0} oturumunu paylaşan diğer ajanlar da bunu kaybeder. İstediğiniz zaman yeniden bağlanabilirsiniz.",
+        "models": "Modeller",
+        "modelsBody": "{0} modelleri model seçicide. Bunlardan birini herhangi bir sohbeti için seçin veya birini ana modeliniz yapın.",
+      },
+      "removeAccount": {
+        "body": "{0} bu bağlantıdan kaldırılacak. Uygulama, diğer hesaplarınızla bağlantıda kalır.",
+        "cancel": "İptal",
+        "confirm": "Kaldır",
+        "title": "Bu hesabı kaldırılsın mı?",
+      },
+      "search": {
+        "clear": "Aramayı temizle",
+        "placeholder": "Uygulama ve anahtar kelimeler ara",
+      },
+      "sections": {
+        "connected": "Bağlı",
+        "other": "Diğer uygulamalar",
+        "seeAll": "Tüm {0}'ı gör",
+        "shownAbove": "Yukarıda zaten listelenmiş",
+        "suggested": "Size önerilenler",
+      },
+      "sheet": {
+        "account": "Hesap",
+        "accounts": "Hesaplar",
+        "addAnAccount": "+ Hesap ekle",
+        "addAnotherAccount": "+ Başka bir hesap ekle",
+        "availableLocalSubtitle": "Kapalıyken bu ajan sunucunun araçlarını görmez. Yine de kurulu ve yapılandırılmış kalır.",
+        "availableLocalTitle": "Bu ajana uygun",
+        "availableSubtitle": "Kapalıyken bu ajan uygulamanın araçlarını görmez ve kullanmaz. Hesap bağlantıda kalır ve diğer ajanlar onu kullanmaya devam eder.",
+        "availableToAgents": "Bu ajana uygun",
+        "cancelConnection": "Bağlantıyı iptal et",
+        "changeAfterConnect": "Bunları bağlantı kurduktan sonra değiştirebilirsiniz.",
+        "close": "Kapat",
+        "connected": "Bağlı",
+        "connectedOn": "{0} tarihinde bağlı",
+        "disconnectFailed": "{0} bağlantısını kesemedi. Bağlantınızı kontrol edin ve tekrar deneyin.",
+        "facetDescriptions": {
+          "destructive": "Kalıcı silme",
+          "read": "Yalnızca görüntüle",
+          "write": "Oluştur ve düzenle",
+        },
+        "finishSignIn": "Girişi tamamla",
+        "finishSignInBody": "Tarayıcınızda {0} sayfasında erişimi onaylayın, sonra buraya geri dönün.",
+        "notConnected": "Bağlı değil",
+        "numberedAccount": "{0} ({1})",
+        "permissionsTooltip": "{0}, her bir aracın Okunur, Yazar mı yoksa Yıkıcı mı olduğunu belirler. Hangi olanların açık olacağını siz seçersiniz.",
+        "previewAll": "Tüm {0}'ı önizle",
+        "removeAccountBody": "Ajanlar artık bu {0} hesabını kullanamaz. Diğer hesaplar bağlantıda kalır.",
+        "removeAccountTitle": "“{0}” kaldırılsın mı?",
+        "removeFailed": "“{0}” kaldırılamadı. Bağlantınızı kontrol edin ve tekrar deneyin.",
+        "removedSuccess": "“{0}” başarıyla kaldırıldı",
+        "renamePlaceholder": "Hesap adı",
+        "reopenSignIn": "Giriş sayfasını yeniden aç",
+        "reviewAll": "Tüm {0}'ı incele",
+        "reviewTools": "Tüm araçları incele",
+        "signInBody": "Tarayıcınızda {0} açılır. Hermes şifrenizi asla görmez.",
+        "signInWith": "{0} ile giriş yap",
+        "startsOff": "Kapalıyla başlar",
+        "startsOn": "Açıyla başlar",
+        "toolPermissions": "Araç izinleri",
+        "tools": "Araçlar",
+        "toolsCount": "{0} araç",
+        "waiting": "Giriş bekleniyor",
+        "waitingFor": "{0} için bekleniyor…",
+      },
+      "subgroups": {
+        "ai-media-presentations": "AI, medya ve sunumlar",
+        "ai-subscriptions": "AI abonelikleri",
+        "automation-ai-apis": "Otomasyon, AI ve API'ler",
+        "bi-search-warehouses": "BI, arama ve veri depoları",
+        "code-review-ci": "Kod incelemesi ve CI",
+        "communication": "İletişim",
+        "customer-support": "Müşteri desteği",
+        "design-whiteboards": "Tasarım ve beyaz tahtalar",
+        "docs-files": "Belgeler ve dosyalar",
+        "docs-knowledge": "Belgeler ve bilgi",
+        "google-workspace": "Google Workspace",
+        "hiring-people": "İşe alım ve insan",
+        "hosting-databases": "Barındırma ve veritabanları",
+        "marketing-seo": "Pazarlama ve SEO",
+        "meetings-scheduling": "Toplantılar ve programlama",
+        "monitoring-incidents": "İzleme ve olaylar",
+        "outdoors-fitness": "Dış mekân ve fitness",
+        "payments-commerce": "Ödemeler ve ticaret",
+        "product-analytics": "Ürün analitiği",
+        "projects-tasks": "Projeler ve görevler",
+        "sales-crm": "Satış ve CRM",
+        "spend-investing-crypto": "Harcama, yatırım ve kripto",
+        "travel": "Seyahat",
+        "websites-assets": "Web siteleri ve varlıklar",
+      },
+      "toast": {
+        "connected": "{0} bağlandı.",
+        "disconnected": "{0} bağlantısı kesildi.",
+        "removed": "{0} kaldırıldı.",
+        "renamed": "{0} olarak yeniden adlandırıldı.",
+        "toolsOff": "{0} araç kapatıldı.",
+        "toolsOn": "{0} araç açıldı.",
+      },
+      "toolFilters": {
+        "all": "Tümü",
+        "apply": "Sonuçları göster",
+        "areas": "Alanlar",
+        "behavior": "Davranış",
+        "clear": "Tümünü temizle",
+        "close": "Kapat",
+        "status": "Durum",
+        "title": "Araçları filtrele",
+        "uncategorised": "Kategorisiz",
+      },
+      "tools": {
+        "allAreas": "Tüm alanlar",
+        "areaChipLabel": "Alan",
+        "emptyBody": "Bu uygulama hiç araç paylaşmadı.",
+        "emptyTitle": "Henüz araç yok",
+        "errorBody": "Araç listesi okunamadı. Tekrar deneyin.",
+        "errorTitle": "Araçlar yüklenemedi",
+        "filter": "Filtreler",
+        "findArea": "Bir alan bul",
+        "loading": "Araçlar yükleniyor",
+        "lockedByOrg": "Kuruluşunuz tarafından kapatıldı",
+        "noResultsBody": "Bu arama ya da bu filtrelerle hiçbir şey eşleşmiyor.",
+        "noResultsTitle": "Araç eşleşmedi",
+        "off": "Kapalı",
+        "on": "Açık",
+        "pageSummary": "{0} araç açık, toplam {1} araç. Değişiklikler, {2} kullanan her ajana uygulanır.",
+        "pageTitle": "{0} araçları",
+        "permissionChipLabel": "İzin",
+        "searchAppTools": "{0} araçlarını ara",
+        "searchPlaceholder": "Araçları ara",
+        "showTools": "{0} araç göster",
+        "subtitle": "{0} için ne yapabileceğini seçin.",
+        "summary": "{0} araç açık, toplam {1} araç",
+        "title": "Tüm araçlar",
+        "toolNamePrefix": "Araç adı:",
+        "whatItDoes": "Ne yapar",
+        "whatItDoesHint": "Bir veya daha fazla seçin. Tümü seçimi diğer seçimleri temizler.",
+      },
+    },
+    "designSystem": {
+      "accent": "Vurgu rengi",
+      "components": "Bileşenler",
+      "componentsIntro": "src/components/ui içindeki temel bileşenler ve sayfa çerçevesi, varyant ve durumlarıyla canlı biçimde gösterilir.",
+      "contentSystem": "İçerik sistemi",
+      "contentSystemIntro": "Bir bölüm, satırları, bir uyarı ve bir kullanım satırı tek bir metin kenarı, tek bir yazı ailesi ve iki boyut paylaşır.",
+      "contents": "İçindekiler",
+      "copyName": "{0} kopyala",
+      "dark": "Koyu",
+      "description": "Yeniden tasarımın dayandığı tokenlar ve temel bileşenler, bunları sağlayan koddan alınmıştır. Yönü Figma belirler; bu sayfa, tokenlar ve DESIGN.md referanstır.",
+      "families": {
+        "bridge": "Köprü",
+        "color": "Renk",
+        "layers": "Katmanlar",
+        "motion": "Hareket",
+        "raw": "Temel bileşenler",
+        "shape": "Şekil",
+        "sidebar": "Sohbet kenar çubuğu",
+        "space": "Boşluk ve düzen",
+        "tailwind": "Yardımcılar",
+        "type": "Yazı tipi",
+      },
+      "groups": {
+        "actions": "Eylemler",
+        "feedback": "Geri bildirim",
+        "icons": "Simgeler",
+        "inputs": "Girdi alanları",
+        "layout": "Düzen",
+        "overlays": "Örtüler",
+        "text": "Yazı",
+      },
+      "light": "Açık",
+      "mode": "Mod",
+      "notShown": "Gösterilmiyor",
+      "notShownIntro": "Bu sayfanın çizmediği src/components/ui dosyaları ve nedenleri.",
+      "preview": "Önizleme",
+      "previewNote": "Bunlar görünüm ayarınızı değiştirir.",
+      "stillToUnify": "Birleştirmeyi bekleyenler",
+      "stillToUnifyIntro": "Uygulamanın hâlâ DESIGN.md’deki listeden farklılaştığı yerler; listeyi DESIGN.md belirler.",
+      "title": "Tasarım sistemi",
+      "tokenCount": "{0} token",
+      "tokens": "Tokenlar",
+      "tokensIntro": "src/app/redesign/tokens içindeki her token, CSS’ten okunur. Değerler geçerli temada çözülür; kopyalamak için bir adı seçin.",
+    },
+    "discovery": {
+      "classicNames": {
+        "artifacts": "Üretimler",
+        "cron": "Cron işleri",
+        "gateways": "Ağ geçitleri",
+        "profiles": "Profiller",
+        "sessions": "Oturumlar",
+      },
+      "formerlyLine": "{0} olarak biliniyordu",
+      "newVersion": {
+        "description": "Yeni bir sohbet başlattığınızda yüklenir. Yaptıklarınız kaybolmaz.",
+        "eyebrow": "Güncelleme hazır",
+        "later": "Sonra",
+        "notice": "Yeni bir Hermes hazır. Yeni bir sohbet başlattığınızda yüklenir.",
+        "refresh": "Şimdi yenile",
+        "title": "Hermes’ın yeni bir sürümü hazır",
+      },
+      "renameItem": {
+        "action": "Aç",
+        "description": "Yeni adları ve işinizin nerede durduğunu görün",
+        "title": "Hermes’ın yeni bir görünümü oldu",
+      },
+      "renameSplash": {
+        "atLeast": "{0}+",
+        "done": "İşe başlayalım",
+        "eyebrow": "Tekrar hoş geldiniz / Ne değişti",
+        "footnote": "Navigasyon öğesine tıklayın ya da Esc tuşuna basarak kapatın. Bildirimler’den yeniden açabilirsiniz.",
+        "lines": {
+          "agents": "Uzman ajanlarınız; ayarları ve belleğiyle",
+          "chats": "Her sohbet, onu çalıştıran ajanın altında yer alır",
+          "library": "Ajanlarınızın ürettiği her şey",
+          "machines": "Ajanlarınızın çalıştığı yerler",
+          "routines": "Zamanla çalışmaya devam eden görevler",
+        },
+        "listLabel": "Ne yeniden adlandırıldı",
+        "renamed": "{0}, artık {1}",
+        "subtitle": "Yeni adlar, tanıdık kavramlar. Yeni yerini bulmak için bir satır seçin.",
+        "title": "Hermes’ın yeni bir görünümü oldu",
+      },
+      "routineResult": {
+        "action": "Aç",
+        "description": "{0} · {1} tamamlandı",
+      },
+      "tray": {
+        "dismiss": "Yok et",
+        "empty": "Şu anda yeni bir şey yok.",
+        "footnote": "Güncellemeler, temizlendiklerinizi kadar burada kalır.",
+        "heading": "Bildirimler ve güncellemeler",
+        "markAllRead": "Hepsini okundu işaretle",
+        "newBadge": "Yeni",
+        "openIntroduction": "Tanıtımı aç",
+        "title": "Bildirimler",
+        "unseen": "Yeni bir şey var",
+      },
+      "updateItem": {
+        "action": "Güncelle",
+        "description": "Hazır olduğunuzda kurun",
+        "title": "Güncelleme var",
+      },
+    },
+    "firstTime": {
+      "account": {
+        "body": "200'den fazla yeni nesil modele ve dahil araçlara erişin.",
+        "title": "Bir hesap oluşturun",
+      },
+      "checkIn": {
+        "couldBeBetter": "Daha iyi olabilir",
+        "dismiss": "Kapat",
+        "eyebrow": "Tekrar dönüş / kontrol",
+        "goingWell": "İyi gidiyor",
+        "listLabel": "Deneyebilecekleriniz",
+        "open": "Aç",
+        "subtitle": "İşe yarayan şeyle devam edin, ya da bir şey yenileyin.",
+        "title": "Hermes nasıl gidiyor?",
+        "tour": "Yine bana bir tur at",
+        "tourLine": "Ürün tanıtımını yeniden aç",
+        "try": "Deneyin",
+        "video": "Bir videoyu sayfaya çevirin",
+        "videoLine": "Öğrendiklerinizi kaydetmenin faydalı bir yolu",
+        "weekly": "Bana haftalık güncelleme gönder",
+        "weeklyLine": "Bir rutine bir konuyu sizin adınıza takip ettirin.",
+      },
+      "developerView": {
+        "body": "Ajanınızın terminal, dosyalar ve diff'lerini nasıl kullandığını sohbetin yanından izleyin.",
+        "eyebrow": "İsteğe bağlı bağlam / Kod algılandı",
+        "notNow": "Şimdilik yapma",
+        "preview": "Yapılan işi anda görün",
+        "previewLine": "Sohbetin yanında terminal, dosyalar ve diff'ler",
+        "settingsNote": "Bunu istediğiniz zaman Ayarlar'dan değiştirebilirsiniz.",
+        "title": "Geliştirici görünümünü ister misiniz?",
+        "turnOn": "Geliştirici görünümünü aç",
+      },
+      "held": {
+        "body": "Kaydolduğunuzda hemen başlayacağım. Kendi ajanınız yaklaşık bir dakikada hazır olacak.",
+        "hermes": "Hermes",
+        "justNow": "Şimdi",
+        "signUp": "Başlamak için kaydolun",
+        "title": "Bunu yapabilirim",
+        "you": "Siz",
+      },
+      "landing": {
+        "awayLine": "Sohbetleriniz ve Kitaplığınız her zaman orada.",
+        "awayTitle": "Tekrar görmek güzel.",
+        "back": "Tekrar hoş geldiniz.",
+        "placeholderIdeas": "Hermes'e bir görev verin",
+        "placeholderRetired": "Ajanınıza bir görev verin",
+        "signUp": "Başlamak için kaydolun",
+        "subtitleRetired": "Ajanınız ne yapmak istiyor?",
+        "title": "Hermes Agent'e hoş geldiniz",
+        "titlePortal": "Hermes Portal'a hoş geldiniz",
+      },
+      "recovery": {
+        "account": "Hesabınız",
+        "accountLine": "Hermes ve Nous için tek hesap",
+        "expired": "E-posta bağlantısının süresi doldu mu?",
+        "eyebrow": "Giriş / Kurtarma",
+        "listLabel": "Girişin durumu",
+        "opening": "Hermes açılıyor",
+        "openingLine": "Bu kısa bir sürer",
+        "otherEmail": "Başka bir e-posta kullan",
+        "request": "İsteğiniz",
+        "requestNew": "Yeni birini isteyin.",
+        "saved": "Kaydedildi",
+        "subtitle": "Giriş penceresi bitirilmeden kapandı.",
+        "subtitleHeld": "Giriş penceresi bitirilmeden kapandı. İsteğiniz hâlâ kayıtlı.",
+        "title": "Girişi tekrar deneyelim",
+        "tryAgain": "Tekrar dene",
+        "unverified": "Doğrulanmamış",
+        "waiting": "Bekleniyor",
+      },
+      "splash": {
+        "eyebrow": "Hermes Agent",
+        "footnote": "Menüde herhangi bir yere tıklayarak kapatın. Bunu bildirimlerden tekrar bulabilirsiniz.",
+        "lines": {
+          "agents": {
+            "example": "örn. sektörünüzü bilen bir araştırma ajanı",
+            "line": "Bir uzman ekibi. Her biri zamanla daha da akıllanır.",
+          },
+          "chats": {
+            "example": "örn. “5 en büyük rakip araştır, fiyatlarını karşılaştır, kaynakları göster”",
+            "line": "Sadece sormayın, atayın.",
+          },
+          "connections": {
+            "example": "örn. “gmailimi kontrol et, toplantıyı takvime ekle, notları Slack'te paylaş ve Linear'de görev oluştur”",
+            "line": "Günlük uygulamalarınızı bağlayın.",
+          },
+          "routines": {
+            "example": "örn. iki kişilik bir masanın hazırlanması, stokta dönen bir ürün",
+            "line": "Bir kez ayarlayın, Hermes takip etmeye devam eder.",
+          },
+        },
+        "listLabel": "Hermes ne yapar",
+        "lookAround": "Biraz bakalım",
+        "placeNames": {
+          "connections": "Bağlantılar",
+        },
+        "ready": "Başlamaya hazır mısınız?",
+        "signUp": "Kaydol",
+        "start": "İşimize dönelim",
+        "style": {
+          "action": "Kendi tarınızı yaratın",
+          "line": "Temayı seçip Hermes sanat eserinizi belirleyin.",
+          "title": "Tarınızı seçin",
+        },
+        "subtitle": "Bir görev verin; çalışma şeklinizi öğrenir ve siz uzaktayken de devam eder.",
+        "theme": {
+          "artwork": {
+            "names": {
+              "angel": "Melek",
+              "ascend": "Ascend",
+              "cathedral": "Katedral",
+              "forest": "Orman",
+              "karborn": "Karborn",
+              "lattice": "Şebeke",
+              "sword": "Kılıç",
+              "throne": "Taht",
+              "vanilla": "Vanilya",
+              "wing": "Kanat",
+            },
+            "selected": "Seçili",
+            "title": "Güzel hale getirin",
+          },
+          "back": "Geri",
+          "color": "Renk",
+          "colors": {
+            "blue": "Mavi",
+            "cyan": "Turkuaz",
+            "green": "Yeşil",
+            "orange": "Turuncu",
+            "pink": "Pembe",
+            "red": "Kırmızı",
+            "violet": "Mor",
+            "yellow": "Sarı",
+          },
+          "eyebrow": "Hermes'iniz",
+          "subtitle": "Bir görev verin; çalışma şeklinizi öğrenir ve siz uzaktayken de devam eder.",
+          "title": "Kendinize göre yapın",
+        },
+        "title": "Hermes'e hoş geldiniz",
+        "webApp": {
+          "body": "Bulut makinenizin ajanlarını telefonunuz dahil her tarayıcıdan açabilirsiniz.",
+          "dismiss": "Kapat",
+          "open": "Tarayıcıda aç",
+          "title": "Hermes tarayıcınızda da çalışır",
+        },
+      },
+      "tray": {
+        "checkIn": {
+          "action": "Aç",
+          "description": "İşe yarayan şeyle devam edin, ya da bir şey yenileyin.",
+          "title": "Hermes nasıl gidiyor?",
+        },
+        "meet": {
+          "action": "Aç",
+          "description": "Ajanınız ne yapabileceğine bir bakın.",
+          "title": "Hermes ile tanışın",
+        },
+        "signUp": {
+          "action": "Başlamak için kaydolun",
+          "description": "Kendi Hermes'iniz bir dakika içinde kuruluyor.",
+          "title": "Başlamaya hazır mısınız?",
+        },
+      },
+    },
+    "hiddenAgent": {
+      "actions": "Ajan eylemleri",
+      "approval": "Onayınızı bekliyor",
+      "attentionExplanation": "Sizi bir şeyi onaylaması veya bir rutinin başarısız olması gibi gerektirse, Gizli ajanlar altında bir nokta görünür.",
+      "failed": "Başarısız",
+      "hiddenAgents": "Gizli ajanlar",
+      "hiddenNotMuted": "Gizli, sessize alınmamış",
+      "hide": "Sohbet listesinden gizle",
+      "hideDescription": "Bu ajanı yalnızca sohbet listenizden kaldırır. Sohbetleri aramada kalır ve çalışmaya devam eder.",
+      "input": "Girdi bekliyor",
+      "manageAgent": "Ajanı görün ve yönetin",
+      "newChat": "Bu ajanla yeni sohbet",
+      "notificationsContinue": "Bildirimler hâlâ ulaşır.",
+      "restoreExplanation": "Sohbet listenizin altındaki Gizli ajanlar bölümünden istediğiniz zaman geri alabilirsiniz.",
+      "running": "Çalışıyor",
+      "show": "Göster",
+      "showInChatList": "Sohbet listesinde göster",
+      "unread": "Okunmadı",
+    },
+    "library": {
+      "close": "Kapat",
+      "columns": {
+        "chat": "Sohbet",
+        "location": "Konum",
+        "name": "Ad",
+        "path": "Yol",
+        "url": "URL",
+      },
+      "copyPath": "Yolu kopyala",
+      "download": "Indir",
+      "emptyDescription": "Son sohbetlerinizden gelen görseller, dosyalar ve bağlantılar burada görünür.",
+      "emptyTitle": "Burada henüz bir şey yok",
+      "enlarge": "Tam boyutta aç",
+      "errorDescription": "Sohbetlerinizi kontrol edemedik. Daha önce bulunanlar yerinde.",
+      "errorTitle": "Kitaplık yüklenemedi",
+      "fit": "Sığdır",
+      "imageSource": "{0} · “{1}” dan · {2}",
+      "imageUnavailable": "Görsel kullanılamıyor",
+      "loading": "Kitaplık yükleniyor",
+      "meta": {
+        "chat": "Sohbet",
+        "created": "Oluşturuldu",
+        "path": "Yol",
+      },
+      "nextImage": "Sonraki görsel",
+      "nextPage": "Sonraki sayfa",
+      "noMatchesDescription": "“{0}” ile eşleşen bir şey burada yok.",
+      "noMatchesTitle": "Eşleşme yok",
+      "openChat": "Sohbeti aç",
+      "page": "Sayfa {0}",
+      "pages": "Sayfalar",
+      "position": "{0} / {1}",
+      "previousImage": "Önceki görsel",
+      "previousPage": "Önceki sayfa",
+      "range": "{0}–{1} / {2} {3}",
+      "refresh": "Yenile",
+      "refreshing": "Yenileniyor",
+      "retry": "Tekrar dene",
+      "search": {
+        "all": "Kitaplıkta ara",
+        "file": "Dosyalarda ara",
+        "image": "Görsellerde ara",
+        "link": "Bağlantılarda ara",
+      },
+      "summary": "{0} öğe · {1} güncellendi",
+      "tabs": {
+        "all": "Tümü",
+        "file": "Dosyalar",
+        "image": "Görseller",
+        "link": "Bağlantılar",
+      },
+      "thumbnails": "Görseller",
+      "viewAll": "Tümünü gör",
+      "zoomIn": "Yakınlaştır",
+      "zoomOut": "Uzaklaştır",
+    },
+    "machineVersions": {
+      "checking": "Sürüm kontrol ediliyor…",
+      "cloudManaged": "Hermes Cloud tarafından güncellendi",
+      "confirmDesc": "Hermes bu makinede güncellenir ve yeniden başlatılır. Üzerinde çalışan sohbetler, geri dönene kadar durur.",
+      "confirmTitle": "{0} güncellenecek mi?",
+      "failed": "Bu makineyi güncellenemedi",
+      "machineAvailable": "{0}: güncelleme var",
+      "machineAvailableBody": "Şu anda v{0} sürümünde. Güncelleme v{1} kurar.",
+      "machinesAvailable": "{0} makine için güncelleme",
+      "machinesTitle": "Makineler",
+      "started": "Güncelleme başladı",
+      "thisWindow": "Bu pencere",
+      "unknown": "Sürüm bilinmiyor",
+      "upToDate": "Güncel",
+      "update": "Güncelle",
+      "updateAll": "Tümünü güncelle",
+      "updateAllConfirm": "{0} makineyi güncelle",
+      "updateAllDesc": "Hermes, güncel olmayan makineleri günceller ve yeniden başlatır. Üzerinde çalışan sohbetler, geri dönene kadar durur.",
+      "updateAllNothing": "Tüm makineler güncel.",
+      "updateAllTitle": "Güncel değil olan makineleri güncelleyin?",
+      "updateAllUnknown": "Kontrol edilemedi, bu yüzden olduğu gibi bırakıldı",
+      "updateAvailable": "Güncelleme var",
+      "updateAvailableMove": "Güncelleme var (v{0} → v{1})",
+      "updating": "Güncelleniyor…",
+      "version": "v{0}",
+    },
+    "newSession": {
+      "blank": "Boş sohbet başlat",
+      "blankHint": "Bu makinedeki varsayılan ajanı kullanır.",
+      "newSessionIn": "Yeni sohbet",
+    },
+    "overviewActions": {
+      "copyPath": "Ajan klasörünün yolunu kopyala",
+      "defaultUnavailable": "Bu uygulamada bu makinede varsayılan ajan belirlenemiyor.",
+      "disconnectedHelp": "Orasından gönderilen mesajlar yeniden bağlanana kadar bu ajana ulaşmaz.",
+      "disconnectedTitle": "{name} bağlı değil",
+      "duplicate": "Ajanı kopyala",
+      "openInNewWindow": "Ajanı yeni pencerede aç",
+      "setDefault": "Varsayılan ajan yap",
+    },
+    "pageFrame": {
+      "agentsDescription": "Bu cihazdaki ve bağladığınız makinelerdeki tüm ajanlar. Ayarlarını görmek ve değiştirmek için birini açın.",
+      "libraryDescription": "Ajanlarınızın oluşturduğu veya kaydettiği resimler, dosyalar ve bağlantılar; hepsi tek yerde.",
+      "messagingDescription": "Zaten kullandığınız sohbet uygulamalarından ajanlarınıza ulaşın ve onlarla konuşabilecek olanları seçin.",
+      "schedulesDescription": "Ajanlarınızın programlı olarak çalıştırdığı görevler. Bir rutinin ne yaptığını ajan ayarlarından değiştirin.",
+      "webhooksTitle": "Webhook",
+    },
+    "pinnedEmpty": {
+      "0": "Sık kullandığınız sohbetlerinizi sabitleyin.",
+      "1": "Bir sohbeti sabitlemek için buraya sürükleyin.",
+    },
+    "portalBranch": {
+      "branchOf": "{0} dalı",
+      "branchedFrom": {
+        "after": "",
+        "before": "Bu şablondan ayrıldı: ",
+      },
+      "moreBranches": "{0} daha dal",
+      "openParentChat": "Anaksohbet aç: {0}",
+      "untitledChat": "Adı olmayan sohbet",
+    },
+    "portalProjects": {
+      "addFolder": "Klasör ekle…",
+      "attachFolder": "Klasör tak…",
+      "attachedFolderToast": "{0} klasörü eklendi.",
+      "choosingFolder": "Klasör seçiliyor…",
+      "createAndMove": "Oluştur ve taşı",
+      "createForAgent": "{0} için proje oluştur.",
+      "createForAgentAndMove": "{0} için proje oluştur ve {1} harekete geçir.",
+      "createProject": "Proje oluştur",
+      "createTitle": "Yeni proje oluştur",
+      "createdToast": "{0} oluşturuldu.",
+      "creating": "Oluşturuluyor…",
+      "deleteConfirmTitle": "“{0}” projesini silinsin mi?",
+      "deleteProject": "Projeyi sil",
+      "deletedToast": "{0} silindi.",
+      "folderHint": "Bu projedeki yeni sohbetler, Git ve dosya araçları takılıyken bu klasörde başlar.",
+      "folderLabel": "Klasör",
+      "importDismiss": "Yok et",
+      "importDone": "Bu Hermes’e {0} yerel proje kaydı senkronize edildi.",
+      "importNothing": "Tüm yerel proje kayıtları zaten senkronize edilmiş veya artık uygulanmıyor.",
+      "importPartial": "{0} sohbet senkronize edildi; {1} başarısız oldu ve tekrar denenebilir.",
+      "importPrompt": "Bu Hermes’e {0} yerel proje kaydını senkronize etmek ister misiniz?",
+      "importRetry": "{0} yerel proje kaydı senkronize ediliyor…",
+      "importSync": "Senkronize et",
+      "importSyncing": "Senkronize ediliyor…",
+      "nameDuplicate": "Bu ajanda “{0}” adında bir proje zaten var.",
+      "nameLabel": "Ad",
+      "namePlaceholder": "Kurulum hazırlığı",
+      "nameTooLong": "Adın kenar çubuğuna sığması için en fazla {0} karakter kullanın.",
+      "newChat": "Yeni sohbet",
+      "newChatIn": "{0} içinde yeni sohbet",
+      "optionalLabel": "İsteğe bağlı",
+      "projectActions": "Proje eylemleri: {0}",
+      "removeFolder": "Klasörü kaldır",
+      "renameLabel": "{0} yeniden adlandır",
+      "undo": "Geri al",
+    },
+    "portalStatusBar": {
+      "collapse": "Durum çubuğunu küçült",
+      "open": "Durum çubuğunu aç",
+      "reorderInstructions": "Bu öğeyi taşımak için Space veya Enter tuşlarına basın. Ok tuşlarıyla taşıyın, bırakmak için Space veya Enter, iptal için Esc.",
+      "resetOrder": "Sıralamayı sıfırla",
+    },
+    "readingWidthLabels": {
+      "comfortable": "Rahat",
+      "full": "Tam",
+      "wide": "Geniş",
+    },
+    "routines": {
+      "aboutField": "{0} hakkında",
+      "actions": {
+        "change": "Değiştir",
+        "delete": "Sil",
+        "retry": "Tekrar dene",
+        "runNow": "Şimdi çalıştır",
+        "runNowHint": "Bir kez şimdi çalıştırın. Zaman çizelgeniz değişmeyecek.",
+        "runRoutine": "Rutini çalıştır",
+        "undo": "Geri al",
+        "view": "Gör",
+        "viewError": "Hatayı gör",
+      },
+      "advanced": "Gelişmiş",
+      "agent": "Ajan",
+      "agentChat": "{0} ile sohbet et",
+      "agentLocked": "Rutin oluşturulduktan sonra bir ajana değişiklik yapılamaz.",
+      "agentRoutinesHint": "Rutinler Rutinler sayfasında oluşturulur ve değiştirilir.",
+      "askInChatPrompt": "Bir rutin kurun ve ne yapmasını istediğinizi anlatın.",
+      "at": "saat",
+      "banner": {
+        "agentNotRunning": "{0} bu makinede şu anda çalışmıyor.",
+        "details": "Ayrıntılar",
+        "failed": {
+          "date": "{0} üzerindeki çalıştırma başarısız oldu",
+          "last": "Son çalıştırma başarısız oldu",
+          "today": "Bugünkü çalıştırma başarısız",
+          "yesterday": "Dünkü çalıştırma başarısız",
+        },
+        "failedStreak": "Son {0} çalıştırma başarısız oldu",
+        "notDelivered": {
+          "date": "{0} üzerindeki çalıştırma teslim edilmedi",
+          "last": "Son çalıştırma teslim edilmedi",
+          "today": "Bugünkü çalıştırma teslim edilmedi",
+          "yesterday": "Dünkü çalıştırma teslim edilmedi",
+        },
+        "overdue": "Zamanı geldiği artık çalıştırılmadı",
+        "overdueHint": "Bu makinede Hermes çalışmıyor olabilir.",
+        "retryAt": "Yeniden deneyecek: {0}.",
+      },
+      "blank": "Boş",
+      "blankHint": "Kendi rutininizi oluşturun",
+      "createInChat": "Sohbet içinde oluştur",
+      "createTitle": "Yeni bir rutin oluşturun",
+      "customHint": "Sade kelimelerle söyle, örneğin “her 2 saatte bir” ya da “her pazartesi sabah 9”.",
+      "customHintDeveloper": "“her 2 saatte bir” gibi sade ifadeler ya da “0 9 * * 1-5” gibi bir cron ifadesi.",
+      "customPlaceholder": "her 2 saatte bir",
+      "deleteConfirm": "Bu rutini silsin mi?",
+      "deleteConfirmHint": "Çalıştırma geçmişi de silinecek.",
+      "deleteFailed": "{0} silinemedi. Duraklatılmış ve hâlâ listede.",
+      "deleteRoutine": "Rutini sil",
+      "deleted": "{0} silindi.",
+      "editTitle": "{0} adlı rutini düzenle",
+      "emptyDescription": "Ajana seçtiğiniz zamanlarda kendi başına bir şey yapmasını ve sonuçları size iletmesini sağlayın.",
+      "everyRunKept": "Her çalıştırma ayrıca Çalışmalar'a da saklanır",
+      "firstRun": "İlk çalıştırma: {0}",
+      "frequencies": {
+        "custom": "Özel",
+        "daily": "Her gün",
+        "hourly": "Her saat",
+        "monthly": "Her ay",
+        "once": "Bir kere",
+        "weekdays": "Hafta içi",
+        "weekly": "Her hafta",
+      },
+      "frequency": "Sıklık",
+      "fromTemplate": "Şablondan: {0}",
+      "groups": {
+        "attention": "Dikkat gerekiyor",
+        "finished": "Bitti",
+        "paused": "Duraklatılmış",
+        "scheduled": "Zamanlanmış",
+      },
+      "instruction": "Talimat",
+      "instructionPlaceholder": "Ajan her seferinde ne yapmalı? Örneğin: okunmamış emaillerimi özetle ve acık olanları listele.",
+      "instructionRequired": "Ajana ne yapacağını söyleyin.",
+      "keepIt": "Bırak",
+      "keptInRuns": "Yalnızca Çalışmalar'da sakla",
+      "lastRan": "Son çalıştırma",
+      "loadingMoreRuns": "Daha fazla çalıştırma yükleniyor…",
+      "missedRunsHint": "Hermes çalışmadığı arasında kaçan çalıştırmalarla ne yapılacak.",
+      "model": "Model",
+      "modelDefault": "Varsayılan model",
+      "name": "Ad",
+      "namePlaceholder": "Sabah özeti",
+      "needsHomeChannel": "Önce bir ana kanal belirleyin",
+      "newestRuns": "En yeni {0} çalıştırmayı gösteriyor.",
+      "nextRunLabel": "Sonraki çalıştırma",
+      "noChannels": "Bu ajana henüz bir mesajlaşma kanalı bağlı değil.",
+      "noMatchesDescription": "Bu aramaya uyan rutin yok.",
+      "noRuns": "Henüz çalıştırma yok",
+      "noTemplates": "Aramaya uyan bir şablon yok.",
+      "notRunYet": "Henüz çalıştırılmadı",
+      "notScheduled": "Zamanlanmadı",
+      "nothingSelected": "Hiçbir şey seçmediniz? Sonuçlar yine de Çalışmalar'a kaydedilir.",
+      "onDay": "gün",
+      "openRoutines": "Rutinleri aç",
+      "optional": "(isteğe bağlı)",
+      "pauseUnconfirmed": "Duraklatılmış kaydı doğrulayamadık. Değişiklik yapmadan önce Rutinler bölümünü kontrol edin.",
+      "pausedTargetChanged": "Bu kaydı yeniden denemek için orijinal makineye geri dönün.",
+      "railAttention": "{0} rutin için dikkat gerekiyor",
+      "rememberHint": "Her çalıştırma, önceki çalıştırmanın ne bildirdiğini görür. Olduğu yerden devam edebilir.",
+      "rememberLastRun": "Son çalıştırmayı hatırla",
+      "routineId": "Rutin kimliği",
+      "runChips": {
+        "delivery": "Teslim edilmedi",
+        "failed": "Başarısız",
+        "missed": "Kaçırıldı",
+        "running": "Çalışıyor",
+        "stopped": "Durduruldu",
+        "succeeded": "Başarılı",
+      },
+      "runColumns": {
+        "duration": "Süre",
+        "outcome": "Sonuç",
+        "when": "Ne zaman",
+      },
+      "runLimit": "Çalıştırma sınırı",
+      "runLimitHint": "Rutinin tamamı boyunca toplamda bu kadar çalıştırmadan sonra rutini kalıcı olarak durdurur — tek bir çalıştırmadaki tekrar denemeleri değil.",
+      "runningNow": "Şu anda çalışıyor",
+      "runs": "Çalıştırma geçmişi",
+      "runsOnce": "Bir kez çalışır: {0}",
+      "runsUnit": "çalıştırma",
+      "savePaused": "Kaydetme duraklatıldı",
+      "savePausedHint": "Etkinleştirmeden oluşturun, çalıştırmadan önce kontrol edin",
+      "saveRoutine": "Rutini kaydet ve güncelle",
+      "savedPaused": "Devam ettirmene kadar duraklatıldı",
+      "schedule": {
+        "custom": "Özel bir zaman çizelgesinde",
+        "daily": "Her gün saat {0}",
+        "everyDays": "{0} günde bir",
+        "everyHours": "{0} saatte bir",
+        "everyMinutes": "{0} dakikada bir",
+        "hourly": "Her saat",
+        "hourlyAt": "Her saat başında :{0}",
+        "monthly": "Her ayın {0}. günü saat {1}",
+        "once": "Sadece {0} tarihinde, saat {1}de bir kez",
+        "weekdays": "Pazartesi–Cuma arasında her gün saat {0}",
+        "weekly": "Her hafta {0} günü saat {1}",
+      },
+      "scheduleRequired": "Ne zaman çalıştırılacağını seçin.",
+      "scriptRoutine": "Ajan olmadan, kendi başına bir betik çalıştırır.",
+      "search": "Rutinlerde ara",
+      "searchTemplates": "Şablonlarda ara",
+      "selectFrequency": "Sıklık seçin",
+      "sendResultsTo": "Sonuçları nereye gönder",
+      "startFrom": "Şundan başlayın",
+      "startingRun": "Çalıştırma başlıyor…",
+      "status": {
+        "delivery": "Teslim edilmedi",
+        "failed": "Başarısız",
+        "finished": "Bitti",
+        "on": "Açık",
+        "overdue": "Süresi geçti",
+        "paused": "Duraklatılmış",
+        "running": "Çalışıyor",
+      },
+      "stopAfter": "Şundan sonra durdur",
+      "template": "Şablon",
+      "templateCategories": {
+        "daily": "Günlük",
+        "email": "E-posta",
+        "general": "Genel",
+        "weekly": "Haftalık",
+      },
+      "templateHint": "Şablonlardan seçin",
+      "templatesFailed": "Şablonlar yüklenemedi.",
+      "undoFailed": "{0} geri geldi, ama yeniden açılamadı. Duraklatılmış durumda.",
+    },
+    "settingsHome": {
+      "agentSettingsLink": "Ajan ayarlarına git",
+      "banner": {
+        "agentSettings": "Ajan ayarlarına git",
+        "body": "Her ajanın kendi ayarları da vardır: yapay zeka modeli, yönergeleri, araçları ve size ne zaman önce sorduğu. Bunları ajan sayfasında değiştirin.",
+        "dismiss": "Anladım",
+        "title": "Bu ayarlar her ajana uygulanır",
+      },
+      "description": {
+        "dismissed": "Bu ayarlar tüm ajanlarınız için geçerlidir. Her ajanın, kullandığı model ve bağladığı sağlayıcılar için kendi ayarları vardır.",
+        "firstVisit": "Hermes her ajanda size nasıl hizmet etti. Tek bir ajan ayarları o ajanın sayfasında.",
+      },
+      "modelsRowLabel": "Modeller ve yedekler",
+      "rows": {
+        "about": "Sürümünüz ve en güncel olanı nasıl edineceğiniz",
+        "advanced": "Başlangıç, sınırlar, içe ve dışa aktarma ve diğer teknik seçenekler",
+        "appearance": "Açık veya koyu, yazı boyutu, dil ve arka plan",
+        "backup": "Ayarlarınızı yedekleyin veya başka bir bilgisayara taşıyın",
+        "billing": "Nous hesabınız, planınız ve faturalandırma",
+        "documentation": "Hermes internet sitesindeki kılavuzlar ve yanıtlar",
+        "gateway": "Ajanlarınızın çalıştığı bilgisayarlar ve daha fazlasını nasıl bağlayacağınız",
+        "keybinds": "Yaygın eylemler için tuşlar ve bunları nasıl değiştireceğiniz",
+        "models": "Ana model, yedek zinciri, alt ajan devretme ve yardımcı modeller",
+        "notifications": "Hermes size ihtiyaç duyduğunda uyarılar ve sesler",
+        "plugins": "Kurulu eklentilerinizin eklediği ayar sayfaları",
+        "providers": "Etkin ajanın AI modellerine erişmek için kullandığı hesapları ve API anahtarlarını yönetin.",
+        "sessions": "Eski sohbetlerin arşivlenmesi ve yeni sohbetlerin nereden başladığı",
+        "system": "Bu bilgisayarda Hermes’in iyi çalıştığını kontrol edin ve sorunları gidin",
+        "usage": "Ne kadar AI kullandığınız, modele ve ajana göre",
+      },
+      "sections": {
+        "account": {
+          "description": "Kim giriş yapmış, planınız, ne kadar kullandığınız ve geçmiş sohbetleriniz.",
+          "title": "Hesabınız ve verileriniz",
+        },
+        "computers": {
+          "description": "Ajanlarınız nerede çalışıyor ve orada Hermes iyi mi çalışıyor.",
+          "title": "Bilgisayarlarınız",
+        },
+        "help": {
+          "description": "Güncellemeler, kılavuzlar ve güç kullanıcıları için seçenekler. Çoğu kişi Gelişmiş’e hiç ihtiyaç duymaz.",
+          "title": "Yardım ve gelişmiş",
+        },
+        "look": {
+          "description": "Hermes nasıl görünür ve nasıl ilgi çeker.",
+          "title": "Görünüm ve his",
+        },
+        "models": {
+          "description": "Ana modeli, yedek zinciri, alt ajanları ve sağlayıcı anahtarlarını seçin.",
+          "title": "Modeller",
+        },
+      },
+    },
+    "settingsNavigation": {
+      "about": "Hakkında & Güncellemeler",
+      "accountPlan": "Hesap & Plan",
+      "agentSettings": "Ajan ayarları",
+      "agentSettingsDescription": "Model, güvenlik, bellek ve daha fazlası, ajan başına",
+      "gateways": "Makineler",
+      "models": "Modeller",
+      "sessions": "Sohbetler & Geçmiş",
+    },
+    "settingsPages": {
+      "about": {
+        "checkForUpdates": "Güncellemeleri kontrol et",
+        "detailsDesc": "Derleme, çalışma zamanı ve kurulum ayrıntıları",
+        "whatsNew": "Yenilikler",
+      },
+      "account": {
+        "planCredits": "Plan & krediler",
+      },
+      "archive": "Arşiv",
+      "archiveChats": {
+        "afterDays": "{0} gün sonra",
+        "archived": "Arşivlenmiş sohbetler",
+        "archivedDesc": "Sohbetleri arşivden çıkarın veya kalıcı olarak silin.",
+        "hide": "Arşivi gizle",
+        "off": "Asla",
+        "period": "Arşivleme zamanı",
+        "view": "Arşivi gör",
+      },
+      "configuration": {
+        "export": "Dışa aktar",
+        "exportDesc": "Bu ajanın ayarlarını bir JSON dosyası olarak indirin.",
+        "import": "İçe aktar",
+        "importDesc": "Ayarları daha önce dışa aktarılmış bir JSON dosyasıyla değiştirin.",
+        "reset": "Sıfırla…",
+        "resetDesc": "Tüm ayarları Hermes varsayılanlarına döndürün. Bu geri alınamaz.",
+        "title": "Yapılandırma",
+      },
+      "gateway": {
+        "advancedDesc": "Uzak güncellemeler, başlangıç ve teşhis",
+        "agents": "{0} ajan",
+        "connectionMode": "Bağlantı modu",
+        "manage": "Yönet",
+        "saved": "Kaydedilen bağlantılar",
+        "savedDesc": "Bu uygulamanın erişebildiği, Hermes çalıştırdığı her makine.",
+        "thisHost": "Bu makine",
+      },
+      "hostIntro": {
+        "keybinds": {
+          "browser": "Bu tarayıcı için kısayol atamaları. Bir kısayolu değiştirmek için tıklayın.",
+          "device": "Bu bilgisayar için kısayol atamaları. Bir kısayolu değiştirmek için tıklayın.",
+        },
+        "notifications": {
+          "browser": "Sekme arka planda olduğunda Hermes size bir şey yapmanız gerektiğinde bu tarayıcıdan bildirim alırsınız.",
+          "device": "Uygulama arka planda olduğunda Hermes size bir şey yapmanız gerektiğinde bu bilgisayardan bildirim alırsınız.",
+        },
+      },
+      "intro": {
+        "about": "Bu uygulamanız ve makineleriniz için sürüm ayrıntıları.",
+        "account": "Nous hesabınız: plan, krediler ve ödeme. Oturum açtığınız her cihazda aynı.",
+        "gateways": "Ajanlarınızın nerede çalıştığı ve Hermes’in erişebildiği makineler. Ajanlar bağladığınız makinelerden keşfedilir.",
+        "sessions": "Sohbet geçmişi ve yeni sohbetlerin başlayacağı yer, tüm ajanlar genelinde.",
+      },
+      "keybinds": {
+        "all": "Tüm kısayollar",
+        "allDesc": "Kısayol atamalarının tam ve düzenlenebilir listesi.",
+        "bindings": "Kısayol atamaları",
+        "reset": "Kısayolları varsayılana döndür",
+      },
+      "messaging": {
+        "addChannel": "Kanal ekle",
+        "channels": "Kanallar",
+        "channelsDesc": "Buradan gönderilen mesajlar bu ajana ulaşır.",
+        "manage": "Yönet",
+        "reconnect": "Yeniden bağlan",
+      },
+      "model": {
+        "fallbacks": "Yedek modeller",
+        "fallbacksDesc": "Ana model başarısız olursa veya sınır kullanımına takılırsa sırayla denenir: yedek sağlayıcı ve model çiftleri.",
+      },
+      "newSessions": "Yeni sohbetler",
+      "notifications": {
+        "advancedDesc": "Daha az yaygın bildirimler",
+        "browserAlerts": "Tarayıcı bildirimleri",
+        "completionSound": "Tamamlama sesi",
+      },
+      "providers": {
+        "addKey": "Anahtar ekle",
+      },
+      "savedHere": {
+        "browser": "Bu tarayıcıya kaydedildi",
+        "device": "Bu bilgisayarda kaydedildi",
+      },
+      "schedules": {
+        "scheduled": "Zamanlanmış",
+        "scheduledDesc": "Her çalıştırma temiz başlar ve seçtiğiniz yere gönderir.",
+      },
+      "vault": {
+        "credentials": "Kayıtlı kimlik bilgileri",
+        "credentialsDesc": "Girişler, kartlar ve adresler şifreli saklanır. Model şifreyi asla görmez.",
+        "managers": "Şifre yöneticileri",
+        "managersDesc": "Ajanın onları kullanabilmesi için oturum başına bir kez açın.",
+        "offline": "Hermes çevrimdışı. Yeniden bağlandığında kayıtlı kimlik bilgileri görünür.",
+      },
+    },
+    "usageStats": {
+      "card": {
+        "body": "Hermes kullanımını paylaşarak deneyiminizi iyileştirmemize yardımcı olun.",
+        "decline": "Yok, teşekkürler",
+        "details": "Ayrıntılar",
+        "later": "Bildirimler'e taşı",
+        "share": "Nous ile paylaş",
+        "title": "Kullanım istatistiklerini paylaşalım mı?",
+      },
+      "dialog": {
+        "intro": "Hataları bulabilmek ve neyin işe yaradığını görmek için kullanım istatistiklerini paylaşın. Sohbetleriniz ve dosyalarınız asla paylaşılmaz.",
+        "notNow": "Şimdilik hayır",
+        "seeShared": "Ne paylaşıldığını görün",
+        "sending": "Günde bir kez, rastgele bir kimlikle gönderilir. İstediğiniz zaman Ayarlar'dan kapatabilirsiniz.",
+        "share": "İstatistikleri paylaş",
+        "title": "Hermes'i iyileştirmeye yardın",
+      },
+      "tray": {
+        "action": "Gözden geçir",
+        "clear": "Temizle",
+        "description": "Hermes'i iyileştirmemize yardın. Sohbetleriniz ve dosyalarınız asla paylaşılmaz.",
+        "title": "Kullanım istatistiklerini paylaşalım mı?",
+      },
+    },
+    "voiceKinds": {
+      "autoOption": "Otomatik: hazır olduğunda canlı",
+      "callChat": "Arama düğmesi, Sesli Sohbet (canlı değil) başlatır.",
+      "callLive": "Arama düğmesi {0} ile canlı sesli görüşmeyi başlatır.",
+      "callNotReady": "Arama düğmesi {0} olarak ayarlı; henüz hazır olmadığı için aramalar Sesli Sohbet kullanır.",
+      "chatOption": "Sesli Sohbet (canlı değil)",
+      "howToLive": "Henüz canlı ses kurulu değil. Aramaları canlı yapmak için ücretli erişimli bir Nous hesabına giriş yapın (GPT-Live onda çalışır) veya aşağıdaki motorlardan birini hazır hale getirin.",
+      "menuChat": "Aramalar Sesli Sohbet (canlı değil) kullanır",
+      "menuLive": "Aramalar canlı ses kullanır ({0})",
+      "menuLiveHint": "Canlı ses için ücretli erişimli bir Nous hesabı, bir ChatGPT girişi veya bir OpenAI, xAI veya Gemini anahtarı gerekir",
+      "needsKey": "Gerekli: {0} API anahtarı",
+      "needsNousOrSignInOrKey": "Gerekli: Nous girişi, {0} girişi veya {1} API anahtarı",
+      "needsSignInOrKey": "Gerekli: {0} girişi veya {1} API anahtarı",
+      "notReady": "Kurulu değil",
+      "ready": "Hazır",
+      "readyNous": "Hazır: Nous’a giriş yapılmış",
+    },
+  },
+  "remoteDisplayBanner": {
+    "message": "Yazılım renderleme etkin — uzak ekran algılandı ({0}). Títuloşmayı önlemek için GPU hızlandırması kapatıldı.",
+  },
+}
+)

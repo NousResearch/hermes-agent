@@ -226,6 +226,35 @@ class TestClarifyBatchValidation:
         assert "error" in result and "blank" in result["error"]
         assert asked == []
 
+    def test_question_enumerating_options_without_choices_is_an_error(self):
+        """Prose options without choices[] render as a button-less card and strand the turn:
+        refuse the call so the model resends with the alternatives as choices."""
+        asked = []
+        prose = "Which way?\n• a — keep the bar as written\n• b — per-name proof\n• c — stop"
+        result = _ask(lambda questions: asked.append(questions) or _reply({}), [{"question": prose}])
+        assert "error" in result and "choices" in result["error"]
+        assert asked == []
+
+    def test_options_lead_line_without_choices_is_an_error(self):
+        asked = []
+        prose = "Pick one?\nOptions: revise the goal to 4.5%; keep 2%; drop the goal."
+        result = _ask(lambda questions: asked.append(questions) or _reply({}), [{"question": prose}])
+        assert "error" in result and "choices" in result["error"]
+        assert asked == []
+
+    def test_open_ended_question_without_options_still_allowed(self):
+        seen = {}
+        _ask(lambda questions: seen.setdefault("q", questions) and _reply({"q0": "free text"}),
+             [{"question": "What should I call this document?"}])
+        assert seen["q"][0]["choices_offered"] is None
+
+    def test_numbered_context_with_choices_is_kept(self):
+        seen = {}
+        _ask(lambda questions: seen.setdefault("q", questions) and _reply({"q0": "yes"}),
+             [{"question": "Approve these?\n1. the links\n2. the first names",
+               "choices": ["yes", "no"]}])
+        assert seen["q"][0]["choices_offered"] == ["yes", "no"]
+
     def test_empty_choices_list_stays_open_ended(self):
         seen = {}
         _ask(lambda questions: seen.setdefault("q", questions) and _reply({"q0": "free text"}),

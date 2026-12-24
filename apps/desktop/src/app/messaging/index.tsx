@@ -6,6 +6,7 @@ import type * as React from 'react'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
+import { scopedProfileSlot } from '@/app/settings/scoped-cache-slot'
 import { PageLoader } from '@/components/page-loader'
 import { StatusDot, type StatusTone } from '@/components/status-dot'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -278,19 +279,6 @@ interface CachedMessagingPlatforms {
   platforms: MessagingPlatformInfo[]
 }
 
-const messagingPlatformsSlot = (activeConnectionId: null | string | undefined, scopeProfile: unknown): string => {
-  if (scopeProfile == null) {
-    return `${(activeConnectionId ?? '').trim()}::`
-  }
-
-  const scope =
-    typeof scopeProfile === 'string'
-      ? scopeProfile
-      : `${(scopeProfile as { connectionId?: string; profile?: string }).connectionId ?? ''}::${(scopeProfile as { profile?: string }).profile ?? ''}`
-
-  return `${(activeConnectionId ?? '').trim()}::${scope}`
-}
-
 const readCachedPlatforms = (
   cacheClient: { getQueryData: <T>(key: readonly unknown[]) => T | undefined } | undefined,
   key: readonly unknown[]
@@ -321,7 +309,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   const restartScope = scopeProfile
   const scopeDetails = useScopeConfirmDetails()
   const cacheClient = useContext(QueryClientContext)
-  const platformsCacheSlot = messagingPlatformsSlot(useStore($activeConnectionId), scopeProfile)
+  const platformsCacheSlot = scopedProfileSlot(useStore($activeConnectionId), scopeProfile)
   const platformsCacheKey = useMemo(() => ['messaging-platforms', platformsCacheSlot] as const, [platformsCacheSlot])
   const [platforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(() => hasCachedPlatforms(cacheClient, platformsCacheKey))
   // Catalog platforms this profile has not installed: picking one installs it, then its card takes over.

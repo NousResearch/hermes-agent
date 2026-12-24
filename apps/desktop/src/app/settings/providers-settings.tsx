@@ -51,6 +51,7 @@ import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
+import { scopedProfileSlot } from './scoped-cache-slot'
 import {
   SettingsAddRow,
   SettingsCard,
@@ -801,16 +802,7 @@ function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0
   const activeConnectionId = useStore($activeConnectionId)
   const cacheClient = useContext(QueryClientContext)
   const cacheKey = useMemo(
-    () =>
-      [
-        'oauth-providers',
-        (activeConnectionId ?? '').trim(),
-        requestScope == null
-          ? ''
-          : typeof requestScope === 'string'
-            ? requestScope
-            : `${requestScope.connectionId ?? ''}::${requestScope.profile ?? ''}`
-      ] as const,
+    () => ['oauth-providers', scopedProfileSlot(activeConnectionId, requestScope)] as const,
     [activeConnectionId, requestScope]
   )
   const initialCached = cacheClient?.getQueryData<OAuthProvider[]>(cacheKey)

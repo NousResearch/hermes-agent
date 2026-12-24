@@ -949,4 +949,33 @@ describe('ProvidersSettings', () => {
     await waitFor(() => expect(listOAuthProviders).toHaveBeenCalledTimes(2))
     client.clear()
   })
+
+  it('excludes unsaved custom drafts and deleted custom keys from the cached env map across remount', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    getEnvVars.mockResolvedValue({
+      CUSTOM_OLD: { category: 'custom', is_set: true, redacted_value: '••' },
+      OPENAI_API_KEY: { category: 'provider', is_set: true, redacted_value: 'sk-***' }
+    })
+    deleteEnvVar.mockResolvedValue({ ok: true })
+    setEnvVar.mockResolvedValue({ ok: true })
+    const { useEnvCredentials } = await import('./env-credentials')
+    const state = { current: null as null | ReturnType<typeof useEnvCredentials> }
+    const Harness = () => ((state.current = useEnvCredentials()), null)
+    const first = render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
+    await waitFor(() => expect(state.current?.vars?.CUSTOM_OLD).toBeTruthy())
+    act(() => { state.current!.addKey('UNSAVED_DRAFT') })
+    await act(async () => {
+      const p = state.current!.rowProps.onClear('CUSTOM_OLD')
+      await waitFor(() => expect($confirmRequest.get()).toBeTruthy())
+      $confirmRequest.get()!.resolve(true)
+      await p
+    })
+    first.unmount()
+    getEnvVars.mockReturnValueOnce(new Promise(() => {}))
+    render(<QueryClientProvider client={client}><Harness /></QueryClientProvider>)
+    expect(state.current?.vars?.UNSAVED_DRAFT).toBeUndefined()
+    expect(state.current?.vars?.CUSTOM_OLD).toBeUndefined()
+    expect(state.current?.vars?.OPENAI_API_KEY).toBeTruthy()
+    client.clear()
+  })
 })

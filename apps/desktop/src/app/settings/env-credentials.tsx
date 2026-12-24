@@ -14,6 +14,7 @@ import type { EnvVarInfo } from '@/types/hermes'
 import { asText, includesQuery, redactedValue, withoutKey } from './helpers'
 import { Pill } from './primitives'
 import { useSettingsRequestScope } from './profile-scope'
+import { scopedProfileSlot } from './scoped-cache-slot'
 import type { EnvRowProps } from './types'
 
 // Shared filter used by every credential surface (Providers + Keys pages):
@@ -59,12 +60,7 @@ export function useEnvCredentials(
   const activeConnectionId = useStore($activeConnectionId)
   const cacheClient = useContext(QueryClientContext)
   const cacheKey = useMemo(
-    () =>
-      [
-        'env-vars-redacted',
-        (activeConnectionId ?? '').trim(),
-        profile == null ? '' : typeof profile === 'string' ? profile : `${profile.connectionId ?? ''}::${profile.profile ?? ''}`
-      ] as const,
+    () => ['env-vars-redacted', scopedProfileSlot(activeConnectionId, profile)] as const,
     [activeConnectionId, profile]
   )
   const { t } = useI18n()
@@ -137,16 +133,22 @@ export function useEnvCredentials(
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
   }, [cacheClient, cacheKey, profile])
 
-  function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
-    setVars(c => {
-      if (!c) {
-        return c
+  function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>, { removeFromCache = false } = {}) {
+    const fallbackRow = vars?.[key]
+    setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
+    // Update only the persisted key in the server-row cache so unsaved drafts stay out.
+    cacheClient?.setQueryData<Record<string, EnvVarInfo>>(cacheKey, prev => {
+      if (!prev) {
+        return prev
       }
 
-      const next = { ...c, [key]: { ...c[key], ...patch } }
-      cacheClient?.setQueryData(cacheKey, next)
+      if (removeFromCache) {
+        return withoutKey(prev, key)
+      }
 
-      return next
+      const base = prev[key] ?? fallbackRow
+
+      return base ? { ...prev, [key]: { ...base, ...patch } } : prev
     })
   }
 
@@ -307,9 +309,10 @@ export function useEnvCredentials(
       await deleteEnvVar(key, profile)
 
       if (!requested.closed) {
-        patchVar(key, { is_set: false, redacted_value: null })
+        const isCustom = asText(vars?.[key]?.category) === 'custom'
+        patchVar(key, { is_set: false, redacted_value: null }, { removeFromCache: isCustom })
         // The backend lists custom keys only while they are on disk, so a removed one goes too.
-        markDraft(key, asText(vars?.[key]?.category) === 'custom')
+        markDraft(key, isCustom)
         clearLocalState(key, editKey)
       }
 

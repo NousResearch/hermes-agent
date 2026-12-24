@@ -772,9 +772,7 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
     // post-reconnect `session.active_list` snapshot confirms the turn is gone
     // (or a re-assert proves it alive). A SCOPED (secondary/background-profile)
     // reconcile lights immediately: the active profile's poll never lists that
-    // socket's runtimes, so a parked completion there would have no confirm
-    // producer and a turn that ended while the socket was down would never
-    // earn its dot.
+    // socket's runtimes.
     if (deferringReconcileUnread && previous) {
       unconfirmedReconnectSettles.set(storedId, { parked: previous, runtimeId })
 
@@ -786,9 +784,11 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
 }
 
 type ParkedOwner = (runtimeId: string, parked?: ClientSessionState) => boolean
+type ParkedReconnect = { parked: ClientSessionState; runtimeId: string }
 
 /** Parked PRIMARY reconnect settles; keeps pre-reconcile state for provenance. */
-const unconfirmedReconnectSettles = new Map<string, { parked: ClientSessionState; runtimeId: string }>()
+const unconfirmedReconnectSettles = new Map<string, ParkedReconnect>()
+export const parkedReconnects: ReadonlyMap<string, ParkedReconnect> = unconfirmedReconnectSettles
 let deferringReconcileUnread = false
 
 export function matchesParkedReconnect(runtimeId: string, storedId: string, owns: ParkedOwner): boolean {

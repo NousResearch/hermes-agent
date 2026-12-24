@@ -3,8 +3,14 @@ import { backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from
 import type { ClientSessionState } from '@/app/types'
 
 import { $sessions, lineageAliases } from './session'
-import { isSessionOwnerRoute } from './session-request-router'
-import { $sessionStates, knownOwnerForSession, sessionEventScopeFor } from './session-states'
+import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
+import {
+  $sessionStates,
+  knownOwnerForSession,
+  parkedReconnects,
+  runtimeSessionOwner,
+  sessionEventScopeFor
+} from './session-states'
 
 // The backend a submit sent each runtime's turn on, read only until that
 // turn's first event proves its source. Sidebar-only on purpose: the event
@@ -44,6 +50,31 @@ export function coldLiveSnapshot(runtimeId: string) {
   const scope = state?.busy && snapshotScopes.get(state)
 
   return scope && matchesLiveSnapshot(runtimeId, scope) ? state : undefined
+}
+
+// Inverse of `registryBackendScopeKey`. Profile names cannot contain a colon.
+function ownerForScope(scope: string): SessionOwnerRoute | string {
+  const separator = scope.startsWith('conn:') ? scope.lastIndexOf('::') : -1
+
+  return separator < 0
+    ? scope
+    : { connectionId: scope.slice('conn:'.length, separator), profile: scope.slice(separator + 2) }
+}
+
+/** Whom to ask about the turns a reconnect parked, by scope. A turn no event,
+ *  submit or poll attributed names nobody: any gateway's next list settles it. */
+export function parkedReconnectOwners(): Map<string, SessionOwnerRoute | string> {
+  const owners = new Map<string, SessionOwnerRoute | string>()
+
+  for (const { parked, runtimeId } of parkedReconnects.values()) {
+    const scope = liveSource(runtimeId) ?? snapshotScopes.get(parked)
+
+    if (scope) {
+      owners.set(scope, runtimeSessionOwner(runtimeId) ?? ownerForScope(scope))
+    }
+  }
+
+  return owners
 }
 
 /** Record the registry backend a submit sends `runtimeId`'s turn on, so the

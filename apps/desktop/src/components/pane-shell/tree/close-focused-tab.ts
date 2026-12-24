@@ -3,7 +3,7 @@ import { registry } from '@/contrib/registry'
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../edit-mode'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
-import { findGroup, type GroupNode } from './model'
+import { collectGroups, type GroupNode } from './model'
 import { resolveDisplayedGroupPanes } from './renderer/strip-visibility'
 import {
   $collapsedTreeSides,
@@ -92,17 +92,27 @@ export function closeFocusedTreeTab(): boolean {
   }
 
   const side = treeSideOfPane(active)
+  const wasCollapsed = Boolean(side && $collapsedTreeSides.get().has(side))
   closeTabPane(active)
 
   // A pane closer that also drives a side-collapse toggle (e.g. Files) can
-  // collapse the entire column even when sibling tabs (e.g. Overview) remain
-  // shown in the same zone. Keep the side expanded without calling
-  // `setTreeSideCollapsed(side, false)`, which would restore dismissed panes.
-  if (side && $collapsedTreeSides.get().has(side)) {
-    const latestTree = $layoutTree.get()
-    const latestGroup = latestTree ? findGroup(latestTree, group.id) : null
+  // collapse the entire column even when sibling tabs remain shown in the same
+  // or another non-minimized zone on that side. Undo only a collapse caused by
+  // this close (never a user's pre-existing collapse in layout edit mode),
+  // without calling `setTreeSideCollapsed(side, false)` (which would restore
+  // dismissed panes).
+  if (side && !wasCollapsed && $collapsedTreeSides.get().has(side)) {
+    const hasRemainingOnSide = collectGroups($layoutTree.get()).some(candidate => {
+      if (candidate.minimized) {
+        return false
+      }
 
-    if (latestGroup && displayedForClose(latestGroup).shown.some(id => id !== active)) {
+      const { shown } = displayedForClose(candidate)
+
+      return shown.some(id => id !== active && treeSideOfPane(id) === side)
+    })
+
+    if (hasRemainingOnSide) {
       const collapsed = new Set($collapsedTreeSides.get())
       collapsed.delete(side)
       $collapsedTreeSides.set(collapsed)

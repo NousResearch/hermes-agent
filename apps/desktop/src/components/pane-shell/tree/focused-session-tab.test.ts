@@ -373,4 +373,99 @@ describe('focused chat zone drives the tab verbs', () => {
     expect(closeFocusedTreeTab()).toBe(true)
     expect(closed).toEqual(['files', 'portal-overview'])
   })
+
+  it('keeps the side expanded when closing Files leaves Overview shown in another zone on the same side', async () => {
+    const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    const model = await import('@/components/pane-shell/tree/model')
+    const { registry } = await import('@/contrib/registry')
+
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'right', uncloseable: true },
+      id: 'portal-overview',
+      render: () => null,
+      title: 'Overview'
+    })
+    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' })
+
+    const closed: string[] = []
+    tree.registerPaneCloser('files', () => {
+      closed.push('files')
+      tree.setTreePaneHidden('files', true)
+      tree.setTreeSideCollapsed('right', true)
+    })
+
+    // Split right column: Files sits above Overview in two separate zones.
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+        model.split('column', [
+          model.group(['files'], { active: 'files', id: 'grp-files' }),
+          model.group(['portal-overview'], { active: 'portal-overview', id: 'grp-overview' })
+        ])
+      ])
+    )
+    tree.noteActiveTreeGroup('grp-files')
+
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual(['files'])
+    expect(tree.$collapsedTreeSides.get().has('right')).toBe(false)
+  })
+
+  it('preserves a user-collapsed side when closing a tab in layout edit mode', async () => {
+    const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    const { $layoutEditMode } = await import('@/components/pane-shell/edit-mode')
+    const model = await import('@/components/pane-shell/tree/model')
+    const { registry } = await import('@/contrib/registry')
+
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'right', uncloseable: true },
+      id: 'portal-overview',
+      render: () => null,
+      title: 'Overview'
+    })
+    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' })
+
+    const closed: string[] = []
+    tree.registerPaneCloser('files', () => {
+      closed.push('files')
+      tree.setTreePaneHidden('files', true)
+    })
+
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+        model.group(['portal-overview', 'files'], { active: 'files', id: 'grp-right' })
+      ])
+    )
+    tree.noteActiveTreeGroup('grp-right')
+    tree.setTreeSideCollapsed('right', true)
+    $layoutEditMode.set(true)
+
+    try {
+      expect(closeFocusedTreeTab()).toBe(true)
+      expect(closed).toEqual(['files'])
+      // The side was already collapsed before ⌘W — must stay collapsed.
+      expect(tree.$collapsedTreeSides.get().has('right')).toBe(true)
+    } finally {
+      $layoutEditMode.set(false)
+    }
+  })
 })

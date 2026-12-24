@@ -320,6 +320,27 @@ def test_a_turn_stop_during_registration_leaves_the_registered_children_running(
         assert len({registry_state.get(timeout=5)["delegation_id"] for _ in range(units)}) == units
 
 
+def test_a_stop_before_the_record_is_published_still_reaches_the_child(registry_state, monkeypatch):
+    """/stop (turn interrupt, then session interrupt) during admission must not fall between the two paths."""
+    parent, child = _Parent(), _ControlledChild()
+    build_record = async_delegation._dispatch_record
+
+    def stop_then_build(**fields):
+        parent.hard_interrupt("stop")
+        async_delegation.interrupt_for_session(parent_session_id=parent.session_id)
+        return build_record(**fields)
+
+    monkeypatch.setattr(async_delegation, "_dispatch_record", stop_then_build)
+    try:
+        assert json.loads(_dispatch_background(_batch(parent, child)))["status"] == "dispatched"
+        assert child.stop_received.wait(5), "the stop reached neither the parent fan-out nor the registry"
+        assert parent._active_children == []
+    finally:
+        child.allow_finish.set()
+        assert child.closed.wait(5)
+        registry_state.get(timeout=5)
+
+
 def test_accepted_background_child_keeps_registry_cancellation_ownership(registry_state):
     parent, child = _Parent(), _ControlledChild()
     try:

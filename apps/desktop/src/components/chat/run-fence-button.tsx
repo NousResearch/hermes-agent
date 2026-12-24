@@ -1,16 +1,21 @@
 import { useState } from 'react'
 
+import { useComposerScope } from '@/app/chat/composer/scope'
+import { useSessionView } from '@/app/chat/session-view'
 import { Codicon } from '@/components/ui/codicon'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 
-/** Hover control on a chat shell fence: confirm, then run the fence in a new terminal tab. Nothing
+/** Hover control on a chat shell fence: confirm, then run the fence in a new terminal tab, in the
+ *  folder and on the machine of the chat it is rendered in (a split tile's own, not the main chat's). Nothing
  *  runs from the click alone; the dialog shows the exact text that goes to the shell. */
 export function RunFenceButton({ className, code }: { className?: string; code: string }) {
   const { t } = useI18n()
   const copy = t.assistant.tool
+  const view = useSessionView()
+  const { connectionId, profile } = useComposerScope()
   const [open, setOpen] = useState(false)
   const command = code.trim()
 
@@ -36,10 +41,11 @@ export function RunFenceButton({ className, code }: { className?: string; code: 
           dismissOnConfirm
           onClose={() => setOpen(false)}
           onConfirm={async () => {
+            const chat = { connectionId, cwd: view.$cwd.get(), profile }
             // Loaded on use: the terminal store stays out of the chat's code-fence chunk.
             const { runInNewTerminal } = await import('@/app/right-sidebar/terminal/run-in-terminal')
 
-            if (!runInNewTerminal(command)) {
+            if (!runInNewTerminal(command, chat)) {
               throw new Error(copy.runInTerminalUnavailable)
             }
           }}

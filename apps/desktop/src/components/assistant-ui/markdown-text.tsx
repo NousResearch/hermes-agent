@@ -588,6 +588,9 @@ interface MarkdownTextSurfaceProps {
   /** Disable artifact-card promotion for fenced blocks (reasoning text — a
    *  model's scratchpad draft must not register artifact versions). */
   disableArtifacts?: boolean
+  /** This text is an agent's reply in a chat: only there does a shell fence get Run. Opt-in, because a
+   *  room, a Kanban task or an import preview has no chat folder or machine to run it in. */
+  inChatReply?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
   /** The text was written in this session's working directory, so relative file links resolve there. */
@@ -765,6 +768,7 @@ function holdsMediaLink(children: ReactNode): boolean {
 interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
   /** Fenced blocks may promote to artifact cards (assistant answers only). */
   artifacts: boolean
+  inChatReply?: boolean
   previewOnly?: boolean
 }
 
@@ -772,7 +776,7 @@ interface MarkdownCodeBlockProps extends SyntaxHighlighterProps {
 // html/svg/code fences promote to an artifact card that opens in the right
 // rail; every other language falls back to the syntax-highlighted code block,
 // which stays plain while streaming and highlights once the stream ends.
-function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlockProps) {
+function MarkdownCodeBlock({ artifacts, inChatReply, previewOnly, ...props }: MarkdownCodeBlockProps) {
   const streaming = useContext(MarkdownStreamingContext)
   // Scope the pulsing glow/mask to a fence that is still open at the stream tail
   // so closed fences drop their animated compositor layer while the rest of the
@@ -793,7 +797,7 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
   return (
     <RichCodeBlock
       code={props.code}
-      fallback={<SyntaxHighlighter {...props} defer={streaming} streaming={fenceStreaming} />}
+      fallback={<SyntaxHighlighter {...props} defer={streaming} inChatReply={inChatReply} streaming={fenceStreaming} />}
       language={props.language}
       streaming={streaming}
     />
@@ -814,6 +818,7 @@ function MarkdownTextSurface({
   containerProps,
   decorateText,
   disableArtifacts,
+  inChatReply,
   previewOnly,
   relativeFileLinks,
   scratchpad,
@@ -1007,11 +1012,12 @@ function MarkdownTextSurface({
           <MarkdownCodeBlock
             {...props}
             artifacts={!(disableArtifacts || previewOnly || scratchpad)}
+            inChatReply={inChatReply}
             previewOnly={previewOnly}
           />
         )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, previewOnly, relativeFileLinks, scratchpad]
+    [boxDir, decorateText, disableArtifacts, inChatReply, previewOnly, relativeFileLinks, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -1132,7 +1138,9 @@ const MarkdownTextImpl = ({
 }: Partial<TextMessagePartProps> & Pick<MarkdownTextSurfaceProps, 'containerProps'> = {}) => {
   const textDirection = useForcedTextDirection()
 
-  return <MarkdownTextSurface containerProps={containerProps} relativeFileLinks textDirection={textDirection} />
+  return (
+    <MarkdownTextSurface containerProps={containerProps} inChatReply relativeFileLinks textDirection={textDirection} />
+  )
 }
 
 export const MarkdownText = memo(MarkdownTextImpl)

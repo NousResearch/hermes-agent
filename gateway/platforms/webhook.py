@@ -6,8 +6,9 @@ deliver/deliver_extra, deliver_only (rendered prompt IS the message), cron_job (
 job per event; the rendered prompt is transient per-run context; exclusive with deliver_only), mirror_to_session
 (opt-in: a delivered response is also written into the target chat's transcript so follow-ups there have
 context), resume_session
-(opt-in: an internal turn that reaches a delivery's closed session, such as a delegation or process
-completion or a wake, runs in that session with its history and closes it again). Per-route rate limiting,
+(opt-in: an internal turn or an operator's follow-up that reaches a delivery's closed session, such as a
+delegation or process completion, a wake or a message from the app, runs in that session with its history
+and closes it again). Per-route rate limiting,
 idempotency cache, body-size caps checked before reading. Generic HMAC V2 binds a timestamp for
 replay protection; body-only V1 is rejected because its signature never expires."""
 

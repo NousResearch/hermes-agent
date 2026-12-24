@@ -1,5 +1,5 @@
-"""A route with ``resume_session`` runs internal turns (delegation or process completion, wake) in the delivery's
-closed session and finalizes it again. Without it the turn gets a new session; a reset session stays closed.
+"""A route with ``resume_session`` runs internal turns (delegation or process completion, wake) and the operator's
+follow-ups from the app in the delivery's closed session and finalizes it again. Without it the turn gets a new session; a reset session stays closed.
 A reset landing while the turn is being claimed survives.
 A close lost to a restart is made up by boot recovery, and a head still waiting to be claimed reopens nothing.
 A head cancelled between the reopen and its claim leaves the session closed."""
@@ -18,7 +18,7 @@ SECRET = 'owned-hook-secret'
 
 
 @pytest.mark.parametrize('mode,producer', [('resume', 'delegation'), ('resume', 'wake'),
-                                           ('resume', 'process'),
+                                           ('resume', 'process'), ('resume', 'operator'), ('default', 'operator'),
                                            ('default', 'delegation'), ('reset', 'wake'),
                                            ('lost_close', 'wake'), ('busy', 'wake'),
                                            ('raced', 'wake'), ('cancelled', 'wake')])
@@ -140,6 +140,12 @@ async def probe(peer, mode, producer):
                          'command': 'make', 'exit_code': 0, 'output': 'listo', 'session_key': key,
                          'parent_session_id': original}
                 assert await runner._deliver_completion_notification(f'AVISO {turn}', event) is True
+            elif producer == 'operator':
+                from gateway.session_contract import SessionActor, SessionRef, Submission
+                actor = SessionActor('operator-app', 'default', frozenset({'session:submit'}), 'app')
+                await authority.submit(actor, Submission(
+                    request_id=f'operador-{turn}', ref=SessionRef('default', original),
+                    payload={'text': f'AVISO {turn}'}, intent='queue'))
             else:
                 await deliver_wake(adapter, text=f'AVISO {turn}', source=entry.origin)
             if mode == 'cancelled':

@@ -411,9 +411,11 @@ def _route_resumes(authority, source):
 
 
 def _resumes(authority, row, source):
-    """``row`` is an internal turn (completion, wake) on a route that opted into ``resume_session``."""
+    """``row`` is an internal turn (completion, wake) or an operator's follow-up (app, Desktop) on a route
+    that opted into ``resume_session``."""
+    payload = row['payload']
     if (source is None or source.platform != Platform.WEBHOOK
-            or not row['payload'].get('native_text_v1', {}).get('automation')):
+            or not (payload.get('native_text_v1', {}).get('automation') or 'local_operator_v1' in payload)):
         return False
     return _route_resumes(authority, source)
 

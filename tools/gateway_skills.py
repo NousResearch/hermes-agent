@@ -87,7 +87,7 @@ GUIDES = (
     ),
     GatewaySkillEntry(
         name="gateway:talaria",
-        description="Use when reading, drafting, sending email, or blocking calendars via Talaria.",
+        description="Use for Talaria email & calendar: read, draft, send, block.",
         toolkit="talaria",
         gate="talaria",
     ),

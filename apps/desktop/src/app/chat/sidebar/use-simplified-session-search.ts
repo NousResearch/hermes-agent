@@ -5,6 +5,7 @@ import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/clie
 import type { SessionInfo, SessionSearchResponse } from '@/hermes'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { useMachineLinkCheck } from '@/store/machine-status'
 import { $profiles } from '@/store/profile'
 
 import { searchResultToSession } from './search-result-to-session'
@@ -21,6 +22,7 @@ export function useSimplifiedSessionSearch(query: string) {
   const profiles = useStore($profiles)
   const roster = useStore($fleetRoster)
   const owner = useSimplifiedOwner()
+  const linkOpen = useMachineLinkCheck()
   const [state, setState] = useState({
     rows: [] as SessionInfo[],
     // Activity each hit explicitly reported, by row key; excludes the mapper's start-time/clock fallback.
@@ -49,12 +51,15 @@ export function useSimplifiedSessionSearch(query: string) {
 
   // Skip offline, signed-out, and connect-on-demand sources (sleeping Cloud machines, undialed
   // SSH hosts, deferred local backends): querying them wakes sleeping machines or rejects every
-  // keystroke while working scopes still return results.
+  // keystroke while working scopes still return results. A deferred source this window already
+  // holds a live link to is not asleep (SSH stays `connect-on-demand` even while connected).
   const skippedSources = new Set(
     (roster?.sources ?? [])
       .filter(
         source =>
-          source.reachable === false || source.needsSignIn === true || source.error === 'connect-on-demand'
+          source.reachable === false ||
+          source.needsSignIn === true ||
+          (source.error === 'connect-on-demand' && !linkOpen(source.connectionId))
       )
       .map(source => source.connectionId)
   )

@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import * as api from '@/api/client'
+import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 
@@ -14,6 +15,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   $fleetRoster.set(null)
   $profiles.set([])
+  _resetConnectionSocketsForTests()
 })
 
 it('searches the ambient local backend once, even when the roster spells the same owner `local`', async () => {
@@ -280,4 +282,21 @@ it('skips cached $profiles when the active owner connection is deferred or unrea
 
   expect(result.current.failed).toBe(false)
   expect(search).not.toHaveBeenCalled()
+})
+
+it('searches a deferred SSH source this window holds an open socket to', async () => {
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: []
+  })
+  reportConnectionSocket({}, 'ssh-box', 'open')
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  renderHook(() => useSimplifiedSessionSearch('found'))
+
+  await waitFor(() =>
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-box', profile: 'default' }))
+  )
 })

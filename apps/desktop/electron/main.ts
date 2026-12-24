@@ -73,7 +73,6 @@ import {
   packagedReleaseChannel
 } from './app-version'
 import { installApplicationMenuAfterFirstWindow } from './application-menu-startup'
-import { registerArchiveUndoShortcut } from './archive-undo-shortcut'
 import { joinBackendApiUrl } from './backend-api-url'
 import { stopBackendChild as stopBackendChildImpl, waitForBackendExit } from './backend-child'
 import {
@@ -283,7 +282,7 @@ import {
 } from './desktop-uninstall'
 import { describeDevCdpDecision, resolveDevCdpPort } from './dev-cdp'
 import { preReadyDockLaunchSteps } from './dock-launch-order'
-import { editMenuTemplate } from './edit-menu'
+import { editMenuTemplate, registerEditMenuShortcuts } from './edit-menu'
 import { embedHostOrigin } from './embed-host'
 import { installEmbedReferer } from './embed-referer'
 import { createAmbientClaimArbiter } from './event-dedupe'
@@ -14449,7 +14448,7 @@ registerPreviewSignins({
 // Registered after the single-instance gate above (like the F12 bridge beside
 // it): the bundle startup test stops at the gate with minimal Electron stubs,
 // so nothing may subscribe to `app` at module-evaluation time.
-registerArchiveUndoShortcut()
+registerEditMenuShortcuts()
 
 ipcMain.on('hermes:f12ShortcutActive', (event, active) => {
   if (active) {

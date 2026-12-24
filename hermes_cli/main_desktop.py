@@ -15,6 +15,7 @@ import re
 import shlex
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time as _time_mod
@@ -86,6 +87,88 @@ def _renderer_bundle_torn(dist_dir: Path) -> bool:
     return False
 
 
+def _asar_dist_entries(resources: Path) -> Optional[dict[str, int]]:
+    """Map each unpacked ``dist`` entry ``app.asar`` declares to its size.
+
+    electron-builder lists every unpacked file in the asar header; that header,
+    not the directory, is what Electron resolves an import against. Returns
+    ``None`` when there is no readable asar declaring a ``dist`` subtree —
+    nothing to judge.
+    """
+    archive = resources / "app.asar"
+    try:
+        with archive.open("rb") as stream:
+            size, header_size, payload_size, json_size = struct.unpack("<4I", stream.read(16))
+            if (size != 4 or header_size != payload_size + 4
+                    or payload_size != 4 + ((json_size + 3) // 4) * 4
+                    or not 0 < json_size <= 64 * 1024 * 1024
+                    or 8 + header_size > archive.stat().st_size):
+                return None
+            header = json.loads(stream.read(json_size))
+    except (OSError, ValueError, KeyError, TypeError, struct.error):
+        return None
+
+    dist = header.get("files", {}).get("dist")
+    if not isinstance(dist, dict):
+        return None
+
+    declared: dict[str, int] = {}
+
+    def walk(branch: dict, prefix: str) -> None:
+        files = branch.get("files")
+        if not isinstance(files, dict):
+            return
+        for name, child in files.items():
+            if not isinstance(child, dict):
+                continue
+            rel = f"{prefix}/{name}" if prefix else name
+            if isinstance(child.get("files"), dict):
+                walk(child, rel)
+            elif child.get("unpacked"):
+                length = child.get("size")
+                declared[rel] = length if isinstance(length, int) else -1
+
+    walk(dist, "")
+    return declared
+
+
+def _asar_bundle_torn(resources: Path) -> bool:
+    """True when ``app.asar`` and ``app.asar.unpacked/dist`` are different builds.
+
+    The packaged app's ESM entry is an unpacked module, and Electron resolves its
+    relative imports through the asar header. An update that replaces
+    ``app.asar.unpacked/dist`` without repacking the header therefore leaves the
+    main process importing a chunk the header never declares: every launch dies
+    with ``ERR_MODULE_NOT_FOUND`` on an ``electron-chunk-*.mjs`` before any
+    window opens, while the SOURCE-tree stamp still matches — so nothing rebuilds
+    it and the app crash-loops windowless.
+
+    Two independent fingerprints, either one decisive: a declared entry whose
+    size on disk differs (or is gone), and a top-level hashed module on disk the
+    header does not name. Conservative: an unreadable asar, or one declaring no
+    ``dist`` entries, is NOT torn.
+    """
+    declared = _asar_dist_entries(resources)
+    if not declared:
+        return False
+
+    unpacked = resources / "app.asar.unpacked" / "dist"
+    for rel, expected in declared.items():
+        try:
+            actual = (unpacked / rel).stat().st_size
+        except OSError:
+            return True
+        if expected >= 0 and actual != expected:
+            return True
+
+    declared_top = {rel for rel in declared if "/" not in rel}
+    try:
+        on_disk = {p.name for p in unpacked.glob("*.mjs")}
+    except OSError:
+        return False
+    return bool(on_disk - declared_top)
+
+
 def _packaged_node_pty_missing(dist_dir: Path) -> bool:
     """True when the packaged node-pty has no native binary for this OS.
 
@@ -120,6 +203,16 @@ def _desktop_build_needed(desktop_dir: Path, project_root: Path, *, source_mode:
     if dist_dir is not None and _renderer_bundle_torn(dist_dir):
         print(f"  ⚠ A previous update left the desktop bundle incomplete ({dist_dir}); rebuilding it")
         return True
+
+    # The renderer can be whole while the archive it is loaded THROUGH is not:
+    # an unpacked dist replaced without repacking app.asar dies at the main
+    # process's first import, before any window exists.
+    if not source_mode:
+        resources = _packaged_resources_dir(desktop_dir)
+        if resources is not None and _asar_bundle_torn(resources):
+            print(f"  ⚠ The installed desktop bundle is torn — app.asar and its unpacked files are "
+                  f"different builds ({resources}); rebuilding it")
+            return True
 
     if not source_mode and dist_dir is not None and _packaged_node_pty_missing(dist_dir):
         print("  ⚠ The packaged desktop app has no node-pty native binary; rebuilding it")

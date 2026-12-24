@@ -8,6 +8,7 @@ from hermes_cli._startup_fast import project_root_str
 from hermes_cli.main_desktop import (
     _HTML_TAG_WITH_URL,
     _MODULE_TAG,
+    _asar_bundle_torn,
     _desktop_build_needed,
     _desktop_exe_integrity_error,
     _desktop_packaged_executable,
@@ -57,6 +58,17 @@ def _verify_packaged_entry(resources: Path) -> None:
             read_member(package["main"]).decode("utf-8")
     except (OSError, ValueError, KeyError, TypeError, struct.error) as exc:
         raise RuntimeError(f"The updated Desktop archive or main entry is invalid: {exc}") from exc
+
+    # The archive and the unpacked dist arrive as two halves of one replace, and
+    # Electron resolves the main process's imports through the ASAR header, not
+    # the directory. A receipt from a half-applied swap installs an app that
+    # dies with ERR_MODULE_NOT_FOUND on an electron-chunk-*.mjs before its first
+    # window — so it is not a good receipt.
+    if _asar_bundle_torn(resources):
+        raise RuntimeError(
+            "The updated Desktop archive and its unpacked files are from different builds "
+            "(app.asar does not describe app.asar.unpacked/dist)."
+        )
 
     index = resources / "app.asar.unpacked" / "dist" / "index.html"
     try:

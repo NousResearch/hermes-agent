@@ -79,4 +79,17 @@ describe('scroll compositing invariants', () => {
     expect(match).not.toBeNull()
     expect(match![0]).not.toMatch(/contain-\[[^\]]*(?:layout|paint)/)
   })
+
+  it('does not combine border-radius with overflow clip/hidden on layout-tree or page glass-raised', () => {
+    const css = stripCssComments(fs.readFileSync(path.join(SRC_ROOT, 'app/redesign/portal-shell.css'), 'utf8'))
+    const ltMatch = css.match(/:root\[data-shell='portal'\]\s+\[data-slot='layout-tree'\]\s*\{([^}]*)\}/)
+    expect(ltMatch).not.toBeNull()
+    expect(ltMatch![1]).not.toMatch(/overflow\s*:\s*(?:clip|hidden)\b/)
+
+    const grMatch = css.match(
+      /:root\[data-shell='portal'\]\s+\[data-overlay-surface\]\[data-page-surface\]\s+\[data-glass-raised\]\s*\{([^}]*)\}/
+    )
+    expect(grMatch).not.toBeNull()
+    expect(grMatch![1]).not.toMatch(/overflow\s*:\s*(?:clip|hidden)\b/)
+  })
 })

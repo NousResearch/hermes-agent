@@ -68,6 +68,7 @@ export interface CatalogMessagingPlatform {
   summary: string;
   /** The catalog's "Disclosure" sentence, "" when it has none. */
   disclosure: string;
+  disclosure_more?: string;
   /** "" when a pick can install it, else a reason code ("lazy_installs_off"). */
   blocked: string;
   /** English sentence for ``blocked``, "" when not blocked. */

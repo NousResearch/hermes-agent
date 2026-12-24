@@ -157,36 +157,45 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
     expect(builds()).toEqual([keyFor('0.26.0'), 'older', 'other-app', 'running'])
   })
 
-  it('drops a replaced update even when the new one cannot be unpacked', async () => {
+  it.each([
+    ['mounted', { mount: 'exit 1' }],
+    ['unpacked', { extract: 'exit 9' }]
+  ])('drops a replaced update even when the new one cannot be %s', async (_case, broken) => {
     const { download, host, builds } = installed()
     const first = download('0.25.0')
     await stageDownloadedPayload(first, host)
     fs.rmSync(first)
 
-    await stageDownloadedPayload(download('0.26.0', { extract: 'exit 9' }), host)
+    await stageDownloadedPayload(download('0.26.0', broken), host)
 
     expect(builds()).toEqual([])
   })
 
-  it('keeps the copy behind the CLI links when its upgrade was cut short', async () => {
+  it('keeps a copy whose upgrade was started but cut short', async () => {
     const { download, host, store, builds, usedCopy } = installed()
     usedCopy('unfinished', 0)
-    const marker = path.join(store, 'unfinished', 'complete.json')
     fs.writeFileSync(
-      marker,
-      JSON.stringify({ key: 'unfinished', staged: true, appImagePath: '/apps/removed.AppImage' })
+      path.join(store, 'unfinished', 'complete.json'),
+      JSON.stringify({
+        key: 'unfinished',
+        appImagePath: '/apps/removed.AppImage',
+        staged: true,
+        stagedUpgrade: { previousBuildKey: 'older', previousPayloadDir: null }
+      })
     )
-    const command = path.join(store, 'unfinished', 'agent-payload', 'bin', 'hermes')
-    fs.mkdirSync(path.dirname(command))
-    fs.writeFileSync(command, '')
-    const link = path.join(host.home!, '.local', 'bin', 'hermes')
-    fs.mkdirSync(path.dirname(link), { recursive: true })
-    fs.symlinkSync(command, link)
 
     await stageDownloadedPayload(download('0.25.0'), host)
 
     expect(builds()).toEqual([keyFor('0.25.0'), 'unfinished'])
-    expect(fs.readlinkSync(link)).toBe(command)
+  })
+
+  it('works before this version has unpacked its own payload', async () => {
+    const { download, host, store, builds } = installed()
+    fs.rmSync(store, { recursive: true })
+
+    await stageDownloadedPayload(download('0.25.0'), host)
+
+    expect(builds()).toEqual([keyFor('0.25.0')])
   })
 
   it('gives up without evicting anything when the disk is short', async () => {

@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import {
   collectStalePayloadCopies,
   gatewayUnitDirs,
+  payloadCopiesRoot,
   type PayloadCopyHost,
   payloadCopyPlan,
   preparePayloadCopy,
@@ -66,6 +67,18 @@ async function unpackUpdate(appimage: string, host: PayloadStageHost): Promise<v
     return
   }
 
+  const shared = {
+    binDir: path.join(home, '.local', 'bin'),
+    serviceUnitDirs: gatewayUnitDirs(env, home),
+    log,
+    background: true
+  }
+
+  // First, so an update this one replaces is gone even if this one cannot be unpacked.
+  const root = payloadCopiesRoot(env, home)
+  await fs.promises.mkdir(root, { recursive: true })
+  await collectStalePayloadCopies({ ...shared, plan: { appimage, source: '', root, key: '' } }, false)
+
   const { dir, unmount } = await mountAppImage(appimage)
 
   try {
@@ -86,19 +99,7 @@ async function unpackUpdate(appimage: string, host: PayloadStageHost): Promise<v
       return
     }
 
-    const copy: PayloadCopyHost = {
-      plan,
-      binDir: path.join(home, '.local', 'bin'),
-      serviceUnitDirs: gatewayUnitDirs(env, home),
-      log,
-      freeBytes: host.freeBytes,
-      staged: true,
-      background: true
-    }
-
-    // First, so a replaced update never sits beside its successor, whether or not this one unpacks.
-    await collectStalePayloadCopies(copy, true)
-    const build = await preparePayloadCopy(copy)
+    const build = await preparePayloadCopy({ ...shared, plan, freeBytes: host.freeBytes, staged: true })
 
     if (build) {
       releasePayloadCopy(build)

@@ -1279,6 +1279,15 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             if task:
                 task.cancel()
             return
+        if kind == "status.update":
+            text = _text(payload).strip()
+            status = payload.get("kind")
+            restored = status == "lifecycle" and text.startswith("✅ Primary model restored:")
+            if self._conn and text and (status == "fallback" or restored):
+                # Keep diagnostics out of the reply buffer used for completion deduplication.
+                await self._conn.session_update(
+                    session_id=editor_id, update=acp.update_agent_message_text(text + "\n\n"))
+            return
         if kind in {"reasoning.delta", "todo.updated"}:
             await self._project_side_update(kind, sid, editor_id, payload)
             return

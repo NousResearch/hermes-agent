@@ -7360,6 +7360,7 @@
     "skills.plugins.settingsForm.save",
     "skills.plugins.settingsForm.saveFailed",
     "skills.plugins.settingsForm.saved",
+    "skills.plugins.settingsForm.secretEmpty",
     "skills.plugins.settingsForm.secretSet",
     "skills.plugins.settingsForm.secretStoredAs",
     "skills.plugins.settingsToggle",

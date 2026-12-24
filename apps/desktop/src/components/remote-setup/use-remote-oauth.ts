@@ -112,7 +112,7 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
       setOAuthConnected(Boolean(result.connected))
 
       if (result.connected) {
-        clearRemoteLaunchPicture()
+        clearRemoteLaunchPicture(true)
         notify({ kind: 'success', title: g.signedIn, message: g.connectedTo(providerLabel) })
       } else if (!result.cancelled) {
         // A Deny in the browser is the user's choice: no error.
@@ -149,7 +149,7 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
       const result = await window.hermesDesktop.oauthLogoutConnectionConfig(url)
       // The signed-out account's chats must not paint on the next launch.
       clearAllSidebarSnapshots()
-      clearRemoteLaunchPicture()
+      clearRemoteLaunchPicture(true)
 
       if (current()) {
         setOAuthConnected(result.connected)

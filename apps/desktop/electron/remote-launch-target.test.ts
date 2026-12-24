@@ -184,4 +184,17 @@ describe('resolveRemoteLaunchTarget', () => {
         : filtered
     expect(resolveRemoteLaunchTarget({ ...baseDeps, registry: lightFiltered })?.connectionId).toBe('rem-1')
   })
+
+  it('includes per-profile HTTP remoteProfile in fingerprint so a changed mapping rejects the old picture (IeVZi)', () => {
+    const mk = (remoteProfile: string) => resolveRemoteLaunchTarget({
+      ...baseDeps,
+      config: { mode: 'local', profiles: { work: { authMode: 'token', mode: 'remote', remoteProfile, token: { encoding: 'plain', value: 'tok' }, url: 'https://gw.example' } } },
+      profile: 'work'
+    })
+    const a = mk('alpha')
+    const b = mk('beta')
+    expect(a?.remoteProfile).toBe('alpha')
+    expect(b?.remoteProfile).toBe('beta')
+    expect(a?.identityFingerprint).not.toBe(b?.identityFingerprint)
+  })
 })

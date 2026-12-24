@@ -510,12 +510,12 @@ export function BootFailureOverlay() {
         }
 
         connected = true
-        clearRemoteLaunchPicture()
+        clearRemoteLaunchPicture(true)
       } else {
         await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
         // Re-authenticating may land a different account on this gateway.
         clearAllSidebarSnapshots()
-        clearRemoteLaunchPicture()
+        clearRemoteLaunchPicture(true)
 
         const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
 

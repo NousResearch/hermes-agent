@@ -104,6 +104,7 @@ export type DesktopRemoteRoute =
       /** A desktop plugin's launcher on this computer serves this profile route. */
       launcher?: { plugin: string }
       org?: string
+      remoteProfile?: string
       source: RouteSource
       token?: unknown
       url: string
@@ -162,6 +163,7 @@ function profileOverrideRoute(
       kind,
       ...(override.launcher ? { launcher: override.launcher } : {}),
       org: kind === 'cloud' ? String(profileConfig?.org || '').trim() || undefined : undefined,
+      ...(override.remoteProfile ? { remoteProfile: override.remoteProfile } : {}),
       source: 'profile' as const,
       token: override.token,
       url: override.url
@@ -259,6 +261,7 @@ export function resolveDesktopRemoteRoute({
       headers: config.remote?.headers,
       kind,
       org: kind === 'cloud' ? String(config.remote?.org || '').trim() || undefined : undefined,
+      ...(String(config.remote?.remoteProfile || '').trim() ? { remoteProfile: String(config.remote?.remoteProfile || '').trim() } : {}),
       source: 'settings' as const,
       token: config.remote?.token,
       url: String(config.remote?.url || '')
@@ -318,6 +321,7 @@ function resolveRegistryPrimaryRoute(registry: ConnectionRegistry): DesktopRemot
     headers: entry.headers,
     kind: entry.kind,
     org: entry.kind === 'cloud' ? String(entry.org || '').trim() || undefined : undefined,
+    ...(entry.remoteProfile ? { remoteProfile: entry.remoteProfile } : {}),
     source: 'registry',
     token: entry.token,
     url

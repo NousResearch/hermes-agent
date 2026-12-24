@@ -64,7 +64,7 @@ def test_memory_context_injected_into_iterative_summary_prompt(fake_llm):
 
     prompts = _recorded_prompts(fake_llm)
     assert len(prompts) == 1
-    assert "PREVIOUS SUMMARY:\nPrevious checkpoint." in prompts[0]
+    assert "PREVIOUS SUMMARY:\n[E1|" in prompts[0] and "] Previous checkpoint." in prompts[0]
     assert "MEMORY PROVIDER CONTEXT" in prompts[0]
     assert "Checkpoint id: ctx-123" in prompts[0]
 

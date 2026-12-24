@@ -14,6 +14,11 @@ from agent.context_compressor import (
 from tests.fakes.fake_llm_provider import Error, Text
 
 
+# An iterative reply holds only changes (#169875): the old handoff body is entry 1, and the
+# summarizer drops it, so any copy of it in the output would be a stacked handoff.
+_DROPS_OLD_ENTRY = "\n\n## Changes to Previous Entries\nDROP E1"
+
+
 def _compressor(protect_first_n: int = 1) -> ContextCompressor:
     return ContextCompressor(
         model="test/model",
@@ -90,7 +95,7 @@ def test_handoff_in_protected_head_is_replaced_not_duplicated(fake_llm):
     compressor = _compressor()
     old_summary = "OLD-PROTECTED-HANDOFF unique old summary body"
 
-    fake_llm.push_aux(Text("UPDATED summary body"))
+    fake_llm.push_aux(Text("UPDATED summary body" + _DROPS_OLD_ENTRY))
     compressed = compressor.compress(_messages_with_handoff(old_summary))
 
     # The summary may be emitted standalone or merged into the first tail
@@ -122,7 +127,7 @@ def test_recompression_of_current_merged_handoff_preserves_prior_tail_once(fake_
     old_summary = "CURRENT-MERGED-OLD-SUMMARY unique continuity facts"
     prior_tail = "PRESERVED-PRIOR-TAIL real user content"
 
-    fake_llm.push_aux(Text("fresh replacement summary"))
+    fake_llm.push_aux(Text("fresh replacement summary" + _DROPS_OLD_ENTRY))
     result = compressor.compress(
         _messages_with_merged_handoff(old_summary, prior_tail)
     )
@@ -145,7 +150,7 @@ def test_resume_handoff_after_default_protected_head_decays_initial_turns(fake_l
     compressor = _compressor(protect_first_n=3)
     old_summary = "DEFAULT-RESTART-SUMMARY durable facts from before restart"
 
-    fake_llm.push_aux(Text("fresh summary"))
+    fake_llm.push_aux(Text("fresh summary" + _DROPS_OLD_ENTRY))
     result = compressor.compress(_messages_with_default_handoff(old_summary))
 
     prompt = "\n".join(m["content"] for m in fake_llm.aux_requests()[0]["messages"])
@@ -204,7 +209,7 @@ def test_restart_simulation_fresh_compressor_does_not_reprotect_head(fake_llm):
 
     # End-to-end: the first post-restart compaction must not preserve the
     # pre-restart head turns or the old handoff verbatim.
-    fake_llm.push_aux(Text("fresh summary"))
+    fake_llm.push_aux(Text("fresh summary" + _DROPS_OLD_ENTRY))
     result = restarted.compress(msgs)
     result_text = "\n".join(str(msg.get("content", "")) for msg in result)
     assert "PERSISTED-HANDOFF durable facts" not in result_text
@@ -225,7 +230,7 @@ def test_zero_protect_first_n_still_folds_restart_fossil(fake_llm):
         {"role": "user", "content": "active request"},
     ]
 
-    fake_llm.push_aux(Text("fresh summary"))
+    fake_llm.push_aux(Text("fresh summary" + _DROPS_OLD_ENTRY))
     result = compressor.compress(msgs)
 
     result_text = "\n".join(str(msg.get("content", "")) for msg in result)
@@ -269,7 +274,7 @@ def test_restart_fossil_survives_summary_abort_then_retry(fake_llm, fake_clock):
     # First compaction aborts on a summary-generation failure. The transcript
     # is returned unchanged AND the self-heal state it rehydrated must be
     # rolled back, so a retry behaves like the original first compaction.
-    fake_llm.push_aux(Error(500, "summary unavailable"), Text("fresh summary"))
+    fake_llm.push_aux(Error(500, "summary unavailable"), Text("fresh summary" + _DROPS_OLD_ENTRY))
     aborted = compressor.compress([dict(m) for m in msgs])
     assert compressor._last_compress_aborted is True
     assert all(m["content"] for m in aborted)  # returned unchanged

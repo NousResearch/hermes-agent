@@ -53,11 +53,11 @@ import {
 } from './model'
 import {
   $panesWithCloser,
-  noteTabPaneClosed,
   paneCloser,
   paneOpener,
   registerPaneCloser,
-  registerPaneOpener
+  registerPaneOpener,
+  runTabPaneClose
 } from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
@@ -671,10 +671,9 @@ export function reloadTreePane(paneId: string): void {
 }
 
 /** Close a tab the way its kind expects: a tool panel leaves the strip (and
- *  syncs its toggle), everything else routes through its owning Close. ⌘⇧T hears it first. */
+ *  syncs its toggle), everything else routes through its owning Close. ⌘⇧T's history wraps it. */
 export function closeTabPane(paneId: string) {
-  noteTabPaneClosed(paneId)
-  isCollapsePane(paneId) ? closeToolPane(paneId) : closeTreePane(paneId)
+  runTabPaneClose(paneId, () => (isCollapsePane(paneId) ? closeToolPane(paneId) : closeTreePane(paneId)))
 }
 
 export const closeOtherTreeTabs = (paneId: string): void => closeableTreeSiblings(paneId).others.forEach(closeTabPane)

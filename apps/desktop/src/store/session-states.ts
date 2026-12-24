@@ -2404,9 +2404,9 @@ export function reuseBlankDraftTile(
   return true
 }
 
-// ⌘⇧T's closed-tab history (closed-tabs.ts) is keyed by the visible tile scope.
-// A closed tile remembers its placement so it returns in place.
-bindClosedTabScope(() => visibleTileScope)
+// ⌘⇧T's closed-tab history (closed-tabs.ts) keys chats by the visible tile scope and drops
+// a chat opened again by hand. A closed tile remembers its placement so it returns in place.
+bindClosedTabScope(() => visibleTileScope, $sessionTiles)
 
 export function closeSessionTile(storedSessionId: string) {
   const tile = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)

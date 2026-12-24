@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // ⌘⇧T used to only know closed CHAT tiles: closing Files / Review / Overview /
@@ -32,8 +32,7 @@ describe('⌘⇧T reopens closed side/tool panes in LIFO order with chat tiles',
       ['files', { placement: 'right' }],
       ['review', { placement: 'right' }],
       ['overview', { placement: 'right' }],
-      ['terminal', { placement: 'bottom' }],
-      ['logs', { placement: 'bottom' }]
+      ['terminal', { placement: 'bottom' }]
     ] as const
 
     for (const [id, data] of panes) {
@@ -61,7 +60,7 @@ describe('⌘⇧T reopens closed side/tool panes in LIFO order with chat tiles',
         model.group(['sessions'], { active: 'sessions', id: 'g-left' }),
         model.split('column', [
           model.group(['workspace'], { active: 'workspace', id: 'grp-main' }),
-          model.group(['terminal', 'logs'], { active: 'terminal', id: 'g-tools' })
+          model.group(['terminal'], { active: 'terminal', id: 'g-tools' })
         ]),
         model.group(['files', 'review', 'overview'], { active: 'files', id: 'g-right' })
       ])
@@ -76,23 +75,50 @@ describe('⌘⇧T reopens closed side/tool panes in LIFO order with chat tiles',
       terminal: atom(true)
     }
 
+    // Files and Review need a workspace folder, as in app/contrib/controller.tsx.
+    const hasWorkspace = atom(true)
+
     for (const id of ['files', 'review', 'overview'] as const) {
       tree.bindPaneVisibility(
         id,
-        open[id],
+        id === 'overview' ? open[id] : computed([open[id], hasWorkspace], (o, w) => o && w),
         () => open[id].set(false),
         () => open[id].set(true)
       )
     }
 
-    for (const id of ['terminal', 'logs'] as const) {
-      tree.bindToolPaneCollapse(
-        id,
-        open[id],
-        () => open[id].set(false),
-        () => open[id].set(true)
-      )
+    tree.bindToolPaneCollapse(
+      'terminal',
+      open.terminal,
+      () => open.terminal.set(false),
+      () => open.terminal.set(true)
+    )
+
+    // Logs exactly like the controller: the contribution exists only while $logsOpen is on.
+    let unregisterLogs: (() => void) | null = null
+
+    const syncLogs = (isOpen: boolean) => {
+      if (isOpen) {
+        unregisterLogs ??= registry.register({
+          area: 'panes',
+          data: { placement: 'bottom' },
+          id: 'logs',
+          render: () => null,
+          title: 'logs'
+        })
+        tree.revealTreePane('logs')
+      } else {
+        unregisterLogs?.()
+        unregisterLogs = null
+        tree.removeTreePane('logs')
+      }
     }
+
+    tree.markCollapsePane('logs')
+    tree.registerPaneCloser('logs', () => open.logs.set(false))
+    tree.registerPaneOpener('logs', () => open.logs.set(true))
+    syncLogs(true)
+    open.logs.listen(syncLogs)
 
     const sessionsClose = vi.fn()
     tree.registerPaneCloser('sessions', sessionsClose)
@@ -106,7 +132,9 @@ describe('⌘⇧T reopens closed side/tool panes in LIFO order with chat tiles',
       tree.activateTreePane(group.id, paneId)
     }
 
-    return { $focusedStoredSessionId, front, open, registry, sessionsClose, states, tree }
+    const tiles = () => states.$sessionTiles.get().map(t => t.storedSessionId)
+
+    return { $focusedStoredSessionId, front, hasWorkspace, model, open, registry, sessionsClose, states, tiles, tree }
   }
 
   it('reopens Files, Review, Overview, Terminal and Logs in LIFO order interleaved with a closed chat', async () => {
@@ -233,5 +261,183 @@ describe('⌘⇧T reopens closed side/tool panes in LIFO order with chat tiles',
     tree.closeTabPane(tilePane('chat-a'))
     states.reopenLastClosedTile()
     expect(states.$sessionTiles.get().map(t => t.storedSessionId)).toEqual(['chat-a'])
+  })
+
+  it('reopens Logs although its Close unregistered the pane, before the older chat', async () => {
+    const { open, registry, states, tiles, tree } = await setup()
+
+    tree.closeTabPane(tilePane('chat-a'))
+    tree.closeTabPane('logs')
+    expect(registry.getArea('panes').some(c => c.id === 'logs')).toBe(false)
+
+    states.reopenLastClosedTile()
+    expect(open.logs.get()).toBe(true)
+    expect(tree.isPaneVisible('logs')).toBe(true)
+    expect(tiles()).toEqual([])
+
+    states.reopenLastClosedTile()
+    expect(tiles()).toEqual(['chat-a'])
+  })
+
+  it('re-enables a single-pane plugin its tab Close disabled, but not one disabled elsewhere since', async () => {
+    const { registry, states, tiles, tree } = await setup()
+    const plugins = await import('@/contrib/plugins-store')
+    let dispose: (() => void) | null = null
+
+    const activate = () => {
+      dispose = registry.register({
+        area: 'panes',
+        data: { placement: 'right' },
+        id: 'demo-pane',
+        render: () => null,
+        source: 'plugin:demo',
+        title: 'demo'
+      })
+    }
+
+    plugins.publishPlugin(
+      { id: 'demo', kind: 'runtime', name: 'demo', status: 'loaded' },
+      {
+        activate,
+        deactivate: () => {
+          dispose?.()
+          dispose = null
+        }
+      }
+    )
+    activate()
+    tree.revealTreePane('demo-pane')
+    const registered = () => registry.getArea('panes').some(c => c.id === 'demo-pane')
+
+    tree.closeTabPane(tilePane('chat-a'))
+    tree.closeTabPane('demo-pane')
+    expect(registered()).toBe(false)
+
+    states.reopenLastClosedTile()
+    await vi.waitFor(() => expect(tree.isPaneVisible('demo-pane')).toBe(true))
+    expect(plugins.$pluginDecisions.get().demo).toBe(true)
+    expect(tiles()).toEqual([])
+
+    states.reopenLastClosedTile()
+    expect(tiles()).toEqual(['chat-a'])
+
+    // Closed by its tab, then re-enabled and disabled again from Capabilities: that disable isn't ours.
+    tree.closeTabPane(tilePane('chat-a'))
+    tree.closeTabPane('demo-pane')
+    await plugins.setPluginEnabled('demo', true)
+    await plugins.setPluginEnabled('demo', false)
+
+    states.reopenLastClosedTile()
+    expect(plugins.$pluginDecisions.get().demo).toBe(false)
+    expect(tiles()).toEqual(['chat-a'])
+  })
+
+  it.each([
+    ['fronting another tab', 'files'],
+    ['toggling it off again', 'off']
+  ])('a pane reopened by its own toggle then %s leaves ⌘⇧T for the closed chat', async (_, after) => {
+    const { $focusedStoredSessionId, front, open, states, tiles, tree } = await setup()
+
+    tree.closeTabPane(tilePane('chat-a'))
+    front('review')
+    tree.closeTabPane('review')
+    tree.closeTabPane('terminal')
+
+    tree.togglePaneVisible('review') // ⌘G
+    tree.togglePaneVisible('terminal') // ⌃`
+
+    if (after === 'files') {
+      front('files')
+    } else {
+      tree.togglePaneVisible('review')
+      tree.togglePaneVisible('terminal')
+    }
+
+    expect(tree.isPaneVisible('review')).toBe(false)
+    expect(tree.isPaneVisible('terminal')).toBe(after === 'files')
+
+    states.reopenLastClosedTile()
+    expect(tiles()).toEqual(['chat-a'])
+    expect($focusedStoredSessionId.get()).toBe('chat-a')
+    expect(open.review.get()).toBe(after === 'files')
+  })
+
+  it('a chat reopened by hand leaves the history, so it never pushes a still-closed chat past the cap', async () => {
+    const { states, tiles, tree } = await setup()
+    const { CLOSED_TAB_LIMIT } = await import('@/store/closed-tabs')
+
+    tree.closeTabPane(tilePane('chat-a'))
+
+    for (let i = 0; i < CLOSED_TAB_LIMIT; i++) {
+      states.openSessionTile(`x${i}`, 'center', 'workspace')
+      tree.closeTabPane(tilePane(`x${i}`))
+      states.openSessionTile(`x${i}`, 'center', 'workspace')
+    }
+
+    states.reopenLastClosedTile()
+    expect(tiles()).toContain('chat-a')
+  })
+
+  it('skips a pane its visibility gate keeps hidden and leaves its store closed', async () => {
+    const { hasWorkspace, open, states, tiles, tree } = await setup()
+
+    tree.closeTabPane(tilePane('chat-a'))
+    tree.closeTabPane('files')
+    hasWorkspace.set(false) // a chat with no folder
+
+    states.reopenLastClosedTile()
+    expect(tiles()).toEqual(['chat-a'])
+    expect(open.files.get()).toBe(false)
+
+    hasWorkspace.set(true) // back in a project chat: Files doesn't pop up on its own
+    expect(tree.isPaneVisible('files')).toBe(false)
+  })
+
+  it('returns a user-moved Terminal to its slot instead of its default zone', async () => {
+    const { model, states, tree } = await setup()
+    const groupOf = (id: string) => model.findGroupOfPane(tree.$layoutTree.get()!, id)!
+
+    tree.moveTreePane('terminal', { before: 'review', groupId: 'g-right', pos: 'center' })
+    expect(groupOf('terminal').panes).toEqual(['files', 'terminal', 'review', 'overview'])
+
+    tree.closeTabPane('terminal')
+    expect(groupOf('files').panes).toEqual(['files', 'review', 'overview'])
+
+    states.reopenLastClosedTile()
+    expect(groupOf('terminal').id).toBe('g-right')
+    expect(groupOf('terminal').panes).toEqual(['files', 'terminal', 'review', 'overview'])
+    expect(tree.isPaneVisible('terminal')).toBe(true)
+  })
+
+  it('keeps closed panes in one stack shared by every profile; chats stay per profile', async () => {
+    const { open, states, tiles, tree } = await setup()
+    const closed = await import('@/store/closed-tabs')
+    let scope = 'p2'
+    closed.bindClosedTabScope(() => scope, states.$sessionTiles)
+
+    states.openSessionTile('chat-b', 'center', 'workspace')
+    tree.closeTabPane(tilePane('chat-b')) // p2's chat
+    scope = 'p1'
+    tree.closeTabPane(tilePane('chat-a')) // p1's chat
+    tree.closeTabPane('terminal') // the shared layout
+    scope = 'p2' // profile switch
+
+    states.reopenLastClosedTile()
+    expect(open.terminal.get()).toBe(true)
+    expect(tiles()).toEqual([])
+
+    states.reopenLastClosedTile()
+    expect(tiles()).toEqual(['chat-b'])
+
+    states.reopenLastClosedTile() // p1's chat never surfaces in p2
+    expect(tiles()).toEqual(['chat-b'])
+
+    // Deleting a profile drops its chats only.
+    scope = 'p1'
+    tree.closeTabPane('files')
+    closed.dropClosedTabs('p1')
+    states.reopenLastClosedTile()
+    expect(open.files.get()).toBe(true)
+    expect(tiles()).toEqual(['chat-b'])
   })
 })

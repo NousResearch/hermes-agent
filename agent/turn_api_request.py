@@ -173,6 +173,7 @@ def build_request_payload(
     if agent._empty_content_retries > 0 and agent._is_openrouter_url():
         _set_extra_header(api_kwargs, "X-OpenRouter-Cache", "false")
     _apply_user_turn_request_headers(agent, api_kwargs)
+    planned_reserve = _output_reserve(agent, api_kwargs)
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError, apply_llm_request_middleware
     try:
         _llm_request_mw = apply_llm_request_middleware(
@@ -191,8 +192,8 @@ def build_request_payload(
         _original_api_kwargs = dict(api_kwargs)
         _llm_middleware_trace = []
     if deferred_pressure is not None:
-        if not one_shot_cap:
-            note_output_reserve(agent, _output_reserve(agent, api_kwargs))
+        if not one_shot_cap:  # middleware may lower the cap of this request only
+            note_output_reserve(agent, max(planned_reserve, _output_reserve(agent, api_kwargs)))
         if _deferred_marker_active(agent) and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
             raise RequestDeferred(agent.session_id)
     from agent.prompt_cache_clock import record_attempt_sent

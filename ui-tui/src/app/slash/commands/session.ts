@@ -604,6 +604,16 @@ export const sessionCommands: SlashCommand[] = [
               sections: { ...state.sections, thinking: 'expanded' },
               showReasoning: true
             }))
+          } else if (r.value === 'full') {
+            patchUiState(state => ({
+              ...state,
+              sections: { ...state.sections, thinking: 'expanded' }
+            }))
+          } else if (r.value === 'clamp') {
+            patchUiState(state => ({
+              ...state,
+              sections: { ...state.sections, thinking: 'collapsed' }
+            }))
           }
 
           ctx.transcript.sys(t('slashCmd.session.reasoning.current', r.value))

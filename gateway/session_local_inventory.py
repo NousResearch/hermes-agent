@@ -16,6 +16,7 @@ import collections
 import contextlib
 import copy
 import dataclasses
+import hashlib
 import logging
 import os
 import sys
@@ -433,10 +434,9 @@ def publish_settled_info(turn, agent) -> None:
         authority, session_id, _generation = turn._approval_owner
         message_id = getattr(getattr(turn, "_ctx", None), "inbound_message_id", None)
         one_turn = bool(cli_turn(message_id).get("model_override"))
-        live = None
+        sessions = getattr(authority, "sessions", None)
+        live = sessions.get(session_id) if hasattr(sessions, "get") else None
         if one_turn:
-            sessions = getattr(authority, "sessions", None)
-            live = sessions.get(session_id) if hasattr(sessions, "get") else None
             evict = getattr(getattr(turn, "_runner", None), "_evict_cached_agent", None)
             if live is not None and callable(evict):
                 try:
@@ -458,4 +458,19 @@ def publish_settled_info(turn, agent) -> None:
                 provider = section.get("provider") if isinstance(section, dict) else None
                 if provider:
                     info["provider"] = provider
-        turn._publish_execution("session.info", info)
+        stream = live.event_stream if live is not None else None
+        # Omit unchanged ``system_prompt`` on repeat turn-end ``session.info`` frames (the prompt
+        # is ~20-30 KB per turn; ``session.info`` is optional-key and merged by subscribers, and a
+        # late joiner still gets it from ``snapshot_info`` while the cached agent is live). Reset
+        # on ``one_turn`` (which evicts the cached agent) or non-string prompt values, and only
+        # latch the digest when ``_publish_execution`` actually accepts the frame.
+        next_digest: bytes | None = None
+        if stream is not None:
+            sp = info.get("system_prompt")
+            if not one_turn and isinstance(sp, str):
+                next_digest = hashlib.blake2b(sp.encode("utf-8", errors="surrogatepass"), digest_size=16).digest()
+                if stream.last_settled_prompt_digest == next_digest:
+                    info.pop("system_prompt", None)
+        published = turn._publish_execution("session.info", info)
+        if stream is not None and published is not False:
+            stream.last_settled_prompt_digest = next_digest

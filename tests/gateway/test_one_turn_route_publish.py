@@ -13,7 +13,7 @@ def test_settled_info_publishes_the_policy_route_and_drops_the_cached_agent(monk
     published, evicted = [], []
     policy = SimpleNamespace(effective=lambda _authority, secrets=True: (
         {"model": {"provider": "openrouter"}}, "session-model"), source="cli")
-    live = SimpleNamespace(route="route-1", source=SimpleNamespace())
+    live = SimpleNamespace(route="route-1", source=SimpleNamespace(), event_stream=None)
     authority = SimpleNamespace(profile_id="p", sessions={"s": live})
     turn = SimpleNamespace(
         _ctx=SimpleNamespace(inbound_message_id="adm", session_key="route-1"),
@@ -127,7 +127,7 @@ def test_a_one_turn_agent_is_released_once_its_running_slot_clears(monkeypatch):
     released = threading.Event()
     agent.release_clients.side_effect = lambda: released.set()
     runner = _running_runner(route, agent)
-    live = SimpleNamespace(route=route, source=SimpleNamespace())
+    live = SimpleNamespace(route=route, source=SimpleNamespace(), event_stream=None)
     authority = SimpleNamespace(profile_id="p", sessions={"s": live}, runner=runner)
     published = []
     turn = SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="adm", session_key=route),
@@ -168,7 +168,7 @@ def test_settled_info_pairs_model_and_provider_from_one_profile_read(monkeypatch
         def current_model(self, _authority):
             return "openai/gpt-b"
 
-    live = SimpleNamespace(route="route-1", source=SimpleNamespace())
+    live = SimpleNamespace(route="route-1", source=SimpleNamespace(), event_stream=None)
     authority = SimpleNamespace(profile_id="p", sessions={"s": live})
     turn = SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="adm"), _approval_owner=(authority, "s", 1),
                            _runner=SimpleNamespace(), _publish_execution=lambda kind, payload: published.append(payload))

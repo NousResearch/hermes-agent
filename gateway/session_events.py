@@ -72,6 +72,8 @@ class SessionEvents:
         weakref.finalize(self, event_replay.release_key, self._key, blocking=False).atexit = False
         self.epoch = uuid.uuid4().hex
         self.sequence = 0
+        # Digest of the last ``session.info`` ``system_prompt`` published on this live stream.
+        self.last_settled_prompt_digest: bytes | None = None
         # The seq of the newest frame that can change a transcript snapshot (``durable_watermark``),
         # and the newest frame that can change handle/pending/prompt state (``state_watermark``).
         self.durable_sequence = 0

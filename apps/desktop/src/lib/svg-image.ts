@@ -45,7 +45,11 @@ export function svgSize(svg: string): { height: number; width: number } {
 // document, so one SVG's `body{…}` repainted the whole window and a second
 // `id="g"` gradient painted the first one's colours; the sanitizer that made
 // inline safe also dropped <use> and SMIL animation.
-export function svgImageSrc(svg: string): null | string {
+//
+// An image inherits nothing from the page either, so the caller passes the text
+// colour and font inline markup would have had; without them `currentColor` is
+// black (invisible on a dark theme) and unstyled text is Times.
+export function svgImageSrc(svg: string, inherited?: { color: string; fontFamily: string }): null | string {
   // HTML-parse + XML-serialise: adds the xmlns a model often omits (an image
   // without it renders nothing) and repairs HTML-only syntax.
   const el = new DOMParser().parseFromString(svg, 'text/html').querySelector('svg')
@@ -75,6 +79,16 @@ export function svgImageSrc(svg: string): null | string {
   if (box && !parseSvgLength(el.getAttribute('width')) && !parseSvgLength(el.getAttribute('height'))) {
     el.setAttribute('width', String(box.width))
     el.setAttribute('height', String(box.height))
+  }
+
+  // Presentation attributes rank below every author style rule.
+  for (const [name, value] of [
+    ['color', inherited?.color],
+    ['font-family', inherited?.fontFamily]
+  ] as const) {
+    if (value && !el.hasAttribute(name)) {
+      el.setAttribute(name, value)
+    }
   }
 
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(el))}`

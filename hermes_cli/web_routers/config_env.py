@@ -11,6 +11,7 @@ import asyncio
 import time
 import urllib.parse
 from fastapi import APIRouter
+from utils.url_safety import is_always_blocked_url
 from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, config_write_allowed_or_409,
     env_write_allowed_or_409, http_failure, is_redacted_credential_preview,
@@ -1098,7 +1099,13 @@ async def validate_custom_endpoint(body: CustomEndpointUpdate):
     base_url = (body.base_url or "").strip().rstrip("/")
     if not base_url:
         return {"ok": False, "reachable": True, "message": "Enter an endpoint URL first.", "models": []}
-
+    if is_always_blocked_url(base_url):
+        return {
+            "ok": False,
+            "reachable": True,
+            "message": "Endpoint URL is blocked (cloud metadata or ambiguous host).",
+            "models": [],
+        }
     headers = {"Accept": "application/json"}
     if body.api_key and body.api_key.strip():
         headers["Authorization"] = f"Bearer {body.api_key.strip()}"
@@ -1175,6 +1182,8 @@ async def _probe_openai_compatible_models(base_url: str, headers: Optional[dict]
     resolved, resp = base, None
     async with _endpoint_probe_client(base, 8.0) as client:
         for candidate in (base, alternate):
+            if is_always_blocked_url(candidate):
+                continue
             try:
                 candidate_resp = await client.get(candidate + "/models", headers=headers)
             except Exception:
@@ -1260,6 +1269,12 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
     # default. The optional API key is sent so servers that require auth on
     # ``/v1/models`` still enumerate instead of returning an empty list.
     if key == "OPENAI_BASE_URL":
+        if is_always_blocked_url(value):
+            return {
+                "ok": False,
+                "reachable": True,
+                "message": "Endpoint URL is blocked (cloud metadata or ambiguous host).",
+            }
         api_key = (body.api_key or "").strip()
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
         resolved, resp = await _probe_openai_compatible_models(value, headers)

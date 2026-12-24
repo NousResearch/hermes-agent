@@ -4404,6 +4404,7 @@ export const esOverrides = {
     }
   },
   statusStack: {
+    rosterDelayed: seconds => `Actualizaciones de subagentes retrasadas · ${seconds} s`,
     hideStack: 'Ocultar la pila de estado',
     showStack: 'Mostrar la pila de estado',
     agents: 'Agentes',

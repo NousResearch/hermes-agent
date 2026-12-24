@@ -71,6 +71,26 @@ describe('hidden-pane subagent polls', () => {
     _resetSessionOwnerHintsForTests()
   })
 
+  it('backs off transient failures and recovers without a focus change', async () => {
+    const offline = new Error('temporarily unavailable')
+    request.mockRejectedValueOnce(offline).mockRejectedValueOnce(offline).mockRejectedValueOnce(offline)
+    render(snapshotTree(true))
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(listCalls()).toBe(3)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(listCalls()).toBe(4)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(listCalls()).toBe(5)
+  })
+
+  it('does not retry unsupported snapshots on timers or focus', async () => {
+    request.mockRejectedValueOnce(Object.assign(new Error('unsupported'), { code: -32601 }))
+    render(snapshotTree(true))
+    await vi.advanceTimersByTimeAsync(60_000)
+    window.dispatchEvent(new Event('focus'))
+    expect(listCalls()).toBe(1)
+  })
+
   it('hidden snapshot tile issues no subagent.list; reveal seeds once and polls every 5s; hiding again stops it', async () => {
     const view = render(snapshotTree(false))
     await vi.advanceTimersByTimeAsync(15_000)

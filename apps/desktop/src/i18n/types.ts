@@ -3362,6 +3362,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   } & PortalComposerCopy
 
   statusStack: {
+    rosterDelayed: (seconds: number) => string
     hideStack: string
     showStack: string
     agents: string

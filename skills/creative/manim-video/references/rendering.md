@@ -102,15 +102,11 @@ Create `manim.cfg` in the project directory for per-project defaults:
 quality = low_quality
 preview = True
 media_dir = ./media
-
-[renderer]
 background_color = #0D1117
-
-[tex]
 tex_template_file = custom_template.tex
 ```
 
-This eliminates repetitive CLI flags and `self.camera.background_color` in every scene.
+Place `custom_template.tex` in the project directory you render from, or omit `tex_template_file` to use Manim's default template.
 
 ## Sections — Chapter Markers
 

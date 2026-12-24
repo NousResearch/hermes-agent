@@ -34,6 +34,7 @@ from approval import context as approval_context, gate, schedule_card, smart
 from cron import jobs as cron_jobs
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron.missed_runs import job_catches_up
+from cron.routine_offer import offering
 from cron.suggestions import suggestion_policy
 from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
@@ -391,6 +392,11 @@ def turn_user_steered() -> bool:
     return getattr(get_active_subagent_parent(), "_turn_user_steered", False) is True
 
 
+def why_offered(reach: list[str]) -> str:
+    """The card lines of a job Hermes offers after a finished task: why, and what it can do beyond messaging."""
+    return "Why: you just had this done once; Hermes can repeat it for you" + (f"\nNote: {'; '.join(reach)}" if reach else "")
+
+
 def _why(request: Optional[str]) -> str:
     if not request:
         return "Why: Hermes suggested it; you did not ask for a job this turn"
@@ -529,6 +535,13 @@ class NewJobConsent:
             # The code its card showed, by content (taken when the turn-end card was drawn).
             _require_as_shown(job, shown.get(turn_proposals.SCRIPTS_SEEN, ()))
         outward = outward_reasons(job)
+        if offering():  # Hermes' own offer after a finished task: one card, after the reply, whatever it reaches
+            self.tier = "proposed"
+            if _skip_reason(CREATE_KEY) or not turn_proposals.defer(self.args, job):
+                raise _declined("Nobody could answer the card; nothing was saved.")
+            raise ScheduleDeferred(turn_proposals.proposed_result(job))
+        if shown is not None and shown.get(turn_proposals.OFFER) and outward == shown.get(turn_proposals.REACH):
+            return None  # its card already said what it can reach
         request = turn_user_request() if shown is None else shown.get(turn_proposals.REQUEST)
         if outward:
             self.tier = "outward"

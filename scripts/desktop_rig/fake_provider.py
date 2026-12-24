@@ -124,12 +124,16 @@ def _fanout_call(req: dict, msgs: list) -> dict | None:
 def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
     """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
     last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
-    script = STEPS.search(_text(msgs[last_user])) if last_user is not None else None
+    if last_user is None:
+        return None
+    script = STEPS.search(_text(msgs[last_user]))
     if not script:
         return None
     steps = script.group(1).split(" | ")
     done = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "assistant")
     step = STEP.match(steps[min(done, len(steps) - 1)])
+    if not step:
+        return None
     commands = [c.strip() for c in (step["commands"] or "").split(" ; ") if c.strip()]
     calls = [dict(_call({"command": command}), id=f"call_{done}_{i}") for i, command in enumerate(commands)]
     return calls, step["text"], step["thought"] or ""

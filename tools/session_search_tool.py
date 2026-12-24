@@ -878,11 +878,12 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
 def _read_ends(persistence, session_id: str, head: int, tail: int) -> tuple[tuple[TranscriptRow, ...], int]:
     """Read just the visible ends on a pinned snapshot or a dedicated reader.
 
-    On a writable store without a free reader, each read can wait for a pool slot.
-    Keep the original single read there and when a snapshot loses consistency.
+    On a writable store without a free reader, each read can wait for a pool slot, and checking the
+    split reads would wait on the writer: ask for a pinned snapshot only and keep the original single
+    read there, and when a snapshot loses consistency.
     """
     messages, fits = persistence.messages, head + tail
-    with messages.read_snapshot() as consistent:
+    with messages.read_snapshot(pinned_only=not persistence.read_only) as consistent:
         if consistent.pinned or persistence.read_only:
             first = messages.read_transcript(session_id, TranscriptRead(limit=fits + 1))
             if len(first) <= fits:

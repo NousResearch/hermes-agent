@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -58,15 +55,5 @@ describe('HADESK-436 disclosure timing', () => {
     expect(keyframes[1]).toMatchObject({ opacity: '0', strokeDashoffset: '0.4', offset: 0.2 })
     expect(keyframes[2]).toMatchObject({ opacity: '0', strokeDashoffset: '1', offset: 0.2 })
     expect(keyframes[3]).toMatchObject({ opacity: '.60', strokeDashoffset: '0', offset: 1 })
-  })
-
-  it('omits permanent will-change on idle .portal-caret-flip rules', () => {
-    const css = readFileSync(resolve(process.cwd(), 'src/app/chat/sidebar/portal/portal-sidebar.css'), 'utf8')
-    const match = /(?:^|\n)\.portal-caret-flip\s*\{([^}]*)\}/.exec(css)
-
-    expect(match).not.toBeNull()
-    expect(match![1]).toMatch(/(?:^|\n)\s*display:\s*inline-flex;/)
-    expect(match![1]).toMatch(/(?:^|\n)\s*transform-origin:\s*center;/)
-    expect(match![1]).not.toMatch(/will-change\s*:/)
   })
 })

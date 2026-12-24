@@ -638,7 +638,8 @@ class GatewaySecondaryReconnectMixin:
             # Startup credential gate mirror: a removed credential must not rebuild.
             # Mirrors the startup credential gate (#84079): a credential removed from this profile's scope
             # must not rebuild an adapter that would fan out turns.
-            if not _platform_has_bot_credential(platform, profile_config):
+            if not _platform_has_bot_credential(
+                    platform, profile_config, consult_plugins=True):
                 logger.info(
                     "Secondary %s reconnect skipped: no bot credential (profile: %s)",
                     platform.value, profile_name,

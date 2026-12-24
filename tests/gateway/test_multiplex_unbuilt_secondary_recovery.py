@@ -370,7 +370,7 @@ class TestSecondaryAdapterUnavailableRecovery:
         monkeypatch.setattr("gateway.config.load_gateway_config",
                             lambda **_: GatewayConfig(multiplex_profiles=True, platforms={Platform("irc"): config}))
         monkeypatch.setattr(gateway_run, "_platform_has_bot_credential",
-                            lambda platform, cfg: cause != "no credential")
+                            lambda platform, cfg, consult_plugins=False: cause != "no credential")
         if cause == "duplicate":
             runner._profile_adapters = {"owner": {Platform("irc"): _create(Platform("irc"), None)}}
         if cause == "fatal":  # claimed, then a non-retryable fatal on connect

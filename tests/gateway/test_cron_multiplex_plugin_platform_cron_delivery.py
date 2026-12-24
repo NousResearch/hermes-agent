@@ -1,26 +1,29 @@
-"""Regression: a multiplexed SECONDARY profile whose Telegram is a PLUGIN-registered
-(left-core) platform must have that bot recorded into ``_profile_adapters`` /
-``_profile_bot_platforms`` at secondary startup, so cron delivery's
-``SharedRouteAdapters.owns()`` sees the profile's own bot and
-``_resolve_target_transport`` selects it — instead of falling through to the
-primary/shared path and failing with ``platform 'telegram' not configured/enabled``.
+"""Regression: a multiplexed SECONDARY profile whose Telegram is a bundled platform
+re-registered by a catalog plugin under its built-in name must have that bot recorded
+into ``_profile_adapters`` / ``_profile_bot_platforms`` at secondary startup, so cron
+delivery's ``SharedRouteAdapters.owns()`` sees the profile's own bot and
+``_resolve_target_transport`` selects it — instead of falling through to the primary/
+shared path and failing with ``platform 'telegram' not configured/enabled``.
 
-Root cause: the multiplexed secondary credential gate
-(``gateway.run._platform_has_bot_credential``, called from
-``GatewayRunner._prepare_one_profile_platform``) only understands the built-in
-``.token``/``.api_key`` convention. A left-core platform re-registered by a
-catalog plugin (Telegram, Discord, ...) keeps its built-in token name but often
-carries its credential outside ``.token`` (``extra`` / a plugin-specific field).
-For those the gate returned ``False`` on the secondary profile, so the plugin
-adapter was never built/connected and never landed in ``_profile_adapters`` /
-``_profile_bot_platforms``. The primary profile (which is not subject to the
-secondary credential gate) connected it fine, so inbound DMs and replies worked
-while cron delivery from the secondary profile could not find its own bot.
+Root cause: the multiplexed secondary credential gate (``_platform_has_bot_credential``,
+called on the event loop from ``GatewayRunner._prepare_one_profile_platform`` and the
+reconcile mirrors) only understood the built-in ``.token``/``.api_key`` convention. A
+BUNDLED token platform (Telegram, Discord, Slack, Mattermost) re-registered by a catalog
+plugin under its built-in name keeps its place in ``PLATFORM_TOKEN_ENV_NAMES`` (so the
+gate does not skip it) but may carry its credential outside ``.token`` (``extra`` / a
+plugin field); the built-in-only check read an empty ``.token`` and evicted the
+secondary's bot before it was built, so it never landed in ``_profile_adapters`` /
+``_profile_bot_platforms``. (The left-core platforms that left core — homeassistant,
+feishu, ... — are NOT in ``PLATFORM_TOKEN_ENV_NAMES`` and return True earlier; they never
+reach this check.) The primary profile is not subject to the secondary gate, so inbound
+DMs/replies worked.
 
-The fix makes ``_platform_has_bot_credential`` delegate to a registered plugin
-platform's own ``config_connected_fn``/``is_connected``/``validate_config``
-verdict (mirroring ``GatewayConfig._is_platform_connected``). Native (unregistered)
-platforms are untouched: the registry lookup is a no-op for them.
+Fix: on the secondary path only, ``_platform_has_bot_credential`` additionally consults the
+platform's own plugin verdict — off-loop-safe: ``_plugin_platform_configured`` reads only
+ALREADY-LOADED entries via ``platform_registry.loaded_entry_any_scope`` (never runs plugin
+discovery and never resolves a deferred adapter import), so the on-loop gate call stays
+import-free. An entry that declares no configured verdict is not trusted, and the primary/
+shared path (``consult_plugins=False``) keeps the byte-for-byte built-in verdict.
 """
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -243,9 +246,10 @@ async def test_secondary_plugin_telegram_bot_is_registered_and_owned_by_cron(
 
 
 def test_credential_gate_is_plugin_aware_and_native_untouched(monkeypatch):
-    """``_platform_has_bot_credential`` returns the plugin's own verdict for a registered plugin
-    platform (credential in ``extra``, empty ``.token``) but keeps the built-in ``.token`` behavior
-    for a native (unregistered) platform — so no regression for primary/native platforms."""
+    """The *secondary* path (``consult_plugins=True``) extends the built-in ``.token`` check with
+    the platform's own plugin verdict for a plugin-registered platform (credential in ``extra``,
+    empty ``.token``), while native platforms and the *primary/shared* path (``consult_plugins=
+    False``) keep the byte-for-byte built-in verdict — no regression for primary/native."""
     from gateway.config import PlatformConfig as PC
 
     # Keep the registry state exactly what we register below (no live plugin re-scan to disturb it).
@@ -253,24 +257,26 @@ def test_credential_gate_is_plugin_aware_and_native_untouched(monkeypatch):
     holder = {}
     entry = _register_plugin_telegram(holder)
     try:
-        # Plugin telegram: credential in extra, empty .token -> the plugin says configured.
         plugin_cfg = PC(enabled=True, extra={"bot_token": SECONDARY_TOKEN})
-        assert _platform_has_bot_credential(Platform.TELEGRAM, plugin_cfg) is True
-
-        # Same plugin with NO credential -> the plugin says not configured.
-        assert _platform_has_bot_credential(Platform.TELEGRAM, PC(enabled=True, extra={})) is False
-
-        # A plugin telegram that DOES put its credential in .token still reads True via the builtin path.
+        # Secondary path (consult_plugins=True): the plugin's own verdict is consulted.
+        assert _platform_has_bot_credential(Platform.TELEGRAM, plugin_cfg, consult_plugins=True) is True
+        # Same plugin with NO credential -> the plugin verdict says not configured.
         assert _platform_has_bot_credential(
-            Platform.TELEGRAM, PC(enabled=True, token=SECONDARY_TOKEN)) is True
+            Platform.TELEGRAM, PC(enabled=True, extra={}), consult_plugins=True) is False
+        # A plugin telegram that puts its credential in .token reads True via the built-in path first.
+        assert _platform_has_bot_credential(
+            Platform.TELEGRAM, PC(enabled=True, token=SECONDARY_TOKEN), consult_plugins=True) is True
+        # Primary/shared path (consult_plugins=False): built-in verdict only — the plugin is NOT
+        # consulted, so an empty-.token plugin telegram reads False (the built-in result stands).
+        assert _platform_has_bot_credential(Platform.TELEGRAM, plugin_cfg, consult_plugins=False) is False
     finally:
         platform_registry.unregister("telegram", scope=None)
         _ = entry
 
-    # Native (unregistered) platforms are untouched by the plugin-awareness: empty token -> False,
-    # non-token platform -> True. (No plugin registered under these names in this scope.)
-    assert _platform_has_bot_credential(Platform.DISCORD, PC(enabled=True)) is False
-    assert _platform_has_bot_credential(Platform.SIGNAL, PC(enabled=True)) is True
+    # Native (unregistered) platforms are untouched by plugin-awareness even on the secondary path:
+    # empty token -> False, non-token platform -> True (no plugin entry loads for these).
+    assert _platform_has_bot_credential(Platform.DISCORD, PC(enabled=True), consult_plugins=True) is False
+    assert _platform_has_bot_credential(Platform.SIGNAL, PC(enabled=True), consult_plugins=True) is True
 
 
 def test_distinct_credential_not_refused_as_duplicate_of_primary():
@@ -286,3 +292,25 @@ def test_distinct_credential_not_refused_as_duplicate_of_primary():
     claimed = {primary_claim: "default"}
     owner = claimed.get(secondary_claim)
     assert owner is None, "a distinct secondary credential must not be refused as the primary's"
+
+
+def test_credential_gate_is_import_free_no_deferred_adapter_load(monkeypatch):
+    """Off-loop safety: the on-loop secondary credential gate must NOT resolve a deferred bundled
+    adapter. For a bundled platform (telegram) with an empty config and no plugin entry loaded, the
+    gate falls back to the built-in verdict (empty ``.token`` -> False) without importing the
+    ``plugins.platforms.*`` adapter — so calling it on the event loop adds no blocking import.
+
+    This is the guard for the regression the v1 fix introduced: v1's ``platform_registry.get()``
+    triggered a deferred adapter import (up to ~0.3 s) inside the on-loop gate call.
+    """
+    import sys
+
+    from gateway.config import PlatformConfig as PC
+
+    # No plugin entry loaded for telegram (discover no-op'd; nothing registered) -> the gate finds
+    # no loaded entry to consult and uses the built-in verdict, importing nothing.
+    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    before = set(sys.modules)
+    assert _platform_has_bot_credential(Platform.TELEGRAM, PC(enabled=True), consult_plugins=True) is False
+    imported = [m for m in set(sys.modules) - before if m.startswith("plugins.platforms.")]
+    assert not imported, f"credential gate imported a deferred adapter on the hot path: {imported}"

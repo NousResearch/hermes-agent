@@ -1356,7 +1356,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                 (profile_name, platform) in (getattr(self, "_secondary_held_claims", None) or {})):
             return None
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            has_credential = _platform_has_bot_credential(platform, platform_config)
+            has_credential = _platform_has_bot_credential(
+                platform, platform_config, consult_plugins=True)
         if multiplex and not has_credential:
             if platform is Platform.WHATSAPP:
                 self._note_unserved_secondary_platform(profile_name, platform)

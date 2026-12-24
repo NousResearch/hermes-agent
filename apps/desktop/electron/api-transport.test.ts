@@ -35,6 +35,7 @@ import {
   resolveNotModified,
   shouldRetryRequest,
   wantsCompressedJson,
+  wireJsonHttpRequest,
   wireJsonHttpResponse,
   withConditionalConflictRetry,
   withRequestDeadline,
@@ -1002,6 +1003,189 @@ describe('ConditionalJsonCache and conditional headers', () => {
       expect(order).toEqual(['large', 'small'])
     } finally {
       gunzipSpy.mockRestore()
+    }
+  })
+
+  it('preserves redirect diagnostics when a 3xx carries a mislabeled Content-Encoding: gzip body (#2)', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(302, { 'Content-Encoding': 'gzip', 'Content-Type': 'text/plain', Location: '/login' })
+      res.end('login')
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const url = `http://127.0.0.1:${port}/api/sessions`
+    try {
+      const error = await new Promise<Error>((resolve, reject) => {
+        const req = http.request(url, { method: 'GET' }, res => {
+          wireJsonHttpResponse(res, {
+            conditional: { enabled: false, scope: '' },
+            fail: resolve,
+            settle: () => reject(new Error('expected redirect error')),
+            url
+          })
+        })
+        req.on('error', reject)
+        req.end()
+      })
+      expect(error.message).toContain('302')
+      expect(error.message).toContain('/login')
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('finishes a large delayed compressed POST and queued GET in FIFO order past deadline without retrying POST (#1)', async () => {
+    const bigBlob = Array.from({ length: 16_000 }, (_, i) => ((i * 2654435761) >>> 0).toString(36)).join('')
+    const bigCompressed = zlib.gzipSync(Buffer.from(JSON.stringify({ ok: 'post', bigBlob })))
+    expect(bigCompressed.length).toBeGreaterThanOrEqual(32 * 1024)
+    let postHits = 0
+    const server = http.createServer((req, res) => {
+      req.resume()
+      if (req.method === 'POST') {
+        postHits += 1
+        res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': String(bigCompressed.length), 'Content-Type': 'application/json' })
+        res.end(bigCompressed)
+      } else {
+        const small = Buffer.from(JSON.stringify({ ok: 'get' }))
+        res.writeHead(200, { 'Content-Length': String(small.length), 'Content-Type': 'application/json' })
+        res.end(small)
+      }
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    const cache = new ConditionalJsonCache()
+    const realGunzip = zlib.gunzip.bind(zlib)
+    const gunzipSpy = vi.spyOn(zlib, 'gunzip').mockImplementation(((buf: zlib.InputType, ...rest: unknown[]) => {
+      const cb = rest[rest.length - 1] as zlib.CompressCallback
+      const opts = rest.length > 1 ? (rest[0] as zlib.ZlibOptions) : undefined
+      setTimeout(() => (opts ? realGunzip(buf, opts, cb) : realGunzip(buf, cb)), 100)
+    }) as typeof zlib.gunzip)
+    const order: string[] = []
+    const send = (method: 'GET' | 'POST', pathName: string) =>
+      withRetry(
+        state =>
+          new Promise<JsonCacheValue>((resolve, reject) => {
+            const url = `http://127.0.0.1:${port}${pathName}`
+            const req = http.request(url, { agent, method })
+            wireJsonHttpRequest<JsonCacheValue>(req, { cache, conditional: { enabled: false, scope: '' }, reject, resolve, timeoutMs: 40, url })
+            state.bodySent = true
+            req.end(method === 'POST' ? '{"x":1}' : undefined)
+          }),
+        { method }
+      ).then(val => {
+        order.push(method.toLowerCase())
+        return val
+      })
+    try {
+      const [postRes, getRes] = await Promise.all([send('POST', '/large'), send('GET', '/small')])
+      expect((postRes as { ok: string }).ok).toBe('post')
+      expect((getRes as { ok: string }).ok).toBe('get')
+      expect(order).toEqual(['post', 'get'])
+      expect(postHits).toBe(1)
+    } finally {
+      gunzipSpy.mockRestore()
+      agent.destroy()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
+  it('ignores late req/res errors after end (preserving 413), still rejects pre-end timeouts/errors, and rejects zlib errors (#1)', async () => {
+    const bigBlob = Array.from({ length: 16_000 }, (_, i) => ((i * 2654435761) >>> 0).toString(36)).join('')
+    const big413 = zlib.gzipSync(Buffer.from(JSON.stringify({ detail: 'too large', bigBlob })))
+    const corrupt = Buffer.alloc(36 * 1024, 0x41)
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    const realGunzip = zlib.gunzip.bind(zlib)
+    const gunzipSpy = vi.spyOn(zlib, 'gunzip').mockImplementation(((buf: zlib.InputType, ...rest: unknown[]) => {
+      const cb = rest[rest.length - 1] as zlib.CompressCallback
+      const opts = rest.length > 1 ? (rest[0] as zlib.ZlibOptions) : undefined
+      void gate.then(() => (opts ? realGunzip(buf, opts, cb) : realGunzip(buf, cb)))
+    }) as typeof zlib.gunzip)
+    const server = http.createServer((req, res) => {
+      req.resume()
+      if (req.url === '/413') {
+        res.writeHead(413, { 'Content-Encoding': 'gzip', 'Content-Length': String(big413.length) })
+        res.end(big413)
+      } else if (req.url === '/corrupt') {
+        res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': String(corrupt.length) })
+        res.end(corrupt)
+      } else if (req.url === '/small') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end('{"ok":true}')
+      } else if (req.url === '/hang') {
+        res.writeHead(200)
+        res.write('partial')
+      } else if (req.url === '/reset') {
+        res.socket?.destroy()
+      }
+    })
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+    const { port } = server.address() as AddressInfo
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    const cache = new ConditionalJsonCache()
+    try {
+      // 1) 413 followed by late req & res ECONNRESET after 'end' keeps 413 (no uncaught error).
+      let capturedReq!: http.ClientRequest
+      let capturedRes!: http.IncomingMessage
+      let ended413!: () => void
+      const onEnd413 = new Promise<void>(r => { ended413 = r })
+      const p413 = new Promise<JsonCacheValue>((resolve, reject) => {
+        const url = `http://127.0.0.1:${port}/413`
+        capturedReq = http.request(url, { agent, method: 'POST' })
+        wireJsonHttpRequest<JsonCacheValue>(capturedReq, { cache, conditional: { enabled: false, scope: '' }, reject, resolve, timeoutMs: 30, url })
+        capturedReq.on('response', res => {
+          capturedRes = res
+          res.on('end', () => ended413())
+        })
+        capturedReq.end('x')
+      })
+      await onEnd413
+      capturedReq.emit('error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))
+      capturedRes.emit('error', Object.assign(new Error('aborted'), { code: 'ECONNRESET' }))
+      await new Promise(r => setTimeout(r, 45))
+      release()
+      const err413 = await p413.catch(e => e as Error & { status?: number })
+      expect(readStatusCode(err413)).toBe(413)
+
+      // 2) Corrupt compressed 200 past deadline still rejects with zlib error and unblocks queued GET.
+      const pCorrupt = new Promise<JsonCacheValue>((resolve, reject) => {
+        const url = `http://127.0.0.1:${port}/corrupt`
+        const req = http.request(url, { agent, method: 'GET' })
+        wireJsonHttpRequest<JsonCacheValue>(req, { cache, conditional: { enabled: false, scope: '' }, reject, resolve, timeoutMs: 30, url })
+        req.end()
+      })
+      const pSmall = new Promise<JsonCacheValue>((resolve, reject) => {
+        const url = `http://127.0.0.1:${port}/small`
+        const req = http.request(url, { agent, method: 'GET' })
+        wireJsonHttpRequest<JsonCacheValue>(req, { cache, conditional: { enabled: false, scope: '' }, reject, resolve, timeoutMs: 500, url })
+        req.end()
+      })
+      await expect(pCorrupt).rejects.toMatchObject({ code: 'Z_DATA_ERROR' })
+      await expect(pSmall).resolves.toEqual({ ok: true })
+
+      // 3) Pre-end timeout and pre-end socket reset still reject.
+      const pTimeout = new Promise<JsonCacheValue>((resolve, reject) => {
+        const url = `http://127.0.0.1:${port}/hang`
+        const req = http.request(url, { method: 'GET' })
+        wireJsonHttpRequest<JsonCacheValue>(req, { cache, conditional: { enabled: false, scope: '' }, reject, resolve, timeoutMs: 30, url })
+        req.end()
+      })
+      await expect(pTimeout).rejects.toThrow(/Timed out/)
+
+      const pReset = new Promise<JsonCacheValue>((resolve, reject) => {
+        const url = `http://127.0.0.1:${port}/reset`
+        const req = http.request(url, { method: 'GET' })
+        wireJsonHttpRequest<JsonCacheValue>(req, { cache, conditional: { enabled: false, scope: '' }, reject, resolve, timeoutMs: 500, url })
+        req.end()
+      })
+      await expect(pReset).rejects.toMatchObject({ code: 'ECONNRESET' })
+    } finally {
+      release()
+      gunzipSpy.mockRestore()
+      agent.destroy()
+      server.closeAllConnections()
+      await new Promise<void>(r => server.close(() => r()))
     }
   })
 })

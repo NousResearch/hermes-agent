@@ -56,9 +56,8 @@ import {
   prepareConditionalHeaders,
   resolveNotModified,
   wantsCompressedJson,
-  wireJsonHttpResponse,
+  wireJsonHttpRequest,
   withConditionalConflictRetry,
-  withRequestDeadline,
   withRetry
 } from './api-transport'
 import { installAppEntryNavigationGuard } from './app-entry-navigation'
@@ -5065,18 +5064,9 @@ function fetchJson(url, token, options: any = {}) {
 
         // `req.setTimeout` below only starts once the agent assigns a socket, so
         // a request QUEUED behind the shared 50-socket pool would wait forever
-        // (#HADESK-916); the deadline bounds the whole request and settles the
-        // promise exactly once, clearing its timer.
-        const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
-
-        req.on('response', res => {
-          wireJsonHttpResponse(res, { conditional, fail, settle, url })
-        })
-
-        req.on('error', fail)
-        req.setTimeout(timeoutMs, () => {
-          req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
-        })
+        // (#HADESK-916); wireJsonHttpRequest bounds the request until 'end',
+        // after which only queued decoding/parsing settles the promise.
+        wireJsonHttpRequest<unknown>(req, { conditional, reject, resolve, timeoutMs, url })
 
         // From here the request goes on the wire: a later transport error can no
         // longer prove the server didn't process it, so non-idempotent verbs must
@@ -5139,18 +5129,8 @@ function fetchPublicJson(url, options: any = {}) {
           headers: requestHeaders
         })
 
-        // Wall-clock deadline, as in fetchJson: a request queued behind the
-        // shared pool must not wait forever for a socket.
-        const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
-
-        req.on('response', res => {
-          wireJsonHttpResponse(res, { conditional, fail, settle, url })
-        })
-
-        req.on('error', fail)
-        req.setTimeout(timeoutMs, () => {
-          req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
-        })
+        // Wall-clock deadline until 'end', as in fetchJson.
+        wireJsonHttpRequest<unknown>(req, { conditional, reject, resolve, timeoutMs, url })
 
         // Past this point the request is on the wire — see fetchJson.
         requestState.bodySent = true

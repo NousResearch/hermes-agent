@@ -200,6 +200,7 @@ interface DeadlineRequest {
 }
 
 interface RequestSettlers<T> {
+  clear(): void
   reject(error: unknown): void
   resolve(value: T): void
 }
@@ -228,6 +229,13 @@ function withRequestDeadline<T>(
   let settled = false
   let timer: ReturnType<typeof setTimeout> | null = null
 
+  const clear = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+
   const settle =
     <V>(fn: (value: V) => void) =>
     (value: V) => {
@@ -236,12 +244,7 @@ function withRequestDeadline<T>(
       }
 
       settled = true
-
-      if (timer !== null) {
-        clearTimeout(timer)
-        timer = null
-      }
-
+      clear()
       fn(value)
     }
 
@@ -258,7 +261,7 @@ function withRequestDeadline<T>(
   }, timeoutMs)
   timer.unref?.()
 
-  return { reject: fail, resolve: settle(resolve) }
+  return { clear, reject: fail, resolve: settle(resolve) }
 }
 
 /**
@@ -867,12 +870,14 @@ function wireJsonHttpResponse(
     cache = jsonConditionalCache,
     conditional,
     fail,
+    onResponseEnd,
     settle,
     url
   }: {
     cache?: ConditionalJsonCache
     conditional: ConditionalRequestContext
     fail: (error: Error) => void
+    onResponseEnd?: () => void
     settle: (value: JsonCacheValue) => void
     url: string
   }
@@ -880,12 +885,19 @@ function wireJsonHttpResponse(
   const chunks: Buffer[] = []
   // Capture before 'end': Node detaches res.socket back to the keep-alive agent pool on completion.
   const responseSocket = res.socket
-  res.on('error', fail)
+  let bodyEnded = false
+  res.on('error', error => {
+    if (!bodyEnded) { fail(error) }
+  })
   res.on('data', chunk => chunks.push(chunk))
   res.on('end', () => {
-    const isNotModified = (res.statusCode ?? 0) === 304
-    const raw = isNotModified ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)
-    const decodeAsync = !isNotModified && shouldDecodeAsync(raw, res.headers['content-encoding'])
+    bodyEnded = true
+    onResponseEnd?.()
+    const statusCode = res.statusCode ?? 0
+    const isNotModified = statusCode === 304
+    const isRedirect = statusCode >= 300 && statusCode < 400
+    const raw = isRedirect ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)
+    const decodeAsync = !isRedirect && shouldDecodeAsync(raw, res.headers['content-encoding'])
 
     queueOrderedResponse(cache, url, responseSocket, decodeAsync, finish => {
       const complete = (run: () => JsonCacheValue): void => {
@@ -939,6 +951,19 @@ function wireJsonHttpResponse(
   })
 }
 
+/** Bind deadline, socket timeout, and response decoding so nothing overrides a received body after 'end'. */
+function wireJsonHttpRequest<T>(
+  req: http.ClientRequest,
+  { cache, conditional, reject, resolve, timeoutMs, url }: { cache?: ConditionalJsonCache; conditional: ConditionalRequestContext; reject: (error: unknown) => void; resolve: (value: T) => void; timeoutMs: number; url: string }
+): void {
+  const { clear, reject: fail, resolve: settle } = withRequestDeadline<T>(req, timeoutMs, resolve, reject)
+  let ended = false
+  const onResponseEnd = () => { ended = true; clear() }
+  req.on('response', res => wireJsonHttpResponse(res, { cache, conditional, fail, onResponseEnd, settle: settle as (value: JsonCacheValue) => void, url }))
+  req.on('error', error => { if (!ended) { fail(error) } })
+  req.setTimeout(timeoutMs, () => { if (!ended) { req.destroy(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`)) } })
+}
+
 export type { BackendFetchOptions, ConditionalRequestContext, JsonCacheValue, NotModifiedResolution }
 
 export {
@@ -964,6 +989,7 @@ export {
   resolveNotModified,
   shouldRetryRequest,
   wantsCompressedJson,
+  wireJsonHttpRequest,
   wireJsonHttpResponse,
   withConditionalConflictRetry,
   withRequestDeadline,

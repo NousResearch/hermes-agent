@@ -45,7 +45,7 @@ import {
 import { resetBackgroundPollingGuard } from '@/store/composer-status'
 import { warnIfBackendNeedsAttention } from '@/store/config-issues-warning'
 import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
-import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
+import { noteBackendDrop, noteBackendExited, noteBackendReady } from '@/store/desktop-metrics'
 import {
   $gateway,
   activeGateway,
@@ -133,6 +133,7 @@ import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
+import { primaryRuntimeConnectionId } from './primary-runtime-connection-id'
 import { createReconnectGate } from './reconnect-gate'
 import { redialMovedProfile } from './redial-moved-profile'
 import { restoreSameBackendTranscript, snapshotOpenChat } from './same-backend-transcript'
@@ -175,17 +176,6 @@ const RECONNECT_ESCALATE_AFTER_MS = 300_000
 // forced wake reconnects (online / power resume) are coalesced into one per
 // window instead of tearing down every secondary socket on each signal (#94769).
 const WAKE_RECONNECT_HOLDOFF_MS = 15_000
-
-/** Registry identity whose runtimes died with the primary connection. */
-export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'connectionId' | 'mode'>): null | string {
-  const connectionId = connection.connectionId?.trim()
-
-  if (connectionId) {
-    return connectionId
-  }
-
-  return connection.mode === 'local' ? 'local' : null
-}
 
 /**
  * Open a Webapp tab on the profile it was loaded for, the way a live switch reaches it. The tab's one
@@ -1286,9 +1276,14 @@ export function useGatewayBoot({
           resetReconnectBackoff()
         }
 
+        // The client's own heartbeat/stall probe closed it: a liveness timeout, like the wake force-closes.
+        if (ownCloseReason === null && gateway.closedByLiveness) {
+          ownCloseReason = 'timeout'
+        }
+
         // The connected→disconnected edge after a healthy boot, not a switch or our own manual close.
         if (openedAt !== null && bootCompleted && !$gatewaySwitching.get() && ownCloseReason !== 'manual') {
-          noteBackendDrop(ownCloseReason === 'timeout' ? 'timeout' : null)
+          noteBackendDrop(ownCloseReason === 'timeout' ? 'timeout' : null, reconnectGate.currentEpoch())
         }
 
         reconnectGate.noteLost(openedAt !== null && ownCloseReason === null ? gateway.lastSocketClose?.code : undefined)
@@ -1314,6 +1309,7 @@ export function useGatewayBoot({
 
       if (event.type === 'gateway.ready') {
         reconnectGate.noteReady((event.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch)
+        noteBackendReady(reconnectGate.currentEpoch())
         recordConnectionWire(primaryWireSource(route, descriptor), gateway.sessionWire)
       }
 

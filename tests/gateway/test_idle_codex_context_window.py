@@ -42,3 +42,22 @@ def test_standard_codex_alias_keeps_known_offline_window(tmp_path, monkeypatch):
     model = 'gpt-6.3-astra'
     config = {'model': {'default': model, 'provider': 'openai-codex'}}
     assert _idle_lookup(config, model) == 272_000
+
+
+@pytest.mark.parametrize(('saved_url', 'config_change', 'expected'), [
+    ('https://chatgpt.com/backend-api/codex', {}, 0),
+    ('https://proxy.example/codex', {}, 0),
+    ('https://other.example/codex', {}, 0),
+    ('https://chatgpt.com/backend-api/codex', {'context_length': 700_000}, 700_000),
+])
+def test_idle_codex_window_does_not_inherit_across_proxy_override(
+    tmp_path, monkeypatch, saved_url, config_change, expected,
+):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    monkeypatch.setenv('HERMES_CODEX_BASE_URL', 'https://proxy.example/codex')
+    model = 'gpt-6.3-astra-900k'
+    config = {'model': {'default': model, 'provider': 'openai-codex', **config_change}}
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        'model': model, 'provider': 'openai-codex', 'base_url': saved_url, 'context_length': 872_000}})
+    # The offline meter treats environment URL overrides as uncertain, even when the saved URL matches.
+    assert _idle_lookup(config, model, row) == expected

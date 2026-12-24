@@ -376,6 +376,8 @@ def _configured_url(config: dict, provider: str, launch_url=None) -> str:
         return named
     env_vars = ['CUSTOM_BASE_URL', 'OPENROUTER_BASE_URL', 'OPENAI_BASE_URL',
                 getattr(PROVIDER_REGISTRY.get(provider.strip().lower()), 'base_url_env_var', '')]
+    if provider.strip().lower() == 'openai-codex':
+        env_vars.append('HERMES_CODEX_BASE_URL')
     if any(name and get_secret_str(name, '').strip() for name in env_vars):
         return ''
     return str(configured or '') or _provider_url(provider, config)

@@ -5,7 +5,7 @@ from typing import Any
 
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.spawn import delegate_task
-from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
+from agent.subagents.config import _get_max_concurrent_children, _get_max_concurrent_children_ceiling, _get_max_spawn_depth, _get_orchestrator_enabled
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
 from tools.registry import registry
 
@@ -95,7 +95,15 @@ def _build_dynamic_schema_overrides() -> dict:
     # Copy properties so the static schema dict is never mutated.
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
     tasks = overrides_params["properties"]["tasks"]
-    tasks["maxItems"] = _get_max_concurrent_children()
+    cfg = delegate_tool_config._load_config()
+    pinned_model = str(cfg.get("model") or "").strip() or None
+    pinned_provider = str(cfg.get("provider") or "").strip() or None
+    if pinned_model or pinned_provider:
+        tasks["maxItems"] = _get_max_concurrent_children(pinned_model, pinned_provider, config=cfg)
+    else:
+        # Children inherit the parent model; the parent is unknown at schema
+        # build time, so advertise the ceiling and let spawn enforce the route cap.
+        tasks["maxItems"] = _get_max_concurrent_children_ceiling(config=cfg)
     if independent_completions:
         tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
     else:

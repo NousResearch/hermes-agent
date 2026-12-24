@@ -27,7 +27,7 @@ MAX_CONCURRENT_CHILDREN = 3
 def _pin_max_concurrent_children(monkeypatch):
     monkeypatch.setattr(
         "agent.subagents.spawn._get_max_concurrent_children",
-        lambda: MAX_CONCURRENT_CHILDREN,
+        lambda *args, **kwargs: MAX_CONCURRENT_CHILDREN,
     )
 
 

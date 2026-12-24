@@ -131,3 +131,32 @@ def test_unverified_read_does_not_hide_same_size_external_edit(tmp_path, monkeyp
         assert "other" in read()
     finally:
         clear_file_ops_cache(task)
+
+
+def test_long_windows_path_falls_back_to_shell(monkeypatch):
+    """P2: drive paths >= 260 UTF-16 code units stay on the shell reader."""
+    monkeypatch.delenv("HERMES_NATIVE_FILE_READ", raising=False)
+    shell = Shell(SimpleNamespace(uses_host_filesystem=True))
+    short_path = "C:\\" + "a" * 200
+    long_path = "C:\\" + "a" * 257  # 260 UTF-16 code units
+    assert shell.native_read_enabled(display_path=short_path)
+    assert not shell.native_read_enabled(display_path=long_path)
+
+
+def test_windows_native_read_allows_concurrent_replace_and_delete(tmp_path):
+    """P2: open_native_read uses FILE_SHARE_DELETE so concurrent rename/unlink succeeds while reading."""
+    from tools.builtin.files.native_io import open_native_read
+
+    target = tmp_path / "live.txt"
+    moved = tmp_path / "moved.txt"
+    replacement = tmp_path / "next.txt"
+    target.write_bytes(b"old\n")
+    replacement.write_bytes(b"new\n")
+    with open_native_read(str(target)) as fh:
+        assert fh.read(2) == b"ol"
+        # Rename-aside + replace and unlink both fail with WinError 32 on plain open(..., "rb").
+        os.rename(target, moved)
+        os.replace(replacement, target)
+        os.unlink(moved)
+        assert fh.read() == b"d\n"
+    assert target.read_bytes() == b"new\n"

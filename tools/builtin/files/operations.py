@@ -39,6 +39,7 @@ from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
 from tools.builtin.files import native as _native_io
+from tools.builtin.files.native_io import open_native_read
 
 logger = logging.getLogger(__name__)
 
@@ -281,6 +282,9 @@ class Shell:
         # The registry already resolves relative paths and MSYS drive spellings
         # against the session cwd. Never reinterpret a backend path on the host.
         if not display_path or not re.match(r"^[A-Za-z]:[\\/]", display_path):
+            return False
+        # Without long-path support, stat can report an existing file as missing.
+        if len(display_path.encode("utf-16-le", "surrogatepass")) >= 260 * 2:
             return False
         if sys.version_info >= (3, 13):
             return not os.path.isreserved(display_path)
@@ -1233,7 +1237,7 @@ class ShellFileOperations(FileOperations):
         last_byte = b""
         digest, update_digest = self._native_read_digest()
         try:
-            with open(full, "rb") as fh:
+            with open_native_read(full) as fh:
                 sample = fh.read(1000)
                 st = self._page_stat(fh, st, tail)
                 file_size = st.st_size

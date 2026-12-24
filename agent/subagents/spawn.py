@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 # The delegate_tool_* siblings hold the pieces split out of this module; the names this module's code uses, and the
 # ones callers reach as ``agent.subagents.spawn.<name>``, are imported here. Config readers are patched in their owner,
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
+from agent.prompt_cache_lifecycle.miss import bind_child_root
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
@@ -392,6 +393,8 @@ def _build_child_agent(
     # The parent session this child's spend belongs to: a reused parent agent that resets (/new) before a late
     # settlement must not take the old child's cost (``settle_child_cost``).
     child._delegate_parent_epoch = session_reset_epoch(parent_agent)  # ty: ignore[missing-attribute] -- delegation marker read via getattr (results.settle_child_cost)
+    # A late background reply folds its cache miss into the chat it was spawned for, not a later session.
+    bind_child_root(child, parent_agent)
     # Sidebar marker: subagent sessions stay out of session pickers even when a
     # parent delete orphans them (mirrors /branch's ``_branched_from``). The
     # subagent_id lets a viewer find the stored transcript once the live registry

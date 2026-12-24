@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
-from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
+from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
     GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
@@ -310,6 +310,8 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # ``agent/prompt_cache_lifecycle/miss.py::miss_payload``; absent until a reply was observed.
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,

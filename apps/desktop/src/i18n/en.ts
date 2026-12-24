@@ -37,6 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
@@ -4585,12 +4586,7 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
-      promptCacheLive: 'Cache live',
-      promptCacheCold: 'Cache cold',
-      promptCacheLiveTitle: until =>
-        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
-      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
-      togglePromptCache: 'Prompt cache',
+      promptCache: enPromptCache,
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',

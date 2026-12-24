@@ -947,22 +947,17 @@ def _record_forced_release(job_id: str, name: str, age_seconds: float, allowance
 
 
 def _latest_executions_for_releasable_claims() -> dict:
-    """Latest durable execution per releasable-looking claim (missing/pending/done future), one
-    indexed query so the healthy path pays no DB work. Snapshot under _running_lock — iterating
-    the set while try_register/release mutate it raises RuntimeError.
+    """Latest durable execution per in-flight claim, one indexed query so the healthy path pays
+    little DB work. Snapshot under _running_lock — iterating the set while try_register/release
+    mutate it raises RuntimeError.
 
-    Scoped to the ACTIVE profile's claims: the executions ledger it queries is that home's.
+    Live futures are included: the sweep needs their ledger row to tell a long healthy run from a
+    silent one (#156160). Scoped to the ACTIVE profile's claims: the executions ledger it queries
+    is that home's.
     """
     local_home = hermes_home_key(_get_hermes_home())
     with _running_lock:
-        claim_futures = {
-            key[1]: _running_futures.get(key)
-            for key in _running_job_ids if key[0] == local_home
-        }
-    candidates = [
-        job_id for job_id, fut in claim_futures.items()
-        if fut is None or fut is _FUTURE_PENDING or fut.done()
-    ]
+        candidates = [key[1] for key in _running_job_ids if key[0] == local_home]
     if not candidates:
         return {}
     try:
@@ -1057,16 +1052,24 @@ def sweep_stale_inflight(due_jobs: Optional[list] = None) -> list:
             if interval_minutes:
                 allowance = max(allowance, 2.0 * interval_minutes * 60.0)
             fut = _running_futures.get(key)
+            wedged_reason = None
             if fut is _FUTURE_PENDING:
                 # Submit path hung before ``pool.submit`` returned — the wedge class; release it.
                 pass
             elif fut is not None and not fut.done():
-                continue  # genuinely still executing
+                # A live thread is normally still executing; it is not when the scheduler has
+                # been silent past the live-owner bound (#156160). Settle that attempt terminal
+                # here, then release the claim like any other stale one.
+                wedged_reason = _settle_wedged_live_claim(job_id, started, _latest.get(job_id))
+                if wedged_reason is None:
+                    continue
             # Ledger reconciliation: a terminal row belonging to THIS claim proves it stale even
             # inside its age allowance. Row must be this claim's, else a recurring job's previous
             # run would double-dispatch a fresh claim.
             latest = _latest.get(job_id)
-            if (
+            if wedged_reason is not None:
+                reason = wedged_reason
+            elif (
                 latest is not None
                 and latest.get("status") in _terminal_states
                 and _row_belongs_to_claim(latest, started)
@@ -1087,6 +1090,49 @@ def sweep_stale_inflight(due_jobs: Optional[list] = None) -> list:
     for job_id, age, allowance, fut, _reason in stale:
         _record_stale_release(by_id.get(job_id) or {}, job_id, age, allowance, fut, _reason)
     return [s[0] for s in stale]
+
+
+
+def _settle_wedged_live_claim(job_id: str, claim_started: float, row: Optional[dict]) -> Optional[str]:
+    """Mark a silent, still-live in-process execution terminal; return the release reason or None.
+
+    ``sweep_stale_inflight`` cannot see progress from a thread that stopped producing it: the
+    future stays ``not done()`` forever (#156160). The bound is the same one the dead-owner sweep
+    uses for live external workers — silence since ``progress_at`` (claim age for rows written
+    before the column), at least ``max(3 x HERMES_CRON_TIMEOUT, script timeout, 7200s)``. A row
+    with no usable ``claimed_at``, an unknown bound (unlimited timeout: fail closed), or silence
+    inside the bound is left alone. ``finish_execution`` is ownership-fenced, so a delivered
+    answer cannot be overwritten by the abandoned thread.
+    """
+    if not row or not row.get("claimed_at"):
+        return None
+    if not _row_belongs_to_claim(row, claim_started):
+        return None
+    try:
+        from cron.executions import _live_owner_stale_after_seconds, _stale_age_seconds, finish_execution
+    except Exception:
+        return None
+    bound = _live_owner_stale_after_seconds()
+    if bound is None:
+        return None
+    try:
+        silence = _stale_age_seconds(row.get("claimed_at", ""), row.get("progress_at"))
+    except (ValueError, TypeError):
+        return None
+    if silence < bound:
+        return None
+    try:
+        settled = finish_execution(
+            str(row.get("id")),
+            success=False,
+            error="stale in-flight claim: worker silent for %.0fs (bound %.0fs)" % (silence, bound),
+        )
+    except Exception as exc:
+        logger.warning("Failed to settle wedged execution for job %s: %s", job_id, exc)
+        return None
+    if settled is None:
+        return None
+    return "worker-silent"
 
 
 def mark_running_jobs_interrupted(

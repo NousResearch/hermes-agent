@@ -194,10 +194,11 @@ def test_try_again_on_the_card_makes_one_new_link_or_leaves_the_row_as_it_was(re
             person.presses.append(run("gmail"))
         elif gw.retried:
             seen.append((row["state"], row.get("connect_url")))
+            said.append(row.get("detail"))
             if not person.presses and (row["state"] == "initiated" or "new link" in row.get("detail", "")):
                 person.presses.append(CONTINUE)
 
-    gw, seen = GatewayFake(rows={"gmail": ["failed"]}), []
+    gw, seen, said = GatewayFake(rows={"gmail": ["failed"]}), [], []
     gw.retried = False
     person = Person(on_shown=shown)
     with patch("tools.connectors.managed.managed_client", lambda **_: gw), \
@@ -205,7 +206,9 @@ def test_try_again_on_the_card_makes_one_new_link_or_leaves_the_row_as_it_was(re
         _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=person, tick=0.05)
     assert [mint["reinitiate"] for mint in gw.mints] == ([False] if refused else [False, True])
     assert (("initiated", "https://connect.example/gmail/2") in seen) is not refused
-    assert person.presses == [] and (not refused or seen[-1] == ("failed", None)), "the refusal is said on the row"
+    assert person.presses == []
+    if refused:
+        assert (seen[-1], said[-1]) == (("failed", None), "A new link could not be made. Try again in a moment.")
 
 
 def test_mint_failure_detail_survives_on_every_listed_slug():

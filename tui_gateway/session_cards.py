@@ -16,6 +16,12 @@ def tell_clients_without_cards(clients, sid: str, view: dict) -> None:
                           "params": {"type": "notice", "session_id": sid, "payload": {"message": text}}})
 
 
+def answered_by_events(card: dict, clients) -> bool:
+    """Whether a client that draws no cards can answer *card*: the Connect card also reaches it as events."""
+    return card["type"] == "connect" and any(
+        server_requests.shows_connect(client) and not server_requests.draws_cards(client) for client in clients)
+
+
 class SessionCards:
     def __init__(self, sid: str):
         self._sid = sid
@@ -32,17 +38,11 @@ class SessionCards:
         return any(map(server_requests.draws_cards if card_type != "connect" else server_requests.shows_connect, clients))
 
     def ask(self, request, on_answer):
-        connect = request["card"]["type"] == "connect"
-        if not connect and request["card_id"] not in self._told:
+        if request["card"]["type"] != "connect" and request["card_id"] not in self._told:
             self._told.add(request["card_id"])
             tell_clients_without_cards(self._clients(), self._sid, request["view"])
-
-        def answered(raw):
-            # No client that draws cards can answer; one that gets the Connect card as events still may.
-            if raw is None and connect and not all(map(server_requests.draws_cards, self._clients())):
-                return
-            on_answer(raw)
-        return server_requests.send_async("card", self._sid, request, answered)
+        return server_requests.send_async("card", self._sid, request, on_answer,
+                                          by_events=lambda: answered_by_events(request["card"], self._clients()))
 
     def send(self, event, payload):
         from tui_gateway import server

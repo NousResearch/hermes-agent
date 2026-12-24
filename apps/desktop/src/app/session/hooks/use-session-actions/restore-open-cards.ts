@@ -1,7 +1,7 @@
 import { type ChatMessage, type GatewayEventPayload, restorePendingBlockingToolCall } from '@/lib/chat-messages'
 import { $cards, CARD_ARG, type ChatCard, dropCards, isCardSettled, openCards } from '@/store/cards'
 import { connectOffer, isCatalogOffer } from '@/store/connect-card'
-import { askReleased } from '@/store/released-connection-card'
+import { askReleased, releasedCardId } from '@/store/released-connection-card'
 import type { SessionResumeResult } from '@/types/hermes'
 
 /** A Connect card's call as the model made it, for a row that `tool.start` has not drawn yet. */
@@ -58,13 +58,20 @@ export function restoreOpenCards(
 ): boolean {
   const listed = new Set((response.open_requests ?? []).map(request => request.id))
 
-  if (response.pending_connection && !response.pending_connection.card_id) {
-    listed.add(askReleased(response.pending_connection, sessionId))
+  const operation = response.pending_connection
+  // The card of the operation still open. Between two questions it is not among the requests.
+  const connecting = operation && (operation.card_id ?? releasedCardId(operation))
+
+  if (operation && !operation.card_id && operation.seq >= ($cards.get()[releasedCardId(operation)]?.rev ?? 0)) {
+    askReleased(operation, sessionId)
   }
+
+  const waits = (card: ChatCard) =>
+    listed.has(card.requestId ?? '') || (card.card_id === connecting && (card.requestId === null || !operation?.card_id))
 
   dropCards(
     openCards(sessionId)
-      .filter(card => heldAtStart.get(card.card_id) === card.rev && !listed.has(card.requestId ?? ''))
+      .filter(card => heldAtStart.get(card.card_id) === card.rev && !waits(card))
       .map(card => card.card_id)
   )
 

@@ -193,3 +193,45 @@ def test_approve_and_continue_in_one_answer_waits_for_what_was_approved(session)
     assert session.clients.respond([("notion", {})], said=None, end=True)
     session.tool.join(5)
     assert session.states() == ["not_connected", "connected"]
+
+
+def test_not_now_for_every_row_skips_the_rest_when_one_has_just_connected(session):
+    session.operation.transition("notion", TargetState.initiated, Actor.backend_watcher)
+    session.operation.transition("notion", TargetState.connected, Actor.backend_watcher)
+    session.clients.respond([("notion", None), ("linear", None)], said=None, end=True)
+    session.tool.join(5)
+    assert session.states() == ["skipped", "connected"]
+
+
+def test_a_skip_stands_when_its_row_fails_while_the_ones_before_are_carried_out(session):
+    """The person declined the app; that its link died meanwhile changes nothing."""
+    ask = session.ask
+
+    def fail_notion_after_the_first(request, on_answer):
+        if session.states() == ["skipped", "pending"]:
+            session.operation.transition("notion", TargetState.initiated, Actor.backend_watcher)
+            session.operation.transition("notion", TargetState.failed, Actor.backend_watcher)
+        return ask(request, on_answer)
+
+    session.ask = fail_notion_after_the_first
+    session.clients.respond([("linear", None), ("notion", None)], said=None, end=True)
+    session.tool.join(5)
+    assert session.states() == ["skipped", "skipped"]
+
+
+def test_try_again_waits_for_the_run_that_just_failed_to_end(session):
+    """The row says failed a moment before its run is over."""
+    run, over = session._run, threading.Event()
+
+    def end_late(*args):
+        run(*args)
+        over.wait(5)
+
+    session.slow = end_late
+    session.fails.add("notion")
+    threading.Timer(0.6, over.set).start()
+    session.clients.respond([("notion", {})], said=None, end=False)
+    wait_until(lambda: session.states()[1] == "failed", timeout=5, what="the failure")
+    session.fails.clear()
+    assert session.clients.run_again(["notion"]) is None
+    assert session.states()[1] == "connected"

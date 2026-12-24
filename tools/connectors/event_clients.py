@@ -26,6 +26,9 @@ from tools.connectors.ui_payload import connector_ui_payload
 # How long a call waits for its press to show on the card before it answers.
 _PRESS_SECONDS = 30.0
 
+# A skip of such a row comes too late, and says nothing about the others.
+_ENDED = (TargetState.connected, TargetState.skipped, TargetState.not_connected)
+
 _open: dict[str, EventClients] = {}  # by operation id
 
 
@@ -120,7 +123,7 @@ class EventClients:
         raises :class:`InvalidAnswer` for an answer the card does not offer."""
         self._wait(lambda: self._shows([name for name, _env in targets]))
         presses = [(f"{SKIP}:{name}", {}) if env is None else (f"{RUN}:{name}", self._values(name, env))
-                   for name, env in targets]
+                   for name, env in targets if env is not None or self._row_state(name) not in _ENDED]
         approved = [name for name, env in targets if env is not None]
         if end and approved:
             # The rest ends only once the approved rows are carried out: their outcome belongs to the result.
@@ -142,7 +145,8 @@ class EventClients:
             return LINK_STILL_VALID
         if self._operation.settled:
             return SETTLED
-        self._wait(lambda: self._shows(names))
+        # A failed row can be run again once the run that failed is over.
+        self._wait(lambda: self._shows(names) and not self._working(names))
         try:
             self._press([(f"{RUN}:{name}", {}) for name in names], lambda: not self._working(names))
         except InvalidAnswer:
@@ -200,8 +204,9 @@ class EventClients:
         question.on_answer(answer)
 
     def _stands(self, press: _Press) -> bool:
-        """Not for a row that moved on: another client answered it, and one approval must not become a second run."""
-        if press.row_state != self._row_state(press.action.partition(":")[2]):
+        """Not an approval of a row that moved on: another client gave one, and it must not become a second run."""
+        verb, _, name = press.action.partition(":")
+        if verb == RUN and press.row_state != self._row_state(name):
             return False
         try:
             check_answer(CardView.model_validate(self._request["view"]), 0, CardAnswer(rev=0, action=press.action, values=press.values))

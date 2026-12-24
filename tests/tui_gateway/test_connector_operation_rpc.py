@@ -115,6 +115,16 @@ def test_respond_skips_an_app_and_every_client_hears_of_it_without_the_links(cli
     assert update["owner"] == {"type": "account"} and "https://l/gmail" not in json.dumps(update)
 
 
+def test_skipping_an_app_that_has_just_connected_is_no_error(client):
+    operation = _open_op()
+    operation.transition("gmail", TargetState.initiated, Actor.backend_watcher)
+    operation.transition("gmail", TargetState.connected, Actor.backend_watcher)
+    reply = _rpc(client, "connection.respond", op_id=operation.op_id,
+                 result={"targets": [{"name": "gmail", "status": "skipped"}, {"name": "notion", "status": "skipped"}]})
+    assert reply["result"] == {"status": "ok", "settled": True}
+    assert [target.state for target in operation.targets] == [TargetState.connected, TargetState.skipped]
+
+
 @pytest.mark.parametrize("claim", [{"status": "connected"}, {"status": "approved", "env": {"TOKEN": "x"}}])
 def test_respond_cannot_claim_an_outcome(client, claim):
     operation = _open_op()

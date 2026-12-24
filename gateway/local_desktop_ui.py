@@ -38,7 +38,7 @@ from typing import Any, Callable
 
 from tui_gateway import server_requests
 from tui_gateway.server_requests import draws_cards
-from tui_gateway.session_cards import tell_clients_without_cards
+from tui_gateway.session_cards import answered_by_events, tell_clients_without_cards
 
 logger = logging.getLogger(__name__)
 
@@ -340,17 +340,11 @@ class _ViewerCards:
         except AuthorityRefusal:
             on_answer(None)  # the turn is over: its card must not open in the next one
             return lambda reason: None
-        connect = request["card"]["type"] == "connect"
-        if not connect and request["card_id"] not in self._told:
+        if request["card"]["type"] != "connect" and request["card_id"] not in self._told:
             self._told.add(request["card_id"])
             tell_clients_without_cards(self._viewers(), session_id, request["view"])
-
-        def answered(raw):
-            # No viewer that draws cards can answer; one that gets the Connect card as events still may.
-            if raw is None and connect and not all(map(draws_cards, self._viewers())):
-                return
-            on_answer(raw)
-        return ask_viewers_async(authority.sessions[session_id].event_stream, session_id, "card", request, answered)
+        return ask_viewers_async(authority.sessions[session_id].event_stream, session_id, "card", request, on_answer,
+                                 by_events=lambda: answered_by_events(request["card"], self._viewers()))
 
     def send(self, event, payload):
         self._turn._publish_execution(event, payload)

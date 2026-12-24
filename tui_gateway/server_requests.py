@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 class ServerRequest:
     __slots__ = (
         "answered",
+        "by_events",
         "created_at",
         "declined",
         "error",
@@ -87,6 +88,7 @@ class ServerRequest:
         self.qids = list(qids) if qids else None
         self.locked: dict[str, str | None] = {}
         self.on_result = on_result
+        self.by_events: Callable[[], bool] = lambda: False
         # Client transports that answered NOT_SHOWN_CODE (no window there shows this session).
         self.declined: dict[Any, Any] = {}  # client connection -> the code it declined with
         # Set = the frame goes to this one client socket and only a response from it settles the request.
@@ -278,15 +280,23 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
     return None
 
 
-def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | None], None]) -> Callable[[str], None]:
+def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | None], None], *,
+               by_events: Callable[[], bool] = lambda: False) -> Callable[[str], None]:
     """Send one request whose wait is owned elsewhere (the approval queue's own timeout). ``on_result``
     runs on the dispatching thread when the response lands. Returns ``settle(reason)``: call it when
-    the underlying wait ends; if the request is still open it is withdrawn with ``request.cancel``."""
-    if _unanswerable(method, sid):
+    the underlying wait ends; if the request is still open it is withdrawn with ``request.cancel``.
+    ``by_events()``: a client that is not sent requests can answer it another way. While that holds it stays open,
+    for a client that joins, although every client it was sent to declined."""
+    req = ServerRequest(sid, method, params, on_result=on_result)
+    req.by_events = by_events
+    if not _unanswerable(method, sid):
+        _register(req)
+    elif by_events():
+        with _lock:
+            _open[req.id] = req  # nobody to send it to yet; one that joins finds it open
+    else:
         on_result(None)
         return lambda reason: None
-    req = ServerRequest(sid, method, params, on_result=on_result)
-    _register(req)
 
     def settle(reason: str) -> None:
         with _lock:
@@ -326,12 +336,13 @@ def _decline(rid: str, transport: Any, code: Any) -> bool:
         logger.debug("server request %s: decline dropped, request no longer open", rid)
         return False
     clients = clients_to_answer(req.sid, req.method) if transport is not None else set()
+    by_events = req.by_events()
     with _lock:
         if _open.get(rid) is not req:
             return True  # settled meanwhile
         if transport is not None:
             req.declined[transport] = code
-        if not clients or not clients <= req.declined.keys():
+        if by_events or not clients or not clients <= req.declined.keys():
             return True
         _open.pop(rid, None)
         # A window request's agent reads why it failed; every other asker hears that no answer can come.

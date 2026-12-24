@@ -251,6 +251,65 @@ def test_a_card_nobody_can_see_is_not_waited_for(chat, data, delivered):
     assert _run(chat.channel, data).state == "withdrawn"
 
 
+CONNECT_CARD = {"card_id": "card_1", "rev": 1, "card": {"type": "connect", "data": {"op_id": "op", "targets": []}},
+                "state": "open", "deadline_at": 9e9, "view": {"title": "Connect"}}
+
+
+def test_a_connect_card_every_window_refused_waits_for_tern_and_is_there_for_a_window_opened_later(session):
+    apply_client_capabilities(session.client, {"cards": True})
+    session.stream.fanout.write = session.client.frames.append
+    session.viewers.append(Client())  # Tern: it follows the card by events
+    answers = []
+    withdraw = viewer_channel(session.turn).ask(CONNECT_CARD, answers.append)
+    (question,) = session.client.frames
+    session_server_requests.resolve({"id": question["id"], "error": {"code": 4404}}, transport=session.client)
+    assert (answers, [r["id"] for r in session_server_requests.open_requests(session.stream, "s1")]) == ([], [question["id"]])
+    answer = {"id": question["id"], "result": {"rev": 1, "action": "continue"}}
+    assert session_server_requests.resolve(answer, transport=session.client)
+    withdraw("resolved")
+    assert answers == [answer["result"]]
+
+    session.viewers.pop()
+    viewer_channel(session.turn).ask(CONNECT_CARD, answers.append)
+    session_server_requests.resolve({"id": session.client.frames[-1]["id"], "error": {"code": 4404}}, transport=session.client)
+    assert answers[-1] is None, "nobody else can answer"
+
+
+@pytest.mark.parametrize("attached", ["Desktop, then Tern", "only Tern"])
+def test_a_sidecar_connect_card_is_there_for_a_window_opened_later(sidecar, monkeypatch, attached):
+    desktop, tern = sidecar.clients
+    apply_client_capabilities(tern, {"cards": False, "server_requests": False})
+    if attached == "only Tern":
+        sidecar.clients.remove(desktop)
+        monkeypatch.setattr(server_requests, "_answerable", lambda _sid: False)
+    answers = []
+    sidecar.channel.ask(CONNECT_CARD, answers.append)
+    (question,) = server_requests.open_requests("s1")
+    if attached == "only Tern":
+        assert sidecar.sent == [], "it would not know the request"
+        sidecar.clients.append(desktop)
+    else:
+        server_requests.resolve_response({"id": question["id"], "error": {"code": 4404}}, desktop)
+    assert (answers, len(server_requests.open_requests("s1"))) == ([], 1)
+    server_requests.resolve_response({"id": question["id"], "result": {"rev": 1, "action": "continue"}}, desktop)
+    assert answers == [{"rev": 1, "action": "continue"}]
+
+
+def test_a_card_of_the_compute_host_that_desktop_refused_waits_for_tern(sidecar, monkeypatch):
+    from tui_gateway import server
+
+    desktop, tern = sidecar.clients
+    apply_client_capabilities(tern, {"cards": False, "server_requests": False})
+    session = {"history_lock": threading.Lock(), "_compute_host_open_request": {"id": "srq-1", "method": "card", "params": CONNECT_CARD}}
+    monkeypatch.setitem(server._sessions, "s1", session)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda _session: True)
+    child = []
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: SimpleNamespace(
+        respond=lambda _sid, params: child.append(params["frame"])))
+    server.dispatch({"id": "srq-1", "error": {"code": 4404}}, desktop)
+    assert child == [] and session["_compute_host_open_request"]["id"] == "srq-1"
+
+
 @pytest.mark.parametrize("code", [-32601, 4404])
 def test_a_phone_leaves_the_card_of_a_turn_in_the_compute_host_to_desktop(sidecar, monkeypatch, code):
     from tui_gateway import server

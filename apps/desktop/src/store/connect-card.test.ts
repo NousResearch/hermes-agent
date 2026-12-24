@@ -9,8 +9,8 @@ import { connectOffer, dropSupersededConnectCards, runTarget, skipTarget } from 
 import { $onboardingPhase } from './onboarding-phase'
 import { $onboardingSession } from './onboarding-session'
 import { answerParkedCard } from './parked-card-answers'
-import { releasedCard } from './released-connection-card'
-import { rememberServerRequest, resetServerRequestsForTests } from './server-requests'
+import { askReleased, releasedCard } from './released-connection-card'
+import { hasOpenServerRequest, rememberServerRequest, resetServerRequestsForTests } from './server-requests'
 import { $shellChoice, setPortalPreferred } from './shell-variant'
 
 const linear: ConnectionOperationTarget = {
@@ -202,6 +202,28 @@ describe('after a resume', () => {
     expect(restoreOpenCards({}, 's1', new Map())).toBe(true)
     dropCards(['card-1'])
     expect(restoreOpenCards({}, 's1', new Map())).toBe(false)
+  })
+
+  it('keeps a card that is between two questions, and the press waiting for the next', () => {
+    ask(card(1, [linear, notion]))
+    skipTarget(offer(), 'linear')
+    skipTarget(offer(), 'notion')
+    const live = { card_id: 'card-1', deadline_at: 9e9, op_id: 'op-1', seq: 1, targets: [linear, notion] }
+
+    expect(restoreOpenCards({ pending_connection: live }, 's1', openCardRevisions())).toBe(true)
+    ask(card(2, [{ ...linear, state: 'skipped' }, notion]))
+    expect(respond).toHaveBeenLastCalledWith({ action: 'skip:notion', rev: 2, values: {} })
+
+    expect(restoreOpenCards({}, 's1', openCardRevisions())).toBe(false)
+  })
+
+  it('keeps the newer card of a gateway without cards when the list is older', () => {
+    const operation = (seq: number) => ({ deadline_at: 9e9, op_id: 'op-1', seq, targets: [notion] })
+
+    askReleased(operation(2), 's1')
+    expect(restoreOpenCards({ pending_connection: operation(1) }, 's1', openCardRevisions())).toBe(true)
+    expect(openCards('s1')).toMatchObject([{ requestId: 'connection:op-1:2', rev: 2 }])
+    expect(hasOpenServerRequest('connection:op-1:1')).toBe(false)
   })
 
   it('keeps a card that was asked again while the older list was on its way', () => {

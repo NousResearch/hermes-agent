@@ -136,7 +136,7 @@ function handleCardUpdateEvent(ctx: GatewayEventContext): boolean {
 function handleReleasedConnection(ctx: GatewayEventContext, operation: ReleasedOperation): void {
   const { deps, sessionId } = ctx
 
-  if (!sessionId || operation.card_id || deps.sessionInterrupted(sessionId)) {
+  if (!sessionId || operation.card_id || (deps.sessionInterrupted(sessionId) && !operation.settled)) {
     return
   }
 

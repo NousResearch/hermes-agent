@@ -31,7 +31,7 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("declined", "error", "event", "events", "locked", "method", "on_result", "params", "qids", "recipients", "replay",
+    __slots__ = ("by_events", "declined", "error", "event", "events", "locked", "method", "on_result", "params", "qids", "recipients", "replay",
                  "result", "session_id", "target", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
@@ -61,6 +61,8 @@ class _Pending:
         self.declined = set()
         # ``ask_viewers_async``: runs once with the answer, or None when none can come.
         self.on_result = None
+        # ``ask_viewers_async``: whether a viewer that is not sent requests can still answer it.
+        self.by_events = lambda: False
 
 
 _lock = threading.Lock()
@@ -97,14 +99,17 @@ def _is_decline(frame, pending) -> bool:
     return isinstance(error, dict) and (error.get("code") in _DECLINE_CODES or pending.on_result is not None)
 
 
-def _count_late_viewers(request_id) -> None:
-    """A card stays open for minutes and is handed to each viewer that joins, which can then answer it too."""
+def _count_late_viewers(request_id) -> bool:
+    """A card stays open for minutes and is handed to each viewer that joins, which can then answer it too. Returns
+    whether a viewer that draws no cards can."""
     with _lock:
         pending = _open.get(request_id)
-    if pending is not None and pending.events is not None and pending.on_result is not None:
-        attached = frozenset(filter(draws_cards, pending.events.fanout.transports()))
-        with _lock:
-            pending.recipients |= attached
+    if pending is None or pending.events is None or pending.on_result is None:
+        return False
+    attached = frozenset(filter(draws_cards, pending.events.fanout.transports()))
+    with _lock:
+        pending.recipients |= attached
+    return pending.by_events()
 
 
 def _all_declined(pending) -> bool:
@@ -135,7 +140,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
     A decline (an error in ``_DECLINE_CODES`` from *transport*) settles nothing until every viewer the
     request was written to has declined or disconnected: a bystander window or a terminal must not beat
     the window that acts (#113348), and with none to act the agent hears so at once (#119333)."""
-    _count_late_viewers(frame["id"])
+    by_events = _count_late_viewers(frame["id"])
     with _lock:
         pending = _open.get(frame["id"])
         if pending is None:
@@ -148,7 +153,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
             pending.declined.add(transport)
-            if not pending.recipients or not _all_declined(pending):
+            if by_events or not pending.recipients or not _all_declined(pending):
                 return True
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
@@ -192,13 +197,15 @@ def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: F
     return pending.result if pending is not None else None
 
 
-def ask_viewers_async(events, session_id, method, params, on_result):
+def ask_viewers_async(events, session_id, method, params, on_result, *, by_events=lambda: False):
     """Send one card and return at once: ``on_result`` gets the answer's ``result`` dict, or None when none can come
     any more, which only the viewers that draw cards can say. Returns ``withdraw(reason)``. A reconnecting viewer is
-    handed the open request again."""
+    handed the open request again. ``by_events()``: a viewer that draws none can answer it another way. While that
+    holds the request stays open, although every viewer that draws cards declined."""
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
     pending = _Pending(session_id, None, events, method, {"session_id": session_id, **params})
     pending.recipients = frozenset(filter(draws_cards, events.fanout.transports()))
+    pending.by_events = by_events
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, True)
 

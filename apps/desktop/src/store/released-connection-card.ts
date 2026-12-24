@@ -60,11 +60,11 @@ const fieldsOf = (target: ConnectionOperationTarget): CardField[] => {
   ]
 }
 
-const cardIdOf = (operation: ReleasedOperation): string => `connection:${operation.op_id}`
+export const releasedCardId = (operation: Pick<ReleasedOperation, 'op_id'>): string => `connection:${operation.op_id}`
 
 /** The operation as the `card` frame a current gateway would have sent. */
 export function releasedCard(operation: ReleasedOperation, sessionId: string): CardRequestParams {
-  const held = $cards.get()[cardIdOf(operation)]
+  const held = $cards.get()[releasedCardId(operation)]
   const heldDisplay = held?.card.type === 'connect' ? held.card.data.display : null
 
   return {
@@ -76,7 +76,7 @@ export function releasedCard(operation: ReleasedOperation, sessionId: string): C
       },
       type: 'connect'
     },
-    card_id: cardIdOf(operation),
+    card_id: releasedCardId(operation),
     deadline_at: operation.deadline_at,
     rev: operation.seq,
     session_id: sessionId,
@@ -196,7 +196,7 @@ async function send(operation: ReleasedOperation, sessionId: string, answer: Car
   }
 
   // Such a gateway asks once. Unless a newer frame already did, the card can be answered again as it stands.
-  const held = $cards.get()[cardIdOf(operation)]
+  const held = $cards.get()[releasedCardId(operation)]
 
   if (held && !isCardSettled(held) && held.requestId === null) {
     askReleased(operation, sessionId)
@@ -213,12 +213,12 @@ const isCardAnswer = (answer: SentAnswer): answer is CardAnswerResult & SentAnsw
 export function releasedRequest(operation: ReleasedOperation, sessionId: string): ServerRequest {
   return {
     fail: () => undefined,
-    id: `${cardIdOf(operation)}:${operation.seq}`,
+    id: `${releasedCardId(operation)}:${operation.seq}`,
     method: 'card',
     params: { ...releasedCard(operation, sessionId) },
     respond: answer => {
       if (isCardAnswer(answer)) {
-        deliveries.set(cardIdOf(operation), send(operation, sessionId, answer))
+        deliveries.set(releasedCardId(operation), send(operation, sessionId, answer))
       }
 
       return true

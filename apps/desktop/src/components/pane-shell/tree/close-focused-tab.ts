@@ -3,7 +3,7 @@ import { registry } from '@/contrib/registry'
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../edit-mode'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
-import { collectGroups, type GroupNode } from './model'
+import { collectGroups, findGroup, type GroupNode } from './model'
 import { resolveDisplayedGroupPanes } from './renderer/strip-visibility'
 import {
   $collapsedTreeSides,
@@ -60,18 +60,38 @@ function isCloseableFocusedTab(paneId: string): boolean {
   return !paneData(paneId)?.uncloseable || $panesWithCloser.get().has(paneId)
 }
 
+/** The zone hosting a keyboard-focused `<webview>` guest, if any. While a
+ *  guest holds focus the host can only see the `<webview>` element as
+ *  `document.activeElement`, and its keys reach the host solely through
+ *  main's guest `before-input-event` hook (preview-guest-escape.ts) — so a ⌘W
+ *  arriving now was typed INSIDE that page and must close its tab, not the
+ *  zone the pointer happens to rest over (#163609). */
+function focusedGuestGroup(): GroupNode | null {
+  const focused = typeof document === 'undefined' ? null : document.activeElement
+  const tree = $layoutTree.get()
+
+  if (!tree || focused?.tagName !== 'WEBVIEW') {
+    return null
+  }
+
+  const groupId = focused.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup
+
+  return groupId ? findGroup(tree, groupId) : null
+}
+
 /** ⌘W target resolver — single owner across every pane zone (chat strips,
  *  preview/page zones, sidebars / Portal's side panel, bottom tool panels, and
  *  plugin panes).
  *
- *  Reuses `tabTargetGroup` (hovered → focused → workspace) so ⌘W follows the
- *  exact same ladder as ⌘1…⌘9 and ⌃Tab. Both `'workspace'` and closeable panes
- *  are eligible targets: a hovered workspace claims ⌘W for `closeWorkspaceTab`
- *  instead of falling through to close a previously-focused split pane.
- *  Standing left chrome (`hideOnly`: sessions / Bots) and hidden, collapsed, or
- *  minimized zones are skipped. */
+ *  A focused `<webview>` guest's zone wins first (see `focusedGuestGroup`).
+ *  Otherwise reuses `tabTargetGroup` (hovered → focused → workspace) so ⌘W
+ *  follows the exact same ladder as ⌘1…⌘9 and ⌃Tab. Both `'workspace'` and
+ *  closeable panes are eligible targets: a hovered workspace claims ⌘W for
+ *  `closeWorkspaceTab` instead of falling through to close a previously-focused
+ *  split pane. Standing left chrome (`hideOnly`: sessions / Bots) and hidden,
+ *  collapsed, or minimized zones are skipped. */
 export function closeFocusedTreeTab(): boolean {
-  const group = tabTargetGroup(candidate => {
+  const eligible = (candidate: GroupNode) => {
     const { activeId, shown } = displayedForClose(candidate)
 
     if (!isGroupVisibleForClose(candidate, shown, activeId)) {
@@ -79,7 +99,10 @@ export function closeFocusedTreeTab(): boolean {
     }
 
     return activeId === 'workspace' || isCloseableFocusedTab(activeId)
-  })
+  }
+
+  const guest = focusedGuestGroup()
+  const group = guest && eligible(guest) ? guest : tabTargetGroup(eligible)
 
   if (!group) {
     return false

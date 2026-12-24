@@ -692,6 +692,7 @@ import {
 } from './update-marker'
 import { heldWaitMessage, holdTicker } from './update-marker-gate'
 import { updateAllConnections } from './update-order'
+import { createUpdateWaitGuard, UPDATE_WAIT_SUPERSEDED_MESSAGE, type UpdateWait } from './update-wait-guard'
 import {
   resolveUpdaterMechanism,
   type UpdaterApplyResultWire,
@@ -2668,6 +2669,8 @@ const updateHoldScreen = createUpdateHoldScreen({
   updateBootProgress
 })
 
+const updateWaitGuard = createUpdateWaitGuard()
+
 const clearUpdateHold = updateHoldScreen.clear
 const showUpdateHold = updateHoldScreen.show
 
@@ -2675,6 +2678,18 @@ const showUpdateHold = updateHoldScreen.show
 // Emits a boot-progress phase so the renderer shows "Update in progress…"
 // rather than a frozen splash. Returns true if it parked at all.
 async function waitForUpdateToFinish() {
+  // One live wait per process: a newer wait (Reset, Repair, a reconnect) cancels this one, so a
+  // superseded start never reaches the bundle-swap relaunch below alongside the live one.
+  const wait = updateWaitGuard.begin(localBackendLifecycle.signal)
+
+  try {
+    return await parkForUpdate(wait)
+  } finally {
+    wait.release()
+  }
+}
+
+async function parkForUpdate(wait: UpdateWait) {
   let announced = false
   let longWaitAnnounced = false
   const parkedRun = parkedRunReport()
@@ -2697,7 +2712,7 @@ async function waitForUpdateToFinish() {
   })
 
   const outcome = await waitForUpdateClearance(gateDeps, {
-    signal: localBackendLifecycle.signal,
+    signal: wait.signal,
     onWaitTick: async (reason, waitedMs) => {
       if (!announced) {
         announced = true
@@ -2746,6 +2761,13 @@ async function waitForUpdateToFinish() {
     pollMs: UPDATE_WAIT_POLL_MS,
     timeoutMs: UPDATE_WAIT_TIMEOUT_MS
   })
+
+  // A newer wait owns the hold screen, the update's result file and the relaunch now.
+  if (wait.superseded()) {
+    rememberLog('[updates] update wait superseded by a newer wait; this one stops without relaunching')
+
+    throw new Error(UPDATE_WAIT_SUPERSEDED_MESSAGE)
+  }
 
   clearUpdateHold()
 

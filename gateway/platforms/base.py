@@ -2634,9 +2634,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     @classmethod
     def supports_exec_approval_buttons(cls) -> bool:
-        """True when the adapter renders native approval buttons (overrides the prompt hook);
-        the runner otherwise sends the plain-text ``/approve`` prompt."""
-        return cls._send_exec_approval_prompt is not BasePlatformAdapter._send_exec_approval_prompt
+        """True when the adapter renders native approval buttons: it overrides the prompt hook
+        (``_send_exec_approval_prompt``) or takes over the whole interactive send (``send_exec_approval``,
+        as the local desktop adapter does, delivering through the canonical ``approval.request`` event).
+        The runner otherwise sends the plain-text ``/approve`` prompt, which an adapter with no text
+        surface would acknowledge and discard."""
+        return (cls._send_exec_approval_prompt is not BasePlatformAdapter._send_exec_approval_prompt
+                or cls.send_exec_approval is not BasePlatformAdapter.send_exec_approval)
 
     async def send_exec_approval(
         self, chat_id: str, command: str, session_key: str, description: Optional[str] = None,

@@ -780,7 +780,8 @@ def _profiles_sessions_payload(
                     exclude_sources=exclude_sources_filter))
             if hide_runs:
                 exclude = hide_internal_sources(exclude, chosen=bool(exclude_sources_filter))
-            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
+            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents,
+                      "exclude_oneshot_runs": hide_runs}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
                 order_by_last_active=order == "recent",

@@ -17,8 +17,8 @@ def test_internal_runs_are_listed_only_when_asked_for(path, _isolate_hermes_home
     client.headers[_SESSION_HEADER_NAME] = _SESSION_TOKEN
     with open_persistence(profile_scope()) as store:
         for sid, source in _ROWS.items():
-            seed_session(store, sid, source, title=f"{sid} title")
-            seed_messages(store, sid, {"role": "user", "content": "hi"})
+            seed_session(store, sid, source, title=None if source == "oneshot" else f"{sid} title")
+            seed_messages(store, sid, {"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"})
         seed_session(store, "old-run", "oneshot", archived=True)
 
     def ids(query):
@@ -35,3 +35,15 @@ def test_internal_runs_are_listed_only_when_asked_for(path, _isolate_hermes_home
     assert ids("&archived=only") == {"old-run"}  # still restorable
     if path == "/api/profiles/sessions":
         assert ids("&search=run-1") == {"run-1"}
+
+    # A one-shot run a person pinned, named or continued is a chat; a pinned worker is not.
+    with open_persistence(profile_scope()) as store:
+        seed_session(store, "run-pinned", "oneshot", pinned=True)
+        seed_session(store, "run-named", "oneshot", title="my plan")
+        seed_session(store, "run-continued", "oneshot")
+        seed_messages(store, "run-continued", {"role": "user", "content": "hi"}, {"role": "assistant", "content": "ok"},
+                      {"role": "user", "content": "and then?"})
+        store.sessions.set_pinned("kb-1", True)
+    used = {"run-pinned", "run-named", "run-continued"}
+    assert ids("") == ids("&order=recent") == {"chat-a", "cron-1", *used}
+    assert ids("&exclude_sources=oneshot,subagent") == {"chat-a", "cron-1", "kb-1"}  # the caller's own choice

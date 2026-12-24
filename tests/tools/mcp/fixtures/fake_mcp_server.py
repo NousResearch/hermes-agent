@@ -435,6 +435,7 @@ class RunningFakeHttpMcpServer:
         ssl_keyfile: str | None = None,
         ssl_ca_certs: str | None = None,
         ssl_cert_reqs: int | None = None,
+        port: int = 0,
     ) -> None:
         self.stateless = stateless
         self.legacy_sse = legacy_sse
@@ -446,7 +447,7 @@ class RunningFakeHttpMcpServer:
         self._mcp = self._build_mcp()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._sock.bind(("127.0.0.1", 0))
+        self._sock.bind(("127.0.0.1", port))
         self._sock.listen(64)
         self.port = int(self._sock.getsockname()[1])
         scheme = "https" if ssl_certfile else "http"

@@ -38,7 +38,7 @@ from tools.mcp.schema import (
     _truncate_mcp_text_result)
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _mcp_call_failed_message
 from tools.mcp.errors import (
-    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
+    _RPC_NOT_SENT, _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -91,6 +91,13 @@ _SESSION_OUTCOME_UNCERTAIN_MSG = (
     "UNKNOWN — the operation may or may not have taken effect server-side. It was NOT automatically retried to "
     "avoid a duplicate side effect. The connection has {state}. Verify whether the operation took effect (e.g. "
     "with a read-only tool) before re-invoking it.")
+
+
+_NOT_SENT_MSG = (
+    "MCP server '{s}' is not accepting connections, so this call was never sent and nothing ran there. Hermes "
+    "waited up to {t:.0f}s for it to come back. Do NOT retry immediately; ask the user to check that the server is "
+    "running.")
+_REFUSED_CONNECT_WAIT_SEC = 15.0
 
 
 def _acquire_call_server(server_name: str, tool_timeout: float):
@@ -276,6 +283,31 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
                        "falling through to error response.", server_name)
         return None
     return _retry_once(server_name, retry_call, op_description, "session reconnect")
+
+
+def _handle_refused_connect_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
+                                      never_sent: Callable[[], bool], session_expired):
+    """Wait out a restarting HTTP server, then send the call once; None when the request did leave.
+
+    ``never_sent`` is the transport's own evidence that no connection was made, so even a write-capable
+    call has had no effect and is safe to send. A retry that does leave and loses its answer goes to
+    ``session_expired``, which never re-sends a write.
+    """
+    if not never_sent():
+        return None
+    srv = _lookup_reconnectable_server(server_name, require_loop=True)
+    if srv is not None and _loop._signal_reconnect_and_wait(
+            server_name, srv, op_description=op_description, timeout=_REFUSED_CONNECT_WAIT_SEC):
+        try:
+            return _record_call_outcome(server_name, retry_call())
+        except InterruptedError:
+            return tool_error("MCP call interrupted: user sent a new message")
+        except Exception as retry_exc:  # health: allow BLE001 -- an MCP call can raise any type; the error goes to the model
+            logger.warning("MCP %s/%s retry after a refused connection failed: %s", server_name, op_description, retry_exc)
+            if not never_sent():
+                return (session_expired(server_name, retry_exc, retry_call, op_description)
+                        or _strike(server_name, _mcp_call_failed_message(retry_exc, None)))
+    return _strike(server_name, _NOT_SENT_MSG.format(s=server_name, t=_REFUSED_CONNECT_WAIT_SEC))
 
 
 def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry_call, op_description: str):
@@ -779,7 +811,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
                 except Exception as exc:
-                    if _never_reached_server(exc) or 401 in statuses.values():
+                    if _never_reached_server(exc) or {401, _RPC_NOT_SENT} & set(statuses.values()):
                         reached_server = prev_reached
                     raise
             if getattr(server, "_mark_session_proven", None) is not None:
@@ -800,10 +832,12 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         )
         auth = partial(_handle_auth_error_and_retry,
                        swallowed_401=partial(_claim_tool_call_401, statuses))
+        refused = partial(_handle_refused_connect_and_retry, session_expired=session_expired,
+                          never_sent=partial(_claim_tool_call_status, statuses, _RPC_NOT_SENT))
         try:
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (_handle_stdio_child_exited_and_retry, auth, session_expired),
+                (_handle_stdio_child_exited_and_retry, refused, auth, session_expired),
                 _on_failure, record_outcome=True, rejections=rejections)
         finally:
             if not reached_server:

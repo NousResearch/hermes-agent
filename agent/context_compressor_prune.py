@@ -72,11 +72,22 @@ def _unwrapped(content: str) -> str:
     return match.group(1) if match else content
 
 
-def unfinished_outcome(content: str) -> str | None:
+def is_outcome_stub(content: str) -> bool:
+    """Recognize our short verdicts even when the backend omitted an archive pointer."""
+    content = content.partition(ARCHIVE_POINTER_SEP)[0]
+    return content.startswith("[") and "] " in content and len(content) < 400 and content.endswith((
+        " FAILED", " CANCELLED, not run", " INTERRUPTED, did not complete", "effect unknown; check before repeating"))
+
+
+def unfinished_outcome(tool_name: str, content: str) -> str | None:
     """Fixed wording for a call that was cut short, else None. The per-tool summaries describe the call as done
     ("wrote to ..."), so a skipped, interrupted or timed-out call would read as a success. Only the runtime's own
     messages count, at the start of the result: a marker quoted in ordinary output is data."""
     body = _unwrapped(content)
+    if body.startswith("[Tool execution skipped — "):
+        return "CANCELLED, not run"
+    if body.startswith("Error executing tool: "):
+        return "FAILED, effect unknown; check before repeating"
     if body.startswith("[Tool execution cancelled") and " was abandoned: " not in body.partition("]")[0]:
         return "CANCELLED, not run"
     if body.startswith("[Orphan recovery: ") and "read-only tool" in body.partition("]")[0]:
@@ -85,7 +96,15 @@ def unfinished_outcome(content: str) -> str | None:
         return "INTERRUPTED, effect unknown; check before repeating"
     if body.startswith("Error executing tool '"):
         return "TIMED OUT, effect unknown; check before repeating" if "': timed out after " in body[:200] else "FAILED"
-    payload = _result_dict(body)
+    return _unfinished_payload(tool_name, _result_dict(body))
+
+
+def _unfinished_payload(tool_name: str, payload: dict) -> str | None:
+    if tool_name == "execute_code":
+        if payload.get("status") == "timeout":
+            return "TIMED OUT, effect unknown; check before repeating"
+        if payload.get("status") == "interrupted":
+            return "INTERRUPTED, effect unknown; check before repeating"
     error = payload.get("error")
     if not isinstance(error, str):
         return None
@@ -96,7 +115,11 @@ def unfinished_outcome(content: str) -> str | None:
     if (uncertain_write or payload.get("outcome_uncertain") is True
             or error.startswith(("MCP call interrupted: ", "Tool execution cancelled. "))):
         return "INTERRUPTED, effect unknown; check before repeating"
-    if error.startswith("MCP call failed: TimeoutError:"):
+    if tool_name.startswith("browser_") and payload.get("code") == "human_has_control" and error.startswith("A human took over"):
+        return "INTERRUPTED, effect unknown; check before repeating"
+    if error.startswith(("MCP call failed: TimeoutError:", "MCP call failed: MCPError: Request 'tools/call' timed out",
+                         "browser-use exec timed out after ", "CDP call timed out after ",
+                         "CDP call via supervisor failed: TimeoutError:")):
         return "TIMED OUT, effect unknown; check before repeating"
     return None
 
@@ -372,7 +395,7 @@ def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], te
     cc = _cc()
     content = msg.get("content")
     if isinstance(content, str) and (
-        is_unread_excerpt(msg) or (content.startswith("[") and has_archive_pointer(content))
+        is_unread_excerpt(msg) or is_outcome_stub(content) or (content.startswith("[") and has_archive_pointer(content))
     ):
         # A blocked multiline command can put its verdict after a newline.
         summary = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]

@@ -4,11 +4,15 @@ import json
 
 import pytest
 
-from agent.context_compressor import _PRUNE_MIN_CHARS, _summarize_tool_result
+from agent.context_compressor import _PRUNE_MIN_CHARS, _summarize_tool_result, _is_summary_stub, _skill_view_failed
+from agent.context_compressor_prune import fallback_tool_action
 from agent.tool_dispatch_helpers import make_tool_result_message
+from tools.results import ARCHIVE_POINTER_SEP
 
 UNKNOWN = "effect unknown; check before repeating"
 CASES = [
+    ("[Tool execution skipped — T was not started. User interrupt]", "CANCELLED, not run"),
+    ("Error executing tool: Error during API call #1: boom", f"FAILED, {UNKNOWN}"),
     ("[Tool execution interrupted — T was already running, so its effects are unknown. Check what it changed.]", f"INTERRUPTED, {UNKNOWN}"),
     ("[Tool execution cancelled — T was abandoned: user sent a new message]", f"INTERRUPTED, {UNKNOWN}"),
     ("[Tool execution cancelled — T was skipped. User sent a new message]", "CANCELLED, not run"),
@@ -27,6 +31,30 @@ CASES = [
 def test_mcp_write_teardown_keeps_unknown_effect(reason, advice):
     error = f"MCP call failed: RuntimeError: MCP tools/call create_issue on 'demo' was aborted by a {reason} teardown; {advice}"
     assert _stub("mcp__demo__create_issue", {}, json.dumps({"error": error})).endswith(UNKNOWN)
+
+
+@pytest.mark.parametrize("name,body,label", [
+    ("execute_code", {"status": "timeout", "error": "Cell timed out after 3s"}, "TIMED OUT"),
+    ("execute_code", {"status": "timeout", "error": "Script timed out after 3s and was killed."}, "TIMED OUT"),
+    ("execute_code", {"status": "interrupted", "output": "partial"}, "INTERRUPTED"),
+    ("execute_code", {"status": "interrupted", "error": "Interrupted; the session kernel was killed"}, "INTERRUPTED"),
+    ("browser_exec", {"error": "browser-use exec timed out after 5s."}, "TIMED OUT"),
+    ("browser_click", {"code": "human_has_control", "error": "A human took over the bot's screen while this browser command ran"}, "INTERRUPTED"),
+    ("browser_cdp", {"error": "CDP call timed out after 10s: timeout"}, "TIMED OUT"),
+    ("browser_cdp", {"error": "CDP call via supervisor failed: TimeoutError: "}, "TIMED OUT"),
+    ("mcp__demo__write", {"error": "MCP call failed: MCPError: Request 'tools/call' timed out"}, "TIMED OUT"),
+])
+def test_uncertain_status_survives_fallback_without_archive(name, body, label):
+    stub = _stub(name, {}, json.dumps(body))
+    assert stub.endswith(f"{label}, {UNKNOWN}") and _is_summary_stub(stub)
+    assert fallback_tool_action(name, "{}", {"content": stub}, stub) == stub
+
+
+def test_interrupted_skill_does_not_become_a_reload_request():
+    stub = _stub("skill_view", {"name": "demo"}, "[Tool execution interrupted — skill_view was already running]")
+    assert _skill_view_failed(stub)
+    assert _skill_view_failed(stub + ARCHIVE_POINTER_SEP + "~/result.txt")
+    assert not _skill_view_failed('[skill_view] demo (20 chars)')
 
 
 def _stub(name, args, body):

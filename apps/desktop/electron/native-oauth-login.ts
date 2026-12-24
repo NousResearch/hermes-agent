@@ -155,10 +155,12 @@ export async function runLoopbackAuthorization<T>(
 
   const { verifier, challenge } = generatePkcePair()
   const state = generateState()
-  const callbackFonts = await loadCallbackFonts()
+  // Warm the lazy callback-fonts chunk without delaying loopback bind or openBrowser.
+  const callbackFontsPromise = loadCallbackFonts()
 
   return new Promise<T>((resolve, reject) => {
     let settled = false
+    let handlingCallback = false
     let timer: NodeJS.Timeout | null = null
     let redirectUri = ''
 
@@ -167,6 +169,26 @@ export async function runLoopbackAuthorization<T>(
         'content-type': status === 200 ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8'
       })
       res.end(body)
+    }
+
+    const replyClosePage = (res: http.ServerResponse, heading: string, done: () => void) => {
+      if (cachedCallbackFonts !== null) {
+        reply(res, 200, closePage(heading, cachedCallbackFonts))
+        done()
+
+        return
+      }
+
+      void callbackFontsPromise.then(fonts => {
+        if (settled) {
+          reply(res, 400, 'This sign-in link is no longer valid.')
+
+          return
+        }
+
+        reply(res, 200, closePage(heading, fonts))
+        done()
+      })
     }
 
     const server = createServer((req, res) => {
@@ -192,11 +214,13 @@ export async function runLoopbackAuthorization<T>(
       // Any page can make the browser hit this port. Without OUR state the
       // request is not the authorization server's redirect: answer 400 and
       // keep waiting instead of letting it abort (or complete) the sign-in.
-      if (settled || !loopbackStateMatches(url, state)) {
+      if (settled || handlingCallback || !loopbackStateMatches(url, state)) {
         reply(res, 400, 'This sign-in link is no longer valid.')
 
         return
       }
+
+      handlingCallback = true
 
       // The outcome page is chosen only after the callback parses: a
       // redirect carrying our state but neither a code nor an error is not a
@@ -207,14 +231,14 @@ export async function runLoopbackAuthorization<T>(
         ;({ code } = parseLoopbackCallback(url, state))
       } catch (err) {
         const cancelled = parsed.searchParams.get('error') === 'access_denied'
-        reply(res, 200, closePage(cancelled ? 'Sign-in cancelled' : 'Sign-in did not complete', callbackFonts))
-        fail(err instanceof Error ? err : new Error(String(err)))
+        replyClosePage(res, cancelled ? 'Sign-in cancelled' : 'Sign-in did not complete', () =>
+          fail(err instanceof Error ? err : new Error(String(err)))
+        )
 
         return
       }
 
-      reply(res, 200, closePage('Signed in to Hermes', callbackFonts))
-      finishWith(() => flow.redeem({ code, verifier, redirectUri }))
+      replyClosePage(res, 'Signed in to Hermes', () => finishWith(() => flow.redeem({ code, verifier, redirectUri })))
     })
 
     const onAbort = () => fail(new NativeLoginCancelledError('cancelled'))

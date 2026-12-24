@@ -1,42 +1,53 @@
-"""An approval panel that just appeared ignores keys that would approve it."""
+"""An approval panel that was just drawn ignores keys that would approve it."""
 
-import queue
 import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from cli import HermesCLI
+from hermes_cli import cli_modal_mixin
 
 
-def _cli_with_fresh_prompt(shown_at):
+def test_approving_keys_wait_from_the_first_draw_but_deny_never_does(monkeypatch):
+    """The window opens when the panel is first drawn, not when the request arrives: a redraw held by a
+    resize must not use it up. The clock is driven by hand, so no runner speed decides the result."""
+    clock = [100.0]
+    monkeypatch.setattr(cli_modal_mixin, "_time", SimpleNamespace(monotonic=lambda: clock[0]))
+    event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock()))
     cli = HermesCLI.__new__(HermesCLI)
     cli._approval_lock = threading.Lock()
-    cli._invalidate = MagicMock()
-    cli._approval_state = {
-        "command": "rm -rf build/", "description": "recursive delete",
-        "choices": ["once", "session", "always", "deny"], "selected": 0,
-        "response_queue": queue.Queue(), "shown_at": shown_at,
-    }
-    return cli
+    cli._approval_state, cli._approval_deadline = None, 0
+    cli._invalidate = cli._paint_now = cli._ring_bell = cli._persist_prompt_summary = MagicMock()
 
+    def ask():
+        answers = []
+        worker = threading.Thread(
+            target=lambda: answers.append(cli._approval_callback("rm -rf build/", "delete")), daemon=True)
+        worker.start()
+        give_up = time.monotonic() + 30
+        while cli._approval_state is None and time.monotonic() < give_up:
+            time.sleep(0.01)
+        return cli._approval_state, worker, answers
 
-def test_early_keys_cannot_approve_but_deny_and_later_keys_act():
-    event = SimpleNamespace(app=SimpleNamespace(invalidate=MagicMock()))
-    cli = _cli_with_fresh_prompt(time.monotonic())
-    answers = cli._approval_state["response_queue"]
+    state, worker, answers = ask()
+    clock[0] += 10  # requested long ago, still not on screen
+    cli._handle_approval_selection()
+    assert cli._approval_state is state
 
-    # A composer Enter / digit landing with the paint: no answer, and the highlight does not move.
+    cli._get_approval_display_fragments()  # first draw
+    clock[0] += 0.4
+    cli._get_approval_display_fragments()  # a repaint does not restart the window
     cli._handle_approval_selection()
     cli._tui_make_approval_number_handler(2)(event)
-    assert answers.empty() and cli._approval_state["selected"] == 0
+    assert cli._approval_state is state and state["selected"] == 0  # no answer, highlight unmoved
 
-    # Deny is never delayed.
-    cli._tui_make_approval_number_handler(3)(event)
-    assert answers.get_nowait() == "deny"
-
-    # Once the prompt has been on screen past the grace window, Enter approves as before.
-    cli = _cli_with_fresh_prompt(time.monotonic() - 1.0)
-    answers = cli._approval_state["response_queue"]
+    clock[0] += 0.2
     cli._handle_approval_selection()
-    assert answers.get_nowait() == "once"
+    worker.join(30)
+    assert answers == ["once"]
+
+    state, worker, answers = ask()
+    cli._tui_make_approval_number_handler(state["choices"].index("deny"))(event)
+    worker.join(30)
+    assert answers == ["deny"]

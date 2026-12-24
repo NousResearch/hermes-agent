@@ -12,6 +12,8 @@ import re
 from itertools import pairwise
 from typing import Callable, Optional
 
+from gateway.platforms.helpers import TABLE_SEPARATOR_RE
+
 _INDICATOR_RE = re.compile(r" \((\d+)/(\d+)\)$")
 _CHUNK_INDICATOR_ON_FENCE_RE = re.compile(r'(?m)^``` (?P<indicator>(?:\\)?\(\d+/\d+(?:\\)?\))$')
 # The marker of a raw chunk that ends on a closing fence (only a chunk's last line carries one).
@@ -150,12 +152,22 @@ def _raw_emphasis_tokens(text: str):
         yield mark, bool(after) and not after.isspace(), bool(before) and not before.isspace()
 
 
-def _cut_whitespace(content: str, pieces: list[str]) -> list[str]:
+def _below_table_header(piece: str) -> str:
+    """*piece* without the table header and separator that open it (a split repeats them), else *piece*."""
+    lines = piece.split("\n", 2)
+    return lines[2] if len(lines) > 2 and TABLE_SEPARATOR_RE.match(lines[1]) else piece
+
+
+def _cut_whitespace(content: str, pieces: list[str], past_headers: bool = True) -> list[str]:
     """The whitespace ``truncate_message`` dropped at each cut between *pieces* (its chunks without
-    the ``(N/M)`` marker), read back from *content*; ``"\\n"`` where a piece cannot be located."""
+    the ``(N/M)`` marker), read back from *content*; ``"\\n"`` where a piece cannot be located, as below
+    a repeated table header unless *past_headers*."""
     def cuts(piece: str, pos: int) -> list[tuple[int, int]]:
         """``(end of the piece, start of the next one)`` for each way *piece* reads at *pos*."""
-        head = piece.split("\n", 1)[1] if piece.startswith("```") and "\n" in piece else piece
+        if piece.startswith("```") and "\n" in piece:
+            head = piece.split("\n", 1)[1]
+        else:
+            head = _below_table_header(piece) if past_headers else piece
         tail = [p[:-4] for p in (piece, head) if p.endswith("\n```")]
         ends = [pos + len(core) for core in (piece, head, *tail) if content.startswith(core, pos)]
         return [(end, match.end()) for end in ends if (match := _SPACE_RE.match(content, end))]
@@ -229,16 +241,16 @@ def split_raw_carrying_emphasis(content: str, max_length: int, truncate, len_fn,
     text; ``raw_chunks`` are the uncarried cuts (what the visible prefix is built from).
     ``formatted_len`` measures a chunk once formatted: escaping can grow a raw chunk past
     *max_length*, so such a split is re-cut with the raw budget scaled by the escape ratio."""
-    def carry(chunks: list[str]) -> list[str]:
+    def carry(chunks: list[str], past_headers: bool = False) -> list[str]:
         if len(chunks) <= 1:
             return chunks
         pieces = [_INDICATOR_RE.sub("", chunk) for chunk in chunks]
-        plan = _raw_carry_plan(pieces, _cut_whitespace(content, pieces))
+        plan = _raw_carry_plan(pieces, _cut_whitespace(content, pieces, past_headers))
         return _carry(chunks, lambda index, _body: plan[index], " (%s/%s)", raw=True)
 
     def worst_formatted(chunks: list[str]) -> int:
         if formatted_len is None:
-            return 0
+            return max(len_fn(c) for c in chunks)
         # Escaping adds at most one unit per special character, so most chunks fit without formatting.
         return max((formatted_len(c) for c in chunks
                     if len_fn(c) + len(_MDV2_SPECIAL_RE.findall(c)) > max_length), default=0)
@@ -251,6 +263,11 @@ def split_raw_carrying_emphasis(content: str, max_length: int, truncate, len_fn,
             raw = truncate(content, budget, len_fn=len_fn)
             carried = carry(raw)
         formatted = worst_formatted(carried)
+        if formatted <= max_length and any(_below_table_header(chunk) != chunk for chunk in raw[1:]):
+            # Emphasis cut after a repeated table header is added to the cuts already chosen, so a split
+            # that cuts none stays as it was.
+            carried = carry(raw, past_headers=True)
+            formatted = worst_formatted(carried)
         if formatted <= max_length:
             break
         # The overshoot is in FORMATTED units and the budget in raw ones: subtracting one from the other

@@ -333,3 +333,46 @@ def test_continuation_backend_failure_preserves_clipped_preview(tmp_path, monkey
     assert "next_read" not in res
     explicit = json.loads(tool.read_file_tool(str(path), offset=1, limit=1, column_offset=1, task_id="p2-drop-col"))
     assert "error" in explicit
+
+
+def test_url_on_other_line_does_not_mask_prose_or_placeholders():
+    """P2: per-line URL skipping keeps real secrets masked without masking prose, REPLACE_ME, or config refs."""
+    from agent.redact import redact_sensitive_text
+
+    text = (
+        "base_url: https://example.test/v1\n"
+        "password: reset your password via email\n"
+        "Password: not required for local mode\n"
+        "api_key: set in settings\n"
+        "api_key: REPLACE_ME\n"
+        "api_key = config.api_key\n"
+        "real_secret: real_live_secret_9876543210\n"
+    )
+    out = redact_sensitive_text(text)
+    assert "password: reset your password via email" in out
+    assert "Password: not required for local mode" in out
+    assert "api_key: set in settings" in out
+    assert "api_key: REPLACE_ME" in out
+    assert "api_key = config.api_key" in out
+    assert "real_live_secret_9876543210" not in out
+
+
+def test_text_placeholder_cursor_fields_match_ordinary_reads(tmp_path):
+    """P2: trimmed case-insensitive null/none/empty/0.0 placeholders normalize like omitted cursor args."""
+    path = tmp_path / "plain.txt"
+    path.write_text("first\nsecond\n", encoding="utf-8")
+    for col, ver in [
+        (0, "null"),
+        (0, "none"),
+        (0.0, " NULL "),
+        ("", "None"),
+        ("none", ""),
+        (" NULL ", None),
+        (None, "null"),
+    ]:
+        res = json.loads(tool.read_file_tool(str(path), column_offset=col, file_version=ver, task_id=f"ph-{col}-{ver}"))
+        assert "error" not in res, (col, ver, res)
+        assert "1|first" in res["content"]
+    # Explicit column 2 with placeholder file_version must still fail closed.
+    bad = json.loads(tool.read_file_tool(str(path), offset=1, limit=1, column_offset=2, file_version="null", task_id="ph-bad"))
+    assert "error" in bad

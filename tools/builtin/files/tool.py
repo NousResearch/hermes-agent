@@ -885,12 +885,14 @@ def _read_page_hints(result: ReadResult, result_dict: dict, limit: int) -> None:
 def _normalize_column_cursor(
     column_offset: int | None, file_version: str | None, tail: int | None, limit: int,
 ) -> tuple[int | None, str | None]:
-    """Treat blank/zero-filled optional cursor fields as omitted on ordinary line reads."""
-    if file_version == "":
+    """Treat blank/placeholder optional cursor fields as omitted on ordinary line reads."""
+    if isinstance(file_version, str) and file_version.strip().lower() in ("", "null", "none"):
         file_version = None
-    if file_version is None and (
-        column_offset == "null"
-        or (type(column_offset) is int and (column_offset == 0 or (column_offset == 1 and (tail or limit != 1))))
+    if (
+        (isinstance(column_offset, str) and column_offset.strip().lower() in ("", "null", "none"))
+        or column_offset is False
+        or (type(column_offset) in (int, float) and column_offset == 0)
+        or (file_version is None and type(column_offset) is int and column_offset == 1 and (tail or limit != 1))
     ):
         column_offset = None
     return column_offset, file_version

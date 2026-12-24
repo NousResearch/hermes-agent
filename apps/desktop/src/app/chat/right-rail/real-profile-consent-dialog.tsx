@@ -158,7 +158,7 @@ export function RealProfileConsentDialog({ tabId }: RealProfileConsentDialogProp
   })
 
   // Consent to copy cookies names WHOSE: the browser and profile a launch would use right now.
-  const { data: candidates } = useRealProfileCandidates(undefined, open)
+  const { data: candidates } = useRealProfileCandidates(undefined, config, open)
   const target = describeResolved(currentCandidates(candidates, config))
 
   if (!open) {

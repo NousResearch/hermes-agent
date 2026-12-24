@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import type { PreviewSigninsResult } from '@/global'
 import { getBrowserRealProfile, type ProfileScope, saveHermesConfigRecord } from '@/hermes'
@@ -15,7 +15,7 @@ import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-con
 import { useHostScopedQuery, useHostSupport } from '../hooks/use-host-support'
 
 import { RowFootnoteAction, ToggleRow } from './primitives'
-import { currentCandidates, RealProfilePickers } from './real-profile-pickers'
+import { currentCandidates, readStringSetting, RealProfilePickers } from './real-profile-pickers'
 
 interface BrowserRealProfilePanelProps {
   /** Capabilities profile-scope override — the toggle reads/writes THIS
@@ -44,13 +44,33 @@ export function readUseRealProfile(record: Record<string, unknown> | undefined):
  *  each resolves to its own browser. */
 const CANDIDATES_KEY = 'browser-real-profile'
 
-export const useRealProfileCandidates = (profile?: ProfileScope, enabled = true) =>
-  useHostScopedQuery(CANDIDATES_KEY, profile, getBrowserRealProfile, {
+export function useRealProfileCandidates(
+  profile: ProfileScope | undefined,
+  config: Record<string, unknown> | undefined,
+  enabled = true
+) {
+  const query = useHostScopedQuery(CANDIDATES_KEY, profile, getBrowserRealProfile, {
     enabled,
     // The fix for a missing row happens outside Hermes (install or open that browser once).
     refetchOnWindowFocus: 'always',
     staleTime: 30_000
   })
+
+  const { data, refetch } = query
+  const browser = readStringSetting(config, 'real_profile_browser')
+  const pin = readStringSetting(config, 'real_profile_pin')
+  // The choice was changed outside this app (config.yaml, the CLI, the agent). A save here refreshes by itself.
+  const outdated = Boolean(enabled && config && data && !data.superseded && !currentCandidates(data, config))
+
+  // Once per change: an answer that still disagrees leaves these as they are.
+  useEffect(() => {
+    if (outdated) {
+      void refetch()
+    }
+  }, [browser, outdated, pin, refetch])
+
+  return query
+}
 
 /**
  * Real-profile browsing controls, rendered at the top of the Capabilities →
@@ -121,7 +141,7 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
   }, [syncSignins])
 
   const queryClient = useQueryClient()
-  const { data: candidates, error: candidatesError } = useRealProfileCandidates(profile)
+  const { data: candidates, error: candidatesError } = useRealProfileCandidates(profile, config)
 
   /** From here on the cached answer is for an earlier choice, in every surface that shows it. It keeps listing what
    *  is installed, so the pickers stay usable even when no newer answer ever arrives. */

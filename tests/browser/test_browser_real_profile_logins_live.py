@@ -347,6 +347,7 @@ def test_whitespace_username_resolves_through_the_backend(tmp_path, _schema, mon
     # Consent on; the snapshot copy dir IS the seeded Chrome profile (Default/Login Data present).
     monkeypatch.setattr("agent.vault_backends.base._browser_profile_enabled", lambda: True)
     monkeypatch.setattr("hermes_cli.browser_connect.detect_default_chromium", lambda system=None: "chrome")
+    monkeypatch.setattr("hermes_cli.browser_connect.chromium_executable", lambda browser, system=None: _CHROME)
     monkeypatch.setattr("hermes_cli.browser_connect.real_profile_copy_dir", lambda browser, source: str(root))
     monkeypatch.setattr("hermes_cli.browser_connect.real_profile_data_dir", lambda browser: str(root))
     monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Default"))

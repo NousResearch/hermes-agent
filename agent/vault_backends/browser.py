@@ -49,11 +49,14 @@ class BrowserProfileLoginBackend(LoginBackend):
     @staticmethod
     def _identity() -> tuple[Optional[str], Optional[str]]:
         """``(browser, source profile)`` the next browser call uses: the running browser's, else what is chosen;
-        None for what is unknown."""
-        from browser.session_real_profile import running_real_profile
+        None for what is unknown or what every launch refuses."""
+        from browser.lightpanda import using_lightpanda_engine
+        from browser.session_real_profile import _unsupported_reason, running_real_profile
         from hermes_cli.browser_connect import (
-            RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice, real_profile_data_dir,
-            resolve_real_profile_browser)
+            RealProfileSettingsUnreadable, _resolve_source_profile, chromium_executable, real_profile_choice,
+            real_profile_data_dir, resolve_real_profile_browser)
+        if using_lightpanda_engine():
+            return None, None
         try:
             choice = real_profile_choice()
         except RealProfileSettingsUnreadable as exc:
@@ -62,7 +65,9 @@ class BrowserProfileLoginBackend(LoginBackend):
         if (running := running_real_profile(choice)) is not None:
             return running
         browser = resolve_real_profile_browser(choice=choice)[0]
-        src = real_profile_data_dir(browser) if browser else None
+        if not browser or _unsupported_reason(browser) or chromium_executable(browser) is None:
+            return None, None
+        src = real_profile_data_dir(browser)
         return browser, _resolve_source_profile(src, choice)[0] if src else None
 
     def _browser_label(self) -> str:

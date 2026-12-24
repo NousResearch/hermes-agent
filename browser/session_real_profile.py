@@ -313,8 +313,8 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
     ``(None, message)`` when it can't (callers fall back to a fresh browser and report the message);
     ``(None, None)`` when consent is off."""
     from hermes_cli.browser_connect import (
-        RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice, real_profile_data_dir,
-        resolve_real_profile_browser)
+        ENGINE_CONFLICT, RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice,
+        real_profile_data_dir, resolve_real_profile_browser)
     try:
         if not real_profile_consented():
             return _consent_revoked()
@@ -324,8 +324,7 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
     # Chromium default still reports the actionable engine conflict.
     from browser.lightpanda import using_lightpanda_engine
     if using_lightpanda_engine():
-        return None, (_RP + "browser.engine is set to 'lightpanda', which cannot load a real Chromium profile. "
-                      "Set browser.engine to 'auto' to use real-profile browsing, or turn the toggle off.")
+        return None, f"{_RP}{ENGINE_CONFLICT}, or turn the toggle off."
     lock = _home_lock()
     if not lock.acquire(timeout=_LOCK_TIMEOUT_S):
         return None, (_RP + "the real-profile browser is already being prepared by another call that has not "

@@ -26,6 +26,7 @@ from agent.subagents.registry import (
 )
 from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
+    settle_child_cost,
 )
 from tools.terminal_tool import set_approval_callback
 
@@ -495,10 +496,11 @@ def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_reco
 
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
-    owner_session_record: Any,
+    owner_session_record: Any, status: str = "running", task_index: int = 0,
 ) -> Optional[str]:
     """Register the live child in the module registry; return its subagent_id. Test doubles without a stable string
-    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them."""
+    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them.
+    ``status="queued"``: a built child still waiting for its slot, registered so stop by id reaches it."""
     _subagent_id = getattr(child, "_subagent_id", None)
     if not isinstance(_subagent_id, str) or not _subagent_id:
         return None
@@ -519,9 +521,11 @@ def _register_child(
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
         "goal_preview": goal_preview,
+        "task_index": task_index,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
-        "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
+        "started_at": time.time(), "status": status, "tool_count": 0, "agent": child,
+        "accepting_steer": status == "running",  # a queued child has no turn to deliver steering into yet
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop
         # ownership when the weakref chain breaks.
@@ -588,6 +592,13 @@ def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = 
     _resweep_timer = threading.Timer(5.0, lambda: None if child_future.done() else _drain_once("resweep"))
     _resweep_timer.daemon = True
     _resweep_timer.start()
+
+def worker_exit_event(child: Any) -> Optional[threading.Event]:
+    """Set once the child's conversation worker has exited AND its teardown tail ran; None when the child never went
+    through ``_ChildRun.cleanup``. A timed-out run returns while its worker still unwinds (the close is deferred to
+    the worker's exit), so a launch slot must be held on this, not on the returned entry."""
+    exited = getattr(child, "_delegate_worker_exit", None)
+    return exited if isinstance(exited, threading.Event) else None
 
 def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
@@ -770,6 +781,20 @@ def _check_receipts(child: Any, result: dict[str, Any]) -> dict[str, Any]:
     return {"checks": checks} if checks else {}
 
 
+def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> None:
+    """A run that tried a fenced call (one that may already have run before a restart) is reported as blocked even
+    when the child then wrote an ordinary summary: the outcome comes from the refusals, never from the prose."""
+    from agent.subagents.effect_fence import release, take_refusals
+    try:
+        if tools := take_refusals(session_id):
+            entry["effect_fence"] = {"outcome": "blocked_by_effect_fence", "refused_tools": tools}
+            if entry["status"] == "completed":
+                entry["status"], entry["exit_reason"] = "blocked", "blocked_by_effect_fence"
+    finally:
+        if session_id:
+            release(session_id)
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -850,6 +875,7 @@ def _build_result_entry(
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
+    _mark_fenced_attempt(entry, getattr(child, "session_id", None))
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
@@ -1372,16 +1398,28 @@ class _ChildRun:
             tool_schemas._last_resolved_tool_names = list(saved_tool_names)
 
         _detach_child(self.parent_agent, child)
+        exited = threading.Event()  # the worker and this whole tail are done (see worker_exit_event)
+        with _quiet(None):
+            child._delegate_worker_exit = exited
 
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
-            self.close_resources()
-            with _quiet("Durable subagent stop record failed: %s"):
-                from agent.subagents.resumable import record_stop, release_unstarted
-                record_stop(self, self.final_entry)
-                release_unstarted(child)  # a continue that failed before record_start: its claim goes back
-            if self.subagent_id:
-                _mark_subagent_resumable(self.subagent_id, retained)
+            try:
+                self.close_resources()
+                if _child_sid := getattr(child, "session_id", None):
+                    from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
+                    _release_fence(_child_sid)
+                with _quiet("Durable subagent stop record failed: %s"):
+                    from agent.subagents.resumable import record_stop, release_unstarted
+                    record_stop(self, self.final_entry)
+                    release_unstarted(child)  # a continue that failed before record_start: its claim goes back
+                if self.subagent_id:
+                    _mark_subagent_resumable(self.subagent_id, retained)
+                # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
+                with _quiet("Late subagent cost settlement failed", exc_info=True):
+                    settle_child_cost(child)
+            finally:
+                exited.set()
 
         if close_deferred:
             _defer_close_after_timeout(child, self.deferred_future, cleanup=finish)

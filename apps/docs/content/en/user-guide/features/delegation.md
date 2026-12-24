@@ -232,13 +232,41 @@ This is off by default because every unit is a new turn for the orchestrator: a 
 
 The dispatch handle lists each unit (`units[].delegation_id`, `group`, `task_indexes`); unit ids are the call's id suffixed `-1`, `-2`, …, and every unit of one call shares a single slot of `delegation.max_concurrent_children`, so grouping never changes capacity accounting (the worker pool grows to the number of live units so no unit waits behind a full pool). An orchestrator subagent waits for its whole batch in the current turn so it can synthesize the results.
 
-- **Maximum concurrency:** 10 tasks by default (configurable via `delegation.max_concurrent_children`; floor of 1, no hard ceiling). Batches larger than the limit return a tool error rather than being silently truncated.
+- **Maximum concurrency:** 10 tasks by default (configurable via `delegation.max_concurrent_children`; floor of 1, no hard ceiling). By default a `tasks` list longer than the limit returns a tool error rather than being silently truncated; see [Large fan-outs](#large-fan-outs) to queue the rest instead.
 - **Thread pool:** Uses `ThreadPoolExecutor` with the configured concurrency limit as max workers
 - **Progress display:** In CLI mode, a tree-view shows tool calls from each subagent in real-time with per-task completion lines. In gateway mode, progress is batched and relayed to the parent's progress callback. CLI and TUI completion notices use task-first titles such as `Subagent Task Completed: Review changes`; multi-task groups use the group name and task count. Unsuccessful or incomplete work gets a corresponding status label. These compact notices do not replace the full results delivered to the parent agent.
-- **Result ordering:** Within a unit, results are sorted by task index to match input order regardless of completion order; `TASK i/N` labels index the whole call
+- **Result ordering:** Within a unit, results are sorted by task index to match input order regardless of completion order; `TASK i/N` labels index the whole call. Start order is not guaranteed (see [Launch order and result order](#launch-order-and-result-order))
 - **Cancellation:** Follow-up messages and stopping the current turn (Ctrl+C, Esc, the Desktop/TUI Stop button, an ACP cancel) do not cancel a top-level background batch. The `/stop` command (gateway or CLI) or closing/resetting the owning session ends its background children and every synchronous descendant beneath them, and `delegate_task(action="stop", subagent_id=...)` stops one child. Whether a stopped child's result reaches the parent depends on the stop (see [Lifetime and Durability](#lifetime-and-durability))
 
 Synchronous single-task delegation from an orchestrator runs directly without thread pool overhead.
+
+### Large fan-outs
+
+Set `delegation.max_tasks_per_call` above `max_concurrent_children` to let one call list more tasks than may run at once, for example one subagent per file in a 40-file migration:
+
+```yaml
+delegation:
+  max_concurrent_children: 4
+  max_tasks_per_call: 40      # 0 (default) = same as max_concurrent_children: longer lists are refused
+  max_cost_usd_per_call: 5    # optional: stop starting queued tasks once finished ones spent $5 (0 = no ceiling)
+```
+
+- **Rolling window:** at most `max_concurrent_children` of the call's subagents run at once, counted across every completion unit the call was split into. As slots free up, waiting tasks take their place, but not necessarily in list order (see below). Results keep their `task_index` and come back in list order within each group. A list longer than `max_tasks_per_call` is a tool error.
+- **Keys:** each task may carry a `key` (a file path, a ticket id); its result entry carries the same `key`. Two tasks with the same key refuse the whole call before anything starts.
+- **Spend ceiling:** once the call's finished subagents have spent `max_cost_usd_per_call` (their estimated cost), queued tasks are not started; running ones finish. Each skipped task still gets a result entry: `status: "cancelled"`, `not_started: true` and an `error` naming the ceiling.
+- **Fail-fast:** collecting every result is the default. A call with `fail_fast: true` is for work where every task is required: the first failed task cancels the not-yet-started tasks that would return in the same result message, then asks that message's running tasks to stop (their entries carry `cancel_requested_by: <task_index>`). Finished results are kept, the result names the trigger under `fail_fast` (`trigger_task_index`, `trigger_key`, `trigger_status`, `trigger_goal`), and tasks returning in other messages (other `group`s under `independent_completions`) keep running.
+
+#### Launch order and result order
+
+Three orders are different things:
+
+- **Launch order** (when each subagent gets a slot) is not guaranteed. A free slot goes to the lowest-numbered task already waiting for one, but each completion unit starts its own workers, one unit after another. With `independent_completions` on and groups interleaved, e.g. tasks `0,2,4` in group `a` and `1,3,5` in group `b` with 2 slots, group `a`'s second task can start before group `b`'s first: launch order `0, 2, 1, ...`, and later slots go to whichever tasks are waiting when they free. Within one unit, start order is usually but not strictly list order.
+- **Completion order** is whatever order the subagents finish in; a short task listed late can finish first.
+- **Result order** is guaranteed: each result message (the whole call, or one group with `independent_completions`) lists its tasks by `task_index`, and every entry keeps its `task_index` and `key`, regardless of launch or completion order. Different groups' messages arrive in the order the groups finish.
+
+If one task must start or finish before another, do not rely on list position: dispatch them in separate calls.
+
+With `max_tasks_per_call` at its default the `delegate_task` schema is unchanged; once it is raised, the schema states the window and offers `key` and `fail_fast`. The handler accepts both either way.
 
 ### Durable background completions
 
@@ -617,8 +645,9 @@ With `delegation.auto_resume: true` the gateway continues stopped background chi
   - the parent conversation was stopped (`/stop`), reset (`/new`), closed, deleted, or no longer exists to receive the result.
   Other work the parent starts, including new subagents in the same repository, does not cancel it. These decisions also win while a resume is starting: the scheduler claims the record and re-checks them in one `state.db` transaction, and checks again right before the child runs, so a stop, `/stop` or `/new` that lands meanwhile cancels it (the attempt is not counted). A child that is already running is stopped like any other, with `delegate_task(action='stop')`.
 - **No duplicate of a waiting child.** A spawn whose goal is exactly (ignoring surrounding whitespace) the goal of one of the parent's children that is waiting to resume is refused with a tool error naming that `subagent_id`, when it resumes, and the two ways forward: wait for it, or `delegate_task(action='stop', subagent_id=...)` first and then re-dispatch. In a batch only that task is refused; its siblings run. The guard is off when `auto_resume` is off, and it stops refusing once that child is past its deadline or out of attempts, even before the scheduler has delivered its give-up.
-- **Unconfirmed side effects.** The resume message tells the child: if its last tool call has no recorded result and it cannot establish whether that call ran, it must not repeat it and must finish with a result that starts with `BLOCKED:` naming that call.
+- **Unconfirmed side effects.** The resume message tells the child: if its last tool call has no recorded result and it cannot establish whether that call ran, it must not repeat it and must finish with a result that starts with `BLOCKED:` naming that call. Repeating such a call identically is refused. If the resumed child tried one, its result entry reports `status: "blocked"`, `exit_reason: "blocked_by_effect_fence"` and `effect_fence.refused_tools` (tool names only, never arguments), even when the child's own summary reads as a success.
   A parent stopped by the same limit is simply woken by the resumed children's results (the usual unattended-wake limit applies).
+- **Lost spawn replies.** Re-sending a `delegate_task` call under the same tool call id returns the original receipt (`replayed: true`) and starts nothing new. If Hermes crashed while that call was being admitted, the delegation ledger decides. A run the ledger recorded is replayed. A call whose process died before any child could start runs again. Anything else is refused as unconfirmed. Internal callers that pass no tool call id, such as `/review`, are not covered. Receipts are retained for 7 days.
 - **Bounded:** at most 2 automatic attempts per child, counted before each attempt runs, so a child whose resume crashes the gateway every time stops after two boots; the record says why. A resume that hits the limit again goes back to waiting with its attempt counted. Resumes stay within the agent's own `delegation.max_concurrent_children` (counting that agent's running background units only), wait while delegation spawning is paused, run on the parent conversation's own model route (its `/model` choice, channel override or launch policy), and children waiting on the same reset are started one per provider endpoint per pass (15 s apart) rather than all at once.
 - **Cost:** a resumed child spends tokens with nobody watching, and so does the parent turn its result starts. Leave it off where unattended spend is not wanted.
 

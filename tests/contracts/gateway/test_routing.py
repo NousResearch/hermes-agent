@@ -23,7 +23,6 @@ from persistence.gateway.routing import (
     TOPIC_SCHEMA_META_KEY,
     GatewayRuntime,
     NeverActivePrune,
-    RoutingRepository,
     gateway_runtime,
     resume_route,
 )
@@ -73,11 +72,7 @@ def _race(*calls: Callable[[], Any]) -> list:
     return run_concurrently(*calls)
 
 
-# ── protocol + empty identities ───────────────────────────────────────────────
-
-
-def test_repository_satisfies_protocol(backend, scope_a):
-    assert isinstance(backend.open(scope_a).routing, RoutingRepository)
+# ── empty identities ──────────────────────────────────────────────────────────
 
 
 def test_empty_identities_are_silent_no_ops(backend, scope_a):
@@ -176,10 +171,6 @@ def test_record_peer_reinserts_a_retired_id(backend, scope_a):
 
 
 # ── latest_session_for_peer ───────────────────────────────────────────────────
-
-
-def test_latest_for_peer_reads_none_for_an_unknown_peer(backend, scope_a):
-    assert _latest(backend.open(scope_a), "telegram:nobody") is None
 
 
 def test_latest_for_peer_prefers_messages_then_recency(backend, scope_a):

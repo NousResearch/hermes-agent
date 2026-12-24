@@ -19,6 +19,7 @@ from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import cancel_turn_warmup
 from hermes_constants import profile_name_for_home
+from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
 
@@ -72,7 +73,8 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     the client's own state: ``permission_denied`` on a submit, ``not_found``, ``session_busy`` are
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
     where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
-    a send already admitted (the dedupe working), so it is info: expected, never in errors.log. Any other
+    a send already admitted (the dedupe working), so it is info: expected, never in errors.log; so is
+    ``admission_started field=admission_id``, an exact steer retry after its turn ended. Any other
     reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
     Repeated ``storage_unavailable`` or ``field=subscription`` refusals for the same ``(method, profile)``
     warn once so operators see the failure without letting a retry loop rotate ``errors.log``. The shape
@@ -85,7 +87,7 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     field = getattr(exc, 'field', None)
     if exc.reason == 'session_busy' or not (field or getattr(exc, 'detail', None)):
         logger.debug(line, *args)
-    elif field == 'request_id' and exc.reason == 'admission_conflict':
+    elif (field, exc.reason) in (('request_id', 'admission_conflict'), ('admission_id', 'admission_started')):
         logger.info(line, *args)
     elif (exc.reason == 'storage_unavailable' or field == 'subscription') and _seen_storage_refusal((method, *args[1:])):
         # A stored receipt or an un-resumed client refuses the same way on every retry (Desktop
@@ -178,7 +180,7 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
         return {'messages': history, 'message_count': len(history), 'todo_state': _todo_state_from_history(history)}
     from gateway.session_local_recovery import omitted_history_state
     # A delete committed since the attach is ``not_found``, as one during the attach is.
-    todo_state, count = await asyncio.to_thread(authority.unless_deleted, ref, partial(
+    todo_state, count = await to_thread(authority.unless_deleted, ref, partial(
         omitted_history_state, authority_persistence(authority), snapshot.transcript_target))
     return {'messages': [], 'messages_omitted': True, 'message_count': count, 'todo_state': todo_state}
 
@@ -511,12 +513,15 @@ class AuthorityConnection:
             _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
-        from gateway.session_presence import touch
+        from gateway.session_presence import INPUT_METHODS, touch
         try:
             touch(self, method, params)  # the user's own input, even when the request is then refused
         except Exception:  # health: allow BLE001 -- observing input never fails the request
             logger.debug('presence touch failed for %s', method, exc_info=True)
         ref = SessionRef(self.actor.profile_id, params.get('session_id', ''))
+        if method in INPUT_METHODS:
+            from gateway.session_viewer_close import unpark_viewers
+            unpark_viewers(self.authority, ref.session_id, self.actor)
         from tui_gateway.contracts.registry import (
             CANONICAL_METHODS, METHODS, canonical_param_problems, check_params_accepted, check_result,
             unknown_method_message,
@@ -792,13 +797,17 @@ class AuthorityConnection:
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
                 'skin': await asyncio.to_thread(resolved_skin)}
 
+    @answers_client
     async def info(self, ref, params):
         from gateway.session_local_inventory import snapshot_info
         if set(params) != {'session_id'}:
             raise AuthorityRefusal('invalid_params')
+        from gateway.session_local_migration import local_segment_owner
+        ref = local_segment_owner(self.authority, self.actor, ref)
         await self.authority.resolve(self.actor, ref)
         return await snapshot_info(self.authority, ref)
 
+    @answers_client
     async def list_sessions(self, ref, params):
         if 'session:read' not in self.actor.capabilities:
             raise AuthorityRefusal('permission_denied')
@@ -814,7 +823,7 @@ class AuthorityConnection:
         from gateway.session_listing import check_page_params, stored_picker_sessions
         check_page_params(params)
         if params.get('scope') == 'stored':
-            return await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
+            return await to_thread(stored_picker_sessions, self.authority, self.actor,
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'))
         if 'title' in params:
@@ -885,7 +894,7 @@ class AuthorityConnection:
             # this reply is the only place a viewer reads the model and effort its next turn runs.
             from gateway.session_local import local_session_info
             try:
-                return await asyncio.to_thread(local_session_info, self.authority, ref)
+                return await to_thread(local_session_info, self.authority, ref)
             except Exception:  # health: allow BLE001 -- a display read never fails the open
                 logger.warning('messaging session info unavailable on resume', exc_info=True)
                 return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
@@ -898,6 +907,7 @@ class AuthorityConnection:
         from gateway.session_local_inventory import snapshot_info
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
 
+    @answers_client
     async def resume(self, ref, params):
         requested = ref.session_id
         replay_from = self.replay_cursors.get(requested)
@@ -928,8 +938,13 @@ class AuthorityConnection:
             row = store.sessions.get(ref.session_id)
             # Canonical LOCAL compression/reset segments keep the receipt on their logical
             # owner, not on the physical transcript ID the history picker / Desktop supplies
-            # after list_sessions projects the tip (#139306).
+            # after list_sessions projects the tip (#139306). A hosted-room member (``bot_room``)
+            # or a cron job runs on a local session whose row carries that label instead of
+            # ``local`` (#148581), so the row's local owner ``chat_id`` decides, as in authorize().
+            local_session = (row is not None and str(row.chat_id or '').startswith('local-')
+                             and ref.session_id != row.chat_id)  # the owner id keeps its own catch-up
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
+                        or local_session
                         or adopts_client_history(self.authority, self.actor, row)):
                 ref = resolve_local_target(self.authority, self.actor, store.lineage.tip(ref.session_id))
             elif row:
@@ -995,8 +1010,13 @@ class AuthorityConnection:
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
             display['display_messages'] = display_projection(
                 [row for row in history if not model_only(row)], self.authority.profile_id)
-        return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
-                **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
+        transcript = await _resume_transcript(self.authority, ref, snapshot, history, omit)
+        if params.get('source') == 'desktop' and not omit:
+            # Desktop paints ``messages`` as it paints a REST history page, so they get that page's display
+            # fields (``display_content``, ``display_kind``); ``content`` stays the stored text.
+            from hermes_cli.web_routers.sessions import _project_for_display
+            transcript['messages'] = await to_thread(_project_for_display, history, home=self.authority.profile_id)
+        return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
@@ -1054,6 +1074,9 @@ class AuthorityConnection:
         return result
 
     async def events_since(self, ref, params):
+        # A live viewer holds the session's live id; a physical segment id is a stored-read
+        # selector (transcript/history/info/export/save/context_breakdown), never a connection.
+        # No local owner mapping here: the subscription/replay state is keyed by the live id.
         self.authority.authorize(self.actor, ref, 'session:read')
         sequence = params.get('last_sequence', params.get('last_seen', 0))
         epoch = params.get('replay_epoch')
@@ -1220,6 +1243,10 @@ class AuthorityConnection:
     async def receipt(self, ref, params):
         receipt = await self.authority.receipt(self.actor, ref, params.get('admission_id'))
         out = asdict(receipt)
+        from gateway.session_queued_controls import interrupted_steer_evidence
+        evidence = await interrupted_steer_evidence(self.authority, receipt)
+        if evidence is not None:
+            out['steer_evidence'] = evidence
         if params.get('include_result') is True and receipt.status == 'terminal':
             # The exact structured result the turn committed with settlement (`finish_result`):
             # a finite viewer reads its ledger (tokens, cost, model, exit reason) from here, the same
@@ -1295,7 +1322,7 @@ class AuthorityConnection:
         hold_queue = params.get('hold_queue') is True
         store_task = None
 
-        def arm_hold():
+        def arm_hold(_stopped=None):  # also on_stopped: the hold is armed whether or not it landed
             nonlocal store_task
             queued = hold(self.authority, ref, generation)
             if queued:
@@ -1350,10 +1377,11 @@ class AuthorityConnection:
             logging.getLogger(__name__).debug('dropping response for %s id=%r', what, frame.get('id'))
 
     async def respond(self, ref, params):
-        if set(params) != {"session_id", "execution_generation", "prompt_id", "choice"}:
+        base = {"session_id", "execution_generation", "prompt_id", "choice"}
+        if set(params) not in (base, base | {"include"}):
             raise AuthorityRefusal("invalid_params")
-        return await self.authority.respond(self.actor, ref, params["execution_generation"],
-                                            params["prompt_id"], {"choice": params["choice"]})
+        answer = {"choice": params["choice"], **({"include": params["include"]} if "include" in params else {})}
+        return await self.authority.respond(self.actor, ref, params["execution_generation"], params["prompt_id"], answer)
 
     async def respond_clarify(self, ref, params):
         if set(params) != {"session_id", "execution_generation", "prompt_id", "answer"}:

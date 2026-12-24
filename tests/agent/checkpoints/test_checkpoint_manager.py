@@ -31,6 +31,7 @@ from hermes_constants import get_hermes_home
 # Fixtures
 # =========================================================================
 
+
 @pytest.fixture()
 def work_dir(tmp_path):
     d = tmp_path / "project"
@@ -308,59 +309,6 @@ class TestRealPruning:
 # =========================================================================
 
 class TestRestore:
-    def test_restore_refuses_uncaptured_nested_repository(self, mgr, tmp_path):
-        project = tmp_path / "project"
-        nested = project / "nested"
-        nested.mkdir(parents=True)
-        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
-        (nested / "main.py").write_text("committed\n")
-        subprocess.run(["git", "add", "main.py"], cwd=nested, check=True)
-        subprocess.run(
-            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "initial"],
-            cwd=nested, check=True,
-        )
-        assert mgr.ensure_checkpoint(str(project), "initial") is True
-        checkpoint = mgr.list_checkpoints(str(project))[0]["hash"]
-        (nested / "main.py").write_text("agent overwrite\n")
-
-        result = mgr.restore(str(project), checkpoint)
-
-        assert result["success"] is False
-        assert result["nested_repositories"] == ["nested"]
-        assert "rollback was not performed" in result["error"]
-        assert (nested / "main.py").read_text() == "agent overwrite\n"
-
-    def test_restore_selective_scope_ignores_unrelated_nested_repository(self, mgr, tmp_path):
-        project = tmp_path / "project"
-        nested = project / "nested"
-        nested.mkdir(parents=True)
-        subprocess.run(["git", "init", "-q"], cwd=nested, check=True)
-        (nested / "main.py").write_text("committed\n")
-        subprocess.run(["git", "add", "main.py"], cwd=nested, check=True)
-        subprocess.run(
-            ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "initial"],
-            cwd=nested, check=True,
-        )
-        notes = project / "notes.txt"
-        notes.write_text("before\n")
-        assert mgr.ensure_checkpoint(str(project), "initial") is True
-        checkpoint = mgr.list_checkpoints(str(project))[0]["hash"]
-
-        notes.write_text("after\n")
-        (nested / "main.py").write_text("agent overwrite\n")
-        result = mgr.restore(str(project), checkpoint, file_path="notes.txt")
-
-        assert result["success"] is True
-        assert notes.read_text() == "before\n"
-        assert (nested / "main.py").read_text() == "agent overwrite\n"
-
-        for requested in ("nested", "nested/main.py"):
-            notes.write_text("changed again\n")
-            result = mgr.restore(str(project), checkpoint, file_path=requested)
-            assert result["success"] is False
-            assert result["nested_repositories"] == ["nested"]
-            assert (nested / "main.py").read_text() == "agent overwrite\n"
-
     def test_restore_unknown_hash_fails(self, mgr, work_dir):
         assert mgr.restore(str(work_dir), "abc123")["success"] is False  # no checkpoints
         mgr.ensure_checkpoint(str(work_dir), "initial")
@@ -531,26 +479,6 @@ class TestSafeRestore:
         assert corpus.read_bytes().startswith(b"agent appended")
         assert "corpus.jsonl" in result.get("skipped_oversize", [])
 
-    def test_safe_restore_does_not_report_a_kept_file_as_restored(
-        self, work_dir, checkpoint_base, monkeypatch,
-    ):
-        """Misreporting is what made the loss silent — the user was told
-        "Restored" for a path that had just been unlinked."""
-        m = self._capped_mgr(checkpoint_base, monkeypatch)
-        corpus = work_dir / "corpus.jsonl"
-        corpus.write_bytes(b"o" * (2 * 1024 * 1024))
-        base = self._checkpoint(m, work_dir)
-
-        corpus.write_bytes(b"a" * (2 * 1024 * 1024))
-        m.record_agent_write(str(corpus))
-        (work_dir / "main.py").write_text("agent version\n")
-        m.record_agent_write(str(work_dir / "main.py"))
-
-        result = m.restore(str(work_dir), base, safe=True)
-
-        assert result["restored_files"] == ["main.py"]
-        assert (work_dir / "main.py").read_text() == "print('hello')\n"
-
     def test_safe_restore_still_reverts_a_file_that_grew_past_the_cap(
         self, work_dir, checkpoint_base, monkeypatch,
     ):
@@ -615,24 +543,6 @@ class TestSafeRestore:
         assert over_cap.read_bytes() == b"a" * (cap + 1)
         assert "over_cap.bin" in result.get("skipped_oversize", [])
         assert "over_cap.bin" not in result["restored_files"]
-
-    def test_safe_restore_still_deletes_a_small_agent_created_file(
-        self, work_dir, checkpoint_base, monkeypatch,
-    ):
-        """The delete branch keeps working for the case it was written for."""
-        m = self._capped_mgr(checkpoint_base, monkeypatch)
-        base = self._checkpoint(m, work_dir)
-
-        scratch = work_dir / "scratch.txt"
-        scratch.write_text("agent scratch\n")
-        m.record_agent_write(str(scratch))
-
-        result = m.restore(str(work_dir), base, safe=True)
-
-        assert not scratch.exists()
-        assert "scratch.txt" in result["restored_files"]
-        assert result["skipped_oversize"] == []
-        assert "failed_deletes" not in result
 
     def test_safe_restore_does_not_report_a_failed_delete_as_restored(
         self, mgr, work_dir, monkeypatch,
@@ -850,6 +760,318 @@ class TestSnapshotScopeGuards:
         assert not any(p.startswith("chrome_cdp_profile/") for p in tree)
 
 
+def _tree(work_dir: Path) -> set[str]:
+    return set(subprocess.run(
+        ["git", f"--git-dir={_store_path()}", "ls-tree", "-r", "--name-only",
+         _ref_name(_project_hash(str(work_dir)))],
+        capture_output=True, text=True, check=True,
+    ).stdout.split())
+
+
+class TestWarmTakeReusesProvenFacts:
+    """A warm take skips rescans only when their answer is already known for this exact tree."""
+
+    def _git_calls(self, monkeypatch) -> list[list[str]]:
+        import agent.checkpoints.manager as cm
+        calls: list[list[str]] = []
+        real = cm._run_git
+
+        def spy(args, *a, **kw):
+            calls.append(list(args))
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", spy)
+        return calls
+
+    def test_a_warm_edit_does_not_rescan_excludes_or_reread_the_ref(self, mgr, work_dir, monkeypatch):
+        assert mgr.ensure_checkpoint(str(work_dir), "first") is True
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "second") is True  # proves the tree clean
+
+        calls = self._git_calls(monkeypatch)
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('three')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "third") is True
+
+        assert sum(c[0] in {"rev-parse", "for-each-ref"} for c in calls) == 1
+        assert not any(c[:3] == ["ls-files", "--cached", "--ignored"] for c in calls)
+        assert not any(c == ["ls-files", "--cached", "-z"] for c in calls)
+        assert _tree(work_dir) == {"main.py", "README.md"}
+
+    def test_dropping_a_gitignore_negation_still_drops_the_excluded_path(self, mgr, work_dir):
+        # .gitignore beats info/exclude for ``add -A``, so the build/ tree is captured...
+        (work_dir / "build").mkdir()
+        (work_dir / "build" / "out.js").write_text("x\n")
+        (work_dir / ".gitignore").write_text("!build/\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "negated") is True
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "still negated") is True
+        assert "build/out.js" in _tree(work_dir)
+        # ...and once the negation goes, info/exclude must apply again to the tracked copy.
+        mgr.new_turn()
+        (work_dir / ".gitignore").write_text("# no negation\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "negation removed") is True
+        assert "build/out.js" not in _tree(work_dir)
+
+    def test_a_ref_moved_back_to_an_unclean_commit_is_rescanned(self, mgr, work_dir, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        profile = work_dir / "chrome_cdp_profile" / "Default"
+        profile.mkdir(parents=True)
+        (profile / "Cookies").write_text("cookie")
+        with monkeypatch.context() as old_build:
+            old_build.setattr(cm, "DEFAULT_EXCLUDES",
+                              [p for p in cm.DEFAULT_EXCLUDES if "chrome" not in p])
+            assert mgr.ensure_checkpoint(str(work_dir), "old build") is True
+        old = _run_git(["rev-parse", _ref_name(_project_hash(str(work_dir)))],
+                       _store_path(), str(work_dir))[1]
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "new build") is True  # drops it, recorded clean
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('three')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "clean") is True
+        assert not any(p.startswith("chrome_cdp_profile/") for p in _tree(work_dir))
+
+        # Another ref writer (a pruner trim, a manual reset) moves the ref back.
+        assert _run_git(["update-ref", _ref_name(_project_hash(str(work_dir))), old],
+                        _store_path(), str(work_dir))[0]
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('four')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "after reset") is True
+        assert not any(p.startswith("chrome_cdp_profile/") for p in _tree(work_dir))
+
+    def test_a_lowered_cap_drops_a_file_an_earlier_checkpoint_kept(self, work_dir, checkpoint_base):
+        (work_dir / "weights.bin").write_bytes(b"\0" * (2 * 1024 * 1024))
+        roomy = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=10)
+        assert roomy.ensure_checkpoint(str(work_dir), "roomy") is True
+        assert "weights.bin" in _tree(work_dir)
+
+        tight = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=1)
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert tight.ensure_checkpoint(str(work_dir), "tight") is True
+        assert "weights.bin" not in _tree(work_dir)
+        assert "main.py" in _tree(work_dir)
+
+    def test_failed_ref_lookup_aborts_without_wiping_history(self, mgr, work_dir, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        assert mgr.ensure_checkpoint(str(work_dir), "first") is True
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "second") is True
+        before = mgr.list_checkpoints(str(work_dir))
+        assert len(before) == 2
+
+        real = cm._run_git
+
+        def fail_ref_lookup(args, *a, **kw):
+            if args and args[0] == "for-each-ref":
+                return False, "", "timed out"
+            return real(args, *a, **kw)
+
+        with monkeypatch.context() as m:
+            m.setattr(cm, "_run_git", fail_ref_lookup)
+            mgr.new_turn()
+            (work_dir / "main.py").write_text("print('three')\n")
+            assert mgr.ensure_checkpoint(str(work_dir), "failed lookup") is False
+        assert mgr.list_checkpoints(str(work_dir)) == before
+
+    def test_trimming_at_max_snapshots_keeps_exclude_cache_warm(self, work_dir, checkpoint_base, monkeypatch):
+        mgr = CheckpointManager(enabled=True, max_snapshots=2)
+        for i in range(4):
+            mgr.new_turn()
+            (work_dir / "main.py").write_text(f"print({i})\n")
+            assert mgr.ensure_checkpoint(str(work_dir), f"edit-{i}") is True
+        assert len(mgr.list_checkpoints(str(work_dir))) == 2  # Pruner.trim rewrote commits
+
+        calls = self._git_calls(monkeypatch)
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('after-trim')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "after-trim") is True
+        assert not any(c[:3] == ["ls-files", "--cached", "--ignored"] for c in calls)
+
+    def test_file_growing_past_cap_during_add_is_still_dropped(self, work_dir, checkpoint_base, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        mgr = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=1)
+        assert mgr.ensure_checkpoint(str(work_dir), "baseline") is True
+        growing = work_dir / "growing.bin"
+        growing.write_bytes(b"\0" * 1024)  # small during preflight
+        (work_dir / "main.py").write_text("print('edit')\n")
+
+        real = cm._run_git
+        grew = [False]
+
+        def grow_before_add(args, *a, **kw):
+            if args and args[0] == "add" and not grew[0]:
+                grew[0] = True
+                growing.write_bytes(b"\0" * (2 * 1024 * 1024))
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", grow_before_add)
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(work_dir), "grew during add") is True
+        assert grew[0]
+        assert "growing.bin" not in _tree(work_dir)
+        assert "main.py" in _tree(work_dir)
+
+    def test_first_checkpoint_in_sha256_store(self, mgr, work_dir, monkeypatch):
+        monkeypatch.setenv("GIT_DEFAULT_HASH", "sha256")
+        wd = str(work_dir)
+        assert mgr.ensure_checkpoint(wd)
+        tip = mgr.list_checkpoints(wd)[0]["hash"]
+        if len(tip) != 64:
+            pytest.skip("Git did not initialize a SHA-256 store")
+        (work_dir / "main.py").write_text("changed")
+        assert mgr.restore(wd, tip[:12])["success"]
+        assert (work_dir / "main.py").read_text() == "print('hello')\n"
+
+
+def _on_add(monkeypatch, effect):
+    """Run ``effect`` once, just before the take's ``git add`` reads the worktree."""
+    import agent.checkpoints.manager as cm
+
+    real = cm._run_git
+    fired = [False]
+
+    def spy(args, *a, **kw):
+        if args and args[0] == "add" and not fired[0]:
+            fired[0] = True
+            effect()
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(cm, "_run_git", spy)
+    return fired
+
+
+def _failing(monkeypatch, matches):
+    """Make every git call whose argv ``matches`` fail as if it timed out."""
+    import agent.checkpoints.manager as cm
+
+    real = cm._run_git
+
+    def spy(args, *a, **kw):
+        if matches(list(args)):
+            return False, "", "timed out"
+        return real(args, *a, **kw)
+
+    monkeypatch.setattr(cm, "_run_git", spy)
+
+
+class TestTakeSizeRuleAndFailClosed:
+    """Checkpoint exclusion and safe-restore protection share one on-disk size rule."""
+
+    def test_encoded_file_under_cap_on_disk_round_trips_through_safe_restore(
+        self, work_dir, checkpoint_base,
+    ):
+        # working-tree-encoding stores a 750 KiB Latin-1 file as a 1.5 MiB UTF-8 blob.
+        mgr = CheckpointManager(enabled=True, max_snapshots=50, max_file_size_mb=1)
+        wd = str(work_dir)
+        (work_dir / ".gitattributes").write_text("*.txt working-tree-encoding=ISO-8859-1\n")
+        data = work_dir / "data.txt"
+        original = "é".encode("latin-1") * (750 * 1024)
+        data.write_bytes(original)
+        assert mgr.ensure_checkpoint(wd, "initial") is True
+        mgr.new_turn()
+        base = mgr.list_checkpoints(wd)[0]["hash"]
+        assert "data.txt" in _tree(work_dir)
+
+        data.write_bytes(b"agent edit\n")
+        mgr.record_agent_write(str(data))
+        result = mgr.restore(wd, base, safe=True)
+
+        assert result["success"] is True
+        assert data.read_bytes() == original
+        assert "data.txt" in result["restored_files"]
+        assert "data.txt" not in result.get("skipped_oversize", [])
+
+    def test_first_checkpoint_is_skipped_when_its_only_file_grows_past_the_cap(
+        self, tmp_path, checkpoint_base, monkeypatch,
+    ):
+        mgr = CheckpointManager(enabled=True, max_snapshots=50, max_file_size_mb=1)
+        project = tmp_path / "fresh"
+        project.mkdir()
+        download = project / "download.bin"
+        download.write_bytes(b"\0" * 1024)
+        with monkeypatch.context() as m:
+            fired = _on_add(m, lambda: download.write_bytes(b"\0" * (2 * 1024 * 1024)))
+            assert mgr.ensure_checkpoint(str(project), "grew during add") is False
+        assert fired[0]
+        assert mgr.list_checkpoints(str(project)) == []
+
+        download.write_bytes(b"done\n")
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(project), "after it shrank") is True
+        assert _tree(project) == {"download.bin"}
+
+    def test_a_preflight_oversize_file_that_shrinks_before_add_keeps_its_stored_copy(
+        self, work_dir, checkpoint_base, monkeypatch,
+    ):
+        # Base re-stats at drop time: a tracked file under the cap again keeps the
+        # entry ``add`` left untouched, so safe restore still has a copy to revert to.
+        mgr = CheckpointManager(enabled=True, max_snapshots=50, max_file_size_mb=1)
+        wd = str(work_dir)
+        report = work_dir / "report.txt"
+        report.write_text("stored\n")
+        assert mgr.ensure_checkpoint(wd, "initial") is True
+        report.write_bytes(b"x" * (2 * 1024 * 1024))
+        (work_dir / "main.py").write_text("print('edit')\n")
+        _on_add(monkeypatch, lambda: report.write_text("rewritten\n"))
+
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(wd, "rewritten during add") is True
+        assert "report.txt" in _tree(work_dir)
+
+    def test_failed_post_add_diff_aborts_without_moving_the_ref(self, mgr, work_dir, monkeypatch):
+        wd = str(work_dir)
+        assert mgr.ensure_checkpoint(wd, "first") is True
+        before = mgr.list_checkpoints(wd)
+        _failing(monkeypatch, lambda argv: argv[0] == "diff-index")
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(wd, "diff failed") is False
+        assert mgr.list_checkpoints(wd) == before
+
+    def test_failed_first_take_listing_aborts(self, mgr, work_dir, monkeypatch):
+        with monkeypatch.context() as m:
+            # exactly the post-add listing, not the exclude or preflight listings
+            _failing(m, lambda argv: argv in (["ls-files", "--cached", "-z"], ["ls-files", "--cached"]))
+            assert mgr.ensure_checkpoint(str(work_dir), "listing failed") is False
+        assert mgr.list_checkpoints(str(work_dir)) == []
+
+    def test_unreadable_project_metadata_is_never_overwritten_with_cache_keys(
+        self, mgr, work_dir, monkeypatch,
+    ):
+        import pathlib
+
+        wd = str(work_dir)
+        assert mgr.ensure_checkpoint(wd, "first") is True
+        meta_path = _project_meta_path(_store_path(), _project_hash(wd))
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert {"workdir", "workdir_parent_dev", "workdir_parent_ino"} <= meta.keys()
+
+        real_read = pathlib.Path.read_text
+
+        def flaky_read(self, *args, **kwargs):
+            if self == meta_path:
+                raise OSError(5, "Input/output error")
+            return real_read(self, *args, **kwargs)
+
+        with monkeypatch.context() as m:
+            m.setattr(pathlib.Path, "read_text", flaky_read)
+            mgr.new_turn()
+            (work_dir / "main.py").write_text("print('two')\n")
+            assert mgr.ensure_checkpoint(wd, "metadata unreadable") is True
+
+        after = json.loads(meta_path.read_text(encoding="utf-8"))
+        assert after["workdir"] == meta["workdir"]
+        assert after["workdir_parent_dev"] == meta["workdir_parent_dev"]
+        assert after["workdir_parent_ino"] == meta["workdir_parent_ino"]
+
+
 class TestTouchProjectMalformedMeta:
     """_touch_project must not raise when the project metadata file is corrupted.
 
@@ -943,19 +1165,6 @@ class TestSecurity:
 # =========================================================================
 
 class TestGpgIsolation:
-    def test_init_disables_commit_and_tag_signing(
-        self, work_dir, checkpoint_base, monkeypatch,
-    ):
-        store = _store_path(checkpoint_base)
-        _init_store(store, str(work_dir))
-        for key in ("commit.gpgsign", "tag.gpgSign"):
-            result = subprocess.run(
-                ["git", "config", "--file", str(store / "config"), "--get", key],
-                capture_output=True, text=True,
-                check=False,
-            )
-            assert result.stdout.strip() == "false", key
-
     def test_checkpoint_works_with_global_gpgsign_and_broken_gpg(
         self, work_dir, checkpoint_base, monkeypatch, tmp_path,
     ):

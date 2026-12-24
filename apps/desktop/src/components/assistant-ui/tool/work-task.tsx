@@ -16,7 +16,7 @@ import { openSessionInNewWindow } from '@/store/windows'
 import { formatDurationSeconds } from './fallback-model'
 
 /** How a delegated child stands, in the words the task list says aloud. */
-export type WorkTaskStatus = 'checking' | 'complete' | 'dispatched' | 'failed'
+export type WorkTaskStatus = 'checking' | 'complete' | 'dispatched' | 'failed' | 'queued'
 
 export interface WorkTaskRowModel {
   /** The child's relayed activity, oldest first. */
@@ -36,8 +36,9 @@ export function workTaskStatus(status: string): WorkTaskStatus {
     return 'complete'
   }
 
-  if (status === 'dispatched') {
-    return 'dispatched'
+  if (status === 'dispatched' || status === 'queued') {
+    // A queued child waits for a slot in its call's running window: not started, so not "checking".
+    return status
   }
 
   return status === 'failed' || status === 'interrupted' ? 'failed' : 'checking'
@@ -47,17 +48,17 @@ const STATUS_CLASS = {
   checking: 'text-(--ui-text-tertiary)',
   complete: WORK_STATUS_SUCCESS_CLASS,
   dispatched: 'text-(--ui-text-tertiary)',
-  failed: 'text-destructive'
+  failed: 'text-destructive',
+  queued: 'text-(--ui-text-tertiary)'
 } satisfies Record<WorkTaskStatus, string>
 
-type WorkCopy = Translations['assistant']['thread']['work']
-
 const STATUS_LABEL = {
-  checking: (copy: WorkCopy) => copy.checking,
-  complete: (copy: WorkCopy) => copy.complete,
-  dispatched: (copy: WorkCopy) => copy.dispatched,
-  failed: (copy: WorkCopy) => copy.failed
-} satisfies Record<WorkTaskStatus, (copy: WorkCopy) => string>
+  checking: (t: Translations) => t.assistant.thread.work.checking,
+  complete: (t: Translations) => t.assistant.thread.work.complete,
+  dispatched: (t: Translations) => t.assistant.thread.work.dispatched,
+  failed: (t: Translations) => t.assistant.thread.work.failed,
+  queued: (t: Translations) => t.agents.queued
+} satisfies Record<WorkTaskStatus, (t: Translations) => string>
 
 /** One named task, its status read in text, and its own activity folded underneath. */
 export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskRowModel }): ReactNode {
@@ -89,7 +90,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskR
             data-status={task.status}
             role="status"
           >
-            {STATUS_LABEL[task.status](copy)}
+            {STATUS_LABEL[task.status](t)}
           </span>
           {!hasActivity && task.durationSeconds !== undefined && (
             <span className={SCAFFOLD_META_CLASS}> · {formatDurationSeconds(task.durationSeconds)}</span>
@@ -129,7 +130,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskR
 /** A run of delegated children, in dispatch order. A settled row keeps its place as its status changes. */
 export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: readonly WorkTaskRowModel[] }): ReactNode {
   return (
-    <ul className="grid min-w-0 gap-1" data-slot="aui_work-task-list">
+    <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1" data-slot="aui_work-task-list">
       {tasks.map(task => (
         <WorkTaskRow key={task.id} task={task} />
       ))}

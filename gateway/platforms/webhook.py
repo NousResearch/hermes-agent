@@ -52,7 +52,7 @@ from gateway.platforms.webhook_coalesce import WebhookCoalescer, validate_coales
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
-from gateway.response_filters import is_autonomous_silence_response
+from gateway.response_filters import wake_lane_delivery
 from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
 from hermes_constants import get_hermes_home
@@ -388,12 +388,18 @@ class WebhookAdapter(BasePlatformAdapter):
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Deliver the agent's response to the destination stored for its opaque ``chat_id`` —
         read with ``.get()``, never popped."""
-        # Autonomous lane (no human reader): the loose marker matcher shared with cron (marker on its own
-        # first/last line), because models add a sentence explaining why they stayed quiet, which the
-        # interactive exact-match rule would deliver.
-        if is_autonomous_silence_response(content):
-            logger.info("[webhook] Response for %s is a silence marker — not delivering", chat_id)
+        # Autonomous wake lane (no human reader): a reply is delivered only when it carries something a
+        # reader must act on. Silence is a marker (the loose matcher shared with cron, because models add
+        # a sentence explaining why they stayed quiet) or PROSE saying the same thing ("Staying quiet,
+        # nothing to report") — the prose shape has no token to match, and used to deliver verbatim.
+        # Actionable content (an approval id, a question to the reader, a needs-you/blocked/failed status)
+        # always delivers, with the marker stripped; so does a prose reply that reports an event or a
+        # number, because a sentence is weaker evidence of silence than a control token.
+        deliverable = wake_lane_delivery(content)
+        if deliverable is None:
+            logger.info("[webhook] Response for %s is silence with nothing actionable — not delivered", chat_id)
             return SendResult(success=True)
+        content = deliverable
         from gateway.platforms.webhook_delivery import retained_destination
         try:
             delivery = retained_destination(self, chat_id)

@@ -299,6 +299,214 @@ def is_autonomous_silence_response(response: Any) -> bool:
     )
 
 
+# ---------------------------------------------------------------------------
+# Wake-lane silence stated in prose
+# ---------------------------------------------------------------------------
+# A wake turn (webhook route → autonomous agent run, nobody waiting on the reply)
+# is told to answer with the silence marker when it has nothing to report. It
+# often says so in words instead — "Staying quiet — nothing new to report" — and
+# the marker check above cannot see that, because there is no marker to find: the
+# whole reply is prose. Hundreds of such announcements were delivered as
+# messages.
+#
+# The guard is mechanical and asymmetric on purpose: an announcement of silence
+# is silence ONLY when the reply holds nothing a reader must act on. Actionable
+# content always wins — an approval id, a question aimed at the reader, or a
+# stated need-you / blocked / failed status — and then any marker is stripped and
+# the reply is still delivered. Nothing actionable is ever dropped.
+_SILENCE_INTENT_RE = re.compile(
+    r"\b(?:nothing (?:new|further|else|changed|to report|to flag|to add)\b"
+    r"|no new (?:information|news|updates?|events?)\b"
+    r"|(?:stay|staying|stayed|remain|remaining|remained|keep|keeping|kept)"
+    r" (?:quiet|silent|still)\b"
+    r"|all quiet\b"
+    r"|nothing (?:for|to tell) (?:you|them)\b)",
+    re.IGNORECASE,
+)
+
+# What a reader must act on. An approval id is the load-bearing case: the only
+# thing a person can do with one is paste it back, so dropping it strands the
+# request it names. ``ap_`` is matched loosely — the id's alphabet is not ours.
+_ACTIONABLE_APPROVAL_ID_RE = re.compile(r"\bap_[0-9a-z]{4,}\b", re.IGNORECASE)
+# A question put to the reader: an interrogative, or the ask shapes a report uses
+# to hand a decision back ("your call", "let me know", "should I ...").
+_ACTIONABLE_QUESTION_RE = re.compile(
+    r"\?|\byour (?:call|decision|approval|input)\b|\blet me know\b"
+    r"|\bplease (?:confirm|approve|decide|choose|reply)\b|\breply with\b"
+    r"|\bshould i\b|\bdo you want\b|\bcan you\b|\bwhich (?:one|option)\b",
+    re.IGNORECASE,
+)
+# A stated status that means the run needs someone: it stopped, or it is blocked.
+# ``no failures`` / ``not blocked`` is the absence of that status, not the status,
+# so a negation immediately before the word disqualifies the match.
+_ACTIONABLE_STATUS_RE = re.compile(
+    r"\b(?:needs? (?:you|your)\b|your approval\b|waiting (?:on|for) you\b"
+    r"|blocked\b|blocking\b|stuck\b|failed\b|failing\b|failure\b|errored\b"
+    r"|crashed\b|refused\b|cannot proceed\b|can't proceed\b"
+    r"|could not proceed\b|timed out\b|timeout\b|denied\b)",
+    re.IGNORECASE,
+)
+# A reply that reports an EVENT is reporting something that happened — "the
+# nightly backup completed cleanly", "found an error in the parser log". That is
+# the news a subscription exists for, so prose silence never suppresses it even
+# when no number and no approval id appear. Negation is honoured for the same
+# reason as above ("no errors found" reports nothing), and the verb list is
+# deliberately short: a word this regex does not know keeps the reply suppressed,
+# which is the failure mode the guard was built for.
+_REPORTED_EVENT_RE = re.compile(
+    r"\b(?:completed|complete\b|finished|deployed|released|merged|shipped"
+    r"|created|deleted|removed|added|updated|upgraded|restarted|rotated|rebooted"
+    r"|pushed|sent|scheduled|published|reported|withdrawn|cancelled"
+    r"|opened|closed|filed|closed|reopened|escalated"
+    r"|errors?|issues?|exceptions?|traceback|warnings?|degraded"
+    r"|detected|found|spotted|fixed|resolved|passed|failed over"
+    r"|re-?ran|executed|retried|exhausted|uploaded|synced|installed|revoked|granted)",
+    re.IGNORECASE,
+)
+# A reply that carries a number is reporting a fact — "3 deals filtered, nothing
+# new to report", "memory pressure 61%". Digits are the cheapest mechanical tell,
+# and being wrong here only means a quiet tick is delivered (the status quo),
+# while being wrong the other way loses the number the reader asked for.
+_REPORTED_QUANTITY_RE = re.compile(r"\d")
+_NEGATION_BEFORE_RE = re.compile(
+    r"(?:\bno|\bnot|\bzero|\b0|\bwithout|\bnever)\W+(?:\w+\W+){0,2}$", re.IGNORECASE
+)
+
+
+def _unnegated_match(pattern: re.Pattern[str], text: str) -> bool:
+    """True when *pattern* matches *text* somewhere no negation sits right before it."""
+    return any(
+        not _NEGATION_BEFORE_RE.search(text[:match.start()]) for match in pattern.finditer(text)
+    )
+
+
+def has_actionable_content(response: Any) -> bool:
+    """True when *response* holds something a reader must act on.
+
+    Mechanical and generous by design: an approval id, a question put to the
+    reader, or an explicit needs-you / blocked / failed status. Any one of them
+    means a wake lane must deliver the reply rather than read it as silence.
+    """
+    if not isinstance(response, str) or not response.strip():
+        return False
+    return bool(
+        _ACTIONABLE_APPROVAL_ID_RE.search(response)
+        or _ACTIONABLE_QUESTION_RE.search(response)
+        or _unnegated_match(_ACTIONABLE_STATUS_RE, response)
+    )
+
+
+def announces_silence(response: Any) -> bool:
+    """True when the text of *response* itself says there is nothing to report.
+
+    The marker's meaning written in words. It is only ever half a verdict:
+    :func:`is_wake_silence_response` pairs it with :func:`has_actionable_content`,
+    so an announcement can never suppress an actionable reply.
+    """
+    return isinstance(response, str) and bool(_SILENCE_INTENT_RE.search(response))
+
+
+def carries_silence_marker(response: Any) -> bool:
+    """True when a silence marker appears in *response* anywhere but mid-sentence.
+
+    :func:`is_autonomous_silence_response` asks whether the reply IS a marker (or
+    opens, or closes, with one); this also sees a marker that trails a real message
+    on the same line, which is how a marked-but-actionable wake reply carries it.
+    A marker inside a sentence stays prose and is not counted.
+    """
+    if not isinstance(response, str) or not response.strip():
+        return False
+    if is_autonomous_silence_response(response):
+        return True
+    stripped = _strip_format_characters(response).strip()
+    if any(is_intentional_silence_response(ln) for ln in stripped.splitlines()):
+        return True
+    flat = " ".join(stripped.upper().split())
+    return any(marker in flat for marker in _BRACKETED_SILENCE_MARKERS)
+
+
+def _peel_edge_markers(text: str) -> str:
+    """Drop bracketed sentinels hugging either end of *text*, with the space they leave."""
+    changed = True
+    while changed:
+        changed = False
+        text = text.strip()
+        for marker in _BRACKETED_SILENCE_MARKERS:
+            if text.startswith(marker):
+                text, changed = text[len(marker):], True
+            elif text.endswith(marker):
+                text, changed = text[: -len(marker)], True
+    return text.strip()
+
+
+def strip_silence_markers(response: Any) -> Any:
+    """*response* without the silence markers it carries; other words untouched.
+
+    Used when a reply is marked silent but carries something actionable: the
+    marker is a control token for the lane, never for the reader, so it goes and
+    the rest of the reply is delivered. Only a marker that OWNS its line is
+    dropped, and a bracketed sentinel is peeled only from an edge of the text: a
+    marker inside a sentence is prose (``Expected [SILENT] but found an error``),
+    and cutting it out of the middle would edit the sentence the reader needs.
+    """
+    if not isinstance(response, str) or not response.strip():
+        return response
+    lines = [ln for ln in response.splitlines() if not is_intentional_silence_response(ln.strip())]
+    text = re.sub(r"\n{3,}", "\n\n", _peel_edge_markers("\n".join(lines))).strip()
+    return text or response
+
+
+def reports_an_event(response: Any) -> bool:
+    """True when *response* reports something that happened, or a number.
+
+    The second half of "never suppress what the subscription exists for". A wake
+    reply that mentions a completed backup, a found error, a merged PR or a count
+    is news even with no approval id, no question and no failing status; prose
+    silence must not eat it. Negation is honoured — ``no errors found`` reports
+    nothing.
+    """
+    if not isinstance(response, str) or not response.strip():
+        return False
+    return bool(
+        _REPORTED_QUANTITY_RE.search(response) or _unnegated_match(_REPORTED_EVENT_RE, response)
+    )
+
+
+def is_wake_silence_response(response: Any) -> bool:
+    """Whether a wake-lane reply is silence and must not be delivered.
+
+    Two shapes, and they are graded because their evidence is not equal.
+
+    A **marker** is the agent declaring the turn silent, with the prompt asking for
+    exactly that; only something a reader must act on overrides it. **Prose that
+    announces silence** is a weaker signal — a sentence, not a control token — so
+    it also yields to a report of anything that happened or any number, which
+    would otherwise let "nothing new, but I merged the PR" vanish.
+    """
+    if not isinstance(response, str) or not response.strip():
+        return False
+    if has_actionable_content(response):
+        return False
+    if is_autonomous_silence_response(response):
+        return True
+    return announces_silence(response) and not reports_an_event(response)
+
+
+def wake_lane_delivery(response: Any) -> Optional[Any]:
+    """The text to deliver for *response* on the wake lane, or ``None`` for silence.
+
+    The one seam the webhook adapter calls, so the two halves of the guard cannot
+    drift: a reply that is silence is dropped, a reply that is marked silent while
+    carrying actionable content is delivered with the marker stripped, and a reply
+    that carries no marker at all is returned untouched.
+    """
+    if not isinstance(response, str):
+        return response
+    if is_wake_silence_response(response):
+        return None
+    return strip_silence_markers(response) if carries_silence_marker(response) else response
+
+
 def is_intentional_silence_agent_result(agent_result: dict | None, response: Any) -> bool:
     """Silence markers suppress delivery only for successful agent turns.
 

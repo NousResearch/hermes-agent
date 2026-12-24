@@ -31,7 +31,7 @@ A useful shorthand:
 
 ## "Why did it forget what I just said?"
 
-Memory (MEMORY.md and USER.md) is injected into the system prompt as a **frozen snapshot** captured once at session start — when the agent saves something mid-session, the change is persisted to disk immediately but won't appear in the system prompt until the next session starts. This is intentional: it preserves the LLM's prefix cache for performance, and tool responses always show the live state, so nothing is lost — start a new session and the updated memory is there. Full details in [How Memory Appears in the System Prompt](./features/memory.md#how-memory-appears-in-the-system-prompt).
+Memory (MEMORY.md and USER.md) is injected into the system prompt as a **frozen snapshot** captured once at session start — when the agent saves something mid-session, the change is persisted to disk immediately but won't appear in the running prompt until the next prompt rebuild (a context-compression boundary, `hermes sessions refresh-prompts`, or a new session). This is intentional: it preserves the LLM's prefix cache for performance, and tool responses always show the live state, so nothing is lost — the updated memory is in the prompt at the next rebuild, and immediately in a new session. Full details in [How Memory Appears in the System Prompt](./features/memory.md#how-memory-appears-in-the-system-prompt).
 
 ## Common Mix-Ups
 

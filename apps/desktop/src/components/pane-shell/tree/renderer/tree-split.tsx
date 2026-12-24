@@ -39,6 +39,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
+import { PaneVisibleContext, usePaneVisible } from '../../pane-visibility'
 import type { LayoutNode, SplitNode } from '../model'
 import { allPaneIds } from '../model'
 import {
@@ -138,6 +139,7 @@ export function TreeSplit({
   rightEdge?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const parentVisible = usePaneVisible()
   const panes = useContributions('panes')
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
@@ -976,15 +978,17 @@ export function TreeSplit({
               />
             )}
             {!narrowCollapsed && (
-              <TreeNode
-                leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
-                node={child}
-                parentAxis={axis}
-                railSide={horizontal && minimized ? railSideFor(i) : undefined}
-                rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
-                rootRow={rootRow || childRootRow(child)}
-                topEdge={trackTop}
-              />
+              <PaneVisibleContext.Provider value={parentVisible && !collapsed}>
+                <TreeNode
+                  leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
+                  node={child}
+                  parentAxis={axis}
+                  railSide={horizontal && minimized ? railSideFor(i) : undefined}
+                  rightEdge={rightEdge && (!horizontal || i === visibleOrder[visibleOrder.length - 1])}
+                  rootRow={rootRow || childRootRow(child)}
+                  topEdge={trackTop}
+                />
+              </PaneVisibleContext.Provider>
             )}
           </div>
         )

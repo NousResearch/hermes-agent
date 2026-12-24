@@ -894,10 +894,15 @@ class AuthorityConnection:
             # this reply is the only place a viewer reads the model and effort its next turn runs.
             from gateway.session_local import local_session_info
             try:
-                return await to_thread(local_session_info, self.authority, ref)
+                info = await to_thread(local_session_info, self.authority, ref)
             except Exception:  # health: allow BLE001 -- a display read never fails the open
                 logger.warning('messaging session info unavailable on resume', exc_info=True)
-                return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+                info = {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            # Non-local resume carries no system_prompt; force the next settled session.info to include it.
+            with live.event_stream.lock:
+                live.event_stream.last_settled_prompt_digest = None
+                live.event_stream.prompt_digest_generation += 1
+            return info
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:

@@ -395,7 +395,22 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume:
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())
     if usage is not None:
         info['usage'] = usage
-    return {**inventory, **info}
+    result = {**inventory, **info}
+    # After reading, if this snapshot did not deliver the live stream's current settled prompt
+    # (evicted agent, empty prompt mid-refresh, or prompt changed concurrently), force the next
+    # accepted settled ``session.info`` to include ``system_prompt``.
+    snap_prompt = result.get('system_prompt')
+    stream = live.event_stream
+    with stream.lock:
+        if not isinstance(snap_prompt, str) or not snap_prompt:
+            stream.last_settled_prompt_digest = None
+            stream.prompt_digest_generation += 1
+        elif stream.last_settled_prompt_digest is not None:
+            snap_digest = hashlib.blake2b(snap_prompt.encode('utf-8', errors='surrogatepass'), digest_size=16).digest()
+            if snap_digest != stream.last_settled_prompt_digest:
+                stream.last_settled_prompt_digest = None
+                stream.prompt_digest_generation += 1
+    return result
 
 
 def agent_inventory(agent) -> dict:
@@ -465,12 +480,17 @@ def publish_settled_info(turn, agent) -> None:
         # on ``one_turn`` (which evicts the cached agent) or non-string prompt values, and only
         # latch the digest when ``_publish_execution`` actually accepts the frame.
         next_digest: bytes | None = None
+        digest_gen = 0
         if stream is not None:
             sp = info.get("system_prompt")
-            if not one_turn and isinstance(sp, str):
+            if not one_turn and isinstance(sp, str) and sp:
                 next_digest = hashlib.blake2b(sp.encode("utf-8", errors="surrogatepass"), digest_size=16).digest()
-                if stream.last_settled_prompt_digest == next_digest:
+            with stream.lock:
+                digest_gen = stream.prompt_digest_generation
+                if next_digest is not None and stream.last_settled_prompt_digest == next_digest:
                     info.pop("system_prompt", None)
         published = turn._publish_execution("session.info", info)
         if stream is not None and published is not False:
-            stream.last_settled_prompt_digest = next_digest
+            with stream.lock:
+                if stream.prompt_digest_generation == digest_gen:
+                    stream.last_settled_prompt_digest = next_digest

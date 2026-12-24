@@ -74,6 +74,7 @@ class SessionEvents:
         self.sequence = 0
         # Digest of the last ``session.info`` ``system_prompt`` published on this live stream.
         self.last_settled_prompt_digest: bytes | None = None
+        self.prompt_digest_generation: int = 0
         # The seq of the newest frame that can change a transcript snapshot (``durable_watermark``),
         # and the newest frame that can change handle/pending/prompt state (``state_watermark``).
         self.durable_sequence = 0

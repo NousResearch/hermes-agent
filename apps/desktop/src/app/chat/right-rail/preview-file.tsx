@@ -62,6 +62,7 @@ import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
+import { usePreviewSelectAll } from './preview-select-all'
 import { ReportExportMenu } from './report-export-menu'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
@@ -499,6 +500,7 @@ const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePr
 
 export function MarkdownPreview({ filePath, text }: { filePath?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
+  const selectAllProps = usePreviewSelectAll()
 
   return (
     <PreviewNoteContext.Provider value={filePath}>
@@ -506,6 +508,7 @@ export function MarkdownPreview({ filePath, text }: { filePath?: string; text: s
         className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
         data-preview-markdown=""
         data-selectable-text="true"
+        {...selectAllProps}
       >
         <Streamdown
           components={MARKDOWN_COMPONENTS}
@@ -629,6 +632,7 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
  *  content has no path to reference lines against). */
 export function SourceView({ filePath, language, text }: { filePath?: string; language: string; text: string }) {
   const { t } = useI18n()
+  const selectAllProps = usePreviewSelectAll(text)
   const chunks = useMemo(() => chunkTextLines(text, SOURCE_CHUNK_LINES), [text])
   const lastChunk = chunks.at(-1)
   const totalLines = lastChunk ? lastChunk.start + lastChunk.lines.length : 0
@@ -709,7 +713,7 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
   }, [filePath, selection])
 
   return (
-    <div className="h-full overflow-auto" onScroll={onScroll} ref={scrollerRef}>
+    <div className="h-full overflow-auto" onScroll={onScroll} ref={scrollerRef} {...selectAllProps}>
       <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)] font-mono text-[0.7rem] leading-relaxed">
         {beforeRows > 0 && <div aria-hidden className="col-span-2" style={{ height: beforeRows * SOURCE_LINE_PX }} />}
         {visibleChunks.map(chunk => (

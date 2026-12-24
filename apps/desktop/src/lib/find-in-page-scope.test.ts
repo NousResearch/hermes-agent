@@ -7,7 +7,7 @@
  * end behavior (open / setFindQuery / step) is covered by find-bar.test.tsx.
  */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   captureFindScope,
@@ -16,6 +16,7 @@ import {
   releaseFindScope,
   resolveCurrentFindScope
 } from './find-in-page-scope'
+import { registerFindVirtualSource } from './find-virtual-source'
 
 function plantSurface(id: string, html: string, hidden = false): HTMLElement {
   const root = document.createElement('div')
@@ -129,8 +130,63 @@ describe('resolveCurrentFindScope — focused file preview (#174650)', () => {
     second.textContent = 'needle'
     zone.appendChild(second)
 
-    expect(currentFindScope({ activeGroupId: 'side' })).toBe(second)
+    expect(currentFindScope()).toBe(second)
     expect(second.hasAttribute('data-find-root')).toBe(true)
+  })
+
+  it('stays on the preview while it reloads instead of jumping to the chat', () => {
+    const chat = plantSurface('chat', '<p>needle in chat</p>')
+    const first = plantPreview('side', '<p>needle</p>')
+
+    expect(captureFindScope({ activeGroupId: 'side' })).toBe(first)
+
+    // A file re-read swaps the content root for the loader.
+    const zone = first.parentElement!
+    first.remove()
+
+    expect(currentFindScope()).toBeNull()
+    expect(chat.hasAttribute('data-find-root')).toBe(false)
+
+    // The re-read lands: the scope follows the preview in the same zone.
+    const reloaded = document.createElement('div')
+    reloaded.setAttribute('data-find-scope', 'preview')
+    reloaded.innerHTML = '<p>needle</p>'
+    zone.appendChild(reloaded)
+
+    expect(currentFindScope()).toBe(reloaded)
+    expect(performScopedFind(reloaded, 'needle', { forward: true, findNext: false }).count).toBe(1)
+    expect(chat.querySelector('mark')).toBeNull()
+  })
+
+  it('does not adopt a preview from another zone after the captured one unmounts', () => {
+    plantSurface('chat', 'needle')
+    const first = plantPreview('side', '<p>needle</p>')
+    const other = plantPreview('elsewhere', '<p>needle</p>')
+
+    captureFindScope({ activeGroupId: 'side' })
+    first.remove()
+
+    expect(currentFindScope()).toBeNull()
+    expect(other.hasAttribute('data-find-root')).toBe(false)
+  })
+
+  it('finds a kept-alive preview body hosted outside its zone element', () => {
+    plantSurface('chat', 'needle')
+    // The zone element only holds the slot + the mode switcher; the kept body
+    // renders in a [data-pane-host] that repeats the zone's group id.
+    const zone = document.createElement('div')
+    zone.setAttribute('data-tree-group', 'side')
+    zone.innerHTML = '<div role="tablist"><button>Source</button></div><div data-pane-slot=""></div>'
+    const host = document.createElement('div')
+    host.setAttribute('data-pane-host', 'preview-pane')
+    host.setAttribute('data-tree-group', 'side')
+    host.innerHTML = '<div data-find-scope="preview" tabindex="-1"><p>needle</p></div>'
+    document.body.append(zone, host)
+
+    // Focus on the Source button sits outside the marked content.
+    zone.querySelector('button')!.focus()
+
+    expect(resolveCurrentFindScope({ activeGroupId: 'side' })).toBe(host.querySelector('[data-find-scope]'))
   })
 })
 
@@ -323,6 +379,175 @@ describe('performScopedFind', () => {
     expect(surface.querySelectorAll('mark.find-hit').length).toBe(3)
   })
 })
+
+describe('performScopedFind — matches across highlighted tokens', () => {
+  it('matches a phrase split across syntax-token spans and activates every piece', () => {
+    const surface = plantSurface(
+      'surface',
+      '<pre><code><span class="line"><span style="color:red">const</span><span> </span><span style="color:blue">value</span> = 1</span>\n' +
+        '<span class="line"><span>const</span> other</span></code></pre>'
+    )
+
+    const result = performScopedFind(surface, 'const value', { forward: true, findNext: false })
+
+    expect(result).toEqual({ count: 1, activeOrdinal: 1 })
+    const marks = [...surface.querySelectorAll('mark.find-hit')]
+    expect(marks.map(mark => mark.textContent)).toEqual(['const', ' ', 'value'])
+    expect(marks.every(mark => mark.hasAttribute('data-find-active'))).toBe(true)
+    expect(marks.filter(mark => mark.hasAttribute('data-find-cont'))).toHaveLength(2)
+
+    releaseFindScope()
+    surface.setAttribute('data-find-root', '')
+    releaseFindScope()
+    expect(surface.querySelector('mark')).toBeNull()
+    expect(surface.textContent).toContain('const value = 1')
+  })
+
+  it('steps between cross-token hits as single matches', () => {
+    const surface = plantSurface('surface', '<p><b>ne</b>edle</p><p>nee<i>dle</i></p><p>needle</p>')
+
+    expect(performScopedFind(surface, 'needle', { forward: true, findNext: false })).toEqual({
+      count: 3,
+      activeOrdinal: 1
+    })
+    expect(performScopedFind(surface, 'needle', { forward: true, findNext: true })).toEqual({
+      count: 3,
+      activeOrdinal: 2
+    })
+    const active = [...surface.querySelectorAll('mark[data-find-active]')].map(mark => mark.textContent)
+    expect(active).toEqual(['nee', 'dle'])
+    expect(performScopedFind(surface, 'needle', { forward: false, findNext: true })).toEqual({
+      count: 3,
+      activeOrdinal: 1
+    })
+  })
+
+  it('never joins text across blocks or diff rows', () => {
+    const surface = plantSurface(
+      'surface',
+      '<p>foo</p><p>bar</p><span data-find-row="0">foo</span><span data-find-row="1">bar</span>foo<br>bar'
+    )
+
+    expect(performScopedFind(surface, 'foobar', { forward: true, findNext: false }).count).toBe(0)
+  })
+})
+
+describe('performScopedFind — windowed views', () => {
+  /** A minimal windowed view: backing rows, only `[start, start+size)` mounted
+   *  as token-split diff rows, and a revealRow that moves the window. */
+  function plantWindowedView(rows: string[], size = 10) {
+    const scope = document.createElement('div')
+    scope.setAttribute('data-find-scope', 'preview')
+    const scroller = document.createElement('div')
+    const gutter = document.createElement('div')
+    const body = document.createElement('div')
+    scroller.append(gutter, body)
+    scope.appendChild(scroller)
+    document.body.appendChild(scope)
+
+    const mount = (start: number) => {
+      gutter.innerHTML = ''
+      body.innerHTML = ''
+
+      for (let row = start; row < Math.min(rows.length, start + size); row++) {
+        const number = document.createElement('div')
+        number.textContent = String(row + 1)
+        gutter.appendChild(number)
+
+        const line = document.createElement('span')
+        line.setAttribute('data-find-row', String(row))
+        // Split every word into its own token span, like a highlighter.
+        for (const token of rows[row]!.split(/(\s+)/)) {
+          const span = document.createElement('span')
+          span.textContent = token
+          line.appendChild(span)
+        }
+        body.appendChild(line)
+      }
+    }
+
+    mount(0)
+    const reveal = vi.fn((row: number) => mount(Math.max(0, row - 2)))
+    registerFindVirtualSource(scroller, { revealRow: reveal, rows })
+
+    return { body, gutter, reveal, scope }
+  }
+
+  it('counts and reaches matches on rows that are not mounted', () => {
+    const rows = Array.from({ length: 2000 }, (_, i) => `line ${i}`)
+    rows[3] = 'const value here'
+    rows[1800] = 'const value there and const value again'
+    const { body, reveal, scope } = plantWindowedView(rows)
+
+    expect(performScopedFind(scope, 'const value', { forward: true, findNext: false })).toEqual({
+      count: 3,
+      activeOrdinal: 1
+    })
+    expect(reveal).toHaveBeenLastCalledWith(3)
+
+    expect(performScopedFind(scope, 'const value', { forward: true, findNext: true })).toEqual({
+      count: 3,
+      activeOrdinal: 2
+    })
+    expect(reveal).toHaveBeenLastCalledWith(1800)
+    const active = [...body.querySelectorAll('mark[data-find-active]')]
+    expect(active.map(mark => mark.textContent).join('')).toBe('const value')
+    expect(active[0]!.closest('[data-find-row]')!.getAttribute('data-find-row')).toBe('1800')
+    // The FIRST occurrence on that row is the active one.
+    const rowMarks = markTexts(body.querySelector('[data-find-row="1800"]')!)
+    expect(rowMarks).toEqual(['const', ' ', 'value', 'const', ' ', 'value'])
+    expect(body.querySelector('[data-find-row="1800"] mark')!.hasAttribute('data-find-active')).toBe(true)
+
+    expect(performScopedFind(scope, 'const value', { forward: true, findNext: true }).activeOrdinal).toBe(3)
+    // The SECOND occurrence on row 1800 is now the active one.
+    const row1800 = [...body.querySelectorAll('[data-find-row="1800"] mark')]
+    expect(row1800.map(mark => mark.hasAttribute('data-find-active'))).toEqual([false, false, false, true, true, true])
+
+    // Wraps to the first match, back near the top.
+    expect(performScopedFind(scope, 'const value', { forward: true, findNext: true }).activeOrdinal).toBe(1)
+    expect(reveal).toHaveBeenLastCalledWith(3)
+
+    // Backwards from the first wraps to the last.
+    expect(performScopedFind(scope, 'const value', { forward: false, findNext: true }).activeOrdinal).toBe(3)
+  })
+
+  it('never highlights the line-number gutter', () => {
+    const rows = Array.from({ length: 30 }, (_, i) => `row ${i}`)
+    const { gutter, scope } = plantWindowedView(rows)
+
+    expect(performScopedFind(scope, '1', { forward: true, findNext: false }).count).toBe(
+      rows.join('').split('1').length - 1
+    )
+    expect(gutter.querySelector('mark')).toBeNull()
+  })
+
+  it('maps a chunk of newline-separated rows back to the right row', () => {
+    const rows = ['alpha', 'beta needle', 'gamma', 'needle delta']
+    const scope = document.createElement('div')
+    scope.setAttribute('data-find-scope', 'preview')
+    const scroller = document.createElement('div')
+    scroller.innerHTML =
+      '<div data-find-row-start="0"><pre><code>' +
+      rows
+        .map(row => `<span class="line"><span>${row.replace(' ', '</span><span> </span><span>')}</span></span>`)
+        .join('\n') +
+      '</code></pre></div>'
+    scope.appendChild(scroller)
+    document.body.appendChild(scope)
+    registerFindVirtualSource(scroller, { revealRow: () => {}, rows })
+
+    performScopedFind(scope, 'needle', { forward: true, findNext: false })
+    expect(performScopedFind(scope, 'needle', { forward: true, findNext: true })).toEqual({
+      count: 2,
+      activeOrdinal: 2
+    })
+    expect(scroller.querySelector('mark[data-find-active]')!.closest('.line')!.textContent).toBe('needle delta')
+  })
+})
+
+function markTexts(root: Element): string[] {
+  return [...root.querySelectorAll('mark.find-hit')].map(mark => mark.textContent)
+}
 
 describe('scope lifecycle', () => {
   it('releaseFindScope unwraps every highlight and clears the scope marker', () => {

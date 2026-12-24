@@ -69,6 +69,9 @@ test('a background chat stays Working through tool events after reconnect and go
       })
       await expect.poll(() => currentSessionId(page)).toBe('')
       await expect(row).toBeVisible()
+      // A window that saw no event of the turn before the drop does not follow it after.
+      const events = () => ws.events.filter(event => event.sessionId === id).map(event => event.type)
+      await expect.poll(events).toContain('message.start')
       const recovered = watchRecovery(page, id)
       expect(proxy.dropAll()).toBeGreaterThan(0)
       await expect.poll(recovered).toBe(true)
@@ -91,7 +94,6 @@ test('a background chat stays Working through tool events after reconnect and go
       }, marker)
       tool.open()
       await provider.streamStarted(marker, 1)
-      const events = () => ws.events.filter(event => event.sessionId === id).map(event => event.type)
       await expect.poll(events).toContain('tool.complete')
       expect(events()).toContain('tool.start')
       expect(events()).not.toContain('message.complete')

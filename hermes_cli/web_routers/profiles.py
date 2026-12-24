@@ -11,6 +11,7 @@ so a test's ``monkeypatch.setattr(<owning module>, "_helper", ...)`` keeps worki
 
 import asyncio
 import contextlib
+import contextvars
 import copy
 import functools
 from hermes_cli.web_read_coalescing import coalesced_read
@@ -264,6 +265,9 @@ _SIDEBAR_CACHE_MAX_ENTRIES = 32
 _SIDEBAR_PROFILE_CACHE_MAX_ENTRIES = 512
 _SIDEBAR_PROFILE_CACHE = OrderedDict()
 _SIDEBAR_PROFILE_CACHE_LOCK = threading.Lock()
+_SIDEBAR_SLICE_EXPIRIES: contextvars.ContextVar[Optional[list[float]]] = contextvars.ContextVar(
+    "sidebar_slice_expiries", default=None
+)
 
 
 def _stat_fingerprint(path: Path):
@@ -390,6 +394,9 @@ def _sidebar_profile_cache_get(key):
             _SIDEBAR_PROFILE_CACHE.pop(key, None)
             return None
         _SIDEBAR_PROFILE_CACHE.move_to_end(key)
+        expiries = _SIDEBAR_SLICE_EXPIRIES.get()
+        if expires_at is not None and expiries is not None:
+            expiries.append(expires_at)
         return copy.deepcopy(value)
 
 
@@ -542,23 +549,34 @@ def _sidebar_singleflight_cache(
             entry = _lookup_entry(key, current_fp, evict_mismatch=True)
             if entry is not None:
                 return entry.payload, (_encoded(entry, encode_fn) if encode_fn else None), True
-            result = func(*args, **kwargs)
+            slice_expiries: list[float] = []
+            expiry_token = _SIDEBAR_SLICE_EXPIRIES.set(slice_expiries)
+            try:
+                result = func(*args, **kwargs)
+            finally:
+                _SIDEBAR_SLICE_EXPIRIES.reset(expiry_token)
             # A 200 carrying errors[] is a FAILED profile scan, not a successful empty page.
             # Caching it would hold the empty recents in front of a store that has already
             # recovered, for the whole TTL.
             if isinstance(result, dict) and result.get("errors"):
                 return result, None, False
+            now = time.monotonic()
+            # Cap the aggregate entry's lifetime at the earliest reused per-profile slice expiry
+            # so a staggered all-profiles request cannot outlive a slice cached earlier.
+            expires_at = min([now + ttl, *slice_expiries])
             if encode_fn is not None:
                 encoded_ref = encode_fn(result)
                 # ``result`` is never returned directly from ``response()``; ``wrapped()`` copies on hit.
-                _store_entry(key, _SingleflightCacheEntry(time.monotonic() + ttl, result, current_fp, encoded_ref))
+                if expires_at > now:
+                    _store_entry(key, _SingleflightCacheEntry(expires_at, result, current_fp, encoded_ref))
                 return result, encoded_ref, False
             try:
                 snapshot = copy.deepcopy(result)
             except Exception:  # health: allow BLE001 -- moved from wrapped(): log and return uncached on deepcopy error
                 _log.exception("sidebar response could not be cached")
                 return result, None, False
-            _store_entry(key, _SingleflightCacheEntry(time.monotonic() + ttl, snapshot, current_fp))
+            if expires_at > now:
+                _store_entry(key, _SingleflightCacheEntry(expires_at, snapshot, current_fp))
             return result, None, False
 
     @functools.wraps(func)

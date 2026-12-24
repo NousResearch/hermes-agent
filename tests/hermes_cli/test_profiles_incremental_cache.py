@@ -478,6 +478,38 @@ def test_projects_tree_expires_deleted_workspace_after_ttl(env, monkeypatch):
     assert r2.headers["etag"] != etag1
 
 
+def test_projects_tree_all_profiles_caps_expiry_at_earliest_reused_slice(env, monkeypatch):
+    """Warm single profile at 0 s, delete dir, fetch all profiles at 4 s -> expires before 6 s."""
+    from hermes_cli.web_routers import profiles as profiles_routes
+
+    now = [1500.0]
+    monkeypatch.setattr(profiles_routes.time, "monotonic", lambda: now[0])
+
+    repo = env["tmp"] / "staggered"
+    (repo / ".git").mkdir(parents=True)
+    _seed(env["default"], "s-chat", cwd=repo)
+
+    # Prime projects.db on disk, then reset clock to 0 s for the staggered sequence.
+    env["client"].get("/api/profiles/projects/tree?profile=default")
+    now[0] = 1600.0
+    r0 = env["client"].get("/api/profiles/projects/tree?profile=default")
+    assert r0.status_code == 200
+    assert "staggered" in {p["label"] for p in r0.json()["projects"]}
+
+    shutil.rmtree(repo)
+    now[0] = 1604.0  # slice cached at 0 s (expires at 5 s) is reused inside the all-profiles response
+    r4 = env["client"].get("/api/profiles/projects/tree")
+    assert r4.status_code == 200
+    etag4 = r4.headers["etag"]
+    assert "staggered" in {p["label"] for p in r4.json()["projects"]}
+
+    now[0] = 1606.0  # past the 5 s slice expiry; aggregate entry must not serve stale 304/200
+    r6 = env["client"].get("/api/profiles/projects/tree", headers={"If-None-Match": etag4})
+    assert r6.status_code == 200
+    assert "staggered" not in {p["label"] for p in r6.json()["projects"]}
+    assert r6.headers["etag"] != etag4
+
+
 def test_profiles_sessions_picks_up_show_subagents_env_change_after_ttl(env, monkeypatch):
     from hermes_cli.web_routers import profiles as profiles_routes
 

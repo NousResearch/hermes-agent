@@ -37,10 +37,14 @@ def _expand_env_ref(value: str) -> str:
 
     ``gateway.config_loader`` already expands user YAML, but a caller that builds
     ``GatewayConfig`` directly (tests, embedded hosts, a platform plugin row applied before
-    the loader) would otherwise hand ``PlatformConfig.token`` a literal placeholder — and the
-    precedence rule below would then treat that literal as a real token.
+    the loader) passes the literal placeholder through.
+
+    An unresolved ref stays verbatim, matching ``hermes_cli.config._env_expand_match``: the
+    env row must not fill an empty expansion with the ambient token, or a profile that pins
+    ``${TELEGRAM_BOT_TOKEN_FITNESS}`` with that var unset would silently connect as whichever
+    profile exported ``TELEGRAM_BOT_TOKEN``. A literal placeholder fails loudly instead.
     """
-    return _ENV_REF_RE.sub(lambda m: getenv(m.group(1), "") or "", value)
+    return _ENV_REF_RE.sub(lambda m: getenv(m.group(1), "") or m.group(0), value)
 
 
 def csv_list(value: str) -> list:

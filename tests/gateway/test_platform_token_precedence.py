@@ -10,7 +10,7 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.config_env import _apply_env_overrides
 
 
-def _telegram_token(config: GatewayConfig) -> str:
+def _telegram_token(config: GatewayConfig) -> str | None:
     return config.platforms[Platform.TELEGRAM].token
 
 
@@ -31,6 +31,16 @@ def test_env_ref_config_token_is_expanded_and_wins_over_env(monkeypatch):
     })
     _apply_env_overrides(config)
     assert _telegram_token(config) == "222:fitness-bot"
+
+
+def test_unset_env_ref_stays_literal_and_does_not_borrow_ambient_token(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "111:main-bot")
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN_FITNESS", raising=False)
+    config = GatewayConfig(platforms={
+        Platform.TELEGRAM: PlatformConfig(enabled=True, token="${TELEGRAM_BOT_TOKEN_FITNESS}"),
+    })
+    _apply_env_overrides(config)
+    assert _telegram_token(config) == "${TELEGRAM_BOT_TOKEN_FITNESS}"
 
 
 def test_env_token_used_when_config_has_none(monkeypatch):

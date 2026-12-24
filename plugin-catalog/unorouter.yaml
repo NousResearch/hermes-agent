@@ -1,0 +1,28 @@
+name: unorouter
+repo: https://github.com/unorouter/hermes-provider-unorouter
+sha: "fba330c354ce72257a6fcd43dc54db2eef707fd5"
+subdir: unorouter
+title: UnoRouter
+description: >-
+  UnoRouter as a Hermes model provider (`--provider unorouter`, alias `uno`, or UnoRouter in
+  `hermes model`), an OpenAI-compatible gateway with prepaid and free models. The picker lists
+  models with tool calling and at least 64,000 tokens of context, Hermes gets each model's real
+  context window, and `/reasoning` is sent as `reasoning_effort` only to models that support it.
+  Disclosure: prompts and tool results go to https://api.unorouter.com/v1 (or UNOROUTER_BASE_URL)
+  through Hermes' own client with UNOROUTER_API_KEY, which Hermes reads, and from there to
+  third-party model providers. The plugin fetches the public model list from
+  https://api.unorouter.com/api/pricing without credentials, once per process, sometimes on a
+  short-lived background thread. Requests carry `X-Title: Hermes Agent`. No telemetry, file access,
+  commands or dependencies. Submitted by UnoRouter, the operator of the service.
+maintainer: unorouter
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/unorouter/hermes-provider-unorouter#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - UNOROUTER_API_KEY

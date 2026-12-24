@@ -591,7 +591,7 @@ def schedule_key(schedule: Any) -> tuple:
     """What a schedule means, not how it reads: "every 1d" equals "every 24h"."""
     schedule = schedule if isinstance(schedule, dict) else {}
     run_at = cron_jobs._parse_aware(schedule["run_at"]) if schedule.get("run_at") else None
-    return (schedule.get("kind"), schedule.get("minutes"), schedule.get("expr"),
+    return (schedule.get("kind"), schedule.get("minutes"), schedule.get("expr"), schedule.get("away_minutes"),
             run_at.timestamp() if run_at is not None else None)
 
 

@@ -4,6 +4,8 @@ from types import SimpleNamespace
 
 from cron import jobs, return_trigger
 from gateway.session_presence import ClientPresence
+from hermes_cli.cron import _cron_doctor_issues_for_job
+from tools.cronjob_consent import schedule_key
 
 
 def _runner_with(*presences):
@@ -19,6 +21,9 @@ def test_a_return_schedule_never_comes_due_on_the_clock_and_round_trips(tmp_path
         assert job["next_run_at"] is None and jobs.get_due_jobs() == []
         # An editor that saves the shown text back keeps the same schedule.
         assert jobs.parse_schedule(job["schedule"]["display"]) == job["schedule"]
+        # Another away time is a real edit, not the same schedule re-sent, and waiting is no doctor issue.
+        assert schedule_key(jobs.parse_schedule("on return after 30m")) != schedule_key(job["schedule"])
+        assert _cron_doctor_issues_for_job(job) == []
 
 
 def test_a_reported_return_queues_each_runnable_return_job_once_even_across_a_failed_pass(tmp_path, monkeypatch):

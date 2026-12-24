@@ -172,24 +172,46 @@ def authorize_local_source(runner, source):
     return adapter.authorize_source(source)
 
 
-def refuse_unless_local_command(runner, source, *, read=False, command=''):
+def _nonlocal_owner_detail(source, shown):
+    """Where a refused write actually runs: a messaging chat, or a non-chat session."""
+    from gateway.session_route_recovery import _messaging_platform
+    platform = getattr(getattr(source, 'platform', None), 'value', None)
+    if platform and _messaging_platform(platform) is not None:
+        where = f'the {platform} chat that owns this session'
+    elif platform:
+        where = f'the {platform} session'
+    else:
+        where = 'the session that owns this conversation'
+    return f'{shown} runs in {where}, not from this viewer'
+
+
+def refuse_unless_local_command(runner, source, *, read=False, command='', label=None):
     """Admit a local session, a reviewed read on a nonlocal route, or raise.
 
     ``authorize_local_source`` answers True for this runtime's local sessions, False for a
     LOCAL source naming a profile this runtime does not serve, and None for messaging and
-    other nonlocal routes. A viewer already authorized for the session may run a reviewed
-    read on a nonlocal route; writes stay in the chat that owns it.
+    other nonlocal routes. A missing source, or a LOCAL source on a runtime with no
+    authorities, fails closed even for a read. A viewer already authorized for the session
+    may run a reviewed read on a nonlocal route; writes stay with the owner.
     """
     verdict = authorize_local_source(runner, source)
-    if verdict is True or (verdict is None and read):
+    if verdict is True:
         return
-    if verdict is False:
+    if (verdict is False or source is None
+            or getattr(source, 'platform', None) == Platform.LOCAL):
         raise AuthorityRefusal('permission_denied')
-    platform = getattr(getattr(source, 'platform', None), 'value', None) or 'messaging'
-    label = f'/{command}' if command else 'This command'
+    if read:
+        return
+    if label:
+        shown = label
+    elif command:
+        head = command.split()[0]
+        shown = command if head.startswith('/') or '.' in head else f'/{command}'
+    else:
+        shown = 'This command'
     raise AuthorityRefusal(
         'unsupported_command', field='session_source',
-        detail=f'{label} runs in the {platform} chat that owns this session, not from this viewer')
+        detail=_nonlocal_owner_detail(source, shown))
 
 
 def _bypass_policy(params, *, private_secrets, client_local=False):

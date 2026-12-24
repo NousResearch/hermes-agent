@@ -464,6 +464,39 @@ def _refuse_unsupported(connection, ref, verdict, canonical, arg, definition):
             f'{canonical} {_first_word(arg)}') or refusal_hint(canonical, definition))
 
 
+def _read_command_write_form(canonical, arg, verdict):
+    """A write subcommand of a command whose bare form is a reviewed read (``/usage reset``)."""
+    return verdict == 'refused' and canonical in _READ_COMMANDS and bool(arg.strip())
+
+
+def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
+    """Authorize the session source, then refuse unsupported or nonlocal writes.
+
+    Wrong-profile LOCAL fails closed first. History mounts stay read-only. Globally refused
+    and unknown commands keep their own hints. A real write on a messaging-owned session
+    names the owning chat, including the subcommand (``/usage reset``).
+    """
+    from gateway.config import Platform
+    from gateway.session_history_mount import is_history_mount, read_only
+    from gateway.session_local import authorize_local_source, refuse_unless_local_command
+    local = authorize_local_source(connection.authority.runner, live.source)
+    if local is False:
+        raise AuthorityRefusal('permission_denied')
+    if is_history_mount(live):
+        raise read_only()  # no policy or agent to run even a read command against
+    if live.source is None or (live.source.platform == Platform.LOCAL and local is not True):
+        raise AuthorityRefusal('permission_denied')
+    write_form = _read_command_write_form(canonical, arg, verdict)
+    if local is True or (verdict == 'refused' and not write_form):
+        _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+        if local is True:
+            return
+    if local is None and verdict != 'read' and (
+            write_form or verdict == 'control' or definition is not None or runner_command is not None):
+        typed = canonical + (' ' + arg.strip() if arg.strip() else '')
+        refuse_unless_local_command(connection.authority.runner, live.source, command=typed)
+
+
 def _notice_only(name):
     """The rename line for a retired name (no quick alias may claim it), else None."""
     from hermes_cli.commands import retired_command_notice
@@ -545,15 +578,7 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
     live = authority.sessions[ref.session_id]
-    from gateway.session_history_mount import is_history_mount, read_only
-    if is_history_mount(live):
-        raise read_only()  # no policy or agent to run even a read command against
-    from gateway.session_local import refuse_unless_local_command
-    # Reviewed reads run for a viewer with session:read even when the session is owned by a
-    # messaging chat; writes name that chat instead of a bare permission_denied (#153927).
-    refuse_unless_local_command(
-        authority.runner, live.source, read=(verdict == 'read'), command=canonical)
-    _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
+    _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command)
     if capability != 'session:read':
         authority._require_admission_open()
     # Checked before ``pre_command`` fires: a refused attachment runs nothing.

@@ -42,6 +42,7 @@ import {
   useWorkspaceNodeOpen
 } from './model'
 import { ProjectContextMenu, ProjectMenu } from './project-menu'
+import { useDropTombstonedRows } from './use-drop-tombstoned-rows'
 import { excludeProjectSessions, mergePagedProjectTreePage, type SidebarProjectTree } from './workspace-groups'
 import { WorkspaceAddButton, WorkspaceShowMoreRow } from './workspace-header'
 
@@ -124,6 +125,8 @@ function useOverviewProjectExpansion(
   const expanded = expansion?.tree ?? null
   const [expanding, setExpanding] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
+
+  useDropTombstonedRows(setExpanded)
   const activeCursor = expanded
     ? expanded.hasMore
       ? expanded.nextCursor

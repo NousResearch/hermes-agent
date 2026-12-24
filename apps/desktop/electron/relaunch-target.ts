@@ -294,7 +294,7 @@ function validateRollback(rollback: RelaunchRollback): void {
 // Launch the target under a bounded supervisor (up to ~60 s) instead of exec'ing over the shell
 // so both failed exec (126/127) and immediate nonzero exit before startup cleanup restore the
 // backup. A regular (non-symlink) sibling `.rollback-requested` marker pauses the timeout while a
-// compatibility-refusal dialog awaits dismissal. Once the replacement removes the backup or exits,
+// compatibility-refusal dialog awaits dismissal. Once the replacement removes the backup or fails,
 // the supervisor removes any regular marker and exits without signalling the replacement. Reads
 // /proc/<pid>/stat because kill -0 succeeds on unreaped zombies.
 function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
@@ -338,9 +338,9 @@ function supervisedRollbackLaunch(rollback: RelaunchRollback): string {
     '  if [ "$_dead" = 1 ]; then',
     '    wait "$_child" 2>/dev/null',
     '    _rc=$?',
-    `    if [ $_rc -ne 0 ] && { [ -e ${backup} ] || [ -L ${backup} ]; }; then`,
-    '      _hermes_rb',
-    '    fi',
+    // A clean exit can be a self-restart, whose own supervisor now relies on the marker.
+    '    [ $_rc -ne 0 ] || exit 0',
+    '    _hermes_rb',
     '    _hermes_rm_marker',
     '    exit $_rc',
     '  fi',

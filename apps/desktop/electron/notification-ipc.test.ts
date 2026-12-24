@@ -16,6 +16,10 @@ vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: host.fromWebContents },
   ipcMain: { handle: host.handle },
   Notification: class extends EventEmitter {
+    constructor(readonly options?: { toastXml?: string }) {
+      super()
+    }
+
     static isSupported() {
       return host.supported
     }
@@ -212,4 +216,31 @@ it.each([
     | undefined
 
   expect(answer?.()).toBe(expected)
+})
+
+it('gives an MSIX toast a protocol launch that opens its chat', async () => {
+  registerNativeNotifications({
+    getMainWindow: () => null,
+    focusWindow: vi.fn(),
+    platform: 'win32',
+    windowsStore: true
+  })
+
+  const notify = host.handle.mock.calls[0][1] as (
+    event: IpcMainInvokeEvent,
+    payload: HermesNotification
+  ) => Promise<boolean>
+
+  await notify({ sender: {} } as unknown as IpcMainInvokeEvent, {
+    kind: 'turn-complete',
+    sessionId: 'runtime-1',
+    focusSessionId: 'stored 1',
+    title: 'A & B',
+    body: '<done>'
+  })
+
+  const xml = (host.shown[0] as unknown as { options: { toastXml?: string } }).options.toastXml
+
+  expect(xml).toContain('activationType="protocol" launch="hermes://open/stored%201"')
+  expect(xml).toContain('<text>A &amp; B</text><text>&lt;done&gt;</text>')
 })

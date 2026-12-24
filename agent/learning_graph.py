@@ -87,7 +87,8 @@ def build_skill_nodes(skill_roots: list[tuple[str, Path]]) -> dict[str, SkillNod
     # symlink into the profile tree resolves to the external root), so a local copy of the same
     # name still classifies as its own source.
     try:
-        from agent.skill_utils import is_external_skill_path
+        from agent.skill_utils import external_skill_roots, is_external_skill_path
+        external_roots = external_skill_roots()
     except Exception:
         is_external_skill_path = None  # type: ignore[assignment]
     for source, root in skill_roots:
@@ -112,7 +113,7 @@ def build_skill_nodes(skill_roots: list[tuple[str, Path]]) -> dict[str, SkillNod
             # per-root value for the NEXT skill in the same root, or every skill yielded
             # after the first external mount inherits "external" (ext4 hash order can
             # interleave a symlinked mount before a local skill in one root).
-            node_source = "external" if (is_external_skill_path is not None and is_external_skill_path(skill_md)) else source
+            node_source = "external" if (is_external_skill_path is not None and is_external_skill_path(skill_md, external_roots)) else source
             nodes[name] = SkillNode(
                 name=name, category=str(cat) if cat else parts[-3] if len(parts) >= 3 else "general", source=node_source,
                 timestamp=usage_ts or _to_int_ts(skill_md.stat().st_mtime),

@@ -523,14 +523,6 @@ async function abandonedPartials({ plan, isAlive = pidAlive }: CleanupHost): Pro
     .map(entry => path.join(plan.root, entry.name))
 }
 
-function hasCliLinksInto(dir: string, binDir: string): boolean {
-  try {
-    return [dir, fs.realpathSync(dir)].some(at => hasBundleCliLinks(path.join(at, PAYLOAD_DIR), binDir))
-  } catch {
-    return true
-  }
-}
-
 /** Other builds' copies that may go unless something still uses them (see collectStalePayloadCopies). */
 async function expendableBuilds(host: CleanupHost, keepPrevious: boolean): Promise<string[]> {
   const { root, key } = host.plan
@@ -543,8 +535,9 @@ async function expendableBuilds(host: CleanupHost, keepPrevious: boolean): Promi
       continue
     }
 
-    // An upgrade that failed after switching the CLI links is still marked staged, but it is in use.
-    const unused: boolean = (await isCompletedBuildStaged(dir)) && !hasCliLinksInto(dir, host.binDir)
+    // The launch guard records an upgrade on the copies it takes over, and they can be in use from then on.
+    const { staged, stagedUpgrade } = await readStagedBuildMeta(dir)
+    const unused: boolean = staged && !stagedUpgrade
     const waiting: boolean = unused && (keepPrevious || Boolean(host.background)) && (await awaitsItsUpdate(dir))
 
     if (waiting || (host.background && !unused)) {
@@ -628,10 +621,22 @@ export async function collectStalePayloadCopies(host: CleanupHost, keepPrevious:
       continue
     }
 
-    if (host.preserveCliLinked && hasCliLinksInto(dir, host.binDir)) {
-      host.log(`[payload] keeping ${dir}: a CLI link points into it`)
+    if (host.preserveCliLinked) {
+      let linked = true
 
-      continue
+      try {
+        linked =
+          hasBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir) ||
+          (real !== dir && hasBundleCliLinks(path.join(real, PAYLOAD_DIR), host.binDir))
+      } catch {
+        linked = true
+      }
+
+      if (linked) {
+        host.log(`[payload] keeping ${dir}: a CLI link points into it`)
+
+        continue
+      }
     }
 
     removeBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir)

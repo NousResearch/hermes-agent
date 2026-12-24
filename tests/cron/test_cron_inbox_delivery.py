@@ -168,6 +168,23 @@ def test_direct_job_store_rejects_mixed_script_routes_and_implicit_conversion(tm
             jobs.update_job(job['id'], {'no_agent': True, 'script': 'probe.py'})
 
 
+@pytest.mark.parametrize('job_id', ['new', 'existing'])
+@pytest.mark.parametrize('invalid', [{'deliver': 'inbox,telegram'}, {'failure_deliver': 'local,INBOX'}])
+def test_script_inbox_import_rejects_invalid_batch_atomically(tmp_path, job_id, invalid):
+    from cron import jobs
+    from cron.job_definition import import_job_definitions
+
+    report = dict(no_agent=True, script='probe.py', schedule='every 1h', deliver='inbox', failure_deliver='local')
+    with jobs.use_cron_store(tmp_path):
+        import_job_definitions({'first': report, 'existing': report}, paused_reason='import')
+        before = jobs.load_jobs()
+        assert jobs.get_job('existing')['deliver'] == 'inbox'
+        with pytest.raises(ValueError, match=f'{job_id}.*no_agent'):
+            import_job_definitions({'first': dict(report, name='changed'), job_id: {**report, **invalid}},
+                                   paused_reason='import')
+        assert jobs.load_jobs() == before
+
+
 def test_legacy_mixed_route_cannot_forward_the_report_to_origin():
     from cron import scheduler
     from cron.delivery_outcome import _notice_lane

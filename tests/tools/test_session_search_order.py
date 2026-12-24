@@ -14,6 +14,22 @@ def db():
 def u(x): return {"role": "user", "content": x}
 def call(**a): return json.loads(registry.get_entry("session_search").handler(a))
 def listed(**a): return call(**{"query": "zebrahost", **a})["results"][0]["user_messages_in_order"]["messages"]
+def test_scroll_keeps_the_middle_of_a_correction_and_resumes_at_first_omission(db):
+    seed_session(db, "s", "cli")
+    anchor, _ = seed_messages(db, "s", u("Set up zebrahost."), OK)
+    correction = "before " * 90 + "Keep port 9090 instead." + " after" * 120
+    seed_messages(db, "s", u(correction), OK)
+    for i in range(6):
+        seed_messages(db, "s", u(f"Part {i}. " + "x" * 2200), OK)
+    def page(mid):
+        return call(session_id="s", around_message_id=mid, window=1)["user_messages_in_order"]["messages"]
+    rows = page(anchor)
+    assert rows[1]["content"] == correction
+    assert "chars omitted" in rows[2]["content"]
+    assert rows[-1]["not_shown"] == 3
+    assert page(rows[-1]["first_id"])[0]["content"].startswith("Part 3.")
+
+
 def test_a_request_sent_twice_is_listed_twice_in_order(db):
     seed_session(db, "s", "cli")
     for t in ("Set up zebrahost, port 8443.", "Cancel that.", "Set up zebrahost, port 8443."): seed_messages(db, "s", u(t), OK)

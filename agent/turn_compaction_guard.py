@@ -34,7 +34,7 @@ MIN_LINE_CHARS = 8
 MAX_FINGERPRINTS = 32_768
 
 PAUSE_WARNING = (
-    "⚠ Automatic summaries keep dropping content this turn then re-reads ({strikes} in a row with no new "
+    "⚠ Automatic summaries keep dropping content that this turn then re-reads ({strikes} in a row with no new "
     "tool output). Pausing automatic summaries for the rest of this turn so the working set can fit; "
     "overflow recovery and /compress still work."
 )
@@ -109,10 +109,10 @@ class TurnCompactionGuard:
     def allows_elective(self) -> bool:
         return not self.paused
 
-    def note_compaction(self, agent: Any, *, elective: bool) -> None:
+    def note_compaction(self, agent: Any, *, elective: bool, committed: bool = True) -> None:
         """Score the cycle a committed elective compaction ends; pause (and warn once) on the K-th
-        strike. A provider-proven overflow recovery is not the guard's to score."""
-        if not elective:
+        strike. Uncommitted/aborted calls and provider-proven overflow recoveries are not scored."""
+        if not elective or not committed:
             return
         progressed = (
             self._novel_chars >= NOVEL_MIN_CHARS

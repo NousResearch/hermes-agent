@@ -175,6 +175,50 @@ def test_post_tool_gate_pauses_elective_compaction(monkeypatch):
     assert warned == []  # the pause already warned once; no misleading "attempts exhausted" line
 
 
+def test_unchanged_compaction_never_burns_a_strike(monkeypatch):
+    """Aborted/rejected/unchanged _compress_context calls must not count as committed strikes."""
+    class Compressor:
+        last_prompt_tokens, threshold_tokens = 100, 50
+
+        @staticmethod
+        def should_compress(_tokens):
+            return True
+
+        @staticmethod
+        def should_compress_info(_tokens):
+            return (True, None)
+
+    guard = TurnCompactionGuard()
+    warnings: list[str] = []
+    agent = SimpleNamespace(
+        context_compressor=Compressor(), compression_enabled=True, _safe_print=lambda *_a: None,
+        _compress_context=lambda msgs, *_a, **_k: (msgs, "sys"),  # unchanged: no commit
+        _emit_warning=warnings.append, _warn_context_overflow_blocked=lambda *_a: None,
+        _current_turn_message_uid=None,
+    )
+    monkeypatch.setattr("agent.turn_preflight._proactive_tool_result_prune", lambda _a, _c, msgs, *_x, **_k: msgs)
+    msgs = [{"role": "user", "content": "ask"}]
+    for _ in range(PAUSE_STRIKES + 1):
+        compress_after_tool_results(
+            agent, messages=msgs, system_message="sys", user_message="ask", active_system_prompt="sys",
+            conversation_history=[], compression_attempts=0, max_compression_attempts=5, effective_task_id="t",
+            final_response="", turn_exit_reason=None, current_turn_user_idx=0, turn_compaction_guard=guard,
+        )
+    assert guard.strikes == 0 and guard.allows_elective() and warnings == []
+
+
+def test_paused_turn_skips_prepared_compaction_before_tool_batch(monkeypatch):
+    """Once paused for this turn, tool-batch prepare-ahead must not launch background passes."""
+    from agent.turn_tool_round import _maybe_prepare_tool_batch
+
+    prepared: list[str] = []
+    monkeypatch.setattr("agent.prepared_compaction.maybe_prepare", lambda *_a, **k: prepared.append(k.get("origin", "")))
+    _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], _paused_guard())
+    assert prepared == []
+    _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], TurnCompactionGuard())
+    assert prepared == ["tool-batch"]
+
+
 def test_every_user_turn_builds_a_fresh_guard():
     from agent.conversation_loop import _LoopState
 

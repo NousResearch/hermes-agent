@@ -1,0 +1,23 @@
+name: imagifly
+title: Imagifly
+repo: https://github.com/ImagiflyAI/imagifly-skills
+sha: edf8354cce3c0ee8f153b38b3c0f3ad438773b36
+subdir: distribution/hermes
+description: >-
+  Compare one prompt across 2–8 image models. Review credit costs, approve the batch
+  and save the originals with a labeled comparison sheet. Imagifly receives the prompt
+  and settings. Generation requires a paid plan and spends credits. The untrusted MCP
+  server also exposes video tools and private reference image listings.
+maintainer: ImagiflyAI
+tier: community
+category: tools
+version: "0.1.0"
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/ImagiflyAI/imagifly-skills/tree/edf8354cce3c0ee8f153b38b3c0f3ad438773b36/distribution/hermes
+image: https://raw.githubusercontent.com/ImagiflyAI/imagifly-skills/edf8354cce3c0ee8f153b38b3c0f3ad438773b36/distribution/hermes/assets/marketplace.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [IMAGIFLY_API_KEY]

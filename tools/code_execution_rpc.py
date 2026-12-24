@@ -23,6 +23,11 @@ from tools.registry import tool_error
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
 
+# One request line on the socket transport. The token sits inside the line, so the line is buffered
+# before its sender is known: it may not grow without limit. Far above any real call; a write_file
+# body is the large case.
+MAX_RPC_REQUEST_BYTES = 64 * 1024 * 1024
+
 # Terminal parameters that must not be used from ephemeral sandbox scripts.
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
@@ -217,6 +222,10 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 # escaping them at the byte boundary keeps this persistent
                 # RPC server alive without discarding the returned value.
                 conn.sendall((resp + "\n").encode("utf-8", errors="backslashreplace"))
+            if len(buf) > MAX_RPC_REQUEST_BYTES:
+                # What is left has no newline yet: answer and hang up instead of buffering on.
+                conn.sendall((tool_error("RPC request too large") + "\n").encode())
+                break
     except TimeoutError:
         logger.debug("RPC listener socket timeout")
     except OSError as e:

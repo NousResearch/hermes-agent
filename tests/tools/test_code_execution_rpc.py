@@ -373,6 +373,26 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
             close()
         self.assertEqual(dispatched, [("terminal", {})])
 
+    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    def test_uds_unterminated_request_past_the_size_limit_is_answered_and_dropped(self):
+        dispatched = []
+        with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 4096):
+            client, close = self._serve_raw_lines(dispatched)
+            try:
+                # A terminated request at the limit is served.
+                padded = json.dumps({"token": self._RPC_TOKEN, "tool": "terminal", "args": {}}).encode().ljust(4096)
+                client.write(padded + b"\n")
+                client.flush()
+                self.assertEqual(json.loads(client.readline()), {"output": "served"})
+                # One that keeps growing without ending is refused before anything is parsed.
+                client.write(b"x" * 8192)
+                client.flush()
+                self.assertIn("too large", json.loads(client.readline()).get("error", ""))
+                self.assertEqual(client.readline(), b"")  # the server hung up
+            finally:
+                close()
+        self.assertEqual(dispatched, [("terminal", {})])
+
     def test_file_empty_and_nonoverlapping_grants_reject_both_tools(self):
         for enabled_tools in ([], ["vision_analyze"]):
             with self.subTest(enabled_tools=enabled_tools):

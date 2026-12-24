@@ -172,14 +172,18 @@ def authorize_local_source(runner, source):
     return adapter.authorize_source(source)
 
 
+_PLATFORM_LABELS = {'api_server': 'api'}
+
+
 def _nonlocal_owner_detail(source, shown):
     """Where a refused write actually runs: a messaging chat, or a non-chat session."""
-    from gateway.session_route_recovery import _messaging_platform
+    from gateway.config import PLATFORMS_WITHOUT_MESSAGING_INGRESS
     platform = getattr(getattr(source, 'platform', None), 'value', None)
-    if platform and _messaging_platform(platform) is not None:
-        where = f'the {platform} chat that owns this session'
-    elif platform:
-        where = f'the {platform} session'
+    label = _PLATFORM_LABELS.get(platform, platform)
+    if platform and platform not in PLATFORMS_WITHOUT_MESSAGING_INGRESS:
+        where = f'the {label} chat that owns this session'
+    elif label:
+        where = f'the {label} session'
     else:
         where = 'the session that owns this conversation'
     return f'{shown} runs in {where}, not from this viewer'
@@ -204,9 +208,8 @@ def refuse_unless_local_command(runner, source, *, read=False, command='', label
         return
     if label:
         shown = label
-    elif command:
-        head = command.split()[0]
-        shown = command if head.startswith('/') or '.' in head else f'/{command}'
+    elif (command := (command or '').strip()):
+        shown = command if command.split()[0].startswith('/') else f'/{command}'
     else:
         shown = 'This command'
     raise AuthorityRefusal(

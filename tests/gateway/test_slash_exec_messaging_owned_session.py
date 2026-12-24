@@ -113,10 +113,24 @@ async def test_mutating_commands_on_a_messaging_session_name_the_owning_chat(own
     reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
     error = reply.get('error') or {}
     assert error.get('message') == 'unsupported_command', reply
+    assert (error.get('data') or {}).get('field') == 'session_source', reply
     detail = (error.get('data') or {}).get('detail') or ''
     assert detail == f'{shown} runs in the telegram chat that owns this session, not from this viewer', reply
     assert _route(owner, ref.session_id) == before
     assert owner.adapter.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_long_write_argument_does_not_truncate_the_owning_chat_hint(owner):
+    ref = _telegram(owner, chat_id='long-arg')
+    reply = await owner.dispatch(
+        'slash.exec', session_id=ref.session_id, command='usage reset ' + ('x' * 200))
+    error = reply.get('error') or {}
+    detail = (error.get('data') or {}).get('detail') or ''
+    assert error.get('message') == 'unsupported_command', reply
+    assert (error.get('data') or {}).get('field') == 'session_source', reply
+    assert detail == '/usage reset runs in the telegram chat that owns this session, not from this viewer', reply
+    assert 'runs in the telegram chat' in detail and len(detail) <= 160
 
 
 @pytest.mark.asyncio
@@ -128,6 +142,30 @@ async def test_unknown_and_globally_refused_commands_keep_their_own_hints(owner,
     assert error.get('message') == 'unsupported_command', reply
     detail = (error.get('data') or {}).get('detail') or ''
     assert 'runs in the telegram chat' not in detail, reply
+    if command == 'not-a-real-command':
+        assert not detail, reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['probe-skill do the thing', 'probe-skill /probe-skill-b stacked'])
+async def test_interactive_skills_on_a_messaging_session_are_refused_not_admitted(owner, command):
+    skill = owner.home / 'skills' / 'probe-skill'
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_text(
+        '---\nname: probe-skill\ndescription: Disposable slash fixture\n---\n# Probe\nDo the fixture task.\n')
+    other = owner.home / 'skills' / 'probe-skill-b'
+    other.mkdir(parents=True)
+    (other / 'SKILL.md').write_text(
+        '---\nname: probe-skill-b\ndescription: Second disposable slash fixture\n---\n# Probe B\n')
+    ref = _telegram(owner, chat_id='skill-chat')
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
+    assert 'result' not in reply, reply
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    assert (error.get('data') or {}).get('field') == 'session_source', reply
+    detail = (error.get('data') or {}).get('detail') or ''
+    assert detail == '/probe-skill runs in the telegram chat that owns this session, not from this viewer', reply
+    assert owner.adapter.sent == []
 
 
 @pytest.mark.asyncio
@@ -174,7 +212,14 @@ async def test_matrix_and_api_sessions_use_chat_or_session_wording(owner):
         platform=Platform.API_SERVER, chat_id='api-chat', chat_type='dm', user_id='human'))
     reply = await owner.dispatch('slash.exec', session_id=api.session_id, command='goal pause')
     detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
-    assert detail == '/goal pause runs in the api_server session, not from this viewer', reply
+    assert detail == '/goal pause runs in the api session, not from this viewer', reply
+    assert 'chat' not in detail
+
+    webhook = owner.authority.register(SessionSource(
+        platform=Platform.WEBHOOK, chat_id='hook-chat', chat_type='dm', user_id='human'))
+    reply = await owner.dispatch('slash.exec', session_id=webhook.session_id, command='goal pause')
+    detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
+    assert detail == '/goal pause runs in the webhook session, not from this viewer', reply
     assert 'chat' not in detail
 
 

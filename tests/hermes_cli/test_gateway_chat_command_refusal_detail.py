@@ -35,6 +35,22 @@ async def test_unsupported_command_without_detail_keeps_the_parity_text(capsys):
 
 
 @pytest.mark.asyncio
+async def test_a_skill_owner_hint_is_printed_for_unsupported_command(capsys):
+    from hermes_cli.gateway_chat_commands import forward
+
+    hint = '/probe-skill runs in the telegram chat that owns this session, not from this viewer'
+    view = SimpleNamespace(
+        client=SimpleNamespace(rpc=AsyncMock(side_effect=GatewayRPCError(
+            'unsupported_command',
+            data={'reason': 'unsupported_command', 'field': 'session_source', 'detail': hint}))),
+        session_id='s')
+    await forward(view, 'probe-skill', 'do the thing')
+    printed = capsys.readouterr().out
+    assert hint in printed
+    assert 'Unknown command' not in printed
+
+
+@pytest.mark.asyncio
 async def test_a_non_unsupported_refusal_with_detail_is_not_swallowed():
     from hermes_cli.gateway_chat_commands import forward
 

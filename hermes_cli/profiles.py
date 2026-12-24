@@ -184,7 +184,7 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "chrome-debug",                 # /browser connect Chrome profile (cookies, logins)
     "home",                         # subprocess HOME: gh, git, ssh, npm and skill-CLI credentials
     "backups", "state-snapshots", "backend_migration", "backend_migration.json",  # update/migration store copies
-    *GATEWAY_CONNECTION_STORES,     # saved gateways' session tokens + OAuth sign-ins (sidecars: _STORE_COPY_RE)
+    *GATEWAY_CONNECTION_STORES,     # saved gateways' session tokens + OAuth sign-ins (copies: GATEWAY_CONNECTION_STORE_RE)
     *_OS_CREDENTIAL_STORES,
 })
 _CREDENTIAL_PATH_PARTS = tuple(tuple(p.casefold().split("/")) for p in PROFILE_CREDENTIAL_PATHS)
@@ -194,7 +194,7 @@ _CREDENTIAL_PATH_PARTS = tuple(tuple(p.casefold().split("/")) for p in PROFILE_C
 # writers' formats match (post_update ``.bak-<stamp>[.N]``, config_backups' legacy siblings), because a
 # hand-named ``config.yaml.bak-my-note`` is the user's and ships through the export scrub instead.
 _STORE_COPY_RE = re.compile(
-    r"auth\.json\..+|\.env\.bak.*|gateway-connections?(?:-tokens)?\.json\..+|\.proxy_token\..+\.tmp"
+    r"auth\.json\..+|\.env\.bak.*|\.proxy_token\..+\.tmp"
     r"|config\.yaml\.(?:bak-\d{8}t\d{6}z(?:\.\d+)?|bak\.\d+|corrupt\..*|bak-pre-migrate-.*)"
 )
 
@@ -205,7 +205,7 @@ def profile_path_is_private(parts: tuple[str, ...]) -> bool:
     """True for a PROFILE_CREDENTIAL_PATHS store, anything below one, or a root copy of one.
     Case-folded: on a case-insensitive filesystem ``Platforms/Pairing`` IS the pairing store."""
     folded = _fold(parts)
-    if len(folded) == 1 and _STORE_COPY_RE.fullmatch(folded[0]):
+    if len(folded) == 1 and (_STORE_COPY_RE.fullmatch(folded[0]) or GATEWAY_CONNECTION_STORE_RE.fullmatch(folded[0])):
         return True
     return any(folded[:len(store)] == store for store in _CREDENTIAL_PATH_PARTS)
 

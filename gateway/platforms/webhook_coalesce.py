@@ -33,9 +33,9 @@ DEFAULT_WINDOW_SECONDS = 30.0
 DEFAULT_MAX_WAIT_SECONDS = 300.0
 GROUPS_DIRNAME = "webhook_coalesce"
 # A refused group (the session store is busy, the listener is not registered yet) is tried again after 30 s,
-# then ever less often, until a day after its first refusal.
+# then ever less often.
 RETRY_SECONDS, MAX_RETRY_SECONDS = 30.0, 900.0
-GIVE_UP_SECONDS = 24 * 3600.0
+MAX_REFUSALS = 100  # about a day of those waits; counted, so time the gateway is off never uses them up
 _PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z0-9_.]+\}")
 
 
@@ -77,7 +77,7 @@ class CoalescedGroup:
     window_seconds: float
     max_wait_seconds: float
     superseded: tuple[str, ...] = ()  # delivery ids of the earlier events this one replaced
-    first_refused_at: Optional[float] = None  # starts the retry budget; a newer event starts a new one
+    refusals: int = 0  # admissions refused so far; a newer event starts again from none
 
     @property
     def delivery_ids(self) -> tuple[str, ...]:
@@ -87,8 +87,8 @@ class CoalescedGroup:
         """Seconds until the group runs: a quiet window from *now*, capped at max_wait past its FIRST event."""
         return min(self.window_seconds, max(0.0, self.first_at + self.max_wait_seconds - now))
 
-    def retry_in(self, now: float) -> float:
-        return min(MAX_RETRY_SECONDS, max(RETRY_SECONDS, now - (self.first_refused_at or now)))
+    def retry_in(self) -> float:
+        return min(MAX_RETRY_SECONDS, RETRY_SECONDS * 2 ** max(0, self.refusals - 1))
 
     def following(self, older: CoalescedGroup) -> CoalescedGroup:
         """This group once it has replaced *older*, an earlier group of the same key."""
@@ -222,7 +222,7 @@ class WebhookCoalescer:
                 elif (newer := self.pending.get(group.key)) is not None:
                     await self._merge(owed, newer)
                 else:
-                    self.hold(owed, owed.retry_in(time.time()))
+                    self.hold(owed, owed.retry_in())
                     await asyncio.to_thread(save_group, self._home_of(owed.profile), owed)
             except OSError:
                 # A finished group's file is loaded again on the next start, where admission answers it as a

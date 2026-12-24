@@ -59,6 +59,7 @@ def test_clone_all_and_export_leave_the_saved_gateways_store_and_its_secrets_beh
     for name in ("gateway-connections.json", "gateway-connection-tokens.json",
                  "gateway-connections.json.corrupt-1700000000000"):
         (clone / name).write_bytes((root / name).read_bytes())
+    (clone / ".gateway-connection-tokens_ab12cd.tmp").write_bytes((root / "gateway-connection-tokens.json").read_bytes())
     (clone / "notes.json").write_text(json.dumps({"saved": {"encoding": "plain", "value": SECRET}}))
     out = tmp_path / "cl.tar.gz"
     exported = _hermes(home, "profile", "export", "cl", "-o", str(out))
@@ -76,6 +77,7 @@ def test_no_agent_facing_door_opens_the_saved_gateways_or_the_portal_login(tmp_p
     answer, as that person, the questions the Portal asks before it lets an agent act."""
     import agent.file_safety as fs
     from gateway.platforms import base as gateway_base
+    from gateway.media_fetch import remote_path_is_denied
     from hermes_cli import gateway_connections
     from hermes_cli.ssh_workspace_fs import _ssh_rename_payload
     from hermes_cli.web_routers.files import _is_sensitive_path
@@ -100,6 +102,8 @@ def test_no_agent_facing_door_opens_the_saved_gateways_or_the_portal_login(tmp_p
         assert fs.deny_key(path.resolve()) in fs.credential_locations()[0], path  # what an upload scan leaves out
         assert gateway_base.validate_media_delivery_path(str(path)) is None, path
         assert re.fullmatch(rename_guard, path.name), path
+        assert remote_path_is_denied(f"/home/u/.hermes/{path.name}", "/home/u"), path  # a sandbox's own login
     found = search_tool(SECRET, path=str(root))
     assert "notes.json" in found and "gateway-connection" not in found
     assert gateway_base.validate_media_delivery_path(str(root / "notes.json"))
+    assert not remote_path_is_denied("/home/u/.hermes/notes.json", "/home/u")

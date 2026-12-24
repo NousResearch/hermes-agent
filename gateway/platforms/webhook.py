@@ -50,7 +50,7 @@ from gateway.platforms import webhook_replay
 from gateway.platforms.webhook_batch import (
     CronEventBatcher, handle_batch_control, queue_cron_event, run_cron_batch, validate_batch_config)
 from gateway.platforms.webhook_coalesce import (
-    DEFAULT_MAX_WAIT_SECONDS, DEFAULT_WINDOW_SECONDS, GIVE_UP_SECONDS, CoalescedGroup, WebhookCoalescer,
+    DEFAULT_MAX_WAIT_SECONDS, DEFAULT_WINDOW_SECONDS, MAX_REFUSALS, CoalescedGroup, WebhookCoalescer,
     discard_group, load_groups, save_group, validate_coalesce_config)
 from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, WebhookRouteProcessor
 from gateway.platforms.webhook_mcp_events import (
@@ -983,7 +983,6 @@ class WebhookAdapter(BasePlatformAdapter):
         """None once the group's run is admitted or given up, else the group that is still owed: its sender
         was already answered ``coalesced`` and will not send again. Giving up gives back every delivery id,
         so a resend is processed, not answered as a duplicate."""
-        from gateway.platforms.webhook_ingress import prefix_not_served
         route_config = self._routes.get(group.route_name)
         if (route_config is None or route_config.get("enabled", True) is False
                 or not self._route_allows_profile(route_config, group.profile)):
@@ -991,20 +990,27 @@ class WebhookAdapter(BasePlatformAdapter):
                            group.delivery_id, group.route_name)
             await self._release_deliveries(group.profile, group.route_name, group.delivery_ids)
             return None
-        if getattr(self.gateway_runner, "_draining", False) is True or prefix_not_served(self.gateway_runner, group.profile):
+        if getattr(self.gateway_runner, "_draining", False) is True or self._profile_is_stopped(group):
             return group  # not a refusal: a stopping gateway or an unserved profile costs no retry budget
-        now = time.time()
         if await self._admit_agent_run(
-                group.payload, group.prompt_with_note(), group.delivery_id, now, route_config=route_config,
+                group.payload, group.prompt_with_note(), group.delivery_id, time.time(), route_config=route_config,
                 route_name=group.route_name, profile=group.profile, event_type=group.event_type) is not None:
             return None
-        first_refused_at = group.first_refused_at or now
-        if now - first_refused_at < GIVE_UP_SECONDS:
-            return replace(group, first_refused_at=first_refused_at)
-        logger.error("[webhook] Coalesced delivery %s on route %s was refused for a day; dropping it",
-                     group.delivery_id, group.route_name)
+        if group.refusals + 1 < MAX_REFUSALS:
+            return replace(group, refusals=group.refusals + 1)
+        logger.error("[webhook] Coalesced delivery %s on route %s was refused %d times; dropping it",
+                     group.delivery_id, group.route_name, MAX_REFUSALS)
         await self._release_deliveries(group.profile, group.route_name, group.delivery_ids)
         return None
+
+    def _profile_is_stopped(self, group: CoalescedGroup) -> bool:
+        """True while the existing profile that admission would run *group* on, named by the URL or by
+        ``profile_routes``, is not served."""
+        from gateway.platforms.webhook_ingress import prefix_not_served
+        from hermes_cli.profiles import profile_exists
+        source = self._admission_source(group.route_name, group.profile, group.delivery_id)
+        profile = source.profile or source._rejected_route_profile
+        return bool(profile) and profile_exists(profile) and prefix_not_served(self.gateway_runner, profile)
 
     def _admission_source(self, route_name: str, profile, delivery_id: str):
         """The ``SessionSource`` admission builds for one delivery, ``profile_routes`` resolved on it.

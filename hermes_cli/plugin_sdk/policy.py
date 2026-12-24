@@ -278,7 +278,7 @@ class HostPolicy:
     def protected_paths(self, home: str | None = None) -> list[str]:
         from agent.file_safety import (
             _credential_store_dirs, _guard_homes, build_write_denied_paths, build_write_denied_prefixes)
-        from hermes_cli.home_data_layout import HERMES_PROTECTED_SUBPATHS
+        from hermes_cli.home_data_layout import HERMES_PROTECTED_SUBPATHS, gateway_connection_files
 
         def collect() -> list[str]:
             homes = _guard_homes() if home is None else {str(Path(home).expanduser())}
@@ -287,6 +287,7 @@ class HostPolicy:
                 for path in (*build_write_denied_paths(base), *build_write_denied_prefixes(base))
             }
             for store in _credential_store_dirs():
+                entries.update(os.path.realpath(path) for path in gateway_connection_files(store))
                 for sub in HERMES_PROTECTED_SUBPATHS:
                     path = os.path.realpath(store.joinpath(*sub.split("/")))
                     entries.add(path if sub == "state.db" else path + os.sep)

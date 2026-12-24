@@ -1371,6 +1371,16 @@ class GatewayInboundMixin(
             ack.cancel()
             await asyncio.gather(ack, return_exceptions=True)
 
+    async def _hm_running_at_claim(self, _quick_key: str) -> bool:
+        """The last running check before the claim; it does not yield unless it has to wait. A FIFO
+        row's turn waits for the slot, because the busy path would settle its row without running it."""
+        from gateway.session_authorities import active_authority
+        from gateway.session_ingress import executing_admission
+        authority = active_authority(self) if executing_admission.get() else None
+        while authority is not None and await authority._classic_turn_holds(_quick_key):
+            await asyncio.sleep(0.05)
+        return self._is_session_running(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
         """Handle an incoming message from any platform: auth → command check → running-agent
         interrupt → get/create session → build context → run agent → return response."""
@@ -1429,6 +1439,14 @@ class GatewayInboundMixin(
             if self._external_drain_active:
                 logger.info("Refusing new turn for session %s — external drain active.", _quick_key)
                 return t("gateway.busy.draining_maintenance")
+
+        # The running check above is stale: idle-command dispatch and the topic-lobby read both
+        # await. A second Telegram message that passed the check in that window used to claim
+        # anyway, bump the run generation, and discard the first turn. The loser then failed the
+        # session lease and the chat got FAILED_TURN_NOTICE instead of an answer. Re-check with
+        # no await before the sentinel so the late message queues behind the turn already claimed.
+        if await self._hm_running_at_claim(_quick_key):
+            return await self._hm_handle_running_session_message(event, source, _quick_key)
 
         # Claim this session before any await: many awaits sit between here and _run_agent
         # registering the real AIAgent; without this sentinel a second message during any of them

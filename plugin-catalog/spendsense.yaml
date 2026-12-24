@@ -1,0 +1,23 @@
+name: spendsense
+repo: https://github.com/WolfMark-Ltd/spendsense
+sha: ec077c476dc7c20771999f11dae201c32289e57b
+version: "0.7.7"
+title: SpendSense
+description: "Usage accounting for Hermes: provider-aware cost estimates, membership plans and fees, offline pricing, live session usage, and saved-account discovery with allowance windows (including ChatGPT/Codex). Desktop and dashboard surfaces. Disclosure — discovery never reads Hermes' credential file directly: it uses the proposed secret-free provider metadata APIs where a Hermes build provides them, and otherwise falls back to Hermes' public read_credential_pool helper, deriving only provider names and credential slot counts; credential values are never examined, logged, returned or stored, and fallback inventory is marked partial so unseen providers stay unknown, never credential-less. Usage probes run Hermes' own usage command in a bounded subprocess (output cap, timeout, process-tree cleanup). Native pricing uses Hermes pricing metadata where available; otherwise bundled catalogue rates apply and uncovered usage stays unpriced, never zero. No telemetry; usage data stays in the plugin's own store in the Hermes profile."
+maintainer: WolfMarkTools
+tier: community
+category: tools
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/WolfMark-Ltd/spendsense/blob/ec077c476dc7c20771999f11dae201c32289e57b/README.md
+image: https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/ec077c476dc7c20771999f11dae201c32289e57b/assets/branding/spendsense-hermes-catalog-v4-1200x600.png
+screenshots:
+  - https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/ec077c476dc7c20771999f11dae201c32289e57b/docs/screenshots/overview-synthetic-1200-dark.png
+  - https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/ec077c476dc7c20771999f11dae201c32289e57b/docs/screenshots/projects-synthetic-1200-dark.png
+  - https://raw.githubusercontent.com/WolfMark-Ltd/spendsense/ec077c476dc7c20771999f11dae201c32289e57b/docs/screenshots/sidebar-synthetic-500-dark.png
+known_issues:
+  - "Hermes plugin validation passes 16/16 checks with one Rule 9 warning: three feature-detected imports of the proposed secret-free provider metadata APIs (configured_credential_slot_counts, supports_native_pricing, get_native_model_pricing, proposed in #163977) are not yet recognised as published plugin interfaces. They degrade gracefully when absent, falling back to public helpers and catalogue pricing."
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_api_request, post_auxiliary_call, api_request_error]
+  provides_middleware: []
+  requires_env: []

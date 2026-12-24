@@ -95,6 +95,10 @@ gateway:
     err_once_local: "`--once` is not available in this session; use `/model <name>` and switch back after the turn."
     local_next_turn: "Applies from your next message."
   agents:
+    personal_only: "Only a user in their own messaging session can change delegation."
+    session_changed: "The session changed. Delegation mode was not updated."
+    mode_off: "New subagents are disabled for this session. Existing tasks keep running. Use /agents auto to restore defaults."
+    mode_auto: "Default delegation policy restored for this session."
     header: "🤖 **Active Agents & Tasks**"
     active_agents: "**Active agents:** {count}"
     this_chat: " · this chat"

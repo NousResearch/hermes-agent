@@ -33,6 +33,14 @@ class SubagentLifecycleError(ValueError):
     """A request cannot be safely accepted by the public lifecycle API."""
 
 
+class SubagentLaunchBlocked(SubagentLifecycleError):
+    """A session policy or operator pause refused the launch before child construction."""
+
+    def __init__(self, refusal: dict[str, Any]):
+        super().__init__(refusal["error"])
+        self.refusal = refusal
+
+
 class SubagentState(str, enum.Enum):
     PENDING = "PENDING"
     STARTING = "STARTING"
@@ -278,6 +286,9 @@ class SubagentLifecycleService:
         parent = self._parent_agent_resolver()
         if parent is None:
             raise SubagentLifecycleError("No active Hermes parent session is available.")
+        from agent.subagents.registry import blocked_spawn, spawn_denial
+        if reason := spawn_denial(parent):
+            raise SubagentLaunchBlocked(blocked_spawn(parent, reason))
         request = _coerce_request(request)
         self._validate_request(request, parent)
         parent_session_id = _session_id_of(parent)
@@ -299,6 +310,8 @@ class SubagentLifecycleService:
             creds = _resolve_delegation_credentials(routing_cfg, parent)
         except ValueError as exc:
             raise SubagentLifecycleError(str(exc)) from exc
+        if reason := spawn_denial(parent):
+            raise SubagentLaunchBlocked(blocked_spawn(parent, reason))
         child = _build_child_preserving_parent_tools(
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,

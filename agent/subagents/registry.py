@@ -68,6 +68,26 @@ def is_spawn_paused() -> bool:
     with _spawn_pause_lock:
         return _spawn_paused
 
+
+def spawn_denial(parent_agent: Any) -> Optional[str]:
+    """Admission is separate from control of existing children."""
+    guard = getattr(parent_agent, "_delegation_policy", None)
+    if callable(guard) and (reason := guard()) in ("session_off", "session_changed"):
+        return reason
+    return "operator_paused" if is_spawn_paused() else None
+
+
+def blocked_spawn(parent_agent: Any, reason: str) -> dict[str, str]:
+    logger.info("delegation_blocked parent_session_id=%s reason=%s", getattr(parent_agent, "session_id", None), reason)
+    error = "Delegation is disabled for this session. Continue the task yourself without another agent."
+    if reason == "operator_paused":
+        error = ("Delegation spawning is paused. Clear the pause via the TUI "
+                 "(`p` in /agents) or the `delegation.pause` RPC before retrying.")
+    elif reason == "session_changed":
+        error = "Delegation was refused because the owning session changed. Do not re-dispatch."
+    return {"status": "rejected", "error_code": "delegation_blocked", "reason": reason, "error": error}
+
+
 def _register_subagent(record: dict[str, Any]) -> None:
     sid = record.get("subagent_id")
     if not sid:

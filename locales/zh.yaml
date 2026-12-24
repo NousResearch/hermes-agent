@@ -92,6 +92,10 @@ gateway:
     err_once_local: "`--once` is not available in this session; use `/model <name>` and switch back after the turn."
     local_next_turn: "Applies from your next message."
   agents:
+    personal_only: "仅允许用户在自己的消息会话中更改委派设置。"
+    session_changed: "会话已变更，未更新委派设置。"
+    mode_off: "当前会话已禁止新建子代理。正在运行的任务不受影响。发送 /agents auto 恢复默认设置。"
+    mode_auto: "当前会话已恢复默认委派设置。"
     header: "🤖 **活跃代理与任务**"
     active_agents: "**活跃代理：** {count}"
     this_chat: " · 当前聊天"

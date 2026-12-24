@@ -930,6 +930,14 @@ def session_store_sync_target(operation):
     return getattr(operation, "__wrapped__", None)
 
 
+def bind_delegation_policy(agent, store, source, session_key, session_id) -> None:
+    """Rebind cached agents and reviewers to their owning messaging route, never a previous turn."""
+    agent._delegation_policy = None
+    if (isinstance(store, SessionStore) and session_key and session_id
+            and source.platform not in {Platform.LOCAL, Platform.API_SERVER} and not detached_route_of(source)):
+        agent._delegation_policy = functools.partial(store.delegation_spawn_denial, session_key, session_id)
+
+
 class AsyncSessionStore:
     """Async boundary for the synchronous, thread-safe SessionStore."""
 
@@ -1344,6 +1352,42 @@ class SessionStore(
         #158204).
         """
         return self._update_entry_metadata(session_key, lambda e: e.metadata.__setitem__(key, value))
+
+    def delegation_spawn_denial(self, session_key: str, session_id: str) -> Optional[str]:
+        """Read the live policy at admission, including changes made during a turn."""
+        self._ensure_loaded()
+        with self._lock:
+            entry = self._entries.get(session_key)
+            if entry is None or entry.session_id != session_id or entry.suspended:
+                return "session_changed"
+            return "session_off" if entry.metadata.get("delegation_mode") == "off" else None
+
+    def set_delegation_mode(self, session_key: str, session_id: str, mode: str) -> bool:
+        """Only persist an opt-out, and never apply it to a replacement session."""
+        from dataclasses import replace
+
+        if mode not in {"auto", "off"}:
+            raise ValueError("Invalid delegation mode")
+
+        def _prepare(entry):
+            if entry.session_id != session_id or entry.suspended:
+                return "abort", None, None
+            metadata = dict(entry.metadata)
+            if mode == "off":
+                metadata["delegation_mode"] = mode
+            else:
+                metadata.pop("delegation_mode", None)
+            if metadata == entry.metadata:
+                return "noop", None, None
+            return "write", replace(entry, metadata=metadata).to_dict(), metadata
+
+        def _publish(entry, metadata):
+            if entry.session_id != session_id or entry.suspended:
+                return False
+            entry.metadata = metadata
+            return True
+
+        return self._persist_entry_candidate(session_key, _prepare, _publish)
 
     def set_model_override(self, session_key: str, override: Optional[dict[str, Any]]) -> None:
         """Persist (or clear, with ``None``) the /model override; non-secret keys only."""

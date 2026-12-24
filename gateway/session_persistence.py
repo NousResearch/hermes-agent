@@ -886,12 +886,15 @@ class SessionPersistenceMixin(SessionStoreHost):
                 "gateway.session: repointing stale sessions.json entry %r from ended %s "
                 "(end_reason=%r) to recovered %s", key, entry.session_id, row.end_reason,
                 recovered_entry.session_id)
-            if entry.prompt_pin and (
+            delegation_off = entry.metadata.get("delegation_mode") == "off"
+            if (entry.prompt_pin or delegation_off) and (
                 self._compression_tip_for_session_id(entry.session_id, session_key=key) == recovered_entry.session_id
             ):
-                # The compression child continues this conversation: its internal turns keep the
-                # pinned system bytes (the rebuilt entry is minimal and would drop them).
-                recovered_entry.prompt_pin = entry.prompt_pin
+                # Only a proven compression continuation inherits this conversation's state.
+                if entry.prompt_pin:
+                    recovered_entry.prompt_pin = entry.prompt_pin
+                if delegation_off:
+                    recovered_entry.metadata["delegation_mode"] = "off"
             return recovered_entry
         # Same-id recovery == successful resume (#95957): keep the ORIGINAL entry object (the recovered
         # one is rebuilt minimal and would drop counters, model_override, resume markers, metadata).

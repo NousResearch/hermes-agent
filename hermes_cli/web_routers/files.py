@@ -37,7 +37,7 @@ from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import (
-    CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORE_RE, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES, SHARED_LOGIN_STORES)
+    CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORE_RE, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES, SHARED_LOGIN_NAMES)
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.staged_uploads import (
     ensure_profile_subdir, is_staged_upload, removed_on_failure, resolve_upload_home,
@@ -104,7 +104,7 @@ _SENSITIVE_MANAGED_FILE_BASENAMES = frozenset({
     "webhook_subscriptions.json", *HOME_ENV_FILES, "vault.key", "vault.json.enc",
     *(PurePosixPath(store).name for store in SECRET_CACHE_STORES),  # secret caches, Photon sidecar token
     PROXY_TOKEN_FILE,  # `hermes proxy start` caller token
-    *(PurePosixPath(store).name for store in SHARED_LOGIN_STORES),
+    *SHARED_LOGIN_NAMES,  # the login every profile shares, and this Hermes's Portal resume key
     *HOME_CREDENTIAL_FILES,  # ~/.netrc, ~/.npmrc, ~/.git-credentials, ... (file_safety's write guard)
 })
 

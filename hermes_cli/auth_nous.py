@@ -676,7 +676,7 @@ def _write_shared_nous_state(state: dict[str, Any], *, renewal: bool) -> None:
             path = _nous_shared_store_path()
             held = _read_shared_nous_state()
             same = held is not None and _nous_identity(held) == _nous_identity(state)
-            if renewal and _shared_copy_is_newer(held, state, same=same):
+            if (renewal or same) and _shared_copy_is_newer(held, state, same=same):
                 _oauth_trace(
                     "nous_shared_store_write_skipped_older", path=str(path),
                     refresh_token_fp=_token_fingerprint(refresh_token))

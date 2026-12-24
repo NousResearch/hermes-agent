@@ -35,6 +35,7 @@ class Portal:
     def request(self, method, url, *, headers=None, json=None, timeout=None):
         path = url.removeprefix("https://portal.test")
         self.calls.append((method, path))
+        self.headers = headers
         if headers.get("Authorization") != "Bearer agent":
             return Reply(401, {"error": "unauthorized"})
         if self.broken:
@@ -167,4 +168,4 @@ def test_the_request_and_the_calls_it_is_for_name_the_same_profile(monkeypatch, 
     monkeypatch.setenv("HERMES_PROFILE_NAME", pinned)
     portal = Portal()
     request_access("gmail", ["read"], None, channel=None, client=portal.client())
-    assert (portal.created["profile"], connector_headers()["x-hermes-profile"]) == (sent, sent)
+    assert (portal.created["profile"], portal.headers["x-hermes-profile"], connector_headers()["x-hermes-profile"]) == (sent,) * 3

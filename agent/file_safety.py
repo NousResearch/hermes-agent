@@ -19,7 +19,8 @@ from typing import Optional
 
 from hermes_cli.home_data_layout import (
     CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES, HERMES_PROTECTED_SUBPATHS,
-    HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES, SHARED_LOGIN_STORES, gateway_connection_files)
+    HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES, SHARED_LOGIN_STORES, gateway_connection_files,
+    moved_shared_login_files)
 from hermes_platform.host.facts import os_family
 
 
@@ -314,6 +315,7 @@ def build_write_denied_paths(home: str) -> set[str]:
     paths = [
         *(os.path.join(home, *f) for f in home_files),
         *(str(base / f) for base in _credential_store_dirs() for f in hermes_files),
+        *map(str, moved_shared_login_files()),
         "/etc/sudoers", "/etc/passwd", "/etc/shadow",
     ]
     return {os.path.realpath(p) for p in paths}
@@ -347,7 +349,8 @@ def credential_locations() -> tuple[frozenset[str], tuple[str, ...]]:
     files and directories of every Hermes home, for callers that vet many paths against one snapshot."""
     files, dirs = resolved_home_credential_stores()
     for home in _credential_store_dirs():
-        files.update(os.path.realpath(home / name) for name in (*_CREDENTIAL_FILE_NAMES, *gateway_connection_files(home)))
+        files.update(os.path.realpath(home / name) for name in (
+            *_CREDENTIAL_FILE_NAMES, *gateway_connection_files(home), *moved_shared_login_files()))
         dirs.extend(os.path.realpath(home / entry[0]) for entry in _READ_DENIED_DIRS)
     return frozenset(map(deny_key, files)), tuple(map(deny_key, dirs))
 
@@ -644,7 +647,8 @@ def get_read_block_error(path: str) -> Optional[str]:
             "prompt injection. Use the skills_list or skill_view tools instead."
         )
     elif any(deny_key(resolved) in map(deny_key, _resolve_each(hd / name for hd in hermes_dirs))
-             for name in _CREDENTIAL_FILE_NAMES) or _is_gateway_connection_copy(resolved, hermes_dirs):
+             for name in _CREDENTIAL_FILE_NAMES) or _is_gateway_connection_copy(resolved, hermes_dirs) \
+            or deny_key(resolved) in map(deny_key, _resolve_each(moved_shared_login_files())):
         reason = (
             "is a Hermes credential store and cannot be read directly. Provider tools "
             "consume these credentials through internal channels." + _DID_SUFFIX

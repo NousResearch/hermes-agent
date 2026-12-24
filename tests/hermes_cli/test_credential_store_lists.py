@@ -11,7 +11,9 @@ can be renamed).
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -120,3 +122,33 @@ def test_backups_leave_them_out(home):
         assert _should_exclude(Path(rel)), rel
     # Same names deeper in the tree are user data.
     assert not _should_exclude(Path("skills", "demo", "op_cache.json"))
+
+
+def test_the_shared_login_is_closed_where_the_environment_moves_it(home):
+    """The real writers' paths: HERMES_SHARED_AUTH_DIR takes both files out of the Hermes home."""
+    from agent import file_safety
+    from gateway.platforms import base
+    from hermes_cli import auth_nous, nous_install
+
+    for path in (auth_nous._nous_shared_store_path(), nous_install._store_path()):
+        assert home not in path.parents
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        assert file_safety.get_read_block_error(str(path)), path
+        assert file_safety.is_write_denied(str(path)), path
+        assert base.validate_media_delivery_path(str(path)) is None, path
+
+
+def test_a_restored_shared_login_is_for_its_owner_only(home, tmp_path):
+    from hermes_cli.backup import _write_full_zip_backup, run_import
+
+    for rel in _shared_login():
+        _touch(home, rel).chmod(0o600)
+    (home / "config.yaml").write_text("{}", encoding="utf-8")
+    archive = tmp_path / "backup.zip"
+    _write_full_zip_backup(archive, home)
+    for rel in _shared_login():
+        (home / rel).unlink()
+    run_import(SimpleNamespace(zipfile=str(archive), force=True, keep_host=False))
+    for rel in _shared_login():
+        assert stat.S_IMODE((home / rel).stat().st_mode) == 0o600, rel

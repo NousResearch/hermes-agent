@@ -56,6 +56,7 @@ def homes(tmp_path, monkeypatch):
 def _seed(hermes_home, profile_state, shared_state):
     (hermes_home / "auth.json").write_text(json.dumps(
         {"version": 1, "active_provider": "nous", "providers": {"nous": profile_state}}))
+    auth_nous._nous_shared_store_path().unlink(missing_ok=True)  # a sign-in never replaces a newer copy
     auth_nous._write_shared_nous_state(shared_state, renewal=False)
 
 

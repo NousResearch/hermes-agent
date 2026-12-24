@@ -26,7 +26,7 @@ from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS,
     DEVICE_CODE_GRANT_TYPE, OAUTH_OVER_SSH_DOCS_URL, httpx)
 from hermes_cli.auth_error_copy import DeviceCodeExpired
-from hermes_cli.nous_install import install_fields, keep_install_key
+from hermes_cli.nous_install import install_fields, keep_install_key, keep_taken_over_login
 from hermes_cli.oauth_callback_page import render_provider_callback_page, send_callback_html
 from utils import is_truthy_value
 
@@ -463,13 +463,19 @@ def _poll_for_token(
             str(error_payload.get("error", "") or ""),
             str(error_payload.get("error_description") or "Unknown authentication error"))
 
-    install = install_fields(portal_base_url)
-    token_data = _poll_device_token_generic(
-        lambda: client.post(
+    install: dict[str, str] = {}
+
+    def _poll() -> httpx.Response:
+        nonlocal install
+        install = install_fields(portal_base_url)  # read each time: a refresh meanwhile may bring a new key
+        return client.post(
             f"{portal_base_url}/api/oauth/token",
             data={
                 "grant_type": DEVICE_CODE_GRANT_TYPE, "client_id": client_id,
-                "device_code": device_code, **install}),
+                "device_code": device_code, **install})
+
+    token_data = _poll_device_token_generic(
+        _poll,
         expires_in=expires_in,
         poll_interval=max(1, min(poll_interval, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS)),
         validate_success=_validate, on_error=_error,
@@ -479,6 +485,7 @@ def _poll_for_token(
         # (web_server_oauth._nous_sign_in_poller surfaces it to the UI) both inherit the guidance.
         on_timeout=lambda: DeviceCodeExpired(_nous_device_auth_timeout_message(portal_base_url)),
         cancelled=cancelled)
+    keep_taken_over_login(portal_base_url, client_id, token_data, install)
     keep_install_key(portal_base_url, token_data)
     return token_data
 

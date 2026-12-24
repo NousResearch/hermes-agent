@@ -559,7 +559,12 @@ class InMemorySessionSearch:
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
                         before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
-                        compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+                        compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+        if compacted_in_session is not None and not isinstance(compacted_in_session, str):
+            return tuple(hit for sid in compacted_in_session for hit in self.search_messages(
+                query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter, limit=limit,
+                offset=offset, sort=sort, include_inactive=include_inactive, fields=fields, after_ts=after_ts, before_ts=before_ts,
+                session_ids=session_ids, compacted_in_session=sid, sender_scope=sender_scope))
         scope = self._backend.scope
         projection = _search_fields(fields)
         if not query or not query.strip():

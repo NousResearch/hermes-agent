@@ -650,12 +650,21 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
     legs = [persistence.search.search_messages(
         query=query, role_filter=group, limit=scan_limit, offset=0, sort=order, fields=_DISCOVER_SEARCH_FIELDS,
         after_ts=after_ts, before_ts=before_ts, **narrow) for group in groups]
-    if order is SearchSort.RELEVANCE:
-        merged = (hit for pair in zip_longest(*legs) for hit in pair if hit is not None)
-    else:
-        merged = heapq.merge(*legs, key=lambda hit: (hit.timestamp or 0.0, hit.message_id),
-                             reverse=order is SearchSort.NEWEST)
-    return list(islice(merged, scan_limit))
+
+    def _merge(legs) -> list[SearchHit]:
+        if order is SearchSort.RELEVANCE:
+            merged = (hit for pair in zip_longest(*legs) for hit in pair if hit is not None)
+        else:
+            merged = heapq.merge(*legs, key=lambda hit: (hit.timestamp or 0.0, hit.message_id),
+                                 reverse=order is SearchSort.NEWEST)
+        return list(islice(merged, scan_limit))
+    if isinstance(owners := narrow.get("compacted_in_session"), list):  # one page per session, joined in order
+        pages = {sid: [[] for _ in legs] for sid in owners}
+        for i, leg in enumerate(legs):
+            for hit in leg:
+                pages[hit.session_id][i].append(hit)
+        return [hit for page in pages.values() for hit in _merge(page)]
+    return _merge(legs)
 
 
 def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
@@ -808,11 +817,9 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
     # The default visibility hides a demoted tool result's superseded original (its full text), so a
     # compression continuation or another caller would lose it: add each other session's left-live rows.
     seen_ids = {r.message_id for r in (*own, *raw_results)}
-    for sid in others if len(own) < limit else ():
-        archived = _quiet(lambda sid=sid: _search(limit, compacted_in_session=sid), (),
-                          "left-live search failed for %s", sid)
-        raw_results = (*raw_results, *(r for r in archived if r.message_id not in seen_ids))
-        seen_ids.update(r.message_id for r in archived)
+    archived = _quiet(lambda: _search(limit, compacted_in_session=others), (), "left-live search failed for %s",
+                      session_id) if others and len(own) < limit else ()
+    raw_results = (*raw_results, *(r for r in archived if r.message_id not in seen_ids))
     if sort in ("newest", "oldest"):  # the added originals join the date order before `limit` applies
         raw_results = sorted(raw_results, key=lambda hit: (hit.timestamp or 0.0, hit.message_id), reverse=sort == "newest")
     hits, live_skipped = list(own), 0

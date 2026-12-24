@@ -104,3 +104,52 @@ def test_real_remount_moves_the_generation(tmp_path):
     g0, g1, g2, fs1, g3, fs2, _same_dev = json.loads(proc.stdout.strip().splitlines()[-1])
     assert g0 < g1 == g2 < g3
     assert (fs1, fs2) == ("tmpfs", "ramfs")
+
+
+_FORK_PROBE = textwrap.dedent("""
+    import json, os, select, signal, threading, types, warnings
+    warnings.simplefilter("ignore", DeprecationWarning)  # fork() with a second thread is the point
+    from hermes_platform.host import filesystems
+    entered, release = threading.Event(), threading.Event()
+
+    class Parked:  # the worker's first real generation() holds its lock while it polls
+        def __init__(self):
+            self.inner = select.poll()
+
+        def register(self, fd, mask):
+            self.inner.register(fd, mask)
+
+        def poll(self, timeout):
+            if threading.current_thread() is not threading.main_thread():
+                entered.set()
+                release.wait(30)
+            return self.inner.poll(timeout)
+
+    filesystems.select = types.SimpleNamespace(poll=Parked, POLLPRI=select.POLLPRI, POLLERR=select.POLLERR)
+    watch = filesystems.MountTableWatch()
+    worker = threading.Thread(target=watch.generation)
+    worker.start()
+    assert entered.wait(10)
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(10)  # a wedged child dies here instead of hanging the test
+        os.write(w, json.dumps(watch.generation()).encode())
+        os._exit(0)
+    os.close(w)
+    release.set()
+    worker.join(10)
+    _, status = os.waitpid(pid, 0)
+    print(json.dumps([os.waitstatus_to_exitcode(status), json.loads(os.read(r, 64) or b"null")]))
+""")
+
+
+@pytest.mark.platforms("linux")
+def test_fork_while_another_thread_holds_the_watch_lock_does_not_wedge_the_child():
+    proc = subprocess.run([sys.executable, "-c", _FORK_PROBE], capture_output=True, text=True,
+                          timeout=60, check=False,
+                          cwd=os.path.dirname(os.path.dirname(os.path.dirname(filesystems.__file__))))
+    assert proc.returncode == 0, proc.stderr
+    exit_code, child_generation = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert exit_code == 0  # -SIGALRM: the child waited on a lock no thread of its own holds
+    assert isinstance(child_generation, int)

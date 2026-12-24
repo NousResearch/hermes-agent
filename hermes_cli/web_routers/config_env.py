@@ -343,19 +343,46 @@ async def get_env_vars(profile: Optional[str] = None):
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
+def _runtime_env_sources(names) -> dict:
+    """Name -> ``"secret_source"`` (an external source such as ``secrets.command``) or ``"environment"``
+    for each of *names* the ACTIVE profile scope resolves, via the same ``get_secret`` read the tools
+    use. Call inside the profile scope; values never leave this function."""
+    from agent.secret_scope import UnscopedSecretError, get_secret
+    from hermes_cli.env_loader import get_secret_source_values
+    from hermes_constants import get_hermes_home
+
+    source_supplied = get_secret_source_values(get_hermes_home())
+    sources = {}
+    for name in names:
+        try:
+            if get_secret(name, ""):
+                sources[name] = "secret_source" if name in source_supplied else "environment"
+        except UnscopedSecretError:
+            pass
+    return sources
+
+
 def _get_env_vars_sync(profile: Optional[str] = None):
-    with _profile_scope(profile):
-        env_on_disk = load_env()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()
+    with _profile_scope(profile):
+        env_on_disk = load_env()
+        runtime_sources = _runtime_env_sources(
+            name for name in {*OPTIONAL_ENV_VARS, *catalog_meta} if not env_on_disk.get(name)
+        )
 
     def _row(var_name: str, info: dict, *, custom: bool = False) -> dict:
         value = env_on_disk.get(var_name)
         cat_meta = catalog_meta.get(var_name) or {}
+        source = "env_file" if value else runtime_sources.get(var_name)
         # Hand OPTIONAL_ENV_VARS prose wins where present; the catalog fills any
         # gaps (description/url) and always supplies provider grouping hints.
         return {
+            # Present in this profile's .env (what the Keys page edits).
             "is_set": bool(value),
+            # Resolvable at runtime from any supported source (presence only, never the value).
+            "configured": source is not None,
+            "source": source,
             "redacted_value": redacted_credential_preview(value),
             "description": info.get("description") or cat_meta.get("description", ""),
             "url": info.get("url") if info.get("url") is not None else cat_meta.get("url"),

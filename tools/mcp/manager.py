@@ -16,6 +16,7 @@ from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 from agent import secret_scope
 from agent.i18n import t
 from agent.runtime_scope import bind_profile_scope
+from hermes_cli import mcp_startup
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
 from tools.mcp import errors as _errors
@@ -507,6 +508,8 @@ def _run_discovery_pass(new_servers: dict[str, dict]) -> None:
     if _was_interrupted:
         _set_interrupt(False)
     try:
+        if mcp_startup.discovery_stopped():  # after the clear: a later stop finds the wait below
+            raise InterruptedError("this discovery was stopped before it connected")
         cap = _discovery_connect_concurrency() or len(new_servers) or 1
         waves = max(1, -(-len(new_servers) // cap))
         timeout = min(120 * waves, _models._MCP_DISCOVERY_PASS_MAX_SEC)

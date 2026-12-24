@@ -511,3 +511,25 @@ def test_servers_starting_together_each_claim_only_their_own_child(hermes_home, 
     assert mcp_servers_ready() == ["one", "two"]
     claims = [server._stdio_child_pids for server in get_runtime_store().servers.values()]
     assert [len(pids) for pids in claims] == [1, 1] and claims[0] != claims[1]
+
+
+def test_a_discovery_stopped_before_it_connects_never_starts_its_servers(hermes_home, tmp_path: Path) -> None:
+    """Its profile is gone by then: nothing would ever close that server again."""
+    from gateway.run_mcp_startup import queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    boot_marker = tmp_path / "boot.pid"
+    hermes_home.write_config({"mcp_servers": {
+        "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full"})}})
+    [home_key] = queue_mcp_discovery([("default", None)])
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps the discovery from connecting yet
+    try:
+        discovery = mcp_startup.start_boot_mcp_discovery(home_key)
+        mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
+        assert discovery.is_alive()
+    finally:
+        other_process.release()
+    discovery.join(30)
+    assert not discovery.is_alive()
+    assert not boot_marker.exists() and get_runtime_store().servers == {}

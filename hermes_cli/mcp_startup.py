@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+import weakref
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext
 from contextvars import Context, copy_context
@@ -41,6 +42,8 @@ class _BootDiscovery:
 
 _boot_discoveries: dict[str, _BootDiscovery] = {}
 _WAIT_NOTICE_AFTER_S = 2.0
+# Told to end. The interrupt bit alone is not enough: a discovery pass clears it just before it connects.
+_stopped_discoveries: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
 
 
 def set_mcp_server_filter(toolsets: object) -> Optional[list[str]]:
@@ -362,14 +365,20 @@ def start_boot_mcp_discovery(home_key: str) -> Optional[threading.Thread]:
         return _spawn_discovery(home_key, boot.run, boot.context, "gateway-mcp-discovery")
 
 
+def discovery_stopped() -> bool:
+    """Whether the calling thread is a discovery that was told to end, however long ago."""
+    return threading.current_thread() in _stopped_discoveries
+
+
 def stop_boot_mcp_discovery(home_key: str, timeout: float = 5.0) -> None:
     """Drop the home's discovery and interrupt a running one, so a profile being removed gets no
-    late connection. Blocks up to *timeout*."""
+    late connection, not even from a discovery that outlives *timeout*. Blocks up to *timeout*."""
     from tools.context import set_interrupt
     drop_boot_mcp_discovery([home_key])
     thread = _mcp_discovery_thread.get(home_key)
     if thread is None:
         return
+    _stopped_discoveries.add(thread)
     set_interrupt(True, thread.ident)
     thread.join(timeout)
     set_interrupt(False, thread.ident)
@@ -386,6 +395,7 @@ def interrupt_boot_mcp_discovery() -> None:
         _boot_discoveries.clear()
     for thread in running:
         if thread is not None:
+            _stopped_discoveries.add(thread)
             set_interrupt(True, thread.ident)
 
 

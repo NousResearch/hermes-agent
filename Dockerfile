@@ -80,9 +80,13 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/hermes/tools
 # python_deps); without it the import fails.
 RUN apt-get -o Acquire::Retries=3 update && \
     apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux \
+    ca-certificates curl iputils-ping python3 python-is-python3 gcc g++ make cmake python3-dev python3-venv libffi-dev libolm-dev libportaudio2 libatomic1 procps git openssh-client docker-cli xz-utils tmux jq rsync sqlite3 \
     libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 && \
     rm -rf /var/lib/apt/lists/*
+
+# gh (GitHub CLI) + kubectl, pinned by upstream releases. gh lets the agent
+# open PRs/comments from inside the pod; kubectl lets it manage its own cluster.
+RUN set -eu;     install -d /etc/apt/keyrings &&     curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.asc -o /etc/apt/keyrings/githubcli-archive-keyring.asc &&     chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.asc &&     echo "deb [signed-by=/etc/apt/keyrings/githubcli-archive-keyring.asc] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list &&     apt-get -o Acquire::Retries=3 update &&     apt-get -o Acquire::Retries=3 install -y --no-install-recommends gh &&     curl -fsSLo /usr/local/bin/kubectl https://dl.k8s.io/release/v1.37.3/bin/linux/amd64/kubectl &&     chmod +x /usr/local/bin/kubectl &&     rm -rf /var/lib/apt/lists/*
 
 # Bot Screen (opt-in): PACKAGES["apt"] from bots/desktop/runtime.py plus apt
 # `chromium` for the restricted-userns sandbox fallback. PM already stages
@@ -381,6 +385,11 @@ RUN mkdir -p /tmp/hermes-runtime && chmod 0700 /tmp/hermes-runtime
 # gives the non-root hermes user read + traverse but no write; root retains
 # write so the build steps below don't need chmod u+w dances.
 COPY --link --chmod=a+rX,go-w . .
+
+# Strip macOS AppleDouble (._*) files from macOS-built contexts: the
+# persistence/sqlite lazy-loader imports every *.py and only skips
+# _-prefixed names, so ._* files break state.db opening (crash-loop).
+RUN find /opt/hermes -name '._*' -type f -delete
 
 # The shared assembler binds the prepared environment and frontend products.
 RUN /opt/hermes/.venv/bin/python -m docker.build_agent

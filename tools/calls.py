@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
+from agent.compression_marker import elide
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware
@@ -26,7 +27,7 @@ from tools.arg_coercion import coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
-from tools.results import _sanitize_tool_error
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
@@ -243,10 +244,13 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
 def _apply_request_middleware(
     function_name: str, function_args: dict[str, Any], ids: CallIds, trace: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-    """tool_request middleware: returns (args, original_args, trace); fail-open."""
+    """tool_request middleware: returns (args, original_args, trace); fail-open, except that an SDK plugin
+    that could not inspect the call refuses it with ``SdkMiddlewareError``."""
     try:
         mw = middleware.apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
         return mw.payload, mw.original_payload, mw.trace
+    except middleware.SdkMiddlewareError:
+        raise
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
         return function_args, dict(function_args), trace
@@ -277,7 +281,10 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
         except Exception as _hook_err:
             logger.debug("pre_tool_call hook error: %s", _hook_err)
         if block_message is not None:
-            return function_args, (tool_error(block_message), "plugin_block", block_message)
+            # Not tool_error: its 2,048-character cap is for runaway exceptions, and this text is the
+            # hook's instruction to the agent.
+            block_message = elide(block_message, DEFAULT_RESULT_SIZE_CHARS)
+            return function_args, (json.dumps({"error": block_message}, ensure_ascii=False), "plugin_block", block_message)
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
@@ -362,6 +369,11 @@ def _bound_grant(grant: _ToolGrant) -> Generator[None, None, None]:
     finally:
         grant.active = False
         _grant.reset(token)
+
+
+def in_tool_call() -> bool:
+    """Whether this context belongs to a tool invocation, or to work one started and left running."""
+    return _grant.get() is not None
 
 
 def call_nested_tool(name: str, args: dict[str, object], scope: str) -> object:
@@ -586,7 +598,11 @@ def handle_function_call(
     if receipt := fenced_refusal(ids.session_id, function_name, original_args):
         return _emit(receipt, status="blocked", error_type="effect_fence", error_message=receipt)
     if not skip_tool_request_middleware:
-        function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+        try:
+            function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+        except middleware.SdkMiddlewareError as refusal:
+            return _emit(tool_error(refusal, error_type="invalid_arguments"), status="blocked",
+                         error_type="invalid_arguments", error_message=str(refusal))
 
     try:
         if function_name in _AGENT_LOOP_TOOLS:

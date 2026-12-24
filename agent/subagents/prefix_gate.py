@@ -98,6 +98,11 @@ class PrefixCacheGate:
     def _is_leader(self, child: Any) -> bool:
         return id(child) in self._done
 
+    def never_runs(self, child: Any) -> None:
+        """``child`` was cancelled before ``run``: a leader opens its cohort now, as ``run``'s finally would."""
+        if self._is_leader(child):
+            self._done[id(child)].set()
+
     def leader_of(self, child: Any) -> Optional[Any]:
         if not _joins_a_cohort(child) or self._is_leader(child):
             return None

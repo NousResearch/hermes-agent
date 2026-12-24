@@ -219,14 +219,24 @@ Which auxiliary model handles the text-description path is configurable under `a
 
 ### Audio files and videos
 
-Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. A video reaches any vision-capable model as up to 32 evenly spaced, timestamped frames. Its soundtrack rides along as audio when the model also takes audio. Voice notes keep going through speech-to-text.
+Models that take audio natively (for example GPT-6.3 Astra on the OpenAI API, a Codex subscription, Nous Portal or OpenRouter) receive attached audio files as real audio. They can hear tone, music and background sound, not only the words. Voice notes keep going through speech-to-text.
+
+How a video is sent depends on what the provider accepts:
+
+| Model and route | What Hermes sends |
+|-----------------|-------------------|
+| A model that lists video input (Gemini, Qwen, MiMo, Kimi, GLM and others on Nous Portal, OpenRouter or a compatible API) | The video file, with its soundtrack |
+| GPT-6.3 Astra on the OpenAI API | A reference to the video. Astra asks for the time ranges, frame rate and size it wants, and Hermes cuts those frames and audio from the file on your machine |
+| Any other vision-capable model, including Astra on a Codex subscription or Nous Portal | Up to 32 evenly spaced, timestamped frames, plus the soundtrack when the model takes audio |
+
+Providers limit the size of a request (10 MB on Nous Portal), so a larger clip, or one that is not an MP4, is re-encoded to fit before it is sent. A clip too long to fit at a usable quality is sent as frames. When several clips share one request, the newest takes priority. If a provider refuses the file, Hermes retries with frames. To mark a custom model as video-capable, set `supports_video: true` and `supports_vision: true` in its `models:` entry.
 
 Two `config.yaml` keys choose the path, with the same values as `agent.image_input_mode`:
 
 | Key | `auto` (default) | `native` | `text` |
 |-----|------------------|----------|--------|
 | `agent.audio_input_mode` | Native audio when the model reports audio input (`supports_audio` override, the Nous Portal catalog, or models.dev) | Always attach the audio | Leave a file-path note for a transcription or media tool |
-| `agent.video_input_mode` | Frames when the model takes images natively (the image decision above) | Always attach frames | Leave a file-path note for `video_analyze` |
+| `agent.video_input_mode` | Attach the video when the model takes images natively, in the form listed above | Always attach it | Leave a file-path note for `video_analyze` |
 
 A clip is converted to MP3 unless it is already WAV or MP3. A recording longer than 20 minutes is not attached: the model's limit is 20 minutes per clip, and the user is told why. To mark a custom model as audio-capable, set `supports_audio: true` next to `supports_vision` in its `models:` entry.
 
@@ -271,3 +281,9 @@ vision:
 - Replay reaches only images whose kept copy still exists. On the gateway, the kept copy of an image attached in chat is removed once it is older than the media-cache age (24 hours), so a follow-up more than a day later sees `[screenshot]` again. The removal can also happen in the middle of a session, which changes the request once. Images sent to the API server stay with the API request record that carried them and are not removed by that 24-hour cleanup.
 - Images outside the window, images sent as remote URLs (they can expire, which would fail every later turn), and retained files that are missing or changed keep the `[screenshot]` text.
 - With `agent.image_input_mode: text`, or a model without native vision, nothing is re-sent. A value that is not a non-negative integer logs a warning and disables the replay.
+
+### Audio files and videos in follow-up turns
+
+An audio file or video you attached is re-sent the same way, from the same kept copy, when the model takes that kind of input. Only the newest message that holds one gets it back, and `replay_recent_images` does not affect it. Hermes opens only files the chat itself recorded as attached; a path or label typed into a message opens nothing. For an older clip, or one whose kept copy is gone (after about 24 hours), the model is told the clip is not visible and where its file was, so attach it again to ask more about it.
+
+A large video is re-encoded once to fit the request. That copy is kept beside the original and removed with it, so later requests repeat the same bytes and the prompt cache stays valid.

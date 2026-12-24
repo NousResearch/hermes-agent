@@ -37,6 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enPromptCache } from './en_prompt_cache'
 import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
@@ -544,6 +545,10 @@ export const en: Translations = {
       accessReadWriteBody: folder => `Read and write: ${folder}`,
       networkTitle: 'Website access needed',
       networkTitleNamed: session => `Website access needed — ${session}`,
+      scheduleTitle: 'Hermes wants to schedule a job',
+      scheduleTitleNamed: session => `Hermes wants to schedule a job — ${session}`,
+      scheduleEditTitle: 'Hermes wants to change a job',
+      scheduleEditTitleNamed: session => `Hermes wants to change a job — ${session}`,
       allowAction: 'Allow',
       denyAction: 'Deny',
       inputTitle: 'Input needed',
@@ -2164,26 +2169,45 @@ export const en: Translations = {
           'Not available yet: the default browser on the machine running Hermes has never been opened, so it has no profile to copy. Open it once to create one, then come back.',
         label: 'Use My Real Browser Profile',
         description:
-          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
+          "Copies your browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
         enabledTitle: 'Real-profile browsing on',
-        enabledMessage: 'New sessions will browse with a snapshot of your default browser profile.',
+        enabledMessage: 'New sessions will browse with a snapshot of your browser profile.',
         disabledTitle: 'Real-profile browsing off',
         disabledMessage:
           'The profile snapshot will be deleted and the in-app browser signed out of it; new sessions use a clean browser.',
         failedSave: 'Could not save the real-profile setting',
         reimportSignins: 'Re-import sign-ins',
+        importingSignins: 'Importing sign-ins…',
         signinsImportedTitle: 'In-app browser sign-ins',
         signinsImported: count =>
           `Signed the in-app browser in with ${count} cookie${count === 1 ? '' : 's'} from your browser profile.`,
         signinsRemote:
           'This backend runs on another machine, so its browser profile is not imported into the in-app browser.',
         signinsFailed: 'Could not import sign-ins into the in-app browser',
+        picker: {
+          browserLabel: 'Browser',
+          browserDescription: 'Which installed browser the agent borrows logins from.',
+          profileLabel: 'Browser profile',
+          profileDescription: 'Which profile in that browser. Its cookies decide who the agent is signed in as.',
+          systemDefault: 'System default',
+          systemDefaultNamed: (browser: string) => `System default (${browser})`,
+          lastUsed: 'Last used',
+          lastUsedNamed: (profile: string) => `Last used (${profile})`,
+          notInstalled: 'Not installed',
+          noProfile: 'Never launched',
+          noAccess: 'No access',
+          noAccessHelp: (browser: string) =>
+            `Hermes can't read ${browser}'s files. Fix their permissions, or pick another browser.`,
+          failedLoad: 'Could not list the installed browsers',
+          browsingAs: (target: string) => `Browsing as ${target}`
+        },
         prompt: {
           title: 'Stay signed in to your sites',
-          body: 'Let Hermes browse with a snapshot of your default browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
+          body: 'Let Hermes browse with a snapshot of your browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
           bulletSnapshot: 'Cookies and logins are copied into a managed snapshot.',
           bulletLiveProfile: 'Your live browser profile is never opened directly.',
           bulletLocal: 'Nothing leaves this computer.',
+          bulletTarget: (target: string) => `Uses ${target}. Change it in Settings any time.`,
           dontShowAgain: "Don't show again",
           notNow: 'Not now',
           enable: 'Use my profile'
@@ -3774,6 +3798,8 @@ export const en: Translations = {
     attach: 'Attach',
     queued: count => `${count} Queued`,
     queuedPaused: count => `${count} Queued — paused`,
+    queuedAutomatic: count => `${count} automatic`,
+    queueAutomaticNote: 'Automatic, not from you',
     attachmentOnly: 'Attachment-only turn',
     emptyTurn: 'Empty turn',
     hiddenQueued: 'Setup note',
@@ -4258,6 +4284,11 @@ export const en: Translations = {
     viewDocs: 'View install docs',
     installTo: 'Will install to',
     retryAfterRun: 'I’ve run it -- retry',
+    chooseCloudAgents: 'Select one or more agents. The first one you select opens now.',
+    runLocally: 'Run Hermes on this computer',
+    fullDesktopDownload: 'Download the full desktop app.',
+    remoteAccessOff: 'Remote agents start with access to this computer turned off.',
+    changeCloudAccount: 'Use another account or team',
     setupChoiceTitle: 'Set up Hermes Desktop',
     setupChoiceDesc:
       'Connect this app to a Hermes gateway you already run, or install Hermes locally on this computer.',
@@ -4555,12 +4586,7 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
-      promptCacheLive: 'Cache live',
-      promptCacheCold: 'Cache cold',
-      promptCacheLiveTitle: until =>
-        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
-      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
-      togglePromptCache: 'Prompt cache',
+      promptCache: enPromptCache,
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',
@@ -5113,6 +5139,10 @@ export const en: Translations = {
       failedOne: '1 step failed',
       failedMany: count => `${count} steps failed`,
       statusRunning: 'Running',
+      delegateDone: (done, total) => `${done} of ${total} done`,
+      delegateRunning: count => `${count} running`,
+      delegateWaiting: count => `${count} waiting`,
+      delegateCancelled: count => `${count} cancelled`,
       statusError: 'Error',
       statusRecovered: 'Recovered',
       statusDone: 'Done',
@@ -5153,6 +5183,28 @@ export const en: Translations = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Running ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Running ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Saved but not scheduled',
+        running: 'Scheduling a job',
+        leftOut: name => `Left out "${name}"`,
+        leftOutUnnamed: 'Left out a job',
+        proposed: name => `Proposed "${name}"`,
+        proposedUnnamed: 'Proposed a job',
+        done: {
+          create: name => `Scheduled "${name}"`,
+          update: name => `Updated "${name}"`,
+          remove: name => `Removed "${name}"`,
+          pause: name => `Paused "${name}"`,
+          resume: name => `Resumed "${name}"`
+        },
+        unnamed: {
+          create: 'Scheduled a job',
+          update: 'Updated a job',
+          remove: 'Removed a job',
+          pause: 'Paused a job',
+          resume: 'Resumed a job'
+        }
       },
       titles: {
         browser_click: { done: 'Clicked page element', pending: 'Clicking page element', pendingAction: 'Clicking' },

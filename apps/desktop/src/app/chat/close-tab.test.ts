@@ -2,8 +2,8 @@
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const closeFocusedSessionTab = vi.fn(() => false)
-const closeFocusedToolTab = vi.fn(() => false)
+const closeFocusedTreeTab = vi.fn(() => false)
+const togglePaneReveal = vi.fn()
 const nextSessionTileForWorkspace = vi.fn<() => null | string>(() => null)
 const closeSessionTile = vi.fn()
 const requestFreshSession = vi.fn()
@@ -29,6 +29,14 @@ vi.mock('@/app/right-sidebar/terminal/terminals', () => ({
   closeActiveTerminal: () => closeActiveTerminal()
 }))
 
+vi.mock('@/components/pane-shell', () => ({
+  togglePaneReveal: (...args: unknown[]) => togglePaneReveal(...args)
+}))
+
+vi.mock('@/components/pane-shell/tree/close-focused-tab', () => ({
+  closeFocusedTreeTab: () => closeFocusedTreeTab()
+}))
+
 vi.mock('@/components/pane-shell/tree/store', () => ({
   // preview.ts stamps explicit opens against the focused tree group.
   $activeTreeGroup: atom(null),
@@ -36,8 +44,6 @@ vi.mock('@/components/pane-shell/tree/store', () => ({
   $hiddenTreePanes: atom(new Set()),
   $layoutTree: atom(null),
   $narrowViewport: atom(false),
-  closeFocusedSessionTab: () => closeFocusedSessionTab(),
-  closeFocusedToolTab: () => closeFocusedToolTab(),
   dismissTreePane: () => {},
   isPaneVisible: () => false,
   setTreeSideCollapsed: () => {}
@@ -79,8 +85,7 @@ beforeEach(() => {
   $selectedStoredSessionId.set(null)
   $activeSessionId.set(null)
   $workspaceIsPage.set(false)
-  closeFocusedSessionTab.mockReturnValue(false)
-  closeFocusedToolTab.mockReturnValue(false)
+  closeFocusedTreeTab.mockReturnValue(false)
   nextSessionTileForWorkspace.mockReturnValue(null)
   sessionTilesAtom.set([])
   runtimeSessionOwner.mockReturnValue(undefined)
@@ -187,12 +192,49 @@ describe('closeWorkspaceTab', () => {
     }
   })
 
-  it('a focused tool panel (terminal / logs) claims ⌘W before main empties', () => {
+  it('a focused right pane or tool panel claims ⌘W before main empties', () => {
     loadedMainOnly()
-    closeFocusedToolTab.mockReturnValue(true)
+    closeFocusedTreeTab.mockReturnValue(true)
 
     expect(closeActiveTab(vi.fn())).toBe(true)
-    // The logs/terminal tab closed — main keeps its loaded chat.
+    // The focused zone tab closed — main keeps its loaded chat.
     expect(requestFreshSession).not.toHaveBeenCalled()
+  })
+
+  it('an open narrow overlay closes via $narrowOverlayPaneIds even when focus stays in chat or on body', async () => {
+    loadedMainOnly()
+    const { $narrowOverlayPaneIds } = await import('@/components/pane-shell/narrow-overlay-state')
+    $narrowOverlayPaneIds.set(new Set(['portal-overview', 'files']))
+
+    try {
+      // Focus is still null / on body (e.g. clicking an overlay tab that calls
+      // preventDefault(), clicking plain text, or focusing a keep-alive Browser
+      // body mounted outside the overlay element).
+      expect(closeActiveTab(vi.fn())).toBe(true)
+      expect(togglePaneReveal).toHaveBeenCalledWith('portal-overview', 'close')
+      expect(closeFocusedTreeTab).not.toHaveBeenCalled()
+      expect(requestFreshSession).not.toHaveBeenCalled()
+    } finally {
+      $narrowOverlayPaneIds.set(new Set())
+    }
+  })
+
+  it('a focused terminal still owns ⌘W even when a narrow overlay is open', async () => {
+    loadedMainOnly()
+    const { $narrowOverlayPaneIds } = await import('@/components/pane-shell/narrow-overlay-state')
+    $narrowOverlayPaneIds.set(new Set(['portal-overview']))
+    vi.stubGlobal('document', {
+      activeElement: {
+        closest: (selector: string) => (selector === '[data-terminal]' ? {} : null)
+      }
+    })
+
+    try {
+      expect(closeActiveTab(vi.fn())).toBe(true)
+      expect(closeActiveTerminal).toHaveBeenCalledOnce()
+      expect(togglePaneReveal).not.toHaveBeenCalled()
+    } finally {
+      $narrowOverlayPaneIds.set(new Set())
+    }
   })
 })

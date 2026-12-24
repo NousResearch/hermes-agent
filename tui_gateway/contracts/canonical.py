@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
-from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
+from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
     GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
@@ -310,6 +310,8 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # ``agent/prompt_cache_lifecycle/miss.py::miss_payload``; absent until a reply was observed.
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,
@@ -670,9 +672,14 @@ class WorkerExecution(OpenModel):
 
 class WorkerAdoption(WorkerExecution):
     """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
-    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``)."""
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
+    ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
+    ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
+    transcript. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
+    publish_excluded_tail_ids: bool = False
+    compaction_prompt: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,

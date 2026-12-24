@@ -1232,6 +1232,17 @@ if [ "$NO_GATEWAY" -eq 1 ]; then
   log "update requested without --gateway (remote-served Desktop)"
 fi
 
+# Ask git itself: `xcodebuild -checkFirstLaunchStatus` also fails on an Xcode whose tools run.
+# Set for the update child only, so the relaunched app keeps the user's own selection.
+UPDATE_DEVELOPER_DIR=""
+CLT_DIR="/Library/Developer/CommandLineTools"
+if [ "$(uname)" = "Darwin" ] && [ -x "$CLT_DIR/usr/bin/git" ] \
+    && ! run_bounded 60 /usr/bin/git --version >/dev/null \
+    && run_bounded 60 /usr/bin/env DEVELOPER_DIR="$CLT_DIR" /usr/bin/git --version >/dev/null; then
+  UPDATE_DEVELOPER_DIR="$CLT_DIR"
+  log "Apple's developer tools refuse to run (is the Xcode license accepted?); updating with $CLT_DIR"
+fi
+
 run_update() { # streams straight into the log (a killed run keeps its output);
   # OUT = this run's slice of the log. TERM goes back to default for the child
   # so neither it nor anything it starts (gateways) inherits our SIG_IGN.
@@ -1249,6 +1260,7 @@ run_update() { # streams straight into the log (a killed run keeps its output);
   rm -f "$go" 2>/dev/null
   ( trap - TERM
     while [ ! -e "$go" ]; do kill -0 $$ 2>/dev/null || exit 70; sleep 0.05; done
+    [ -z "$UPDATE_DEVELOPER_DIR" ] || export DEVELOPER_DIR="$UPDATE_DEVELOPER_DIR"
     exec "${UPDATE_INVOKE[@]}" update --yes $GATEWAY_FLAG $KEEP_STASH "${TARGET_ARGS[@]}" ) >> "$LOG" 2>&1 <&0 &
   pid=$!
   if marker_add_delegate "$pid"; then

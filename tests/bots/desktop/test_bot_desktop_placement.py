@@ -40,6 +40,30 @@ def test_placement_follows_the_terminal_backend_and_refuses_unhostable_sandboxes
         assert backend in where.reason and "placement: gateway" in where.reason
 
 
+def test_plugin_backend_declaring_supports_streams_resolves_to_terminal(monkeypatch):
+    """A third-party plugin that sets ``supports_streams = True`` must resolve to TERMINAL placement so the
+    screen follows it into the sandbox.  This was broken when the terminal-env registry was not populated
+    in the CLI subprocess that runs ``hermes computer-use screen start``."""
+    monkeypatch.setattr(placement, "_setting", lambda: "auto")
+    monkeypatch.setattr(placement, "_terminal_backend", lambda: "myplugin")
+    monkeypatch.setattr(placement, "_plugin_streams", lambda backend: True)
+    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: False)
+    where = placement.resolve()
+    assert where.where == placement.TERMINAL
+
+
+def test_plugin_backend_in_host_isolation_is_refused(monkeypatch):
+    """A plugin declaring ``supports_streams`` but running under ``plugins.isolation: host`` cannot expose
+    its exec channel from the external host process, so placement must be REFUSED."""
+    monkeypatch.setattr(placement, "_setting", lambda: "auto")
+    monkeypatch.setattr(placement, "_terminal_backend", lambda: "myplugin")
+    monkeypatch.setattr(placement, "_plugin_streams", lambda backend: True)
+    monkeypatch.setattr(placement, "_plugin_host_isolated", lambda: True)
+    where = placement.resolve()
+    assert where.where == placement.REFUSED
+    assert "placement: gateway" in where.reason
+
+
 def test_refused_placement_blocks_start_and_names_the_opt_in(monkeypatch):
     monkeypatch.setattr(placement, "_setting", lambda: "auto")
     monkeypatch.setattr(placement, "_terminal_backend", lambda: "modal")

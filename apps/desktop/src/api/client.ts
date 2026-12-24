@@ -113,6 +113,13 @@ const PARENT_ATTACH_REQUIRED = new Set([
   'session.workspace.move'
 ])
 
+// Distinguishes an omitted (launch-profile) route from an explicit `'default'` profile:
+// `canonicalSessionKey` folds both into `'default'`, which would collide when the same
+// segment id exists in both a named launch profile and the explicit `'default'` profile.
+function resumedOwnerKey(sessionId: string, profile: unknown): string {
+  return JSON.stringify([typeof profile === 'string' && profile ? profile : '', sessionId])
+}
+
 // Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
 // (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
 // on purpose: the submit path retries identityless on that exact refusal and records the send as
@@ -1060,10 +1067,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Record<string, unknown> {
     const key = canonicalSessionKey(stop.sessionId, stop.profile)
     const sessionId = routed.session_id
+    const resumedOwner =
+      this.resumedAs.get(resumedOwnerKey(stop.sessionId, stop.params.profile)) ??
+      (stop.params.profile === undefined && stop.profile !== 'default'
+        ? this.resumedAs.get(resumedOwnerKey(stop.sessionId, stop.profile))
+        : undefined)
 
     if (
       canonicalProfile(routed.profile) !== stop.profile ||
-      (sessionId !== stop.sessionId && sessionId !== this.resumedAs.get(key))
+      (sessionId !== stop.sessionId && sessionId !== resumedOwner)
     ) {
       throw new Error('The Stop target changed during the reconnect; press Stop again')
     }
@@ -1164,19 +1176,29 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const requested = params.session_id
     const owner = settled.session_id
 
-    if (typeof requested === 'string' && typeof owner === 'string' && owner && owner !== requested) {
-      this.resumedAs.set(canonicalSessionKey(requested, params.profile), owner)
+    if (typeof requested !== 'string' || typeof owner !== 'string' || !owner || owner === requested) {
+      return
+    }
 
-      if (canonicalProfile(resolvedProfile) !== canonicalProfile(params.profile)) {
-        this.resumedAs.set(canonicalSessionKey(requested, resolvedProfile), owner)
+    const requestedKey = resumedOwnerKey(requested, params.profile)
+    this.resumedAs.set(requestedKey, owner)
+
+    if (typeof resolvedProfile === 'string' && resolvedProfile) {
+      const resolvedKey = resumedOwnerKey(requested, resolvedProfile)
+      const explicitRequest = typeof params.profile === 'string' && params.profile !== ''
+
+      // Never let an implicit (no-profile) resume overwrite a mapping learned for an explicit profile.
+      if (resolvedKey !== requestedKey && (explicitRequest || !this.resumedAs.has(resolvedKey))) {
+        this.resumedAs.set(resolvedKey, owner)
       }
     }
   }
 
   private isAttached(sessionId: string, profile: unknown): boolean {
-    const key = canonicalSessionKey(sessionId, profile)
-
-    return this.attached.has(key) || this.resumedAs.has(key)
+    return (
+      this.attached.has(canonicalSessionKey(sessionId, profile)) ||
+      this.resumedAs.has(resumedOwnerKey(sessionId, profile))
+    )
   }
 
   // The gateway stops counting this socket as watching an archived chat: using it again has to resume it first.
@@ -1230,7 +1252,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const sid = typeof params.session_id === 'string' ? params.session_id : null
 
     if (sid && ATTACH_REQUIRED.has(method)) {
-      const owner = this.resumedAs.get(canonicalSessionKey(sid, params.profile))
+      const owner = this.resumedAs.get(resumedOwnerKey(sid, params.profile))
 
       if (owner) {
         next = { ...next, session_id: owner }
@@ -1241,7 +1263,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (parentKey) {
       const parent = next[parentKey] as string
-      const owner = this.resumedAs.get(canonicalSessionKey(parent, params.profile))
+      const owner = this.resumedAs.get(resumedOwnerKey(parent, params.profile))
 
       if (owner) {
         next = { ...next, [parentKey]: owner }

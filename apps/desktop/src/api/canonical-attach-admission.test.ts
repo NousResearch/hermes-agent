@@ -290,3 +290,122 @@ test('session.branch_stored on a segment id resolves an implicit named launch pr
     await shut(client, server)
   }
 })
+
+// A fake multi-profile server whose launch profile is `alpha` and where `segment-2` exists in
+// both `alpha` (`alpha-owner`, revision 2) and explicit `default` (`default-owner`, revision 5).
+const fakeMultiProfileOwner = async () => {
+  const server = await listen()
+  const frames: FixtureFrame[] = []
+  server.on('connection', (socket: FixtureSocket) => {
+    socket.on('message', bytes => {
+      const frame: FixtureFrame = JSON.parse(bytes.toString())
+
+      if (frame.method !== 'client.capabilities') {
+        frames.push(frame)
+      }
+
+      if (frame.method === 'session.resume') {
+        const isDefault = frame.params.profile === 'default'
+        const owner = isDefault ? 'default-owner' : 'alpha-owner'
+        const profileName = isDefault ? 'default' : 'alpha'
+
+        reply(socket, frame, {
+          session_id: owner,
+          stored_session_id: frame.params.session_id,
+          revision: isDefault ? 5 : 2,
+          execution_generation: isDefault ? 9 : 7,
+          authority_epoch: 1,
+          replay_epoch: isDefault ? 'r-default' : 'r-alpha',
+          last_sequence: 0,
+          subscription_id: isDefault ? 'sub-default' : 'sub-alpha',
+          running: false,
+          message_count: 0,
+          messages: [],
+          pending: [],
+          prompts: [],
+          info: { profile_name: profileName, desktop_protocol: 'hermes-gateway-v1' }
+        })
+      } else if (frame.method === 'session.mutate') {
+        const operation = String(frame.params.operation ?? '')
+        const owner = String(frame.params.session_id ?? '')
+        const isDefault = owner === 'default-owner'
+
+        reply(
+          socket,
+          frame,
+          operation === 'branch'
+            ? {
+                session_id: owner,
+                revision: isDefault ? 6 : 3,
+                operation: 'branch',
+                branched_session_id: isDefault ? 'default-child' : 'alpha-child',
+                copied_messages: 2
+              }
+            : { session_id: owner, revision: isDefault ? 6 : 3, operation, cwd: '/work' }
+        )
+      } else {
+        reply(socket, frame)
+      }
+    })
+    socket.send(readyFrame())
+  })
+
+  return {
+    server,
+    frames,
+    sent: () => frames.filter(frame => frame.method === 'session.mutate' || frame.method === 'session.resume')
+  }
+}
+
+test.each(parentMutations)(
+  '$method keeps omitted launch-profile and explicit default segment mappings isolated in both orders',
+  async ({ method, params, operation }) => {
+    // Order 1: omitted profile -> explicit 'default' -> omitted profile
+    const first = await fakeMultiProfileOwner()
+    const client1 = new HermesGateway()
+
+    try {
+      await client1.connect(publicUrl(first.server))
+      await expect(client1.request(method, { ...params })).resolves.toMatchObject(
+        operation === 'branch' ? { session_id: 'alpha-child' } : { ok: true }
+      )
+      await expect(client1.request(method, { ...params, profile: 'default' })).resolves.toMatchObject(
+        operation === 'branch' ? { session_id: 'default-child' } : { ok: true }
+      )
+      await expect(client1.request(method, { ...params })).resolves.toMatchObject(
+        operation === 'branch' ? { session_id: 'alpha-child' } : { ok: true }
+      )
+      expect(first.sent().map(frame => [frame.method, frame.params.session_id, frame.params.profile])).toEqual([
+        ['session.resume', 'segment-2', undefined],
+        ['session.mutate', 'alpha-owner', 'alpha'],
+        ['session.resume', 'segment-2', 'default'],
+        ['session.mutate', 'default-owner', 'default'],
+        ['session.mutate', 'alpha-owner', 'alpha']
+      ])
+    } finally {
+      await shut(client1, first.server)
+    }
+
+    // Order 2: explicit 'default' -> omitted profile
+    const second = await fakeMultiProfileOwner()
+    const client2 = new HermesGateway()
+
+    try {
+      await client2.connect(publicUrl(second.server))
+      await expect(client2.request(method, { ...params, profile: 'default' })).resolves.toMatchObject(
+        operation === 'branch' ? { session_id: 'default-child' } : { ok: true }
+      )
+      await expect(client2.request(method, { ...params })).resolves.toMatchObject(
+        operation === 'branch' ? { session_id: 'alpha-child' } : { ok: true }
+      )
+      expect(second.sent().map(frame => [frame.method, frame.params.session_id, frame.params.profile])).toEqual([
+        ['session.resume', 'segment-2', 'default'],
+        ['session.mutate', 'default-owner', 'default'],
+        ['session.resume', 'segment-2', undefined],
+        ['session.mutate', 'alpha-owner', 'alpha']
+      ])
+    } finally {
+      await shut(client2, second.server)
+    }
+  }
+)

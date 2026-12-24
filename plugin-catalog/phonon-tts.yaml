@@ -1,0 +1,22 @@
+name: phonon-tts
+title: Phonon TTS (local)
+repo: https://github.com/kniioh/phonon-tts-hermes-plugin
+sha: 95a3929fb4189e880904202a1f5abbe6595d28db
+description: "Local Phonon text-to-speech through the ptts Python API: tts.provider phonon, 165 catalog voices across 15 languages, word rewrites that read numbers, times, dates and phone numbers aloud, per-profile model/voice/seed settings. Disclosure — inference is local in a single always-on daemon (HTTP loopback 8771) with one shared service venv (Python 3.12) built by the explicit `hermes phonon install` step with uv (argv-only subprocesses, no shell); nothing is installed into the Hermes venv. First use lazily downloads model weights, voice-catalog metadata and missing voice embeddings from Hugging Face into the shared HF cache; local voice files are read locally and blend embeddings are cached under ~/.cache/hermes/phonon-blends/. The default public model (gradium/phonon-31m-en) needs no credentials. No telemetry, no self-updater, no embedded binaries."
+maintainer: kniioh
+tier: community
+category: voice
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/kniioh/phonon-tts-hermes-plugin#readme
+version: "0.3.1"
+readme: true
+platforms: [macos, linux]
+known_issues:
+  - "Catalog install alone does not build the daemon service: run `hermes phonon install` (explicit consent) then `hermes phonon status`."
+  - "Gated checkpoints (e.g. 40m-multilingual, CC BY-NC) are not part of the catalog-supported set: the daemon reads the user's HF CLI credential store ($HF_HOME/token) via huggingface_hub; use a public checkpoint for catalog installs until a Hermes Hub credential route exists."
+  - "Validated on macOS arm64 (Python 3.12, Hermes v1.1.0); Linux path untested in this build (service_dir/systemd layout is code-only)."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

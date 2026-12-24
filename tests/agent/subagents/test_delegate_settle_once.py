@@ -14,6 +14,7 @@ import pytest
 import agent.subagents.spawn as dt
 from agent.subagents import background as bg
 from tests.agent.subagents.test_delegate_waves import _Child, _entry, _install, _parent, _tasks
+from tests.waiting import wait_until
 
 
 @pytest.fixture(autouse=True)
@@ -306,15 +307,6 @@ def _pending_call(monkeypatch, config, tasks, build=None):
     return parent, handle, release_first, launched, closed, started
 
 
-def _until(predicate, timeout=5.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return True
-        time.sleep(0.02)
-    return False
-
-
 def _recorded(delegation_id):
     with bg._records_lock:
         return dict((bg._records.get(delegation_id) or {}).get("_finished_children") or {})
@@ -332,13 +324,13 @@ def test_a_stopped_child_queued_behind_a_running_sibling_settles_at_once(monkeyp
     did = handle["delegation_id"]
     stopped = [1] if how == "stop_by_id" else [1, 2]
     try:
-        assert _until(lambda: launched == [0])
+        wait_until(lambda: launched == [0])
         if how == "stop_by_id":
             dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent)
         else:  # the unit's own stop (session end) signals every child; task 0 keeps running here
             bg.interrupt_for_session(parent_session_id="waves-parent")
-        assert _until(lambda: all(f"sa-{i}" not in _active_subagents for i in stopped)), "still queued"
-        assert _until(lambda: {i: e["status"] for i, e in _recorded(did).items()} == {i: "cancelled" for i in stopped})
+        wait_until(lambda: all(f"sa-{i}" not in _active_subagents for i in stopped), what="still queued")
+        wait_until(lambda: {i: e["status"] for i, e in _recorded(did).items()} == {i: "cancelled" for i in stopped})
         assert launched == [0] and sorted(closed) == stopped
     finally:
         release_first.set()
@@ -376,7 +368,7 @@ def test_a_partly_stopped_waiting_unit_releases_that_child_now(monkeypatch, then
     parent, waiting, release_first, launched, closed = _waiting_split(monkeypatch, deaf=then.endswith("deaf"))
     then = then.removesuffix("_deaf")
     try:
-        assert _until(lambda: launched == [0])
+        wait_until(lambda: launched == [0])
         stop = json.loads(dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent))
         assert "never start" in stop["note"], stop
         # Released now while its unit still waits; recorded on the unit's row; the sibling stays queued.
@@ -396,7 +388,7 @@ def test_a_partly_stopped_waiting_unit_releases_that_child_now(monkeypatch, then
     assert by_index[1]["status"] == "cancelled" and by_index[1]["not_started"] is True
     if then == "unit_starts":
         assert by_index[2]["status"] == "completed"
-        assert _until(lambda: sorted(launched) == [0, 2])
+        wait_until(lambda: sorted(launched) == [0, 2])
         assert closed == [1]
     else:
         assert by_index[2]["status"] == "cancelled" and sorted(closed) == [1, 2]
@@ -409,7 +401,7 @@ def test_a_restart_after_a_partial_withdrawal_reports_that_child_cancelled(monke
 
     parent, waiting, release_first, launched, closed = _waiting_split(monkeypatch)
     try:
-        assert _until(lambda: launched == [0])
+        wait_until(lambda: launched == [0])
         dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent)
         assert closed == [1]
         monkeypatch.setattr(bg, "_owner_liveness", lambda: lambda *_: False)  # the owner process is gone
@@ -441,9 +433,9 @@ def test_a_stopped_queued_cache_leader_does_not_hold_its_followers(monkeypatch):
         monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3, "prefix_stagger_seconds": 5.0},
         _tasks(3), build)
     try:
-        assert _until(lambda: launched == [0])
+        wait_until(lambda: launched == [0])
         dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent)
-        assert _until(lambda: closed == [1])
+        wait_until(lambda: closed == [1])
     finally:
         released = time.monotonic()
         release_first.set()
@@ -451,3 +443,50 @@ def test_a_stopped_queued_cache_leader_does_not_hold_its_followers(monkeypatch):
     assert done is not None
     assert {e["task_index"]: e["status"] for e in done["results"]} == {0: "completed", 1: "cancelled", 2: "completed"}
     assert started[2] - released < 2.0, started[2] - released
+
+
+def test_a_finished_unit_stays_listed_but_no_longer_holds_its_call(monkeypatch):
+    """Up to 50 finished units stay listed for status queries; none of them may keep its call alive. Once a unit is
+    terminal its row still reports the outcome, and its children (which reach the parent, credentials and the
+    call's slot gate) can be collected; while it is still finalizing, a stop by id still finds them."""
+    import gc
+    import weakref
+
+    from tests.tools.test_async_delegation import _drain_for
+
+    children = []
+
+    def build(**kw):
+        child = _Child(kw["task_index"])
+        children.append(weakref.ref(child))
+        return child
+
+    from agent.subagents.batch import _handed_off
+
+    publishing, publish = threading.Event(), threading.Event()
+    real_push, owned_while_finalizing = bg._push_completion_event, []
+
+    def held_push(record, *a, **kw):  # the unit is still live (finalizing) until its completion is published
+        owned_while_finalizing.append([_handed_off(ref()) for ref in children])
+        publishing.set()
+        assert publish.wait(30)  # bound: hang protection only
+        return real_push(record, *a, **kw)
+
+    monkeypatch.setattr(bg, "_push_completion_event", held_push)
+    _, handle, release_first, *_ = _pending_call(
+        monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 2}, _tasks(2), build)
+    release_first.set()
+    did = handle["delegation_id"]
+    assert publishing.wait(30)
+    publish.set()
+    assert owned_while_finalizing == [[True, True]], "stop-by-id lost the unit before it settled"
+    assert _drain_for(did, timeout=30) is not None
+    row = wait_until(lambda: next((r for r in bg.list_async_delegations()
+                                   if r["delegation_id"] == did and r["status"] not in bg._LIVE_STATES), None))
+    assert row["status"] == "completed", row
+    assert len(children) == 2
+    from agent.subagents.registry import _active_subagents
+    for i in range(2):  # this fake runner skips the real child run, which unregisters its child when it ends
+        _active_subagents.pop(f"sa-{i}", None)
+    gc.collect()
+    assert [ref() for ref in children] == [None, None], "a finished unit still holds its children"

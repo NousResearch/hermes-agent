@@ -1562,9 +1562,11 @@ def _finalize(delegation_id: str, result: Any, status: str) -> bool:
             _records[delegation_id]["status"] = status
             # Only an active record is ever force-finalized under its dispatcher's Context; a
             # retained completed one would otherwise pin that turn's agent and history.
-            _records[delegation_id].pop("_context", None)
-            _records[delegation_id].pop("_finished_children", None)
-            _records[delegation_id].pop("_abandon_fn", None)
+            # Execution-only references (they reach the call's _Batch, parent, credentials and WaveGate) serve
+            # stop-by-id and the waiting settle, which only look at live records: drop them once it is terminal.
+            for key in ("_context", "_finished_children", "_abandon_fn", "_children", "_release_child",
+                        "_never_started", "_unit_limit"):
+                _records[delegation_id].pop(key, None)
         _prune_completed_locked()
     return True
 

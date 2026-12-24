@@ -133,6 +133,18 @@ def test_truncated_read_loads_only_the_rows_it_returns(tmp_path):
     assert sum(loaded) <= 41, loaded  # head + tail + one probe row + tail, never the middle
 
 
+def test_read_without_a_free_pool_slot_uses_one_transcript_read(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as db:
+        _long_session(db)
+        expected = session_search(session_id="long", persistence=db)
+        messages = db.messages
+        read = type(messages).read_transcript
+        with patch.object(raw_holder(db), "_checkout_read_conn", return_value=None), \
+                patch.object(type(messages), "read_transcript", autospec=True, side_effect=read) as calls:
+            assert session_search(session_id="long", persistence=db) == expected
+        assert calls.call_count == 1
+
+
 @pytest.mark.parametrize("own_reader", [True, False])
 def test_read_never_mixes_two_generations_of_a_session(tmp_path, own_reader):
     """Rows undone between the head read and the tail read: the reply is the session before or after, not both."""

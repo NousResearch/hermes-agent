@@ -157,3 +157,40 @@ it('does not store the previous profile preference while a switched profile conf
   await waitFor(() => expect(savedResumeLastSession('beta')).toBe(true))
   expect(result.current).toBe(true)
 })
+
+it('refetches when a named remote profile is adopted during a pending default config read (#6)', async () => {
+  let resolveDefault!: (value: unknown) => void
+  const requests: string[] = []
+  const envRemote = { baseUrl: 'https://env.example', mode: 'remote' as const }
+  selectScope('default', envRemote)
+
+  const api = vi.fn((req: { profile?: string }) => {
+    const prof = req.profile ?? 'default'
+    requests.push(prof)
+
+    if (prof === 'default') {
+      return new Promise(resolve => (resolveDefault = resolve))
+    }
+
+    return Promise.resolve({ display: { resume_last_session: true } })
+  })
+  vi.stubGlobal('hermesDesktop', { api })
+
+  const { wrapper } = createWrapper()
+  const { result } = renderHook(() => useResumeLastSession(useStore($activeGatewayProfile)), { wrapper })
+  await waitFor(() => expect(requests).toEqual(['default']))
+
+  // Boot adopts `work` while the `default` request is still in flight.
+  act(() => {
+    selectScope('work', envRemote)
+  })
+  expect(result.current).toBeUndefined()
+
+  await act(async () => {
+    resolveDefault({ display: { resume_last_session: true } })
+  })
+
+  await waitFor(() => expect(requests).toEqual(['default', 'work']))
+  await waitFor(() => expect(result.current).toBe(true))
+  expect(savedResumeLastSession('work', envRemote)).toBe(true)
+})

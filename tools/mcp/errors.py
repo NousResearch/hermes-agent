@@ -29,6 +29,7 @@ from tools.mcp.models import _sanitize_error
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp import models as _models
+from tools.mcp.unsent_calls import RPC_NOT_SENT
 
 _ABI_MARKERS = ("NODE_MODULE_VERSION", "ERR_DLOPEN_FAILED")
 _MODULE_PATH = re.compile(r"'([^'\n]+?\.node)'|(\S+?\.node):")
@@ -200,16 +201,12 @@ def _tools_call_id(request):
     return rid if isinstance(rid, (int, str)) else None
 
 
-# :data:`_TOOL_CALL_STATUSES` value of a request whose connection was never made: no server can have acted on it.
-_RPC_NOT_SENT = 0
-
-
 def _note_rpc_not_sent(request) -> None:
     """mcp >= 2.0 folds a refused connection into the same ``-32000 Connection closed`` as an answer lost
     mid-call, so only the transport can still tell the two apart."""
     statuses = _TOOL_CALL_STATUSES.get()
     if statuses is not None and (rid := _tools_call_id(request)) is not None:
-        statuses[rid] = _RPC_NOT_SENT
+        statuses[rid] = RPC_NOT_SENT
 
 
 async def _clear_prior_rpc_status(request) -> None:

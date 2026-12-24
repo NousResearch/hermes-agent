@@ -38,7 +38,7 @@ from tools.mcp.schema import (
     _truncate_mcp_text_result)
 from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _mcp_call_failed_message
 from tools.mcp.errors import (
-    _RPC_NOT_SENT, _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
+    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -52,6 +52,7 @@ from tools.mcp.policy import (
     _trust_gate_check,
     classify_retry_safety,
 )
+from tools.mcp.unsent_calls import RPC_NOT_SENT
 
 logger = logging.getLogger("tools.mcp.client")
 from tools.mcp.models import get_runtime_store
@@ -286,12 +287,12 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
 
 
 def _handle_refused_connect_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
-                                      never_sent: Callable[[], bool], session_expired):
+                                      never_sent: Callable[[], bool], sent_recoverers, rejections: dict):
     """Wait out a restarting HTTP server, then send the call once; None when the request did leave.
 
     ``never_sent`` is the transport's own evidence that no connection was made, so even a write-capable
-    call has had no effect and is safe to send. A retry that does leave and loses its answer goes to
-    ``session_expired``, which never re-sends a write.
+    call has had no effect and is safe to send. A retry that does leave and fails walks ``sent_recoverers``
+    (sign-in, then lost session, which never re-sends a write) as a first attempt would.
     """
     if not never_sent():
         return None
@@ -305,8 +306,12 @@ def _handle_refused_connect_and_retry(server_name: str, exc: BaseException, retr
         except Exception as retry_exc:  # health: allow BLE001 -- an MCP call can raise any type; the error goes to the model
             logger.warning("MCP %s/%s retry after a refused connection failed: %s", server_name, op_description, retry_exc)
             if not never_sent():
-                return (session_expired(server_name, retry_exc, retry_call, op_description)
-                        or _strike(server_name, _mcp_call_failed_message(retry_exc, None)))
+                for recover in sent_recoverers:
+                    recovered = recover(server_name, retry_exc, retry_call, op_description)
+                    if recovered is not None:
+                        return recovered
+                rejection = next(reversed(rejections.values()), None)
+                return _strike(server_name, _mcp_call_failed_message(retry_exc, rejection))
     return _strike(server_name, _NOT_SENT_MSG.format(s=server_name, t=_REFUSED_CONNECT_WAIT_SEC))
 
 
@@ -811,7 +816,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
                 except Exception as exc:
-                    if _never_reached_server(exc) or {401, _RPC_NOT_SENT} & set(statuses.values()):
+                    if _never_reached_server(exc) or {401, RPC_NOT_SENT} & set(statuses.values()):
                         reached_server = prev_reached
                     raise
             if getattr(server, "_mark_session_proven", None) is not None:
@@ -832,8 +837,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         )
         auth = partial(_handle_auth_error_and_retry,
                        swallowed_401=partial(_claim_tool_call_401, statuses))
-        refused = partial(_handle_refused_connect_and_retry, session_expired=session_expired,
-                          never_sent=partial(_claim_tool_call_status, statuses, _RPC_NOT_SENT))
+        refused = partial(_handle_refused_connect_and_retry, sent_recoverers=(auth, session_expired), rejections=rejections,
+                          never_sent=partial(_claim_tool_call_status, statuses, RPC_NOT_SENT))
         try:
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,

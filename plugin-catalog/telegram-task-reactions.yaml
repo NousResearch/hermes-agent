@@ -1,0 +1,24 @@
+name: telegram-task-reactions
+title: Telegram Task Reactions
+repo: https://github.com/oysana/hermes-plugin-telegram-task-reactions
+sha: e55bef42047fb2ee0bd25ad4839afda409f261c3
+version: "1.0.0"
+description: "Telegram work-status reactions plus owner-reaction input: the plugin marks the owner's triggering message with queued, working, waiting, review, owner-input, failed or accepted states as delegated and local work verifiably changes state, and turns the configured owner's single reaction to a confirmed bot reply into topic-bound input. Disclosure — reacts to Telegram messages through the owning bot, stores bounded routing and message excerpts needed to recognize reaction targets, reads Hermes Kanban/T3/delegation state read-only to reconcile executor status, and runs a small background reconciliation loop inside the gateway. It makes no third-party network calls beyond the bot's Telegram operations and stores no credentials. The configured numeric owner_user_id is required; none is built in. Important compatibility disclosure: current Hermes exposes no public delivery hook or raw reaction route sufficient for exact topic routing, so the implementation uses narrow compatibility shims around Hermes internals. Validation passes but intentionally warns about private core imports and one false-positive invisible-unicode finding for the visible technologist emoji; maintainers should treat this entry as a request for review of that compatibility boundary, not as an already-approved public-API implementation."
+maintainer: oysana
+tier: community
+category: automation
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/oysana/hermes-plugin-telegram-task-reactions#readme
+readme: true
+platforms: []
+known_issues:
+  - "Exact incoming reaction routing depends on Hermes internals because no public delivered-message/thread-correlation hook exists yet; plugins.isolation must remain in_process."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_gateway_admission
+    - agent_loop_stopped
+    - transform_llm_output
+  provides_middleware:
+    - tool_execution
+  requires_env: []

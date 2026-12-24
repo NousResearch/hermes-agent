@@ -155,7 +155,8 @@ async def claim_budgeted_job_turn(authority, session_id: str, row: dict) -> bool
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import policy_for_source
     from gateway.session_runtime_workers import tracked_write
-    live = authority.sessions.get(session_id)
+    sessions = getattr(authority, "sessions", None)
+    live = sessions.get(session_id) if isinstance(sessions, dict) else None
     policy = policy_for_source(authority.runner, live.source) if live is not None else None
     if not bool(getattr(policy, 'budgeted_job', False)):
         return False

@@ -269,6 +269,55 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertIn("Available: terminal", responses[1].get("error", ""))
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
 
+    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    def test_uds_surrogate_tool_result_keeps_persistent_rpc_connection_alive(self):
+        from tools.code_execution_rpc import _rpc_server_loop
+
+        server_connection, client_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        server_sock = MagicMock(spec=socket.socket)
+        server_sock.accept.return_value = (server_connection, ("peer", 0))
+        stop_event = threading.Event()
+        tool_call_counter = [0]
+        responses = iter((
+            json.dumps({"output": "\udcff"}, ensure_ascii=False),
+            json.dumps({"output": "still alive"}),
+        ))
+
+        def dispatch(_tool_name, _tool_args):
+            return next(responses)
+
+        server_thread = threading.Thread(
+            target=_rpc_server_loop,
+            args=(server_sock, "test-task", [], tool_call_counter, 10,
+                  frozenset({"terminal"}), stop_event, self._RPC_TOKEN),
+            kwargs={"dispatch": dispatch},
+            daemon=True,
+        )
+
+        with server_connection, client_socket:
+            server_thread.start()
+            client = client_socket.makefile("rwb")
+            try:
+                for expected in ("\udcff", "still alive"):
+                    client.write((json.dumps({
+                        "token": self._RPC_TOKEN,
+                        "tool": "terminal",
+                        "args": {},
+                    }) + "\n").encode("utf-8"))
+                    client.flush()
+                    self.assertEqual(json.loads(client.readline())["output"], expected)
+            finally:
+                try:
+                    client_socket.shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+                client.close()
+                stop_event.set()
+                server_sock.close()
+                server_thread.join(timeout=5)
+
+        self.assertFalse(server_thread.is_alive())
+
     def test_file_empty_and_nonoverlapping_grants_reject_both_tools(self):
         for enabled_tools in ([], ["vision_analyze"]):
             with self.subTest(enabled_tools=enabled_tools):

@@ -105,7 +105,7 @@ _CONTROL_HANDLERS = {"verification": _verification, "terminated": _terminated, "
 async def handle_mcp_event_control(adapter, route_name: str, route_config: dict, payload: Any,
                                    profile) -> Any:
     """The response for a control envelope on an MCP event route; None lets the delivery continue
-    as an event occurrence (whose replay cursor, when the server sends one, is remembered first)."""
+    as an event occurrence (``remember_cursor`` keeps its replay cursor once the route has taken it)."""
     if _mcp_event(route_config) is None or not isinstance(payload, dict):
         return None
     kind = payload.get("type")
@@ -117,7 +117,14 @@ async def handle_mcp_event_control(adapter, route_name: str, route_config: dict,
         # does not know (a later revision's) so the server stops retrying it; it never starts a run.
         logger.info("[webhook] MCP event route %s: ignoring a control envelope of unknown type %r", route_name, kind)
         return _json({"status": "ignored", "type": kind if isinstance(kind, str) else None})
+    return None
+
+
+async def remember_cursor(route_name: str, route_config: dict, payload: Any, response) -> None:
+    """Keep an occurrence's replay cursor once *response* says the route has taken the event. The server
+    resumes after the cursor on the next subscribe, so one kept for a refused event would skip that event."""
+    if response.status >= 300 or _mcp_event(route_config) is None or not isinstance(payload, dict):
+        return
     cursor = payload.get("cursor")
     if isinstance(cursor, str) and cursor:
         await asyncio.to_thread(_store_cursor, route_name, cursor)
-    return None

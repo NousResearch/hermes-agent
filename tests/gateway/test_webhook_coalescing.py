@@ -3,14 +3,17 @@ a single agent run on the latest event's state; unrelated or unkeyed events are 
 
 import asyncio
 import json
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
 from gateway.config import PlatformConfig
-from gateway.platforms import webhook_ingress
+from gateway.platforms import webhook, webhook_ingress, webhook_replay
 from gateway.platforms.webhook import WebhookAdapter, _INSECURE_NO_AUTH
+from persistence import AuthorityRefusal
 
 
 def _make_adapter(routes=None):
@@ -145,3 +148,126 @@ async def test_disconnect_flushes_pending_groups(monkeypatch):
     assert len(admitted) == 1
     assert admitted[0].message_id == "pend"
     assert adapter._coalescer.pending == {}
+
+
+async def _gateway_life(monkeypatch, deliveries, *, stopping=False, refusals=()):
+    """One gateway process on the shared home: connect, take *deliveries*, then end with the event loop.
+    Admission answers *refusals* first. A *stopping* gateway disconnects, once its session authority admits
+    nothing more."""
+    adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=30,
+                                                          max_wait_seconds=30)})
+    adapter.gateway_runner = SimpleNamespace(_draining=False, config=None, _profile_name_for_source=lambda *_a, **_k: None)
+    admitted = _capture_admissions(adapter, monkeypatch)
+    admit, waiting_refusals = webhook_ingress.admit_producer, list(refusals)
+
+    async def admit_after_refusals(adapter_, event):
+        if waiting_refusals:
+            raise AuthorityRefusal(waiting_refusals.pop())
+        return await admit(adapter_, event)
+
+    monkeypatch.setattr(webhook_ingress, "admit_producer", admit_after_refusals)
+    assert await adapter.connect()
+    answers = [json.loads((await adapter._handle_webhook(
+        _mock_request(_payload(7, action), delivery_id=delivery_id))).text).get("status")
+        for delivery_id, action in deliveries]
+    if stopping:
+        async def refuse(_adapter, _event):
+            raise AuthorityRefusal("not_found")
+
+        monkeypatch.setattr(webhook_ingress, "admit_producer", refuse)
+        adapter.gateway_runner._draining = True
+        await adapter.disconnect()
+    else:
+        for _ in range(50):  # a group already past its max wait is admitted here
+            await asyncio.sleep(0)
+    return answers, admitted
+
+
+@pytest.mark.parametrize("stopping", [False, True], ids=["killed", "stopped"])
+def test_acknowledged_events_run_once_on_the_next_start(monkeypatch, stopping):
+    """The sender of a 202 never resends, so a gateway that ends inside the window still owes the run."""
+    answers, admitted = asyncio.run(_gateway_life(monkeypatch, [("d0", "opened"), ("d1", "synchronize")], stopping=stopping))
+    assert (answers, admitted) == (["coalesced", "coalesced"], [])
+
+    clock = time.time
+    monkeypatch.setattr(time, "time", lambda: clock() + 31)
+    monkeypatch.setattr(webhook, "RETRY_SECONDS", 0)
+    # An overdue group is due inside connect(), before the runner has registered the listener.
+    answers, admitted = asyncio.run(_gateway_life(monkeypatch, [("d1", "synchronize")], refusals=["profile_mismatch"]))
+    assert answers == ["duplicate"]
+    assert [(e.message_id, "2 webhook events" in e.text) for e in admitted] == [("d1", True)]
+
+    assert asyncio.run(_gateway_life(monkeypatch, [])) == ([], [])
+
+
+def test_an_event_saved_as_the_listener_closes_is_not_lost(monkeypatch):
+    """Shutdown cancels the request while its event is being written into the waiting group."""
+    writing, finish = threading.Event(), threading.Event()
+    save_group = webhook.save_group
+
+    async def life():
+        adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=30)})
+        admitted = _capture_admissions(adapter, monkeypatch)
+        assert await adapter.connect()
+        await adapter._handle_webhook(_mock_request(_payload(7, "opened"), delivery_id="d0"))
+
+        def slow_save(home, group):
+            writing.set()
+            finish.wait(5)
+            save_group(home, group)
+
+        monkeypatch.setattr(webhook, "save_group", slow_save)
+        request = asyncio.create_task(
+            adapter._handle_webhook(_mock_request(_payload(7, "synchronize"), delivery_id="d1")))
+        await asyncio.to_thread(writing.wait, 5)
+        request.cancel()
+        closing = asyncio.create_task(adapter.disconnect())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        finish.set()
+        await closing
+        return admitted
+
+    assert [(e.message_id, "2 webhook events" in e.text) for e in asyncio.run(life())] == [("d1", True)]
+
+
+@pytest.mark.asyncio
+async def test_disconnect_waits_for_an_admission_in_progress(monkeypatch):
+    """Otherwise a reconnect loads the group, joins a new event to its file, and the old admission deletes it."""
+    adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=0.01)})
+    admitted = _capture_admissions(adapter, monkeypatch)
+    admit, started, finish = webhook_ingress.admit_producer, asyncio.Event(), asyncio.Event()
+
+    async def slow_admission(adapter_, event):
+        started.set()
+        await finish.wait()
+        return await admit(adapter_, event)
+
+    monkeypatch.setattr(webhook_ingress, "admit_producer", slow_admission)
+    await adapter._handle_webhook(_mock_request(_payload(7), delivery_id="d0"))
+    await started.wait()
+    closing = asyncio.create_task(adapter.disconnect())
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert not closing.done()
+    finish.set()
+    await closing
+    assert [e.message_id for e in admitted] == ["d0"]
+
+
+@pytest.mark.parametrize("module, write", [(webhook, "save_group"), (webhook_replay, "atomic_json_write")],
+                         ids=["group", "receipt"])
+def test_an_event_that_could_not_be_saved_is_retried_and_runs_once(monkeypatch, module, write):
+    def disk_full(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(module, write, disk_full)
+        assert asyncio.run(_gateway_life(monkeypatch, [("d0", "opened")])) == ([None], [])
+
+    answers, _ = asyncio.run(_gateway_life(monkeypatch, [("d0", "opened")]))
+    assert answers == ["coalesced"]
+    clock = time.time
+    monkeypatch.setattr(time, "time", lambda: clock() + 31)
+    _, admitted = asyncio.run(_gateway_life(monkeypatch, []))
+    assert [(e.message_id, "webhook events" in e.text) for e in admitted] == [("d0", False)]

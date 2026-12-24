@@ -206,7 +206,8 @@ class TestListRealProfileCandidates:
         assert info["resolved_browser"] is None, "a Beta/Dev default must not resolve to stable"
         assert info["detected_default"] is None
 
-    @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs POSIX modes")
+    @pytest.mark.platforms("posix")
+    @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores file modes")
     def test_an_unreadable_browser_dir_hides_only_that_browser(self, bc, tmp_path, monkeypatch):
         good, bad = _make_user_data_dir(tmp_path / "good"), _make_user_data_dir(tmp_path / "bad")
         monkeypatch.setattr(bc, "real_profile_data_dir",
@@ -224,7 +225,8 @@ class TestListRealProfileCandidates:
         assert rows["chrome"]["access_denied"] and not rows["chrome"]["has_profile"]
         assert info["resolved_profile"] is None and "cannot be read" in info["error"]
 
-    @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs POSIX modes")
+    @pytest.mark.platforms("posix")
+    @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores file modes")
     @pytest.mark.parametrize("pin", ["Profile 2", None])
     def test_an_unreadable_profile_is_reported_and_not_offered(self, bc, tmp_path, monkeypatch, pin):
         src = _make_user_data_dir(tmp_path / "data", last_used="Profile 2")
@@ -508,7 +510,8 @@ class TestRunningBrowserFollowsTheChoice:
         assert self._cookies(env) == "cookies-Profile 2"
         assert bc.list_real_profile_candidates(system="Linux")["resolved_profile"] == "Profile 2"
 
-    @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, reason="needs POSIX modes")
+    @pytest.mark.platforms("posix")
+    @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores file modes")
     def test_settings_warn_about_an_unreadable_browser_while_its_copy_still_runs(self, env, bc):
         env.choose()
         env.rp.real_profile_cdp()
@@ -627,6 +630,37 @@ class TestRunningBrowserFollowsTheChoice:
         assert (copy / "site-data").is_file()
         assert url is None and error and "could not be read" in error
 
+    @pytest.mark.parametrize("text", ["browser:\n", "browser:\n  # use_real_profile: true\n", "model: {}\n"])
+    def test_a_config_without_browser_settings_means_off(self, env, text):
+        from browser import session
+        env.choose()
+        env.rp.real_profile_cdp()
+        (env.store.parent / "config.yaml").write_text(text)
+
+        assert not session._choice_changed({"real_profile_choice": None})
+        assert env.rp.real_profile_cdp() == (None, None)
+        assert not env.store.exists()
+
+    @pytest.mark.parametrize("copies", [False, True])
+    def test_broken_yaml_disturbs_no_session_that_is_not_on_the_real_profile(self, env, monkeypatch, copies):
+        from browser import session
+        if copies:
+            (env.store / "chrome" / "Default").mkdir(parents=True)
+        (env.store.parent / "config.yaml").write_text("browser: [")
+        monkeypatch.setattr(session, "_create_engine_session", lambda *_a, **_k: {"features": {}})
+        info = session._create_local_session("k")
+        assert bool(info.get("real_profile_unavailable")) is copies
+        assert not session._choice_changed(info)  # reused, not relaunched on every call
+
+        env.choose()
+        assert session._choice_changed(info)  # readable again, and on
+
+    def test_broken_yaml_leaves_the_running_browser_in_use(self, env):
+        env.choose(real_profile_pin="Profile 2")
+        url, _ = env.rp.real_profile_cdp()
+        (env.store.parent / "config.yaml").write_text("browser: [")
+        assert env.rp.real_profile_cdp() == (url, None) and len(env.launches) == 1
+
     def test_settings_that_cannot_be_read_never_mean_the_default_profile(self, env, bc, monkeypatch):
         env.choose(real_profile_pin="Profile 2")
 
@@ -717,6 +751,8 @@ class TestRunningBrowserFollowsTheChoice:
 
     def test_a_copy_emptied_when_consent_was_withdrawn_is_not_reused(self, env, bc, monkeypatch):
         """Windows: another process holding the marker open keeps it while the logins are deleted."""
+        (env.src / "Default" / "Local Storage").mkdir()
+        (env.src / "Default" / "Local Storage" / "token").write_text("x")
         env.choose(real_profile_pin="Default")
         env.rp.real_profile_cdp()
         copy = env.store / "chrome@Default"
@@ -743,6 +779,24 @@ class TestRunningBrowserFollowsTheChoice:
 
         served, err = bc.snapshot_real_profile("chrome")
         assert served is None and "locked" in err
+
+        monkeypatch.setattr(bc.os, "unlink", real_unlink)
+        monkeypatch.setattr(bc, "_profile_is_locked", lambda *_a: False)
+        assert bc.snapshot_real_profile("chrome")[1] is None
+        assert (copy / "Default" / "Cookies").exists() and (copy / "Default" / "Local Storage" / "token").exists()
+
+    def test_an_emptied_copy_does_not_hide_the_released_versions_one(self, env, bc, monkeypatch):
+        for name in ("chrome", "chrome@Default"):
+            (env.store / name / "Default").mkdir(parents=True)
+            (env.store / name / bc._SNAPSHOT_DONE_MARKER).write_text("Default")
+        (env.store / "chrome" / "Default" / "Cookies").write_text("x")
+        assert bc.real_profile_copy_dir("chrome", "Default") == str(env.store / "chrome")
+
+        def denied(_path):
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(bc.os, "scandir", denied)  # can't be listed: may be intact, so it still counts
+        assert bc.real_profile_copy_dir("chrome", "Default") == str(env.store / "chrome@Default")
 
     def test_a_rebuild_that_cannot_remove_the_old_marker_deletes_nothing(self, env, bc, monkeypatch):
         env.choose(real_profile_pin="Default")

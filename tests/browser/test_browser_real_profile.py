@@ -396,6 +396,8 @@ class TestRealProfileCdpLaunch:
 
         (tmp_path / "DevToolsActivePort").write_text("41000\n/devtools/browser/x\n", encoding="utf-8")
         (tmp_path / ".hermes-snapshot-complete").write_text("Default", encoding="utf-8")
+        (tmp_path / "Default").mkdir(exist_ok=True)
+        (tmp_path / "Default" / "Preferences").write_text("{}", encoding="utf-8")
         chrome = subprocess.Popen([*_SLEEPER, f"--user-data-dir={tmp_path}"])  # the survivor holding the dir
         os.symlink(f"{socket.gethostname()}-{chrome.pid}", tmp_path / "SingletonLock")
         if live_browser_id != "/devtools/browser/x":  # the crash case: the dir's browser is gone, its lock stale
@@ -431,6 +433,8 @@ class TestRealProfileCdpLaunch:
 
         (tmp_path / "DevToolsActivePort").write_text("41000\n/devtools/browser/x\n", encoding="utf-8")
         (tmp_path / ".hermes-snapshot-complete").write_text("Default", encoding="utf-8")
+        (tmp_path / "Default").mkdir(exist_ok=True)
+        (tmp_path / "Default" / "Preferences").write_text("{}", encoding="utf-8")
         chrome = subprocess.Popen([*_SLEEPER, f"--user-data-dir={tmp_path}"])
         version = Mock()
         version.json.return_value = {"webSocketDebuggerUrl": "ws://127.0.0.1:41000/devtools/browser/x"}

@@ -17,6 +17,7 @@ import {
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
+import { gatewaySocketFactory } from '@/api/ws-bridge-socket'
 import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity, desktopClientIdentitySync } from '@/lib/client-identity'
 import { errorKind, gatewayCloseLine } from '@/lib/identity-trace'
@@ -42,6 +43,14 @@ import {
   stopPin,
   USER_STOP
 } from './pending-stops'
+
+// A local gateway's native dial carries a one-use ticket that becomes a gateway
+// subprotocol, so that path keeps main's ticketed WebSocket. Every other dial
+// goes through the bridge factory, which pipes non-loopback sockets through the
+// Electron main process (private-CA and Local Network Access origins).
+function openGatewaySocketForGateway(url: string): WebSocket {
+  return new URL(url).searchParams.has('native_dial') ? openGatewaySocket(url) : gatewaySocketFactory(url)
+}
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -1315,7 +1324,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       onUnhandledRequest: request =>
         console.warn(`[gateway] Hermes Desktop has no server-request registry for ${request.method} (${request.id})`),
       requestTimeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
-      socketFactory: openGatewaySocket
+      socketFactory: openGatewaySocketForGateway
     })
     // The wire follows the peer's explicit advertisement, read before any subscriber runs; a
     // native dial is canonical by provenance.

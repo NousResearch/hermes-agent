@@ -318,6 +318,61 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
 
         self.assertFalse(server_thread.is_alive())
 
+    def _serve_raw_lines(self, dispatched):
+        """``(client file, close)`` on the production server loop, for raw request lines."""
+        from tools.code_execution_rpc import _rpc_server_loop
+
+        server_connection, client_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        client_socket.settimeout(10)
+        server_sock = MagicMock(spec=socket.socket)
+        server_sock.accept.return_value = (server_connection, ("peer", 0))
+        stop_event = threading.Event()
+
+        def dispatch(tool_name, tool_args):
+            dispatched.append((tool_name, tool_args))
+            return json.dumps({"output": "served"})
+
+        server_thread = threading.Thread(
+            target=_rpc_server_loop,
+            args=(server_sock, "test-task", [], [0], 10, frozenset({"terminal"}), stop_event, self._RPC_TOKEN),
+            kwargs={"dispatch": dispatch}, daemon=True,
+        )
+        server_thread.start()
+        client = client_socket.makefile("rwb")
+
+        def close():
+            stop_event.set()
+            for end in (client_socket, server_connection):
+                try:
+                    end.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            client.close()
+            client_socket.close()
+            server_thread.join(timeout=5)
+            server_connection.close()
+            self.assertFalse(server_thread.is_alive())
+
+        return client, close
+
+    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    def test_uds_request_that_cannot_carry_the_token_is_refused_and_the_connection_keeps_serving(self):
+        dispatched = []
+        client, close = self._serve_raw_lines(dispatched)
+        try:
+            # None of these can match the token: not an object, a token no UTF-8 text encodes, a non-text token.
+            for line in (b"[1]", b"5", b"null", b'"terminal"', b'{"token": "\\ud800", "tool": "terminal", "args": {}}',
+                         b'{"token": ["test-rpc-token"], "tool": "terminal", "args": {}}'):
+                client.write(line + b"\n")
+                client.flush()
+                self.assertIn("Unauthorized", json.loads(client.readline()).get("error", ""), line)
+            client.write((json.dumps({"token": self._RPC_TOKEN, "tool": "terminal", "args": {}}) + "\n").encode())
+            client.flush()
+            self.assertEqual(json.loads(client.readline()), {"output": "served"})
+        finally:
+            close()
+        self.assertEqual(dispatched, [("terminal", {})])
+
     def test_file_empty_and_nonoverlapping_grants_reject_both_tools(self):
         for enabled_tools in ([], ["vision_analyze"]):
             with self.subTest(enabled_tools=enabled_tools):

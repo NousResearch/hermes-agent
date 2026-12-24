@@ -1,0 +1,18 @@
+name: serpkeep
+title: SerpKeep
+repo: https://github.com/serpkeep/serpkeep-mcp
+sha: a1eaaf9929f9dba0ee8393b99a1d5bd4f586bcfc
+version: "1.0.0"
+description: "Explain changes in Google Search Console clicks and prepare SEO client reports through SerpKeep's hosted MCP server (Streamable HTTP at https://serpkeep.com/mcp, OAuth sign-in, no keys in config). Compare two periods, find pages competing for one query, find page 2 queries, export saved rows as CSV or JSON, and add Google Analytics 4 and Bing data. Bundles the serpkeep skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to serpkeep.com, which stores a copy of the Search Console rows of the properties the user connects. Google access is read-only. sync_property is the only tool that writes, and it writes to the user's SerpKeep workspace. audit_site_seo fetches public pages of the domain it is given. Without a SerpKeep sign-in the server answers from sample data. The package marks the server untrusted, so Hermes asks before its tools run and refuses them when nobody can answer. The tool list is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: SerpKeep
+tier: community
+category: tools
+docs_url: https://github.com/serpkeep/serpkeep-mcp#agent-plugin-and-skill
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

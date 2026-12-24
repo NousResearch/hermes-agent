@@ -120,3 +120,36 @@ def test_capability_typed_id_is_rejected_once_the_catalog_has_seen_it():
         rejected = _validate_switch(state)
 
     assert rejected is not None and rejected.success is False
+
+
+def test_probe_drops_rows_whose_mode_names_a_non_chat_surface():
+    """LiteLLM's proxy publishes each row's ``mode``. An image, embedding or rerank model served
+    beside chat models must not be offered as one: picking it fails every turn with a routing error
+    that names the image model, and a direct switch to it must be refused the same way."""
+    from hermes_cli.model_switch import _Switch, _validate_switch
+    from hermes_cli.models import probe_api_models
+
+    payload = {"data": [
+        {"id": "claude-sonnet", "object": "model", "mode": "chat"},
+        {"id": "gpt-legacy-instruct", "object": "model", "mode": "completion"},
+        {"id": "plain-model", "object": "model"},
+        {"id": "future-mode", "object": "model", "mode": "something-new"},
+        {"id": "gpt-pic-2", "object": "model", "mode": "image_generation"},
+        {"id": "text-embed-large", "object": "model", "mode": "embedding"},
+        {"id": "doc-reranker", "object": "model", "mode": " Rerank "},
+        {"id": "speech-in", "object": "model", "mode": "audio_transcription"},
+    ]}
+    with patch("hermes_cli.models._get_json", return_value=payload):
+        models = probe_api_models("sk-test", "https://gateway.example.test/v1")["models"]
+    assert models == ["claude-sonnet", "gpt-legacy-instruct", "plain-model", "future-mode"]
+
+    state = _Switch(
+        raw_input="gpt-pic-2", current_provider="custom:gw", current_model="claude-sonnet",
+        current_base_url="https://gateway.example.test/v1", current_api_key="", is_global=False,
+        explicit_provider="", user_providers=None, custom_providers=None, new_model="gpt-pic-2",
+        target_provider="custom:gw", provider_label="Gateway",
+    )
+    accepted = {"accepted": True, "persist": True, "recognized": True, "message": ""}
+    with patch("hermes_cli.models_validate.validate_requested_model", return_value=accepted):
+        rejected = _validate_switch(state)
+    assert rejected is not None and rejected.success is False

@@ -32,10 +32,8 @@ vi.mock('@/hermes', async importOriginal => ({
   getHermesConfigSchema: async () => ({ fields: {} })
 }))
 
-const useHermesConfigRecord = vi.fn((..._args: unknown[]) => ({ data: {} }))
-
 vi.mock('../hooks/use-config-record', () => ({
-  useHermesConfigRecord: (...args: unknown[]) => useHermesConfigRecord(...args)
+  useHermesConfigRecord: () => ({ data: {} })
 }))
 
 const row = (key: string, status: AgentPluginRow['status'] = 'enabled'): AgentPluginRow => ({
@@ -166,15 +164,5 @@ describe('command palette plugin inventory', () => {
     expect(search.result.current.pluginEntries.map(entry => entry.plugin)).toEqual(['research-plugin'])
     expect($agentPluginsProfile.get()).toBeUndefined()
     expect($agentPlugins.get()).toEqual([])
-  })
-
-  it('forwards enabled=false to useHermesConfigRecord and skips plugin lookup when disabled', async () => {
-    useHermesConfigRecord.mockClear()
-    requestGateway.mockClear()
-    renderHook(() => useSettingsSearchCatalog(false), { wrapper: Wrapper })
-
-    await new Promise(resolve => setTimeout(resolve, 20))
-    expect(useHermesConfigRecord).toHaveBeenCalledWith(undefined, false)
-    expect(requestGateway).not.toHaveBeenCalled()
   })
 })

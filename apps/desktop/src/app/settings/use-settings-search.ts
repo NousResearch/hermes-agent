@@ -43,7 +43,7 @@ export interface PluginSearchEntry {
 export function useSettingsSearchCatalog(enabled: boolean) {
   const { locale, t } = useI18n()
   const portal = usePortalShell()
-  const configQuery = useHermesConfigRecord(undefined, enabled)
+  const configQuery = useHermesConfigRecord()
   const schemaQuery = useQuery({
     queryKey: ['hermes-config-schema'],
     queryFn: () => getHermesConfigSchema(),

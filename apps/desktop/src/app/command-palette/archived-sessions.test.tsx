@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
-import { getHermesConfigRecord, listAllProfileSessions, type SessionInfo } from '@/hermes'
+import { listAllProfileSessions, type SessionInfo } from '@/hermes'
 import { $commandPaletteOpen, closeCommandPalette } from '@/store/command-palette'
 import { stubMenuDomApis } from '@/test/jsdom'
 
@@ -96,10 +96,6 @@ it('lists only archived rows, not live pin backfill, and opens the selected arch
       </MemoryRouter>
     </QueryClientProvider>
   )
-
-  // Nothing is fetched while the query box is empty (all server-backed groups gate on search.trim()).
-  expect(listAllProfileSessions).not.toHaveBeenCalled()
-  expect(getHermesConfigRecord).not.toHaveBeenCalled()
 
   fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Atlas' } })
   const palette = screen.getByRole('dialog')

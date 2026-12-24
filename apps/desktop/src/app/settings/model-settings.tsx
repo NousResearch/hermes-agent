@@ -12,7 +12,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import {
+  getAuxiliaryModels,
+  getGlobalModelInfo,
   getGlobalModelOptions,
+  getMoaModels,
   getRecommendedDefaultModel,
   profileScopeKey,
   saveHermesConfig,
@@ -41,10 +44,6 @@ import {
 import { composerServiceTier } from '@/lib/model-status-label'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
-import { $activeConnectionId } from '@/store/connections'
-
-import { fetchAllModelSettingsParts, fetchAuxiliaryFallback, initialModelSettingsState, mergeModelSettingsSnapshot, modelSettingsCacheKey, modelSettingsSlot, type ModelSettingsSnapshot, modelSettingsSubpageFlags, useModelSettingsHydration, writeMoaSnapshot } from './model-settings-cache'
-export { prefetchModelSettings } from './model-settings-cache'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
@@ -818,27 +817,29 @@ export function ModelSettings({
 }: ModelSettingsProps) {
   const scopeProfile = useSettingsRequestScope(requestedProfile)
   const editsActiveAgent = useSettingsEditsActiveAgent(requestedProfile)
-  const queryClient = useQueryClient()
-  const slot = modelSettingsSlot(useStore($activeConnectionId), scopeProfile)
-  const cacheKey = useMemo(() => modelSettingsCacheKey(slot), [slot])
-  const seed = initialModelSettingsState(queryClient.getQueryData<ModelSettingsSnapshot>(cacheKey))
   const { t } = useI18n()
   const m = t.settings.model
-  const { fetchAux, fetchMoa, showAuxiliary, showMain, showMoa } = modelSettingsSubpageFlags(subpage, onOpenSubpage)
-  const [loading, setLoading] = useState(seed.loading)
+  const showMain = subpage === undefined || subpage === 'main'
+  const showAuxiliary = subpage === undefined || subpage === 'auxiliary'
+  const showMoa = subpage === undefined || subpage === 'moa'
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [skewRestart, setSkewRestart] = useState(false)
   const [restartingBackend, setRestartingBackend] = useState(false)
-  const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(seed.mainModel), [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>(seed.catalogProviders)
+  const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(null)
+  const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
+  // Slugs typed into any picker ride along as rows of their provider, so a
+  // model added from the composer is selectable here too.
   const customModels = useStore($customModels)
   const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
   const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
-  const [selectedProvider, setSelectedProvider] = useState(seed.selectedProvider), selectionDirtySlot = useRef<string | null>(null)
-  const [selectedModel, setSelectedModel] = useState(seed.selectedModel), moaSyncedSlot = useRef<string | null>(null)
-  const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(seed.auxiliary), [moa, setMoa] = useState<MoaConfigResponse | null>(seed.moa)
-  const [selectedMoaPreset, setSelectedMoaPreset] = useState(seed.selectedMoaPreset)
+  const [selectedProvider, setSelectedProvider] = useState('')
+  const [selectedModel, setSelectedModel] = useState('')
+  const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(null)
+  const [moa, setMoa] = useState<MoaConfigResponse | null>(null)
+  const [selectedMoaPreset, setSelectedMoaPreset] = useState('')
   const [newMoaPresetName, setNewMoaPresetName] = useState('')
   // agent.* defaults round-trip through the shared config cache (read → write
   // back the whole record), so a save here shows in the MCP/model surfaces.
@@ -882,14 +883,23 @@ export function ModelSettings({
   )
 
   const refresh = useCallback(
-    async ({ force = false, invalidateConfig = false, replaceSelection = false }: { force?: boolean; invalidateConfig?: boolean; replaceSelection?: boolean } = {}) => {
+    async ({ replaceSelection = false }: { replaceSelection?: boolean } = {}) => {
       const epoch = profileEpoch.current
       setLoading(true)
       setError('')
       setSkewRestart(false)
+
       try {
-        const [modelInfoResult, modelOptionsResult, auxiliaryModelsResult, moaModelsResult] =
-          await fetchAllModelSettingsParts(queryClient, slot, scopeProfile, force, fetchAux, fetchMoa)
+        // Degrade per call: a hung /api/model/info (its context-length probe
+        // hits the configured provider, which can be unreachable) must not
+        // block the config-backed sections — auxiliary and MOA are fast
+        // config-file reads — behind a single all-or-nothing Promise.all.
+        const [modelInfoResult, modelOptionsResult, auxiliaryModelsResult, moaModelsResult] = await Promise.allSettled([
+          getGlobalModelInfo(scopeProfile),
+          getGlobalModelOptions(undefined, scopeProfile),
+          getAuxiliaryModels(scopeProfile),
+          getMoaModels(scopeProfile)
+        ])
 
         if (profileEpoch.current !== epoch) {
           return
@@ -909,9 +919,7 @@ export function ModelSettings({
 
         const modelInfo = settledValue(modelInfoResult)
         const modelOptions = settledValue(modelOptionsResult)
-        const auxiliaryModels = await fetchAuxiliaryFallback(queryClient, slot, scopeProfile, force, modelInfo, fetchAux, settledValue(auxiliaryModelsResult))
-        if (profileEpoch.current !== epoch) {return}
-
+        const auxiliaryModels = settledValue(auxiliaryModelsResult)
         // MOA has always been optional-on-failure; keep it out of the banner.
         const moaModels = moaModelsResult.status === 'fulfilled' ? moaModelsResult.value : null
         // The main assignment also lives in the auxiliary config read, so the
@@ -921,7 +929,7 @@ export function ModelSettings({
         if (resolvedMain) {
           setMainModel({ model: resolvedMain.model, provider: resolvedMain.provider })
 
-          if (replaceSelection || selectionDirtySlot.current !== slot) {
+          if (replaceSelection) {
             setSelectedProvider(resolvedMain.provider)
             setSelectedModel(resolvedMain.model)
           } else {
@@ -934,17 +942,20 @@ export function ModelSettings({
           setCatalogProviders(modelOptions.providers || [])
         }
 
-        if (fetchAux || auxiliaryModels !== null) {setAuxiliary(auxiliaryModels)}
-        if (fetchMoa) { moaSyncedSlot.current = slot; setMoa(moaModels); if (moaModels) {setSelectedMoaPreset(prev => (prev && moaModels.presets[prev] ? prev : moaModels.default_preset))} }
-        queryClient.setQueryData<ModelSettingsSnapshot>(cacheKey, prev =>
-          mergeModelSettingsSnapshot(prev, { auxiliaryModels, modelOptions, moaModels, resolvedMain, showAuxiliary: fetchAux, showMoa: fetchMoa })
-        )
+        setAuxiliary(auxiliaryModels)
+        setMoa(moaModels)
+
+        if (moaModels) {
+          setSelectedMoaPreset(prev => (prev && moaModels.presets[prev] ? prev : moaModels.default_preset))
+        }
 
         if (failures.length > 0) {
           setCaughtError(new Error(failures.join('; ')), m.loadFailed)
         }
 
-        if (invalidateConfig) {void invalidateHermesConfig(scopeProfile)}
+        // The config record loads via its own shared query; a model switch can
+        // change it server-side (aux slots), so nudge that cache to refetch.
+        void invalidateHermesConfig(scopeProfile)
       } catch (err) {
         if (profileEpoch.current === epoch) {
           setCaughtError(err, m.loadFailed)
@@ -955,10 +966,8 @@ export function ModelSettings({
         }
       }
     },
-    [cacheKey, fetchAux, fetchMoa, m.loadFailed, queryClient, scopeProfile, setCaughtError, slot]
+    [m.loadFailed, scopeProfile, setCaughtError]
   )
-
-  useModelSettingsHydration(slot, seed, profileEpoch, { setAuxiliary, setCatalogProviders, setLoading, setMainModel, setMoa, setSelectedMoaPreset, setSelectedModel, setSelectedProvider })
 
   useEffect(() => {
     void refresh()
@@ -971,11 +980,10 @@ export function ModelSettings({
     // The panel stays mounted across profile switches, so clear the previous
     // profile's draft selection before loading the new profile's source of
     // truth. Ordinary same-profile refreshes still preserve in-progress edits.
-    selectionDirtySlot.current = null
     setSelectedProvider('')
     setSelectedModel('')
     setApiKeyDraft('')
-    void refresh({ force: true, replaceSelection: true })
+    void refresh({ replaceSelection: true })
     reloadMoaStatus()
   })
 
@@ -1078,7 +1086,7 @@ export function ModelSettings({
       }
 
       moaPendingSave.current = null
-      const generation = moaSaveGeneration.current + 1, targetCacheKey = cacheKey
+      const generation = moaSaveGeneration.current + 1
       moaSaveGeneration.current = generation
 
       if (!moaConfigComplete(next)) {
@@ -1092,7 +1100,6 @@ export function ModelSettings({
         moaPendingSave.current = null
         void saveMoaModels(next, scopeProfile)
           .then(saved => {
-            writeMoaSnapshot(queryClient, targetCacheKey, saved)
             if (moaSaveGeneration.current === generation) {
               setMoa(saved)
             }
@@ -1107,14 +1114,14 @@ export function ModelSettings({
       moaPendingSave.current = save
       moaSaveTimer.current = window.setTimeout(save, 600)
     },
-    [cacheKey, m.loadFailed, queryClient, scopeProfile, setCaughtError]
+    [m.loadFailed, scopeProfile, setCaughtError]
   )
 
   const updateMoaPreset = useCallback(
     (updater: (preset: NonNullable<typeof currentMoaPreset>) => NonNullable<typeof currentMoaPreset>) => {
       const prev = moaRef.current
 
-      if (!prev || !selectedMoaPreset || !prev.presets[selectedMoaPreset] || moaSyncedSlot.current !== slot) {
+      if (!prev || !selectedMoaPreset || !prev.presets[selectedMoaPreset]) {
         return
       }
 
@@ -1130,7 +1137,7 @@ export function ModelSettings({
       setMoa(next)
       scheduleMoaSave(next)
     },
-    [scheduleMoaSave, selectedMoaPreset, slot]
+    [scheduleMoaSave, selectedMoaPreset]
   )
 
   const updateMoaSlot = useCallback((slot: MoaModelSlot, patch: Partial<MoaModelSlot>): MoaModelSlot => {
@@ -1148,7 +1155,6 @@ export function ModelSettings({
 
   const saveMoa = useCallback(
     async (next: MoaConfigResponse) => {
-      if (moaSyncedSlot.current !== slot) { return }
       const epoch = profileEpoch.current
 
       // Explicit preset ops (set default / add / delete) supersede any pending
@@ -1171,14 +1177,14 @@ export function ModelSettings({
           return
         }
 
-        writeMoaSnapshot(queryClient, cacheKey, saved); setMoa(saved)
+        setMoa(saved)
       } catch (err) {
         setCaughtError(err, m.loadFailed)
       } finally {
         setApplying(false)
       }
     },
-    [cacheKey, m.loadFailed, queryClient, scopeProfile, setCaughtError, slot]
+    [m.loadFailed, scopeProfile, setCaughtError]
   )
 
   const { auxRows, auxiliaryTaskLabel } = useAuxTaskRows(auxiliary?.tasks, { loading, visible: showAuxiliary })
@@ -1277,13 +1283,13 @@ export function ModelSettings({
       reloadMoaStatus()
       const refreshedRow = options.providers?.find(p => p.slug === slug)
       const fallbackModel = refreshedRow?.models?.[0] ?? ''
-      selectionDirtySlot.current = slot; setSelectedModel(nextModel || fallbackModel)
+      setSelectedModel(nextModel || fallbackModel)
     } catch (err) {
       setCaughtError(err, m.loadFailed)
     } finally {
       setActivating(false)
     }
-  },    [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError, slot])
+  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError])
 
   // OAuth / external providers can't be activated with a pasted key — hand off
   // to the shared onboarding flow scoped to this provider's real sign-in. The
@@ -1336,7 +1342,7 @@ export function ModelSettings({
 
       const provider = result.provider || selectedProvider
       const model = result.model || selectedModel
-      selectionDirtySlot.current = null; setMainModel({ provider, model })
+      setMainModel({ provider, model })
       setSwitchStaleAux(result.stale_aux ?? [])
       notify({ kind: 'success', title: m.mainAppliedTitle, message: m.mainAppliedMessage(model) })
 
@@ -1346,7 +1352,7 @@ export function ModelSettings({
         onMainModelChanged?.(provider, model)
       }
 
-      await refresh({ force: true, invalidateConfig: true })
+      await refresh()
     } catch (err) {
       setCaughtError(err, m.loadFailed)
     } finally {
@@ -1385,7 +1391,7 @@ export function ModelSettings({
 
       try {
         await setModelAssignment({ ...route, scope: 'auxiliary', task }, scopeProfile)
-        await refresh({ force: true, invalidateConfig: true })
+        await refresh()
       } catch (err) {
         setCaughtError(err, m.loadFailed)
       } finally {
@@ -1417,7 +1423,7 @@ export function ModelSettings({
           scopeProfile
         )
         setEditingAuxTask(null)
-        await refresh({ force: true, invalidateConfig: true })
+        await refresh()
       } catch (err) {
         setCaughtError(err, m.loadFailed)
       } finally {
@@ -1461,7 +1467,7 @@ export function ModelSettings({
         scopeProfile
       )
       setSwitchStaleAux([])
-      await refresh({ force: true, invalidateConfig: true })
+      await refresh()
     } catch (err) {
       setCaughtError(err, m.loadFailed)
     } finally {
@@ -1478,7 +1484,7 @@ export function ModelSettings({
       await window.hermesDesktop?.recycleBackend?.(
         typeof scopeProfile === 'object' ? (scopeProfile?.profile ?? undefined) : scopeProfile
       )
-      await refresh({ force: true, invalidateConfig: true, replaceSelection: true })
+      await refresh({ replaceSelection: true })
     } catch (err) {
       setCaughtError(err, m.restartFailed)
     } finally {
@@ -1549,9 +1555,9 @@ export function ModelSettings({
           onActivateApiKey={() => void activateApiKeyProvider()}
           onApiKeyDraftChange={setApiKeyDraft}
           onApply={() => void applyMainModel()}
-          onSelectModel={value => { selectionDirtySlot.current = slot; setSelectedModel(value) }}
+          onSelectModel={setSelectedModel}
           onStartProviderSetup={startProviderSetup}
-          onSwitchProvider={slug => { selectionDirtySlot.current = slot; switchProvider(slug) }}
+          onSwitchProvider={switchProvider}
           selectedModel={selectedModel}
           selectedProvider={selectedProvider}
           selectedProviderModels={selectedProviderModels}
@@ -1847,7 +1853,7 @@ export function ModelSettings({
         {subpage === 'moa' && !loading && (!moa || !currentMoaPreset) && (
           <PanelEmpty
             action={
-              <Button onClick={() => void refresh({ force: true, invalidateConfig: true })} size="sm">
+              <Button onClick={() => void refresh()} size="sm">
                 {t.skills.refresh}
               </Button>
             }

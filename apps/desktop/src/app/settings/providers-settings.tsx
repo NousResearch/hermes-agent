@@ -1,8 +1,7 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { QueryClientContext } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
 import {
@@ -34,7 +33,6 @@ import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $activeConnectionId } from '@/store/connections'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { notify, notifyError } from '@/store/notifications'
@@ -51,7 +49,6 @@ import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope, settingsScopeProfile, useSettingsRequestScope } from './profile-scope'
-import { scopedProfileSlot } from './scoped-cache-slot'
 import {
   SettingsAddRow,
   SettingsCard,
@@ -799,15 +796,8 @@ function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void 
 /** OAuth providers for the owner: best-effort (a failed read just hides the panel), re-read when
  *  the onboarding overlay that owns sign-in closes. `settled` once the first read has answered. */
 function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0], onboardingActive: boolean) {
-  const activeConnectionId = useStore($activeConnectionId)
-  const cacheClient = useContext(QueryClientContext)
-  const cacheKey = useMemo(
-    () => ['oauth-providers', scopedProfileSlot(activeConnectionId, requestScope)] as const,
-    [activeConnectionId, requestScope]
-  )
-  const initialCached = cacheClient?.getQueryData<OAuthProvider[]>(cacheKey)
-  const [providers, setProviders] = useState<OAuthProvider[]>(() => initialCached ?? [])
-  const [settled, setSettled] = useState(() => initialCached !== undefined)
+  const [providers, setProviders] = useState<OAuthProvider[]>([])
+  const [settled, setSettled] = useState(false)
   // Monotonic read sequence: only the newest answer may land. Saving a key and then clearing it
   // fires two reads, and the older one resolving last would otherwise put `logged_in: true` back
   // on a card whose credential is already gone.
@@ -818,16 +808,9 @@ function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0
     const result = await listOAuthProviders(requestScope)
 
     if (seq === refreshSeqRef.current) {
-      cacheClient?.setQueryData(cacheKey, result.providers)
       setProviders(result.providers)
     }
-  }, [cacheClient, cacheKey, requestScope])
-
-  useEffect(() => {
-    const cached = cacheClient?.getQueryData<OAuthProvider[]>(cacheKey)
-    setProviders(cached ?? [])
-    setSettled(cached !== undefined)
-  }, [cacheClient, cacheKey])
+  }, [requestScope])
 
   useEffect(() => {
     let cancelled = false

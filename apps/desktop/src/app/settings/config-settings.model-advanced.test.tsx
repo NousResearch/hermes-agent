@@ -41,8 +41,7 @@ vi.mock('./model-settings', () => ({
       {advancedChildren}
     </div>
   ),
-  ModelSettingsSkeleton: () => null,
-  prefetchModelSettings: () => () => {}
+  ModelSettingsSkeleton: () => null
 }))
 
 let ConfigSettings: typeof ConfigSettingsType

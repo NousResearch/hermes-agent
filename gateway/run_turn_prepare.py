@@ -55,13 +55,24 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     so tests that bind the method onto bare namespaces still reach it. ``record_notice=False``
     leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
-    from gateway.session_policy import route_launch_key
+    from hermes_cli.fallback_config import get_fallback_chain
+    from gateway.session_policy import profile_fallback_chain, route_launch_key, snapshot_fallback_chain
     from gateway.session_worker_construct import route_runtime
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
     # A follow_profile_config session's route is the profile's current one, model and endpoint from one read.
     frozen, model = policy.effective(authority)
     provider = (frozen.get('model') or {}).get('provider')
+    if fallback and not get_fallback_chain(frozen) and not snapshot_fallback_chain(policy):
+        # A snapshot pins the route (model, provider, endpoint, credential), not its resilience: a
+        # session created before the owner configured fallbacks carries `fallback_providers: []`
+        # forever, because only `/model` rewrites its `model` section. Walk the profile's CURRENT
+        # chain instead, the same one `worker_route` prefers for a managed worker. Only when the
+        # snapshot never declared one: a chain whose secret recovery DROPPED an entry stays dropped
+        # (re-reading the live list would resurrect the rotated key).
+        live_chain = profile_fallback_chain(authority)
+        if live_chain:
+            frozen = {**frozen, 'fallback_providers': live_chain, 'fallback_model': None}
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),
                                             fallback=fallback)
     if fallback_entry is not None:

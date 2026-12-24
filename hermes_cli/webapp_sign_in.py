@@ -202,15 +202,14 @@ def gave_native_app(
             raise HTTPException(409, "Provider returned a token already in use")
         # Noted as one more record of the login, under its id, which no token's digest can equal: v1.1.0
         # drops a record with a third field, but keeps this one through a rollback.
-        reads_body = bool(login) and (reads_body or login in records)
-        if reads_body:
+        if login and (reads_body or login in records):
             pairs[login] = _Record(max(r.expires for r in pairs.values()), login)
         records.update(pairs)
         for key in [key for key, record in records.items() if record.expires <= now]:
             del records[key]
         if home is not None:
             _write(home / RECORD_PATH, records)
-        return login, reads_body
+        return login, login in pairs
 
 
 def _digest(token: str) -> str:

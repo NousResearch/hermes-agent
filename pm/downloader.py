@@ -171,9 +171,29 @@ class _HTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_HTTPSConnection, req, context=self._tls)
 
 
-_OPENER = urllib.request.build_opener(
-    _HttpsRedirectHandler(), _HTTPHandler(), _HTTPSHandler(context=_https_context())
-)
+class _ThreadOpener:
+    """One opener, hence one SSL context, per thread.
+
+    A ranged download opens several connections at once. Under ``truststore`` every
+    ``wrap_socket`` call holds the context's lock across the TLS handshake and the platform
+    certificate check, so connections sharing one context handshake one at a time: the queued
+    sockets sit idle until the CDN closes them and fail with ``SSLEOFError`` before any byte
+    arrives. A context per thread lets the handshakes overlap.
+    """
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+
+    def open(self, *args, **kwargs):
+        opener = getattr(self._local, "opener", None)
+        if opener is None:
+            opener = self._local.opener = urllib.request.build_opener(
+                _HttpsRedirectHandler(), _HTTPHandler(), _HTTPSHandler(context=_https_context())
+            )
+        return opener.open(*args, **kwargs)
+
+
+_OPENER = _ThreadOpener()
 
 
 class DownloadError(RuntimeError):

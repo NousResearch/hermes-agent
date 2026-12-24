@@ -70,13 +70,28 @@ def turn_job_proposals(agent: Any) -> Iterator[TurnProposals]:
     try:
         yield turn
     finally:
-        _turn.reset(token)
         result = turn.result if isinstance(turn.result, dict) else {}
+        if not turn.proposals:
+            _offer_repeat(agent, result)
+        _turn.reset(token)
         try:
             finish(turn, str(getattr(agent, "session_id", "") or ""),
                    interrupted=not result or bool(result.get("interrupted") or result.get("failed")), agent=agent)
         except Exception:  # the turn's reply must still return; the proposals are lost, and logged
             logger.exception("cronjob turn-end card failed: %s", _names(turn.proposals))
+
+
+def _offer_repeat(agent: Any, result: dict[str, Any]) -> None:
+    """A finished task worth repeating adds one offered job to this turn's card (``cron/routine_offer.py``)."""
+    from cron.routine_offer import offer  # health: allow PLC0415 -- cron.jobs loads at first use
+
+    def show_reply() -> None:
+        agent._job_card_settling = True  # as in ``finish``: nothing reads a steer from here on
+        _show_reply_first(agent, result)
+    try:
+        offer(agent, result, show_reply)
+    except Exception:  # health: allow BLE001 -- an offer is optional; the turn's reply must still return
+        logger.warning("routine offer failed", exc_info=True)
 
 
 def replaying() -> Optional[dict]:
@@ -102,9 +117,13 @@ def defer(args: dict[str, Any], job: dict[str, Any]) -> bool:
     turn = _turn.get()
     if turn is None:
         return False
-    from tools.cronjob_consent import turn_user_request  # health: allow PLC0415 -- consent imports this module
+    from cron.routine_offer import offering  # health: allow PLC0415 -- cron.jobs loads at first use
+    from tools.cronjob_consent import outward_reasons, turn_user_request  # health: allow PLC0415 -- consent imports this module
     # Read now: the card can be shown turns later, when the agent holds a newer message.
-    turn.proposals.append(_Proposal(dict(args), {**job, REQUEST: turn_user_request()}))
+    shown = {**job, REQUEST: turn_user_request()}
+    if key := offering():
+        shown.update({OFFER: key, REACH: outward_reasons(job)})
+    turn.proposals.append(_Proposal(dict(args), shown))
     return True
 
 
@@ -145,6 +164,8 @@ _GRANTED = "granted"
 # Keys on a proposal's shown record (never saved: keep_shown_run copies named keys only).
 SCRIPTS_SEEN = "_scripts_seen"
 REQUEST = "_request"  # what the person had typed when the job was proposed
+OFFER = "_offer"  # the dedup key of a job offered after a finished task (cron/routine_offer.py)
+REACH = "_reach"  # what that job can do beyond messaging the user, as its card says it
 
 
 def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
@@ -155,7 +176,8 @@ def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:
     for job in jobs:  # the code each row shows, by content, for the save to check against
         job[SCRIPTS_SEEN] = consent.scripts_seen(job)
     if len(jobs) == 1:
-        description = f"Schedule {consent._summary(jobs[0])}\n{consent._why(request)}"
+        why = consent.why_offered(jobs[0][REACH]) if jobs[0].get(OFFER) else consent._why(request)
+        description = f"Schedule {consent._summary(jobs[0])}\n{why}"
     else:
         description = "\n".join([f"Schedule these {len(jobs)} jobs:",
                                  *(f"{i}. {consent._summary(j)}" for i, j in enumerate(jobs, 1)),
@@ -216,8 +238,12 @@ def _unread_steer(agent: Any, result: Any) -> bool:
 def _settle(proposals: list[_Proposal], session_id: str, agent: Any = None) -> None:
     """Show the card, save the kept jobs, queue the one note that tells the model how it was answered, and
     show the chat of *agent*'s turn the same outcome."""
+    from cron.routine_offer import remember  # health: allow PLC0415 -- cron.jobs loads at first use
     from cron.session_notes import add_session_note  # health: allow PLC0415 -- cron.jobs loads at first use
     kept, refusal = _ask(proposals)
+    for i, p in enumerate(proposals, 1):
+        if p.job.get(OFFER):
+            remember(p.job[OFFER], p.job, accepted=i in kept)
     saved, left, failed = [], [], []  # by position: two identical proposals are still two jobs
     for i, p in enumerate(proposals, 1):
         (left if i not in kept else saved if _save(p) else failed).append(p)

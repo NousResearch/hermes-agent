@@ -73,14 +73,15 @@ def _pre_compress_window_or_pause(
     agent: Any, v: PreflightGateVerdict, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, turn_compaction_guard: Any, grow_fn: Any,
 ) -> Optional[str]:
-    """Grow a managed local window first; otherwise return ``fallthrough`` when this turn's
-    elective compaction is paused (never blocking provider-proven overflow recovery)."""
+    """Grow a managed local window first; otherwise return ``fallthrough`` when this turn's paused
+    guard admits sending without the elective pass (the request plus output reserve fits the window;
+    never for provider-proven overflow recovery)."""
     grown = grow_fn(agent, compressor, request_pressure_tokens)
     if grown:
         _apply_grown_window(agent, compressor, grown)
         v.api_call_count = _refund_api_call(agent, v.api_call_count)
         return "continue"
-    if not provider_overflow_preflight and not turn_compaction_guard.allows_elective():
+    if not provider_overflow_preflight and turn_compaction_guard.admits_skip(agent, request_pressure_tokens):
         return "fallthrough"
     return None
 
@@ -380,7 +381,7 @@ def compress_after_tool_results(
         and not bool(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )
-        and turn_compaction_guard.allows_elective()
+        and not turn_compaction_guard.admits_skip(agent, _real_tokens)
         and _compressor.should_compress(_real_tokens)
     ):
         if defer_for_running_prepared(agent, messages, _real_tokens):
@@ -437,7 +438,7 @@ def compress_after_tool_results(
         # budget is spent (#101889). A turn-paused guard already warned once: no attempts claim.
         _block_reason = _blocked_compress_reason(
             _compressor, _real_tokens,
-            attempts_spent=compression_attempts if turn_compaction_guard.allows_elective() else None,
+            attempts_spent=None if turn_compaction_guard.paused else compression_attempts,
         )
         if _block_reason:
             agent._warn_context_overflow_blocked(

@@ -11,8 +11,11 @@ and the few lines that do differ (offset hints, repeat-read notes) stay under th
 An elective compaction after a cycle whose tool output was almost all already-seen content is a
 strike; a cycle with genuinely new output resets the count, so long turns making progress are never
 paused. ``PAUSE_STRIKES`` consecutive strikes pause elective compaction for the rest of THIS turn,
-letting the working set fill the remaining window. Provider-proven overflow recovery and manual
-/compress never consult this guard, and every user turn builds a fresh one with its loop state.
+letting the working set fill the remaining window, but only while the request plus its output
+reserve still fits the model window: past that, elective compaction runs as before, so a provider
+that clips instead of rejecting never answers from a truncated prompt. Provider-proven overflow
+recovery and manual /compress never consult this guard, and every user turn builds a fresh one with
+its loop state.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ import hashlib
 import json
 import re
 from typing import Any, Iterable
+
+from agent.conversation_compression_deadline import request_fits_with_output_reserve
 
 # Consecutive non-progress elective compactions that pause elective compaction for the turn.
 PAUSE_STRIKES = 2
@@ -42,8 +47,33 @@ PAUSE_WARNING = (
 
 _JSON = json.JSONDecoder()
 _VOLATILE_JSON_KEYS = frozenset({"screenshot_path"})
-_SCREENSHOT_PATH_RE = re.compile(r"(?:[A-Za-z]:)?[^\s\"']*screenshot[^\s\"']*\.png", re.IGNORECASE)
+# Path tokens end at whitespace or quotes. Scanning token by token keeps masking linear: a single
+# backtracking pattern over a long unspaced (CJK) summary was cubic.
+_PATH_TOKEN_SEPARATORS_RE = re.compile(r"([\s\"']+)")
+_SCREENSHOT_WORD_RE = re.compile("screenshot", re.IGNORECASE)
+_PNG_SUFFIX_RE = re.compile(r"\.png", re.IGNORECASE)
 _BYTE_IDENTICAL_NOTE_PREFIX = "[hermes note: this result is byte-identical"
+
+
+def _mask_screenshot_token(token: str) -> str:
+    word = _SCREENSHOT_WORD_RE.search(token)
+    if word is None:
+        return token
+    end = -1
+    for png in _PNG_SUFFIX_RE.finditer(token, word.end()):
+        end = png.end()
+    return token if end < 0 else "<screenshot>" + token[end:]
+
+
+def _mask_screenshot_paths(text: str) -> str:
+    """Replace each path token naming a ``*screenshot*.png`` with ``<screenshot>`` (the generated
+    path identifies the capture, not its content)."""
+    if _SCREENSHOT_WORD_RE.search(text) is None:
+        return text
+    return "".join(
+        part if index % 2 else _mask_screenshot_token(part)
+        for index, part in enumerate(_PATH_TOKEN_SEPARATORS_RE.split(text))
+    )
 
 
 def _string_leaves(value: Any) -> Iterable[str]:
@@ -54,7 +84,7 @@ def _string_leaves(value: Any) -> Iterable[str]:
             if key in _VOLATILE_JSON_KEYS:
                 continue
             if isinstance(item, str):
-                cleaned = _SCREENSHOT_PATH_RE.sub("<screenshot>", item) if key == "summary" else item
+                cleaned = _mask_screenshot_paths(item) if key == "summary" else item
                 yield f"{key}: {cleaned}" if len(cleaned) < MIN_LINE_CHARS else cleaned
             elif isinstance(item, (int, float, bool)):
                 yield f"{key}: {item}"
@@ -160,8 +190,10 @@ class TurnCompactionGuard:
         if len(self._seen) > MAX_FINGERPRINTS:
             del self._seen[next(iter(self._seen))]
 
-    def allows_elective(self) -> bool:
-        return not self.paused
+    def admits_skip(self, agent: Any, request_tokens: Any) -> bool:
+        """Whether this request may be sent without the elective compaction it would otherwise get:
+        only while paused AND the request plus its output reserve fits the model window."""
+        return self.paused and request_fits_with_output_reserve(agent, request_tokens)
 
     def note_compaction(self, agent: Any, *, elective: bool, committed: bool = True) -> None:
         """Score the cycle a committed elective compaction ends; pause (and warn once) on the K-th

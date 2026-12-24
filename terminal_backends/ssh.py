@@ -101,6 +101,12 @@ def _acquire_control_socket_ref(socket_path: Path) -> None:
         _CONTROL_SOCKET_REFS[key] = _CONTROL_SOCKET_REFS.get(key, 0) + 1
 
 
+def _control_socket_unheld(socket_path: Path) -> bool:
+    """True when no environment in this process holds *socket_path*."""
+    with _CONTROL_SOCKET_LOCK:
+        return _CONTROL_SOCKET_REFS.get(str(socket_path), 0) <= 0
+
+
 def _release_control_socket_ref(socket_path: Path) -> bool:
     """Decrement refcount for *socket_path*; return True when the last holder released it."""
     key = str(socket_path)
@@ -428,10 +434,13 @@ class SSHEnvironment(BaseEnvironment):
         # first (bounded once for all of them; they were launched concurrently).
         wait_remote_kills(self._pending_remote_kills)
         self._pending_remote_kills = []
-        close_shared = True
         if getattr(self, "_socket_ref_held", False):
             self._socket_ref_held = False
             close_shared = _release_control_socket_ref(self.control_socket)
+        else:
+            # A second cleanup() (the finalizer after an explicit one) holds no ref any more: it must not
+            # close a master that other environments still run commands on.
+            close_shared = _control_socket_unheld(self.control_socket)
         if not close_shared:
             return
         for socket in self._control_sockets():

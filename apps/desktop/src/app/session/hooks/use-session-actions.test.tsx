@@ -3143,11 +3143,17 @@ describe('resumeSession warm switch away from a streaming session (#89696)', () 
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A ')
     expect(lengths).not.toContain(0)
 
-    // Re-resuming the already-hydrated proven warm target skips rewriting localStorage.
-    act(() => { setSelectedStoredSessionId('stored-A'); setActiveSessionId('rt-A') })
+    // Re-resuming a proven warm target still persists its transcript tail (refilling after a cache clear and bumping LRU).
+    window.localStorage.clear()
+    act(() => {
+      setSelectedStoredSessionId('stored-A')
+      setActiveSessionId('rt-A')
+    })
     const setItemSpy = vi.spyOn(window.localStorage, 'setItem')
-    await act(async () => { await harness.resume('stored-B', true) })
-    expect(setItemSpy.mock.calls.filter(([k]) => String(k).includes('stored-B'))).toHaveLength(0)
+    await act(async () => {
+      await harness.resume('stored-B', true)
+    })
+    expect(setItemSpy.mock.calls.filter(([k]) => String(k).includes('stored-B')).length).toBeGreaterThanOrEqual(1)
     setItemSpy.mockRestore()
   })
 })

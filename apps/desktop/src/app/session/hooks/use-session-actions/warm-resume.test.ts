@@ -5,7 +5,7 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import type { ClientSessionState } from '../../../types'
 
 import { createPersistedDisplayTranscriptProvenance } from './transcript-provenance'
-import { applyWarmEntryMessages, resolveWarmPaintMessages, shouldPersistWarmTranscriptTail } from './warm-resume'
+import { applyWarmEntryMessages, resolveWarmPaintMessages } from './warm-resume'
 
 const msg = (id: string): ChatMessage => ({ id, role: 'assistant' }) as unknown as ChatMessage
 
@@ -41,27 +41,5 @@ describe('warm-resume helpers', () => {
     applyWarmEntryMessages(null, false, setMessages)
     expect(setMessages).toHaveBeenCalledTimes(2)
     expect(setMessages).toHaveBeenLastCalledWith([])
-  })
-
-  it('skips persisting an unchanged proven tail and persists on any mutation or projection', () => {
-    const activatedMessages = [msg('m1')]
-    const clean = {
-      activatedMessages,
-      clearedClarifyProjection: { messages: activatedMessages },
-      hasValidProvenance: true,
-      pendingClarifyProjection: null,
-      pendingConnectionProjection: null,
-      transcriptChanged: false
-    }
-
-    expect(shouldPersistWarmTranscriptTail(clean)).toBe(false)
-    expect(shouldPersistWarmTranscriptTail({ ...clean, clearedClarifyProjection: null })).toBe(false)
-    expect(shouldPersistWarmTranscriptTail({ ...clean, transcriptChanged: true })).toBe(true)
-    expect(shouldPersistWarmTranscriptTail({ ...clean, hasValidProvenance: false })).toBe(true)
-    expect(shouldPersistWarmTranscriptTail({ ...clean, pendingClarifyProjection: { id: '1' } })).toBe(true)
-    expect(shouldPersistWarmTranscriptTail({ ...clean, clearedClarifyProjection: { messages: [msg('m2')] } })).toBe(
-      true
-    )
-    expect(shouldPersistWarmTranscriptTail({ ...clean, pendingConnectionProjection: { id: '1' } })).toBe(true)
   })
 })

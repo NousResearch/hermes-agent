@@ -42,28 +42,3 @@ export function applyWarmEntryMessages(
     setMessages([])
   }
 }
-
-export interface WarmTailPersistFlags {
-  activatedMessages: ChatMessage[]
-  clearedClarifyProjection: { messages: ChatMessage[] } | null
-  hasValidProvenance: boolean
-  pendingClarifyProjection: unknown
-  pendingConnectionProjection: unknown
-  transcriptChanged: boolean
-}
-
-/** Skip synchronous `localStorage` serialization when a proven warm transcript
- *  did not change on activation and no live clarify/connection projection ran. */
-export function shouldPersistWarmTranscriptTail(flags: WarmTailPersistFlags): boolean {
-  const clearedClarifyChanged = Boolean(
-    flags.clearedClarifyProjection && flags.clearedClarifyProjection.messages !== flags.activatedMessages
-  )
-
-  return Boolean(
-    flags.transcriptChanged ||
-    !flags.hasValidProvenance ||
-    flags.pendingClarifyProjection ||
-    clearedClarifyChanged ||
-    flags.pendingConnectionProjection
-  )
-}

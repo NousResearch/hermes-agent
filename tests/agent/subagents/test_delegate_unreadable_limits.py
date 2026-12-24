@@ -24,22 +24,28 @@ def _cold():
     config_module._LAST_EXPANDED_CONFIG_BY_PATH.clear()
 
 
+def _broken_after_good_read(path, *, restart):
+    path.write_text(SAVED, encoding="utf-8")
+    config_module.load_config()  # a good read: leaves the in-process copy and backups/config/*.good.*
+    path.write_text(BROKEN, encoding="utf-8")
+    if restart:
+        _cold()  # restart: only the backup survives
+
+
+_STATES = {
+    "absent": lambda path: path.unlink(missing_ok=True),
+    "saved": lambda path: path.write_text(SAVED, encoding="utf-8"),
+    "broken-cold-no-good-copy": lambda path: path.write_text(BROKEN, encoding="utf-8"),
+    "broken-after-good-copy": lambda path: _broken_after_good_read(path, restart=True),
+    "broken-warm": lambda path: _broken_after_good_read(path, restart=False),
+}
+
+
 def _state(state):
     path = config_module.get_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     _cold()
-    if state == "absent":
-        path.unlink(missing_ok=True)
-    elif state == "saved":
-        path.write_text(SAVED, encoding="utf-8")
-    elif state == "broken-cold-no-good-copy":
-        path.write_text(BROKEN, encoding="utf-8")
-    elif state in ("broken-after-good-copy", "broken-warm"):
-        path.write_text(SAVED, encoding="utf-8")
-        config_module.load_config()  # a good read: leaves the in-process copy and backups/config/*.good.*
-        path.write_text(BROKEN, encoding="utf-8")
-        if state == "broken-after-good-copy":
-            _cold()  # restart: only the backup survives
+    _STATES[state](path)
 
 
 def _fanout(monkeypatch):

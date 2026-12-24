@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed, type ReadableAtom } from 'nanostores'
 import { type ComponentType, type ReactNode, useEffect } from 'react'
 
+import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { existingUserVerdict, type ExistingUserVerdict } from '@/lib/existing-user'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplash, closeFirstTimeSplash, considerFirstTimeSplash } from '@/store/first-time-splash'
@@ -145,14 +146,14 @@ interface SplashCoveredRoutesProps {
 }
 
 // Keep the splash scrollport above the fixed toast stack and keep its scrolled artwork aligned to
-// window coordinates across sidebar collapse/resize, split panes, and inset titlebars.
-function attachSplashLayer(layer: HTMLDivElement | null) {
+// window coordinates across sidebar collapse/resize, split panes, UI zoom, and inset titlebars.
+export function attachSplashLayer(layer: HTMLDivElement | null) {
   if (!layer) {
     return
   }
 
   const syncOrigin = () => {
-    const rect = layer.getBoundingClientRect()
+    const rect = layoutRect(layer)
     layer.style.setProperty('--artwork-origin-x', `${Math.round(rect.left)}px`)
     layer.style.setProperty('--artwork-origin-y', `${Math.round(rect.top)}px`)
   }
@@ -167,6 +168,7 @@ function attachSplashLayer(layer: HTMLDivElement | null) {
   })
 
   syncOrigin()
+  const stopZoom = onBrowserZoomSettled(syncOrigin)
   observer.observe(layer)
 
   if (region) {
@@ -176,6 +178,7 @@ function attachSplashLayer(layer: HTMLDivElement | null) {
   window.addEventListener('resize', syncOrigin)
 
   return () => {
+    stopZoom()
     observer.disconnect()
     window.removeEventListener('resize', syncOrigin)
   }

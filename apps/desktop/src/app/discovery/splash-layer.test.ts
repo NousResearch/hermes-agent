@@ -17,7 +17,7 @@ import { $renameSplash, considerRenameSplash, dismissRenameSplash } from '@/stor
 import { $shellChoice } from '@/store/shell-variant'
 import { $signInFailed, dismissSignInRecovery } from '@/store/visitor-access'
 
-import { observeSplashesShown } from './splash-layer'
+import { attachSplashLayer, observeSplashesShown } from './splash-layer'
 
 function recorded(): string {
   persistDesktopMetricsForTests()
@@ -128,5 +128,32 @@ describe('a boot splash counts as shown from the splash on screen', () => {
 
     expect($firstTimeSplash.get()).toBe('shown')
     expect(recorded()).toContain('"ia.splash.first_time_shown|state":1')
+  })
+
+  it('writes layout-pixel artwork origins via layoutRect at 125% zoom', () => {
+    const layer = window.document.createElement('div')
+    Object.defineProperty(layer, 'currentCSSZoom', { configurable: true, value: 1.25 })
+    layer.getBoundingClientRect = () =>
+      ({
+        bottom: 625,
+        height: 500,
+        left: 500,
+        right: 1000,
+        toJSON: () => ({}),
+        top: 125,
+        width: 500,
+        x: 500,
+        y: 125
+      }) as DOMRect
+    window.document.body.appendChild(layer)
+
+    const detach = attachSplashLayer(layer)
+    try {
+      expect(layer.style.getPropertyValue('--artwork-origin-x')).toBe('400px')
+      expect(layer.style.getPropertyValue('--artwork-origin-y')).toBe('100px')
+    } finally {
+      detach?.()
+      layer.remove()
+    }
   })
 })

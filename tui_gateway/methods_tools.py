@@ -645,6 +645,8 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "display": _skill_scaffold_projection(msg)})
+        if notice := sc.revoked_command_notice(name):
+            return _err(rid, 5031, notice)  # ty: ignore[unresolved-reference]  # rebound from server.py
     return None
 
 

@@ -30,6 +30,7 @@ from agent.prompt_builder import (
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
 from agent.tool_snapshot import undo_tool_refresh
+from tools.skill_revocation import installed_notices, refresh_in_background
 from session_rules.media import spillover_names_in_text
 from tools.results import get_spillover_dir
 from tools.toolsets import _select_tool_names
@@ -921,6 +922,11 @@ def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str
     # Surface context-file truncation warnings in chat, not only in logs.
     for warning in drain_truncation_warnings():
         agent._emit_diagnostic_status(warning)
+    if not getattr(agent, "skip_context_files", False):  # the user's own session, not an internal fork
+        home = _agent_home(agent)
+        refresh_in_background(home)
+        for notice in dict.fromkeys(installed_notices(home).values()):
+            agent._emit_diagnostic_status(notice)
     return "\n\n".join(p for p in (parts["stable"], parts["context"], parts["volatile"]) if p)
 
 

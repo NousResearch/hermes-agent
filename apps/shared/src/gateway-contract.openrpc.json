@@ -9662,6 +9662,18 @@
             ],
             "default": null,
             "title": "Delivered"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
           }
         },
         "required": [
@@ -28113,7 +28125,7 @@
       },
       "MessageStartPayload": {
         "additionalProperties": false,
-        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
+        "description": "``message.start``. Automation admissions carry their async-result card\n(``session_automation.admission_display``); visible human admissions carry their public\nprompt fields (``session_display.start_user_prompt_payload``) so peer viewers watching an\nopen session render messages sent from another client (e.g. Mobile \u2192 Desktop) live.",
         "properties": {
           "display_kind": {
             "anyOf": [
@@ -28174,6 +28186,69 @@
             ],
             "default": null,
             "title": "Turn Id"
+          },
+          "user_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Text"
+          },
+          "user_attachment_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Attachment Refs"
+          },
+          "user_submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Submission Id"
+          },
+          "user_prompt_deferred": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Prompt Deferred"
+          },
+          "user_prompt_batch": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Prompt Batch"
           }
         },
         "title": "MessageStartPayload",
@@ -58328,7 +58403,7 @@
     },
     {
       "name": "message.start",
-      "summary": "A turn began streaming; an automation turn carries its async-result card.",
+      "summary": "A turn began streaming; carries either an automation card or public human prompt fields for peer viewers.",
       "params": [
         {
           "name": "payload",

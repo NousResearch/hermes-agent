@@ -29,7 +29,7 @@ from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
 from agent import skill_utils
-from tools import skills_tool_plugin
+from tools import skill_revocation, skills_tool_plugin
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
@@ -193,7 +193,12 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
         if inode_key is not None:
             memo[inode_key] = frozen
         sig.append((key, frozen))
-    return (tuple(sig), frozenset(disabled), platform)
+    # A revoked install hides like a disabled skill, with no file under the roots changing.
+    home = _skills_dir().parent
+    revoked = skill_revocation.revoked_skills(
+        (Path(root, rel, "SKILL.md") for root, rows in sig for rel, stamp, _names in rows if stamp), home)
+    lists = (("revoked-lists", skill_revocation.list_version(home)),)
+    return (tuple(sig), frozenset(disabled).union(revoked.items(), lists), platform)
 
 
 HERMES_HOME = get_hermes_home()  # all skills live in ~/.hermes/skills/ (seeded from bundled)
@@ -397,14 +402,18 @@ def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
     return roots, active_skills_dir
 
 
-def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False) -> list[dict[str, Any]]:
+def _skill_catalog(
+    *, skip_disabled: bool = False, include_hidden: bool = False, include_hidden_revoked: bool = False,
+) -> list[dict[str, Any]]:
     """Every scanned skill resolved by ``agent.skill_utils.resolve_skill_catalog`` (status /
     load_name / tier / path), visible ones only unless *include_hidden*; cached per session.
     Resolution runs over ALL files first — skill_view ignores platform/disabled gates when
-    collecting candidates, so it asks for hidden rows too."""
+    collecting candidates, so it asks for hidden rows too. When *skip_disabled* is set, revoked
+    rows blocked by platform/environment/app gates are included only when *include_hidden_revoked*
+    (or *include_hidden*) is also True."""
     from agent.skill_utils import (
         TIER_PROJECT, is_disabled_entry, iter_project_skill_files, iter_skill_index_files, resolve_skill_catalog)
-    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden)
+    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden, include_hidden_revoked)
     disabled = set() if skip_disabled else _get_disabled_skill_names()
     roots, _ = skill_search_dirs()
     signature = _skills_scan_signature([d for _t, d in roots], disabled)
@@ -467,8 +476,13 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                 "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
                                                   and skill_matches_environment(frontmatter, environment)
                                                   and skill_matches_apps(frontmatter))})
-    skills = [s for s in resolve_skill_catalog(scanned)
+    others, revoked = skill_revocation.split_revoked(scanned, _skills_dir().parent)
+    skills = [{**s, "revoked": ""} for s in resolve_skill_catalog(others)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
+    if skip_disabled:  # config UIs show revoked ones, marked; first, so a live skill wins a map by name
+        skills[:0] = [{**s, "status": "revoked", "load_name": s["name"], "revoked": notice,
+                       "relative_path": s["path"].parent.relative_to(s["root"]).as_posix()}
+                      for s, notice in revoked if s.pop("visible") or include_hidden or include_hidden_revoked]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
     _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))
@@ -478,8 +492,10 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
 def find_all_skills(*, skip_disabled: bool = False) -> list[dict[str, Any]]:
     """Loadable skills (name, description, category): ``name`` is what skill_view() accepts —
     the declared name, or the exact relative path for a same-tier duplicate. Shadowed and
-    unloadable copies are left out. ``skip_disabled=True`` ignores disabled state (config UI)."""
-    return [{"name": s["load_name"], "description": s["description"], "category": s["category"]}
+    unloadable copies are left out. ``skip_disabled=True`` ignores disabled state (config UI) and marks
+    an install on the revoked list with ``revoked``, the reason."""
+    return [{"name": s["load_name"], "description": s["description"], "category": s["category"],
+             **({"revoked": s["revoked"]} if s["revoked"] else {})}
             for s in _skill_catalog(skip_disabled=skip_disabled) if s["load_name"]]
 
 
@@ -810,7 +826,7 @@ def _owning_search_dir(skill_md: Path, all_dirs) -> Optional[Path]:
 def locate_skill(name: str, local_category_name: Optional[str], roots):
     """Unique on-disk skill for *name* over ``(tier, dir)`` *roots*: cross-tier precedence
     (project > local > create_dir > external, shadowed copies logged), same-tier collision refusal,
-    same-root identical-copy ranking, quarantine gate, not-found listing. ``(error_json, skill_dir,
+    same-root identical-copy ranking, quarantine gate, not-found listing, revoked-list gate. ``(error_json, skill_dir,
     skill_md)``; skill_md set iff no error."""
     from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, TIER_PROJECT, pick_skill_candidate, skill_candidate_rank
     all_dirs = [d for _t, d in roots]
@@ -818,6 +834,13 @@ def locate_skill(name: str, local_category_name: Optional[str], roots):
         return _fail(
             "Skills directory does not exist yet. It will be created on first install."), None, None
     candidates = _collect_skill_candidates(name, local_category_name, all_dirs)
+    if candidates:  # revoked copies leave first, so they contest no name; alone, they give the reason
+        home = _skills_dir().parent
+        skill_revocation.refresh_in_background(home, candidates[0][1])
+        refusals = [skill_revocation.load_refusal(smd, sd, home) for sd, smd in candidates]
+        if all(refusals):
+            return _fail(refusals[0], revoked=True), None, None
+        candidates = [c for c, refusal in zip(candidates, refusals) if not refusal]
     tier_of = {d: t for t, d in roots}
     if len(candidates) > 1:
         owned = [(c, _owning_search_dir(c[1], all_dirs)) for c in candidates]

@@ -422,7 +422,9 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
     tool_batch = any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows)
     staged_user = getattr(agent, "_issued_turn_user_uid", None)
     # Turn start can flush accepted input alone, before the first tool request. Only reserve
-    # those user rows we own: a caller-supplied uid alone does not establish a retry.
+    # those user rows we own (a minted uid or a supplied one the turn adopted from
+    # ``persist_user_message_uid``): a row carrying some other caller-supplied uid alone does
+    # not establish a retry.
     for row, msg in zip(rows, messages):
         uid = row.get(MESSAGE_UID)
         owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)

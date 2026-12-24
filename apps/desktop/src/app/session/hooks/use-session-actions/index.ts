@@ -1,12 +1,10 @@
+// health: allow FILE_LINES -- #174420: replay-gap resume/recovery lives in this shared session-actions hook; splitting resumeSession's phases out is separate work
 import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
-import {
-  extendRefreshPageToOverlap,
-  graftRefreshedTailOntoBackfill,
-  olderPageReader
-} from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
@@ -166,6 +164,7 @@ import {
   activatedTurnAdmission,
   type GraftedTranscriptPage,
   graftTranscriptPage,
+  isEmptyAuthoritativeSnapshot,
   prefetchServesResume,
   recoveredTurnFields,
   rereadPageAfterResumeBarrier
@@ -197,6 +196,7 @@ import {
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
+import { settledRunning, turnSettledSinceAnyView } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
 import {
   createPersistedDisplayTranscriptProvenance,
@@ -1061,6 +1061,7 @@ export function useSessionActions({
     )
   }, [activeSessionIdRef, navigate, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, sessionStateByRuntimeIdRef])
 
+  // health: allow FUNC_LINES -- #174420: replay-gap resume phases live beside the existing resumeSession flow; extracting them is separate work
   const resumeSession = useCallback(
     async (
       storedSessionId: string,
@@ -1839,9 +1840,12 @@ export function useSessionActions({
       try {
         const watchWindow = isWatchWindow()
 
-        let localSnapshot = resumedSameSelectedSession
-          ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
-          : viewMessagesForReconcile()
+        const viewMessagesWithPending = (): ChatMessage[] =>
+          resumedSameSelectedSession
+            ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
+            : viewMessagesForReconcile()
+        let localSnapshot = viewMessagesWithPending()
+        let snapshotBaseline = localSnapshot
 
         let prefetchApplied = false
         let prefetchedStoredSessionId: string | null = null
@@ -1857,19 +1861,24 @@ export function useSessionActions({
 
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000
+        // A resume binds the runtime before its awaited reads, so a settle can
+        // land while this RPC is in flight. Every caller sharing the flight
+        // compares against the flight's own start watermark, not its later join
+        // time, so a stale `running: true` answer cannot resurrect a finished chat.
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
 
-        const resumePromise = singleFlightSessionResume(
+        const flightPromise = singleFlightSessionResume(
           storedSessionId,
           () =>
             requestForSession<SessionResumeResult>(
               'session.resume',
-              primaryResumeParams(storedSessionId, watchWindow, options?.authoritativeSnapshot, sessionProfile)
+              primaryResumeParams(storedSessionId, watchWindow, sessionProfile)
             ),
           { fresh: options?.fresh, requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
-        ).then(resumed => {
-          resumeRuntimeBaselineMessages =
-            sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
+        )
+        const settleWatermark = flightPromise.settleWatermark
+        const resumePromise = flightPromise.then(resumed => {
+          resumeRuntimeBaselineMessages = sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
 
           return resumed
         })
@@ -1917,12 +1926,8 @@ export function useSessionActions({
         // snapshot, so an unchanged acknowledgement keeps reference identity
         // and never rebuilds the transcript a second time.
         if (prefetchedResult && isCurrentResume()) {
-          const previousMessages = resumedSameSelectedSession
-            ? preserveLocalPendingTurnMessages(viewMessagesForReconcile(), resumeStartMessages)
-            : viewMessagesForReconcile()
-
           // Tail page + previously backfilled prefix (same-session re-resume).
-          prefetchedPage = await graftTranscriptPage(prefetchedResult, previousMessages, storedSessionId, sessionRestScope)
+          prefetchedPage = await graftTranscriptPage(prefetchedResult, viewMessagesWithPending(), storedSessionId, sessionRestScope)
           prefetchedTranscriptMessages = prefetchedPage.transcript
           localSnapshot = prefetchedPage.snapshot
           prefetchApplied = true
@@ -1931,21 +1936,22 @@ export function useSessionActions({
           // The overlap reads await; skip painting if this resume went stale.
           if (isCurrentResume() && shouldPaintSnapshot($messages.get(), localSnapshot, prefetchedResult)) {
             setMessages(localSnapshot)
+            snapshotBaseline = localSnapshot
           }
         }
-
         const resumed = await resumePromise
-
-        const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope)
-
+        const completed = () => turnSettledSinceAnyView(resumed.session_id, settleWatermark)
+        const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope, {
+          authoritativeSnapshot: options?.authoritativeSnapshot,
+          previousMessages: viewMessagesWithPending, retries: options?.authoritativeSnapshot ? 2 : 0,
+          retryDelayMs: 100, shouldContinue: isCurrentResume, watchWindow
+        })
         if (reread.page) {
-          ;({ page: prefetchedResult, snapshot: localSnapshot, transcript: prefetchedTranscriptMessages } = reread.page)
+          if (!prefetchApplied) { snapshotBaseline = reread.page.baseline }
+          ;({ page: prefetchedResult, snapshot: localSnapshot, storedSessionId: prefetchedStoredSessionId, transcript: prefetchedTranscriptMessages } = reread.page)
+          prefetchApplied = true
         }
-
-        if (!isCurrentResume()) {
-          return
-        }
-
+        if (!isCurrentResume()) { return }
         const currentMessages = viewMessagesForReconcile()
 
         // A current prefetch skips converting the resume payload (over a second
@@ -1956,14 +1962,12 @@ export function useSessionActions({
         const hasLiveProjection = Boolean(resumed.inflight || resumed.queued)
 
         const preferredMessages = (() => {
-          // A reply the live stream settled during the RPC is newer than this snapshot (resume-reconcile.ts).
           if (
-            (options?.authoritativeSnapshot && resumed.messages.length === 0 && !hasLiveProjection) ||
+            isEmptyAuthoritativeSnapshot(options?.authoritativeSnapshot, prefetchApplied, resumed.messages.length) ||
             liveTurnSettledDuringResume(resumed, resumeStartedAt, resumedSameSelectedSession)
           ) {
             return currentMessages
           }
-
           if (prefetchApplied && prefetchMatchesResumedSession) {
             if (hasLiveProjection && prefetchedTranscriptMessages) {
               const runtimeMessages = toChatMessages(resumed.messages)
@@ -1990,7 +1994,7 @@ export function useSessionActions({
 
               const withConcurrentChanges = overlayConcurrentMessageChanges(
                 resumedMessages,
-                localSnapshot,
+                snapshotBaseline,
                 currentMessages
               )
 
@@ -2000,7 +2004,7 @@ export function useSessionActions({
             }
 
             if (!hasLiveProjection) {
-              return localSnapshot
+              return overlayConcurrentMessageChanges(localSnapshot, snapshotBaseline, currentMessages)
             }
           }
 
@@ -2022,17 +2026,12 @@ export function useSessionActions({
           currentRuntimeMessages
         )
 
-        // #70449 / #159809: preserve a turn that started while `session.resume`
-        // was in flight, without letting a stale pre-disconnect `busy: true` on
-        // the same parked runtime override an authoritative `running: false`.
-        resumedRunning = resolveResumedBusy(
-          (resumed as { running?: boolean }).running,
-          busyChangedDuringResume(
-            sessionStateByRuntimeIdRef.current.get(resumed.session_id),
-            statesAtResumeStart.get(resumed.session_id)
-          )
+        const runtimeState = sessionStateByRuntimeIdRef.current.get(resumed.session_id)
+        resumedRunning = settledRunning(
+          completed,
+          runtimeState?.busy,
+          resolveResumedBusy((resumed as { running?: boolean }).running, busyChangedDuringResume(runtimeState, statesAtResumeStart.get(resumed.session_id)))
         )
-
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
 
         if (!resumedRunning && prefetchApplied && prefetchMatchesResumedSession && prefetchedTranscriptMessages) {

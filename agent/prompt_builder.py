@@ -33,6 +33,7 @@ from agent.skill_utils import (
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
+from tools.skill_revocation import list_version, revoked_skills, split_revoked
 from utils import atomic_json_write, file_cache_version
 from utils.files import file_signature, mtime_is_racy
 
@@ -1542,11 +1543,15 @@ def _build_skills_system_prompt_inner(
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
     extra_manifests = [(t, d, _build_skills_manifest(d)) for t, d in extra_roots]
     files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
+    notices = revoked_skills(
+        (d / rel for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
+         for rel in m if rel.endswith("SKILL.md")), skills_dir.parent)
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
-        _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
+        _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
+        tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
     # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
@@ -1622,11 +1627,11 @@ def _build_skills_system_prompt_inner(
             verdicts[tags] = skill_matches_environment({"environments": list(tags)})
         return verdicts[tags]
 
-    resolved = resolve_skill_catalog([
+    loadable, _revoked = split_revoked([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
          "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
-        for entry, ok in rows])
-    visible_entries = [e for e in resolved
+        for entry, ok in rows], skills_dir.parent)
+    visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
     _label_visible_entries(visible_entries, skills_by_category)
     # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go

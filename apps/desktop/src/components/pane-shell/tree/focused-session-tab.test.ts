@@ -17,6 +17,7 @@ describe('focused chat zone drives the tab verbs', () => {
 
   async function setup() {
     const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
     const model = await import('@/components/pane-shell/tree/model')
     const { registry } = await import('@/contrib/registry')
 
@@ -39,7 +40,7 @@ describe('focused chat zone drives the tab verbs', () => {
       ])
     )
 
-    return { model, tree }
+    return { closeFocusedTreeTab, model, tree }
   }
 
   it('⌘T anchors the new tab to the focused zone, not always the workspace', async () => {
@@ -52,10 +53,18 @@ describe('focused chat zone drives the tab verbs', () => {
     expect(tree.focusedSessionTabAnchor()).toBe('workspace')
   })
 
-  it('a non-chat zone (files/terminal focus) falls back to the workspace', async () => {
-    const { model, tree } = await setup()
+  it('⌘T falls back to workspace from a non-chat zone, while ⌘W closes a selected right pane', async () => {
+    const { closeFocusedTreeTab, model, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const closed: string[] = []
 
-    tree.declareDefaultTree(
+    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'files' })
+    tree.registerPaneCloser('files', () => {
+      closed.push('files')
+      tree.setTreePaneHidden('files', true)
+    })
+
+    tree.$layoutTree.set(
       model.split('row', [
         model.group(['workspace'], { active: 'workspace', id: 'grp-main' }),
         model.group(['files'], { active: 'files', id: 'grp-files' })
@@ -64,21 +73,22 @@ describe('focused chat zone drives the tab verbs', () => {
     tree.noteActiveTreeGroup('grp-files')
 
     expect(tree.focusedSessionTabAnchor()).toBe('workspace')
-    // ⌘W must not close the file tree just because it holds focus.
-    expect(tree.closeFocusedSessionTab()).toBe(false)
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual(['files'])
+    expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('workspace')
   })
 
   it('⌘W closes the focused zone active tab and leaves the workspace alone', async () => {
-    const { model, tree } = await setup()
+    const { closeFocusedTreeTab, model, tree } = await setup()
 
     tree.noteActiveTreeGroup('grp-side')
-    expect(tree.closeFocusedSessionTab()).toBe(true)
+    expect(closeFocusedTreeTab()).toBe(true)
     expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('session-tile:b')
 
     // Back on main: the uncloseable workspace is a no-op (the caller promotes
     // a stacked session instead of closing the window).
     tree.noteActiveTreeGroup('grp-main')
-    expect(tree.closeFocusedSessionTab()).toBe(false)
+    expect(closeFocusedTreeTab()).toBe(false)
     expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('workspace')
   })
 
@@ -87,6 +97,7 @@ describe('focused chat zone drives the tab verbs', () => {
   // lone Browser tile falls through and empties MAIN instead.
   it('⌘W and ⌃Tab serve a zone of preview/page tiles like any tab strip', async () => {
     const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
     const model = await import('@/components/pane-shell/tree/model')
     const { registry } = await import('@/contrib/registry')
 
@@ -122,7 +133,130 @@ describe('focused chat zone drives the tab verbs', () => {
 
     // ⌘W closes the zone's active tab through its registered closer.
     tree.cycleTreeTabInFocusedZone(1)
-    expect(tree.closeFocusedSessionTab()).toBe(true)
+    expect(closeFocusedTreeTab()).toBe(true)
     expect(closed).toEqual(['preview-tile:url:x'])
+  })
+
+  it('⌘W over a selected right side panel closes each selected right pane (including pinned Overview) before touching main', async () => {
+    const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    const model = await import('@/components/pane-shell/tree/model')
+    const { registry } = await import('@/contrib/registry')
+
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main' },
+      id: 'session-tile:a',
+      render: () => null,
+      title: 'Other chat'
+    })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'right', uncloseable: true },
+      id: 'portal-overview',
+      render: () => null,
+      title: 'Overview'
+    })
+    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' })
+
+    const closed: string[] = []
+
+    tree.registerPaneCloser('files', () => {
+      closed.push('files')
+      tree.setTreePaneHidden('files', true)
+    })
+    tree.registerPaneCloser('portal-overview', () => {
+      closed.push('portal-overview')
+      tree.setTreePaneHidden('portal-overview', true)
+    })
+
+    // Main even has a stacked closeable session tab active — ⌘W on the focused
+    // right side panel must NOT steal it from main.
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace', 'session-tile:a'], { active: 'session-tile:a', id: 'grp-main' }),
+        model.group(['portal-overview', 'files'], { active: 'files', id: 'grp-right' })
+      ])
+    )
+    tree.noteActiveTreeGroup('grp-right')
+
+    // 1st ⌘W closes the selected Files tab.
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual(['files'])
+    expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('session-tile:a')
+
+    // 2nd ⌘W closes the now-displayed pinned Overview tab (hiding the right panel).
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual(['files', 'portal-overview'])
+    expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('session-tile:a')
+
+    // 3rd ⌘W: the right panel is now completely hidden, so ⌘W falls through to main.
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('session-tile:a')
+  })
+
+  it('⌘W skips a collapsed right side and never closes hideOnly left sidebar chrome', async () => {
+    const tree = await import('@/components/pane-shell/tree/store')
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    const model = await import('@/components/pane-shell/tree/model')
+    const { registry } = await import('@/contrib/registry')
+
+    registry.register({
+      area: 'panes',
+      data: { hideOnly: true, placement: 'left' },
+      id: 'sessions',
+      render: () => null,
+      title: 'Chats'
+    })
+    registry.register({
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    })
+    registry.register({ area: 'panes', data: { placement: 'right' }, id: 'files', render: () => null, title: 'Files' })
+
+    const closed: string[] = []
+    tree.registerPaneCloser('sessions', () => closed.push('sessions'))
+    tree.registerPaneCloser('files', () => closed.push('files'))
+
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['sessions'], { active: 'sessions', id: 'grp-sessions' }),
+        model.group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+        model.group(['files'], { active: 'files', id: 'grp-right' })
+      ])
+    )
+
+    // Left sidebar focused: never closes sessions.
+    tree.noteActiveTreeGroup('grp-sessions')
+    expect(closeFocusedTreeTab()).toBe(false)
+    expect(closed).toEqual([])
+
+    // Main chat focused while right panel is open: never reaches across to close files.
+    tree.noteActiveTreeGroup('grp-main')
+    expect(closeFocusedTreeTab()).toBe(false)
+    expect(closed).toEqual([])
+
+    // Stale focus on a collapsed right side: skipped so main handles ⌘W.
+    tree.noteActiveTreeGroup('grp-right')
+    tree.setTreeSideCollapsed('right', true)
+    expect(closeFocusedTreeTab()).toBe(false)
+    expect(closed).toEqual([])
+
+    // Pointer drifted over workspace while right panel is still focused and open:
+    // still closes the selected right pane instead of the chat.
+    tree.setTreeSideCollapsed('right', false)
+    tree.noteHoveredTreeGroup('grp-main')
+    expect(closeFocusedTreeTab()).toBe(true)
+    expect(closed).toEqual(['files'])
   })
 })

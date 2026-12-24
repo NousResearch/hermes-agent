@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import stat
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+from prompt_toolkit.buffer import Buffer
 
+from cli import HermesCLI
 from hermes_cli.prompt_history import CredentialSafeFileHistory
 
 SECRET_PROMPT = "set the key to sk-abcdefghijklmnopqrstuvwxyz0123456789ABCD please"
 URL_PROMPT = "fetch https://user:hunter2@example.com/report"
 
 
-def test_credential_prompts_are_neither_persisted_nor_recalled(tmp_path):
+def test_credential_prompts_are_neither_persisted_nor_suggested(tmp_path):
     path = tmp_path / "history"
     history = CredentialSafeFileHistory(str(path))
     history.load()
@@ -25,12 +30,44 @@ def test_credential_prompts_are_neither_persisted_nor_recalled(tmp_path):
     on_disk = path.read_text(encoding="utf-8")
     assert "fix the bug in main.py" in on_disk and "now run the tests" in on_disk
     assert "sk-abcdef" not in on_disk and "hunter2" not in on_disk
-    # In-process recall (Up arrow / auto-suggest) skips them too, not just the file.
+    # Auto-suggest reads these, so a secret is never painted beside the caret.
     assert SECRET_PROMPT not in history.get_strings() and URL_PROMPT not in history.get_strings()
     # A fresh process sees only the safe prompts.
     assert list(CredentialSafeFileHistory(str(path)).load_history_strings()) == [
         "now run the tests", "fix the bug in main.py",
     ]
+
+
+def test_draft_cleared_by_double_escape_comes_back_with_up_but_never_reaches_disk(tmp_path):
+    """The check also matches harmless text, and a cleared draft has no other copy: Up must return
+    every one of them, in order, for as long as this process runs."""
+    path = tmp_path / "history"
+    drafts = ["def login(user):\n    password: str", "set DB_PASSWORD=" + "hunter2-not-real-9931"]
+    cli = HermesCLI.__new__(HermesCLI)
+    cli._attached_images = []
+
+    async def clear_then_press_up():
+        buf = Buffer(history=CredentialSafeFileHistory(str(path)), multiline=True)
+        event = SimpleNamespace(app=SimpleNamespace(current_buffer=buf, invalidate=MagicMock()))
+
+        async def painted():  # each repaint reloads the recall list
+            buf.load_history_if_not_yet_loaded()
+            await buf._load_history_task
+
+        await painted()
+        for draft in drafts:
+            buf.insert_text(draft)
+            cli._tui_handle_double_escape(event)
+            assert buf.text == ""
+            await painted()
+        recalled = []
+        for _ in drafts:
+            buf.history_backward()
+            recalled.append(buf.text)
+        return recalled
+
+    assert asyncio.run(clear_then_press_up()) == drafts[::-1]
+    assert not path.exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")

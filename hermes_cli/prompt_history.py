@@ -8,8 +8,9 @@ by default, and prompt_toolkit redacts nothing — so a prompt like ``set OPENAI
 Two rules close that:
 
 * a prompt that Hermes's own secret redaction would mask (vendor-prefixed tokens, bearer headers,
-  private keys, credentials in a URL, …) is kept out of both the on-disk file AND in-process recall —
-  the user still gets their answer, they just cannot arrow-key back to the secret;
+  private keys, credentials in a URL, …) never reaches the file and is never auto-suggested. Up still
+  recalls it until this process exits: the check also matches harmless text (``password: str``), and
+  a draft cleared with double-Esc or a send that was not confirmed has no other copy;
 * the history file is created ``0600`` and an existing group/world-readable one is tightened the
   first time this process writes to it (POSIX only; Windows ACLs already scope ``%USERPROFILE%``).
 
@@ -28,13 +29,24 @@ from gateway.session_prompt_history import _carries_credential, _ensure_owner_on
 
 
 class CredentialSafeFileHistory(FileHistory):
-    """``FileHistory`` that refuses credential-bearing prompts and keeps its file owner-only."""
+    """``FileHistory`` that holds credential-bearing prompts in memory only and keeps its file owner-only."""
+
+    def __init__(self, filename: str) -> None:
+        super().__init__(filename)
+        self._memory_only: set[str] = set()
+
+    def get_strings(self) -> list[str]:
+        """What auto-suggest paints beside the caret, so without the memory-only prompts (Up reads ``load``)."""
+        return [text for text in super().get_strings() if text not in self._memory_only]
 
     def append_string(self, string: str) -> None:
-        if _carries_credential(string):
-            return
-        super().append_string(string)
+        # Buffer skips a repeat by asking get_strings, which cannot see a memory-only one.
+        if self._loaded_strings[:1] != [string]:
+            super().append_string(string)
 
     def store_string(self, string: str) -> None:
+        if _carries_credential(string):
+            self._memory_only.add(string)
+            return
         _ensure_owner_only(Path(str(self.filename)))
         super().store_string(string)

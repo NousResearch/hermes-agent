@@ -35,7 +35,11 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
-                 'tools_may_have_run', 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped')
+                 'tools_may_have_run', 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped',
+                 'prompt_cache_miss_v1')
+# The chat's content-free prompt-cache miss ledger (``agent.prompt_cache_lifecycle.miss.CARRY_FIELD``): sent
+# only when the owner's request asked for it; a JSON object the owner parses strictly or drops.
+CACHE_MISS_FIELD = 'prompt_cache_miss_v1'
 # Person-authored text kept whole (``MAX_FRAME`` bounds the frame): a cut leftover /steer is a lost one.
 _WHOLE_TEXT = ('final_response', 'pending_steer')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
@@ -46,6 +50,12 @@ BILLING_FIELDS = ('provider', 'provider_label', 'model', 'billing_url', 'is_nous
 STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message'),
                      'free_plan_limit': ('org_id', 'billing_url')}
 
+
+# The owner's answer to a worker's job card nobody in the chat can answer (gateway/session_managed_worker.py).
+UNWATCHED_WITHDRAW = 'withdraw_unwatched'
+UNWATCHED_CAUSE = 'nobody is in this chat to answer it'
+# The owner's word that the person sent new input while this worker's job suggestion waits.
+DISMISS_SUGGESTION = 'dismiss_suggestion'
 
 def _scalar(value):
     return value is None or type(value) in (bool, int, float) or (isinstance(value, str) and len(value) <= 4096)
@@ -58,7 +68,10 @@ def _structured(key, value):
 def result_frame(result):
     """Worker side: the receipt fields of ``run_conversation``'s result, scalars only, text bounded."""
     frame = {k: (v[:4096] if isinstance(v, str) and k not in _WHOLE_TEXT else v) for k, v in result.items()
-             if k in RESULT_FIELDS and k not in STRUCTURED_FIELDS and (v is None or type(v) in (bool, int, float, str))}
+             if k in RESULT_FIELDS and k not in STRUCTURED_FIELDS and k != CACHE_MISS_FIELD
+             and (v is None or type(v) in (bool, int, float, str))}
+    if isinstance(result.get(CACHE_MISS_FIELD), dict):
+        frame[CACHE_MISS_FIELD] = result[CACHE_MISS_FIELD]
     for key, fields in STRUCTURED_FIELDS.items():
         if isinstance(block := result.get(key), dict):
             frame[key] = {k: v[:4096] if isinstance(v, str) else v for k, v in block.items()
@@ -72,8 +85,9 @@ def accept_result(result):
     if (not isinstance(result, dict) or set(result) - set(RESULT_FIELDS) or not isinstance(result.get('final_response'), str)
             or not isinstance(result.get('pending_steer', ''), (str, type(None)))
             or any(result.get(key) is not None and not _structured(key, result[key]) for key in STRUCTURED_FIELDS)
+            or not isinstance(result.get(CACHE_MISS_FIELD, {}), dict)
             or any(not _scalar(value) for key, value in result.items()
-                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS)):
+                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS and key != CACHE_MISS_FIELD)):
         raise ValueError('invalid_worker_result')
     if result.get('silence_turn_id') is not None and (not isinstance(result['silence_turn_id'], str) or not result['silence_turn_id']):
         raise ValueError('invalid_worker_result')
@@ -174,7 +188,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
-                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect'})
+                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs'})
 
 
 def activity_interval(wedge_timeout):
@@ -204,6 +218,15 @@ def activity_frame_interval(frame):
     if isinstance(asked, dict) and isinstance(asked.get('interval'), (int, float)) and asked['interval'] > 0:
         return float(asked['interval'])
     return None
+
+
+def schedule_outcome_callback(frame, channel):
+    """The agent's ``status_callback``: forwards only what a turn-end job card saved or left out, and only
+    to an owner that asked (an older one rejects unknown frames). Every other status stays in the worker."""
+    if json.loads(frame['policy'].get('request_json') or '{}').get('schedule_outcome_v1') is not True:
+        return None
+    from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- after the policy is frozen
+    return lambda kind, text=None: channel.send('schedule_outcome', text=str(text)) if kind == OUTCOME_STATUS_KIND and text else None
 
 
 _INTERRUPTED = object()
@@ -316,7 +339,7 @@ class WorkerControls:
         _die_with_owner()
 
     def _read_controls(self, stream):
-        from approval.gate import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval, withdraw_gateway_approval
         while True:
             frame = read_frame(stream)
             if frame == {'type': 'stop'}:
@@ -325,14 +348,27 @@ class WorkerControls:
             if frame == {'type': 'finish'}:
                 self.finish.set()
                 return
+            include = frame.pop('include', None) if frame.get('type') == 'approval' else None
             if (set(frame) != {'type', 'prompt_id', 'value'} or frame['type'] not in {'approval', 'clarify'}
                     or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
                     or len(frame['value']) > 16384):
                 raise ValueError('invalid_managed_control')
-            if frame['type'] == 'approval':
+            if frame['type'] == 'approval' and frame['value'] == UNWATCHED_WITHDRAW and include is None:
+                # The owner found nobody able to answer this job card: withdrawn, never allowed or denied.
+                withdraw_gateway_approval(self.route, frame['prompt_id'], UNWATCHED_CAUSE)
+            elif frame['type'] == 'approval' and frame['value'] == DISMISS_SUGGESTION and include is None:
+                from approval.schedule_card import dismiss_optional_cards
+                dismiss_optional_cards(self.route, {frame['prompt_id']})  # never a required approval
+            elif frame['type'] == 'approval':
                 if frame['value'] not in {'once', 'deny', 'session', 'always'}:
                     raise ValueError('invalid_managed_control')
-                resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'])
+                if include is not None and (not isinstance(include, list)
+                                            or any(type(i) is not int for i in include)):
+                    raise ValueError('invalid_managed_control')
+                try:  # the owner checked the selection; a stale one settles nothing and keeps the reader alive
+                    resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'], include=include)
+                except ValueError:
+                    logger.warning('managed worker: job selection for %s does not fit its card', frame['prompt_id'])
             else:
                 with self.lock:
                     state = self.clarifications.get(frame['prompt_id'])
@@ -526,6 +562,11 @@ def execute(frame, channel, controls_in=None):
     turn_done = threading.Event()  # ends forward_activity
     try:
         with policy_scope(policy, home=frame['home']):
+            # The owner holds this chat's miss ledger between workers; asked, this turn continues it.
+            from agent.prompt_cache_lifecycle.miss import export_state as export_cache_miss, restore_state
+            carried_miss = json.loads(frame['policy'].get('request_json') or '{}').get(CACHE_MISS_FIELD)
+            if isinstance(carried_miss, dict):
+                restore_state(scope['session_id'], carried_miss)
             agent = _construct_agent(frame, AIAgent, policy, model=policy.model, provider=policy.provider, base_url=policy.base_url,
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 # delegate_task stays offered: each child is reserved by the owner under this
@@ -541,11 +582,15 @@ def execute(frame, channel, controls_in=None):
                 **checkpoint_agent_kwargs(policy.config()), **construct,
                 **routing_agent_kwargs(policy.config(), policy.model, policy.provider, policy.base_url),
                 stream_delta_callback=lambda text: channel.send('delta', text=text) if text else None,
-                clarify_callback=controls.clarify,
+                clarify_callback=controls.clarify, status_callback=schedule_outcome_callback(frame, channel),
                 tool_start_callback=lambda call_id, name, args: channel.send('tool.start', **tool_frame(call_id, name, args)),
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))
             controls.agent = agent
+            if isinstance(carried_miss, dict):
+                # The engine restored its counts while the agent was built; the turn has rewritten nothing yet.
+                from agent.prompt_cache_lifecycle.miss import adopt_worker_baseline
+                adopt_worker_baseline(agent)
             interval = activity_frame_interval(frame)
             if interval is not None:
                 from agent.memory_provider import spawn_context_thread
@@ -574,6 +619,8 @@ def execute(frame, channel, controls_in=None):
             from approval.preapproved import export as export_preapproved_skipped
             if (skipped_report := export_preapproved_skipped(route)) is not None:
                 result['preapproved_skipped'] = skipped_report
+            if isinstance(carried_miss, dict) and (miss_state := export_cache_miss(agent)) is not None:
+                result[CACHE_MISS_FIELD] = miss_state
             turn_done.set()
             result['_turn_input_tokens'] = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
             result['_turn_output_tokens'] = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])

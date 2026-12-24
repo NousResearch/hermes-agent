@@ -487,12 +487,13 @@ export function useThreadResizePin({
       lastTop = top
       lastScrollInput = readerInput.get(el)
 
+      // Compare against the scrollTop read at the top of this callback: nothing writes before
+      // the pin check, and re-reading it is a second layout-dependent property read.
       const isStaleOwnPin =
         ownPinnedScrollTop !== null &&
         nextResizeMetrics.clientHeight === previousResizeMetrics.clientHeight &&
-        (el.scrollTop === ownPinnedScrollTop ||
-          (nextResizeMetrics.scrollHeight > previousResizeMetrics.scrollHeight &&
-            el.scrollTop === ownPinnedScrollTop - 1))
+        (top === ownPinnedScrollTop ||
+          (nextResizeMetrics.scrollHeight > previousResizeMetrics.scrollHeight && top === ownPinnedScrollTop - 1))
 
       ownPinnedScrollTop = null
 
@@ -556,10 +557,10 @@ export function useThreadResizePin({
           stickState
         }) &&
         stickState.lastScrollTop !== undefined &&
-        el.scrollTop < stickState.lastScrollTop
+        top < stickState.lastScrollTop
       ) {
-        stickState.ignoreScrollToTop = el.scrollTop
-        stickState.lastScrollTop = el.scrollTop
+        stickState.ignoreScrollToTop = top
+        stickState.lastScrollTop = top
         ownPinnedScrollTop = null
       }
 

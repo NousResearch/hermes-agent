@@ -629,10 +629,11 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
         diagnostic = split and isinstance(pending[0], DiagnosticText)
         batch = [text for text in pending if not split or isinstance(text, DiagnosticText) == diagnostic]
         session["_kanban_pending"] = [text for text in pending if split and isinstance(text, DiagnosticText) != diagnostic]
+    from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
     with contextlib.suppress(Exception):
         _notif_submit(f"__notif__{int(time.time() * 1000)}", sid, session, "\n".join(batch),
-                      "kanban notification dispatch failed",
-                      **({"display_metadata": {"notification_category": "diagnostic"}} if diagnostic else {}))
+                      "kanban notification dispatch failed", display_kind=INTERNAL_NOTIFICATION_DISPLAY_KIND,
+                      display_metadata=notice_presentation({"notification_category": "diagnostic"} if diagnostic else None))
 
 
 def _notif_defer_event(evt, claim, put=None):
@@ -656,6 +657,7 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
     """Run the claimed (running=True) agent turn for one notification event."""
     from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
+    from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
     turn_claim = session.get("_notif_turn_claim")
     try:
         claim = claim_event_delivery(evt, "tui-poller")
@@ -677,9 +679,13 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
         # so the wake never paints as a user bubble (Desktop, TUI and the transcript preview all
         # honour ``hidden``). Only what the agent says about the new output is visible.
         from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
-        kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND}
+        kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND, "display_metadata": notice_presentation()}
     elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:  # the card the gateway gives a local session
         kwargs = {"display_kind": kind.display_kind, "display_metadata": {"display_text": kind.title(evt)}}
+    else:  # a single watch match, watch notice or completion: a producer's result, never the user's words
+        kwargs = {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND}
+    if kwargs["display_kind"] == INTERNAL_NOTIFICATION_DISPLAY_KIND:
+        kwargs["display_metadata"] = notice_presentation(kwargs.get("display_metadata"))
     from agent.notification_presentation import diagnostic_process_event
     if diagnostic_process_event(evt):
         kwargs.setdefault("display_metadata", {})["notification_category"] = "diagnostic"

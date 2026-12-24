@@ -28,6 +28,7 @@ import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
 import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
+import { jaPromptCache } from './ja_prompt_cache'
 import { jaReportExport } from './ja_report_export'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
@@ -287,6 +288,10 @@ export const jaOverrides = {
       accessReadWriteBody: folder => `読み取り/書き込み: ${folder}`,
       networkTitle: 'サイトへのアクセスが必要です',
       networkTitleNamed: session => `サイトへのアクセスが必要です — ${session}`,
+      scheduleTitle: 'Hermes がジョブをスケジュールしようとしています',
+      scheduleTitleNamed: session => `Hermes がジョブをスケジュールしようとしています — ${session}`,
+      scheduleEditTitle: 'Hermes がスケジュール済みジョブを変更しようとしています',
+      scheduleEditTitleNamed: session => `Hermes がスケジュール済みジョブを変更しようとしています — ${session}`,
       allowAction: '許可',
       denyAction: '拒否',
       inputTitle: '入力が必要です',
@@ -1608,25 +1613,44 @@ export const jaOverrides = {
           'まだ使用できません。Hermes を実行しているマシンの既定ブラウザが一度も起動されていないため、コピーするプロファイルがありません。一度起動してプロファイルを作成してから、もう一度お試しください。',
         label: '実際のブラウザプロファイルを使用',
         description:
-          '既定ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいセッションに適用されます。',
+          'ブラウザのログイン情報と Cookie を管理されたスナップショットにコピーし、エージェントはそれを使ってブラウジングします。アプリ内ブラウザにもそれでログインします。実際のプロファイルが直接開かれることはありません。新しいセッションに適用されます。',
         enabledTitle: '実プロファイルブラウジング：オン',
-        enabledMessage: '新しいセッションは既定ブラウザプロファイルのスナップショットでブラウジングします。',
+        enabledMessage: '新しいセッションはブラウザプロファイルのスナップショットでブラウジングします。',
         disabledTitle: '実プロファイルブラウジング：オフ',
         disabledMessage:
           'プロファイルのスナップショットは削除され、アプリ内ブラウザもそのログインから外れます。新しいセッションはクリーンなブラウザを使用します。',
         failedSave: '実プロファイル設定を保存できませんでした',
         reimportSignins: 'ログイン情報を再インポート',
+        importingSignins: 'ログイン情報をインポート中…',
         signinsImportedTitle: 'アプリ内ブラウザのログイン',
         signinsImported: count => `ブラウザプロファイルの Cookie ${count} 件でアプリ内ブラウザにログインしました。`,
         signinsRemote:
           'このバックエンドは別のマシンで動作しているため、そのブラウザプロファイルはアプリ内ブラウザにインポートされません。',
         signinsFailed: 'アプリ内ブラウザにログイン情報をインポートできませんでした',
+        picker: {
+          browserLabel: 'ブラウザ',
+          browserDescription: 'エージェントがログイン情報を使用する、インストール済みのブラウザ。',
+          profileLabel: 'ブラウザプロファイル',
+          profileDescription: 'そのブラウザ内のプロファイル。Cookie によって、エージェントがどのアカウントでログインするかが決まります。',
+          systemDefault: 'システムの既定',
+          systemDefaultNamed: (browser: string) => `システムの既定（${browser}）`,
+          lastUsed: '最後に使用',
+          lastUsedNamed: (profile: string) => `最後に使用（${profile}）`,
+          notInstalled: '未インストール',
+          noProfile: '未起動',
+          noAccess: 'アクセス権なし',
+          noAccessHelp: (browser: string) =>
+            `Hermes は ${browser} のファイルを読み取れません。アクセス権を修正するか、別のブラウザを選択してください。`,
+          failedLoad: 'このマシンのブラウザを一覧表示できませんでした',
+          browsingAs: (target: string) => `${target} としてブラウジング`
+        },
         prompt: {
           title: 'サイトにログインしたまま利用',
-          body: 'Hermes が既定ブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。',
+          body: 'Hermes がブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。',
           bulletSnapshot: 'Cookie とログイン情報は管理されたスナップショットにコピーされます。',
           bulletLiveProfile: '実際のブラウザプロファイルが直接開かれることはありません。',
           bulletLocal: 'データがこのコンピュータの外に出ることはありません。',
+          bulletTarget: (target: string) => `${target} を使用します。設定でいつでも変更できます。`,
           dontShowAgain: '今後表示しない',
           notNow: '今はしない',
           enable: 'プロファイルを使用'
@@ -2898,6 +2922,8 @@ export const jaOverrides = {
     attach: '添付',
     queued: count => `${count} 件キュー済み`,
     queuedPaused: count => `${count} 件キュー済み — 一時停止中`,
+    queuedAutomatic: count => `自動 ${count} 件`,
+    queueAutomaticNote: '自動追加（あなたの送信ではありません）',
     attachmentOnly: '添付のみのターン',
     emptyTurn: '空のターン',
     attachments: count => `${count} 件の添付`,
@@ -3321,6 +3347,11 @@ export const jaOverrides = {
     viewDocs: 'インストールドキュメントを見る',
     installTo: 'インストール先',
     retryAfterRun: '実行しました — 再試行',
+    chooseCloudAgents: '接続するエージェントを選んでください。最初に選んだエージェントが開きます。',
+    runLocally: 'Hermes をローカルで実行',
+    fullDesktopDownload: 'デスクトップアプリの完全版のダウンロードページを開きます。',
+    remoteAccessOff: 'リモートエージェントからこのコンピューターへのアクセスは初期設定ではオフです。',
+    changeCloudAccount: '別のアカウントまたはチームを使う',
     setupChoiceTitle: 'Hermes Desktop をセットアップ',
     setupChoiceDesc:
       'すでに実行している Hermes ゲートウェイに接続するか、このコンピューターに Hermes をローカルインストールします。',
@@ -3542,12 +3573,7 @@ export const jaOverrides = {
       closeCommandCenter: 'コマンドセンターを閉じる',
       openCommandCenter: 'コマンドセンターを開く',
       showTerminal: 'ターミナルを表示',
-      promptCacheLive: 'キャッシュ有効',
-      promptCacheCold: 'キャッシュ切れ',
-      promptCacheLiveTitle: until =>
-        `プロンプトキャッシュは ${until} まで有効です — 次のメッセージで再利用され、安く速く始まります`,
-      promptCacheColdTitle: 'プロンプトキャッシュは期限切れです — 次のメッセージはプロンプト全体を通常料金で再処理します',
-      togglePromptCache: 'プロンプトキャッシュ',
+      promptCache: jaPromptCache,
       hideTerminal: 'ターミナルを非表示',
       gateway: 'ゲートウェイ',
       backend: 'バックエンド',
@@ -4100,6 +4126,10 @@ export const jaOverrides = {
       failedOne: '1 つのステップが失敗しました',
       failedMany: count => `${count} つのステップが失敗しました`,
       statusRunning: '実行中',
+      delegateDone: (done, total) => `${total} 件中 ${done} 件完了`,
+      delegateRunning: count => `${count} 件実行中`,
+      delegateWaiting: count => `${count} 件待機中`,
+      delegateCancelled: count => `${count} 件キャンセル`,
       statusError: 'エラー',
       statusRecovered: '回復しました',
       statusDone: '完了',
@@ -4140,6 +4170,28 @@ export const jaOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix} ${action}を実行中`,
         runningTool: action => `${action}を実行中`
+      },
+      cronRow: {
+        savedNotScheduled: '保存済みですが、スケジュール登録に失敗しました',
+        running: 'ジョブを設定中',
+        leftOut: name => `「${name}」は対象外`,
+        leftOutUnnamed: 'ジョブは対象外',
+        proposed: name => `「${name}」を提案`,
+        proposedUnnamed: 'ジョブを提案',
+        done: {
+          create: name => `「${name}」を設定しました`,
+          update: name => `「${name}」を更新しました`,
+          remove: name => `「${name}」を削除しました`,
+          pause: name => `「${name}」を一時停止しました`,
+          resume: name => `「${name}」を再開しました`
+        },
+        unnamed: {
+          create: 'ジョブを設定しました',
+          update: 'ジョブを更新しました',
+          remove: 'ジョブを削除しました',
+          pause: 'ジョブを一時停止しました',
+          resume: 'ジョブを再開しました'
+        }
       },
       titles: {
         browser_click: {

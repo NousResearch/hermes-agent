@@ -25,24 +25,44 @@ export async function syncPreviewSignins(
     return null
   }
 
-  const result = await bridge({ connectionId: scope?.connectionId ?? null, enabled, profile: scope?.profile ?? null })
-
-  // P2-8 (renderer): only mark the scope synced AFTER a successful reply. Stamping before the bridge
-  // resolves (or on a `status: 'error'` reply) marked a failed import/clear as done, so the boot hook
-  // skipped the real retry. A failure leaves `lastSynced` untouched so the next `syncPreviewSigninsIfChanged`
+  // Marked only once main has replied: until then, and after a failure, this scope counts as not synced (even
+  // when it was before: the sign-ins may now be another profile's), so the next `syncPreviewSigninsIfChanged`
   // tries again.
-  if (result && result.status !== 'error') {
-    lastSynced.set(previewSigninsScopeKey(scope), enabled)
-  }
+  const key = previewSigninsScopeKey(scope)
+  let done = false
 
-  return result
+  try {
+    const result = await bridge({ connectionId: scope?.connectionId ?? null, enabled, profile: scope?.profile ?? null })
+
+    done = Boolean(result) && result.status !== 'error'
+
+    return result
+  } finally {
+    if (done) {
+      lastSynced.set(key, enabled)
+    } else {
+      lastSynced.delete(key)
+    }
+  }
 }
 
-/** A Settings toggle / consent prompt is about to write `enabled` optimistically into the config cache: claim
- *  it so the boot hook does not race the save (the backend would still read the old value), then the caller
- *  syncs explicitly once the save has landed. */
-export function claimPreviewSigninsSync(enabled: boolean, scope: PreviewSigninsScope | undefined) {
-  lastSynced.set(previewSigninsScopeKey(scope), enabled)
+/** A Settings toggle / consent prompt is about to write `enabled` into the config cache: claim it so the boot
+ *  hook does not race the save (the backend would still read the old value), then the caller syncs explicitly
+ *  once the save has landed. Claim only when that sync will follow. The returned release puts the previous mark
+ *  back: call it when the save fails (a failed sync clears the mark itself). */
+export function claimPreviewSigninsSync(enabled: boolean, scope: PreviewSigninsScope | undefined): () => void {
+  const key = previewSigninsScopeKey(scope)
+  const previous = lastSynced.get(key)
+
+  lastSynced.set(key, enabled)
+
+  return () => {
+    if (previous === undefined) {
+      lastSynced.delete(key)
+    } else {
+      lastSynced.set(key, previous)
+    }
+  }
 }
 
 /** Sync only when `enabled` differs from what this window last synced for `scope` (boot, external edits). */

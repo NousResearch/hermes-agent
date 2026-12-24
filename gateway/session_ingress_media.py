@@ -668,7 +668,7 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
             return 0
         for path in (root.glob('*/*') if root.is_dir() else ()):
             if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
-                    or _API_IMAGE_NAME.fullmatch(path.name)):
+                    or _API_IMAGE_NAME.fullmatch(path.name) or path.name == _KEPT_ENCODE_NAME):
                 continue
             try:
                 if path.stat(follow_symlinks=False).st_mtime < cutoff:
@@ -713,6 +713,16 @@ def _collectable(references, root):
             and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
 
 
+_KEPT_ENCODE_NAME = '.sent.mp4'
+
+
+def kept_encode_path(path):
+    """Where the re-encoded copy sent for a retained video is kept: in the retained file's own directory, which
+    ``_unlink_unheld`` empties with it. *path* may be the short name; ``None`` for a file this store does not hold."""
+    folder = native_inputs_root() / _sha256(path.resolve())
+    return folder / _KEPT_ENCODE_NAME if folder.is_dir() and path.name != _KEPT_ENCODE_NAME else None
+
+
 def _unlink_unheld(references, held, identities, touched):
     """Unlink each reference outside *held* that no capture lease, *touched* path or held file
     identity keeps; the count."""
@@ -731,6 +741,7 @@ def _unlink_unheld(references, held, identities, touched):
                 if alias := short_media_path(path):
                     alias.unlink(missing_ok=True)
                 path.unlink()
+                path.with_name(_KEPT_ENCODE_NAME).unlink(missing_ok=True)
             released += 1
             path.parent.rmdir()
         except (OSError, ValueError):

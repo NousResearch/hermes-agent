@@ -7,7 +7,9 @@ reports the child as the timeout it is, and the async stall monitor stamps its s
 """
 import threading
 
-from tests.tools.test_async_delegation import _drain_for, _fast_stale_monitor
+# _clean_state (autouse): a stall monitor left by an earlier file in the pooled worker still sleeps on its 30 s
+# cadence, and dispatch reuses a live one, so the unit here would never be stopped and would keep the only slot.
+from tests.tools.test_async_delegation import _clean_state, _drain_for, _fast_stale_monitor
 from tests.agent.subagents.test_delegate_stale_heartbeat_collect import _Child, _fast_watchdog, _parent
 from agent.subagents import background as ad
 from agent.subagents import spawn as delegate_tool
@@ -15,6 +17,7 @@ from agent.completion_notices.rendering import delegation_wakes_parent
 
 _INTERRUPTED = {"final_response": "Operation interrupted.", "interrupted": True, "api_calls": 3,
                 "messages": [{"role": "assistant", "content": "PARTIAL-WORK"}]}
+_HANG = 30.0  # a deadline, not a delay: only a unit that never completes waits this long
 
 
 class _UnwindingChild(_Child):
@@ -51,8 +54,9 @@ def test_child_stopped_without_a_stale_verdict_stays_interrupted(monkeypatch):
 def _dispatch(interrupted: threading.Event, **kwargs):
     """A unit whose runner is wedged until stopped, then returns its children as interrupted."""
     def runner():
-        interrupted.wait(timeout=10)
-        return {"results": [{"task_index": 0, "status": "interrupted", "summary": "partial"}]}
+        # A stop that never arrives must not read as one: giving up reports a different status.
+        status = "interrupted" if interrupted.wait(timeout=_HANG) else "completed"
+        return {"results": [{"task_index": 0, "status": status, "summary": "partial"}]}
     res = ad.dispatch_async_delegation_batch(
         goals=["stuck"], context=None, toolsets=None, role="leaf", model="m", session_key="", runner=runner,
         interrupt_fn=interrupted.set, max_async_children=1, **kwargs)
@@ -60,10 +64,16 @@ def _dispatch(interrupted: threading.Event, **kwargs):
     return res["delegation_id"]
 
 
+def _completion(delegation_id):
+    evt = _drain_for(delegation_id, timeout=_HANG)
+    assert evt is not None, f"no completion within {_HANG:g}s: {ad.list_async_delegations()}"
+    return evt
+
+
 def test_unit_that_unwinds_on_the_stall_monitors_stop_carries_its_stall_context(monkeypatch):
-    _fast_stale_monitor(monkeypatch, grace=5.0)
-    evt = _drain_for(_dispatch(threading.Event(), progress_fn=lambda: ((3, None), False)), timeout=5.0)
-    assert evt is not None and [r["status"] for r in evt["results"]] == ["interrupted"]
+    _fast_stale_monitor(monkeypatch, grace=2 * _HANG)  # the runner's own return finalizes it, however slow
+    evt = _completion(_dispatch(threading.Event(), progress_fn=lambda: ((3, None), False)))
+    assert [r["status"] for r in evt["results"]] == ["interrupted"]
     assert evt["stalled_after_quiet_seconds"] >= 0.15 and evt["stall_phase"] == "idle", evt
     assert delegation_wakes_parent(evt)
 
@@ -81,10 +91,10 @@ def test_unit_that_finished_as_the_stall_monitor_stopped_it_is_not_called_stuck(
 
 
 def test_unit_a_user_stopped_carries_no_stall_context(monkeypatch):
-    _fast_stale_monitor(monkeypatch, idle=60, in_tool=60)
+    _fast_stale_monitor(monkeypatch, idle=2 * _HANG, in_tool=2 * _HANG)
     delegation_id = _dispatch(threading.Event(), progress_fn=lambda: ((3, None), False))
     assert ad.interrupt_all(reason="test") == 1
-    evt = _drain_for(delegation_id, timeout=5.0)
-    assert evt is not None and [r["status"] for r in evt["results"]] == ["interrupted"]
+    evt = _completion(delegation_id)
+    assert [r["status"] for r in evt["results"]] == ["interrupted"]
     assert "stalled_after_quiet_seconds" not in evt
     assert not delegation_wakes_parent(evt)

@@ -621,14 +621,9 @@ export function removeProjectTreeSessionRow(
   sessionId: string
 ): { ambiguous: boolean; removed: boolean } {
   let ambiguous = false
-  let hasTruncatedOwnerProject = false
   const removed = updateProjectTreeForOwner(owner, current => {
     let changedAny = false
     const next = current.map(project => {
-      if (projectNodeMatchesOwner(project, owner) && isProjectNodeTruncated(project)) {
-        hasTruncatedOwnerProject = true
-      }
-
       const updated = removeSessionFromProjectNode(project, owner, sessionId)
 
       if (updated.ambiguous) {
@@ -644,10 +639,6 @@ export function removeProjectTreeSessionRow(
 
     return changedAny ? next : current
   })
-
-  if (!removed && hasTruncatedOwnerProject) {
-    ambiguous = true
-  }
 
   return { ambiguous, removed }
 }

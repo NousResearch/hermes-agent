@@ -127,6 +127,15 @@ def test_expected_nonzero_exit_keeps_its_existing_meaning(run):
         "on_error: continue",
         "stderror: 0.031",
         "error: 0",
+        "error: None",
+        "error: null",
+        "[build] error: 0",
+        "summary: error: 0",
+        "lastError: null",
+        "onError: 'continue'",
+        "errors.lastError: undefined",
+        "E   lastError: None",
+        "PASSED: 10, FAILED: 0",
         "0 failed, 42 passed",
     ],
 )
@@ -144,6 +153,32 @@ def test_harmless_status_lines_do_not_hide_real_error(noise):
         ("Traceback (most recent call last):\n  File \"a.py\", line 1\nValidationFailed: invalid\nerror: cleanup failed\n", "ValidationFailed: invalid"),
         ("Traceback (most recent call last):\n  File \"a.py\", line 1\nsubprocess.TimeoutExpired: timed out\n", "subprocess.TimeoutExpired: timed out"),
         ("E   AssertionError: invalid\nerror: cleanup failed\n", "E   AssertionError: invalid"),
+        (
+            "  + Exception Group Traceback (most recent call last):\n"
+            "  |   File \"a.py\", line 9, in <module>\n"
+            "  | ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)\n"
+            "  +-+---------------- 1 ----------------\n"
+            "    | Traceback (most recent call last):\n"
+            "    | ValueError: x\n",
+            "| ExceptionGroup: unhandled errors in a TaskGroup (1 sub-exception)",
+        ),
+        (
+            "Traceback (most recent call last):\n"
+            "  File \"a.py\", line 1\n"
+            "__main__.f.<locals>.ValidationFailed: bad\n",
+            "__main__.f.<locals>.ValidationFailed: bad",
+        ),
+        ("E   mod.test_fn.<locals>.LocalError: boom\n", "E   mod.test_fn.<locals>.LocalError: boom"),
+        ("E   ExceptionGroup: boom\n", "E   ExceptionGroup: boom"),
+        (
+            "Traceback (most recent call last):\n"
+            "  File \"a.py\", line 1\n"
+            "INFO:root:retrying\n"
+            "[worker] progress\n"
+            "done\n"
+            "ValidationFailed: invalid\n",
+            "ValidationFailed: invalid",
+        ),
     ],
 )
 def test_python_exceptions_without_error_colon_suffix_are_captured(snippet, expected):

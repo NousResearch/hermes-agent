@@ -140,35 +140,56 @@ _FAILURE_SHAPES = re.compile(
     r"|compilation terminated\."              # gcc/clang
     r"|npm ERR!"                              # npm
     r"|BUILD FAILED|Build FAILED"             # gradle/msbuild/echoed fallbacks
-    r"|FAILED: "                              # ninja
+    r"|FAILED: (?!0\b)"                       # ninja (exclude zero-count summaries)
     r"|(?m:^make(?:\[\d+\])?: \*\*\*)"        # make
     r")")
 
 
 _DIAGNOSTIC_LINE = re.compile(
-    r"(?:^(?!\s*error:\s*0\s*$)|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:"
-    r"|^\s*[\w.]+(?-i:Error|Exception):|^\s*panic:",
+    r"(?:^|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:(?!\s*(?:0|none|null|false|undefined|''|\"\")\s*$)"
+    r"|^\s*(?:[|+][ \t]*)?(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?-i:(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup)):"
+    r"|^\s*panic:",
     re.IGNORECASE,
 )
-_PYTEST_E_EXCEPTION = re.compile(r"E\s+[\w.]+(?:Error|Exception)(?::|$)")
+_PYTEST_E_EXCEPTION = re.compile(
+    r"E\s+(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?-i:(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup))(?::|$)"
+)
+_TB_GUTTER_RE = re.compile(r"^[ \t]*[|+][ \t]*")
+_TB_HEADERS = frozenset({
+    "Traceback (most recent call last):",
+    "Exception Group Traceback (most recent call last):",
+})
+
+
+def _is_traceback_exception_name(name: str) -> bool:
+    parts = name.split(".")
+    if not parts or not all(p.isidentifier() or p == "<locals>" for p in parts):
+        return False
+    leaf = parts[-1]
+    # Reject lowercase prose ("done") and all-caps log-level prefixes ("INFO", "WARNING").
+    return leaf != "<locals>" and leaf[0].isupper() and any(ch.islower() for ch in leaf)
 
 
 def first_failure_line(redacted_output: str) -> str | None:
     """Find the first diagnostic, skipping Python's uninformative traceback header."""
     # Avoid splitting a multi-megabyte log into a list or matching against a minified blob.
-    in_traceback = False
+    tb_remaining = 0
     for match in re.finditer(r"[^\r\n]+", redacted_output):
         if match.end() - match.start() > 4096:
             continue
         line = match.group()
-        if line.strip() == "Traceback (most recent call last):":
-            in_traceback = True
+        body = _TB_GUTTER_RE.sub("", line, count=1) if line.lstrip().startswith(("|", "+")) else line
+        if body.strip() in _TB_HEADERS:
+            tb_remaining = 40
             continue
-        if in_traceback and not line[0].isspace():
-            in_traceback = False
-            name = line.partition(":")[0]
-            if name and all(part.isidentifier() for part in name.split(".")):
-                return line.strip()
+        if tb_remaining > 0:
+            if body and not body[0].isspace():
+                name = body.partition(":")[0]
+                if _is_traceback_exception_name(name):
+                    return line.strip()
+                tb_remaining -= 1
+            elif not body.strip():
+                tb_remaining -= 1
         if line.startswith("E   ") and _PYTEST_E_EXCEPTION.match(line):
             return line.strip()
         if len(line) < 6:
@@ -179,7 +200,7 @@ def first_failure_line(redacted_output: str) -> str | None:
         if not (
             "err" in lower
             or "fail" in lower
-            or "exception:" in lower
+            or "exception" in lower
             or "panic:" in lower
             or "terminated." in lower
             or "***" in line

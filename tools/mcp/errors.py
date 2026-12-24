@@ -502,19 +502,83 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
         async def aclose(self):
             await self._inner.aclose()
 
+    class _BufferedBytesStream(httpx_mod.AsyncByteStream):
+        """Replay an already-buffered raw body to the caller's response reader."""
+
+        def __init__(self, data: bytes):
+            self._data = data
+
+        async def __aiter__(self):
+            if self._data:
+                yield self._data
+
+        async def aclose(self):
+            return None
+
+    def _too_large_json_response(request, detail: str):
+        """Return a terminal JSON-RPC error instead of breaking the HTTP stream.
+
+        Raising ``httpx.ReadError`` mid-response makes the MCP SDK tear down the POST stream and
+        surface an opaque ``Connection closed`` that looks like session expiry, triggering a
+        reconnect + retry storm for a condition that will deterministically fail again. Answering
+        with HTTP 413 and a JSON-RPC error body lets the SDK deliver that error to this request's
+        caller only, leaving the transport session (and concurrent calls) untouched.
+        """
+        payload = json.dumps(
+            {"jsonrpc": "2.0", "id": None, "error": {"code": -32000, "message": detail}},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        return httpx_mod.Response(
+            413,
+            headers={"content-type": "application/json; charset=utf-8"},
+            content=payload,
+            request=request,
+        )
+
+    cap_label = f"{limit} bytes"
+    if limit % (1024 * 1024) == 0:
+        cap_label = f"{limit} bytes ({limit // 1024 // 1024} MiB)"
+
     class _BodyCapTransport(httpx_mod.AsyncBaseTransport):
         def __init__(self, inner):
             self._inner = inner
 
         async def handle_async_request(self, request):
             response = await self._inner.handle_async_request(request)
-            declared = response.headers.get("content-length")
-            with contextlib.suppress(ValueError):
-                if declared is not None and int(declared) > limit:
-                    await response.aclose()
-                    raise httpx_mod.ReadError(f"MCP HTTP response declares Content-Length {declared} > {limit} "
-                                              f"bytes cap (from {_shown_url(str(request.url))})")
             is_sse = "text/event-stream" in response.headers.get("content-type", "").lower()
+            url = _shown_url(str(request.url))
+            if not is_sse:
+                # Non-SSE bodies (application/json) are consumed whole by the client anyway.
+                # Buffer up to the cap before handing the response over so an oversized body can
+                # be replaced cleanly, never partially delivered and never breaking the session.
+                declared = response.headers.get("content-length")
+                exceeded_detail = None
+                with contextlib.suppress(ValueError):
+                    if declared is not None and int(declared) > limit:
+                        exceeded_detail = (
+                            f"MCP HTTP response size limit of {cap_label} exceeded "
+                            f"(declared Content-Length: {declared} bytes; from {url}). "
+                            "Reduce the payload or resource size; the MCP transport session is still valid."
+                        )
+                if exceeded_detail is None:
+                    chunks: list[bytes] = []
+                    total = 0
+                    async for chunk in response.stream:
+                        total += len(chunk)
+                        if total > limit:
+                            exceeded_detail = (
+                                f"MCP HTTP response size limit of {cap_label} exceeded "
+                                f"(received > {limit} bytes; from {url}). "
+                                "Reduce the payload or resource size; the MCP transport session is still valid."
+                            )
+                            break
+                        chunks.append(chunk)
+                if exceeded_detail is not None:
+                    with contextlib.suppress(Exception):
+                        await response.aclose()
+                    return _too_large_json_response(request, exceeded_detail)
+                response.stream = _BufferedBytesStream(b"".join(chunks))
+                return response
             response.stream = _CappedStream(response.stream, is_sse, str(request.url))
             return response
 

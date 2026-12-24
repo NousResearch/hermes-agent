@@ -15,7 +15,7 @@ from typing import NamedTuple, Optional
 
 
 class _Listing(NamedTuple):
-    stamp: tuple[int, int, int, int]
+    stamp: Optional[tuple[int, int, int, int]]  # None: an entry could not be classified, never reused
     files: int
     subdirs: Optional[tuple[str, ...]]  # None: reading stopped at the limit, ``files`` is a minimum
 
@@ -43,7 +43,7 @@ def _exclude_matchers(patterns: tuple[str, ...]) -> tuple[re.Pattern[str], re.Pa
 def _read(path: str, stamp: tuple[int, int, int, int], excludes: tuple[str, ...], room: int) -> _Listing:
     """List one directory, stopping at the first file past ``room``."""
     exclude, exclude_dir = _exclude_matchers(excludes)
-    files, subdirs = 0, []
+    files, subdirs, kept_stamp = 0, [], stamp
     with os.scandir(path) as entries:
         for entry in entries:
             # Slash-less git patterns also apply to directories. A directory
@@ -52,24 +52,27 @@ def _read(path: str, stamp: tuple[int, int, int, int], excludes: tuple[str, ...]
                 continue
             try:
                 is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError:
-                is_dir = False  # os.walk treats an unclassifiable entry as a file
+            except OSError:  # os.walk treats an unclassifiable entry as a file; the error may pass
+                is_dir, kept_stamp = False, None
             if is_dir:
                 if not exclude_dir.match(entry.name):
                     subdirs.append(entry.path)
             else:
                 files += 1
                 if files > room:
-                    return _Listing(stamp, files, None)
-    return _Listing(stamp, files, tuple(subdirs))
+                    return _Listing(kept_stamp, files, None)
+    return _Listing(kept_stamp, files, tuple(subdirs))
 
 
-def count_candidates(root: str, excludes: tuple[str, ...], limit: int) -> int:
-    """Number of candidate files below ``root``, or ``limit + 1`` as soon as there are more."""
+def count_candidates(root: str, excludes: tuple[str, ...], limit: int, *, fresh: bool = False) -> int:
+    """Number of candidate files below ``root``, or ``limit + 1`` as soon as there are more.
+
+    ``fresh`` lists every directory again, for a decision a stale timestamp must not make.
+    """
     key = (root, excludes, limit)
     now = time.monotonic()
     first_read, known = _roots.get(key, (now, {}))
-    if now - first_read > _FULL_READ_EVERY_S:
+    if fresh or now - first_read > _FULL_READ_EVERY_S:
         first_read, known = now, {}
     settled_before = time.time_ns() - _SETTLE_NS
     listings: dict[str, _Listing] = {}
@@ -87,7 +90,8 @@ def count_candidates(root: str, excludes: tuple[str, ...], limit: int) -> int:
             continue  # an unreadable directory does not hide its siblings
         subdirs = listing.subdirs or ()
         size = 1 + len(subdirs)
-        if max(st.st_mtime_ns, st.st_ctime_ns) < settled_before and paths + size <= _MAX_PATHS:
+        if (listing.stamp is not None and max(st.st_mtime_ns, st.st_ctime_ns) < settled_before
+                and paths + size <= _MAX_PATHS):
             listings[path] = listing
             paths += size
         count += listing.files

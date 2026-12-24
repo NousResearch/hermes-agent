@@ -918,13 +918,13 @@ def _pre_v2_shadow_repos(base: Path) -> list[dict]:
     return out
 
 
-def _dir_file_count(path: str) -> int:
+def _dir_file_count(path: str, *, fresh: bool = False) -> int:
     """Count checkpoint candidates, pruning the default excludes; stops at the first one past the limit."""
     try:
         root = str(_normalize_path(path))
     except OSError:
         return 0
-    return count_candidates(root, tuple(DEFAULT_EXCLUDES), _MAX_FILES)
+    return count_candidates(root, tuple(DEFAULT_EXCLUDES), _MAX_FILES, fresh=fresh)
 
 
 def _too_broad(abs_dir: str) -> bool:
@@ -1475,9 +1475,10 @@ class CheckpointManager:
                         "skipped_oversize": [],
                     }
 
-        # Take a pre-rollback snapshot so you can undo the undo.
+        # Take a pre-rollback snapshot so you can undo the undo.  Counted afresh: on a filesystem
+        # whose directory timestamps do not move, a remembered refusal would lose the user's edits.
         self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})",
-                   oversized=_dir_file_count(abs_dir) > _MAX_FILES, prune=False)
+                   oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES, prune=False)
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)

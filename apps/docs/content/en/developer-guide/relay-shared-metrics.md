@@ -527,10 +527,10 @@ Some new features are first given to a random half of new installs, so the two h
 only test so far is `routine_offer`: offering to repeat a finished task on a schedule.
 
 - **Who is in a test:** machines that share metrics and whose first session, in any profile, was less than a day
-  before. Everyone else, including anyone who answered "No thanks", gets the feature as released: they cannot
-  be compared, so holding it back would achieve nothing.
-- **Before you answer the metrics question**, a machine in its first day does not get the feature. Nothing is
-  drawn or written. After that day, or as soon as you answer "No thanks", it gets the feature.
+  before. Everyone else, including anyone who answered "No thanks", is outside the test. For `routine_offer`
+  they do not get the offer until the result is known.
+- **Before you answer the metrics question**, nothing is drawn or written, and a machine in its first day does
+  not get the feature.
 - **The draw** is a random 50/50 choice made on your machine with no network request. It is not derived from
   `install_id` or anything else. The word `on` or `off` is kept in `experiments.json` in the root Hermes home,
   shared by every agent on the machine, and stays the same across restarts and updates. Turning sharing off later

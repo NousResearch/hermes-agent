@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from cron.routine_offer_gate import routine_offer_enabled
 from hermes_cli import experiments
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability import shared_metrics_experiments, shared_metrics_snapshot
@@ -83,6 +84,7 @@ def test_a_machine_outside_the_test_writes_nothing(machine, share, age_days, exp
         machine.answer(root, share)
     machine.ages[work] = age_days * 86_400  # any profile's age counts
     assert experiments.experiment_group(TEST) == expected
+    assert routine_offer_enabled() is False  # only a machine that drew "on" gets the offer
     assert experiments.experiment_group("no_such_test") is None
     assert not machine.groups.exists()
 
@@ -100,6 +102,7 @@ def test_the_draw_is_even(machine):
     for _ in range(400):
         machine.groups.unlink(missing_ok=True)
         drawn.append(experiments.experiment_group(TEST))
+        assert routine_offer_enabled() is (drawn[-1] == "on")
     assert set(drawn) == {"on", "off"} and 140 < drawn.count("on") < 260  # 6 standard deviations
 
 

@@ -95,7 +95,8 @@ def test_a_refresh_answered_after_the_entry_was_re_pointed_is_not_bound_to_the_n
     """A re-point landing after the refresh's last read but before its write must not bind host A's
     rotated tokens to host B (the write re-checks the issuer under the tokens lock)."""
     saved = _oauth("Box", "https://a.example")
-    store.write_tokens(saved["id"], {"accessToken": "AT-A", "refreshToken": "RT-A", "expiresAt": 1})
+    store.write_tokens(saved["id"], {"accessToken": "AT-A", "refreshToken": "RT-A", "expiresAt": 1,
+                                     "loginId": "native:A"})
 
     rotated = httpx.Response(200, json={
         "access_token": "AT-A-rotated", "refresh_token": "RT-A2", "expires_at": time.time() + 3600})
@@ -115,7 +116,8 @@ def test_a_refresh_answered_after_the_entry_was_re_pointed_is_not_bound_to_the_n
         oauth.ensure_access_token(saved["id"])
     monkeypatch.setattr(store, "dial_snapshot", real_read)
     assert store.read_tokens(saved["id"]) is None
-    assert "AT-A-rotated" not in store.tokens_path().read_text()
+    saved_text = store.tokens_path().read_text()
+    assert "AT-A-rotated" not in saved_text and "native:A" not in saved_text
 
 
 @pytest.fixture

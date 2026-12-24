@@ -198,6 +198,40 @@ def test_shared_legacy_renewals_keep_desktops_original_login_key(remote):
         assert "loginId" not in renewed
 
 
+@pytest.mark.parametrize("named, kept", [(None, "native:a"), ("native:b", "native:b")])
+def test_a_renewal_keeps_the_login_id_unless_the_reply_names_another(remote, named, kept):
+    """A proxy can drop the header; the renewed login is still the one Desktop shares and signs out of."""
+    remote.login_header = "native:a"
+    cid = _save(authMode="oauth")
+    _sign_in(remote, cid)
+    remote.login_header = named
+    for _ in range(2):
+        previous = store.read_tokens(cid)["accessToken"]
+        reach.resolve_target(cid, rejected_token=previous)
+        renewed = store.read_tokens(cid)
+        assert renewed["accessToken"] != previous
+        assert (renewed.get("loginId"), renewed.get("legacyKey")) == (kept, None)
+
+
+def test_a_sign_in_during_a_renewal_keeps_its_own_login_id(remote, monkeypatch):
+    remote.login_header = "native:a"
+    cid = _save(authMode="oauth")
+    _sign_in(remote, cid)
+    old = store.read_tokens(cid)
+    newer = {**old, "accessToken": "at-newer", "loginId": "native:b"}
+    post = oauth._post_json
+
+    def signed_in_again_meanwhile(*args):
+        remote.login_header = None
+        reply = post(*args)
+        store.write_tokens(cid, newer)
+        return reply
+
+    monkeypatch.setattr(oauth, "_post_json", signed_in_again_meanwhile)
+    assert oauth.ensure_access_token(cid, rejected_token=old["accessToken"]).access_token == "at-newer"
+    assert store.read_tokens(cid)["loginId"] == "native:b"
+
+
 @pytest.mark.parametrize("header, body, kept", [
     ("native:h", None, "native:h"), (None, "native:b", "native:b"), (None, None, None),
     ("native:h", "native:b", "native:h"), ("", "native:b", "native:b")])

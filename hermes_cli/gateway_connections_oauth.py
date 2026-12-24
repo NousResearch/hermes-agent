@@ -386,7 +386,10 @@ def _refresh(connection_id: str, headers: dict, tokens: dict) -> Grant:
     if response.status_code != 200:
         raise OAuthSignInError(f"{base_url} could not renew the sign-in ({response.status_code}).")
     rotated = parse_token_response(response)
-    if not tokens.get("loginId") and not rotated.get("loginId"):
+    # A renewal continues the same login, so a reply that names none (a proxy dropped the header) keeps its id.
+    if tokens.get("loginId"):
+        rotated.setdefault("loginId", tokens["loginId"])
+    elif not rotated.get("loginId"):
         rotated["legacyKey"] = tokens.get("legacyKey") or hashlib.sha256(tokens["accessToken"].encode()).hexdigest()
     current = _snapshot(connection_id)
     if not current["tokens"]:

@@ -126,6 +126,12 @@ def build_planned_kwargs(agent, api_messages, tools_for_api):
     return api_kwargs
 
 
+PREPARED_DEFERRAL_NOTICE = (
+    "This request may not fit the model's context window until the summary being written for this chat is ready. "
+    "Please retry in a moment."
+)
+
+
 class RequestDeferred(Exception):
     """A main-turn request that no longer fits after deferring compression."""
 
@@ -282,14 +288,22 @@ def _output_reserve(agent: Any, payload: dict[str, Any]) -> int:
 
 
 def _fit_message(message: Any) -> Any:
-    # Local replay sends the same thought under two names for servers that read
-    # different keys. Price it once without removing either key from the request.
+    """An estimate-only view of one replayed assistant row: routes carry the same thought under up to
+    three keys (``route_reasoning_carriers``) and the model reads it once, so price it once. Text that
+    differs, signatures and encrypted entries keep their full price."""
     if not isinstance(message, dict) or message.get("role") != "assistant":
         return message
-    text = message.get("reasoning")
-    if isinstance(text, str) and text and text == message.get("reasoning_content"):
-        return {key: value for key, value in message.items() if key != "reasoning"}
-    return message
+    text = message.get("reasoning_content")
+    if not isinstance(text, str) or not text.strip():
+        return message
+    row = {key: value for key, value in message.items() if key != "reasoning" or value != text}
+    if isinstance(row.get("reasoning_details"), list):
+        row["reasoning_details"] = [
+            {key: value for key, value in item.items()
+             if not (key in {"text", "summary"} and isinstance(value, str) and value in text)}
+            if isinstance(item, dict) else item for item in row["reasoning_details"]
+        ]
+    return row
 
 
 def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:

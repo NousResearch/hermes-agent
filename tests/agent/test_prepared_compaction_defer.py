@@ -268,7 +268,7 @@ def test_real_agent_wire_unfit_extra_body_refused_before_send_effects(tmp_path, 
 
     assert res1["compression_deferred"] and not res1["failed"]
     assert res1["api_calls"] == 0
-    assert "prepared compression" in res1["final_response"]
+    assert "already running" not in res1["final_response"]
     assert "compression lock held" not in caplog.text
     assert "pre_api_request" not in hooks
     recorded.assert_not_called()

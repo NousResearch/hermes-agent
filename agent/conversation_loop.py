@@ -46,7 +46,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 # skewed phase mid-turn.
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
-from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
+from agent.turn_api_request import PREPARED_DEFERRAL_NOTICE, RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
@@ -1167,27 +1167,20 @@ def _compression_deferred_result(agent, messages: list[dict], api_call_count: in
     session on exhaustion (#9893/#35809). ``failed`` stays False; the turn persists."""
     session = agent.session_id or "none"
     if reason == "prepared":
-        logger.info("turn deferred: prepared compression request failed the context fit check (session=%s)", session)
-        _final = (
-            "The request may exceed the context window before the prepared compression summary is applied. "
-            "Please retry in a moment."
-        )
+        logger.info("turn deferred: request may not fit until the running summary is ready (session=%s)", session)
+        _final = PREPARED_DEFERRAL_NOTICE
     elif reason == "transient_block":
         block = getattr(agent, "_compression_blocked_transient", None)
-        logger.info(
-            "turn deferred: compression transiently blocked (%s) (session=%s) — not counting as "
-            "compression exhaustion", block if isinstance(block, str) else "unknown guard", session,
-        )
+        logger.info("turn deferred: compression transiently blocked (%s) (session=%s) — not counting as compression "
+                    "exhaustion", block if isinstance(block, str) else "unknown guard", session)
         _final = (
             "Context compression is temporarily paused after a recent failed attempt. Please retry "
             "in a moment — compression will resume automatically (or run /compress to force a retry now)."
         )
     else:
         holder = getattr(agent, "_compression_skipped_due_to_lock", None)
-        logger.info(
-            "turn deferred: compression lock held by another path (session=%s holder=%s) — not "
-            "counting as compression exhaustion", session, holder if isinstance(holder, str) else "unconfirmed",
-        )
+        logger.info("turn deferred: compression lock held by another path (session=%s holder=%s) — not counting as "
+                    "compression exhaustion", session, holder if isinstance(holder, str) else "unconfirmed")
         _final = (
             "Context compression is already running for this session. Please retry in a moment — "
             "your next message will be processed once the concurrent compression finishes."

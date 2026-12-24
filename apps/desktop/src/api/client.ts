@@ -159,6 +159,31 @@ const endedLogins = new Set<string>()
 const remoteChats = new Set<HermesGateway>()
 let stopWatchingLogouts: (() => void) | undefined
 
+const activeHermesGateways = new Set<WeakRef<HermesGateway>>()
+
+/** Clear cached and in-flight `profiles.list` responses on every live gateway
+ *  after an out-of-band HTTP profile mutation (`createProfile`, `renameProfile`,
+ *  `deleteProfile`). */
+export function invalidateAllProfilesListCaches(): void {
+  for (const ref of activeHermesGateways) {
+    const gateway = ref.deref()
+
+    if (gateway) {
+      gateway.clearProfilesListCache()
+    } else {
+      activeHermesGateways.delete(ref)
+    }
+  }
+}
+
+function isProfileMutationMethod(method: string, params: Record<string, unknown>): boolean {
+  if (method.startsWith('profiles.')) {
+    return method !== 'profiles.list' && method !== 'profiles.get_asset' && method !== 'profiles.describe'
+  }
+
+  return method === 'cli.exec' && typeof params.command === 'string' && params.command.includes('profile')
+}
+
 export class HermesGateway extends JsonRpcGatewayClient {
   private loginId = ''
 
@@ -203,9 +228,28 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly reconciledEpochs = new Set<string>()
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
-  private readonly profilesListInFlight = new Map<string, Promise<unknown>>()
+  private readonly profilesListInFlight = new Map<string, { includesSessions: boolean; promise: Promise<unknown> }>()
   private readonly profilesListCache = new Map<string, { includesSessions: boolean; settledAt: number; value: unknown }>()
   private connectionGeneration = 0
+
+  clearProfilesListCache(): void {
+    this.profilesListInFlight.clear()
+    this.profilesListCache.clear()
+  }
+
+  private invalidateProfilesListWithSessions(): void {
+    for (const [key, entry] of this.profilesListCache) {
+      if (entry.includesSessions) {
+        this.profilesListCache.delete(key)
+      }
+    }
+
+    for (const [key, entry] of this.profilesListInFlight) {
+      if (entry.includesSessions) {
+        this.profilesListInFlight.delete(key)
+      }
+    }
+  }
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
@@ -815,14 +859,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.pendingStops.releaseHold(params.session_id, params.profile)
     }
 
-    if (
-      method.startsWith('profiles.') &&
-      method !== 'profiles.list' &&
-      method !== 'profiles.get_asset' &&
-      method !== 'profiles.describe'
-    ) {
-      this.profilesListInFlight.clear()
-      this.profilesListCache.clear()
+    const isProfileMutation = isProfileMutationMethod(method, params)
+
+    if (isProfileMutation) {
+      this.clearProfilesListCache()
     }
 
     if (method === 'profiles.list' && !signal) {
@@ -839,31 +879,40 @@ export class HermesGateway extends JsonRpcGatewayClient {
       const pending = this.profilesListInFlight.get(key)
 
       if (pending) {
-        return pending as Promise<T>
+        return pending.promise as Promise<T>
       }
 
       const includesSessions = params.include_sessions !== false
       const promise = this.dispatchRequest<T>(method, params, timeoutMs, deadline, generation, signal)
         .then(value => {
-          if (this.connectionGeneration === generation && this.profilesListInFlight.get(key) === promise) {
+          if (this.connectionGeneration === generation && this.profilesListInFlight.get(key)?.promise === promise) {
             this.profilesListCache.set(key, { includesSessions, settledAt: Date.now(), value })
           }
 
           return value
         })
         .finally(() => {
-          if (this.profilesListInFlight.get(key) === promise) {
+          if (this.profilesListInFlight.get(key)?.promise === promise) {
             this.profilesListInFlight.delete(key)
           }
         })
 
-      this.profilesListInFlight.set(key, promise)
+      this.profilesListInFlight.set(key, { includesSessions, promise })
 
       return promise
     }
 
+    const withProfileMutationClear = (pending: Promise<T>): Promise<T> =>
+      isProfileMutation
+        ? pending.finally(() => {
+            if (this.connectionGeneration === generation) {
+              this.clearProfilesListCache()
+            }
+          })
+        : pending
+
     if (!boundStop) {
-      return this.dispatchRequest<T>(method, params, timeoutMs, deadline, generation, signal)
+      return withProfileMutationClear(this.dispatchRequest<T>(method, params, timeoutMs, deadline, generation, signal))
     }
 
     // A new Stop supersedes one buffered for the same session, so the attach it may trigger sends only it;
@@ -1395,16 +1444,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.closeLogTarget = closeLogTarget
     this.role = role
     registerDeviceDeclarer(this)
+    activeHermesGateways.add(new WeakRef(this))
     this.onEvent(event => {
       if ((event.type as string) === 'profiles.changed') {
-        this.profilesListInFlight.clear()
-        this.profilesListCache.clear()
+        this.clearProfilesListCache()
       } else if ((event.type as string) === 'sessions.changed') {
-        for (const [key, entry] of this.profilesListCache) {
-          if (entry.includesSessions) {
-            this.profilesListCache.delete(key)
-          }
-        }
+        this.invalidateProfilesListWithSessions()
       }
 
       if (!this.canonical) {

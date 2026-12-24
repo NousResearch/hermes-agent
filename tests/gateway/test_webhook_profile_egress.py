@@ -5,7 +5,9 @@ A ``/p/<profile>/`` route's reply, deliver_only message, home-channel fallback a
 borrows a secondary's adapter. Real ``GatewayAuthorizationMixin`` resolver, real
 ``load_gateway_config`` against a temp HERMES_HOME — no patched predicates.
 """
+import json
 import os
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -50,7 +52,7 @@ def profile_homes(tmp_path, monkeypatch):
     (sec / "config.yaml").write_text(
         "gateway:\n  multiplex_profiles: true\nplatforms:\n  slack:\n    enabled: true\n"
         "    home_channel:\n      platform: slack\n      chat_id: SEC-HOME\n")
-    (sec / ".env").write_text("GH_TOKEN=sec-token\n")
+    (sec / ".env").write_text("GH_TOKEN=sec-token\n", encoding="utf-8")
     monkeypatch.setenv("GH_TOKEN", "default-token")  # multiplex: os.environ == the default profile
     default_cfg = GatewayConfig()
     default_cfg.platforms[Platform.SLACK] = PlatformConfig(
@@ -124,7 +126,7 @@ async def test_a_moved_platform_hint_names_the_routed_profiles_command(profile_h
     disabled (or enabled and not loaded): the error names sec's own command, never the launch profile's."""
     sec = tmp_path / ".hermes" / "profiles" / "sec"
     (sec / "plugins" / "dingtalk").mkdir(parents=True)
-    (sec / "config.yaml").write_text(f"plugins:\n  {plugins}: [dingtalk]\n")
+    (sec / "config.yaml").write_text(f"plugins:\n  {plugins}: [dingtalk]\n", encoding="utf-8")
     adapter = _webhook(_Runner({}, {"sec": {}}, profile_homes))
 
     res = await adapter._deliver_cross_platform(
@@ -197,7 +199,7 @@ async def test_retained_destination_keeps_profile_and_freezes_its_home(profile_h
     assert delivery == {"deliver": "slack", "deliver_extra": {"chat_id": "SEC-HOME"}, "profile": "sec"}
     adapter._delivery_info["retained"] = delivery
     from hermes_constants import get_hermes_home
-    (get_hermes_home() / "profiles" / "sec" / "config.yaml").write_text("platforms: {}\n")
+    (get_hermes_home() / "profiles" / "sec" / "config.yaml").write_text("platforms: {}\n", encoding="utf-8")
     result = await adapter.send("retained", "answer")
     assert result.success
     assert secondary.send.await_args.args[0] == "SEC-HOME"
@@ -212,7 +214,7 @@ def test_destination_missing_profile_home_does_not_borrow_default(profile_homes)
     from persistence.core.errors import AuthorityRefusal
     from gateway.platforms.webhook_delivery import snapshot_destination, validate_destination
 
-    (get_hermes_home() / "profiles" / "sec" / "config.yaml").write_text("platforms: {}\n")
+    (get_hermes_home() / "profiles" / "sec" / "config.yaml").write_text("platforms: {}\n", encoding="utf-8")
     adapter = _webhook(_Runner({}, {}, profile_homes))
     with pytest.raises(AuthorityRefusal):
         snapshot_destination(adapter, {"deliver": "slack", "deliver_extra": {}, "profile": "sec"})
@@ -324,3 +326,23 @@ def test_moved_platform_refusal_keeps_the_whole_install_command_for_a_longest_pr
     with pytest.raises(AuthorityRefusal) as refused:
         snapshot_destination(adapter, {"deliver": feature.platform, "deliver_extra": {}})
     assert f"hermes -p {name} plugins install {feature.plugin}" in (refused.value.detail or "")
+
+
+@pytest.mark.asyncio
+async def test_channel_name_resolves_in_the_routed_profile_and_never_guesses(profile_homes):
+    """``chat_id: "#ops"`` posts to that channel's id, as cron and ``hermes send`` do. A name two channels
+    share, or only a prefix of one, reaches the adapter as written instead of picking a channel."""
+    def directory(home, *channels):
+        (home / "channel_directory.json").write_text(json.dumps({"platforms": {"slack": [
+            {"id": cid, "name": name, "type": "channel"} for cid, name in channels]}}), encoding="utf-8")
+
+    home = Path(os.environ["HERMES_HOME"])
+    directory(home, ("C0DEFAULT01", "ops"))
+    directory(home / "profiles" / "sec", ("C0SECOPS001", "ops"), ("C0SECALERT1", "alerts-old"),
+              ("C0SECTWIN01", "twin"), ("C0SECTWIN02", "twin"))
+    target = _target()
+    adapter = _webhook(_Runner({}, {"sec": {Platform.SLACK: target}}, profile_homes))
+    for ref in ("#ops", "alerts", "twin", "C0SECALERT1"):
+        assert (await adapter._deliver_cross_platform(
+            "slack", "hi", {"deliver": "slack", "deliver_extra": {"chat_id": ref}, "profile": "sec"})).success
+    assert [c.args[0] for c in target.send.await_args_list] == ["C0SECOPS001", "alerts", "twin", "C0SECALERT1"]

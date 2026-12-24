@@ -438,6 +438,20 @@ def lookup_channel_type(platform_name: str, chat_id: str) -> Optional[str]:
     return next((ch.get("type") for ch in channels if ch.get("id") == chat_id), None)
 
 
+def resolve_unique_channel_name(platform_name: str, name: str) -> Optional[str]:
+    """ID of the one channel whose full name (or ``hermes send --list`` label, or Discord "Guild/channel") is
+    *name*, else None. For unattended senders (webhook routes): no prefix guess and no first-of-several, since
+    nobody is there to notice a message posted to the wrong channel."""
+    query = _normalize_channel_query(name)
+    ids = set()
+    for ch in load_directory().get("platforms", {}).get(platform_name, []):
+        labels = {_normalize_channel_query(ch["name"]), _normalize_channel_query(_channel_target_name(platform_name, ch)),
+                  f"{ch.get('guild', '').strip().lower()}/{_normalize_channel_query(ch['name'])}"}
+        if query in labels:
+            ids.add(ch["id"])
+    return ids.pop() if len(ids) == 1 else None
+
+
 def resolve_channel_name(platform_name: str, name: str) -> Optional[str]:
     """Resolve a friendly channel name (e.g. "bot-home", "#bot-home", "GuildName/bot-home",
     Slack "#engineering") to an ID; case-insensitive, first match wins."""

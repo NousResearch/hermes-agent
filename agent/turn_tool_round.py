@@ -46,6 +46,13 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: Any) -> None:
+    """Start prepare-ahead unless this turn's convergence guard has paused elective compaction."""
+    if turn_compaction_guard.allows_elective():
+        from agent.prepared_compaction import maybe_prepare
+        maybe_prepare(agent, messages, origin="tool-batch")
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -172,8 +179,9 @@ def run_tool_round(
 
     # compression.prepare_ahead (default on): when this response put the session near the trigger,
     # write the next compaction summary while the tools run. No-op otherwise; never raises.
-    from agent.prepared_compaction import maybe_prepare
-    maybe_prepare(agent, messages, origin="tool-batch")
+    # Skip once this turn's convergence guard has paused elective compaction so we don't burn an
+    # unused background summary pass.
+    _maybe_prepare_tool_batch(agent, messages, turn_compaction_guard)
 
     from agent.tool_attempts import record_tool_attempts
     _first_result = len(messages)

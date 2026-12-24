@@ -210,7 +210,9 @@ def run_preflight_compression(
                     v.pending_moa_prepared_request = None
             else:
                 _reset_retry_state_after_compaction(agent)
-                turn_compaction_guard.note_compaction(agent, elective=not provider_overflow_preflight)
+                turn_compaction_guard.note_compaction(
+                    agent, elective=not provider_overflow_preflight, committed=v.messages is not _pre_api_input
+                )
                 # Re-baseline the flush cursor BEFORE reattaching unpersisted staged steer rows:
                 # in-place compaction returns list(messages), so including staged rows here would
                 # mark them already durable and drop them from SQLite on the next flush.
@@ -387,7 +389,9 @@ def compress_after_tool_results(
         finally:
             reattach_undispatched_steer_rows(messages, _detached_steers)
         if _post_tool_committed:
-            turn_compaction_guard.note_compaction(agent, elective=True)
+            turn_compaction_guard.note_compaction(
+                agent, elective=True, committed=messages is not _post_tool_input
+            )
             if _should_skip_model_call_for_reference_handoff(messages, user_message):
                 logger.info(
                     "Skipping post-tool compaction model call: "

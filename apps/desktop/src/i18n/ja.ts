@@ -685,6 +685,8 @@ export const jaOverrides = {
       chatFontSample: 'いろはにほへと ちりぬるを 0123456789',
       chatFontReset: 'テーマのフォントを使用',
       translucencyTitle: 'ウィンドウの透過',
+      reducedEffectsTitle: 'エフェクトを減らす',
+      reducedEffectsDesc: 'シマーやパルス、テキストアニメーションの代わりに静止したインジケーターを表示します。このデバイスの Hermes に適用されます。',
       translucencyDesc: 'テキストも含めウィンドウ全体を透過させてデスクトップを表示します。',
       translucencyGlassDesc: 'マットガラス: デスクトップが滑らかなぼかしとして透け、テキストは鮮明なまま。',
       translucencyModeClear: 'クリア',

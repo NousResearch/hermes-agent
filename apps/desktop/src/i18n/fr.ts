@@ -1164,6 +1164,8 @@ export const frOverrides = {
       chatFontSample: 'Portez ce vieux whisky au juge blond qui fume. 0123456789',
       chatFontReset: 'Utiliser la police du thème',
       translucencyTitle: 'Translucidité de la fenêtre',
+      reducedEffectsTitle: 'Réduire les effets',
+      reducedEffectsDesc: 'Utilise des indicateurs statiques à la place des scintillements, pulsations et effets de texte animés. S’applique à Hermes sur cet appareil.',
       translucencyDesc: 'Voir votre bureau à travers toute la fenêtre. macOS et Windows uniquement.',
       translucencyGlassDesc:
         'Verre mat : le bureau reste visible à travers un flou uniforme tandis que le texte demeure net. macOS uniquement.',

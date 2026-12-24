@@ -36,6 +36,7 @@ import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } fro
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
+import { $reducedEffects, setReducedEffects } from '@/store/reduced-effects'
 import { $sessionListDensity, type SessionListDensity, setSessionListDensity } from '@/store/session-list-density'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault, setTabStripDefault, type TabStripDefault } from '@/store/tabstrip-prefs'
@@ -854,6 +855,7 @@ function WindowDeviceRows() {
     <>
       {!portal && <TabStripRow />}
       {!portal && <AppActionsRow />}
+      <ReducedEffectsRow />
       {Boolean(window.hermesDesktop?.minimizeToTray) && (
         <div id={settingElementId(ids.minimizeToTray)}>
           <MinimizeToTraySetting />
@@ -862,6 +864,21 @@ function WindowDeviceRows() {
       {/* Linux has neither half of this setting, so do not offer a dead lever. */}
       {TRANSLUCENCY_SUPPORTED && <WindowTranslucencySetting />}
     </>
+  )
+}
+
+function ReducedEffectsRow() {
+  const { t } = useI18n()
+  const enabled = useStore($reducedEffects)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={t.settings.appearance.reducedEffectsDesc}
+      id={settingElementId(ids.reducedEffects)}
+      label={t.settings.appearance.reducedEffectsTitle}
+      onChange={setReducedEffects}
+    />
   )
 }
 

@@ -1161,6 +1161,8 @@ export const esOverrides = {
       chatFontSample: 'El veloz murciélago hindú comía feliz cardillo y kiwi. 0123456789',
       chatFontReset: 'Usar la fuente del tema',
       translucencyTitle: 'Translucidez de la ventana',
+      reducedEffectsTitle: 'Reducir efectos',
+      reducedEffectsDesc: 'Usa indicadores estáticos en lugar de brillos, pulsos y efectos de texto animados. Se aplica a Hermes en este dispositivo.',
       translucencyDesc: 'Verás tu escritorio a través de toda la ventana. Solo macOS y Windows.',
       translucencyGlassDesc:
         'Vidrio mate: el escritorio se ve a través con un desenfoque suave mientras el texto se mantiene nítido. Ajustado por separado para claro y oscuro.',

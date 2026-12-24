@@ -391,6 +391,8 @@ export const arSettings = {
       reasoningCollapsedTitle: 'طي التفكير افتراضيًا',
       reasoningCollapsedDesc: 'أبقِ التفكير المتدفق متاحًا دون توسيعه حتى تفتحه.',
       translucencyTitle: 'شفافية النافذة',
+      reducedEffectsTitle: 'تقليل التأثيرات',
+      reducedEffectsDesc: 'استخدام مؤشرات ثابتة بدلاً من الوميض والنبض وتأثيرات النص المتحركة. ينطبق على Hermes على هذا الجهاز.',
       translucencyDesc: 'إظهار سطح المكتب من خلال النافذة بالكامل، بما في ذلك النص.',
       translucencyGlassDesc: 'زجاج غير لامع: يظهر سطح المكتب كضبابية ناعمة بينما يبقى النص واضحًا.',
       translucencyModeClear: 'شفاف',

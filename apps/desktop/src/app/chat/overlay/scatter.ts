@@ -1,4 +1,5 @@
 import type { ChatTextEffect } from '@/lib/chat-overlay'
+import { reducesEffects } from '@/store/reduced-effects'
 
 import { release, sharedHighlight } from './highlights'
 
@@ -207,7 +208,12 @@ export function scatter(scene: Scene) {
   const start = view.performance.now()
   const draw = (now: number) => {
     const progress = Math.max(0, now - start) / duration
-    if (progress >= 1 || !canvas.isConnected || parents.some(parent => !surface.contains(parent))) {
+    if (
+      progress >= 1 ||
+      !canvas.isConnected ||
+      reducesEffects(surface.ownerDocument) ||
+      parents.some(parent => !surface.contains(parent))
+    ) {
       cancel()
       return
     }

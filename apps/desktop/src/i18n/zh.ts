@@ -890,6 +890,8 @@ export const zhOverrides = {
       chatFontSample: '敏捷的棕色狐狸跳过懒狗。0123456789',
       chatFontReset: '使用主题字体',
       translucencyTitle: '窗口透明',
+      reducedEffectsTitle: '减少特效',
+      reducedEffectsDesc: '使用静态指示代替闪光、脉冲和文字动画。仅适用于此设备上的 Hermes。',
       translucencyDesc: '让整个窗口（包括文字）透出桌面。',
       translucencyGlassDesc: '磨砂玻璃：桌面以柔和模糊透出，文字保持清晰。',
       translucencyModeClear: '透明',

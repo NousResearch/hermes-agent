@@ -640,6 +640,8 @@ export const ruOverrides = {
       chatFontSample: 'Съешь же ещё этих мягких французских булок. 0123456789',
       chatFontReset: 'Шрифт темы',
       translucencyTitle: 'Полупрозрачность окна',
+      reducedEffectsTitle: 'Уменьшить эффекты',
+      reducedEffectsDesc: 'Заменяет мерцание, пульсацию и анимацию текста статическими индикаторами. Действует в Hermes на этом устройстве.',
       translucencyDesc:
         'Рабочий стол виден сквозь всё окно, включая текст. Отдельная настройка для светлой и тёмной тем.',
       translucencyGlassDesc:

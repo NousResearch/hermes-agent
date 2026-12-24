@@ -76,10 +76,10 @@
   }
 }
 
-/* Pause continuous animations only when the window is hidden/minimized, not
-   merely unfocused. main.tsx owns this attribute for the primary window;
-   wake/pet overlays retain their purpose-built visibility behavior. */
-:root[data-renderer-animations-paused]
+/* Share the ambient-loop selectors with the device-local preference. Losing
+   focus alone still doesn't pause a visible window, and normal transitions
+   (including completion callbacks) are unaffected by the preference. */
+:root:is([data-renderer-animations-paused], [data-reduced-effects])
   :is(
     .shimmer,
     .quest-glow,
@@ -94,16 +94,27 @@
     .portal-indicator-spin,
     .portal-indicator-orbit
   ),
-:root[data-renderer-animations-paused] .arc-border::before,
-:root[data-renderer-animations-paused]
+:root:is([data-renderer-animations-paused], [data-reduced-effects]) .arc-border::before,
+:root:is([data-renderer-animations-paused], [data-reduced-effects])
   [data-slot='aui_assistant-message-content']
   .aui-md
   [data-slot='code-card'][data-streaming='true'],
-:root[data-renderer-animations-paused]
+:root:is([data-renderer-animations-paused], [data-reduced-effects])
   [data-slot='aui_assistant-message-content']
   .aui-md
   [data-slot='code-card'][data-streaming='true']::after {
   animation-play-state: paused !important;
+}
+
+:root[data-reduced-effects] .shimmer {
+  background: none !important;
+  color: inherit !important;
+  -webkit-text-fill-color: currentColor !important;
+}
+
+:root[data-reduced-effects] .arc-border::before {
+  animation: none;
+  background: color-mix(in srgb, var(--arc-c1) 55%, transparent);
 }
 
 /* Sidebar sections: tall viewports give each its own scroller; compact ones

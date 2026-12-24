@@ -1157,6 +1157,8 @@ export const deOverrides = {
       chatFontSample: 'Franz jagt im komplett verwahrlosten Taxi quer durch Bayern. 0123456789',
       chatFontReset: 'Theme-Schrift verwenden',
       translucencyTitle: 'Fenster-Transluzenz',
+      reducedEffectsTitle: 'Effekte reduzieren',
+      reducedEffectsDesc: 'Verwendet statische Anzeigen statt Schimmern, Pulsen und animierter Texteffekte. Gilt für Hermes auf diesem Gerät.',
       translucencyDesc:
         'Sehen Sie Ihren Desktop durch das ganze Fenster hindurch, einschließlich Text. Für hell und dunkel separat abgestimmt.',
       translucencyGlassDesc:

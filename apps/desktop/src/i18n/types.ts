@@ -919,6 +919,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       chatFontReset: string
       translucencyTitle: string
       translucencyDesc: string
+      reducedEffectsTitle: string
+      reducedEffectsDesc: string
       translucencyGlassDesc: string
       translucencyModeClear: string
       translucencyModeGlass: string

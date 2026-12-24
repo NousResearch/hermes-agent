@@ -1095,6 +1095,8 @@ export const en: Translations = {
       chatFontSample: 'The quick brown fox jumps over the lazy dog. 0123456789',
       chatFontReset: 'Use theme font',
       translucencyTitle: 'Window Translucency',
+      reducedEffectsTitle: 'Reduce Effects',
+      reducedEffectsDesc: 'Use steady indicators instead of shimmer, pulses and animated text effects. Applies to Hermes on this device.',
       translucencyDesc: 'See your desktop through the whole window, text and all. Tuned separately for light and dark.',
       translucencyGlassDesc:
         'Matte glass: the desktop shows through as a smooth blur while text stays sharp. Tuned separately for light and dark.',

@@ -265,6 +265,22 @@ export function clearRemoteLaunchForConnection(connectionId: string): void {
   }
 }
 
+function machineMatchesBaseUrl(key: string, norm: string): boolean {
+  let encoded = ''
+  if (key.startsWith('remote:')) {
+    encoded = key.slice('remote:'.length)
+  } else {
+    const id = registryIdFromMachineKey(key)
+    if (!id) { return false }
+    encoded = key.slice(`registry:${encodeURIComponent(id)}:`.length)
+  }
+  try {
+    return normalizeBaseUrl(decodeURIComponent(encoded)) === norm
+  } catch {
+    return false
+  }
+}
+
 /** Drop saved launch caches belonging to a single normalized remote base URL (sign-out / re-auth). */
 export function clearRemoteLaunchForBaseUrl(baseUrl: string): void {
   const norm = normalizeBaseUrl(baseUrl)
@@ -273,14 +289,28 @@ export function clearRemoteLaunchForBaseUrl(baseUrl: string): void {
   }
   invalidatedBaseUrls.add(norm)
   const enc = encodeURIComponent(norm)
-  const bare = `remote:${enc}`
   const target = remoteLaunchTarget()
   const targetMatches = Boolean(target && normalizeBaseUrl(target.baseUrl) === norm)
-  clearRemoteLaunchScope(key => key === bare || (key.startsWith('registry:') && key.endsWith(`:${enc}`)), {
-    dropBareTails: targetMatches && !target?.connectionId,
-    extraConnectionId: targetMatches ? target?.connectionId : null,
-    extraResumeMatch: key => key.endsWith(`.remote.${enc}`)
-  })
+  const rawTargetId = targetMatches ? target?.connectionId?.trim() || null : null
+  const targetConnId = rawTargetId && rawTargetId !== 'local' ? rawTargetId : null
+  const matches = (key: string) => machineMatchesBaseUrl(key, norm)
+  const matchedConnIds = Object.keys(readVerifiedMap())
+    .filter(matches)
+    .map(registryIdFromMachineKey)
+    .filter((id): id is string => Boolean(id && id !== 'local'))
+
+  // Clear selectively only when the signed-out URL maps to a known non-local connection id.
+  // Otherwise (e.g. webapp using connectionId 'local' with no remoteLaunch target, or an
+  // unverified gateway), clear everything so saved snapshots and transcript tails cannot linger.
+  if (!targetConnId && matchedConnIds.length === 0) {
+    clearSavedLaunchCaches()
+  } else {
+    clearRemoteLaunchScope(matches, {
+      dropBareTails: false,
+      extraConnectionId: targetConnId,
+      extraResumeMatch: key => key.endsWith(`.remote.${enc}`) || key.endsWith(`.remote.${encodeURIComponent(`${norm}/`)}`)
+    })
+  }
   if (targetMatches) {
     abortRemoteLaunchOnFailure({ clearVerified: true })
   }

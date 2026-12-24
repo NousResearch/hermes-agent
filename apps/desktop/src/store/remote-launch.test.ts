@@ -12,6 +12,7 @@ import {
   $remoteLaunchActive,
   _resetRemoteLaunchForTests,
   abortRemoteLaunchOnFailure,
+  clearRemoteLaunchForBaseUrl,
   clearRemoteLaunchForConnection,
   clearSavedLaunchCaches,
   installRemoteLaunchBoot,
@@ -550,5 +551,42 @@ describe('sanitizeSavedPreviewMessages', () => {
 
     expect(window.localStorage.getItem(snapKey)).not.toBeNull()
     expect(loadTranscriptTail('sess-c1', scope)).not.toBeNull()
+  })
+
+  it('clears all saved snapshots and transcript tails on sign-out when the connection cannot be identified (webapp connectionId local, no target)', () => {
+    installDesktop({ localProfile: null, remoteLaunch: null })
+    const url = 'https://app.example'
+    const localScope = { connectionId: 'local', profile: 'default' }
+    const otherScope = { connectionId: 'conn-b', profile: 'default' }
+    const snapNoSlash = sidebarSnapshotScopeKey(`remote:${encodeURIComponent(url)}`, ALL_PROFILES)
+    const snapSlash = sidebarSnapshotScopeKey(`remote:${encodeURIComponent(`${url}/`)}`, ALL_PROFILES)
+    const snapLocal = sidebarSnapshotScopeKey('local', ALL_PROFILES)
+    saveSidebarSnapshot(snapNoSlash, [makeSession('s1')])
+    saveSidebarSnapshot(snapSlash, [makeSession('s1')])
+    saveSidebarSnapshot(snapLocal, [makeSession('s1')])
+    saveTranscriptTail('s1', [{ id: 'm1', parts: [{ text: 'old-secret', type: 'text' }], role: 'assistant', timestamp: 1 }], localScope)
+    saveTranscriptTail('s2', [{ id: 'm2', parts: [{ text: 'other', type: 'text' }], role: 'assistant', timestamp: 1 }], otherScope)
+
+    clearRemoteLaunchForBaseUrl(`${url}/`)
+
+    expect(window.localStorage.getItem(snapNoSlash)).toBeNull()
+    expect(window.localStorage.getItem(snapSlash)).toBeNull()
+    expect(window.localStorage.getItem(snapLocal)).toBeNull()
+    expect(loadTranscriptTail('s1', localScope)).toBeNull()
+    expect(loadTranscriptTail('s2', otherScope)).toBeNull()
+  })
+
+  it('still clears only the matching connection when baseUrl resolves to a known connection id (even with trailing slash)', () => {
+    seedVerifiedRemote(TARGET_A, 'sess-a')
+    seedVerifiedRemote(TARGET_B, 'sess-b')
+    installDesktop({ remoteLaunch: TARGET_A })
+    const slashSnapB = sidebarSnapshotScopeKey(`registry:conn-b:${encodeURIComponent(`${TARGET_B.baseUrl}/`)}`, ALL_PROFILES)
+    saveSidebarSnapshot(slashSnapB, [makeSession('sess-b-slash')])
+
+    clearRemoteLaunchForBaseUrl(`${TARGET_B.baseUrl}/`)
+
+    expect(window.localStorage.getItem(slashSnapB)).toBeNull()
+    expect(loadTranscriptTail('sess-b', { connectionId: 'conn-b', profile: 'default' })).toBeNull()
+    expect(loadTranscriptTail('sess-a', { connectionId: 'conn-a', profile: 'default' })).not.toBeNull()
   })
 })

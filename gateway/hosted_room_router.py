@@ -177,8 +177,8 @@ def router_prompt(*, room_name: str, purpose: str, notes: str, roster: Sequence[
                      + (f": {role}" if role else ""))
     if recent:
         lines += ["", "Recent messages (oldest first):"]
-        lines += [f"  {item['author']}: {_one_line(item['text'])}" for item in recent]
-    lines += ["", "The user's new message:", f"  {message[:20000]}"]
+        lines += [f"  {item['author']}: {_quoted(_one_line(item['text']))}" for item in recent]
+    lines += ["", "The user's new message:", f"  {_quoted(message[:20000])}"]
     if attachments:
         lines.append("Attached files: " + ", ".join(attachments))
     return "\n".join(lines)
@@ -187,6 +187,14 @@ def router_prompt(*, room_name: str, purpose: str, notes: str, roster: Sequence[
 def _one_line(text: str) -> str:
     flat = " ".join(str(text or "").split())
     return flat if len(flat) <= ROUTER_MESSAGE_CHARS else flat[:ROUTER_MESSAGE_CHARS] + "..."
+
+
+def _quoted(text: str) -> str:
+    """*text* as the router prompt quotes it: a member reply cannot reproduce a harness control frame
+    (``[OUT-OF-BAND USER MESSAGE]``, ``[Runtime note: ...]``) in the router's user turn, so the openers
+    are relabelled exactly as the Discussion prompt relabels them."""
+    from gateway.hosted_room_discussion import _MEMBER_CONTROL_FRAME_RE, _MEMBER_CONTROL_FRAME_RELABEL
+    return _MEMBER_CONTROL_FRAME_RE.sub(_MEMBER_CONTROL_FRAME_RELABEL, str(text or ""))
 
 
 def parse_router_answer(text: Any, handles: Mapping[str, str]) -> tuple[str, ...] | None:

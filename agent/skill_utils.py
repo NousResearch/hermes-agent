@@ -988,50 +988,18 @@ def _bounded_skill_walk(root: str, budget: int, stopping):
         pending.extend(os.path.join(current, name) for name in reversed(dirs))
 
 
-def _recording_walk(top: str, listings: dict):
-    """``os.walk(top, followlinks=True)`` (top-down, in-place ``dirs`` pruning honored) that also
-    records each scanned directory's entries in *listings*: ``{dir: {name: DirEntry}}`` in scandir
-    order, ``None`` for a directory whose scan failed (``os.walk`` skips it the same way)."""
-    stack = [top]
-    while stack:
-        current = stack.pop()
-        try:
-            with os.scandir(current) as it:
-                entries = {entry.name: entry for entry in it}
-        except OSError:
-            listings[current] = None
-            continue
-        listings[current] = entries
-        dirs: list[str] = []
-        nondirs: list[str] = []
-        for name, entry in entries.items():
-            try:
-                is_dir = entry.is_dir()
-            except OSError:
-                is_dir = False
-            (dirs if is_dir else nondirs).append(name)
-        yield current, dirs, nondirs
-        stack.extend(os.path.join(current, name) for name in reversed(dirs))
-
-
 def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
-                           stopping: Callable[[], bool] | None = None, listings: dict | None = None):
+                           stopping: Callable[[], bool] | None = None):
     """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
-    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops. An unbounded walk
-    given *listings* records every directory it scanned there (see ``_recording_walk``), so a
-    second walk over the same root can reuse those scans instead of repeating them."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
     matches: list[str] = []
     # Logical dir path -> real ancestor targets collected across symlink jumps along the active
     # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
     ancestors: dict[str, tuple[str, ...]] = {}
-    if limit is not None:
-        walk = _bounded_skill_walk(str(skills_dir), 32 * limit, stopping)
-    elif listings is None:
-        walk = os.walk(str(skills_dir), followlinks=True)
-    else:
-        walk = _recording_walk(str(skills_dir), listings)
+    walk = (os.walk(str(skills_dir), followlinks=True) if limit is None
+            else _bounded_skill_walk(str(skills_dir), 32 * limit, stopping))
     for root, dirs, files in walk:
         if stopping is not None and stopping():
             return

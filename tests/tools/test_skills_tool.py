@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -1140,7 +1141,17 @@ class TestTrustWarningSymlinkAware:
 class TestDeclaredNameStatCache:
     """``skill_view``'s lookup checks every SKILL.md's declared ``name:``. A settled, unchanged file
     answers from one stat; any change, a file changed within the settle window, a swapped reader or
-    parser, and ``clear_skills_cache()`` all go back to the file."""
+    parser, an untrusted filesystem and ``clear_skills_cache()`` all go back to the file."""
+
+    @pytest.fixture(autouse=True)
+    def local_filesystem(self, monkeypatch):
+        """Pin the mount-table fact to a local POSIX filesystem (CI temp dirs vary) and start and end
+        with empty caches: device verdicts are keyed by st_dev, which every tmp_path shares."""
+        fs = {"type": "ext4"}
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", lambda _path, _dev: fs["type"])
+        skills_tool_module.clear_skills_cache()
+        yield fs
+        skills_tool_module.clear_skills_cache()
 
     @pytest.fixture
     def counting_reader(self, monkeypatch):
@@ -1197,6 +1208,11 @@ class TestDeclaredNameStatCache:
             st_size=real_stat.st_size, st_file_attributes=0x20,
         )
         monkeypatch.setattr(os, "stat", lambda _p, *a, **k: win_stat)
+
+        def no_mount_lookup(_path, _dev):
+            raise AssertionError("Windows stamps are rejected before any filesystem lookup")
+
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", no_mount_lookup)
         assert skills_tool_module._settled_stamp(str(skill_md)) is None
 
     @pytest.mark.platforms("posix")
@@ -1274,6 +1290,7 @@ class TestDeclaredNameStatCache:
         monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", unreadable)
         assert skills_tool_module._declared_skill_name(skill_md) is None
 
+    @pytest.mark.platforms("posix")
     def test_clear_skills_cache_forces_a_read_even_mid_lookup(self, tmp_path, monkeypatch):
         from tools import skills_tool_plugin
         skill_md = self._skill(tmp_path, "alias-dir", "alpha")
@@ -1305,6 +1322,94 @@ class TestDeclaredNameStatCache:
         assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
         assert len(reads) == 4
 
+    @staticmethod
+    def _frozen_stamp(monkeypatch, skill_md, lag_s=0):
+        """Report *skill_md*'s stat as a filesystem that cannot vouch for its contents does: FAT/exFAT
+        after an mtime-restoring rewrite (no independent ctime), or an NFS/SMB/FUSE server whose
+        clock lags ours (*lag_s*) inside one coarse server tick. The stamp never moves."""
+        real_stat = os.stat
+        frozen = real_stat(skill_md)
+        stamp_ns = frozen.st_mtime_ns - lag_s * 1_000_000_000
+
+        def server_stat(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            if os.fspath(path) != str(skill_md):
+                return st
+            fields = list(st)
+            fields[1], fields[2], fields[6] = frozen.st_ino, frozen.st_dev, frozen.st_size
+            fields[8] = fields[9] = stamp_ns // 1_000_000_000
+            return os.stat_result(fields, {"st_mtime_ns": stamp_ns, "st_ctime_ns": stamp_ns,
+                                           "st_mtime": stamp_ns / 1e9, "st_ctime": stamp_ns / 1e9})
+
+        monkeypatch.setattr(os, "stat", server_stat)
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("fs_type, lag_s, fresh", [
+        ("vfat", 0, True), ("msdos", 0, True), ("exfat", 0, True), ("fat", 0, True),
+        ("nfs", 10, True), ("nfs4", 10, True), ("cifs", 10, True), ("smbfs", 10, True),
+        ("smb3", 10, True), ("fuse", 10, True), ("fuse.sshfs", 10, True), ("fuseblk", 0, True),
+        (None, 0, True), ("ntfs3", 0, True),
+        ("ext4", 0, False),  # control: on a trusted filesystem this stamp would be believed
+    ])
+    def test_unchanged_stamp_on_an_untrusted_filesystem_is_never_served(
+            self, tmp_path, monkeypatch, local_filesystem, fs_type, lag_s, fresh):
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        local_filesystem["type"] = fs_type
+        self._advance_clock(monkeypatch)
+        self._frozen_stamp(monkeypatch, skill_md, lag_s)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+        assert (skills_tool_module._declared_skill_name(skill_md) == "omega") is fresh
+        assert (skills_tool_module._settled_stamp(str(skill_md)) is None) is fresh
+
+    def test_device_verdict_is_resolved_once_per_device_until_cleared(self, tmp_path, monkeypatch):
+        """One mount-table lookup per st_dev; clear_skills_cache() (and the TTL) re-resolve it, so a
+        remount that reuses the st_dev for FAT is not trusted after the clear."""
+        calls: list[int] = []
+        fs = {"type": "ext4"}
+
+        def mount_table(_path, dev):
+            calls.append(dev)
+            return fs["type"]
+
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", mount_table)
+        mono = [1000.0]
+        monkeypatch.setattr(skills_tool_module.time, "monotonic", lambda: mono[0])
+        trusted = skills_tool_module._device_stamps_trusted
+        assert trusted("/a", 7) and trusted("/b", 7)
+        assert calls == [7]
+        fs["type"] = "vfat"  # remounted, same st_dev
+        skills_tool_module.clear_skills_cache()
+        assert not trusted("/a", 7) and not trusted("/b", 7)
+        assert calls == [7, 7]
+        fs["type"] = "ext4"
+        mono[0] += skills_tool_module._NAME_STAT_TTL_S + 1.0
+        assert trusted("/a", 7)
+        assert calls == [7, 7, 7]
+
+    def test_device_resolution_racing_a_clear_is_not_kept(self, monkeypatch):
+        calls: list[int] = []
+
+        def mount_table(_path, dev):
+            calls.append(dev)
+            if len(calls) == 1:
+                skills_tool_module.clear_skills_cache()  # lands while the mount table is read
+            return "ext4"
+
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", mount_table)
+        assert skills_tool_module._device_stamps_trusted("/a", 9)
+        assert skills_tool_module._device_stamps_trusted("/a", 9)
+        assert calls == [9, 9]
+
+    def test_clear_skills_cache_empties_name_and_device_caches(self, tmp_path):
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        skills_tool_module._device_stamps_trusted(str(skill_md), 12345)
+        skills_tool_module._NAME_STAT_CACHE[str(skill_md)] = ("stamp", "identity", "", "alpha", 0.0)
+        assert skills_tool_module._DEVICE_STAMPS_TRUSTED and skills_tool_module._NAME_STAT_CACHE
+        skills_tool_module.clear_skills_cache()
+        assert not skills_tool_module._DEVICE_STAMPS_TRUSTED
+        assert not skills_tool_module._NAME_STAT_CACHE
+
 
 class TestFrontmatterBlock:
     _piece = hst.sampled_from([
@@ -1322,88 +1427,80 @@ class TestFrontmatterBlock:
         assert skill_utils.may_declare_name(block, name) == skill_utils.may_declare_name(text, name)
 
 
-class TestSinglePassLookupWalk:
-    """The index walk records the directories it scans and the legacy ``<name>.md`` walk reuses them:
-    both must yield exactly what they yield on their own (order included)."""
+class TestLookupReadsTheTreeFresh:
+    """skill_view's lookup walks the tree for SKILL.md, reads declared names, then walks again for a
+    legacy ``<name>.md``. A change landing while the names are read must show in that second walk,
+    exactly as a fresh ``rglob`` would see it."""
 
     @staticmethod
-    def _tree(root: Path) -> None:
-        def skill(rel, declared=None):
-            d = root / rel
-            d.mkdir(parents=True, exist_ok=True)
-            (d / "SKILL.md").write_text(f"---\nname: {declared or d.name}\ndescription: d.\n---\nbody\n")
+    def _skill(root, rel):
+        d = root / rel
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "SKILL.md").write_text(f"---\nname: {d.name}\ndescription: d.\n---\nbody\n", encoding="utf-8")
 
-        skill("cat/target")
-        skill("cat/alias", "target")
-        skill("cat/outer")
-        skill("cat/outer/nested/target")                      # nested skill inside a skill
-        (root / "cat/outer/references").mkdir(parents=True)
-        (root / "cat/outer/references/target.md").write_text("package-owned\n")
-        skill("cat/outer/references/hidden")                  # support dir of a skill: pruned
-        (root / "cat/target.md").write_text("legacy flat\n")
-        (root / "cat/TARGET.md").write_text("case variant\n")
-        (root / "deep/a/b").mkdir(parents=True)
-        (root / "deep/a/b/target.md").write_text("deep legacy\n")
-        (root / ".git/sub").mkdir(parents=True)
-        (root / ".git/sub/target.md").write_text("vcs\n")     # excluded for the index, walked by rglob
-        skill("node_modules/pkg/target")
-        (root / "scripts").mkdir()
-        (root / "scripts/target.md").write_text("root-level support name, no SKILL.md above\n")
-        (root / "dir-named-skill/SKILL.md").mkdir(parents=True)  # a SKILL.md that is a directory
-        (root / "dir-named-skill/target.md").write_text("x\n")
-        (root / "target.md").write_text("root legacy\n")
-        external = root.parent / f"{root.name}-external"
-        skill_dir = external / "linked-skill"
-        skill_dir.mkdir(parents=True)
-        (skill_dir / "SKILL.md").write_text("---\nname: target\ndescription: d.\n---\nbody\n")
-        (external / "target.md").write_text("behind a dir symlink\n")
-        links = [
-            (root / "linked", external, True),                 # symlinked category
-            (root / "cat/loop", root / "cat", True),           # cycle back up
-            (root / "dangling", root / "missing", True),       # broken dir link
-            (root / "cat/linked-md.md", root / "target.md", False),
-        ]
+    def _tree(self, root):
+        self._skill(root, "aaa/first")  # the first declared name read: the change lands here
+        (root / "cat").mkdir(parents=True)
+        (root / "cat/target.md").write_text("flat\n", encoding="utf-8")
+        (root / "deep/a").mkdir(parents=True)
+        (root / "deep/a/target.md").write_text("deep\n", encoding="utf-8")
+        self._skill(root, "pkg")
+        (root / "pkg/sub").mkdir()
+        (root / "pkg/sub/target.md").write_text("owned by pkg until its SKILL.md goes\n", encoding="utf-8")
+
+    @staticmethod
+    def _link(link, target):
         try:
-            for link, target, is_dir in links:
-                link.symlink_to(target, target_is_directory=is_dir)
-            (root / "deep/a/target.md").symlink_to(root / "nowhere.md")  # dangling legacy match
+            link.symlink_to(target, target_is_directory=True)
         except (OSError, NotImplementedError) as exc:
             pytest.skip(f"symlinks unavailable in test environment: {exc}")
 
-    @pytest.mark.parametrize("filename", ["target.md", "TARGET.md", "missing.md", ".target.md", "tar*.md"])
-    def test_recorded_walks_match_independent_walks(self, tmp_path, filename):
-        from agent.skill_utils import iter_skill_index_files
+    def _category_becomes_symlink(self, root):
+        shutil.copytree(root / "deep", root.parent / "deep-copy")
+        shutil.rmtree(root / "deep")
+        self._link(root / "deep", root.parent / "deep-copy")
+
+    def _symlink_retargeted(self, root):
+        (root / "linked").unlink()
+        self._link(root / "linked", root.parent / "ext2")
+
+    @pytest.mark.parametrize("change, expected", [
+        ("delete_flat", ["deep/a/target.md"]),
+        ("new_category", ["cat/target.md", "deep/a/target.md", "newcat/target.md"]),
+        ("rename_category", ["cat/target.md", "moved/a/target.md"]),
+        ("remove_skill_md", ["cat/target.md", "deep/a/target.md", "pkg/sub/target.md"]),
+        ("category_becomes_symlink", ["cat/target.md"]),  # rglob never descends a symlink
+        ("symlink_retargeted", ["cat/target.md", "deep/a/target.md"]),
+    ])
+    def test_change_during_name_reads_is_seen_by_the_legacy_walk(self, tmp_path, monkeypatch, change, expected):
+        from tools import skills_tool_plugin
         root = tmp_path / "skills"
         self._tree(root)
-        listings: dict = {}
-        recorded = list(iter_skill_index_files(root, "SKILL.md", listings=listings))
-        assert listings  # the index walk recorded its scans
-        assert recorded == list(iter_skill_index_files(root, "SKILL.md"))
-        reused = list(skills_tool_module._iter_legacy_flat_md(root, filename, listings))
-        assert reused == list(skills_tool_module._iter_legacy_flat_md(root, filename))
+        if change == "symlink_retargeted":
+            (tmp_path / "ext1").mkdir()
+            (tmp_path / "ext2").mkdir()
+            (tmp_path / "ext2/target.md").write_text("behind the new link\n", encoding="utf-8")
+            self._link(root / "linked", tmp_path / "ext1")
+        changes = {
+            "delete_flat": lambda: (root / "cat/target.md").unlink(),
+            "new_category": lambda: ((root / "newcat").mkdir(),
+                                     (root / "newcat/target.md").write_text("new\n", encoding="utf-8")),
+            "rename_category": lambda: (root / "deep").rename(root / "moved"),
+            "remove_skill_md": lambda: (root / "pkg/SKILL.md").unlink(),
+            "category_becomes_symlink": lambda: self._category_becomes_symlink(root),
+            "symlink_retargeted": lambda: self._symlink_retargeted(root),
+        }
+        real = skills_tool_plugin._read_skill_text
+        fired: list[bool] = []
 
-    def test_lookup_candidates_match_the_unrecorded_walks(self, tmp_path, monkeypatch):
-        """The full candidate list (order, dedupe, package-owned and support filtering) is the one
-        the two independent walks produce."""
-        from agent import skill_utils
-        root = tmp_path / "skills"
-        self._tree(root)
-        combined = skills_tool_module._collect_skill_candidates("target", None, [root])
-        real_index, real_legacy = skill_utils.iter_skill_index_files, skills_tool_module._iter_legacy_flat_md
-        monkeypatch.setattr(skill_utils, "iter_skill_index_files",
-                            lambda d, *f, listings=None, **k: real_index(d, *f, **k))
-        monkeypatch.setattr(skills_tool_module, "_iter_legacy_flat_md",
-                            lambda d, f, listings=None: real_legacy(d, f))
-        independent = skills_tool_module._collect_skill_candidates("target", None, [root])
-        assert combined == independent
-        assert len(combined) >= 4
+        def reader(path):
+            if not fired:
+                fired.append(True)
+                changes[change]()
+            return real(path)
 
-    def test_transient_scandir_failure_is_retried_by_legacy_walk(self, tmp_path):
-        root = tmp_path / "skills"
-        target = root / "cat" / "sub" / "target.md"
-        target.parent.mkdir(parents=True)
-        target.write_text("flat\n", encoding="utf-8")
-        # A recorded None means the first walk hit a transient OSError; the legacy walk must retry.
-        listings = {str(root / "cat"): None}
-        found = list(skills_tool_module._iter_legacy_flat_md(root, "target.md", listings))
-        assert found == [target]
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", reader)
+        candidates = skills_tool_module._collect_skill_candidates("target", None, [root])
+        assert fired
+        legacy = sorted(Path(md).relative_to(root).as_posix() for skill_dir, md in candidates if skill_dir is None)
+        assert legacy == expected

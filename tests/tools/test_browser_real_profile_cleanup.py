@@ -208,20 +208,20 @@ class TestCopiesAreDeletedOnlyWhenUnwanted:
         for name in ("chrome@Default", "chrome@Profile 2"):
             (env.store / name / "Default").mkdir(parents=True)
             (env.store / name / "Default" / "site-data").write_text("x")
-        real_rename, real_touch = os.rename, Path.touch
+        real_rename, real_write = os.rename, Path.write_text
 
         def rename(src, dst):
             if "chrome@Default" in str(src):
                 raise PermissionError("in use")
             real_rename(src, dst)
 
-        def touch(path, *a, **k):
+        def write_text(path, *a, **k):
             if path.name == bc._SNAPSHOT_PARTIAL_MARKER:
                 raise PermissionError("read-only")
-            real_touch(path, *a, **k)
+            return real_write(path, *a, **k)
 
         monkeypatch.setattr(bc.os, "rename", rename)
-        monkeypatch.setattr(Path, "touch", touch)
+        monkeypatch.setattr(Path, "write_text", write_text)
         assert bc.cleanup_real_profile_snapshots()
         assert [p.parent.parent.name for p in env.store.glob("*/Default/site-data")] == ["chrome@Default"]
 
@@ -246,6 +246,62 @@ class TestCopiesAreDeletedOnlyWhenUnwanted:
         assert (copy / "Default" / "Preferences").exists()
         assert not (copy / "Default" / "Cookies").exists() and not (copy / "Default" / "Login Data").exists()
         assert bc._snapshot_source(str(copy)) is None
+
+    @pytest.mark.parametrize("held", [("Preferences",), ("Preferences", ".hermes-snapshot-complete")])
+    def test_a_copy_an_older_version_rebuilt_after_a_cut_short_deletion_is_whole(self, env, bc, monkeypatch, held):
+        copy, real_unlink = env.store / "chrome", os.unlink
+        (copy / "Default").mkdir(parents=True)
+        (copy / "Default" / "Preferences").write_text("{}")
+        done = copy / bc._SNAPSHOT_DONE_MARKER
+        done.write_text("Default")
+        os.utime(done, ns=(10**9, 10**9))
+
+        def in_use(*_a):
+            raise PermissionError("in use")
+
+        def unlink(path, *a, **k):
+            if os.path.basename(path) in held:
+                raise PermissionError("in use")
+            return real_unlink(path, *a, **k)
+
+        with monkeypatch.context() as windows:
+            windows.setattr(bc.os, "rename", in_use)
+            windows.setattr(bc.os, "unlink", unlink)
+            bc.delete_real_profile_snapshot(str(copy), lambda: True)
+        assert bc._snapshot_source(str(copy)) is None
+        done.write_text("Default")  # the older version, which leaves the partial marker alone
+        (copy / "Default" / "site-data").write_text("kept")
+        env.choose(real_profile_pin="Default")
+        assert env.rp.real_profile_cdp()[1] is None
+        assert (copy / "Default" / "site-data").exists() and env.launches == [str(copy)]
+
+    def test_a_rebuild_over_a_file_still_held_is_not_marked_complete(self, env, bc, monkeypatch):
+        env.choose(real_profile_pin="Default")
+        copy = env.store / "chrome@Default"
+        (copy / "Default").mkdir(parents=True)
+        (copy / "Default" / "Preferences").write_text("stale")
+        with monkeypatch.context() as windows:
+            windows.setattr(bc.shutil, "rmtree", lambda *_a, **_k: None)
+            url, err = env.rp.real_profile_cdp()
+        assert url is None and "in use" in err and bc._snapshot_source(str(copy)) is None
+        assert env.rp.real_profile_cdp()[1] is None
+        assert (copy / "Default" / "Preferences").read_text() == "{}"
+
+    @pytest.mark.parametrize("movable", [True, False])
+    def test_a_windows_junction_is_a_link_too(self, env, bc, monkeypatch, movable):
+        """Simulated: is_dir() is true, is_symlink() is false, and rmdir() removes the junction alone."""
+        copy = env.store / "chrome@Default"
+        inner = copy / "inner"
+        inner.mkdir(parents=True)
+        removed = []
+        monkeypatch.setattr("pm.filesystem.is_junction", lambda path: path in (copy, inner))
+        monkeypatch.setattr(Path, "rmdir", lambda path: removed.append(path))
+        monkeypatch.setattr(bc.shutil, "rmtree", lambda path, **_k: pytest.fail(f"followed {path}"))
+        if movable:
+            assert bc.delete_real_profile_snapshot(str(copy), lambda: True)
+        else:
+            bc._delete_in_place(str(copy))
+        assert removed == [copy if movable else inner]
 
     def test_a_linked_copy_loses_only_its_link(self, env, tmp_path):
         elsewhere = tmp_path / "elsewhere"

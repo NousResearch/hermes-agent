@@ -79,7 +79,8 @@ def without_thinking(messages: list[Any], rejected: set[str]) -> list[Any]:
 
 def _wire_key(message: Any) -> str:
     """What the wire carries of ``message`` before any thinking: thinking is not part of the prefix, and
-    cache markers move freely."""
+    cache markers move freely. Nor is a message's ``name``: the Messages API has no field for it (a tool
+    result is its ``tool_use_id`` and content), and a history read back from the session store has none."""
     if not isinstance(message, dict):
         return repr(message)
     content = message.get("content")
@@ -92,7 +93,7 @@ def _wire_key(message: Any) -> str:
         get = function.get if isinstance(function, dict) else lambda key: getattr(function, key, None)
         calls.append([call.get("id") if isinstance(call, dict) else getattr(call, "id", None),
                       get("name"), get("arguments")])
-    wire = [message.get("role"), content, calls, message.get("tool_call_id"), message.get("name")]
+    wire = [message.get("role"), content, calls, message.get("tool_call_id")]
     return hashlib.sha256(json.dumps(wire, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 

@@ -68,7 +68,7 @@ class _PreservedThinkingAPI:
                                usage=SimpleNamespace(input_tokens=10, output_tokens=5))
 
 
-def _moa_agent(monkeypatch, tmp_path, api):
+def _moa_agent(monkeypatch, tmp_path, api, **session):
     from agent.auxiliary_client import _AnthropicCompletionsAdapter
     from run_agent import AIAgent
 
@@ -90,7 +90,7 @@ def _moa_agent(monkeypatch, tmp_path, api):
     monkeypatch.setattr("agent.auxiliary_client._aux_progress_active", lambda: False)
     agent = AIAgent(api_key="moa-virtual-provider", base_url="http://127.0.0.1/v1", model="review", provider="moa",
                     quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["file"],
-                    max_iterations=4)
+                    max_iterations=4, **session)
     agent._disable_streaming = True
     return agent
 
@@ -139,6 +139,49 @@ moa:
         assert not any(t in json.dumps(m["content"]) for m in request["messages"] if m["role"] == "assistant"
                        for t in THOUGHTS if not any(b.get("type") == "thinking" for b in m["content"]
                                                     if isinstance(m["content"], list)))
+
+
+def test_signed_thinking_replays_on_a_turn_whose_history_was_reloaded(monkeypatch, tmp_path):
+    """The gateway keeps the agent (and its aggregator wire) but reads each turn's history back from the
+    session store. A reloaded tool result has no ``name``, which the Messages API never carries: the
+    aggregator's transcript did not change, so its thinking still replays."""
+    from hermes_state import SessionDB
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("""
+moa:
+  default_preset: review
+  presets:
+    review:
+      reference_models:
+        - provider: openai-codex
+          model: gpt-6-astra
+      aggregator:
+        provider: anthropic
+        model: claude-fable-5-2
+        reasoning_effort: high
+""".strip(), encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    note = tmp_path / "note.txt"
+    note.write_text("hello\n", encoding="utf-8")
+    api = _PreservedThinkingAPI([
+        (THOUGHTS[0], [{"type": "text", "text": "Reading it."},
+                       {"type": "tool_use", "id": "toolu_1", "name": "read_file", "input": {"path": str(note)}}]),
+        (THOUGHTS[1], [{"type": "text", "text": "hello"}]),
+        (THOUGHTS[2], [{"type": "text", "text": "still hello"}]),
+    ])
+    db = SessionDB(tmp_path / "state.db")
+
+    agent = _moa_agent(monkeypatch, tmp_path, api, session_db=db, session_id="s")
+    first = agent.run_conversation(f"What does {note} say?")
+    reloaded = db.get_messages_as_conversation("s")
+    assert [m.get("name") for m in reloaded if m.get("role") == "tool"] == [None]  # the store keeps tool_name only
+    second = agent.run_conversation("And now?", conversation_history=reloaded)
+
+    assert [first["final_response"], second["final_response"]] == ["hello", "still hello"]
+    assert api.rejected == 0
+    assert api.replayed == [0, 1, 2]  # the tool step got one block back, the next turn both
 
 
 def test_a_fanout_that_runs_again_under_the_same_key_brings_its_new_advice(monkeypatch, tmp_path):

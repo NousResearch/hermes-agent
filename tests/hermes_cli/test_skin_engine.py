@@ -182,3 +182,65 @@ class TestCliBrandingHelpers:
         overrides = get_prompt_toolkit_style_overrides()
         assert overrides["status-bar"] == f"bg:{skin.get_color('status_bar_bg')} {skin.get_color('banner_text')}"
         assert overrides["voice-status"] == f"bg:{skin.get_color('voice_status_bg')} {skin.get_color('ui_label')}"
+
+
+class TestColorSpecNormalization:
+    """A skin may write colors in several syntaxes; the Python side translates them.
+
+    The ink TUI understands ``ansi256(N)`` natively while Rich and prompt_toolkit
+    do not, so the translation happens on the Python side of the skin engine.
+    """
+
+    @staticmethod
+    def _skin(**colors):
+        from hermes_cli.skin_engine import SkinConfig
+        return SkinConfig(name="spec-test", colors=colors)
+
+    def test_ansi256_index_survives_as_rich_color_number(self):
+        skin = self._skin(banner_border="ansi256(249)")
+        # Rich's color(N) keeps the exact 8-bit index, unlike a hex round-trip.
+        assert skin.get_color("banner_border") == "color(249)"
+        assert skin.get_color_hex("banner_border") == "#B2B2B2"
+
+    def test_ansi256_border_style_renders_in_rich(self):
+        import io
+
+        from rich.console import Console
+        from rich.panel import Panel
+
+        skin = self._skin(banner_border="ansi256(249)")
+        console = Console(file=io.StringIO(), force_terminal=True, color_system="standard")
+        console.print(Panel("hello", border_style=skin.get_color("banner_border")))
+        assert "hello" in console.file.getvalue()
+
+    def test_rgb_and_named_colors_are_accepted(self):
+        from rich.color import Color
+
+        skin = self._skin(a="rgb(18,52,86)", b="ansi:cyan", c="hot_pink")
+        assert skin.get_color("a") == "rgb(18,52,86)"
+        assert skin.get_color_hex("a") == "#123456"
+        assert skin.get_color_hex("b") == "#008080"
+        triplet = Color.parse("hot_pink").get_truecolor()
+        assert skin.get_color_hex("c") == f"#{triplet.red:02X}{triplet.green:02X}{triplet.blue:02X}"
+
+    def test_raw_colors_are_preserved_for_the_ink_tui(self):
+        # The TUI gateway ships skin.colors verbatim; the ink client parses
+        # ansi256(N) itself, so the engine must not rewrite the stored value.
+        skin = self._skin(banner_border="ansi256(249)")
+        assert skin.colors["banner_border"] == "ansi256(249)"
+
+    def test_unparsable_color_falls_back_instead_of_raising(self):
+        skin = self._skin(banner_border="not-a-color")
+        assert skin.get_color("banner_border", "#CD7F32") == "#CD7F32"
+        assert skin.get_color_hex("banner_border", "#CD7F32") == "#CD7F32"
+
+    def test_prompt_toolkit_overrides_stay_parseable(self):
+        from prompt_toolkit.styles import Style
+
+        from hermes_cli import skin_engine
+
+        skin_engine._active_skin = self._skin(status_bar_bg="ansi256(234)", banner_text="ansi256(255)")
+        overrides = skin_engine.get_prompt_toolkit_style_overrides()
+        # prompt_toolkit cannot parse ansi256(...)/color(...), so the palette is hex.
+        assert overrides["status-bar"] == "bg:#1C1C1C #EEEEEE"
+        Style.from_dict(overrides)

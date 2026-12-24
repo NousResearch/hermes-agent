@@ -327,7 +327,7 @@ class _SkinAwareAnsi:
             try:
                 from hermes_cli.skin_engine import get_active_skin
                 self._cached = _hex_to_ansi(
-                    get_active_skin().get_color(self._skin_key, self._fallback_hex),
+                    get_active_skin().get_color_hex(self._skin_key, self._fallback_hex),
                     bold=self._bold,
                 )
             except Exception:

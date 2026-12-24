@@ -132,7 +132,7 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 
 import { useArchiveActions } from './archive-actions'
 import { noBranchText } from './branch-boundary'
-import { hydrateBranchAuthoritativeMessages, isMissingBranchTarget, resolveBranchCount, resolveBranchMessages, resolveDirectCanonicalBranch, resolveForkSeed, resolveThroughRowId } from './branch-canonical'
+import { hydrateBranchAuthoritativeMessages, isMissingBranchTarget, patchForkTileIfSeeded, resolveBranchCount, resolveBranchMessages, resolveDirectCanonicalBranch, resolveForkSeed, resolveThroughRowId } from './branch-canonical'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
@@ -2619,7 +2619,7 @@ export function useSessionActions({
             ownerRoute,
             workspaceMode: 'sessions'
           })
-          patchSessionTile(routedSessionId, { runtimeId: branched.session_id })
+          patchForkTileIfSeeded(patchSessionTile, routedSessionId, branched.session_id, throughMessageId, forkSeed)
           revealTreePane(`session-tile:${routedSessionId}`)
         }
 
@@ -2721,7 +2721,8 @@ export function useSessionActions({
           ? owner
           : await resolveSessionProfile(storedSessionId)
 
-      const { directThroughRowId, localBranch } = resolveDirectCanonicalBranch(ownerRoute, messages, messageId, historyRowId)
+      const parentState = sessionStateByRuntimeIdRef.current.get(runtimeId)
+      const { directThroughRowId, localBranch } = resolveDirectCanonicalBranch(ownerRoute, messages, messageId, historyRowId, storedSessionId !== null && selectedStoredSessionIdRef.current === storedSessionId, Boolean(parentState?.busy || parentState?.awaitingResponse))
       const hydratedBranch = await hydrateBranchAuthoritativeMessages(messageId, storedSessionId, directThroughRowId, ownerRoute ?? profile)
       authoritativeMessages = hydratedBranch.authoritativeMessages
       readError = hydratedBranch.readError
@@ -2755,7 +2756,7 @@ export function useSessionActions({
         directThroughRowId
       )
     },
-    [copy, forkBranch]
+    [copy, forkBranch, selectedStoredSessionIdRef, sessionStateByRuntimeIdRef]
   )
 
   // Branch the open chat — optionally from a specific message — off its live transcript.

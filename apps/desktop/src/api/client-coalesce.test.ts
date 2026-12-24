@@ -50,91 +50,22 @@ describe('hermesApi in-flight GET coalescing', () => {
 
     expect(api).toHaveBeenCalledTimes(5)
   })
-})
 
-describe('HermesGateway profiles.list burst coalescing', () => {
-  it('shares concurrent and <= 1 s settled profiles.list calls, and clears on profiles mutation or expiry', async () => {
-    vi.useFakeTimers()
+  it('fetches fresh profiles.list after a cli.exec argv profile edit (no settled-response cache)', async () => {
     const gw = new HermesGateway()
-    const first = Promise.withResolvers<{ profiles: Array<{ name: string }> }>()
     const dispatch = vi
       .spyOn(gw as unknown as { dispatchRequest: (...args: unknown[]) => Promise<unknown> }, 'dispatchRequest')
-      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ profiles: [{ description: 'old', name: 'bot' }] })
       .mockResolvedValueOnce({ ok: true })
-      .mockResolvedValueOnce({ profiles: [{ name: 'after' }] })
+      .mockResolvedValueOnce({ profiles: [{ description: 'new', name: 'bot' }] })
 
-    const a = gw.request('profiles.list', { include_sessions: false })
-    const b = gw.request('profiles.list', { include_sessions: false })
-    expect(dispatch).toHaveBeenCalledTimes(1)
-    first.resolve({ profiles: [{ name: 'default' }] })
-    expect(await Promise.all([a, b])).toEqual([{ profiles: [{ name: 'default' }] }, { profiles: [{ name: 'default' }] }])
-
-    // Within 1 s, a follow-up identical call reuses the settled response.
-    vi.advanceTimersByTime(600)
-    expect(await gw.request('profiles.list', { include_sessions: false })).toEqual({ profiles: [{ name: 'default' }] })
-    expect(dispatch).toHaveBeenCalledTimes(1)
-
-    // A mutating profiles.* RPC invalidates the cache immediately.
-    await gw.request('profiles.update', { name: 'default' })
-    expect(await gw.request('profiles.list', { include_sessions: false })).toEqual({ profiles: [{ name: 'after' }] })
-    expect(dispatch).toHaveBeenCalledTimes(3)
-    vi.useRealTimers()
-  })
-
-  it('drops in-flight and overlapping profiles.list on mutation settle, sessions.changed, and invalidateAllProfilesListCaches', async () => {
-    vi.useFakeTimers()
-    const { invalidateAllProfilesListCaches } = await import('./client')
-    const handlers: Array<(event: { type: string }) => void> = []
-    const origOnEvent = HermesGateway.prototype.onEvent
-    const onEventSpy = vi.spyOn(HermesGateway.prototype, 'onEvent').mockImplementation(function (
-      this: HermesGateway,
-      handler
-    ) {
-      handlers.push(handler as (event: { type: string }) => void)
-
-      return origOnEvent.call(this, handler)
+    expect(await gw.request('profiles.list', { include_sessions: false })).toEqual({
+      profiles: [{ description: 'old', name: 'bot' }]
     })
-    const gw = new HermesGateway()
-    onEventSpy.mockRestore()
-    const mutation = Promise.withResolvers<{ ok: boolean }>()
-    const overlapRead = Promise.withResolvers<{ profiles: Array<{ name: string }> }>()
-    const freshRead = Promise.withResolvers<{ profiles: Array<{ name: string }> }>()
-    const dispatch = vi
-      .spyOn(gw as unknown as { dispatchRequest: (...args: unknown[]) => Promise<unknown> }, 'dispatchRequest')
-      .mockReturnValueOnce(mutation.promise)
-      .mockReturnValueOnce(overlapRead.promise)
-      .mockReturnValueOnce(freshRead.promise)
-
-    // 1. Start a profiles mutation; while it is in flight, a poll starts and settles with old data.
-    const mutP = gw.request('profiles.configure', { name: 'bot' })
-    const oldP = gw.request('profiles.list', { include_sessions: false })
-    overlapRead.resolve({ profiles: [{ name: 'old' }] })
-    expect(await oldP).toEqual({ profiles: [{ name: 'old' }] })
-
-    // 2. Mutation settles -> cache must be cleared so the next refresh does NOT return 'old'.
-    mutation.resolve({ ok: true })
-    await mutP
-    const nextP = gw.request('profiles.list', { include_sessions: false })
+    await gw.request('cli.exec', { argv: ['profile', 'describe', 'bot', '--text', 'new'] })
+    expect(await gw.request('profiles.list', { include_sessions: false })).toEqual({
+      profiles: [{ description: 'new', name: 'bot' }]
+    })
     expect(dispatch).toHaveBeenCalledTimes(3)
-    freshRead.resolve({ profiles: [{ name: 'new' }] })
-    expect(await nextP).toEqual({ profiles: [{ name: 'new' }] })
-
-    // 3. HTTP-side invalidateAllProfilesListCaches clears the settled entry.
-    invalidateAllProfilesListCaches()
-    const afterHttp = Promise.withResolvers<{ profiles: Array<{ name: string }> }>()
-    dispatch.mockReturnValueOnce(afterHttp.promise)
-    const p4 = gw.request('profiles.list', { include_sessions: true })
-    expect(dispatch).toHaveBeenCalledTimes(4)
-
-    // 4. sessions.changed evicts pending include_sessions: true read so its late response isn't reused.
-    for (const fn of handlers) {
-      fn({ type: 'sessions.changed' })
-    }
-    afterHttp.resolve({ profiles: [{ name: 'stale-sess' }] })
-    await p4
-    dispatch.mockResolvedValueOnce({ profiles: [{ name: 'fresh-sess' }] })
-    expect(await gw.request('profiles.list', { include_sessions: true })).toEqual({ profiles: [{ name: 'fresh-sess' }] })
-    expect(dispatch).toHaveBeenCalledTimes(5)
-    vi.useRealTimers()
   })
 })

@@ -42,12 +42,6 @@ import {
   requestFreshSession
 } from '@/store/profile'
 import { projectForCwd } from '@/store/project-cwd-match'
-import {
-  coalescedProjectsRpc,
-  invalidateProjectsRpcCoalesce,
-  invalidateProjectsRpcForConnection,
-  projectsRpcOwnerKey
-} from '@/store/project-rpc-coalesce'
 import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
@@ -398,15 +392,10 @@ export async function refreshProjects(): Promise<void> {
   try {
     context = await activeProjectsContext()
 
-    const gateway = context.gateway
-    const listParams = projectParams({}, context.profile)
-    const payload = await coalescedProjectsRpc<ProjectsPayload>(
-      projectsRpcOwnerKey(context.connectionId, context.profile),
+    const payload = await gatewayRequestOn<ProjectsPayload>(
+      context.gateway,
       'projects.list',
-      listParams,
-      () => gatewayRequestOn<ProjectsPayload>(gateway, 'projects.list', listParams),
-      0,
-      gateway
+      projectParams({}, context.profile)
     )
 
     if (generation !== projectsRefreshGeneration || !stillOnProjectsContext(context)) {
@@ -577,17 +566,8 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
     let res: ProjectTreePayload
     let fetchStartedAt = nextDeltaFenceTick()
 
-    const treeOwnerKey = projectsRpcOwnerKey(context.connectionId, profile)
-
     try {
-      res = await coalescedProjectsRpc<ProjectTreePayload>(
-        treeOwnerKey,
-        'projects.tree',
-        requestParams,
-        () => gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams),
-        0,
-        gateway
-      )
+      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     } catch (error) {
       // A remote source switch can leave the first read RPC on a newly-opened
       // socket without a response even though the gateway remains healthy.
@@ -598,7 +578,6 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
       }
 
       fetchStartedAt = nextDeltaFenceTick()
-      invalidateProjectsRpcCoalesce(treeOwnerKey)
       res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     }
 
@@ -1266,19 +1245,12 @@ interface ProjectsSnapshot {
   connectionId: null | string
 }
 
-const snapshotProjects = (): ProjectsSnapshot => {
-  // Every local optimistic project mutation snapshots before mutating `$projects`.
-  // Clear cached project reads immediately so the reactive Portal sync effect
-  // cannot replay a pre-edit payload while the write is in flight.
-  invalidateProjectsRpcForConnection(projectTreeConnectionId)
-
-  return {
-    projects: $projects.get(),
-    tree: $projectTree.get(),
-    active: $activeProjectId.get(),
-    connectionId: projectTreeConnectionId
-  }
-}
+const snapshotProjects = (): ProjectsSnapshot => ({
+  projects: $projects.get(),
+  tree: $projectTree.get(),
+  active: $activeProjectId.get(),
+  connectionId: projectTreeConnectionId
+})
 
 const restoreProjects = ({ projects, tree, active, connectionId }: ProjectsSnapshot): void => {
   projectTreeConnectionId = connectionId
@@ -1294,8 +1266,6 @@ async function persistOrRollback(snap: ProjectsSnapshot, write: () => Promise<vo
   } catch (err) {
     restoreProjects(snap)
     throw err
-  } finally {
-    invalidateProjectsRpcForConnection(snap.connectionId)
   }
 }
 
@@ -1334,7 +1304,6 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectI
     // All profiles filters the sidebar, not the owner of a new project.
     // Capture the live route so reconnecting cannot retarget the write.
     context = await activeProjectsContext(writableProjectProfile())
-    invalidateProjectsRpcForConnection(context.connectionId)
 
     res = await gatewayRequestOn<{ project: ProjectInfo | null }>(
       context.gateway,
@@ -1415,7 +1384,6 @@ export async function createProject(input: CreateProjectInput): Promise<ProjectI
     setSidebarAgentsGrouped(true)
   }
 
-  invalidateProjectsRpcForConnection(context.connectionId)
   reconcileProjects()
 
   return created

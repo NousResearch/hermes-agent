@@ -8,14 +8,7 @@ import type {
   ProfilesResponse
 } from '@/types/hermes'
 
-import {
-  $apiRequestScope,
-  capabilityScoped,
-  hermesApi,
-  invalidateAllProfilesListCaches,
-  type ProfileScope,
-  STARTUP_REQUEST_TIMEOUT_MS
-} from './client'
+import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
   return hermesApi<ProfilesResponse>({
@@ -45,15 +38,13 @@ export function createProfile(
   body: ProfileCreatePayload,
   scope?: ProfileScope
 ): Promise<{ name: string; ok: boolean; path: string; soul_set?: boolean }> {
-  invalidateAllProfilesListCaches()
-
   return hermesApi<{ name: string; ok: boolean; path: string; soul_set?: boolean }>({
     ...(scope === undefined ? {} : capabilityScoped(scope)),
     path: '/api/profiles',
     method: 'POST',
     body,
     timeoutMs: PROFILE_CREATE_TIMEOUT_MS
-  }).finally(invalidateAllProfilesListCaches)
+  })
 }
 
 // Explicit (connection, profile) pin for a profile that lives on a gateway
@@ -80,13 +71,12 @@ export async function renameProfile(
 ): Promise<{ name: string; ok: boolean; path: string }> {
   const owner = deviceAgent(name, scope)
   const transfer = transferOwner(owner)
-  invalidateAllProfilesListCaches()
   const renamed = await hermesApi<{ name: string; ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(name)}`,
     method: 'PATCH',
     body: { new_name: newName }
-  }).finally(invalidateAllProfilesListCaches)
+  })
 
   if (renamed.ok) {
     updateTransferOwner(transfer, renamed.name || newName)
@@ -110,12 +100,11 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
 
   const owner = deviceAgent(normalized, scope)
   const transfer = transferOwner(owner)
-  invalidateAllProfilesListCaches()
   const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),
     path: `/api/profiles/${encodeURIComponent(normalized)}`,
     method: 'DELETE'
-  }).finally(invalidateAllProfilesListCaches)
+  })
 
   if (deleted.ok) {
     updateTransferOwner(transfer)

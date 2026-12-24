@@ -89,14 +89,8 @@ import {
   visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
-import {
-  coalescedProjectsRpc,
-  invalidateProjectsRpcForConnection,
-  projectsRpcOwnerKey
-} from '@/store/project-rpc-coalesce'
 import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
-import { clearHiddenSubagentDeltaCache } from '@/store/session-delta-patch'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -335,8 +329,6 @@ export function patchLoadedSessionProjectId(
     projectId,
     sessionId
   })
-  invalidateProjectsRpcForConnection(owner.connectionId)
-  clearHiddenSubagentDeltaCache()
 
   const current = $sessions.get()
   let changed = false
@@ -1000,10 +992,7 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
 
 /** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.
  *  Deduplicates concurrent requests per agent and degrades quietly when offline or on older backends. */
-export function syncPortalAgentProjects(
-  owner: AgentSidebarOwner,
-  options?: { rpcCoalesceMs?: number }
-): Promise<void> {
+export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {
   if (!isPortalOwnerRegistered(owner)) {
     return Promise.resolve()
   }
@@ -1031,37 +1020,20 @@ export function syncPortalAgentProjects(
     const treeMembershipEpoch = captureMembershipWriteEpoch()
     const treeCarryClock = portalCarryClock()
 
-    const rpcOwner = projectsRpcOwnerKey(owner.connectionId, owner.profile)
-    const listParams = { profile: owner.profile }
-    const coalesceMs = options?.rpcCoalesceMs ?? 0
     const [listResult, treeResult] = await Promise.allSettled([
-      coalescedProjectsRpc<{ projects?: BackendProjectRecord[] }>(
-        rpcOwner,
+      requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
+        owner.connectionId,
+        owner.profile,
         'projects.list',
-        listParams,
-        () =>
-          requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
-            owner.connectionId,
-            owner.profile,
-            'projects.list',
-            listParams,
-            SYNC_TIMEOUT_MS
-          ),
-        coalesceMs
+        { profile: owner.profile },
+        SYNC_TIMEOUT_MS
       ),
-      coalescedProjectsRpc<{ projects?: SidebarProjectTree[] }>(
-        rpcOwner,
+      requestGatewayForAgent<{ projects?: SidebarProjectTree[] }>(
+        owner.connectionId,
+        owner.profile,
         'projects.tree',
         treeParams,
-        () =>
-          requestGatewayForAgent<{ projects?: SidebarProjectTree[] }>(
-            owner.connectionId,
-            owner.profile,
-            'projects.tree',
-            treeParams,
-            TREE_SYNC_TIMEOUT_MS
-          ),
-        coalesceMs
+        TREE_SYNC_TIMEOUT_MS
       )
     ])
 
@@ -1196,8 +1168,6 @@ export async function createPortalProjectSynced(
   const folder = options.folder?.trim() || null
   const agents = [...new Set((options.agents ?? []).map(agent => agent.trim()).filter(Boolean))]
 
-  invalidateProjectsRpcForConnection(owner.connectionId)
-
   try {
     const res = await requestGatewayForAgent<{ project?: BackendProjectRecord | null }>(
       owner.connectionId,
@@ -1274,8 +1244,6 @@ export async function createPortalProjectSynced(
 
       return null
     }
-  } finally {
-    invalidateProjectsRpcForConnection(owner.connectionId)
   }
 
   return createPortalProject(owner, name, options.moveSessionId, folder)
@@ -1322,7 +1290,6 @@ export function deletePortalProjectSynced(
   }
 
   const sharedAgents = project.agents ?? []
-  invalidateProjectsRpcForConnection(owner.connectionId)
 
   void requestGatewayForAgent(
     owner.connectionId,
@@ -1334,7 +1301,6 @@ export function deletePortalProjectSynced(
     { spawnPriority: 'foreground' }
   )
     .then(() => {
-      invalidateProjectsRpcForConnection(owner.connectionId)
       refreshActiveProjectStores(owner)
 
       if (sharedAgents.length > 1) {
@@ -1342,7 +1308,6 @@ export function deletePortalProjectSynced(
       }
     })
     .catch(err => {
-      invalidateProjectsRpcForConnection(owner.connectionId)
       notifyError(err, 'Could not delete project')
       void syncPortalAgentProjects(owner)
     })
@@ -1360,7 +1325,6 @@ export function renamePortalProjectSynced(
   }
 
   const sharedAgents = project.agents ?? []
-  invalidateProjectsRpcForConnection(owner.connectionId)
 
   void requestGatewayForAgent(
     owner.connectionId,
@@ -1372,7 +1336,6 @@ export function renamePortalProjectSynced(
     { spawnPriority: 'foreground' }
   )
     .then(() => {
-      invalidateProjectsRpcForConnection(owner.connectionId)
       refreshActiveProjectStores(owner)
 
       if (sharedAgents.length > 1) {
@@ -1380,7 +1343,6 @@ export function renamePortalProjectSynced(
       }
     })
     .catch(err => {
-      invalidateProjectsRpcForConnection(owner.connectionId)
       notifyError(err, 'Could not rename project')
       void syncPortalAgentProjects(owner)
     })

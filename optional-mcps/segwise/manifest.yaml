@@ -1,0 +1,44 @@
+manifest_version: 1
+
+name: segwise
+description: 'Segwise: ad analytics, saved reports, brand context, and static/video ad creation.'
+source: https://github.com/SegwiseHQ/segwise-mcp
+
+transport:
+  type: http
+  url: https://mcp.segwise.ai/mcp
+
+auth:
+  type: oauth
+
+suggest:
+  keywords:
+    - segwise
+  hosts:
+    - segwise.ai
+
+post_install: |
+  Requires a Segwise account with access to an eligible organization.
+  Analytics requires connected data; video features depend on organization
+  access. Run `hermes mcp login segwise` to sign in, review the requested
+  access, and restart your session so tools load.
+
+  Start by asking: "List the Segwise organizations I can access."
+  Choose an organization, then analyze creative performance, ROAS, or
+  fatigue; save dashboard reports; review brand-context changes; or plan
+  static and video ads using uploaded references. You can also edit and
+  export videos created in the same conversation.
+
+  The segwise:analytics:query OAuth grant covers analytics, report writes,
+  brand edits, and eligible creative generation. Save or update reports
+  only on explicit request and within the user's dashboard permissions.
+  Show brand proposals for review and obtain the user's explicit approval
+  before saving them. Demo workspaces are read-only.
+
+  Generation can spend organization tokens. Show the plan and full token
+  estimate, including any upfront storyboard charge, before obtaining the
+  user's approval for a render, edit, or export. Relay their actual reply;
+  never supply or replay a paid confirmation automatically. After an
+  interruption, retrieve the existing job or ask for status in the same
+  conversation. Campaign launches and budget changes are separate
+  dashboard actions. See the source documentation for the full workflow.

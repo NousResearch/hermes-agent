@@ -694,11 +694,12 @@ class Run:
     max_runtime_seconds: Optional[int]
     last_heartbeat_at: Optional[int]
     started_at: int
-    ended_at: Optional[int]
-    outcome: Optional[str]
-    summary: Optional[str]
-    metadata: Optional[dict]
-    error: Optional[str]
+    work_started_at: Optional[int] = None
+    ended_at: Optional[int] = None
+    outcome: Optional[str] = None
+    summary: Optional[str] = None
+    metadata: Optional[dict] = None
+    error: Optional[str] = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Run:
@@ -710,6 +711,7 @@ class Run:
                 )
             },
             **{col: _to_epoch(row[col]) for col in ("claim_expires", "last_heartbeat_at", "ended_at")},
+            work_started_at=_to_epoch(_row_get(row, "work_started_at")),
             id=int(row["id"]), started_at=_to_epoch(row["started_at"]) or 0,
             metadata=_json_or(_lossy_text(row["metadata"])),
         )
@@ -926,6 +928,9 @@ CREATE TABLE IF NOT EXISTS task_runs (
     -- worker_pid after the run ends so a worker that outlives its terminal transition can
     -- still be found and reaped; NULL = legacy row, never signalled.
     worker_started_at   INTEGER,
+    -- When the worker's real work began (``kanban_start_work`` or the first heartbeat after
+    -- claim). NULL = not timed against max_runtime_seconds.
+    work_started_at     INTEGER,
     max_runtime_seconds INTEGER,
     last_heartbeat_at   INTEGER,
     started_at          INTEGER NOT NULL,
@@ -2261,6 +2266,38 @@ def _extend_run_claim(conn: sqlite3.Connection, task_id: str, expires: int) -> O
     if run_id is not None:
         conn.execute("UPDATE task_runs SET claim_expires = ? WHERE id = ?", (expires, run_id))
     return run_id
+
+
+def start_work(
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    expected_run_id: Optional[int] = None,
+) -> bool:
+    """Stamp (or re-stamp) ``work_started_at = now`` on the active run, starting
+    (or restarting) the ``max_runtime_seconds`` clock. Returns False when the
+    task has no active run or it doesn't match ``expected_run_id``.
+
+    A worker calls this when its real work begins (e.g. its GPU job moves from
+    queued to running). Repeated calls reset the clock, so a worker that had to
+    wait behind another GPU job can call it again once it actually starts.
+    NULL ``work_started_at`` means the run is not timed against the cap until
+    work begins (or the first heartbeat stamps it as a backstop).
+    """
+    now = int(time.time())
+    with write_txn(conn):
+        run_id = _current_run_id(conn, task_id)
+        if run_id is None:
+            return False
+        if expected_run_id is not None and run_id != int(expected_run_id):
+            return False
+        conn.execute(
+            "UPDATE task_runs SET work_started_at = ? WHERE id = ?", (now, run_id),
+        )
+        _append_event(
+            conn, task_id, "work_started", {"run_id": run_id}, run_id=run_id,
+        )
+    return True
 
 
 def release_stale_claims(

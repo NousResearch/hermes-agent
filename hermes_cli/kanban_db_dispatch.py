@@ -582,6 +582,11 @@ def heartbeat_worker(
     Liveness signal orthogonal to the PID check: a worker whose forked child
     (train loop, crawl) is stuck can still have a live Python process.
     Returns False if the task is not running or its claim expired.
+
+    The first heartbeat after a claim also starts the runtime timer:
+    ``work_started_at`` is stamped to now when it is still NULL, so a run whose
+    worker never calls ``kanban_start_work`` is timed from its first heartbeat
+    instead of from claim/queue time.
     """
     now = int(time.time())
     with _kb.write_txn(conn):
@@ -600,6 +605,13 @@ def heartbeat_worker(
         )
         if run_id is not None:
             conn.execute("UPDATE task_runs SET last_heartbeat_at = ? WHERE id = ?", (now, run_id))
+            # First heartbeat after claim starts the max_runtime_seconds clock.
+            # COALESCE keeps an explicitly-stamped work_started_at (kanban_start_work)
+            # and only fills in NULL on the first heartbeat.
+            conn.execute(
+                "UPDATE task_runs SET work_started_at = COALESCE(work_started_at, ?) WHERE id = ?",
+                (now, run_id),
+            )
         _kb._append_event(
             conn, task_id, "heartbeat",
             {"note": note} if note else None,
@@ -615,6 +627,11 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
     task's source phase so the next tick re-spawns the same kind of worker —
     unless the circuit breaker already gave up, leaving it blocked. Host-local
     only (same reasoning as ``detect_crashed_workers``). ``signal_fn`` is a test hook.
+
+    Runtime is measured from ``work_started_at`` (when work actually began),
+    not from claim/queue time. A run whose ``work_started_at`` is NULL — the
+    worker never called ``kanban_start_work`` and hasn't heartbeated — is not
+    timed against the cap at all (claim/crash detection still applies).
     """
     timed_out: list[str] = []
     now = int(time.time())
@@ -622,12 +639,12 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
 
     rows = conn.execute(
         "SELECT t.id, t.worker_pid, t.worker_started_at, "
-        "       COALESCE(r.started_at, t.started_at) AS active_started_at, "
+        "       r.work_started_at AS active_started_at, "
         "       t.max_runtime_seconds, t.claim_lock "
         "FROM tasks t "
         "LEFT JOIN task_runs r ON r.id = t.current_run_id "
         "WHERE t.status = 'running' AND t.max_runtime_seconds IS NOT NULL "
-        "  AND COALESCE(r.started_at, t.started_at) IS NOT NULL "
+        "  AND r.work_started_at IS NOT NULL "
         "  AND t.worker_pid IS NOT NULL"
     ).fetchall()
     from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked, owner_reclaim_blocked_after_kill
@@ -637,8 +654,10 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
         lock = row["claim_lock"] or ""
         if not lock.startswith(host_prefix):
             continue
-        # Runtime is per attempt: ``tasks.started_at`` records the FIRST start,
-        # so retries must be measured from the active task_runs row.
+        # Runtime is per attempt and per work stretch: ``work_started_at`` is
+        # stamped when work begins (kanban_start_work or first heartbeat) and
+        # reset on each kanban_start_work call, so the cap compares the current
+        # work stretch, not time spent waiting in queue or on a parent handoff.
         elapsed = now - (_kb._to_epoch(row["active_started_at"]) or now)  # unreadable clock: never kill
         limit = int(row["max_runtime_seconds"])
         if elapsed < limit:

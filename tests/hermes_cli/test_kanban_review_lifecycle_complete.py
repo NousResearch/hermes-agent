@@ -405,7 +405,7 @@ def test_dispatcher_sweeps_survive_iso_text_timestamps(conn, monkeypatch) -> Non
         with kb.write_txn(conn):
             conn.execute("UPDATE tasks SET started_at = ?, last_heartbeat_at = ? WHERE id = ?",
                          (start, heartbeat, task_id))
-            conn.execute("UPDATE task_runs SET started_at = ? WHERE id = ?", (start, claimed.current_run_id))
+            conn.execute("UPDATE task_runs SET started_at = ?, work_started_at = ? WHERE id = ?", (start, start, claimed.current_run_id))
         return task_id
 
     garbled = running("garbled", start="not-a-timestamp", heartbeat="2020-01-01T00:00:00+00:00")
@@ -557,8 +557,8 @@ def test_crashed_and_timed_out_review_runs_retry_in_review_phase(
             (999_998, old, timed_out_id),
         )
         conn.execute(
-            "UPDATE task_runs SET worker_pid = ?, started_at = ? WHERE id = ?",
-            (999_998, old, timed_out_run.current_run_id),
+            "UPDATE task_runs SET worker_pid = ?, started_at = ?, work_started_at = ? WHERE id = ?",
+            (999_998, old, old, timed_out_run.current_run_id),
         )
     assert timed_out_id in kbd.enforce_max_runtime(conn, signal_fn=lambda *_: None)
     timed_out = kb.get_task(conn, timed_out_id)

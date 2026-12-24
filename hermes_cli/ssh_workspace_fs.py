@@ -598,6 +598,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         SHELL_RC_FILES,
     )
     from hermes_cli.home_data_layout import (
+        GATEWAY_CONNECTION_STORES,
         HERMES_PROTECTED_SUBPATHS,
         HOME_ENV_FILES,
         PROXY_TOKEN_FILE,
@@ -629,6 +630,7 @@ def _ssh_rename_payload(source: str, destination: str, remote_home: str) -> str:
         *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
         *SECRET_CACHE_STORES,
         PROXY_TOKEN_FILE,
+        *GATEWAY_CONNECTION_STORES,
     ]
     return json.dumps(
         {

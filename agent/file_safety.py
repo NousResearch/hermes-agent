@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_cli.home_data_layout import (
-    CREDENTIAL_STORE_DIRS, HERMES_PROTECTED_SUBPATHS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES)
+    CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES, HERMES_PROTECTED_SUBPATHS,
+    HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES)
 from hermes_platform.host.facts import os_family
 
 
@@ -308,7 +309,7 @@ def build_write_denied_paths(home: str) -> set[str]:
     hermes_files = (
         *HOME_ENV_FILES, ".anthropic_oauth.json",
         os.path.join("auth", "google_oauth.json"), *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
-        *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
+        *SECRET_CACHE_STORES, PROXY_TOKEN_FILE, *GATEWAY_CONNECTION_STORES,
     )
     paths = [
         *(os.path.join(home, *f) for f in home_files),
@@ -530,7 +531,7 @@ _CREDENTIAL_FILE_NAMES = (
     "auth.json", "auth.json.corrupt", "auth.lock", ".anthropic_oauth.json", *HOME_ENV_FILES,
     "webhook_subscriptions.json",
     os.path.join("auth", "google_oauth.json"), *SECRET_CACHE_STORES, PROXY_TOKEN_FILE,
-    *GOOGLE_WORKSPACE_CREDENTIAL_FILES,
+    *GOOGLE_WORKSPACE_CREDENTIAL_FILES, *GATEWAY_CONNECTION_STORES,
 )
 
 # Directory-prefix read denies under HERMES_HOME / <root>: (subdir, message for
@@ -636,7 +637,9 @@ def get_read_block_error(path: str) -> Optional[str]:
             "prompt injection. Use the skills_list or skill_view tools instead."
         )
     elif any(deny_key(resolved) in map(deny_key, _resolve_each(hd / name for hd in hermes_dirs))
-             for name in _CREDENTIAL_FILE_NAMES):
+             for name in _CREDENTIAL_FILE_NAMES) or (
+            GATEWAY_CONNECTION_STORE_RE.fullmatch(resolved.name.casefold())  # a kept ``.corrupt-<ms>`` copy
+            and deny_key(resolved.parent) in map(deny_key, hermes_dirs)):
         reason = (
             "is a Hermes credential store and cannot be read directly. Provider tools "
             "consume these credentials through internal channels." + _DID_SUFFIX

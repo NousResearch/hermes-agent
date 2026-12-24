@@ -54,7 +54,9 @@ const HERMES_CREDENTIAL_FILES = new Set([
   'cache/bws_cache.json',
   'cache/bws_cache.enc.json',
   'cache/op_cache.json',
-  'runtime/photon-sidecar.json'
+  'runtime/photon-sidecar.json',
+  'gateway-connections.json',
+  'gateway-connection-tokens.json'
 ])
 
 const HERMES_CREDENTIAL_DIRS = ['mcp-tokens', 'browser-profile', 'vault', 'webapp']
@@ -502,7 +504,9 @@ function credentialStoreRel(normalized: string, root: string): null | string {
 }
 
 function isCredentialStoreRel(rel: string): boolean {
-  return HERMES_CREDENTIAL_FILES.has(rel) || HERMES_CREDENTIAL_DIRS.some(dir => rel === dir || rel.startsWith(`${dir}/`))
+  return (
+    HERMES_CREDENTIAL_FILES.has(rel) || HERMES_CREDENTIAL_DIRS.some(dir => rel === dir || rel.startsWith(`${dir}/`))
+  )
 }
 
 // Where each home's and profile's stores really live: a symlinked profile home,

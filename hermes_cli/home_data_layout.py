@@ -1,6 +1,7 @@
 """Machine-specific state excluded from portable home transfers."""
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -45,6 +46,11 @@ PROXY_TOKEN_FILE = "proxy_token"
 # The home's dotenv files: provider secrets, and the 1Password service-account token that
 # load_hermes_dotenv() bootstraps from (it resolves every op:// reference the account can read).
 HOME_ENV_FILES = (".env", ".op.env")
+# The machine's saved-gateways list and its sign-ins (``hermes_cli.gateway_connections``), at the Hermes
+# root: plaintext gateway tokens, and the person's own Portal login. A process holding that login can act as
+# the person, so no agent reads it. The pattern also covers the ``.lock`` dir and ``.corrupt-<ms>`` copies.
+GATEWAY_CONNECTION_STORES = ("gateway-connections.json", "gateway-connection-tokens.json")
+GATEWAY_CONNECTION_STORE_RE = re.compile(r"gateway-connections?(?:-tokens)?\.json(?:\..+)?")
 # Credential trees under a home, as POSIX paths relative to it. Stores resolved by get_hermes_dir()
 # are listed at both the current platforms/... location and the legacy one.
 CREDENTIAL_STORE_DIRS = (

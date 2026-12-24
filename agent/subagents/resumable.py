@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
+from agent.completion_notices.ownership import owns_unit
 from utils.git import run_git
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -291,6 +292,7 @@ def record_start(run: Any) -> None:
     origin = getattr(child, "_delegate_run_origin", None)
     origin = origin if origin in ("continue", "auto") else "spawn"
     auto = {"auto_attempts": int(earlier.get("auto_attempts") or 0), "auto_off": earlier.get("auto_off")
+            or ("the completion owner coordinates follow-up" if owns_unit(getattr(child, "_delegation_unit_id", None)) else None)
             or ("the parent continued it itself" if origin == "continue" else None),
             # The automatic-resume deadline counts from the FIRST stop, across every resumed run.
             "auto_first_stopped_at": earlier.get("auto_first_stopped_at")}

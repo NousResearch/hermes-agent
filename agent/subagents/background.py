@@ -21,10 +21,11 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from agent.completion_notices.ownership import child_scope, current_owner, owns_unit
 from approval import notify_lease
 from hermes_cli import backend_retirement
 from hermes_constants import get_hermes_home, hermes_home_key
-from persistence import AuthorityRefusal
+from persistence import AuthorityRefusal, STORE_FAILURES
 from persistence.authority.coordination import (
     DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ORPHAN_STALE_SECONDS,
     DELEGATION_REPLAY_MAX_AGE_SECONDS, DELEGATION_TASK_FIELDS, OwnerStamp,
@@ -199,7 +200,7 @@ def _persist_dispatch(record: dict[str, Any], *siblings: dict[str, Any]) -> None
             origin_ui_session_id=record.get("origin_ui_session_id", ""),
             parent_session_id=record.get("parent_session_id"), dispatched_at=record["dispatched_at"],
             owner=OwnerStamp(pid=os.getpid(), started_at=owner_started_at), task=task_payload, siblings=others,
-            origin_session_id=record.get("origin_session_id", ""))
+            origin_session_id=record.get("origin_session_id", ""), completion_owner=record.get("_completion_owner"))
     try:
         _prune_durable_records()
     except Exception:  # health: allow BLE001 -- cleanup cannot invalidate a committed dispatch
@@ -223,6 +224,18 @@ def _persist_completion(event: dict[str, Any], result: dict[str, Any], *, delive
         return store.coordination.record_delegation_completion(
             delegation_id=event["delegation_id"], state=event.get("status", "completed"),
             completed_at=event.get("completed_at", time.time()), event=event, result=result, delivery=delivery)
+
+
+def unit_child_started(unit_id, index):
+    """Record the actual start of an observed child."""
+    if not owns_unit(unit_id):
+        return
+    try:
+        with _DB_LOCK, _ledger() as store:
+            store.coordination.record_unit_child_started(delegation_id=unit_id, task_index=index, at=time.time())
+    except STORE_FAILURES:
+        # A failed observation cannot prevent execution or its authoritative terminal receipt.
+        logger.debug("Could not record observed child start", exc_info=True)
 
 
 def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> Optional[str]:
@@ -312,7 +325,8 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             continue
         delegation_id, last_state = row.delegation_id, row.state
         task = row.task if isinstance(row.task, dict) else {}
-        error = "Delegation owner exited before recording a terminal result; outcome unknown."
+        kind = "Background process" if task.get("kind") == "process" else "Delegation"
+        error = f"{kind} owner exited before recording a terminal result; outcome unknown."
         recovered_results = _recovered_results(task, row.result, error)
         if recovered_results:
             done = sum(1 for r in recovered_results if r.get("status") != "unknown")
@@ -978,6 +992,11 @@ def _register_dispatch(
             # ``reason``: no pool setting frees a report slot, so the caller says so.
             logger.warning("Async delegation %s refused: too many child reports are still owed", delegation_id)
             return 0, {"status": "rejected", "reason": REPORTS_FULL, "error": _REPORTS_FULL_ERROR}
+        if record.get("_completion_owner") is not None and isinstance(exc, AuthorityRefusal):
+            if exc.reason == "queue_full":
+                return 0, {"status": "rejected", "error": "The turn has reached its background work limit."}
+            if exc.reason == "stale_generation":
+                return 0, {**failed, "error": "The turn that requested this delegation is no longer running."}
         logger.exception("Could not register background delegation %s", delegation_id)
         return 0, failed
     return live_units, None
@@ -993,6 +1012,7 @@ def _dispatch_record(
     task_transcripts: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     is_batch = goals is not None
+    owner = current_owner.get()
     return {
         "delegation_id": delegation_id, "goal": goal, **({"goals": list(goals)} if is_batch else {}),
         "context": context, "toolsets": list(toolsets) if toolsets else None, "role": role, "model": model,
@@ -1007,6 +1027,7 @@ def _dispatch_record(
            if task_transcripts else {}),
         # Which of the call's ``goals`` this unit runs (None = all of them).
         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
+        **({"_completion_owner": owner.admission} if owner is not None else {}),
         # The one stale-monitor thread serves every profile and starts with an empty Context;
         # a forced finalization runs under the dispatcher's so it settles the same state.db.
         "_context": contextvars.copy_context(),
@@ -1018,6 +1039,7 @@ def _dispatch_record(
 def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]], pool_size: int) -> dict[str, Any]:
     delegation_id, dispatched_at = record["delegation_id"], record["dispatched_at"]
     is_batch = record.get("is_batch")
+    owned_unit = delegation_id if record.get("_completion_owner") is not None else None
     label = " batch" if is_batch else ""
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")
     crash_result = _batch_crash if is_batch else _single_crash
@@ -1041,7 +1063,10 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
                 # The stall clock starts when the runner starts; a unit queued behind a full pool is not stalled.
                 rec.update(_started=True, _progress_ts=time.time())
         try:
-            result = notify_lease.run(lease, runner) or {}
+            with child_scope(owned_unit):
+                if owned_unit is not None and not is_batch:
+                    unit_child_started(owned_unit, 0)
+                result = notify_lease.run(lease, runner) or {}
             status = classify(result)
         except Exception as exc:
             logger.exception(f"Async delegation{label} %s crashed", delegation_id)
@@ -1253,6 +1278,13 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
 
     The queued event is the parent's in-process copy and honours ``security.redact_secrets: false``;
     ``_persist_completion`` re-scrubs with force for the durable row (and the worker IPC)."""
+    if record.get('_completion_owner') is not None:
+        event, result, _ = completion_event(record, result, status)
+        try:
+            _persist_completion(event, result, delivery="delivered")
+        except STORE_FAILURES:
+            logger.exception("Could not retain owned delegation %s", record.get("delegation_id"))
+        return
     label = " batch" if record.get("is_batch") else ""
     try:
         from terminal_backends.process_registry import process_registry
@@ -1291,7 +1323,7 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
     entry = redact_child_result(entry, force=False)
     with _records_lock:
         record = _records.get(delegation_id)
-        if record is None or record.get("status") not in _ACTIVE_STATES:
+        if record is None or record.get("status") not in _ACTIVE_STATES or record.get('_completion_owner') is not None:
             return
         snapshot = dict(record)
     try:

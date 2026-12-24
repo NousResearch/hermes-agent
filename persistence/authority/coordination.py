@@ -23,6 +23,7 @@ from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
 
 from ..core.errors import StoreContention
 from ..core.identity import DelegationId, JsonValue, SessionId
+from .completion_ownership import AdmissionCompletion
 from .subagents import SubagentLedger, SubagentLimits, SubagentRecovery
 
 logger = logging.getLogger(__name__)
@@ -556,12 +557,32 @@ class CoordinationRepository(SubagentLedger, Protocol):
     # ── delegation ledger (agent/subagents/background.py) ──
 
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '',
-                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = ()) -> None:
-        """Insert the unit and its split siblings (id and task) in one write with the same route, owner and dispatch time. Each starts ``running`` with ``pending`` delivery, zero attempts and ``updated_at`` now. A repeated or existing ID refuses the whole call with ``admission_conflict`` without changing any original. In the same write the units reserve their report slots: unless the ``pending`` rows other than the call's ids (running reservations and finished, undelivered completions, claimed or not) leave one slot per unit under :data:`DELEGATION_MAX_DURABLE_PENDING`, the call is refused ``delegation_capacity`` and writes nothing, so of two dispatches racing for the last slot exactly one lands. Delivery, a drop, or the retraction of an unsubmitted dispatch (``delete_unscheduled_delegation``) frees a slot; a claim does not. A reopened or give-up completion is an existing promise and never refused."""
+                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = (),
+                                   completion_owner: AdmissionCompletion | None = None) -> None:
+        """Insert the unit and its split siblings (id and task) in one write with the same route, owner and dispatch time. Each starts ``running`` with ``pending`` delivery, zero attempts and ``updated_at`` now. A repeated or existing ID refuses the whole call with ``admission_conflict`` without changing any original. In the same write the units reserve their report slots: unless the ``pending`` rows other than the call's ids (running reservations and finished, undelivered completions, claimed or not) leave one slot per unit under :data:`DELEGATION_MAX_DURABLE_PENDING`, the call is refused ``delegation_capacity`` and writes nothing, so of two dispatches racing for the last slot exactly one lands. Delivery, a drop, or the retraction of an unsubmitted dispatch (``delete_unscheduled_delegation``) frees a slot; a claim does not. A reopened or give-up completion is an existing promise and never refused.
+
+        A completion owner must match a started session/admission/generation. The same write creates
+        an owned receipt per unit and reserves its ID for the admission's lifetime. Those receipts
+        replace ordinary completion delivery.
+        """
         ...
 
     def prune_delegation_ledger(self) -> None:
         """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap settled rows (not running, delivery ``delivered`` or ``dropped``) at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first), in one write. A ``pending`` row is an outstanding report promise, bounded at dispatch, and is never counted or deleted. A claimed child, or a resumable or expired child owed a report, protects its ``unit_id`` from the retention and from being counted or deleted by the cap, because the child's give-up is routed through it and a refused continue can restore that promise."""
+        ...
+
+    def room_child_rows(self, *, session_id: str, admission_id: str) -> tuple[tuple[str, int, str, float | None, float | None], ...]:
+        """Bounded neutral child metadata for just this session and admission, in dispatch order."""
+        ...
+
+    def record_unit_child_started(self, *, delegation_id: str, task_index: int, at: float) -> None:
+        """Mark an enrolled, queued child started; unknown and terminal children do not change."""
+        ...
+
+    def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
+        """Sorted IDs and terminal flags of this exact session/admission. The optional bounded result
+        remains available after ordinary delegation history is pruned, until its parent is removed.
+        """
         ...
 
     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:

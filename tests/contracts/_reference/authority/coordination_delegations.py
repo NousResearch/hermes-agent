@@ -13,6 +13,10 @@ from collections.abc import Sequence
 from typing import Any, Literal, Optional
 
 from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
+from persistence.authority.completion_ownership import (
+    AdmissionCompletion, MAX_OWNED_COMPLETIONS, MAX_ROOM_CHILDREN, OWNED_TASK_FIELD,
+    completion_summary, finish_rows, indexes, task_with_owner, terminal_status,
+)
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES,
     DELEGATION_CLAIM_STALE_SECONDS,
@@ -35,6 +39,7 @@ from persistence.authority.coordination import (
 )
 from persistence.authority.subagents import SubagentLimits, SubagentRecovery
 
+from .._authority import authority_state
 from ..workers.delegations import _claim_pending_delivery
 from ..workers.delegations import _dispatch_row, _reserve_report_slot
 from .coordination_subagents import _owed
@@ -106,19 +111,54 @@ class DelegationLedger:
     def _ledger(self) -> dict[str, dict[str, Any]]:
         return self._table("async_delegations")
 
+    def _live_admission(self, admission_id: str) -> dict[str, Any] | None:
+        return authority_state(self._backend, self._backend.scope).snapshot["admissions"].get(admission_id)
+
+    def _completion_owned(self, delegation_id):
+        receipt = self._table("room_delegation_results").get(delegation_id)
+        if receipt is not None and self._live_admission(receipt["parent"]) is not None:
+            return True
+        task = self._ledger().get(str(delegation_id), {}).get("task")
+        return isinstance(task, dict) and task.get(OWNED_TASK_FIELD) is True
+
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str, origin_ui_session_id: str, parent_session_id: Optional[SessionId], dispatched_at: float, owner: OwnerStamp, task: JsonValue, origin_session_id: str = '',
-                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = ()) -> None:
+                                   siblings: Sequence[tuple[DelegationId, JsonValue]] = (),
+                                   completion_owner: AdmissionCompletion | None = None) -> None:
         ledger = self._ledger()
-        _reserve_report_slot(ledger, [str(did) for did, _ in ((delegation_id, task), *siblings)])
+        units = ((delegation_id, task), *siblings)
+        _reserve_report_slot(ledger, [str(did) for did, _ in units])
         additions = {}
-        for did, payload in ((delegation_id, task), *siblings):
-            if did in ledger or did in additions:
+        for did, payload in units:
+            if did in ledger or did in additions or self._completion_owned(did):
                 raise AuthorityRefusal("admission_conflict", field="delegation_id")
             row = _dispatch_row(str(did), origin_session, origin_session_id, dispatched_at)
             row.update(origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id,
-                       owner_pid=owner.pid, owner_birth=owner.started_at, task=_json_value(payload))
+                       owner_pid=owner.pid, owner_birth=owner.started_at,
+                       task=_json_value(task_with_owner(payload, completion_owner)))
             additions[str(did)] = row
+        if completion_owner is not None:
+            self._enroll_owned_units(additions, completion_owner, dispatched_at)
         ledger.update(additions)
+
+    def _enroll_owned_units(self, additions, owner, dispatched_at):
+        admission_id = owner.admission_id
+        parent = self._live_admission(admission_id)
+        if parent is None or (parent["target_session_id"], parent.get("generation"), parent["status"]) != (
+                owner.session_id, owner.generation, "started"):
+            raise AuthorityRefusal("stale_generation")
+        receipts = self._table("room_delegation_results")
+        existing = [ref for ref in receipts.values() if ref["parent"] == admission_id]
+        if len(existing) + len(additions) > MAX_OWNED_COMPLETIONS:
+            raise AuthorityRefusal("queue_full", field="delegation_ids")
+        remaining = max(0, MAX_ROOM_CHILDREN - sum(len(ref["children"]) for ref in existing))
+        cohort = {}
+        for did, row in additions.items():
+            task = row["task"]
+            selected = () if isinstance(task, dict) and task.get("kind") == "process" else indexes(task)[:remaining]
+            cohort[did] = {"parent": admission_id, "result": None, "dispatched": dispatched_at,
+                           "children": {i: ["queued", None, None] for i in selected}}
+            remaining -= len(selected)
+        receipts.update(cohort)
 
     def _protected_resume_routes(self) -> set[str]:
         return {str(row["document"]["unit_id"]) for row in self._table("resumable_subagents").values()
@@ -138,6 +178,45 @@ class DelegationLedger:
             for row in settled[:len(settled) - DELEGATION_MAX_RETAINED_TERMINAL]:
                 del ledger[row["delegation_id"]]
 
+    def room_child_rows(self, *, session_id, admission_id):
+        parent = self._live_admission(admission_id)
+        if parent is None or parent["target_session_id"] != session_id:
+            return ()
+        rows = [(r["dispatched"], unit, i, *v) for unit, r in self._table("room_delegation_results").items()
+                if r["parent"] == admission_id for i, v in r["children"].items()]
+        return tuple(row[1:] for row in sorted(rows)[:MAX_ROOM_CHILDREN])
+
+    def _room_child(self, did, idx):
+        return self._table("room_delegation_results").get(did, {}).get("children", {}).get(idx) if type(idx) is int else None
+
+    def record_unit_child_started(self, *, delegation_id, task_index, at):
+        child = self._room_child(delegation_id, task_index)
+        if child and child[0] == "queued":
+            child[:2] = ["running", at]
+
+    def _room_child_finished(self, did, idx, state, at):
+        child = self._room_child(did, idx)
+        if child and child[0] in ("queued", "running"):
+            child[0], child[2] = state, at
+
+    def room_delegations(self, *, session_id: str, admission_id: str, results: bool = False) -> tuple[tuple[str, bool, str | None], ...]:
+        parent = self._live_admission(admission_id)
+        if parent is None or parent["target_session_id"] != session_id:
+            return ()
+        return tuple((str(key), row["result"] is not None, row["result"] if results else None)
+                     for key, row in sorted(self._table("room_delegation_results").items()) if row["parent"] == admission_id)
+
+    def _settle_owned_completion(self, delegation_id, completed_at, state, event, result):
+        receipt = self._table("room_delegation_results").get(delegation_id)
+        if receipt is not None and self._live_admission(receipt["parent"]) is not None and receipt["result"] is None:
+            receipt["result"] = completion_summary(event if isinstance(event, dict) else {})
+            active = [idx for idx, child in receipt["children"].items() if child[0] in ("queued", "running")]
+            for idx, public in finish_rows(active, result, state):
+                self._room_child_finished(delegation_id, idx, public, completed_at)
+        task = self._ledger().get(str(delegation_id), {}).get("task")
+        if isinstance(task, dict) and task.get("kind") == "process":
+            self._ledger().pop(str(delegation_id), None)
+
     def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
         if delivery not in COMPLETION_DELIVERIES:
             raise AuthorityRefusal("invalid_params", field="delivery")
@@ -145,12 +224,15 @@ class DelegationLedger:
         row = self._ledger().get(str(delegation_id))
         if row is None:
             return None
-        effective = DeliveryState(delivery)
+        owned = self._completion_owned(delegation_id)
+        effective = DeliveryState.DELIVERED if owned else DeliveryState(delivery)
         if row["delivery_state"] == DeliveryState.DROPPED:
             effective = DeliveryState.DROPPED
             stored_event, stored_result = cancelled_delegation_payload(stored_event, stored_result)
         row.update(state=state, completed_at=completed_at, updated_at=time.time(), event=stored_event,
                    result=stored_result, delivery_state=effective)
+        if owned:
+            self._settle_owned_completion(delegation_id, completed_at, state, stored_event, stored_result)
         return effective
 
     def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> Optional[DeliveryState]:
@@ -163,6 +245,8 @@ class DelegationLedger:
         results = [r for r in partial.get("results") or [] if r.get("task_index") != index]
         results.append(stored_entry)
         row.update(result={"results": results, "partial": True}, updated_at=time.time())
+        if isinstance(stored_entry, dict):
+            self._room_child_finished(delegation_id, index, terminal_status(stored_entry.get("status")), time.time())
         return DeliveryState(row["delivery_state"])
 
     def _recover_subagents(self, recoveries: Sequence[SubagentRecovery], limits: Optional[SubagentLimits], now: float) -> None:
@@ -176,12 +260,15 @@ class DelegationLedger:
             row = ledger.get(str(recovery.delegation_id))
             if row is None or row["state"] != recovery.expected_state or row["updated_at"] != recovery.expected_updated_at:
                 continue
-            effective = DeliveryState(recovery.delivery)
+            owned = self._completion_owned(recovery.delegation_id)
+            effective = DeliveryState.DELIVERED if owned else DeliveryState(recovery.delivery)
             if row["delivery_state"] == DeliveryState.DROPPED:
                 effective = DeliveryState.DROPPED
                 event, result = cancelled_delegation_payload(event, result, recovery.cancelled_error)
             row.update(state="unknown", completed_at=recovery.completed_at, updated_at=now, event=event, result=result,
                        delivery_state=effective)
+            if owned:
+                self._settle_owned_completion(recovery.delegation_id, recovery.completed_at, "unknown", event, result)
             written += 1
         return written
 
@@ -254,6 +341,8 @@ class DelegationLedger:
         return row
 
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
+        if self._completion_owned(delegation_id):
+            return False
         now = time.time()
         row = self._ledger().get(str(delegation_id))
         if row is None:
@@ -304,6 +393,8 @@ class DelegationLedger:
         return True
 
     def reopen_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
+        if self._completion_owned(delegation_id):
+            return None
         now = time.time()
         row = self._ledger().get(str(delegation_id))
         if row is None or row["delivery_state"] != DeliveryState.DELIVERED:
@@ -320,6 +411,8 @@ class DelegationLedger:
         return offered[0] if offered else None
 
     def get_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
+        if self._completion_owned(delegation_id):
+            return None
         row = self._ledger().get(str(delegation_id))
         if (row is None or row["delivery_state"] != DeliveryState.DELIVERED or row["event"] is None
                 or row["delivery_attempts"] >= DELEGATION_MAX_DELIVERY_ATTEMPTS or _too_old(row, time.time())):
@@ -334,6 +427,9 @@ class DelegationLedger:
                 or row["task"].get("registration_id") != registration_id):
             return
         ledger.pop(str(delegation_id), None)
+        refs = self._table("room_delegation_results")
+        if delegation_id in refs and refs[delegation_id]["result"] is None:
+            del refs[delegation_id]
 
     # ── reads ────────────────────────────────────────────────────────────
 

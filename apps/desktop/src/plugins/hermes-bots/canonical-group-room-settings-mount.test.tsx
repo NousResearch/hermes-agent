@@ -53,7 +53,7 @@ it('opens Group chat settings directly from the room title in Classic (!portal)'
   const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
 
   request.mockImplementation(async (_route, method) => method === 'groups.state'
-    ? { room: { name: 'Release room', members }, context: { purpose: 'Ship the release', notes: '' }, driver_status: {} }
+    ? { room: { name: 'Release room', members }, context: { purpose: 'Ship the release', notes: '' }, driver_status: { routing_modes: ['everyone', 'orchestrator'] } }
     : method === 'groups.log' ? { events: [] } : {})
   render(<CanonicalGroupWorkspace binding={binding} />)
 
@@ -62,6 +62,7 @@ it('opens Group chat settings directly from the room title in Classic (!portal)'
   fireEvent.click(await screen.findByRole('button', { name: 'Group details' }))
   expect(toggleOverviewPane).not.toHaveBeenCalled()
   expect(await screen.findByRole('dialog')).toBeTruthy()
+  expect(screen.getByRole('switch', { name: 'Host orchestrates' })).toBeTruthy()
   expect((screen.getByDisplayValue('Ship the release') as HTMLInputElement).value).toBe('Ship the release')
 })
 
@@ -89,6 +90,7 @@ it('toggles Overview with its paneId in Portal and does not mount a bespoke deta
 
   act(() => entry.onOpenSettings?.())
   expect(await screen.findByRole('dialog')).toBeTruthy()
+  expect(screen.queryByRole('switch', { name: 'Host orchestrates' })).toBeNull()
   expect((screen.getByDisplayValue('Ship the release') as HTMLInputElement).value).toBe('Ship the release')
 })
 

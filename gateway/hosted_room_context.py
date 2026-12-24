@@ -60,6 +60,9 @@ def groups_state_result(
         result["context"] = room_context(store, placement=placement, room_id=room["room_id"])
         if service is not None:
             result["driver_status"] = service.status(str(room["room_id"]))
+            children = getattr(service, "child_activity", None)
+            if callable(children):
+                result["driver_status"].update(children(room))
     return result
 
 

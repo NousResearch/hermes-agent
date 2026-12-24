@@ -356,11 +356,11 @@ def test_a_stop_before_a_late_cap_notice_refuses_continue(tmp_path, monkeypatch)
     gateway_id, epoch = service._owned_authority(ROOM_ID)
     status = service._append_room_status
 
-    def stop_first(room, decision):
+    def stop_first(room, decision, **fence):
         hosted_rooms.request_room_stop(service.store, placement=service.placement, room_id=ROOM_ID, cancel_id="late",
                                        expected_gateway_id=gateway_id,
                                        expected_epoch=epoch)
-        status(room, decision)
+        status(room, decision, **fence)
     monkeypatch.setattr(service, "_append_room_status", stop_first)
     _settle_queued(service, "@everyone next", 1)
     kinds = [event["kind"] for event in service._events(ROOM_ID)]
@@ -386,7 +386,7 @@ def test_status_reports_continue_limit_and_routing_modes(tmp_path):
     _room(service, "everyone")
     status = service.status(ROOM_ID)
     assert status["max_continues"] == router.MAX_DISCUSSION_CONTINUES
-    assert status["routing_modes"] == ["everyone", "lead", "auto"]
+    assert {"everyone", "lead", "auto", "orchestrator"} <= set(status["routing_modes"])
 
 
 def test_planner_is_pure_over_a_routed_and_continued_log(tmp_path, answers):

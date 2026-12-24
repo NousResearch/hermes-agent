@@ -146,8 +146,19 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
         now = rules.clock(now)
         with write_tables(self._store, placement) as tables:
             published = {key[0] for key in tables["hosted_room_policy_publications"].get(room_id, {}) if key[1] in _TERMINAL_PUBLICATIONS}
-            rows = [row for row in tables["hosted_room_driver_tasks"].get(room_id, {}).values()
-                    if row["status"] in {"settled", "failed", "cancelled"} and row["task_id"] in published]
+            all_rows = tables["hosted_room_driver_tasks"].get(room_id, {}).values()
+            def batch(row):
+                payload = task_view(row)["payload"]
+                members = payload.get("parallel_members")
+                return (row["thread_id"], row["source_event_seq"], tuple(members)) if members else None
+            unfinished = {batch(row) for row in all_rows if row["status"] in {"queued", "running", "indeterminate", "stopping", "deferred"}}
+            unfinished.discard(None)
+            referenced = {ref["task_id"] for row in all_rows
+                          if (ref := task_view(row)["payload"].get("room_followup"))}
+            rows = [row for row in all_rows
+                    if row["status"] in {"settled", "failed", "cancelled"} and row["task_id"] in published
+                    and row["task_id"] not in tables["hosted_room_followups"].get(room_id, {})
+                    and row["task_id"] not in referenced and batch(row) not in unfinished]
             # ORDER BY terminal_at DESC, task_id ASC: SQLite sorts NULL below every number, so a NULL terminal_at comes last.
             rows.sort(key=lambda row: (row["terminal_at"] is None, -float(row["terminal_at"] or 0.0), row["task_id"]))
             cutoff = now - float(retention_seconds)
@@ -158,6 +169,33 @@ class InMemoryHostedRoomDriverRepository(DriverTaskMixin):
             for task_id in candidates:
                 del tasks[task_id]
             return len(candidates)
+
+    def pending_followups(self, *, placement, room_id):
+        tables = read_tables(self._store, placement)
+        owed = tables["hosted_room_followups"].get(room_id, {})
+        if not owed:
+            return ()
+        return tuple(
+            {"task": task_view(row), "authority_epoch": int(owed[row["task_id"]][1])}
+            for row in tasks_in_order(tables, room_id)
+            if row["task_id"] in owed and row["execution_generation"] == owed[row["task_id"]][0])
+
+    def delegation_activity_attempts(self, *, placement, room_id, member_id):
+        tables = read_tables(self._store, placement)
+        tasks = [task_view(row) for row in tables["hosted_room_driver_tasks"].get(room_id, {}).values()]
+        eligible = [t for t in tasks if t["payload"].get("target_member_id") == member_id and t["execution_generation"] > 0 and t["started_at"] is not None
+                    and (t["status"] == "running" or "room_followup" in t["payload"]
+                         or isinstance(t["result"], dict) and "room_followup" in t["result"])]
+        ordered = sorted(eligible, key=lambda t: (-t["started_at"], t["identity"].task_id))
+        owed = tables["hosted_room_followups"].get(room_id, {})
+        outstanding = [t for t in ordered if t["identity"].task_id in owed][:3]
+        return tuple(outstanding + [t for t in ordered[:3] if t not in outstanding])
+
+    def dismiss_followup(self, identity, *, placement, execution_generation):
+        with write_tables(self._store, placement) as tables:
+            owed = tables.rows("hosted_room_followups", identity.room_id)
+            if identity.task_id in owed and owed[identity.task_id][0] == execution_generation:
+                del owed[identity.task_id]
 
     def get_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue]:
         row = load_task(read_tables(self._store, placement), identity)

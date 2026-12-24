@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 
 from gateway.hosted_room_peer import (
     GatewayRoomCatalog, HostedMemberDispatch, validate_room_link_url)
+from session_rules.hosted_tasks import followup_receipt
 
 if TYPE_CHECKING:
     from persistence.gateway.hosted_rooms import HostedPlacement
@@ -207,8 +208,15 @@ def _run_path(record: Mapping[str, Any], *suffix: str) -> str:
     return "/".join(("/v1/runs", urllib.parse.quote(str(record["run_id"]), safe=""), *suffix))
 
 
+def _attempt_headers(task_id, execution_generation, thread_id, turn_id):
+    return {"X-Hermes-Room-Task": task_id, "X-Hermes-Room-Generation": str(execution_generation),
+            "X-Hermes-Room-Thread": thread_id, "X-Hermes-Room-Turn": turn_id}
+
+
 def _run_status(full: Mapping[str, Any]) -> dict[str, Any]:
     status = {key: full[key] for key in _RUN_STATUS_KEYS if key in full}
+    if full.get("status") == "completed" and (cohort := followup_receipt(full.get("room_followup"))) is not None:
+        status["room_followup"] = cohort
     if "pending_controls" in full:
         prompt = next((p for p in full["pending_controls"] if p.get("kind") == "approval"), None)
         status["approval"] = None if prompt is None else {
@@ -460,13 +468,18 @@ class PeerRunsHTTPClient:
     def _admit_dispatch(self, checked: HostedMemberDispatch, *, grant: str) -> Mapping[str, Any]:
         session_id = self._session_id(checked, grant=grant)
 
+        headers = {"Idempotency-Key": f"room:{checked.task_id}:{checked.execution_generation}"}
+        if followup := checked.room_followup:
+            origin = self._room_attempt_receipt(followup["task_id"], followup["execution_generation"])
+            if origin is None:
+                raise PeerRunsHTTPError("peer room follow-up has no originating run", not_admitted=True)
+            headers["X-Hermes-Room-Parent-Run"] = origin["run_id"]
+
         def admit() -> dict[str, Any]:
             result = self._request(
                 "/v1/runs", method="POST",
                 body={"input": checked.prompt, "hosted_room_dispatch": checked.as_mapping()},
-                headers={
-                    "Idempotency-Key": f"room:{checked.task_id}:{checked.execution_generation}"},
-                room_grant=grant)
+                headers=headers, room_grant=grant)
 
             if not str(result.get("run_id") or ""):
                 raise PeerRunsHTTPError(
@@ -494,6 +507,8 @@ class PeerRunsHTTPClient:
                 ) from replay_error
         run_id = str(result.get("run_id") or "")
         self._save_receipt(checked, run_id=run_id, session_id=session_id)
+        if followup:
+            self._terminal_receipts.add((followup["task_id"], followup["execution_generation"]))
         return self._accepted(
             checked, run_id=run_id, session_id=session_id,
             replayed=bool(result.get("replayed", False)))
@@ -558,7 +573,8 @@ class PeerRunsHTTPClient:
         entry = {"delay": delay, "next_poll_at": now + delay,
                  "approvals": cached.get("approvals", {}) if cached is not None else {}}
         try:
-            full = self._request(_run_path(record), room_grant=self._require_room_grant(grant))
+            full = self._request(_run_path(record), room_grant=self._require_room_grant(grant),
+                                 headers={"X-Hermes-Room-Followup-Status": "1"})
             if full.get("status") == "unknown" and str(full.get("run_id") or "") == run_id:
                 full = self._resolve_unknown(record, full, grant)
             status = _run_status(full)
@@ -576,7 +592,10 @@ class PeerRunsHTTPClient:
                 "request_id": approval["request_id"],
                 **{key: status[key] for key in ("execution_generation",) if key in status}})
         self._status_cache = {run_id: {"status": status, **entry}}
-        if status.get("status") in _TERMINAL_RUN_STATES:
+        # Keep a receipt for the second poll even when the room moves on to another
+        # member. A bound durable store can always load it again after memory eviction.
+        if status.get("status") in _TERMINAL_RUN_STATES and (
+                self.receipt_store is not None or "room_followup" not in status):
             self._terminal_receipts.add(
                 (str(record["task_id"]), int(record["execution_generation"])))
         return status
@@ -607,6 +626,7 @@ class PeerRunsHTTPClient:
             "execution_generation": receipt["execution_generation"],
             "status": "settled" if state == "completed" else "failed",
             "message_id": f"peer-run:{status.get('run_id')}",
+            **({"room_followup": status["room_followup"]} if "room_followup" in status else {}),
             "content": status.get("output") or status.get("error") or ""}]
 
     def status(
@@ -625,7 +645,34 @@ class PeerRunsHTTPClient:
             "run_execution_generation": status.get("execution_generation"),
             "status": status.get("status"), "run_id": status.get("run_id"),
             "approval": status.get("approval"),
-            **{key: status[key] for key in ("tool", "progress_at") if key in status}}
+            **{key: status[key] for key in ("tool", "progress_at", "room_followup") if key in status}}
+
+    def _room_attempt_receipt(self, task_id, execution_generation):
+        if type(execution_generation) is not int or execution_generation < 1 or not self._room_scope:
+            return None
+        record = self._receipt(task_id, execution_generation)
+        if not record or any(record.get(k) != v for k,v in self._room_scope.items()):
+            return None
+        return record
+
+    def room_observe(
+        self, *, task_id: str, execution_generation: int, thread_id: str, turn_id: str, grant: str,
+    ) -> dict[str, Any] | None:
+        record = self._room_attempt_receipt(task_id, execution_generation)
+        if record is None:
+            return None
+        response = self._request(
+            _run_path(record), room_grant=self._require_room_grant(grant),
+            headers={**_attempt_headers(task_id, execution_generation, thread_id, turn_id),
+                     "X-Hermes-Room-Followup-Status": "exact"})
+        if response.get("run_id") != record["run_id"]:
+            return None
+        from gateway.room_delegations import checked_children
+        cohort = followup_receipt(response.get("room_followup"))
+        return {
+            "children": checked_children(response.get("children")),
+            **({"room_followup": cohort} if cohort is not None else {}),
+        }
 
     def approve_receipt(
         self, *, task_id: str, execution_generation: int, request_id: str, choice: str, grant: str

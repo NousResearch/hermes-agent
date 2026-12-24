@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -974,4 +974,44 @@ it('moves to the slow backstop once the lease holds and the backend pushes', asy
   const before = stateReads()
   await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
   expect(stateReads()).toBe(before)
+})
+
+it('shows delegated subagents under their member after the room turn settles and updates on groups.changed', async () => {
+  const members = ['Ada', 'Lin'].map((name, i) => ({
+    member_id: name, profile: 'interactive', handle: name.toLowerCase(), display_name: name,
+    target: { kind: i ? 'peer' : 'local', profile: 'interactive' }
+  }))
+  const cohort = (member: string, statuses: string[]) => ({
+    member_id: member, task_id: `task-${member}`, execution_generation: 1, thread_id: 'thread',
+    children: statuses.map((status, i) => ({ id: `private-${member}-${i}`, status }))
+  })
+  let rows = [cohort('Ada', ['completed', 'running']), cohort('Lin', ['failed', 'unknown'])]
+  const events = [{ seq: 1, event_id: 'asked', kind: 'message.user', actor: { kind: 'user', id: 'u' },
+    payload: { text: 'Investigate', thread_id: 'thread' } }, { seq: 2, event_id: 'settled', kind: 'room.activity',
+    payload: { discussion_event_id: 'asked', thread_id: 'thread', status: 'settled' } }]
+
+  request.mockImplementation(async (_route, method, params) => method === 'groups.state'
+    ? { room: { name: 'Room', room_id: 'feed', latest_seq: 2, members }, change_events: true,
+        driver_status: { working: false, member_activity: [], delegation_activity: rows } }
+    : method === 'groups.log' ? { events: events.filter(e => e.seq > params.since_seq) } : {})
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  const ada = await screen.findByRole('group', { name: 'Ada · Delegated tasks' })
+  const lin = screen.getByRole('group', { name: 'Lin · Delegated tasks' })
+  expect(ada.querySelector('summary')?.textContent).toContain('1 working')
+  expect(ada.querySelector('summary')?.textContent).toContain('1 completed')
+  expect(lin.querySelector('summary')?.textContent).toContain('1 failed')
+  expect(lin.querySelector('summary')?.textContent).toContain('1 unknown')
+  expect(screen.queryByText('private-Ada-0')).toBeNull()
+  fireEvent.click(within(ada).getByText('Ada'))
+  expect(within(ada).getByText('Subagent 2').parentElement?.textContent).toContain('working')
+
+  rows = [cohort('Ada', ['completed', 'completed']), cohort('Lin', ['failed', 'cancelled'])]
+  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'] } })
+  await waitFor(() => expect(ada.querySelector('summary')?.textContent).toContain('2 completed'))
+  expect(lin.querySelector('summary')?.textContent).toContain('1 cancelled')
+  expect(within(ada).getByText('Subagent 2').parentElement?.textContent).toContain('completed')
+
+  rows = []
+  emit('groups.changed', { connectionId: 'local', payload: { room_ids: ['feed'] } })
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'Ada · Delegated tasks' })).toBeNull())
 })

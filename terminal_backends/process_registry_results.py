@@ -1,4 +1,4 @@
-"""Bounded, profile-local receipts for completed terminal processes.
+"""Completion delivery and bounded, profile-local receipts for terminal processes.
 
 Receipts are read through process_manage, never replayed as notifications or
 adopted as live PIDs. Each producer writes its own file so independent one-shot
@@ -10,17 +10,20 @@ import logging
 import math
 import re
 import time
-from hermes_dir_acl import make_user_dir
+from dataclasses import dataclass, field
+from typing import Required, TypedDict
 
-from gateway.session_detached import detached_key
-from hermes_constants import assert_named_profile_home_live, get_hermes_home
-from hermes_cli.config_backend import ConfigBackendUnavailable
-from persistence import STORE_FAILURES
+from agent.completion_notices.ownership import ProcessSink, new_process_id, take_process_completion
 from gateway.session_context import get_session_env
-from utils import atomic_json_write
-from utils.text import strip_ansi
+from gateway.session_detached import detached_key
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_constants import assert_named_profile_home_live, get_hermes_home
+from hermes_dir_acl import make_user_dir
+from persistence import STORE_FAILURES
 from persistence_assembly import open_persistence_reader, profile_scope
 from session_rules.automation import admits_identity, encode_completion_identity, process_completion_identity
+from utils import atomic_json_write
+from utils.text import strip_ansi
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -31,6 +34,39 @@ _RESULT_FIELDS = (
     "parent_session_id", "started_at", "exit_code", "completion_reason",
     "termination_source", "notify_on_complete",
 )
+
+
+@dataclass(kw_only=True)
+class ProcessCompletionRoute:
+    # The in-memory sink is not restored. The checkpoint still remembers its
+    # ownership so only the ledger can provide the outcome after restart.
+    completion_owned: bool = False
+    completion_sink: ProcessSink | None = field(default=None, repr=False, compare=False)
+
+
+class _ProcessIdentity(TypedDict, total=False):
+    id: Required[str]
+    notify_on_complete: bool
+    completion_owned: bool
+    completion_sink: ProcessSink
+    completion_output_chars: int
+
+
+def process_identity() -> _ProcessIdentity:
+    completion = take_process_completion()
+    if completion is None:
+        return {"id": new_process_id()}
+    return {"id": completion.process_id, "notify_on_complete": True, "completion_owned": True,
+            "completion_sink": completion.sink, "completion_output_chars": completion.output_chars}
+
+
+def publish_completion(session, target, notification, *, redact):
+    if session.completion_owned:
+        if session.completion_sink is not None:
+            session.completion_sink(notification)
+        return
+    redact(notification)
+    target.put(notification)
 
 
 def output_tail(session, n: int) -> str:
@@ -111,6 +147,8 @@ def save_completed_result(session) -> None:
     with session._receipt_lock:
         with session._lock:
             record = {key: getattr(session, key) for key in _RESULT_FIELDS}
+            if session.completion_owned:
+                record["completion_owned"] = True
             record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
         # Live-output opt-out must not persist raw credentials in durable receipts.
         record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
@@ -199,6 +237,7 @@ def load_completed_results(prefix: str = "") -> dict:
                 continue
             session = ProcessSession(
                 **{key: record[key] for key in _RESULT_FIELDS}, _retained_result=True,
+                completion_owned=record.get("completion_owned") is True,
                 # Receipts written before processes carried a sandbox are a local activity's.
                 sandbox_key=record.get("sandbox_key", ""), exited=True, output_buffer=record["output"],
             )

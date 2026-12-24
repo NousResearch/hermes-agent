@@ -1,6 +1,8 @@
 import { GROUP_REASON_LOCALES, type GroupReasonMessages } from './group-reason-locales'
+import { ROOM_ORCHESTRATION_LOCALES, type RoomOrchestrationMessages } from './room-orchestration-locales'
 
-export interface CanonicalGroupMessages extends GroupReasonMessages {
+
+export interface CanonicalGroupMessages extends GroupReasonMessages, RoomOrchestrationMessages {
   members: string
   roomStopped: string
   roomDisbanded: string
@@ -169,6 +171,7 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
 
 export const CANONICAL_GROUP_LOCALES = {
   en: {
+    ...ROOM_ORCHESTRATION_LOCALES['en'],
     ...GROUP_REASON_LOCALES["en"],
     roomStopped: 'Stop requested',
     roomDisbanded: 'Group disbanded',
@@ -333,6 +336,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: 'Add a purpose or shared notes'
   },
   ja: {
+    ...ROOM_ORCHESTRATION_LOCALES['ja'],
     ...GROUP_REASON_LOCALES["ja"],
     roomStopped: '停止を要求しました',
     roomDisbanded: 'グループが解散しました',
@@ -497,6 +501,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: '目的や共有メモを追加'
   },
   zh: {
+    ...ROOM_ORCHESTRATION_LOCALES['zh'],
     ...GROUP_REASON_LOCALES["zh"],
     roomStopped: '已请求停止',
     roomDisbanded: '群组已解散',
@@ -661,6 +666,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: '添加目的或共享备注'
   },
   'zh-hant': {
+    ...ROOM_ORCHESTRATION_LOCALES['zh-hant'],
     ...GROUP_REASON_LOCALES["zh-hant"],
     roomStopped: '已要求停止',
     roomDisbanded: '群組已解散',
@@ -825,6 +831,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: '新增目的或共用備註'
   },
   ar: {
+    ...ROOM_ORCHESTRATION_LOCALES['ar'],
     ...GROUP_REASON_LOCALES["ar"],
     roomStopped: 'طُلب الإيقاف',
     roomDisbanded: 'حُلّت المجموعة',
@@ -989,6 +996,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: 'أضف هدفًا أو ملاحظات مشتركة'
   },
   ru: {
+    ...ROOM_ORCHESTRATION_LOCALES['ru'],
     ...GROUP_REASON_LOCALES["ru"],
     roomStopped: 'Остановка запрошена',
     roomDisbanded: 'Группа распущена',
@@ -1156,6 +1164,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: 'Добавить цель или общие заметки'
   },
   fr: {
+    ...ROOM_ORCHESTRATION_LOCALES['fr'],
     ...GROUP_REASON_LOCALES["fr"],
     roomStopped: 'Arrêt demandé',
     roomDisbanded: 'Groupe dissous',
@@ -1322,6 +1331,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: 'Ajouter un objectif ou des notes partagées'
   },
   de: {
+    ...ROOM_ORCHESTRATION_LOCALES['de'],
     ...GROUP_REASON_LOCALES["de"],
     roomStopped: 'Stopp angefordert',
     roomDisbanded: 'Gruppe aufgelöst',
@@ -1489,6 +1499,7 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: 'Zweck oder gemeinsame Notizen hinzufügen'
   },
   es: {
+    ...ROOM_ORCHESTRATION_LOCALES['es'],
     ...GROUP_REASON_LOCALES["es"],
     roomStopped: 'Parada solicitada',
     roomDisbanded: 'Grupo disuelto',

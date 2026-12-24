@@ -656,7 +656,8 @@ async def _deferred_unreceipted_peer_turn(gateway, monkeypatch, linked_peer):
     await asyncio.to_thread(client.dispatch, grant=route.grant, dispatch=build_member_dispatch(
         binding=binding, route=route, room_id='linked', task_id=identity.task_id, target_profile='default',
         execution_generation=1, source_event_seq=task['payload']['source_event_seq'],
-        prompt=task['payload']['prompt'], trace_id=route.trace_id).as_mapping())
+        prompt=task['payload']['prompt'], trace_id=route.trace_id,
+        thread_id=identity.thread_id, turn_id=identity.turn_id).as_mapping())
     # the reply is lost and the home restarts before it saves the receipt
     raw_holder(db)._execute_write(lambda conn: conn.execute('DELETE FROM hosted_room_remote_runs'))
     service = gateway.authority.hosted_room_service = CanonicalHostedRoomService(gateway.authority, None)

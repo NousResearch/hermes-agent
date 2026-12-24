@@ -158,6 +158,15 @@ def test_browsing_picks_one_projector_and_head_for_the_chosen_model():
                                          "gemma-3-4b-it-Q4_K_M.gguf") == {"mmproj": "mmproj-model-f16.gguf"}
 
 
+@pytest.mark.parametrize("draft", [
+    "dflash/dflash-A-Q8_0.gguf", "A-DFlash2-Q4_K_M.gguf", "dspark-A-Q8_0.gguf", "A-draft-Q8_0.gguf"])
+def test_a_draft_does_not_make_a_repo_hold_two_models(draft):
+    """A spec-decode draft is no second model a generic projector could belong to: counting it left
+    the browsed model text-only."""
+    listing = ["A-Q4_K_M.gguf", "mmproj-F16.gguf", draft]
+    assert sideload.pick_repo_companions(listing, "A-Q4_K_M.gguf") == {"mmproj": "mmproj-F16.gguf"}
+
+
 @pytest.mark.parametrize("deleted, path, kept", [
     ("Zed", "Zed.mmproj-F16.gguf", True),          # fetched for Zed, but the file may be shared
     ("Orion", "Orion.custom.gguf", True),          # the user's own file

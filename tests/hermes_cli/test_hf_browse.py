@@ -80,6 +80,18 @@ def test_repo_files_groups_splits_and_excludes_companions(monkeypatch):
     assert groups[0].total_bytes >= groups[-1].total_bytes
 
 
+def test_repo_files_excludes_dflash_drafts(monkeypatch):
+    """A DFlash draft only speeds up the model it is loaded beside: offered as a build, its few GB
+    read as a small quant that fits any GPU. Publishers put the token first, last or mid-name."""
+    model = "Muse-Glimmer-1.5-30B-Q4_K_M.gguf"
+    drafts = ["dflash/dflash-Muse-Glimmer-1.5-30B-BF16.gguf", "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+              "MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf", "Qwen3.8-27B-DFlash2-Q4_K_M.gguf",
+              "dflash2-Qwen4-35B-A3B-BF16.gguf", "Muse-Glimmer-1.5-30B-dflash.Q8_0.gguf"]
+    canned = [{"path": p, "size": 2 * GIB} for p in [model, *drafts]]
+    monkeypatch.setattr("hermes_cli.local_runtime.hf_browse._get_json", lambda url: canned)
+    assert [g.paths for g in repo_files("any/repo")] == [(model,)]
+
+
 def test_rough_fit_bands():
     b = _budget(29.6, ram_gib=64)
     assert rough_fit(20 * GIB, b) == "fits-gpu"     # + fill-ins under 29.6

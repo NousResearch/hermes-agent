@@ -846,32 +846,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   align-self: flex-start;
   inline-size: calc(max(var(--portal-rail-width), var(--window-native-start, 0px)) - 2.5rem + 1rem * var(--nav-p));
 }
-@supports not selector(::-webkit-scrollbar) {
-  :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
-    scrollbar-color: var(--portal-stroke-control) transparent;
-    scrollbar-width: thin;
-  }
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
+  scrollbar-color: var(--portal-stroke-control) transparent;
+  scrollbar-width: thin;
 }
 
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar {
-  width: var(--portal-scrollbar-size);
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: var(--portal-radius-round);
-  background: var(--portal-stroke-control);
-  background-clip: content-box;
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover::-webkit-scrollbar-thumb {
-  background: var(--portal-stroke-strong);
-  background-clip: content-box;
-}
-
-:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins::-webkit-scrollbar-thumb:hover {
-  background: var(--ui-text-secondary);
-  background-clip: content-box;
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins:hover {
+  scrollbar-color: var(--portal-stroke-strong) transparent;
 }
 /* Short (breakpoints.ts SHORT_QUERY: a landscape phone, a raised keyboard): the rail's rhythm
    tightens and the whole rail scrolls as one column, destinations and footer alike, so every

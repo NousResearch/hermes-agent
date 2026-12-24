@@ -77,7 +77,8 @@ const GEOMETRY_NAMES = [
   '--portal-session-tab-lead',
   '--portal-sheet-end-max-width',
   '--portal-sheet-panel-max-width',
-  '--portal-sheet-panel-width'
+  '--portal-sheet-panel-width',
+  '--thread-timeline-inset'
 ]
 
 // Authored CSS can derive colours/fonts from geometry, but only by naming the variable or one of

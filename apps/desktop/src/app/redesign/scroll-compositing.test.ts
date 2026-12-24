@@ -59,4 +59,17 @@ describe('scroll compositing invariants', () => {
     }
     expect(hits).toEqual([])
   })
+
+  it('uses standard scrollbar-width: thin instead of ::-webkit-scrollbar rules in desktop CSS', () => {
+    const hits: string[] = []
+    for (const file of walkCss(SRC_ROOT)) {
+      const text = stripCssComments(fs.readFileSync(file, 'utf8'))
+      if (/::-webkit-scrollbar\b/.test(text)) {
+        hits.push(path.relative(SRC_ROOT, file))
+      }
+    }
+    expect(hits).toEqual([])
+    const css = stripCssComments(fs.readFileSync(path.join(SRC_ROOT, 'styles.css'), 'utf8'))
+    expect(css).toMatch(/scrollbar-width\s*:\s*thin\b/)
+  })
 })

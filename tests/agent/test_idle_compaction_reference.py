@@ -111,6 +111,18 @@ def test_gateway_tool_activity_survives_replay() -> None:
     assert idle_reference_timestamp(replay, None) == 300
 
 
+def test_idle_gateway_with_plugin_engine_without_summary_ratio(tmp_path: Path) -> None:
+    from gateway.run import _build_gateway_agent_history
+
+    agent = _fresh(tmp_path, "IDLE_PLUGIN")
+    del agent.context_compressor.summary_target_ratio
+    replay, _ = _build_gateway_agent_history(_timed_history(time.time() - 3600))
+
+    _run_prologue(agent, replay)
+
+    _assert_fired_once(agent.context_compressor.compress)
+
+
 def test_recent_transcript_does_not_fire_even_if_the_clock_is_stale(tmp_path: Path) -> None:
     """The transcript wins over the in-memory clock in both directions."""
     agent = _fresh(tmp_path, "IDLE_RECENT")

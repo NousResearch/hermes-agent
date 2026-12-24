@@ -199,7 +199,12 @@ def idle_compaction_admission(
     # overstates the wire, so reuse the preflight estimator.
     tokens = _tc._preflight_request_tokens(agent, messages, system_prompt)
     # Don't summarise a thread already below the post-compression target size.
-    floor = int(_compressor.threshold_tokens * _compressor.summary_target_ratio)
+    # Plugin ContextEngines need not publish a theoretical target. Keep the
+    # measured growth and cooldown gates below even when no ratio is available.
+    ratio = getattr(_compressor, "summary_target_ratio", None)
+    floor = 0
+    if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) and 0 < ratio <= 1:
+        floor = int(_compressor.threshold_tokens * ratio)
     cooldown = getattr(_compressor, "get_active_compression_failure_cooldown", lambda: None)()
     # What the previous pass actually produced — the honest floor versus the theoretical
     # ``floor``. Type pin: compressor doubles expose truthy non-ints here; only a real

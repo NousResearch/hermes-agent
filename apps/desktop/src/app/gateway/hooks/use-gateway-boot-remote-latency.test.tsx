@@ -275,3 +275,21 @@ it('initial boot retry revalidates only the failing connectionId via revalidateG
   expect(revalidateConnection).toHaveBeenCalled()
   expect(revalidateConnection.mock.calls[0]?.[0]).toMatchObject({ connectionId: 'peer-b', force: true })
 })
+
+it('initial boot retry bounds a hung revalidateConnection with a timeout and still retries (IeQCp)', async () => {
+  const peerConn = { ...remote, connectionId: 'peer-hang' }
+  const getConnection = vi.fn(async () => peerConn)
+  const revalidateConnection = vi.fn(() => new Promise<{ ok: boolean; rebuilt: boolean }>(() => {}))
+  Object.assign(window.hermesDesktop as object, { getConnection, revalidateConnection })
+  FakeWebSocket.mode = 'fail'
+  FakeWebSocket.openDelayMs = 1
+
+  bootHarness()
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(25_000)
+  })
+
+  expect(revalidateConnection).toHaveBeenCalled()
+  expect(getConnection.mock.calls.length).toBeGreaterThanOrEqual(2)
+})

@@ -60,6 +60,11 @@ export function isSidebarSnapshotRow(row: SessionInfo): boolean {
   return snapshotSource in row
 }
 
+/** Tag a display-only cached row so listeners (pin sync, deletion checks) treat it as provisional. */
+export function markSidebarSnapshotRow<T extends SessionInfo>(row: T): T {
+  return { ...row, [snapshotSource]: true }
+}
+
 interface SnapshotScope {
   machine: string
   profile: string

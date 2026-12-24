@@ -14,6 +14,7 @@ import {
   type RemoteLaunchTarget
 } from './remote-launch'
 import { $connection, $gatewayState, $sessions, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import { isSidebarSnapshotRow } from './sidebar-snapshot'
 
 const KEY = 'hermes-desktop-remote-launch-picture-v1'
 
@@ -120,6 +121,7 @@ describe('remote-launch single picture', () => {
     expect($remoteLaunchActive.get()).toBe(true)
     expect($activeGatewayProfile.get()).toBe('work')
     expect($sessions.get().map(s => s.id)).toEqual(['w1'])
+    expect($sessions.get().every(isSidebarSnapshotRow)).toBe(true)
     expect($remoteLaunchPicture.get()?.lastSessionId).toBe('w1')
 
     // Any single differing field deletes the picture and fails closed.
@@ -227,7 +229,7 @@ describe('remote-launch single picture', () => {
     saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
     const raw = localStorage.getItem(KEY)!
 
-    for (const opts of [{ search: '?peer=1' }, { search: '?win=hud' }, { search: '?win=secondary' }, { search: '?watch=1' }, { browser: true }]) {
+    for (const opts of [{ search: '?peer=1' }, { search: '?win=hud' }, { search: '?win=secondary' }, { search: '?watch=1' }, { search: '?win=quick' }, { search: '?win=overlay' }, { search: '?win=wake' }, { browser: true }]) {
       vi.resetModules()
       setupDesktop(target, opts)
       const rl = await import('./remote-launch')
@@ -292,5 +294,39 @@ describe('remote-launch single picture', () => {
 
     $gatewayState.set('open')
     expect($remoteLaunchActive.get()).toBe(false)
+  })
+
+  it('drops corrupt pictures without throwing (IeVZr), resets provisional hash, and keeps live rows on abort between HTTP and WS (IeQDR)', () => {
+    const target = mkTarget()
+    const bad = {
+      baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
+      lastMessages: [null], lastSessionId: 's1', profile: 'default', remoteHost: '', remoteKind: 'url',
+      remoteProfile: '', sessions: [{ id: 's1', profile: 42 }], sshPort: 22, version: 1
+    }
+    localStorage.setItem(KEY, JSON.stringify(bad))
+    setupDesktop(target)
+    expect(() => installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).not.toThrow()
+    expect(localStorage.getItem(KEY)).toBeNull()
+    expect($remoteLaunchActive.get()).toBe(false)
+
+    // Provisional abort resets #/<lastSessionId> to #/
+    _resetRemoteLaunchForTests()
+    localStorage.setItem(KEY, JSON.stringify({ ...bad, sessions: [{ id: 's1', connection_id: 'conn-a' }] }))
+    setupDesktop(target)
+    window.history.replaceState(null, '', '/#/s1')
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+    clearRemoteLaunchPicture(true)
+    expect(window.location.hash).toBe('#/')
+
+    // Abort after live HTTP rows arrived (before WS open) preserves live rows
+    _resetRemoteLaunchForTests()
+    $gatewayState.set('connecting')
+    localStorage.setItem(KEY, JSON.stringify({ ...bad, sessions: [{ id: 's1', connection_id: 'conn-a' }] }))
+    setupDesktop(target)
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+    setSessions([{ id: 'live-1' }] as never)
+    onRemoteLaunchLiveSessions()
+    clearRemoteLaunchPicture(true)
+    expect($sessions.get().map(s => s.id)).toEqual(['live-1'])
   })
 })

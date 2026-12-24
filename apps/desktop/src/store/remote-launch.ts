@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import { sessionRoute } from '@/app/routes'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { type ChatMessage, QUESTION_CARD_TOOLS, stripPendingClarifyProjectionForCache } from '@/lib/chat-messages'
@@ -10,6 +11,7 @@ import type { RemoteLaunchTarget } from '../../electron/feature-flags'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { savedResumeLastSession } from './resume-last-session'
 import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessions, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import { markSidebarSnapshotRow } from './sidebar-snapshot'
 import { isMainWindow, relayedWindowOwnerRoute, windowProfileOverride } from './windows'
 
 export type { RemoteLaunchTarget }
@@ -45,7 +47,13 @@ let liveReady = false
 let saveTimer: number | undefined
 let cleanups: Array<() => void> = []
 
-const isMainNativeWindow = (): boolean => typeof window !== 'undefined' && isMainWindow() && !isBrowserHostedDesktop() && Boolean(window.hermesDesktop)
+const HELPER_WINS = new Set(['overlay', 'quick', 'wake'])
+const isMainNativeWindow = (): boolean =>
+  typeof window !== 'undefined' &&
+  isMainWindow() &&
+  !HELPER_WINS.has(new URLSearchParams(window.location.search).get('win') ?? '') &&
+  !isBrowserHostedDesktop() &&
+  Boolean(window.hermesDesktop)
 
 export function remoteLaunchTarget(): RemoteLaunchTarget | null {
   if (!isMainNativeWindow() || window.hermesDesktop?.assumeFreshInstall || windowProfileOverride() || relayedWindowOwnerRoute()) { return null }
@@ -69,7 +77,7 @@ function readPicture(): RemoteLaunchPicture | null {
 /** Strip in-flight indicators and unresolved interactive prompts from cached preview messages. */
 export function sanitizeSavedPreviewMessages(messages: ChatMessage[]): ChatMessage[] {
   if (messages.length === 0) { return messages }
-  const normalized = messages.map(m => (Array.isArray(m.parts) ? m : { ...m, parts: [] }))
+  const normalized = messages.filter((m): m is ChatMessage => Boolean(m && typeof m === 'object')).map(m => (Array.isArray(m.parts) ? m : { ...m, parts: [] }))
   return stripPendingClarifyProjectionForCache(normalized).flatMap(m => {
     const parts = m.parts.filter(p => !(p.type === 'tool-call' && INTERACTIVE_TOOLS.has(p.toolName) && p.result === undefined))
     const changed = parts.length !== m.parts.length
@@ -89,7 +97,9 @@ function matchesTarget(pic: RemoteLaunchPicture, target: RemoteLaunchTarget): bo
 }
 
 function rowBelongsToTarget(row: SessionInfo, target: RemoteLaunchTarget): boolean {
-  if (!row?.id || normalizeProfileKey(row.profile) !== normalizeProfileKey(target.profile)) { return false }
+  if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !row.id) { return false }
+  if ((row.profile !== undefined && row.profile !== null && typeof row.profile !== 'string') || (row.connection_id !== undefined && row.connection_id !== null && typeof row.connection_id !== 'string')) { return false }
+  if (normalizeProfileKey(row.profile) !== normalizeProfileKey(target.profile)) { return false }
   const rowConn = (row.connection_id ?? '').trim()
   return target.connectionId ? rowConn === '' || rowConn === target.connectionId : rowConn === '' || rowConn === 'local'
 }
@@ -107,10 +117,15 @@ export function clearRemoteLaunchPicture(abort = false, latch = true): void {
   window.clearTimeout(saveTimer)
   saveTimer = undefined
   removePictureKey()
-  const wasActive = $remoteLaunchActive.get()
+  const prevPic = $remoteLaunchPicture.get()
   $remoteLaunchActive.set(false)
   $remoteLaunchPicture.set(null)
-  if (abort && wasActive) { setSessions([]); setMessages([]); setSelectedStoredSessionId(null) }
+  if (abort && prevPic !== null) {
+    if (prevPic.lastSessionId && window.location.hash === `#${sessionRoute(prevPic.lastSessionId)}`) {
+      window.history.replaceState(null, '', '#/')
+    }
+    setSessions([]); setMessages([]); setSelectedStoredSessionId(null)
+  }
 }
 
 export function flushRemoteLaunchPicture(): void {
@@ -171,15 +186,22 @@ export function installRemoteLaunchBoot(bootAtom: { subscribe: (fn: (b: { error:
   bootInstalled = true
   const target = remoteLaunchTarget()
   wireInvalidationListeners(bootAtom, target)
-  const pic = target ? readPicture() : null
-  const sessions = pic && target && matchesTarget(pic, target) ? pic.sessions.filter(row => rowBelongsToTarget(row, target)).slice(0, MAX_SESSIONS) : []
-  if (!pic || sessions.length === 0) { removePictureKey(); return false }
-  const hasLast = Boolean(pic.lastSessionId && sessions.some(row => row.id === pic.lastSessionId))
-  $activeGatewayProfile.set(pic.profile)
-  setSessions(sessions)
-  $remoteLaunchPicture.set({ ...pic, sessions, lastSessionId: hasLast ? pic.lastSessionId : null, lastMessages: hasLast ? sanitizeSavedPreviewMessages(pic.lastMessages) : [] })
-  $remoteLaunchActive.set(true)
-  return true
+  try {
+    const pic = target ? readPicture() : null
+    const sessions = pic && target && matchesTarget(pic, target) ? pic.sessions.filter(row => rowBelongsToTarget(row, target)).slice(0, MAX_SESSIONS) : []
+    if (!pic || sessions.length === 0) { removePictureKey(); return false }
+    const hasLast = typeof pic.lastSessionId === 'string' && sessions.some(row => row.id === pic.lastSessionId)
+    $activeGatewayProfile.set(pic.profile)
+    setSessions(sessions.map(markSidebarSnapshotRow))
+    $remoteLaunchPicture.set({ ...pic, sessions, lastSessionId: hasLast ? pic.lastSessionId : null, lastMessages: hasLast ? sanitizeSavedPreviewMessages(pic.lastMessages) : [] })
+    $remoteLaunchActive.set(true)
+    return true
+  } catch {
+    removePictureKey()
+    $remoteLaunchActive.set(false)
+    $remoteLaunchPicture.set(null)
+    return false
+  }
 }
 
 export function _resetRemoteLaunchForTests(): void {

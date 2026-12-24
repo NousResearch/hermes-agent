@@ -44,7 +44,7 @@ function stableOauthIdentity(tokens: NativeTokenSet | null | undefined): string 
 }
 
 function buildHttpTarget(
-  route: { kind: string; url: string; authMode?: string; connectionId?: string | null; org?: string; source?: string; token?: unknown },
+  route: { kind: string; url: string; authMode?: string; connectionId?: string | null; org?: string; remoteProfile?: string; source?: string; token?: unknown },
   profileKey: string,
   deps: RemoteLaunchTargetDeps
 ): RemoteLaunchTarget | null {
@@ -52,17 +52,18 @@ function buildHttpTarget(
   const baseUrl = connectionId === 'local' ? '' : deps.normalizeBaseUrl(route.url)
   if (!baseUrl) { return null }
   const remoteKind = route.kind === 'cloud' ? 'cloud' : 'url'
-  const cloud = remoteKind === 'cloud' || isCloudEntry(deps.registry, connectionId) ? { isCloud: true as const } : {}
+  const remoteProfile = String(route.remoteProfile || '').trim()
+  const extra = { ...(remoteKind === 'cloud' || isCloudEntry(deps.registry, connectionId) ? { isCloud: true as const } : {}), ...(remoteProfile ? { remoteProfile } : {}) }
   if (route.authMode === 'oauth') {
     const tokens = deps.loadNativeTokens(baseUrl)
     const loginKey = stableOauthIdentity(tokens)
     if (!tokens || !loginKey) { return null }
-    const parts = [connectionId ?? '', baseUrl, loginKey, tokens.provider || '', tokens.userId || '', route.org || '', profileKey]
-    return { authMode: 'oauth', baseUrl, connectionId, identityFingerprint: remoteLaunchIdentityFingerprint('oauth', parts), profile: profileKey, remoteKind, ...cloud }
+    const parts = [connectionId ?? '', baseUrl, loginKey, tokens.provider || '', tokens.userId || '', route.org || '', remoteProfile, profileKey]
+    return { authMode: 'oauth', baseUrl, connectionId, identityFingerprint: remoteLaunchIdentityFingerprint('oauth', parts), profile: profileKey, remoteKind, ...extra }
   }
   const token = route.source === 'env' ? (typeof route.token === 'string' ? route.token : null) : deps.decryptSecret(route.token)
   if (!token) { return null }
-  return { authMode: 'token', baseUrl, connectionId, identityFingerprint: remoteLaunchIdentityFingerprint('token', [connectionId ?? '', baseUrl, token, profileKey]), profile: profileKey, remoteKind, ...cloud }
+  return { authMode: 'token', baseUrl, connectionId, identityFingerprint: remoteLaunchIdentityFingerprint('token', [connectionId ?? '', baseUrl, token, remoteProfile, profileKey]), profile: profileKey, remoteKind, ...extra }
 }
 
 /** Resolve a secret-free descriptor for a remote primary, failing closed to `null` when identity is incomplete or rotating. */

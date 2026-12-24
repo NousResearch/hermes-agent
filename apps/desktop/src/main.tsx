@@ -87,7 +87,10 @@ installShellAttribute()
 // while the first session list RPC is still in flight. Auxiliary renderers
 // (session pop-outs, HUD, Browser) have no sidebar and their own boot flow;
 // hydrating a shared cache there would paint another window's rows.
-if (isMainWindow()) {
+const winParam = new URLSearchParams(window.location.search).get('win')
+const isHelperWindow = winParam === 'overlay' || winParam === 'quick' || winParam === 'wake'
+
+if (isMainWindow() && !isHelperWindow) {
   installBootFrame()
   installRemoteLaunchBoot($desktopBoot)
   recomputeLaunchRestore()
@@ -112,8 +115,6 @@ installTitlebarBandProperty()
 if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE === '1') {
   import('./app/chat/perf-probe')
 }
-
-const winParam = new URLSearchParams(window.location.search).get('win')
 
 if (winParam === 'hud') {
   document.title = 'Hermes HUD'

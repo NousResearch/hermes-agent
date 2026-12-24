@@ -7,6 +7,7 @@ import { en } from '@/i18n/en'
 import { $hermesStarting } from '@/store/boot'
 import { DEFAULT_AGENT_DISPLAY_NAME } from '@/store/profile'
 import { $remoteLaunchActive } from '@/store/remote-launch'
+import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
 /** True when motion is off for this window: the OS preference OR the renderer's own pause switch. */
@@ -233,7 +234,9 @@ export const PortalCyclingPlaceholder = memo(function PortalCyclingPlaceholder({
 }: PortalCyclingPlaceholderProps) {
   const { t } = useI18n()
   const placeholder = useCyclingPlaceholder({ agent, scopeKey, stopped })
-  const remoteLaunchActive = useStore($remoteLaunchActive)
+  const remoteActive = useStore($remoteLaunchActive)
+  const gatewayState = useStore($gatewayState)
+  const remoteLaunchActive = remoteActive && gatewayState !== 'open'
   const slowStart = useDelayedLoading(useStore($hermesStarting), SLOW_START_MS)
 
   if (!visible) {

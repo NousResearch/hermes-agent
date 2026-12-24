@@ -234,8 +234,8 @@ def generate() -> dict[str, str]:
     if not isinstance(sdk, griffe.Module):
         raise ValueError("Expected the hermes_sdk package")
     # Native provider classes and their inherited methods live outside the SDK package.
-    for package in ("agent", "providers", "gateway", "hermes_cli", "cron", "hermes_dir_acl",
-                    "tools.computer_use.backend"):
+    for package in ("agent", "providers", "gateway", "hermes_cli", "cron", "hermes_constants", "hermes_dir_acl",
+                    "tools.computer_use.backend", "tools.schema_sanitizer"):
         loader.load(package, try_relative_path=False)
     modules = exports(sdk)
     pages = {key: {} for key in PAGES}

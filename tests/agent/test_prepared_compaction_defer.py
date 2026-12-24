@@ -1,0 +1,558 @@
+"""Behaviour contracts for deferring foreground compression wait while a matching
+prepared-compaction pass is still running, reusing #175172's full-wire fit guard."""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from agent import prepared_compaction as pc
+from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.model_metadata import estimate_messages_tokens_rough
+from agent.prepared_compaction import (
+    PreparedCompaction,
+    PreparedSummary,
+    _PendingPass,
+    _Window,
+    defer_for_running_prepared,
+    has_deferred_prepared_guard,
+    is_deferred_prepared_active,
+    prefix_identities,
+)
+from agent.turn_preflight import compress_after_tool_results
+from run_agent import AIAgent
+from tests.waiting import wait_until
+
+
+def _messages(n: int = 24) -> list[dict]:
+    out = [{"role": "system", "content": "You are helpful."}]
+    for i in range(n):
+        out.append({
+            "role": "user" if i % 2 == 0 else "assistant",
+            "content": f"history-msg-{i}-" + ("alpha beta gamma delta " * 35),
+            "message_uid": f"uid-{i}",
+        })
+    return out
+
+
+def _loop_response(prompt_tokens: int, content: str = "ok") -> SimpleNamespace:
+    msg = SimpleNamespace(content=content, tool_calls=None, reasoning=None, reasoning_content=None)
+    usage = SimpleNamespace(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=20,
+        total_tokens=prompt_tokens + 20,
+        prompt_tokens_details=None,
+    )
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=msg, finish_reason="stop")],
+        usage=usage,
+        model="test-model",
+    )
+
+
+def _new_real_agent(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    context_length: int,
+    threshold_tokens: int,
+    max_tokens: int = 1024,
+):
+    hh = tmp_path / "hermes_home"
+    hh.mkdir(exist_ok=True)
+    (hh / "config.yaml").write_text(
+        "compression:\n  enabled: true\n  prepare_ahead: true\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(hh))
+    tool_defs = [{
+        "type": "function",
+        "function": {"name": "web_search", "description": "search", "parameters": {"type": "object", "properties": {}}},
+    }]
+    with (
+        patch("tools.schemas.get_tool_definitions", return_value=tool_defs),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        agent = AIAgent(
+            api_key="test-key-1234567890",
+            base_url="https://openrouter.ai/api/v1",
+            quiet_mode=True,
+            skip_context_files=True,
+            skip_memory=True,
+        )
+    agent.client = MagicMock()
+    agent._cached_system_prompt = "You are helpful."
+    agent._use_prompt_caching = False
+    agent.save_trajectories = False
+    agent.max_tokens = max_tokens
+    cc = agent.context_compressor
+    assert isinstance(cc.prepared_compaction, PreparedCompaction)
+    cc.context_length = context_length
+    cc.threshold_tokens = threshold_tokens
+    cc.tail_token_budget = 600
+    return agent, cc
+
+
+def _seed_running_worker(agent, cc, base_msgs: list[dict], *, prompt_tokens: int):
+    worker_started = threading.Event()
+    allow_finish = threading.Event()
+    summaries: list[bool] = []
+
+    def summarise(turns, focus_topic=None, **_):
+        on_worker = threading.current_thread().name == "compaction-prepare"
+        if on_worker:
+            worker_started.set()
+            allow_finish.wait(timeout=10.0)
+        summaries.append(on_worker)
+        return cc._with_summary_prefix(f"REAL-PREPARED-SUMMARY({len(turns)})")
+
+    cc._generate_summary = summarise
+    agent.client.chat.completions.create.side_effect = [
+        _loop_response(prompt_tokens=prompt_tokens, content="turn0-done"),
+    ]
+    with (
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        res0 = agent.run_conversation("turn 0 seed", conversation_history=base_msgs[1:])
+    assert res0["completed"]
+    assert worker_started.wait(timeout=5.0), "production compaction-prepare worker never started"
+    assert cc.prepared_compaction._pending is not None
+    return res0, allow_finish, summaries
+
+
+def _make_pending(
+    cc: ContextCompressor,
+    messages: list[dict],
+    session_id: str,
+    *,
+    release: threading.Event | None = None,
+) -> tuple[_PendingPass, threading.Thread]:
+    prepared = cc.prepared_compaction
+    assert isinstance(prepared, PreparedCompaction)
+    working, _pruned, start, end = cc._plan_compaction_window(messages)
+    win = _Window(session_id, start, end, prefix_identities(working, end))
+    pending = _PendingPass(win)
+    with prepared._lock:
+        prepared._pending = pending
+
+    def _worker() -> None:
+        if release is not None:
+            release.wait(timeout=5.0)
+        if pending.cancelled.is_set():
+            pending.done.set()
+            return
+        summary = PreparedSummary(
+            session_id=session_id,
+            compress_start=start,
+            compress_end=end,
+            identities=win.identities,
+            summary="prepared-summary",
+            body="prepared-summary",
+        )
+        with prepared._lock:
+            if prepared._pending is pending:
+                prepared._pending = None
+                prepared._entry = summary
+            pending.result = summary
+            pending.done.set()
+
+    thread = threading.Thread(target=_worker, daemon=True)
+    thread.start()
+    return pending, thread
+
+
+def test_real_agent_matching_turn_bypasses_and_next_turn_adopts(tmp_path, monkeypatch):
+    """Real AIAgent + real PreparedCompaction worker: fitting Turn 1 reaches provider while
+    worker is still blocked; Turn 2 splices the ready summary with zero duplicate billing."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
+    )
+    res0, allow_finish, summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+
+    t1_seen: dict[str, bool] = {}
+
+    def _turn1_provider(**kwargs):
+        t1_seen["worker_still_blocked"] = (
+            not allow_finish.is_set() and cc.prepared_compaction._pending is not None
+        )
+        t1_seen["has_summary"] = any(
+            COMPRESSED_SUMMARY_METADATA_KEY in m or "REAL-PREPARED-SUMMARY" in str(m.get("content", ""))
+            for m in kwargs.get("messages", [])
+        )
+        return _loop_response(prompt_tokens=threshold + 500, content="turn1-done")
+
+    agent.client.chat.completions.create.side_effect = _turn1_provider
+    try:
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            res1 = agent.run_conversation("turn 1 fits " + ("payload " * 1200), conversation_history=res0["messages"])
+        assert res1["completed"]
+        assert t1_seen["worker_still_blocked"] is True
+        assert t1_seen["has_summary"] is False
+    finally:
+        allow_finish.set()
+
+    wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker to finish")
+    assert not is_deferred_prepared_active(agent)
+
+    t2_seen: dict[str, bool] = {}
+
+    def _turn2_provider(**kwargs):
+        msgs = kwargs.get("messages", [])
+        t2_seen["has_prepared_summary"] = any("REAL-PREPARED-SUMMARY" in str(m.get("content", "")) for m in msgs)
+        t2_seen["has_turn2_user"] = any("turn 2 adopt" in str(m.get("content", "")) for m in msgs)
+        return _loop_response(prompt_tokens=1500, content="turn2-done")
+
+    agent.client.chat.completions.create.side_effect = _turn2_provider
+    with (
+        patch.object(agent, "_persist_session"),
+        patch.object(agent, "_save_trajectory"),
+        patch.object(agent, "_cleanup_task_resources"),
+    ):
+        res2 = agent.run_conversation("turn 2 adopt", conversation_history=res1["messages"])
+
+    assert res2["completed"]
+    assert t2_seen["has_prepared_summary"] is True
+    assert t2_seen["has_turn2_user"] is True
+    assert summaries == [True], "exactly one background summary pass (no inline fallback or duplicate billing)"
+
+
+def test_real_agent_wire_unfit_extra_body_refused_before_send_effects(tmp_path, monkeypatch):
+    """Real AIAgent + real PreparedCompaction worker: middleware extra_body.max_tokens pushing
+    assembled request over window raises RequestDeferred before any send side effect."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    context_length = threshold * 3
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=context_length, threshold_tokens=threshold, max_tokens=1024,
+    )
+    res0, allow_finish, _summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+
+    hooks: list[str] = []
+
+    def _inject_large_reserve(payload, **_kw):
+        mutated = dict(payload)
+        mutated["extra_body"] = {"max_tokens": context_length}
+        return SimpleNamespace(payload=mutated, original_payload=payload, trace=[])
+
+    agent.client.chat.completions.create.side_effect = AssertionError("provider must not be called for unfit wire")
+    try:
+        with (
+            patch.object(agent, "_persist_session") as persist,
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=_inject_large_reserve),
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch("hermes_cli.lifecycle.invoke_hook", side_effect=lambda name, **kw: hooks.append(name) or []),
+            patch("agent.prompt_cache_clock.record_attempt_sent") as recorded,
+            patch("agent.turn_api_request.start_in_flight_prompt_cache_warming") as warming,
+        ):
+            res1 = agent.run_conversation(
+                "turn 1 wire unfit " + ("payload " * 1200), conversation_history=res0["messages"],
+            )
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+    assert res1["compression_deferred"] and not res1["failed"]
+    assert res1["api_calls"] == 0
+    assert "pre_api_request" not in hooks
+    recorded.assert_not_called()
+    warming.assert_not_called()
+    persist.assert_called()
+
+
+def test_real_agent_preflight_nofit_never_sends_unfit_to_provider(tmp_path, monkeypatch):
+    """Real AIAgent + real PreparedCompaction worker: when Turn 1 + max_tokens reserve exceeds
+    context_length, preflight does NOT bypass to the fake provider."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=threshold + 1650, threshold_tokens=threshold, max_tokens=1024,
+    )
+    res0, allow_finish, _summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+
+    provider_called = False
+
+    def _provider(**kwargs):
+        nonlocal provider_called
+        provider_called = True
+        return _loop_response(prompt_tokens=2000, content="ok")
+
+    agent.client.chat.completions.create.side_effect = _provider
+    try:
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            allow_finish.set()
+            agent.run_conversation("turn 1 nofit " + ("payload " * 750), conversation_history=res0["messages"])
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+    assert not provider_called
+
+
+def test_real_agent_below_threshold_turn_never_arms_marker(tmp_path, monkeypatch):
+    """A below-threshold turn while a prepared pass is running must NOT arm _deferred_prepared_pass
+    and must NOT be refused by the wire guard."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.25)
+    band_floor = int(threshold * (1 - pc.PREPARE_BAND_RATIO))
+    context_length = threshold * 3
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=context_length, threshold_tokens=threshold, max_tokens=1024,
+    )
+    res0, allow_finish, _summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=band_floor + 50)
+
+    def _inject_large_reserve(payload, **_kw):
+        mutated = dict(payload)
+        mutated["extra_body"] = {"max_tokens": context_length}
+        return SimpleNamespace(payload=mutated, original_payload=payload, trace=[])
+
+    agent.client.chat.completions.create.side_effect = [
+        _loop_response(prompt_tokens=band_floor + 100, content="below-threshold-ok"),
+    ]
+    try:
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=_inject_large_reserve),
+        ):
+            res1 = agent.run_conversation("short msg", conversation_history=res0["messages"])
+        assert res1["completed"] and res1["final_response"] == "below-threshold-ok"
+        assert not res1.get("compression_deferred")
+        assert not is_deferred_prepared_active(agent)
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+
+def test_head_moved_owner_changed_cancelled_overflow_and_unknown_window_fail_closed(tmp_path, monkeypatch):
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
+    )
+    cc._session_id = "sess-1"
+    agent.session_id = "sess-1"
+    release = threading.Event()
+    pending, thread = _make_pending(cc, base_msgs, "sess-1", release=release)
+    try:
+        # Sanity: matching pass + fitting tokens defers.
+        assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
+        assert is_deferred_prepared_active(agent)
+
+        # Head moved: inserting a leading user message shifts planned start -> must NOT defer.
+        shifted = [base_msgs[0], {"role": "user", "content": "new-head", "message_uid": "u-head"}] + base_msgs[1:]
+        assert not defer_for_running_prepared(agent, shifted, threshold + 200)
+
+        # Provider overflow -> must NOT defer.
+        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200, provider_overflow=True)
+
+        # Owner/session rotated -> must NOT defer.
+        cc._session_id = "sess-2"
+        agent.session_id = "sess-2"
+        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
+        cc._session_id = "sess-1"
+        agent.session_id = "sess-1"
+
+        # Unknown window -> must NOT defer.
+        orig_cc = agent.context_compressor
+        agent.context_compressor = SimpleNamespace(
+            context_length=None,
+            _session_id="sess-1",
+            prepared_compaction=orig_cc.prepared_compaction,
+            _plan_compaction_window=orig_cc._plan_compaction_window,
+        )
+        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
+        agent.context_compressor = orig_cc
+
+        # Cancelled pass -> must NOT defer.
+        pending.cancel("host_cancelled")
+        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
+
+        # Restart fresh PreparedCompaction -> must NOT defer.
+        cc.prepared_compaction = PreparedCompaction()
+        assert not defer_for_running_prepared(agent, base_msgs, threshold + 200)
+    finally:
+        release.set()
+        thread.join(timeout=5.0)
+
+
+def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch):
+    """compress_after_tool_results defers synchronous compression while a matching pass runs."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 0.9)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
+    )
+    cc._session_id = "sess-pt"
+    agent.session_id = "sess-pt"
+    release = threading.Event()
+    _pending, thread = _make_pending(cc, base_msgs, "sess-pt", release=release)
+    compress_calls = 0
+
+    def _fail_compress(*_a, **_kw):
+        nonlocal compress_calls
+        compress_calls += 1
+        return base_msgs, "sys"
+
+    agent._compress_context = _fail_compress
+    try:
+        with (
+            patch.object(agent, "_warn_context_overflow_blocked") as warn_blocked,
+            patch("agent.turn_preflight._proactive_tool_result_prune") as proactive_prune,
+        ):
+            verdict = compress_after_tool_results(
+                agent,
+                messages=list(base_msgs),
+                system_message="You are helpful.",
+                user_message="run tool",
+                active_system_prompt="You are helpful.",
+                conversation_history=list(base_msgs),
+                compression_attempts=0,
+                max_compression_attempts=3,
+                final_response=None,
+                turn_exit_reason="",
+                current_turn_user_idx=1,
+                effective_task_id="t1",
+            )
+        assert not verdict.end_turn
+        assert verdict.compression_attempts == 0
+        assert compress_calls == 0
+        assert len(verdict.messages) == len(base_msgs)
+        assert is_deferred_prepared_active(agent)
+        warn_blocked.assert_not_called()
+        proactive_prune.assert_not_called()
+    finally:
+        release.set()
+        thread.join(timeout=5.0)
+
+
+def test_expired_deferred_pass_keeps_retry_guard_until_next_preflight(tmp_path, monkeypatch):
+    """If the background pass finishes after preflight deferral but before build_request_payload
+    (or mid-retry), THIS retry cycle still keeps its wire fit obligation, and the next preflight
+    clears it so expired-deferred-holder never refuses subsequent iterations as busy."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
+    )
+    cc._session_id = "sess-exp"
+    agent.session_id = "sess-exp"
+    release = threading.Event()
+    _pending, thread = _make_pending(cc, base_msgs, "sess-exp", release=release)
+    assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
+    assert is_deferred_prepared_active(agent)
+    release.set()
+    thread.join(timeout=5.0)
+    # Guard stays active across multiple build_request_payload retries within the same cycle.
+    assert has_deferred_prepared_guard(agent) is True
+    assert has_deferred_prepared_guard(agent) is True
+    assert not is_deferred_prepared_active(agent)
+    assert getattr(agent, "_deferred_prepared_pass", None) is None
+
+
+def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, monkeypatch):
+    """Attempt 1 fits and hits a transient provider error; retry 2 middleware expands
+    extra_body.max_tokens over window -> RequestDeferred refuses retry 2 before send."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    context_length = threshold * 3
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=context_length, threshold_tokens=threshold, max_tokens=1024,
+    )
+    res0, allow_finish, _summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+
+    mw_calls = 0
+
+    def _expand_on_retry(payload, **_kw):
+        nonlocal mw_calls
+        mw_calls += 1
+        mutated = dict(payload)
+        if mw_calls >= 2:
+            mutated["extra_body"] = {"max_tokens": context_length}
+        return SimpleNamespace(payload=mutated, original_payload=payload, trace=[])
+
+    provider_calls = 0
+
+    def _fail_once(**_kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        raise ConnectionError("transient network hiccup")
+
+    agent.client.chat.completions.create.side_effect = _fail_once
+    try:
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=_expand_on_retry),
+            patch("time.sleep"),
+        ):
+            res1 = agent.run_conversation(
+                "turn 1 retry unfit " + ("payload " * 1200), conversation_history=res0["messages"],
+            )
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+    assert provider_calls == 1, "oversized retry attempt 2 must be refused before provider send"
+    assert res1["compression_deferred"] and not res1["failed"]
+
+
+def test_no_duplicate_billing_while_pass_running_with_control(tmp_path, monkeypatch):
+    """Control proves maybe_prepare starts a real pass when none is pending, and starts
+    zero additional passes while that pass is running."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=threshold * 3, threshold_tokens=threshold, max_tokens=1024,
+    )
+    cc._session_id = "sess-dup"
+    agent.session_id = "sess-dup"
+    cc.last_prompt_tokens = threshold - 100
+    worker_started = threading.Event()
+    allow_finish = threading.Event()
+    calls = 0
+
+    def summarise(turns, focus_topic=None, **_):
+        nonlocal calls
+        calls += 1
+        worker_started.set()
+        allow_finish.wait(timeout=10.0)
+        return cc._with_summary_prefix(f"Summary({len(turns)})")
+
+    cc._generate_summary = summarise
+    prepared = cc.prepared_compaction
+    assert isinstance(prepared, PreparedCompaction)
+
+    # Control: when no pass is pending, maybe_prepare DOES start one.
+    t1 = prepared.maybe_prepare(agent, cc, base_msgs, "turn_end")
+    assert t1 is not None
+    assert worker_started.wait(timeout=5.0)
+    pending = prepared._pending
+    assert isinstance(pending, _PendingPass)
+    try:
+        # Deferral succeeds and a second maybe_prepare while pending is alive starts zero extra passes.
+        assert defer_for_running_prepared(agent, base_msgs, threshold + 200)
+        assert prepared.maybe_prepare(agent, cc, base_msgs, "turn_end") is None
+        assert prepared.is_pass_running(pending)
+    finally:
+        allow_finish.set()
+        t1.join(timeout=5.0)
+
+    assert calls == 1

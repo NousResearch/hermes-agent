@@ -33,6 +33,7 @@ from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 from session_rules.recovery import trailing_tool_run_has_receipt
 from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
@@ -127,7 +128,8 @@ def _persisted_turn(agent, agent_history, result, compressions) -> dict | None:
         result.get("final_response"), status,
         compression_unchanged=type(compressions) is int and compressions == getattr(
             getattr(agent, "context_compressor", None), "compression_count", None),
-        prefix_row_matches=lambda before, after: before is after)
+        prefix_row_matches=lambda before, after: before is after,
+        turn_uids=getattr(agent, "_current_turn_uids", ()))
 
 
 def _agent_persisted_flag(result, agent) -> bool:
@@ -230,7 +232,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
-    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE, CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -238,6 +240,8 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
+    if any(isinstance(link, AuthError) and link.code == CLAUDE_CODE_REFRESH_BLOCKED for link in _cause_chain(exc)):
+        return f"⚠️ {CLAUDE_CODE_RENEWAL_MESSAGE}", CLAUDE_CODE_REFRESH_BLOCKED, False
     if any(isinstance(link, AuthError) and link.code == "invalid_provider" for link in _cause_chain(exc)):
         # The chat names a provider that is no longer registered (a renamed or removed custom
         # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
@@ -336,6 +340,20 @@ def _observed_turn_persist_message(run_message, override, live_text):
         return [{**first, "text": override + first["text"][len(live_text):]}, *run_message[1:]]
     return run_message
 
+def _apply_claude_code_refusal_if_applicable(result: object, agent: object, refused: bool) -> None:
+    """Rewrite an Anthropic auth failure when a Keychain size refusal blocked refresh during this turn."""
+    if not (refused and isinstance(result, dict) and result.get("failed")):
+        return
+    if result.get("failure_reason") not in ("auth", "auth_permanent"):
+        return
+    active_provider = str(getattr(agent, "provider", "") or result.get("provider") or "").strip().lower()
+    if active_provider != "anthropic":
+        return
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_reason"] = CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_retryable"] = False
+
+
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
 
@@ -366,6 +384,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     raise TypeError("'NoneType' object is not subscriptable")
                 generation = row.runtime_generation
                 self._approval_owner = (authority, owner_id, generation)
+                if getattr(ctx, 'persist_user_display_kind', None) in PRODUCER_NOTICE_DISPLAY_KINDS:
+                    # A producer notice reuses the wire id its claim's ``message.start`` carried, so the
+                    # persisted user row and the replayed start share one identity (hydrate-then-replay
+                    # paints one card). The claim stamped it before this turn's context was built.
+                    ctx.wire_turn_id = authority.executing_wire_turn_id(owner_id, generation)
 
 
     def _publish_execution(self, event_type, payload):
@@ -1149,6 +1172,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             clean_text = persist_override if persist_override is not None else ctx.message
             persist_override = clean_text
             ctx.message = api_text
+        # A mixed batch or delegation may have been covered via other tools. Only the
+        # model can tell; an empty machinery reply takes the quiet exit without retries.
+        if (ctx.persist_user_display_kind in PRODUCER_NOTICE_DISPLAY_KINDS and ctx.source.platform == Platform.LOCAL
+                and ctx.message and agent_history and agent_history[-1].get('role') == 'assistant'
+                and agent_history[-1].get('display_kind') not in ('failed_turn', 'hidden')):
+            persist_override = persist_override if persist_override is not None else ctx.message
+            ctx.message += (
+                "\n\n[Check these results against your last answer. Continue any outstanding work and report "
+                "new findings, failures or corrections. If you already verified and reported every result "
+                "and nothing needs action, return an empty response without tools or a recap.]"
+            )
         self._prepend_pending_note("_pending_model_notes")
         # Auto-continue: history ending with a tool result means the previous turn was cut off
         # (restart, crash, SIGTERM). Session-level resume_pending (drain-timeout shutdown) uses
@@ -1251,6 +1285,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from approval import clarify_gateway, gate
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
+        wire_turn_id = getattr(ctx, "wire_turn_id", None)
         session_key = ctx.session_key or ""
         from gateway.run_turn_runner_approval_transport import approval_transport
         notify = approval_transport(self)
@@ -1294,6 +1329,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 kwargs["persist_user_display_kind"] = ctx.persist_user_display_kind
             if ctx.persist_user_display_metadata:
                 kwargs["persist_user_display_metadata"] = ctx.persist_user_display_metadata
+            if wire_turn_id and _accepts_keyword(agent.run_conversation, "persist_user_message_uid"):
+                # The stored notice row and the replayed ``message.start`` share one identity, so
+                # Desktop matches them by ``message_uid`` instead of painting the completion twice.
+                kwargs["persist_user_message_uid"] = wire_turn_id
             prelude = self._opening_prelude(agent, agent_history)
             if prelude is not None and _accepts_keyword(agent.run_conversation, "prelude"):
                 kwargs["prelude"] = prelude
@@ -1320,7 +1359,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
-                    result = agent.run_conversation(api_message, **kwargs)
+                    from agent.anthropic_credentials import capture_claude_code_refusal
+                    with capture_claude_code_refusal() as claude_refused:
+                        result = agent.run_conversation(api_message, **kwargs)
+                        _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

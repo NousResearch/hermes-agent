@@ -15,7 +15,7 @@ import sys
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
@@ -26,14 +26,14 @@ from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
-    EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
-    TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
-    get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
-    iter_skill_index_files, parse_frontmatter, skill_matches_apps, skill_matches_environment,
+    SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
+    frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
+    iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
+from tools.skill_revocation import list_version, revoked_skills, split_revoked
 from utils import atomic_json_write, file_cache_version
 from utils.files import file_signature, mtime_is_racy
 
@@ -1133,7 +1133,8 @@ def drain_truncation_warnings() -> list:
 # per profile × platform), so the old cap of 8 could thrash on a gateway multiplexing default + several bots
 # (each miss = full os.walk manifest rebuild). ~32 costs low single-digit MB worst case.
 _SKILLS_PROMPT_CACHE_MAX = 32
-_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()  # key -> (index, app_gated)
+# key -> (index, app_gated, ((environment tags, verdict), ...)) over every tier's rows
+_SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool, tuple]] = OrderedDict()
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
 # One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
 _SkillHeaders = dict[Path, tuple[bytes, dict]]
@@ -1142,9 +1143,10 @@ _FIRST_INDEX_BUILD = threading.Event()
 _BOOT_HEADER_LIMIT = 512
 _BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
-# duplicate-name resolution; v5 stores descriptions clipped at a word boundary. Older snapshots are rebuilt.
+# duplicate-name resolution; v5 stores descriptions clipped at a word boundary; v7 stores ``platforms`` as the
+# matcher reads it; v8 adds ``environments``. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
-_SKILLS_SNAPSHOT_VERSION = 5
+_SKILLS_SNAPSHOT_VERSION = 8
 
 
 def _skills_prompt_snapshot_path() -> Path:
@@ -1196,24 +1198,20 @@ def _manifest_file_version(path: str, st: os.stat_result, known: dict, seen: dic
     return version
 
 
-def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
-    """File-signature manifest of every SKILL.md and DESCRIPTION.md."""
-    manifest: dict[str, list[int]] = {}
+def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int | str]]:
+    """File-signature manifest of every SKILL.md and DESCRIPTION.md, listed by the walk the index scan uses.
+    A listed file that cannot be statted (a dangling link) has only the error name the scan's read records."""
+    manifest: dict[str, list[int | str]] = {}
     skills_dir_str = str(skills_dir)
-    prefix_len = len(os.path.join(skills_dir_str, ""))
+    prefix_len = len(str(skills_dir / "_")) - 1
     with _MANIFEST_DIGESTS_LOCK:
         known: dict = _MANIFEST_DIGESTS.get(skills_dir_str, {})
     seen: dict = {}
-    for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
-        has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
-        for filename in ("SKILL.md", "DESCRIPTION.md"):
-            path = os.path.join(root, filename)
-            try:
-                if filename in files:
-                    manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
-            except OSError:
-                pass
+    for path in map(str, iter_skill_index_files(skills_dir, "SKILL.md", "DESCRIPTION.md")):
+        try:
+            manifest[path[prefix_len:]] = _manifest_file_version(path, os.stat(path), known, seen)
+        except OSError as e:
+            manifest[path[prefix_len:]] = [f"<{type(e).__name__}>"]
     with _MANIFEST_DIGESTS_LOCK:  # only files that still exist: no growth across deletes; no entry for an empty root
         if seen:
             _MANIFEST_DIGESTS[skills_dir_str] = seen
@@ -1238,25 +1236,22 @@ def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> 
     return None
 
 
-def _requires_apps_list(frontmatter: dict) -> list[str]:
-    raw = frontmatter.get("requires_apps")
-    items = raw if isinstance(raw, list) else [raw] if raw else []
-    return [str(a).strip() for a in items if str(a).strip()]
-
-
 def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict, description: str) -> dict:
     """Serialisable metadata dict for one skill."""
     parts = skill_file.relative_to(skills_dir).parts
     skill_name = skill_file.parent.name  # == parts[-2] whenever a parent component exists
     category = "general" if len(parts) < 2 else "/".join(parts[:-2]) if len(parts) > 2 else parts[0]
     platforms = frontmatter.get("platforms") or []
-    platforms = [platforms] if isinstance(platforms, str) else platforms
+    # Same reading as skill_matches_platform_list (only a list is several tags), so a warm start gates alike.
+    platforms = platforms if isinstance(platforms, list) else [platforms]
     entry = {
         "skill_name": skill_name, "category": category, "frontmatter_name": str(frontmatter.get("name", skill_name)),
         "rel": skill_file.relative_to(skills_dir).as_posix(),
-        "description": description, "platforms": [str(p).strip() for p in platforms if str(p).strip()],
+        "description": description, "platforms": [str(p).strip() for p in platforms],
         "conditions": extract_skill_conditions(frontmatter),
-        "requires_apps": _requires_apps_list(frontmatter),
+        "requires_apps": frontmatter_str_list(frontmatter, "requires_apps"),
+        # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
+        "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
     }
     return entry
 
@@ -1298,21 +1293,28 @@ def warm_skill_headers(stopping) -> None:
             headers[path] = (digest, header)
 
 
-def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None) -> tuple[bool, dict, str]:
+def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None,
+                      read: Optional[dict] = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
-        raw = skill_file.read_text(encoding="utf-8-sig")
+        raw = read_skill_text(skill_file, read)
         if prepared is not None and prepared[0] == hashlib.sha256(raw.encode()).digest():
             frontmatter = prepared[1]
         else:
             frontmatter, _ = parse_frontmatter(raw)
-        # Host-platform / runtime-environment gates are offer-time only; explicit loads bypass them.
-        if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
+        # The index checks environments after collecting all tiers, using one verdict per condition.
+        if not skill_matches_platform(frontmatter) or not skill_matches_apps(frontmatter):
             return False, frontmatter, extract_skill_description(frontmatter)
         return True, frontmatter, extract_skill_description(frontmatter)
     except Exception as e:
         logger.warning("Failed to parse skill file %s: %s", skill_file, e)
         return True, {}, ""
+
+
+def _condition_names(raw: Any) -> list[str]:
+    """One condition's names: a bare string is one name; a value that holds no names (``5``, null) is ignored."""
+    values = [raw] if isinstance(raw, str) else raw if isinstance(raw, Iterable) else ()
+    return [name for name in (str(value).strip() for value in values) if name]
 
 
 def _skill_should_show(
@@ -1321,7 +1323,7 @@ def _skill_should_show(
 ) -> bool:
     """False if the skill's conditional activation rules exclude it."""
     # Gateway-channel gate runs regardless of tool info; fails open when the platform is unknown.
-    wanted_platforms = [str(p).strip().lower() for p in (conditions.get("session_platforms") or []) if str(p).strip()]
+    wanted_platforms = [p.lower() for p in _condition_names(conditions.get("session_platforms"))]
     if wanted_platforms and session_platform and session_platform.strip().lower() not in wanted_platforms:
         return False
     if available_tools is None and available_toolsets is None:
@@ -1329,10 +1331,10 @@ def _skill_should_show(
     at, ats = available_tools or set(), available_toolsets or set()
     # fallback_for: hide when the primary IS available; requires: hide when a requirement is NOT.
     return not (
-        any(ts in ats for ts in conditions.get("fallback_for_toolsets", []))
-        or any(t in at for t in conditions.get("fallback_for_tools", []))
-        or any(ts not in ats for ts in conditions.get("requires_toolsets", []))
-        or any(t not in at for t in conditions.get("requires_tools", []))
+        any(ts in ats for ts in _condition_names(conditions.get("fallback_for_toolsets")))
+        or any(t in at for t in _condition_names(conditions.get("fallback_for_tools")))
+        or any(ts not in ats for ts in _condition_names(conditions.get("requires_toolsets")))
+        or any(t not in at for t in _condition_names(conditions.get("requires_tools")))
     )
 
 
@@ -1420,12 +1422,13 @@ def _entry_name(entry: dict) -> str:
     return entry.get("frontmatter_name") or entry.get("skill_name") or ""
 
 
-def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str) -> list[tuple[dict, bool]]:
+def _scan_extra_root(root: Path, skill_files, tier: int, log_fmt: str,
+                     read: Optional[dict] = None) -> list[tuple[dict, bool]]:
     """``(entry tagged with tier/root, is_compatible)`` for every skill under a project/create_dir/external root."""
     rows = []
     for skill_file in skill_files:
         try:
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, None, read)
             rows.append(({**_build_snapshot_entry(skill_file, root, frontmatter, desc), "tier": tier, "root": root}, is_compatible))
         except Exception as e:
             logger.debug(log_fmt, skill_file, e)
@@ -1538,25 +1541,35 @@ def _build_skills_system_prompt_inner(
     # config alone served the pre-change index to every running session until restart (#92313).
     manifest = _build_skills_manifest(skills_dir)
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
-    files |= {(str(d), rel, *sig) for _, d in extra_roots for rel, sig in _build_skills_manifest(d).items()}
+    extra_manifests = [(t, d, _build_skills_manifest(d)) for t, d in extra_roots]
+    files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
+    notices = revoked_skills(
+        (d / rel for d, m in [(skills_dir, manifest), *((d, m) for _, d, m in extra_manifests)]
+         for rel in m if rel.endswith("SKILL.md")), skills_dir.parent)
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
-        _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
+        _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
+        tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
     )
-    # An app-gated skill (``requires_apps``) is re-evaluated on every build: app presence is a host fact
-    # that changes without any skill file changing, so its entry is never served from the cache.
+    # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
+    # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
+    # its verdict (kanban is context-dependent and never memoized; the other detectors answer from cache).
     with _SKILLS_PROMPT_CACHE_LOCK:
         # Transfer ownership once. The worker cannot publish into this batch after the pop.
         _FIRST_INDEX_BUILD.set()
         headers = _BOOT_HEADERS.pop(skills_dir, {})
         _BOOT_HEADERS.clear()
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
-        if cached is not None and not cached[1]:
-            _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
-            return cached[0]
+    # Detectors run outside the lock (the kanban one reads config).
+    if cached is not None and not cached[1] and all(
+            skill_matches_environment({"environments": list(tags)}) == verdict for tags, verdict in cached[2]):
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if cache_key in _SKILLS_PROMPT_CACHE:
+                _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
+        return cached[0]
     snapshot = _load_skills_snapshot(skills_dir, manifest)
 
     def hides(skill_name: str, conditions: dict) -> bool:
@@ -1567,31 +1580,58 @@ def _build_skills_system_prompt_inner(
     skills_by_category: dict[str, list[tuple[str, str]]] = {}
     # Disk snapshot (fast path) vs. full scan: both yield (entry, is_compatible) pairs so labeling runs identically.
     if snapshot is not None:
-        # Platforms and app presence are host facts that change without SKILL.md changing: re-evaluate both.
+        # Platforms, runtime environments and app presence change without SKILL.md changing: re-evaluate all three.
         candidates = [(entry, skill_matches_platform_list(entry.get("platforms") or [])
                        and skill_matches_apps({"requires_apps": entry.get("requires_apps") or []}))
                       for entry in snapshot.get("skills", []) if isinstance(entry, dict)]
     else:
-        candidates = []
+        candidates, read = [], {}
         for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file))
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file), read)
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
+    # Cache only rows read from the bytes the key's manifests list (see scan_matches_manifest).
+    local_consistent = snapshot is not None or scan_matches_manifest(skills_dir, manifest, read)
+    consistent = local_consistent
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and
     # incompatible copies still take part — skill_view sees them too.
     from agent.skill_utils import TIER_PROJECT, is_disabled_entry, iter_project_skill_files, resolve_skill_catalog
-    project_roots = [d for t, d in extra_roots if t == TIER_PROJECT and d.exists()]
+    def scan_extra(tier: int, root: Path, root_manifest: dict) -> list[tuple[dict, bool]]:
+        nonlocal consistent
+        read: dict = {}
+        if tier == TIER_PROJECT:
+            found = _scan_extra_root(root, iter_project_skill_files(root), tier, "Error reading project skill %s: %s", read)
+        else:
+            found = _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier,
+                                     "Error reading external skill %s: %s", read)
+        consistent = scan_matches_manifest(root, root_manifest, read, tier) and consistent
+        return found
+
     rows: list[tuple[dict, bool]] = []
-    for root in project_roots:
-        rows += _scan_extra_root(root, iter_project_skill_files(root), TIER_PROJECT, "Error reading project skill %s: %s")
+    for tier, root, root_manifest in extra_manifests:
+        if tier == TIER_PROJECT:
+            rows += scan_extra(tier, root, root_manifest)
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
-    for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
-        rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
-    resolved = resolve_skill_catalog([
+    for tier, root, root_manifest in extra_manifests:
+        if tier != TIER_PROJECT:
+            rows += scan_extra(tier, root, root_manifest)
+    # Store exactly the answers used to render this index. A second check after rendering
+    # could associate an old view with a new context and keep returning it indefinitely.
+    verdicts: dict[tuple[str, ...], bool] = {}
+
+    def matches_environment(entry: dict) -> bool:
+        tags = tuple(entry.get("environments") or ())
+        if not tags:
+            return True
+        if tags not in verdicts:
+            verdicts[tags] = skill_matches_environment({"environments": list(tags)})
+        return verdicts[tags]
+
+    loadable, _revoked = split_revoked([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
-         "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
-        for entry, ok in rows])
-    visible_entries = [e for e in resolved
+         "visible": ok and matches_environment(entry) and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
+        for entry, ok in rows], skills_dir.parent)
+    visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
     _label_visible_entries(visible_entries, skills_by_category)
     # Qualified names (gateway:guide, plugin:skill) cannot collide with on-disk load_names. Gateway rows go
@@ -1601,11 +1641,13 @@ def _build_skills_system_prompt_inner(
         if name not in listed:
             listed.add(name)
             skills_by_category.setdefault(category, []).append((name, desc))
-    if snapshot is None:  # persist for fast cold-start reuse (best-effort)
+    if snapshot is None and local_consistent:  # persist for fast cold-start reuse (best-effort)
         try:
             atomic_json_write(_skills_prompt_snapshot_path(), {
                 "version": _SKILLS_SNAPSHOT_VERSION, "desc_limit": get_skill_desc_limit(),
-                "manifest": _build_skills_manifest(skills_dir),
+                # Use the same pre-scan versions as the LRU. A second walk could stamp
+                # a concurrent edit onto rows read before the change.
+                "manifest": manifest,
                 "skills": [entry for entry, _ in candidates],
             })
         except Exception as e:
@@ -1613,9 +1655,12 @@ def _build_skills_system_prompt_inner(
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
     result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
-    app_gated = any(entry.get("requires_apps") for entry, _ in candidates if isinstance(entry, dict))
+    app_gated = any(entry.get("requires_apps") for entry, _ in rows)
+    if not consistent:
+        logger.debug("Skills changed while the index was built; not caching it")
+        return result
     with _SKILLS_PROMPT_CACHE_LOCK:
-        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated)
+        _SKILLS_PROMPT_CACHE[cache_key] = (result, app_gated, tuple(verdicts.items()))
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
         while len(_SKILLS_PROMPT_CACHE) > _SKILLS_PROMPT_CACHE_MAX:
             _SKILLS_PROMPT_CACHE.popitem(last=False)

@@ -46,7 +46,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 # skewed phase mid-turn.
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
-from agent.turn_api_request import build_api_request, handle_refused_api_attempt
+from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
@@ -233,22 +233,6 @@ def _should_rearm_compression_budget(
     )
 
 
-# Modules whose presence in a traceback (without any API-call module) marks a
-# deterministic local bug not worth retrying. NEVER add "conversation_loop" or
-# "run_agent": every exception passes through them; _hit_local would be True (#66267)
-_LOCAL_PROCESSING_MODULES = frozenset({
-    "agent_runtime_helpers",
-    "message_content",
-    "message_sanitization",
-    "chat_completion_helpers",  # only local when NOT also an API-call module
-})
-_API_CALL_MODULES = frozenset({"chat_completion_helpers"})
-
-# Max outer-loop exceptions per user turn before giving up; only exceptions that
-# ESCAPE the inner retry/fallback machinery count, so this can be small (#92450).
-_MAX_OUTER_LOOP_ERRORS = 8
-
-
 def _is_interpreter_shutdown_error(exc: Exception) -> bool:
     """True for a fatal interpreter-shutdown RuntimeError. The RuntimeError type gate
     stays here: a ValueError carrying similar text must not match (#93269)."""
@@ -308,12 +292,12 @@ def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
     joined = ""
     previous_was_partial_stub = False
     for part, is_partial_stub in parts:
-        if previous_was_partial_stub and joined and part:
-            # Overlap can't exceed len(part): scan only that tail of ``joined``.
-            part = part[_continuation_overlap_length(joined[-len(part):], part):]
-        if joined and not joined[-1].isspace() and part and not part[0].isspace():
+        # Overlap can't exceed len(part): scan only that tail of ``joined``.
+        overlap = _continuation_overlap_length(joined[-len(part):], part) if previous_was_partial_stub else 0
+        # Resent text already shows what follows the cut; a newline there would split a word or code.
+        if not overlap and joined and not joined[-1].isspace() and part and not part[0].isspace():
             joined += "\n"
-        joined += part
+        joined += part[overlap:]
         previous_was_partial_stub = is_partial_stub
     return joined
 
@@ -1446,8 +1430,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
     logger.warning(
         "Turn-start preflight compression timed out — ending turn with typed recovery result: %s", exc,
     )
-    # Clear the tripwire slot note_turn_start registered (the early return skips the persist
-    # funnel). The user row is deliberately NOT persisted (#7100).
+    # Clear note_turn_start's tripwire slot: the early return skips the persist funnel (#7100).
     from agent.agent_runtime_helpers import note_turn_persisted
     note_turn_persisted(agent)
     # Not _COMPRESSION_TIMEOUT_FINAL_RESPONSE — that describes a different state
@@ -1456,6 +1439,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
         str(exc), list(conversation_history or []), 0,
         failed=True, compression_exhausted=True, turn_exit_reason="context_compression_timeout",
         failure_reason="context_overflow", failure_retryable=False,
+        **({} if exc.unsent_row_id is None else {"refused_turn_boundary_row_id": exc.unsent_row_id}),
     )
 
 
@@ -1603,7 +1587,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
-        except (RequestBlocked, SdkMiddlewareError) as refusal:
+        except (RequestBlocked, SdkMiddlewareError, RequestDeferred) as refusal:
             return handle_refused_api_attempt(agent, s, refusal)
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
@@ -1672,6 +1656,7 @@ def _run_conversation_turn(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1713,6 +1698,7 @@ def _run_conversation_turn(
             persist_user_display_kind=persist_user_display_kind,
             persist_user_display_metadata=persist_user_display_metadata,
             persist_user_platform_id=persist_user_platform_id,
+            persist_user_message_uid=persist_user_message_uid,
             turn_author=turn_author,
             restore_or_build_system_prompt=_restore_or_build_system_prompt,
             install_safe_stdio=_install_safe_stdio,
@@ -1825,6 +1811,7 @@ def run_conversation(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
+    persist_user_message_uid: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1868,6 +1855,7 @@ def run_conversation(
                 persist_user_display_kind=persist_user_display_kind,
                 persist_user_display_metadata=persist_user_display_metadata,
                 persist_user_platform_id=persist_user_platform_id,
+                persist_user_message_uid=persist_user_message_uid,
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,

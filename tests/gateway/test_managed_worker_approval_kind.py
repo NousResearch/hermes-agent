@@ -137,8 +137,11 @@ async def test_a_persons_message_withdraws_a_workers_suggestion_and_never_a_requ
         if typed == "after the card":
             await _submit(authority, "typed", "and book a taxi too")
         sent = await asyncio.to_thread(worker.commands.get, timeout=10)
-        assert sent["prompt_id"] == "jobs" and worker.commands.empty()
         assert [row.status for row in authority.persistence.admissions.list(session_id="s")] == ["queued"]
+        # The card's own queue check and the message's arrival can both see the message, so the same
+        # withdrawal may be sent twice. The required card must never be withdrawn.
+        repeats = [worker.commands.get_nowait() for _ in range(worker.commands.qsize())]
+        assert sent["prompt_id"] == "jobs" and all(again == sent for again in repeats), repeats
 
     # The worker's side: its gate withdraws the suggestion, and refuses to for a required card.
     jobs = _ApprovalEntry({**cards["jobs"], "pattern_key": "cron_create"})
@@ -147,7 +150,7 @@ async def test_a_persons_message_withdraws_a_workers_suggestion_and_never_a_requ
     controls = WorkerControls.__new__(WorkerControls)
     controls.route, controls.finish = "worker-route", threading.Event()
     try:
-        controls._read_controls(io.BytesIO(encode_frame(sent) + encode_frame({**sent, "prompt_id": "outward"})
+        controls._read_controls(io.BytesIO(encode_frame(sent) * 2 + encode_frame({**sent, "prompt_id": "outward"})
                                            + encode_frame({"type": "finish"})))
         assert jobs.cancelled == DISMISSED_BY_INPUT and jobs.result is None
         assert not outward.event.is_set() and gate.list_gateway_approvals("worker-route") == [outward.data]

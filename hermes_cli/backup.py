@@ -894,7 +894,7 @@ def _import_members_exclusive(
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     results = ResultRestore(hermes_root)
-    for member in sorted(members, key=lambda name: not name.endswith("state.db")):
+    for member in sorted(members, key=lambda name: result_home(archive_parts_or_empty(name.removeprefix(prefix))) is not None):
         # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:

@@ -5,7 +5,7 @@ SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
 
 
 def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
-    start = 2 if parts[0] == "profiles" else 0
+    start = 2 if parts and parts[0] == "profiles" else 0
     home = parts[start:]
     if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
         return parts[:start]

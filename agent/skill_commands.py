@@ -1118,8 +1118,9 @@ def resolve_auto_load_skills(user_config: dict | None = None) -> list[str]:
 
 def warm_auto_load_lookup() -> None:
     """Gateway boot: parse the skill names an auto-load lookup compares, for the launch profile. Fills only the
-    content-digest memo (``skills_tool._memo_parse``): the lookup still reads every file, so an edit shows up on
-    the next chat. Loads no skill and records no use."""
+    content-digest memo (``skills_tool._memo_parse``) and the declared-name stat cache: every lookup still revalidates
+    each file (an unchanged settled stat stamp, else a fresh read), so an edit shows up on the next chat. Loads no
+    skill and records no use."""
     if not can_read_skills() or not resolve_auto_load_skills():
         return
     from agent.skill_utils import iter_skill_index_files

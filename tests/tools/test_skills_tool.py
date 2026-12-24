@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from hypothesis import given, settings, strategies as hst
 
 import tools.skills_tool as skills_tool_module
 from tools.skills_tool import (
@@ -1134,3 +1135,237 @@ class TestTrustWarningSymlinkAware:
             self._log("sym", root / "sym" / "SKILL.md", [root], root)
 
         assert "outside the trusted" in caplog.text, caplog.text
+
+
+class TestDeclaredNameStatCache:
+    """``skill_view``'s lookup checks every SKILL.md's declared ``name:``. A settled, unchanged file
+    answers from one stat; any change, a file changed within the settle window, a swapped reader or
+    parser, and ``clear_skills_cache()`` all go back to the file."""
+
+    @pytest.fixture
+    def counting_reader(self, monkeypatch):
+        """Count lookup reads per file. Installed before priming: the reader is part of the cache key."""
+        from tools import skills_tool_plugin
+        reads: dict[str, int] = {}
+        real = skills_tool_plugin._read_skill_text
+
+        def reader(path):
+            reads[Path(path).parent.name] = reads.get(Path(path).parent.name, 0) + 1
+            return real(path)
+
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", reader)
+        return reads
+
+    @staticmethod
+    def _advance_clock(monkeypatch, seconds=10):
+        """Every file in the fixture becomes older than the settle window."""
+        import time as time_module
+        real = time_module.time_ns
+        monkeypatch.setattr(skills_tool_module.time, "time_ns", lambda: real() + seconds * 1_000_000_000)
+
+    @staticmethod
+    def _skill(root, dirname, declared, body="Body."):
+        skill_dir = root / dirname
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {declared}\ndescription: d.\n---\n\n{body}\n", encoding="utf-8")
+        return skill_dir / "SKILL.md"
+
+    def test_settled_unchanged_files_are_not_reread(self, tmp_path, monkeypatch, counting_reader):
+        for i in range(3):
+            self._skill(tmp_path, f"other-{i}", f"other-{i}")
+        self._skill(tmp_path, "alias-dir", "target")
+        self._advance_clock(monkeypatch)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            first = json.loads(skill_view("target"))
+            primed = dict(counting_reader)
+            second = json.loads(skill_view("target"))
+        assert first["success"] and second["success"]
+        assert first == second
+        assert {f"other-{i}" for i in range(3)} <= set(primed)
+        assert counting_reader == primed  # the second lookup opened no SKILL.md to check its name
+
+    def test_in_place_same_size_rename_is_seen_on_the_next_view(self, tmp_path, monkeypatch):
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._skill(tmp_path, "unrelated", "unrelated")
+        self._advance_clock(monkeypatch)
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            assert json.loads(skill_view("alpha"))["success"]
+            assert json.loads(skill_view("alpha"))["success"]  # served from the stat cache
+            skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+            renamed = json.loads(skill_view("omega"))
+            old = json.loads(skill_view("alpha"))
+        assert renamed["success"] and renamed["name"] == "omega"
+        assert old["success"] is False and "not found" in old["error"]
+
+    def test_unchanged_stamp_inside_settle_window_is_never_served(self, tmp_path, monkeypatch):
+        """A coarse-timestamp filesystem can keep (ino, mtime, ctime, size) across a same-size
+        rewrite within one tick; a file changed that recently must be read, not served."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        real_stat = os.stat
+        frozen = real_stat(skill_md)
+
+        def coarse_stat(path, *args, **kwargs):
+            st = real_stat(path, *args, **kwargs)
+            if os.fspath(path) != str(skill_md):
+                return st
+            fields = list(st)
+            fields[1], fields[2], fields[6] = frozen.st_ino, frozen.st_dev, frozen.st_size
+            fields[8], fields[9] = int(frozen.st_mtime), int(frozen.st_ctime)
+            return os.stat_result(fields, {
+                "st_mtime_ns": frozen.st_mtime_ns, "st_ctime_ns": frozen.st_ctime_ns,
+                "st_mtime": frozen.st_mtime, "st_ctime": frozen.st_ctime})
+
+        monkeypatch.setattr(os, "stat", coarse_stat)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+        assert skills_tool_module._declared_skill_name(skill_md) == "omega"
+
+    def test_swapped_parser_never_sees_a_cached_block(self, tmp_path, monkeypatch):
+        """The cache keeps only the frontmatter block; a parser swapped in later (here one that
+        reads the body) must get the whole file, as it would with no cache."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha", body="from-body")
+        self._advance_clock(monkeypatch)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+
+        def body_parser(text):
+            return {"name": text.strip().splitlines()[-1]}, ""
+
+        monkeypatch.setattr(skills_tool_module, "_parse_frontmatter", body_parser)
+        assert skills_tool_module._declared_skill_name(skill_md) == "from-body"
+
+    def test_swapped_reader_is_used_after_priming(self, tmp_path, monkeypatch):
+        from tools import skills_tool_plugin
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+
+        def unreadable(path):
+            raise PermissionError(path)
+
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", unreadable)
+        assert skills_tool_module._declared_skill_name(skill_md) is None
+
+    def test_clear_skills_cache_forces_a_read_even_mid_lookup(self, tmp_path, monkeypatch):
+        from tools import skills_tool_plugin
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        reads: list[str] = []
+        clear_during_read: list[bool] = []
+        real = skills_tool_plugin._read_skill_text
+
+        def reader(path):  # one reader object throughout: the cache key's reader identity holds
+            reads.append(str(path))
+            text = real(path)
+            if clear_during_read:
+                skills_tool_module.clear_skills_cache()
+            return text
+
+        monkeypatch.setattr(skills_tool_plugin, "_read_skill_text", reader)
+        self._advance_clock(monkeypatch)
+        skills_tool_module._declared_skill_name(skill_md)
+        skills_tool_module._declared_skill_name(skill_md)
+        assert len(reads) == 1
+        skills_tool_module.clear_skills_cache()
+        skills_tool_module._declared_skill_name(skill_md)
+        assert len(reads) == 2
+
+        # A clear landing while a read is in flight: that read must not republish its entry.
+        skills_tool_module.clear_skills_cache()
+        clear_during_read.append(True)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        clear_during_read.clear()
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        assert len(reads) == 4
+
+
+class TestFrontmatterBlock:
+    _piece = hst.sampled_from([
+        "---", "\n", "---\n", "\n---\n", "\n--- \n\n", "name: a\n", "name: 'it''s'\n", "\ufeff",
+        "description: d\n", "x: [1, 2]\n", "# heading\n", "body text\n", "name: |\n  folded\n", ":", " ",
+    ])
+
+    @given(hst.lists(_piece, max_size=12).map("".join), hst.sampled_from(["a", "it's", "folded", "", "b c"]))
+    @settings(max_examples=300, deadline=None)
+    def test_block_has_the_same_frontmatter_and_name_verdict(self, text, name):
+        from agent import skill_utils
+        block = skill_utils.frontmatter_block(text)
+        assert text.removeprefix("\ufeff").startswith(block)
+        assert skill_utils.parse_frontmatter(block)[0] == skill_utils.parse_frontmatter(text)[0]
+        assert skill_utils.may_declare_name(block, name) == skill_utils.may_declare_name(text, name)
+
+
+class TestSinglePassLookupWalk:
+    """The index walk records the directories it scans and the legacy ``<name>.md`` walk reuses them:
+    both must yield exactly what they yield on their own (order included)."""
+
+    @staticmethod
+    def _tree(root: Path) -> None:
+        def skill(rel, declared=None):
+            d = root / rel
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "SKILL.md").write_text(f"---\nname: {declared or d.name}\ndescription: d.\n---\nbody\n")
+
+        skill("cat/target")
+        skill("cat/alias", "target")
+        skill("cat/outer")
+        skill("cat/outer/nested/target")                      # nested skill inside a skill
+        (root / "cat/outer/references").mkdir(parents=True)
+        (root / "cat/outer/references/target.md").write_text("package-owned\n")
+        skill("cat/outer/references/hidden")                  # support dir of a skill: pruned
+        (root / "cat/target.md").write_text("legacy flat\n")
+        (root / "cat/TARGET.md").write_text("case variant\n")
+        (root / "deep/a/b").mkdir(parents=True)
+        (root / "deep/a/b/target.md").write_text("deep legacy\n")
+        (root / ".git/sub").mkdir(parents=True)
+        (root / ".git/sub/target.md").write_text("vcs\n")     # excluded for the index, walked by rglob
+        skill("node_modules/pkg/target")
+        (root / "scripts").mkdir()
+        (root / "scripts/target.md").write_text("root-level support name, no SKILL.md above\n")
+        (root / "dir-named-skill/SKILL.md").mkdir(parents=True)  # a SKILL.md that is a directory
+        (root / "dir-named-skill/target.md").write_text("x\n")
+        (root / "target.md").write_text("root legacy\n")
+        external = root.parent / f"{root.name}-external"
+        skill_dir = external / "linked-skill"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "SKILL.md").write_text("---\nname: target\ndescription: d.\n---\nbody\n")
+        (external / "target.md").write_text("behind a dir symlink\n")
+        links = [
+            (root / "linked", external, True),                 # symlinked category
+            (root / "cat/loop", root / "cat", True),           # cycle back up
+            (root / "dangling", root / "missing", True),       # broken dir link
+            (root / "cat/linked-md.md", root / "target.md", False),
+        ]
+        try:
+            for link, target, is_dir in links:
+                link.symlink_to(target, target_is_directory=is_dir)
+            (root / "deep/a/target.md").symlink_to(root / "nowhere.md")  # dangling legacy match
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable in test environment: {exc}")
+
+    @pytest.mark.parametrize("filename", ["target.md", "TARGET.md", "missing.md", ".target.md", "tar*.md"])
+    def test_recorded_walks_match_independent_walks(self, tmp_path, filename):
+        from agent.skill_utils import iter_skill_index_files
+        root = tmp_path / "skills"
+        self._tree(root)
+        listings: dict = {}
+        recorded = list(iter_skill_index_files(root, "SKILL.md", listings=listings))
+        assert listings  # the index walk recorded its scans
+        assert recorded == list(iter_skill_index_files(root, "SKILL.md"))
+        reused = list(skills_tool_module._iter_legacy_flat_md(root, filename, listings))
+        assert reused == list(skills_tool_module._iter_legacy_flat_md(root, filename))
+
+    def test_lookup_candidates_match_the_unrecorded_walks(self, tmp_path, monkeypatch):
+        """The full candidate list (order, dedupe, package-owned and support filtering) is the one
+        the two independent walks produce."""
+        from agent import skill_utils
+        root = tmp_path / "skills"
+        self._tree(root)
+        combined = skills_tool_module._collect_skill_candidates("target", None, [root])
+        real_index, real_legacy = skill_utils.iter_skill_index_files, skills_tool_module._iter_legacy_flat_md
+        monkeypatch.setattr(skill_utils, "iter_skill_index_files",
+                            lambda d, *f, listings=None, **k: real_index(d, *f, **k))
+        monkeypatch.setattr(skills_tool_module, "_iter_legacy_flat_md",
+                            lambda d, f, listings=None: real_legacy(d, f))
+        independent = skills_tool_module._collect_skill_candidates("target", None, [root])
+        assert combined == independent
+        assert len(combined) >= 4

@@ -941,7 +941,7 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
 })
 
 it('deleting a tagged remote twin while that remote is in front keeps the untagged local primary row, pin, and queued prompt', async () => {
-  $shellChoice.set('portal')
+  $shellChoice.set(true)
   $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
   $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
   $fleetRoster.set({

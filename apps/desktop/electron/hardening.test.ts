@@ -1074,7 +1074,9 @@ test('resolveReadableFileForIpc blocks Hermes credential stores in the home and 
       'cache/op_cache.json',
       'runtime/photon-sidecar.json',
       'gateway-connections.json',
-      'gateway-connection-tokens.json'
+      'gateway-connection-tokens.json',
+      'gateway-connection-tokens.json.corrupt-1700000000000',
+      '.gateway-connection-tokens.json.42.1700000000000.tmp'
     ]
 
     for (const base of [hermesHome, path.join(hermesHome, 'profiles', 'work')]) {

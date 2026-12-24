@@ -59,6 +59,10 @@ const HERMES_CREDENTIAL_FILES = new Set([
   'gateway-connection-tokens.json'
 ])
 
+// The copies the saved-gateways writers leave beside those two (GATEWAY_CONNECTION_STORE_RE in home_data_layout.py).
+const GATEWAY_CONNECTION_COPY_RE =
+  /^(?:gateway-connections?(?:-tokens)?\.json\..+|\.gateway-connections?(?:-tokens)?[._].+\.tmp)$/
+
 const HERMES_CREDENTIAL_DIRS = ['mcp-tokens', 'browser-profile', 'vault', 'webapp']
 
 // Owner-only mode for userData files that carry credentials (the encrypted
@@ -505,7 +509,9 @@ function credentialStoreRel(normalized: string, root: string): null | string {
 
 function isCredentialStoreRel(rel: string): boolean {
   return (
-    HERMES_CREDENTIAL_FILES.has(rel) || HERMES_CREDENTIAL_DIRS.some(dir => rel === dir || rel.startsWith(`${dir}/`))
+    HERMES_CREDENTIAL_FILES.has(rel) ||
+    GATEWAY_CONNECTION_COPY_RE.test(rel) ||
+    HERMES_CREDENTIAL_DIRS.some(dir => rel === dir || rel.startsWith(`${dir}/`))
   )
 }
 

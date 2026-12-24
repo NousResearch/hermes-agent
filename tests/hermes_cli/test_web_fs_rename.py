@@ -855,6 +855,12 @@ def test_ssh_workspace_rename_executes_real_policy_and_atomic_script(tmp_path):
     assert db_err.value.code == "EACCES"
     assert hermes_db.exists()
 
+    login_copy = remote_home / ".hermes" / "gateway-connection-tokens.json.corrupt-1700000000000"
+    login_copy.write_text("{}")
+    with pytest.raises(ssh_workspace_fs.SshWorkspaceFsError) as login_err:
+        ssh_fs.rename(str(login_copy), "notes.json")
+    assert (login_err.value.code, login_copy.exists()) == ("EACCES", True)
+
     prof_db = remote_home / ".hermes" / "profiles" / "work" / "state.db"
     prof_db.parent.mkdir(parents=True)
     prof_db.write_text("sqlite-work")

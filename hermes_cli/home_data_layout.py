@@ -48,9 +48,19 @@ PROXY_TOKEN_FILE = "proxy_token"
 HOME_ENV_FILES = (".env", ".op.env")
 # The machine's saved-gateways list and its sign-ins (``hermes_cli.gateway_connections``), at the Hermes
 # root: plaintext gateway tokens, and the person's own Portal login. A process holding that login can act as
-# the person, so no agent reads it. The pattern also covers the ``.lock`` dir and ``.corrupt-<ms>`` copies.
+# the person, so no agent reads it. The pattern also covers what the writers leave beside them: the ``.lock``
+# dir, ``.corrupt-<ms>`` copies and a crashed write's ``.<name>.<...>.tmp``.
 GATEWAY_CONNECTION_STORES = ("gateway-connections.json", "gateway-connection-tokens.json")
-GATEWAY_CONNECTION_STORE_RE = re.compile(r"gateway-connections?(?:-tokens)?\.json(?:\..+)?")
+GATEWAY_CONNECTION_STORE_RE = re.compile(r"gateway-connections?(?:-tokens)?\.json(?:\..+)?|\.gateway-connections?(?:-tokens)?[._].+\.tmp")
+
+
+def gateway_connection_files(home: Path) -> list[Path]:
+    """The saved-gateways stores and their copies that exist in *home*."""
+    try:
+        return [p for p in home.iterdir() if GATEWAY_CONNECTION_STORE_RE.fullmatch(p.name.casefold())]
+    except OSError:
+        return []
+
 # Credential trees under a home, as POSIX paths relative to it. Stores resolved by get_hermes_dir()
 # are listed at both the current platforms/... location and the legacy one.
 CREDENTIAL_STORE_DIRS = (

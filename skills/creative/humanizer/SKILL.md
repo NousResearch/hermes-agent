@@ -17,9 +17,20 @@ metadata:
 
 Rewrite English prose so it sounds like the person who wrote it without changing what they mean. Judge each edit by what it does for the reader. Don't aim for a target word count unless the user or format sets a length limit.
 
+## When to use this skill
+
+Load this skill whenever the user asks to:
+- "humanize", "de-AI", "de-slop", or "un-ChatGPT" a piece of text
+- rewrite something so it doesn't sound like it was written by an LLM
+- edit a draft (blog post, essay, PR description, docs, memo, email, tweet, resume bullet) to sound more natural
+- match their voice in writing they're producing
+- review text for AI tells before publishing
+
+Also apply this skill to **your own** output when writing user-facing prose such as release notes, PR descriptions, docs, and summaries. Hermes's baseline voice already strips most of these, but a focused pass catches what slips through.
+
 ## How to use it in Hermes
 
-The text usually arrives inline, as a file path, or as a voice sample. For a file, read it with `read_file`, apply edits with `patch` or `write_file`, and show the changed sections. The reply rules below decide what comes back. Apply the same pass to your own user-facing prose, such as release notes, PR descriptions, and summaries.
+The text usually arrives inline, as a file path, or as a voice sample. For a file, read it with `read_file`, apply edits with `patch` or `write_file`, and show the changed sections. The reply rules below decide what comes back.
 
 ## Start with the reader
 
@@ -237,7 +248,7 @@ Name the actor when doing so clarifies responsibility. Keep the passive when the
 
 Look for clusters of vague judgments and formal connectors. Common examples include "additionally", "crucial", "delve", "enduring", "intricate", "landscape", "meaningful", "pivotal", "quietly", "robust", "showcase", "tapestry", "testament", and "underscore".
 
-Business and blog clichés are the same tell in another register: "at the end of the day", "when it comes to", "in a world where", "moving forward", "circle back", "deep dive", "game-changer", "double down", "take a step back", "on the same page", "make no mistake", "it turns out", "let me be clear", "lean into", "unpack", and "navigate" for challenges. Say the thing instead. Keep a literal use ("a deep dive into the lake", "navigate to Settings"). (Hermes addition, not in upstream 5.0.2.)
+Business and blog clichés are the same tell in another register: "at the end of the day", "when it comes to", "in a world where", "moving forward", "circle back", "deep dive", "game-changer", "double down", "take a step back", "on the same page", "make no mistake", "it turns out", "let me be clear", "navigate" (for challenges), "lean into", "unpack" (before analysis), and "straightforward" (to describe anything). Say the thing instead. Keep a literal use ("a deep dive into the lake", "navigate to Settings", "unpack the archive").
 
 Replace empty praise with detail. A precise technical term, a literal description, or a word the writer likes can stay. A single match proves nothing. *Weak alone.*
 
@@ -412,40 +423,76 @@ Use the surrounding conversation when available. If the audience is unclear, lea
 **After**
 > Yes, we can ship today. Across 41,228 requests, 99.4% finished under 400 ms, beating our 99% target.
 
-## G. Hermes additions (not in upstream 5.0.2)
+## G. Further tells
 
-### 27. Rhetorical questions answered immediately
+### 27. Forced Metaphors and Figurative Overwriting
 
-Watch for "What if...?", "The question is...", "Ever wondered...?", "Think about it", and a question followed a beat later by its own answer. The question stalls the sentence and tells the reader nothing. State the point directly.
+**Signs to watch:** original but strained metaphors, mixed metaphors, figurative substitutions where a plain word is clearer, a metaphor that gets explained right after it is used
 
-**Before**
+**Problem:** Beyond the stock figurative words flagged in §3 and §12, LLMs invent decorative metaphors that add imagery without adding meaning, then often explain them. Plain description is usually clearer and more honest. If the metaphor does not earn its place, cut it and say the literal thing.
+
+**Before:**
+> The codebase is a garden we must tend, pruning dead branches and planting seeds of innovation so the whole ecosystem can flourish. In other words, delete unused code and add features.
+
+**After:**
+> Delete unused code and add the features users are asking for.
+
+**Keep a metaphor that makes an unfamiliar idea easier to see:**
+> The cache is a waiting room: requests sit there until a worker takes them.
+
+### 28. Rhetorical Questions Answered Immediately
+
+**Signs to watch:** "What if...?", "The question is...", "Ever wondered...?", a question immediately followed by its own answer, "Think about it."
+
+**Problem:** LLMs pose a question only to answer it a beat later. The question adds no information and stalls the sentence. State the point directly.
+
+**Before:**
 > What makes an API good? It comes down to predictability. Think about it: developers want to know exactly what they will get back.
 
-**After**
+**After:**
 > A good API is predictable, so developers know exactly what they will get back.
 
-**Keep in a title or a genuine question**
-> Why did the retry loop double the request count? The metric shows two retries per failure.
+**Keep in a title or a genuine question:**
+> Why does the retry loop double the request count?
 
-### 28. Reassurance kickers
+### 29. Sentence-Opener Tics
 
-Watch for "And that's okay", "And that's fine", "There's nothing wrong with that", "no shame in", "you're not alone", and "it's completely normal". The reassurance assumes the reader needs comforting and softens the point. Trust the reader: make the point and stop.
+**Words to watch:** So..., Look, habitual sentence-initial And/But, "I think"/"I believe" when stating a fact, adverb openers (Interestingly, Importantly, Notably, Crucially, Essentially, Ultimately)
 
-**Before**
+**Problem:** LLMs lean on a small set of openers. Adverb openers tell the reader how to feel instead of earning it, and "So" or "Look" fake conversational warmth. Drop the opener and start with the substance.
+
+**Before:**
+> So, the results were mixed. Interestingly, adoption went up. Importantly, churn went up too. I think that means the feature still needs work.
+
+**After:**
+> The results were mixed: adoption rose, but churn rose alongside it, so the feature still needs work.
+
+**Keep "I think" when it marks real uncertainty:**
+> I think the retry counter is off by one, but I haven't reproduced it.
+
+### 30. Reassurance Kickers
+
+**Signs to watch:** And that's okay., And that's fine., There's nothing wrong with that., no shame in..., you're not alone, it's completely normal
+
+**Problem:** LLMs tack on reassurance the reader never asked for. It softens the writing and assumes the reader needs comforting. Trust the reader: make the point and stop.
+
+**Before:**
 > You might not have a testing setup yet. And that's okay. Plenty of teams start without one, and there's nothing wrong with that.
 
-**After**
+**After:**
 > Many teams start without a testing setup and add one once regressions begin costing real time.
 
-**Keep when you are answering someone's worry directly**
+**Keep when you are answering someone's worry directly:**
 > Plenty of teams start without a testing setup. Yours can add one later; nothing breaks in the meantime.
 
 ## Sources
 
 The patterns draw on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing) and edits to real drafts. [El Attar et al.](https://arxiv.org/abs/2606.04177) and [Rallapalli et al.](https://aclanthology.org/2026.findings-emnlp.1375/) show how much writing signals vary by model and genre.
 
-## Hermes port
+## Attribution
 
-Synced from [blader/humanizer](https://github.com/blader/humanizer) v5.0.2 (MIT). The original license is preserved in the `LICENSE` file next to this `SKILL.md`. Upstream patterns 1-26, examples, and guidance are kept as published. Hermes changes are the frontmatter, the `How to use it in Hermes` section, `read_file`/`patch`/`write_file` in the file instructions, the business and blog clichés paragraph in pattern 12, and the patterns in section G.
+This skill is ported from [blader/humanizer](https://github.com/blader/humanizer) (MIT licensed), which is itself based on [Wikipedia: Signs of AI writing](https://en.wikipedia.org/wiki/Wikipedia:Signs_of_AI_writing), maintained by WikiProject AI Cleanup. The patterns documented there come from observations of thousands of instances of AI-generated text on Wikipedia.
 
-Section G keeps three Hermes additions from the 2.5.1 port that upstream 3.0+ does not cover: rhetorical questions answered immediately, reassurance kickers, and the business cliché list in pattern 12. The other 2.5.1 local additions (patterns 30-31, 33 and the remaining 30-34 group) were superseded by upstream's rewritten patterns 2, 4 and 7 and are not carried over.
+Original author: Siqi Chen ([@blader](https://github.com/blader)). Original repo: https://github.com/blader/humanizer (version 5.0.2). Ported to Hermes Agent with Hermes-native tool references (`read_file`, `patch`, `write_file`) and guidance for when to load the skill. The original 26 patterns come from the source, and the before/after examples are kept as demonstrations. The `When to use this skill` and `How to use it in Hermes` sections, patterns 27-30 in section G, the "business and blog clichés" list in pattern 12, and the closing Wikipedia key-insight quote are Hermes additions and are not part of the upstream source. Original MIT license preserved in the `LICENSE` file alongside this `SKILL.md`.
+
+Key insight from Wikipedia: "LLMs use statistical algorithms to guess what should come next. The result tends toward the most statistically likely result that applies to the widest variety of cases."

@@ -1193,8 +1193,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         _cmd_def = _resolve_cmd(_base_word)
         canonical = _cmd_def.name if _cmd_def else _base_word
         if not redispatch and self._slash_metrics_surface:
+            from hermes_cli import slash_usage
             from hermes_cli.observability.shared_metrics_events import record_slash_command
             record_slash_command(command=canonical, surface=self._slash_metrics_surface)
+            slash_usage.note(canonical)
         if _cmd_def is None and (retired := retired_command_notice(_base_word)):
             _cprint(retired)  # a renamed command runs nothing: no quick command, skill or prefix expansion
             return True

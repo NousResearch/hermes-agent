@@ -32,7 +32,7 @@ If `allow_admin_from` is unset for a scope, that scope stays in unrestricted bac
 
 ## Interactive CLI slash commands
 
-Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-insensitive.
+Type `/` in the CLI to open the autocomplete menu. In the CLI and the TUI the commands you run most are listed first; the counts stay on your machine. Built-in commands are case-insensitive.
 
 ### Session
 

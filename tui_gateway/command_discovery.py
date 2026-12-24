@@ -55,8 +55,9 @@ _SLASH_COMPLETION_LIMIT = 30
 
 
 def _rank_slash_completions(items: list[dict], usage, origin_of, *, browsing: bool, score_of=None,
-                            registry_command_names: frozenset[str] | None = None) -> list[dict]:
-    """Registry commands keep their order; only skills reorder: fuzzy ``score_of`` first, then most-used, then
+                            registry_command_names: frozenset[str] | None = None,
+                            command_usage: dict[str, int] | None = None) -> list[dict]:
+    """Commands keep the completer's order (most-used first); skills are reordered here: fuzzy ``score_of`` first, then most-used, then
     A-Z. The limit is spent PER KIND (a flat cut on a large install offered no skill at all). ``browsing``
     (bare ``/``) drops never-used bundled skills as noise; a typed query is SEARCHING — nothing pruned, only reordered.
     While browsing, only names in ``registry_command_names`` (default ``GATEWAY_KNOWN_COMMANDS``) skip the cap:
@@ -75,7 +76,9 @@ def _rank_slash_completions(items: list[dict], usage, origin_of, *, browsing: bo
             registry_command_names = GATEWAY_KNOWN_COMMANDS
         fixed = [c for c in commands if name_of(c) in registry_command_names]
         other = [c for c in commands if name_of(c) not in registry_command_names]
-        ranked_commands = fixed + other[:_SLASH_COMPLETION_LIMIT]
+        # A TUI-only built-in (/clear, /skin) sits in ``other``: a used one still leads the menu.
+        ranked_commands = sorted(fixed + other[:_SLASH_COMPLETION_LIMIT],
+                                 key=lambda c: -(command_usage or {}).get(name_of(c), 0))
     else:
         ranked_commands = commands[:_SLASH_COMPLETION_LIMIT]
     return ranked_commands + skills[:_SLASH_COMPLETION_LIMIT]
@@ -574,6 +577,7 @@ def slash_completions(text: str = "", scope=None) -> dict:
     for that session (#114359)."""
     if not text.startswith("/"):
         return {"items": []}
+    from hermes_cli import slash_usage
     from hermes_cli.commands_completion import SlashCommandCompleter
     from prompt_toolkit.document import Document
     from prompt_toolkit.formatted_text import to_plain_text
@@ -581,8 +585,10 @@ def slash_completions(text: str = "", scope=None) -> dict:
     from agent.skill_bundles import get_skill_bundles
     with scope if scope is not None else contextlib.nullcontext():
         skill_commands, skill_bundles = dict(get_interactive_skill_commands()), dict(get_skill_bundles())
+        used = slash_usage.counts()  # the calling profile's, like the skills
     completer = SlashCommandCompleter(
-        skill_commands_provider=lambda: skill_commands, skill_bundles_provider=lambda: skill_bundles)
+        skill_commands_provider=lambda: skill_commands, skill_bundles_provider=lambda: skill_bundles,
+        usage_provider=lambda: used)
     # `kind` reaches the TUI as data (from the providers, not sniffed from ⚡/▣ glyphs):
     # skills/bundles are the only completions for an inline `/skill` typed mid-message.
     skill_names = {key.lstrip("/").lower() for key in (*skill_commands, *skill_bundles)}
@@ -608,7 +614,8 @@ def slash_completions(text: str = "", scope=None) -> dict:
             items, score_of = fuzzy_rank_slash_items(
                 items, to_items(Document("/", 1)), normalize_slash_search_query(text))
         usage, origin_of = _skill_usage_lookup()
-        items = _rank_slash_completions(items, usage, origin_of, browsing=text == "/", score_of=score_of)
+        items = _rank_slash_completions(items, usage, origin_of, browsing=text == "/", score_of=score_of,
+                                        command_usage=used)
     else:
         items = items[:_SLASH_COMPLETION_LIMIT]
     text_lower = text.lower()

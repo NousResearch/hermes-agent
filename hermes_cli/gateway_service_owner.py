@@ -317,14 +317,18 @@ def _installed_unit_uid() -> int | None:
 def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
     """``systemd_watchdog_seconds`` for the unit of the service home *home* run by *uid*. This account's
     active home goes through *load_gateway_config*, as the runner does: it sends READY=1 only when its own
-    value is positive, so a unit made Type=notify by any other reading would never become ready. Any other
-    home is read without writing there (``read_systemd_watchdog_setting``; its config.yaml on disk when it
-    is another account's, ``reads_local_config_only``)."""
+    value is positive, so a unit made Type=notify by any other reading would never become ready. That load
+    imports the home's plugins, so it is skipped when no file sets a value: the loader takes config.yaml's or,
+    when a plugin breaks its YAML merge, gateway.json's, and both are off. Any other home is read without
+    writing there (``read_systemd_watchdog_setting``; its config.yaml on disk when it is another account's,
+    ``reads_local_config_only``)."""
     from gateway.config_loader import read_systemd_watchdog_setting
     from hermes_constants import get_hermes_home
     local_only = reads_local_config_only(home, uid)
     if local_only or Path(home).resolve() != get_hermes_home().resolve():
         return read_systemd_watchdog_setting(Path(home), local_file=local_only)
+    if not (Path(home) / "gateway.json").exists() and read_systemd_watchdog_setting(Path(home)) in (None, 0):
+        return 0
     return load_gateway_config().systemd_watchdog_seconds
 
 

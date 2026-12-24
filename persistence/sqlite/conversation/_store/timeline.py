@@ -42,14 +42,30 @@ _SYNTHETIC_PROMPT = re.compile(
 # Unicode whitespace), carrying metadata/display_kind/summary flags, or containing the merged
 # compaction delimiter falls back to ``_prompt_preview`` for exact eligibility.
 _PLAIN_UNBRACKETED_PREFIXES = (
-    "a background ",
+    "a background",
     "continue from the compressed",
     "you've reached the maximum",
     "your previous turn indicated",
     "you just executed tool calls",
 )
 _ASCII_WS_CHARS = " \t\n\r\x0b\x0c"
-_SQL_LEAD = "LTRIM(m.content, char(9,10,11,12,13,32))"
+_SQL_WS = "char(9,10,11,12,13,32)"
+_SQL_LEAD = f"LTRIM(m.content, {_SQL_WS})"
+
+
+def _sql_not_plain_prefix(prefix: str) -> str:
+    """Conservatively exclude rows whose first two whitespace-separated words match *prefix*."""
+    words = prefix.split()
+    w0 = words[0].replace("'", "''")
+    after0 = f"SUBSTR({_SQL_LEAD}, {len(words[0]) + 1})"
+    sep_code = f"UNICODE(SUBSTR({after0}, 1, 1))"
+    sep_is_ws = f"({sep_code} <= 32 OR {sep_code} >= 127)"
+    trimmed1 = f"LTRIM({after0}, {_SQL_WS})"
+    w1 = words[1].replace("'", "''")
+    w1_match = f"({trimmed1} LIKE '{w1}%' OR UNICODE(SUBSTR({trimmed1}, 1, 1)) >= 127)"
+    return f"AND NOT ({_SQL_LEAD} LIKE '{w0}%' AND {sep_is_ws} AND {w1_match}) "
+
+
 _PLAIN_ELIGIBLE_SQL = (
     "m.display_kind IS NULL "
     "AND COALESCE(m._compressed_summary, 0) = 0 "
@@ -58,7 +74,7 @@ _PLAIN_ELIGIBLE_SQL = (
     "AND UNICODE(SUBSTR(m.content, 1, 1)) > 0 "
     f"AND UNICODE(SUBSTR({_SQL_LEAD}, 1, 1)) BETWEEN 33 AND 126 "
     f"AND SUBSTR({_SQL_LEAD}, 1, 1) <> '[' "
-    + "".join(f"AND {_SQL_LEAD} NOT LIKE '{p.replace(chr(39), chr(39)*2)}%' " for p in _PLAIN_UNBRACKETED_PREFIXES)
+    + "".join(_sql_not_plain_prefix(p) for p in _PLAIN_UNBRACKETED_PREFIXES)
     + f"AND INSTR(m.content, '{_MERGED_SUMMARY_DELIMITER}') = 0"
 )
 
@@ -76,8 +92,8 @@ def _is_plain_eligible_user_row(row) -> bool:
     first = ord(lead[0])
     if first < 33 or first > 126 or lead[0] == "[":
         return False
-    head = lead[:32].lower()
-    if head.startswith(_PLAIN_UNBRACKETED_PREFIXES):
+    folded = " ".join(lead.split(None, 5)[:5]).lower()
+    if any(folded == p or folded.startswith(p + " ") for p in _PLAIN_UNBRACKETED_PREFIXES):
         return False
     return _MERGED_SUMMARY_DELIMITER not in content
 

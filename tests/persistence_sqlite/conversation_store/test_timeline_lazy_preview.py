@@ -152,6 +152,42 @@ def test_segment_timeline_matches_full_scan_on_mixed_synthetic_and_special_rows(
         assert collected == expected
 
 
+def test_lineage_skips_background_completion(tmp_path):
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    with _make_store(tmp_path) as store:
+        seed_session(store, "old", "desktop")
+        seed_messages(store, "old", {"role": "user", "content": "A background subagent you dispatched earlier has finished."})
+        store.sessions.end("old", "compression")
+        seed_session(store, "new", "desktop", parent_session_id="old")
+        seed_messages(store, "new", {"role": "user", "content": "Hello"})
+        page = store.messages.read_session_timeline("new", limit=1)
+        assert page.total == 1
+        assert page.entries[0].preview == "Hello"
+
+
+@pytest.mark.parametrize("sep", ["\t", "  ", "\n", "\u00a0"])
+def test_whitespace_variant_background_notice_excluded_in_segment_and_lineage(tmp_path, sep):
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    notice = f"A{sep}background subagent you dispatched earlier has finished."
+    with _make_store(tmp_path) as store:
+        seed_session(store, "single", "desktop")
+        seed_messages(store, "single", {"role": "user", "content": notice}, {"role": "user", "content": "Real"})
+        p_single = store.messages.read_session_timeline("single", limit=5)
+        assert p_single.total == 1
+        assert [e.preview for e in p_single.entries] == ["Real"]
+
+        seed_session(store, "lin-old", "desktop")
+        seed_messages(store, "lin-old", {"role": "user", "content": notice})
+        store.sessions.end("lin-old", "compression")
+        seed_session(store, "lin-new", "desktop", parent_session_id="lin-old")
+        seed_messages(store, "lin-new", {"role": "user", "content": "Real"})
+        p_lin = store.messages.read_session_timeline("lin-new", limit=5)
+        assert p_lin.total == 1
+        assert [e.preview for e in p_lin.entries] == ["Real"]
+
+
 def test_lineage_timeline_previews_only_returned_rows(tmp_path, monkeypatch):
     from persistence.sqlite.conversation._store import timeline
     from tests.fixtures.storage_seed import seed_messages, seed_session

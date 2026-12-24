@@ -100,6 +100,7 @@ describe('transcript tail cache', () => {
 
     saveTranscriptTail('sess-a', tail)
     expect(setSpy).toHaveBeenCalledTimes(2) // entry + index
+    expect(JSON.parse(window.localStorage.getItem('hermes.transcript-tail.v2:sess-a')!)).toEqual({ messages: tail })
     setSpy.mockClear()
 
     // Immediate duplicate save (e.g. cold resume settle right after REST prefetch):

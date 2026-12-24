@@ -52,7 +52,8 @@ export type TranscriptTailScope =
 
 interface CacheEntry {
   messages: ChatMessage[]
-  savedAt: number
+  /** Optional for backwards compatibility when reading tails written by earlier builds. */
+  savedAt?: number
 }
 
 let legacyPurged = false
@@ -173,22 +174,15 @@ function touchIndex(store: Storage, suffix: string): void {
   writeIndex(store, ids)
 }
 
-const MESSAGES_PREFIX = '{"messages":'
-const SAVED_AT_MARKER = ',"savedAt":'
-// Overhead of `{"messages":` + `,"savedAt":<ms>}` (up to 16 digits for timestamp).
-const ENVELOPE_OVERHEAD = MESSAGES_PREFIX.length + SAVED_AT_MARKER.length + 17
-
 /** Keep fitting tails on the single-serialization path; search only oversized
- *  tails so retaining more history doesn't multiply normal save work. Returns
- *  the serialized `messages` array so unchanged saves skip `setItem`. */
-function serializeLargestTailMessages(messages: ChatMessage[]): string | null {
+ *  tails so retaining more history doesn't multiply normal save work. */
+function serializeLargestTail(messages: ChatMessage[]): string | null {
   const bounded = messages.slice(-TAIL_MESSAGES)
-  const budget = MAX_ENTRY_LENGTH - ENVELOPE_OVERHEAD
 
   try {
-    const full = JSON.stringify(bounded)
+    const full = JSON.stringify({ messages: bounded } satisfies CacheEntry)
 
-    if (full.length <= budget) {
+    if (full.length <= MAX_ENTRY_LENGTH) {
       return full
     }
 
@@ -198,9 +192,9 @@ function serializeLargestTailMessages(messages: ChatMessage[]): string | null {
 
     while (low <= high) {
       const count = Math.floor((low + high) / 2)
-      const serialized = JSON.stringify(bounded.slice(-count))
+      const serialized = JSON.stringify({ messages: bounded.slice(-count) } satisfies CacheEntry)
 
-      if (serialized.length <= budget) {
+      if (serialized.length <= MAX_ENTRY_LENGTH) {
         best = serialized
         low = count + 1
       } else {
@@ -211,25 +205,6 @@ function serializeLargestTailMessages(messages: ChatMessage[]): string | null {
     return best
   } catch {
     return null // Non-serializable live parts must not break session resume.
-  }
-}
-
-const SAVED_AT_TAIL_RE = /^\d+\}$/
-
-function sameStoredMessages(store: Storage, key: string, messagesJson: string): boolean {
-  try {
-    const existing = store.getItem(key)
-    const markerOffset = MESSAGES_PREFIX.length + messagesJson.length
-
-    return (
-      existing !== null &&
-      existing.startsWith(MESSAGES_PREFIX) &&
-      existing.startsWith(messagesJson, MESSAGES_PREFIX.length) &&
-      existing.startsWith(SAVED_AT_MARKER, markerOffset) &&
-      SAVED_AT_TAIL_RE.test(existing.slice(markerOffset + SAVED_AT_MARKER.length))
-    )
-  } catch {
-    return false
   }
 }
 
@@ -248,9 +223,9 @@ export function saveTranscriptTail(
     return
   }
 
-  const messagesJson = serializeLargestTailMessages(messages)
+  const serialized = serializeLargestTail(messages)
 
-  if (!messagesJson) {
+  if (!serialized) {
     return
   }
 
@@ -259,13 +234,15 @@ export function saveTranscriptTail(
 
   // Skip rewriting an identical tail (e.g. duplicate save on cold resume or a
   // 304 warm reopen); still bump LRU recency when it is no longer newest.
-  if (sameStoredMessages(store, key, messagesJson)) {
-    touchIndex(store, suffix)
+  try {
+    if (store.getItem(key) === serialized) {
+      touchIndex(store, suffix)
 
-    return
+      return
+    }
+  } catch {
+    // Fall through to setItem.
   }
-
-  const serialized = `${MESSAGES_PREFIX}${messagesJson}${SAVED_AT_MARKER}${Date.now()}}`
 
   try {
     store.setItem(key, serialized)

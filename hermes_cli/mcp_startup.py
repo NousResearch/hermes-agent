@@ -173,8 +173,9 @@ def _spawn_discovery(home_key: str, discover: Callable[[], None], context: Conte
             discover()
         finally:
             with _mcp_discovery_lock:
-                _mcp_discovery_thread.pop(home_key, None)
-                _boot_discoveries.pop(home_key, None)
+                if _mcp_discovery_thread.get(home_key) is thread:  # a stopped one may have a successor
+                    del _mcp_discovery_thread[home_key]
+                    _boot_discoveries.pop(home_key, None)
 
     thread = threading.Thread(target=context.run, args=(_run,), name=name, daemon=True)  # health: allow HX012 -- runs in *context*
     _mcp_discovery_started.add(home_key)
@@ -374,11 +375,12 @@ def stop_boot_mcp_discovery(home_key: str, timeout: float = 5.0) -> None:
     """Drop the home's discovery and interrupt a running one, so a profile being removed gets no
     late connection, not even from a discovery that outlives *timeout*. Blocks up to *timeout*."""
     from tools.context import set_interrupt
-    drop_boot_mcp_discovery([home_key])
-    thread = _mcp_discovery_thread.get(home_key)
-    if thread is None:
-        return
-    _stopped_discoveries.add(thread)
+    with _mcp_discovery_lock:
+        _boot_discoveries.pop(home_key, None)
+        thread = _mcp_discovery_thread.pop(home_key, None)  # the profile served again starts its own
+        if thread is None:
+            return
+        _stopped_discoveries.add(thread)
     set_interrupt(True, thread.ident)
     thread.join(timeout)
     set_interrupt(False, thread.ident)

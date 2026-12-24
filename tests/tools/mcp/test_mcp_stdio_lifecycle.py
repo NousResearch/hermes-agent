@@ -8,6 +8,7 @@ import json
 import logging
 import sys
 import textwrap
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -533,3 +534,97 @@ def test_a_discovery_stopped_before_it_connects_never_starts_its_servers(hermes_
     discovery.join(30)
     assert not discovery.is_alive()
     assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+def test_a_profile_served_again_before_its_stopped_discovery_exits_connects_its_own_config(
+        hermes_home, tmp_path: Path) -> None:
+    """The stopped discovery outlives its stop, and the profile comes back with another config first: the
+    new one gets its own discovery, which the old one's late exit neither ends nor puts into a retry wait."""
+    from gateway.run_mcp_startup import queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    old_marker, new_marker = tmp_path / "old.pid", tmp_path / "new.pid"
+
+    def serve(marker: Path) -> None:
+        hermes_home.write_config({"mcp_servers": {
+            "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(marker)}, extra={"trust": "full"})}})
+
+    serve(old_marker)
+    [home_key] = queue_mcp_discovery([("default", None)])
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps both discoveries from connecting yet
+    try:
+        old = mcp_startup.start_boot_mcp_discovery(home_key)
+        mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
+        assert old.is_alive()
+        serve(new_marker)
+        assert queue_mcp_discovery([("default", None)]) == {home_key: None}
+        new = mcp_startup.start_boot_mcp_discovery(home_key)
+        assert new is not None and new is not old
+    finally:
+        other_process.release()
+    old.join(30)
+    assert not old.is_alive()
+    assert mcp_startup._mcp_discovery_thread.get(home_key) in (new, None)  # the late exit left the new slot alone
+    assert mcp_startup.wait_for_boot_mcp_discovery(lambda _status: None)
+    new.join(30)
+    store = get_runtime_store()
+    assert new_marker.exists() and not old_marker.exists()
+    assert list(store.servers) == ["late"]
+    assert store.connect_errors == {} and store.connect_retry_after == {}
+
+
+def test_a_stopped_discoverys_late_exit_leaves_its_successor_in_place(hermes_home) -> None:
+    """Exit order made deterministic: the successor is still running when the stopped one ends."""
+    from hermes_cli import mcp_startup
+
+    key, old_release, new_release, old_started = "home-b", threading.Event(), threading.Event(), threading.Event()
+    mcp_startup.queue_boot_mcp_discovery({key: lambda: (old_started.set(), old_release.wait(10))})
+    old = mcp_startup.start_boot_mcp_discovery(key)
+    try:
+        assert old_started.wait(10)
+        mcp_startup.stop_boot_mcp_discovery(key, timeout=0.05)
+        mcp_startup.queue_boot_mcp_discovery({key: lambda: new_release.wait(10)})
+        new = mcp_startup.start_boot_mcp_discovery(key)
+        assert new is not old
+        old_release.set()
+        old.join(10)
+        assert mcp_startup._mcp_discovery_thread.get(key) is new and key in mcp_startup._boot_discoveries
+    finally:
+        old_release.set()
+        new_release.set()
+        for thread in (old, mcp_startup._mcp_discovery_thread.get(key)):
+            if thread is not None:
+                thread.join(10)
+        mcp_startup.drop_boot_mcp_discovery([key])
+
+
+def test_a_stopped_discovery_judges_no_servers_and_leaves_no_retry_wait(hermes_home, monkeypatch) -> None:
+    """Its config may be older than a successor's: it neither registers nor heals, and a stop that comes
+    while it connects is not a connection failure."""
+    from hermes_cli import mcp_startup
+    from tools.mcp import manager
+
+    hermes_home.write_config({"mcp_servers": {"late": stdio_server_config(extra={"trust": "full"})}})
+    registered, seen = [], {}
+    monkeypatch.setattr(manager, "register_mcp_servers", lambda servers: registered.append(servers) or [])
+    monkeypatch.setattr(manager._loop, "_run_on_mcp_loop", lambda *a, **k: (_ for _ in ()).throw(InterruptedError()))
+
+    def stopped_discovery() -> None:
+        mcp_startup._stopped_discoveries.add(threading.current_thread())
+        for name, call in (("discover", lambda: manager._discover_mcp_tools(None)),
+                           ("pass", lambda: manager._run_discovery_pass({"late": {}}))):
+            if name == "pass":
+                with get_runtime_store().lock:
+                    get_runtime_store().connecting.add("late")
+            try:
+                call()
+            except InterruptedError:
+                seen[name] = "stopped"
+
+    thread = threading.Thread(target=stopped_discovery)
+    thread.start()
+    thread.join(10)
+    store = get_runtime_store()
+    assert seen == {"discover": "stopped", "pass": "stopped"} and registered == []
+    assert "late" not in store.connecting and store.connect_errors == {} and store.connect_retry_after == {}

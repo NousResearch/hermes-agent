@@ -79,6 +79,9 @@ def sandbox_fallback_note(err: str) -> str:
             "be signed in to sites used there before. Tell the user if the task needs their accounts.")
 
 
+_SETTINGS_CHANGED = "The user's browser profile can't be used: the browser settings changed just now. Retry."
+
+
 def real_profile_consented() -> bool:
     """``browser.use_real_profile``, for callers that act on "off": it is off only when the config says so, and
     ``RealProfileSettingsUnreadable`` when that can't be read (``use_real_profile`` reads as off then)."""
@@ -140,9 +143,12 @@ def _consent_revoked() -> tuple[None, Optional[str]]:
     """Consent off: stop the copy-browser and delete the snapshot store (copies of cookies/logins), so
     revoking consent actually removes the credential copies. A config that can't be read revokes nothing; it is
     reported only where copies show the feature was in use."""
-    from hermes_cli.browser_connect import real_profile_switch_readable
+    from hermes_cli.browser_connect import confirmed_real_profile_settings
     from hermes_constants import get_hermes_home
-    if not real_profile_switch_readable():
+    saved = confirmed_real_profile_settings()
+    if saved is not None and saved.get("use_real_profile"):
+        return None, _SETTINGS_CHANGED
+    if saved is None:
         if not (get_hermes_home() / "browser-profile").is_dir():
             return None, None
         return None, ("The user's browser profile can't be used: config.yaml could not be read, so whether it is "
@@ -205,12 +211,18 @@ def _purged_copy_error(browser_name: str, copy_dir: str, copied: int, live: int)
             "with /browser connect, or turn the toggle off.")
 
 
-def _drop_stale_snapshots(browser_name: str, source: str) -> None:
+def _drop_stale_snapshots(browser_name: str, source: str, choice: RealProfileChoice) -> None:
     """Delete the copied logins of browsers/profiles no longer chosen. Never under a live browser: another
     Hermes process may still drive one, and its copy goes on a later launch instead. Never raises: the browser
-    just launched is good, whatever is left behind."""
+    just launched is good, whatever is left behind. Nor when ``choice`` is no longer what config.yaml says: the
+    copies left over may be the ones now chosen."""
     from browser.launcher import unused_profile
-    from hermes_cli.browser_connect import delete_real_profile_snapshot, stale_real_profile_snapshots
+    from hermes_cli.browser_connect import (
+        confirmed_real_profile_settings, delete_real_profile_snapshot, real_profile_choice_in,
+        stale_real_profile_snapshots)
+    saved = confirmed_real_profile_settings()
+    if not saved or not saved.get("use_real_profile") or real_profile_choice_in(saved) != choice:
+        return
     try:
         stale_dirs = stale_real_profile_snapshots(browser_name, source)
     except OSError as exc:
@@ -321,8 +333,8 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
     ``(None, message)`` when it can't (callers fall back to a fresh browser and report the message);
     ``(None, None)`` when consent is off."""
     from hermes_cli.browser_connect import (
-        ENGINE_CONFLICT, RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice,
-        real_profile_data_dir, resolve_real_profile_browser)
+        ENGINE_CONFLICT, RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice_in,
+        real_profile_data_dir, real_profile_settings, resolve_real_profile_browser)
     try:
         if not real_profile_consented():
             return _consent_revoked()
@@ -339,7 +351,11 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
                       "finished. Retry after that call completes, or restart Hermes if it was abandoned.")
     try:
         from browser.launcher import get_browser
-        key, choice = real_profile_key(), real_profile_choice()
+        # Switch and choice from one read: a file emptied since the check above would name the default profile.
+        saved = real_profile_settings()
+        if not saved.get("use_real_profile"):
+            return None, _SETTINGS_CHANGED
+        key, choice = real_profile_key(), real_profile_choice_in(saved)
         running = get_browser(key)
         if running is not None:
             if running_real_profile(choice):
@@ -360,7 +376,7 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
         cdp_url, err = _launch(browser_name, source)
         if cdp_url:
             _running[key] = ServedProfile(cdp_url, choice, (browser_name, source))
-            _drop_stale_snapshots(browser_name, source)
+            _drop_stale_snapshots(browser_name, source, choice)
         return cdp_url, err
     except RealProfileSettingsUnreadable as exc:
         return None, f"{_RP}{exc}"

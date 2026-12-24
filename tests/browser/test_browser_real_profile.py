@@ -186,14 +186,14 @@ class TestRealProfileCdpLaunch:
         monkeypatch.setattr("hermes_cli.browser_connect.real_profile_data_dir", lambda *_a, **_k: str(src))
 
     def test_non_chromium_default_fails_closed(self):
-        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+        with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
              patch("hermes_cli.browser_connect.detect_default_chromium", return_value=None):
             cdp, err = rp.real_profile_cdp()
         assert cdp is None
         assert err
 
     def test_snapshot_failure_fails_closed(self):
-        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+        with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
              patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
              patch("hermes_cli.browser_connect.chromium_executable", return_value="/usr/bin/chrome"), \
              patch("hermes_cli.browser_connect.snapshot_real_profile", return_value=(None, "boom")):
@@ -227,7 +227,7 @@ class TestRealProfileCdpLaunch:
                 release_a.wait(timeout=10)
 
         result: dict = {}
-        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+        with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
              patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=False), \
              patch("hermes_cli.browser_connect.detect_default_chromium", side_effect=detect_default_chromium):
             held = threading.Thread(target=self._resolve_in, args=(home_a, result), daemon=True)
@@ -284,7 +284,7 @@ class TestRealProfileCdpLaunch:
             (copy_dir / "DevToolsActivePort").write_text("41000\n/devtools/browser/x\n", encoding="utf-8")
             return FakeChrome()
 
-        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+        with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
              patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
              patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
              patch("hermes_cli.browser_connect.snapshot_real_profile", return_value=(str(copy_dir), None)), \
@@ -364,7 +364,7 @@ class TestRealProfileCdpLaunch:
             return FakeChrome()
 
         try:
-            with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+            with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
                  patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
                  patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
                  patch("hermes_cli.browser_connect.snapshot_real_profile", return_value=(str(copy_dir), None)), \
@@ -406,7 +406,7 @@ class TestRealProfileCdpLaunch:
         version = Mock()
         version.json.return_value = {"webSocketDebuggerUrl": f"ws://127.0.0.1:41000{live_browser_id}"}
         try:
-            with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+            with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
                  patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
                  patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(tmp_path)), \
                  patch("hermes_cli.browser_connect.chromium_executable", return_value="/usr/bin/chrome"), \
@@ -439,7 +439,7 @@ class TestRealProfileCdpLaunch:
         version = Mock()
         version.json.return_value = {"webSocketDebuggerUrl": "ws://127.0.0.1:41000/devtools/browser/x"}
         try:
-            with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+            with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
                  patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
                  patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(tmp_path)), \
                  patch("hermes_cli.browser_connect.chromium_executable", return_value="chrome.exe"), \
@@ -686,7 +686,7 @@ class TestChannelIdentity:
     def test_channel_sentinel_fails_closed_in_cdp(self):
         """A channel default → real_profile_cdp fails closed, never launches."""
         import hermes_cli.browser_connect as bc
-        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+        with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
              patch("hermes_cli.browser_connect.detect_default_chromium",
                    return_value=bc.UNSUPPORTED_CHANNEL), \
              patch("hermes_cli.browser_connect.snapshot_real_profile") as snap, \
@@ -816,7 +816,7 @@ class TestReviewBugFixes:
 
     # ── Bug 5: lightpanda engine + consent fails with an actionable message ──
     def test_lightpanda_engine_fails_actionably(self):
-        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+        with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
              patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=True), \
              patch("hermes_cli.browser_connect.detect_default_chromium") as det:
             cdp, err = rp.real_profile_cdp()
@@ -1055,7 +1055,7 @@ class TestReviewRound3:
             user_data_dir=str(tmp_path), owned=False, ephemeral=False, home_key="h")
         rp._running[rp.real_profile_key()] = rp.ServedProfile(
             "ws://127.0.0.1:9251/devtools/browser/rp", (None, None), ("chrome", "Default"))
-        with patch.object(bs_cloud, "use_real_profile", return_value=True), \
+        with patch.object(bs_cloud, "browser_section", return_value={"use_real_profile": True}), \
              patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=False), \
              patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
              patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(tmp_path)), \

@@ -50,7 +50,7 @@ _SESSION = textwrap.dedent("""\
 
     while not os.path.exists(gate):
         time.sleep(0.01)
-    with patch.object(browser_session_cloud, "use_real_profile", return_value=True), \\
+    with patch.object(browser_session_cloud, "browser_section", return_value={"use_real_profile": True}), \\
          patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=False), \\
          patch.object(browser_session, "ensure_screen_for_headed_chromium", lambda: None), \\
          patch.object(bc, "detect_default_chromium", return_value="chrome"), \\

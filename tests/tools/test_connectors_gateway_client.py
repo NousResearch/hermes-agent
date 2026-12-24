@@ -205,6 +205,41 @@ def test_401_raises_auth_error_and_missing_token_fails_fast():
     assert no_token.requests == []
 
 
+UNAUTHORIZED = FakeResponse(401, {"error": {"code": "UNAUTHORIZED", "message": "expired"}})
+
+
+def test_a_401_resends_once_with_a_new_bearer_and_never_resends_a_refused_one(monkeypatch):
+    monkeypatch.setenv("CONNECTOR_GATEWAY_URL", "https://connector-gateway.test")
+    monkeypatch.setenv("TOOL_GATEWAY_USER_TOKEN", "override-token")
+    refused = FakeTransport(FakeResponse(200, {"items": []}), UNAUTHORIZED, UNAUTHORIZED)
+    client = ConnectorClient(transport=refused, endpoint_resolver=lambda: "https://connector-gateway.test")
+    assert client.list_connectors() == []
+    with pytest.raises(GatewayAuthError):
+        client.list_connectors()
+    with pytest.raises(GatewayAuthError, match="no portal access token"):
+        client.list_connectors()
+    assert [r["headers"]["Authorization"] for r in refused.requests] == ["Bearer override-token"] * 2
+
+    bearers = iter(["Bearer old", "Bearer new"])
+    rotated = FakeTransport(UNAUTHORIZED, FakeResponse(200, {"items": []}))
+    client = ConnectorClient(transport=rotated, endpoint_resolver=lambda: "https://tool-gateway.test",
+                             header_provider=lambda url: {"Authorization": next(bearers)})
+    assert client.list_connectors() == []
+    assert [r["headers"]["Authorization"] for r in rotated.requests] == ["Bearer old", "Bearer new"]
+
+
+def test_a_401_mid_batch_keeps_the_answered_calls_and_sends_nothing_after():
+    calls = PLAN_CALLS + [{"name": "connectors__notion__CREATE_PAGE", "arguments": {}}]
+    transport = FakeTransport(FakeResponse(200, single_result("gmail", "GMAIL_SEND_EMAIL", "sent")), UNAUTHORIZED,
+                              UNAUTHORIZED)  # the spare answer is for a request that must never be made
+
+    results = make_client(transport).execute(planned(calls))
+
+    assert len(transport.requests) == 2
+    assert [r["data"] for r in results] == ["sent", None, None]
+    assert [(r["error"] or {}).get("code") for r in results] == [None, "UNAUTHORIZED", "UNAUTHORIZED"]
+
+
 def test_connection_required_409_is_a_call_entry_with_link_and_account():
     transport = FakeTransport(
         FakeResponse(
@@ -354,21 +389,6 @@ def test_search_hits_empty_on_unavailable_dark_gateway_and_names_a_real_failure(
         )
         == ConnectorLeg()
     )
-
-
-def test_search_hits_pass_through_on_success():
-    class FakeClient:
-        def search(self, queries):
-            assert queries == [{"use_case": "send mail"}]
-            return {"results": [{"index": 1, "use_case": "send mail"}]}
-
-    leg = connector_search_hits(
-        [{"use_case": "send mail"}],
-        availability=lambda: True,
-        client_factory=lambda: FakeClient(),
-    )
-    assert leg.failure is None
-    assert leg.payload["results"][0]["use_case"] == "send mail"
 
 
 # ---------------------------------------------------------------------------

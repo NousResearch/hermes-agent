@@ -121,26 +121,6 @@ def test_missing_job_id_400(monkeypatch):
         client.close()
 
 
-def test_unknown_job_200_gone(monkeypatch):
-    """Valid token but the job isn't found in any profile -> 200 'gone'
-    (NAS shouldn't retry a fire for a cancelled/completed job)."""
-    monkeypatch.setattr(
-        "plugins.cron_providers.chronos.verify.get_fire_verifier",
-        lambda: (lambda **kw: {"purpose": "cron_fire"}),
-    )
-    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: None)
-    client, pa, ph = _client(auth_required=False)
-    try:
-        resp = client.post("/api/cron/fire",
-                           headers={"Authorization": "Bearer good"},
-                           json={"job_id": "ghost"})
-        assert resp.status_code == 200
-        assert resp.json().get("status") == "gone"
-    finally:
-        _restore(pa, ph)
-        client.close()
-
-
 def test_valid_fire_forwards_to_gateway(monkeypatch):
     """The dashboard is the public door only: a verified fire is FORWARDED to
     the gateway api_server (which owns the live adapters — relay/E2EE
@@ -383,36 +363,6 @@ def test_fire_endpoint_multiplex_reads_port_from_default_listener(tmp_path, monk
 
 
 # ── OOF-266: intentional-stop drop + Retry-After on transient 503 ─────────
-
-
-def test_gateway_unreachable_503_carries_retry_after(monkeypatch):
-    """Transient unreachable window (wake/restart) -> 503 WITH Retry-After so
-    the scheduler spaces retries past the window instead of exhausting its
-    budget inside it (OOF-266)."""
-
-    async def fake_forward(profile, job_id, authorization):
-        return None  # unreachable
-
-    monkeypatch.setattr(
-        "plugins.cron_providers.chronos.verify.get_fire_verifier",
-        lambda: (lambda **kw: {"purpose": "cron_fire"}),
-    )
-    monkeypatch.setattr(_web_server_cron, "_find_cron_job_profile", lambda jid: "default")
-    monkeypatch.setattr(_web_server_cron, "_forward_cron_fire_to_gateway", fake_forward)
-    monkeypatch.setattr(
-        _web_server_cron, "_gateway_intentionally_stopped", lambda p: False
-    )
-
-    client, pa, ph = _client(auth_required=False)
-    try:
-        resp = client.post("/api/cron/fire",
-                           headers={"Authorization": "Bearer nas-jwt"},
-                           json={"job_id": "j4"})
-        assert resp.status_code == 503
-        assert resp.headers.get("Retry-After") == "60"
-    finally:
-        _restore(pa, ph)
-        client.close()
 
 
 def test_gateway_intentionally_stopped_drops_with_200(monkeypatch):

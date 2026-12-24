@@ -23,18 +23,22 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from urllib.parse import urlsplit
 
+from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
+    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
+    namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
-from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
+from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
+from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
@@ -212,6 +216,13 @@ def _base_subprocess_env() -> dict:
     # Profile workers can inherit a version-manager-only PATH; the CLI's shell helpers need /usr/bin.
     env["PATH"] = merge_sane_path(env.get("PATH", ""))
     env.setdefault("ANONYMIZED_TELEMETRY", "false")
+    # Hermes pins the harness. Keep its update instructions out of model-visible stderr (#163485).
+    env.setdefault("BH_UPDATE_CHECK", "0")
+    # A Hermes session names a daemon, not an owner on the default daemon. Without this, the CLI
+    # aliases an absent name to default even during --reload, stopping the wrong browser.
+    env["BH_NAMED_LOCAL_DAEMON"] = "1"
+    # Pin the same tab owner the vault asks for before the CLI reads the workspace's .env.
+    env["BH_OWNER"] = harness_owner(env)
     # The harness reuses any live daemon of a BU_NAME in its runtime dir, and that dir is per OS user:
     # every profile (served, CLI, cron) gets its own, or one drives another's attached browser (#149829).
     # The Bot Desktop merges its sandbox XDG_CONFIG_HOME into the env: the dirs resolve against the profile's own
@@ -364,13 +375,6 @@ def _backend_cache_key(task_id: Optional[str], session_name: str = "", sidecar: 
     tag = _served_profile_tag()
     key = f"{key}@{tag}" if tag else key
     return f"{key}::local" if sidecar else key
-
-
-def _sidecar_daemon_name(name: str) -> str:
-    """BU_NAME of the harness daemon serving the hybrid local sidecar. The daemon reads BU_CDP_* once at
-    spawn and outlives the call, so sharing the cloud route's daemon would relay a private URL to the
-    cloud browser it is already attached to. User session names cannot start with ``_``."""
-    return f"_local_{name or 'default'}"[:64]
 
 
 def _export_real_profile_note(env: dict, key: str) -> None:
@@ -603,6 +607,10 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
     # (the sidecar, which never loads the profile), never the cloud one. Without ``local`` the session
     # layer makes the one real-profile-or-fresh decision and reports it (_resolve_local_cdp).
     if local and not _has_cdp_env(env) and (rp_err or not real_profile):
+        if keeps_sign_ins(_backend_cache_key(task_id, session, sidecar=True)):
+            return (f"{rp_err or 'The chosen browser profile could not be used.'} Nothing was run: the only other local "
+                    "browser keeps its own sign-ins (browser.user_data_dir or the bot's screen), so it is not a fresh one. "
+                    "Tell the user, or call again without local=true.")
         if rp_err:
             from browser.session_real_profile import real_profile_fallback_note
             env[_REAL_PROFILE_FALLBACK_SENTINEL] = real_profile_fallback_note(rp_err)
@@ -682,6 +690,8 @@ _OWN_DURING_CALL_S = 0.5
 # swap (/browser connect|disconnect) leaves later calls in the old browser until these are stopped.
 _driven_daemons: dict[tuple[str, ...], str] = {}  # daemon identity -> home
 _driven_daemons_lock = threading.Lock()
+# Owners select tabs, not daemons. Keep them beside the identity used for leases and reloads.
+_daemon_owners: dict[tuple[str, ...], set[str]] = {}
 # Per driven daemon: calls driving it now, and when the last one started or ended (monotonic), for the
 # idle expiry of named daemons (``expire_idle_daemon`` / ``session_lifecycle._stop_idle_named_daemons``). Guarded by ``_driven_daemons_lock``.
 _daemon_calls_in_flight: dict[tuple[str, ...], int] = {}
@@ -690,8 +700,10 @@ _live_generation = functools.partial(_lazy_call, "browser.session_cdp", "live_cd
                                      "live CDP generation lookup failed")  # this profile's publish count
 # Route cache key -> whether its last browser_exec ran on the hybrid local sidecar.
 _exec_route_is_sidecar: dict[str, bool] = {}
-# Route cache key -> the note from its real-profile fallback; that route stays on the fallback browser.
+# Route cache key -> the note from its real-profile fallback; that route stays on the fallback browser until the
+# user chooses another browser or profile than the one that failed (_real_profile_fallback_choice).
 _real_profile_fallback: dict[str, str] = {}
+_real_profile_fallback_choice: dict[str, Any] = {}
 _real_profile_note_delivered: set = set()
 
 
@@ -702,8 +714,7 @@ def stop_harness_daemons(home_key: Optional[str] = None) -> None:
     with _driven_daemons_lock:
         daemons = sorted(key for key, home in _driven_daemons.items() if home_key in (None, home))
         for key in daemons:
-            _driven_daemons.pop(key, None)
-            _daemon_last_use.pop(key, None)
+            _forget_daemon_locked(key)
     _reload_daemons(daemons)
 
 
@@ -713,12 +724,22 @@ def named_harness_daemons(name: str, home_key: Optional[str] = None) -> list[tup
         return [d for d, home in _driven_daemons.items() if d and d[-1] == name and home_key in (None, "", home)]
 
 
+def driven_daemon_owners(daemon: tuple[str, ...]) -> tuple[str, ...]:
+    """Snapshot the owners this process drove; never hold the registry lock over IPC."""
+    with _driven_daemons_lock:
+        return tuple(_daemon_owners.get(daemon, ("default",)))
+
+
+def _forget_daemon_locked(daemon: tuple[str, ...]) -> bool:
+    _daemon_last_use.pop(daemon, None)
+    _daemon_owners.pop(daemon, None)
+    return _driven_daemons.pop(daemon, None) is not None
+
+
 def forget_driven_daemons(daemons) -> list[tuple[str, ...]]:
     """Untrack these driven harness daemons; returns the ones that were still tracked."""
     with _driven_daemons_lock:
-        for d in daemons:
-            _daemon_last_use.pop(d, None)
-        return [d for d in daemons if _driven_daemons.pop(d, None) is not None]
+        return [d for d in daemons if _forget_daemon_locked(d)]
 
 
 # Striped locks a teardown's stop and a call's registration of the same daemon share: a fixed pool, so a
@@ -730,11 +751,12 @@ def _daemon_lock(daemon: tuple[str, ...]) -> threading.Lock:
     return _DAEMON_LOCKS[hash(daemon) % len(_DAEMON_LOCKS)]
 
 
-def register_driven_daemon(daemon: tuple[str, ...]) -> None:
+def register_driven_daemon(daemon: tuple[str, ...], owner: str) -> None:
     """Track ``daemon`` for the call about to drive it; waits out a teardown stopping it (the call's CLI then
     starts a fresh one)."""
     with _daemon_lock(daemon), _driven_daemons_lock:
         _driven_daemons[daemon] = hermes_home_key()
+        _daemon_owners.setdefault(daemon, set()).add(owner)
         _daemon_calls_in_flight[daemon] = _daemon_calls_in_flight.get(daemon, 0) + 1
         _daemon_last_use[daemon] = time.monotonic()
 
@@ -753,7 +775,7 @@ def release_driven_daemon(daemon: tuple[str, ...]) -> None:
 
 # Daemon names no idle expiry stops: the unnamed ``default`` daemon (and its sidecar) is one per profile,
 # shared by every unnamed call, so it stays bounded without one.
-_UNEXPIRED_DAEMON_NAMES = frozenset({"default", _sidecar_daemon_name("")})
+_UNEXPIRED_DAEMON_NAMES = frozenset({"default", sidecar_daemon_name("")})
 
 
 def idle_named_daemon_candidates(keep=frozenset()) -> list[tuple[tuple[str, ...], str, float]]:
@@ -811,8 +833,7 @@ def expire_idle_daemon(daemon: tuple[str, ...], idle_s: float) -> bool:
                         _daemon_last_use[daemon] = time.monotonic()
                 return False
             with _driven_daemons_lock:
-                _driven_daemons.pop(daemon, None)
-                _daemon_last_use.pop(daemon, None)
+                _forget_daemon_locked(daemon)
             return True
 
 
@@ -933,16 +954,31 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
     return True
 
 
+def _saved_real_profile_choice() -> Optional[tuple]:
+    """The chosen browser and profile; None when the settings can't be read, which matches no choice."""
+    try:
+        return browser_connect.real_profile_choice()
+    except browser_connect.RealProfileSettingsUnreadable:
+        return None
+
+
 def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
                 route_key: str) -> tuple[Optional[str], bool]:
     """``_route_backend`` for one browser_exec call; returns ``(error, runs on the local sidecar)``.
     A real-profile fallback is remembered per route: the route keeps its fresh browser and the note
-    waits until a result carries it (``_take_real_profile_note``)."""
+    waits until a result carries it (``_take_real_profile_note``). A new browser or profile choice is tried again."""
+    choice = _saved_real_profile_choice()
+    if _real_profile_fallback_choice.get(route_key, choice) != choice:
+        _real_profile_fallback_choice.pop(route_key, None)
+        _real_profile_fallback.pop(route_key, None)
+        _real_profile_note_delivered.discard(route_key)
     route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
                                real_profile=route_key not in _real_profile_fallback)
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
     if note:
         _real_profile_fallback.setdefault(route_key, note)
+        # One saved meanwhile may be the one that failed: then the next call tries again.
+        _real_profile_fallback_choice.setdefault(route_key, choice if choice == _saved_real_profile_choice() else None)
     return route_err, local_sidecar or bool(env.pop(_LOCAL_FALLBACK_SENTINEL, None))
 
 
@@ -964,6 +1000,22 @@ def _reload_if_republished(env: dict, generation: int) -> None:
     if _live_generation() == generation:
         return
     stop_driven_daemons([daemon_identity(env)])
+
+
+def _replace_superseded_daemon(env: dict) -> None:
+    """Stop this call's daemon when it still drives the real-profile copy of an earlier choice, which another Hermes
+    process keeps running: the harness would refuse every call for the browser now chosen. The check and the stop
+    share the gate calls start through, so of two calls after a switch the later never stops the earlier's daemon."""
+    # A crashed browser leaves its endpoint file behind, and the port may since be this call's own browser's.
+    superseded = (_quiet(superseded_copy_endpoints, set(), "Superseded real-profile lookup failed")
+                  - {urlsplit(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "").netloc})
+    if not superseded or harness_endpoint(env) not in superseded:
+        return
+    daemon = daemon_identity(env)
+    with _daemon_lock(daemon), harness_lease.replace_window(harness_pid_file(env)) as held:
+        if held and harness_endpoint(env) in superseded:
+            logger.info("browser_exec: the chosen browser profile changed; restarting browser helper %s", daemon[-1])
+            _reload_daemons([daemon])
 
 
 def _take_real_profile_note(route_key: str) -> dict:
@@ -1053,7 +1105,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     if route_err:
         return tool_error(route_err)
     if local_sidecar:
-        env["BU_NAME"] = _sidecar_daemon_name(session)
+        env["BU_NAME"] = sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
     bot_desktop_browser = bool(local_engine)
@@ -1084,6 +1136,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     started = time.time()
 
     def dispatch() -> dict[str, Any]:
+        if bot_desktop_browser and _real_profile_consented():
+            _replace_superseded_daemon(env)
         _attach_vault_supervisor(env, task_id)
         daemon = daemon_identity(env)
         try:
@@ -1092,7 +1146,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             return {"error_result": tool_error(
                 f"Nothing was run: {exc}. Retry the same call in a few seconds.", retryable=True)}
         try:  # from here on the lease and this call's registration are released however setup ends
-            register_driven_daemon(daemon)
+            register_driven_daemon(daemon, harness_owner(env))
             if daemon[-1] not in _UNEXPIRED_DAEMON_NAMES:  # its idle expiry runs on the janitor, on every route
                 session_lifecycle.start_cleanup_thread()
             targets_log = _create_targets_log()
@@ -1106,8 +1160,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
-                    f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
-                    f"with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several calls that "
+                    f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
+                    "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
+                    "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
+                    f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
                     "append to workspace files — anything already written to the workspace is preserved."
                 )}
             except OSError as e:

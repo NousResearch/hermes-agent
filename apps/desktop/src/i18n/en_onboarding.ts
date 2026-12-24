@@ -80,6 +80,8 @@ export const enOnboarding: Translations['onboarding'] = {
   reopenVerification: 'Re-open verification page',
   copy: 'Copy',
   defaultModel: 'Default model',
+  defaultReadyDesc: 'You can change your default model now or anytime from the composer.',
+  defaultUnchangedDesc: "Your default model wasn't changed. New models are ready in the model picker.",
   freeTier: 'Free tier',
   pro: 'Pro',
   free: 'Free',

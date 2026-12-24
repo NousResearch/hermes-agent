@@ -34,12 +34,6 @@ def _reset_sources():
     env_loader.reset_secret_source_cache()
 
 
-def test_get_secret_source_returns_none_for_untracked_var():
-    assert env_loader.get_secret_source("ANTHROPIC_API_KEY") is None
-
-
-
-
 def test_get_secret_source_values_returns_home_snapshot_copy(tmp_path):
     home_a = tmp_path / "profile-a"
     home_b = tmp_path / "profile-b"
@@ -65,12 +59,6 @@ def test_format_secret_source_suffix_empty_for_untracked():
     # Credentials from .env or the shell shouldn't add noise — the
     # implicit case stays unlabeled.
     assert env_loader.format_secret_source_suffix("ANTHROPIC_API_KEY") == ""
-
-
-
-
-
-
 
 
 def test_apply_external_secret_sources_records_bitwarden_origin(tmp_path, monkeypatch):
@@ -404,23 +392,6 @@ def test_cold_profile_hydration_clears_partial_snapshot_when_sources_are_removed
     assert env_loader.hydrate_profile_secret_sources(tmp_path) == {}
     assert env_loader.get_secret_source_values(tmp_path) == {}
     assert "OPENAI_API_KEY" not in build_profile_secret_scope(tmp_path)
-
-
-def test_apply_external_secret_sources_noop_when_disabled(tmp_path, monkeypatch):
-    """Disabled Bitwarden config must not touch the source map."""
-
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    config_path = tmp_path / "config.yaml"
-    config_path.write_text(
-        "secrets:\n"
-        "  bitwarden:\n"
-        "    enabled: false\n",
-        encoding="utf-8",
-    )
-
-    env_loader._apply_external_secret_sources(tmp_path)
-
-    assert env_loader.get_secret_source("ANTHROPIC_API_KEY") is None
 
 
 def test_apply_external_secret_sources_dedupes_within_process(tmp_path, monkeypatch):

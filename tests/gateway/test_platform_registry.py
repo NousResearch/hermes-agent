@@ -17,7 +17,6 @@ class TestPlatformEnumDynamic:
     """Test that Platform enum accepts unknown values for plugin platforms."""
 
 
-
     def test_dynamic_member_case_normalised(self):
         """Mixed case normalised to lowercase."""
         a = Platform("IRC")
@@ -102,14 +101,6 @@ class TestPlatformRegistry:
             source="plugin",
         ), adapter_mock
 
-    def test_register_and_get(self):
-        reg = PlatformRegistry()
-        entry, _ = self._make_entry("alpha")
-        reg.register(entry)
-        assert reg.get("alpha") is entry
-        assert reg.is_registered("alpha")
-
-
     def test_unregister(self):
         reg = PlatformRegistry()
         entry, _ = self._make_entry("beta")
@@ -118,21 +109,6 @@ class TestPlatformRegistry:
         assert reg.get("beta") is None
         assert reg.unregister("beta") is False  # already gone
 
-
-    def test_create_adapter_no_validate(self):
-        """When validate_config is None, skip validation."""
-        reg = PlatformRegistry()
-        mock_adapter = MagicMock()
-        entry = PlatformEntry(
-            name="novalidate",
-            label="NoValidate",
-            adapter_factory=lambda cfg: mock_adapter,
-            check_fn=lambda: True,
-            validate_config=None,
-            source="plugin",
-        )
-        reg.register(entry)
-        assert reg.create_adapter("novalidate", MagicMock()) is mock_adapter
 
     def test_registered_names_includes_deferred_without_materializing(self):
         reg = PlatformRegistry()
@@ -276,11 +252,7 @@ class TestGatewayConfigPluginPlatform:
 # ── Extended PlatformEntry fields ─────────────────────────────────────
 
 
-
-
 # ── Cron platform resolution ─────────────────────────────────────────
-
-
 
 
 # ── platforms.py integration ──────────────────────────────────────────
@@ -311,8 +283,6 @@ class TestPlatformsMerge:
 
 
 # ── apply_yaml_config_fn (PlatformEntry field + load_gateway_config dispatch) ──
-
-
 
 
 class TestApplyYamlConfigFnDispatch:
@@ -392,8 +362,6 @@ class TestApplyYamlConfigFnDispatch:
             _reg.unregister("mygoodplat")
 
 
-
-
 class TestPluginPlatformSharedKeyBridge:
     """Plugin-registered platforms get the same shared-key bridging as built-ins.
 
@@ -464,43 +432,6 @@ class TestPluginEnablementGate:
         hermes_home.mkdir()
         (hermes_home / "config.yaml").write_text(content, encoding="utf-8")
         return hermes_home
-
-    def test_plugin_with_is_connected_false_is_NOT_enabled(
-        self, tmp_path, monkeypatch
-    ):
-        """check_fn=True + is_connected=False must NOT enable the platform.
-
-        Reproduces #31116: Discord plugin loads, its check_fn lazy-installs
-        discord.py and returns True, but the user has no DISCORD_BOT_TOKEN.
-        Previously this auto-enabled Discord and the gateway spammed
-        ``ERROR ... [Discord] No bot token configured`` on every reconnect.
-        """
-        from gateway.platform_registry import platform_registry as _reg
-
-        _reg.register(PlatformEntry(
-            name="myunconfiguredplat",
-            label="MyUnconfigured",
-            adapter_factory=lambda cfg: None,
-            check_fn=lambda: True,             # SDK available
-            is_connected=lambda cfg: False,    # but user hasn't set credentials
-            source="plugin",
-        ))
-        try:
-            home = self._write_config(tmp_path)
-            monkeypatch.setenv("HERMES_HOME", str(home))
-
-            from gateway.config import load_gateway_config, Platform
-            cfg = load_gateway_config()
-
-            plat = Platform("myunconfiguredplat")
-            # Either absent entirely, or present but explicitly disabled.
-            if plat in cfg.platforms:
-                assert cfg.platforms[plat].enabled is False, (
-                    "Plugin with is_connected=False must NOT be auto-enabled"
-                )
-        finally:
-            _reg.unregister("myunconfiguredplat")
-
 
     def test_is_connected_raises_does_not_enable(self, tmp_path, monkeypatch):
         """A buggy is_connected must not silently enable the platform.

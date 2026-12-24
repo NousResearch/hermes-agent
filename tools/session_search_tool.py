@@ -876,18 +876,21 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
 
 
 def _read_ends(persistence, session_id: str, head: int, tail: int) -> tuple[tuple[TranscriptRow, ...], int]:
-    """``(rows, total)``: every live row when they fit in ``head + tail``, else only the two ends, so a long
-    session never loads the middle the reply drops. A store that cannot pin the reads to one generation
-    and saw a write between them is read whole instead."""
+    """Read just the visible ends on a pinned snapshot or a dedicated reader.
+
+    On a writable store without a free reader, each read can wait for a pool slot.
+    Keep the original single read there and when a snapshot loses consistency.
+    """
     messages, fits = persistence.messages, head + tail
     with messages.read_snapshot() as consistent:
-        first = messages.read_transcript(session_id, TranscriptRead(limit=fits + 1))
-        if len(first) <= fits:
-            return first, len(first)
-        last = messages.read_transcript(session_id, TranscriptRead(latest=True, limit=tail))
-        total = messages.conversation_revision(session_id).active_count
-        if consistent():
-            return first[:head] + last, total
+        if consistent.pinned or persistence.read_only:
+            first = messages.read_transcript(session_id, TranscriptRead(limit=fits + 1))
+            if len(first) <= fits:
+                return first, len(first)
+            last = messages.read_transcript(session_id, TranscriptRead(latest=True, limit=tail))
+            total = messages.conversation_revision(session_id).active_count
+            if consistent():
+                return first[:head] + last, total
     rows = messages.read_transcript(session_id)
     return (rows[:head] + rows[-tail:] if len(rows) > fits else rows), len(rows)
 

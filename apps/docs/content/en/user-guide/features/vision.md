@@ -281,3 +281,9 @@ vision:
 - Replay reaches only images whose kept copy still exists. On the gateway, the kept copy of an image attached in chat is removed once it is older than the media-cache age (24 hours), so a follow-up more than a day later sees `[screenshot]` again. The removal can also happen in the middle of a session, which changes the request once. Images sent to the API server stay with the API request record that carried them and are not removed by that 24-hour cleanup.
 - Images outside the window, images sent as remote URLs (they can expire, which would fail every later turn), and retained files that are missing or changed keep the `[screenshot]` text.
 - With `agent.image_input_mode: text`, or a model without native vision, nothing is re-sent. A value that is not a non-negative integer logs a warning and disables the replay.
+
+### Audio files and videos in follow-up turns
+
+An audio file or video you attached is re-sent the same way, from the same kept copy, when the model takes that kind of input. Only the newest message that holds one gets it back, and `replay_recent_images` does not affect it. Hermes opens only files the chat itself recorded as attached; a path or label typed into a message opens nothing. For an older clip, or one whose kept copy is gone (after about 24 hours), the model is told the clip is not visible and where its file was, so attach it again to ask more about it.
+
+A large video is re-encoded once to fit the request. That copy is kept beside the original and removed with it, so later requests repeat the same bytes and the prompt cache stays valid.

@@ -460,12 +460,6 @@ def _looks_like_opaque_credential(value: str) -> bool:
 
 
 _CONFIG_LITERAL_VALUES = frozenset({"true", "false", "yes", "no", "on", "off", "null", "none"})
-_OBVIOUS_PLACEHOLDER_RE = re.compile(
-    r"(?:REPLACE_ME|CHANGE_?ME|YOUR_[A-Z_]+|INSERT_[A-Z_]+|PUT_[A-Z_]+_HERE|PLACEHOLDER)",
-    re.IGNORECASE,
-)
-_DOTTED_REF_VALUE_RE = re.compile(r"[a-z_][a-z_]*(?:\.[a-z_][a-z_]*)+")
-_YAML_PROSE_VALUE_RE = re.compile(r"[A-Za-z]+(?:[ \t]+[A-Za-z]+){2,}[.,!?;:]?")
 
 
 def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> bool:
@@ -488,8 +482,6 @@ def _should_redact_assignment(key: str, value: str, *, check_keyword: bool) -> b
     # ``redact_secrets: true`` is configuration state, not a credential: masking a boolean/null
     # literal under a secret-named key corrupts the config view the agent copies back (#142574).
     if value.lower() in _CONFIG_LITERAL_VALUES:
-        return False
-    if _OBVIOUS_PLACEHOLDER_RE.fullmatch(value) or _DOTTED_REF_VALUE_RE.fullmatch(value):
         return False
     if check_keyword and not _key_has_secret_keyword(key):
         return False
@@ -1409,8 +1401,6 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
             named = quote or ("-" not in rest and is_reference_value(rest))
             if (quote and not inner) or named and (_DSN_PW_PLACEHOLDER_RE.fullmatch(rest)
                                                    or rest[:2] == "{{" and rest[-2:] == "}}"):  # Helm/Jinja
-                return m.group(0)
-            if not quote and " " in rest and _YAML_PROSE_VALUE_RE.fullmatch(rest):
                 return m.group(0)
             if not _should_redact_assignment(key, inner, check_keyword=True):
                 return m.group(0)

@@ -335,44 +335,44 @@ def test_continuation_backend_failure_preserves_clipped_preview(tmp_path, monkey
     assert "error" in explicit
 
 
-def test_url_on_other_line_does_not_mask_prose_or_placeholders():
-    """P2: per-line URL skipping keeps real secrets masked without masking prose, REPLACE_ME, or config refs."""
+def test_url_on_other_line_keeps_all_secret_shapes_redacted():
+    """P1: per-line URL skipping keeps dotted, multi-word, and uppercase secrets masked on other lines."""
     from agent.redact import redact_sensitive_text
 
     text = (
-        "base_url: https://example.test/v1\n"
-        "password: reset your password via email\n"
-        "Password: not required for local mode\n"
-        "api_key: set in settings\n"
-        "api_key: REPLACE_ME\n"
-        "api_key = config.api_key\n"
-        "real_secret: real_live_secret_9876543210\n"
+        "base_url: https://example.test/v1?token=public_query\n"
+        "password=correct.horse.battery.staple\n"
+        "password: correct horse battery staple\n"
+        "api_key: YOUR_LIVE_SECRET_VALUE\n"
     )
     out = redact_sensitive_text(text)
-    assert "password: reset your password via email" in out
-    assert "Password: not required for local mode" in out
-    assert "api_key: set in settings" in out
-    assert "api_key: REPLACE_ME" in out
-    assert "api_key = config.api_key" in out
-    assert "real_live_secret_9876543210" not in out
+    assert "token=public_query" in out
+    assert "correct.horse.battery.staple" not in out
+    assert "correct horse" not in out
+    assert "YOUR_LIVE_SECRET_VALUE" not in out
 
 
 def test_text_placeholder_cursor_fields_match_ordinary_reads(tmp_path):
-    """P2: trimmed case-insensitive null/none/empty/0.0 placeholders normalize like omitted cursor args."""
+    """P2: trimmed case-insensitive null/none/empty/0/1/0.0 placeholders normalize like omitted cursor args,
+    including one-line reads with limit=1 and blank file_version."""
     path = tmp_path / "plain.txt"
     path.write_text("first\nsecond\n", encoding="utf-8")
-    for col, ver in [
-        (0, "null"),
-        (0, "none"),
-        (0.0, " NULL "),
-        ("", "None"),
-        ("none", ""),
-        (" NULL ", None),
-        (None, "null"),
+    for lim, col, ver in [
+        (10, 0, "null"),
+        (10, 0, "none"),
+        (10, 0.0, " NULL "),
+        (10, "", "None"),
+        (10, "none", ""),
+        (10, " NULL ", None),
+        (10, None, "null"),
+        (1, 1, ""),
+        (1, 1, "null"),
+        (1, "0", None),
+        (1, "1", None),
     ]:
-        res = json.loads(tool.read_file_tool(str(path), column_offset=col, file_version=ver, task_id=f"ph-{col}-{ver}"))
-        assert "error" not in res, (col, ver, res)
-        assert "1|first" in res["content"]
+        res = json.loads(tool.read_file_tool(str(path), limit=lim, column_offset=col, file_version=ver, task_id=f"ph-{lim}-{col}-{ver}"))
+        assert "error" not in res, (lim, col, ver, res)
+        assert "1|first" in res["content"] and res.get("total_lines") == 2
     # Explicit column 2 with placeholder file_version must still fail closed.
     bad = json.loads(tool.read_file_tool(str(path), offset=1, limit=1, column_offset=2, file_version="null", task_id="ph-bad"))
     assert "error" in bad

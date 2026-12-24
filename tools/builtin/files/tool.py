@@ -886,13 +886,14 @@ def _normalize_column_cursor(
     column_offset: int | None, file_version: str | None, tail: int | None, limit: int,
 ) -> tuple[int | None, str | None]:
     """Treat blank/placeholder optional cursor fields as omitted on ordinary line reads."""
-    if isinstance(file_version, str) and file_version.strip().lower() in ("", "null", "none"):
+    blank_version = isinstance(file_version, str) and file_version.strip().lower() in ("", "null", "none")
+    if blank_version:
         file_version = None
     if (
-        (isinstance(column_offset, str) and column_offset.strip().lower() in ("", "null", "none"))
+        (isinstance(column_offset, str) and column_offset.strip().lower() in ("", "null", "none", "0", "1"))
         or column_offset is False
         or (type(column_offset) in (int, float) and column_offset == 0)
-        or (file_version is None and type(column_offset) is int and column_offset == 1 and (tail or limit != 1))
+        or (file_version is None and type(column_offset) is int and column_offset == 1 and (blank_version or tail or limit != 1))
     ):
         column_offset = None
     return column_offset, file_version

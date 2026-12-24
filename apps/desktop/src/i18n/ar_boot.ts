@@ -309,6 +309,7 @@ export const arBoot = {
     connected: 'متصل',
     featuredPitch: 'اشتراك واحد، أكثر من 300 نموذج متقدم — الطريقة الموصى بها لتشغيل Hermes',
     fireworksPitch: 'نماذج مفتوحة سريعة مع استضافة Fireworks.',
+    googleAiStudioPitch: 'واجهة Gemini API مباشرة — استخدم مفتاح Google AI Studio API الخاص بك',
     openRouterPitch: 'مفتاح واحد لمئات النماذج — خيار افتراضي جيد',
     apiKeyOptions: {
       openrouter: {

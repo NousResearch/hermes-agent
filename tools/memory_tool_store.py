@@ -858,7 +858,13 @@ class MemoryStore:
 
     @staticmethod
     def _parse_entries(raw: str) -> list[str]:
-        """Stripped, non-empty entries; splits on the FULL delimiter so a bare "§" survives."""
+        """Stripped, non-empty entries; canonical entries are joined by ``\n§\n`` so a bare
+        inline "§" survives. Legacy files (written before the delimiter change) end each
+        entry with "§" at end of line instead ("fact one§\nfact two§\n..."); without this
+        rewrite the whole file parsed as ONE entry and a replace/remove rewrote-or-dropped
+        every fact. Normalise a line-ending "§" to the full delimiter."""
+        if "§" in raw:
+            raw = re.sub(r"[ \t]*§[ \t]*(?=\r?\n|$)", "\n§\n", raw, flags=re.M)
         return [e for e in (x.strip() for x in raw.split(ENTRY_DELIMITER)) if e]
 
     @staticmethod

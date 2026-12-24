@@ -47,12 +47,20 @@ def test_distant_matches_do_not_read_the_whole_transcript(db):
     assert not sum(n for (_, verb, _), n in calls.items() if verb == "read_transcript")
 
 
-def test_brief_steer_shows_the_correction_not_the_wrapper(db):
+@pytest.mark.parametrize("sidecar", [False, True])
+def test_brief_steer_respects_timeline_visibility(db, sidecar):
     word, current, _ = _chat(db, "single", 10)
     steer = f"{STEER_MARKER_OPEN}\nActually use port 9090.\n{STEER_MARKER_CLOSE}"
-    seed_messages(db, "single10a", {"role": "user", "content": steer, "display_kind": STEER_DISPLAY_KIND}, OK)
+    row = {"role": "user", "content": steer, "display_kind": STEER_DISPLAY_KIND}
+    if sidecar:
+        row.update(content="Continue setting up the host.", api_content=steer)
+    seed_messages(db, "single10a", row, OK)
     listed, _ = _search(db, word, current)
-    assert listed[-1]["content"] == "Actually use port 9090."
+    if sidecar:
+        # Legacy prompt duplicates are deliberately excluded by the timeline (#132165).
+        assert len(listed) == 11 and listed[-1]["content"] == "part 9"
+    else:
+        assert listed[-1]["content"] == "Actually use port 9090."
 
 
 def test_reset_matches_do_not_reread_previous_transcripts(db):

@@ -140,12 +140,12 @@ function scheduleSave(): void {
   saveTimer = window.setTimeout(flushRemoteLaunchPicture, SAVE_DEBOUNCE_MS)
 }
 
-/** Called when an authoritative live session page lands: drops provisional state and schedules saving the fresh picture. */
+/** Called when an authoritative live session page lands: drops provisional rows and schedules saving; keeps `$remoteLaunchActive` until the socket opens so the overlay does not flash back between HTTP and WS. */
 export function onRemoteLaunchLiveSessions(): void {
   if (!isMainNativeWindow()) { return }
-  $remoteLaunchActive.set(false)
   $remoteLaunchPicture.set(null)
   liveReady = true
+  if ($gatewayState.get() === 'open') { $remoteLaunchActive.set(false) }
   scheduleSave()
 }
 
@@ -158,6 +158,7 @@ function wireInvalidationListeners(bootAtom: { subscribe: (fn: (b: { error: null
   add(desktop?.onConnectionApplied?.(wipe))
   add(bootAtom.subscribe(b => { if ($remoteLaunchActive.get() && (b.error || b.phase === 'renderer.boot.retry')) { clearRemoteLaunchPicture(true, Boolean(b.error)) } }))
   add($connection.subscribe(conn => { if (conn && target && !connectionMatchesTarget(conn, target)) { clearRemoteLaunchPicture(true) } }))
+  add($gatewayState.listen(s => { if (s === 'open' && liveReady) { $remoteLaunchActive.set(false); scheduleSave() } }))
   add($messages.listen(scheduleSave))
   add($selectedStoredSessionId.listen(scheduleSave))
   window.addEventListener('pagehide', flushRemoteLaunchPicture)

@@ -88,7 +88,8 @@ test('reconnect replay prioritizes focusedRuntimeId over a later background resu
   }
 })
 
-test('failed partial follow-up routes session.replay_gap to a sibling profile via top-level replay_epoch', async () => {
+test.each(['refusal', 'hello snapshot', 'page snapshot'] as const)('routes replay gap to sibling profile: %s', async mode => {
+  const snapshot = { events: [], latest_seq: 5, replay_epoch: 'ep-work-new', snapshot_required: true, truncated: true }
   const srv = await startPagingServer((_peer, req, peerIndex) => {
     if (req.method === 'session.resume') {
       return { session_id: 'work-chat', revision: 1, execution_generation: 1, replay_epoch: 'ep-work', last_sequence: 1, prompts: [] }
@@ -100,22 +101,28 @@ test('failed partial follow-up routes session.replay_gap to a sibling profile vi
           session_id: 'work-chat',
           replay_epoch: 'ep-work',
           latest_seq: 5,
-          more: true,
-          events: [{ type: 'message.delta', session_id: 'work-chat', seq: 2, replay_epoch: 'ep-work', payload: { text: 'p1' } }]
+          more: mode !== 'hello snapshot',
+          events: [{ type: 'message.delta', session_id: 'work-chat', seq: 2, replay_epoch: 'ep-work', payload: { text: 'p1' } }],
+          ...(mode === 'hello snapshot' ? snapshot : {})
         }]
       }
     }
     if (req.method === 'session.events.since') {
-      return { __error: { code: 5001, message: 'boom' } }
+      return mode === 'page snapshot' ? snapshot : { __error: { code: 5001, message: 'boom' } }
     }
     return { capabilities_result: { server_requests: true }, per_session_replay: [] }
   })
 
   const client = new HermesGateway()
-  const gaps: Array<{ session_id?: string; profile?: string; replay_epoch?: string }> = []
+  const gaps: Array<{ session_id?: string; profile?: string; replay_epoch?: string; payload_epoch?: unknown }> = []
   client.onAny(ev => {
     if (ev.type === 'session.replay_gap') {
-      gaps.push({ session_id: ev.session_id, profile: ev.profile, replay_epoch: ev.replay_epoch })
+      gaps.push({
+        session_id: ev.session_id,
+        profile: ev.profile,
+        replay_epoch: ev.replay_epoch,
+        payload_epoch: (ev.payload as { replay_epoch?: unknown } | undefined)?.replay_epoch
+      })
     }
   })
 
@@ -126,11 +133,16 @@ test('failed partial follow-up routes session.replay_gap to a sibling profile vi
     srv.push(srv.peers[0], { type: 'message.delta', session_id: 'work-chat', seq: 1, replay_epoch: 'ep-work', payload: { text: 'a' } })
     await vi.waitFor(() => expect(client.getSeqWatermarks()).toEqual({ 'work-chat': 1 }))
 
-    // Reconnect before reattaching work-chat; follow-up page fails.
+    // Recovery must reach work before the new socket reattaches the chat, keeping the server's epoch in payload.
     client.invalidate('drop')
     await client.connect(srv.url)
     await vi.waitFor(() => expect(gaps).toHaveLength(1))
-    expect(gaps[0]).toEqual({ session_id: 'work-chat', profile: 'work', replay_epoch: 'ep-work' })
+    expect(gaps[0]).toEqual({
+      session_id: 'work-chat',
+      profile: 'work',
+      replay_epoch: 'ep-work',
+      payload_epoch: mode === 'refusal' ? 'ep-work' : 'ep-work-new'
+    })
   } finally {
     client.close()
     await srv.close()

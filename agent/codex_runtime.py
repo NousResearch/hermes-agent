@@ -19,6 +19,7 @@ from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
+from agent.stream_delivery import withhold_held_row
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
@@ -807,6 +808,10 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
     user never saw) are typed hidden for every history load."""
     held = getattr(agent, "_hold_stream", False)
     if not turn.final_text or (turn.interrupted and not held):
+        # No reply to rewrite (progress only): a held turn's rows were never shown to the user.
+        for message in turn.projected_messages or ():
+            if message.get("role") == "assistant":
+                withhold_held_row(agent, message)
         return {"final_response": turn.final_text}
     from agent.turn_finalizer import apply_llm_output_transform, public_pre_transform
     final, transformed, pre_transform = apply_llm_output_transform(agent, turn.final_text, turn_id=turn_id)

@@ -36,7 +36,7 @@ class ProjectionResult:
 
     messages: list[dict] = field(default_factory=list)
     is_tool_iteration: bool = False
-    final_text: Optional[str] = None  # Set when an agentMessage completes
+    final_text: Optional[str] = None  # Set only for terminal agentMessage candidates
 
 
 class CodexEventProjector:
@@ -75,7 +75,9 @@ class CodexEventProjector:
 
     def _project_agent_message(self, item: dict) -> ProjectionResult:
         text = item.get("text") or ""
-        return ProjectionResult(messages=[self._assistant_message(text)], final_text=text)
+        # A completed progress item is not a completed turn. Older Codex clients omit phase.
+        final_text = text if item.get("phase") in (None, "final_answer") else None
+        return ProjectionResult(messages=[self._assistant_message(text)], final_text=final_text)
 
     @staticmethod
     def _project_user_message(item: dict) -> ProjectionResult:

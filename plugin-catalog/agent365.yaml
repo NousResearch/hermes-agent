@@ -16,7 +16,7 @@ tier: community
 category: platform
 docs_url: https://github.com/Satscryption/Hermes-A365#readme
 version: "1.0.1"
-requires_hermes: ">=0.22.3"
+requires_hermes: ">=0.12.0"
 capabilities:
   provides_tools: []
   provides_hooks: []

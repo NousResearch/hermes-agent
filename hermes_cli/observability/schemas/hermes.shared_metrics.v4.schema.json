@@ -6658,7 +6658,7 @@
               ]
             }
           },
-          "description": "cache_tier, ready_age_bucket and summary_bucket are optional (rows recorded before them omit them). On used, discarded and saved rows of a completed summary: the chat's prompt-cache tier when the pass started (unknown when the local clock had no proven or declared tier, none when the chat never touched a cache), how long the summary sat ready before that outcome, and how long the pass took to write it. none on every other row."
+          "description": "cache_tier, ready_age_bucket and summary_bucket are optional (rows recorded before them omit them). On used, discarded and saved rows of a completed summary: the chat's prompt-cache tier when the pass started (unknown when the local clock had no proven or declared tier, none when the chat never touched a cache), how long the summary sat ready before that outcome, and how long the pass took to write it (awake time: host sleep excluded). none on every other row."
         },
         "value": {
           "type": "integer",

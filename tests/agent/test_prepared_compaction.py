@@ -465,7 +465,7 @@ def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host
     from agent.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
 
     now, awake = 1000.0, 1000.0
-    fake = SimpleNamespace(monotonic=lambda: now)
+    fake = SimpleNamespace(monotonic=lambda: now, time=time.time)
     monkeypatch.setattr(pc, "time", fake)
     monkeypatch.setattr(conversation_compression, "time", fake)
     monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)

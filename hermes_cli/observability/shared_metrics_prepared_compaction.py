@@ -32,8 +32,9 @@ PREPARED_COMPACTION_WAIT_BUCKETS = frozenset({"none", "lt_1s", "1s_to_5s", "5s_t
 _WAIT_THRESHOLDS = ((1, "lt_1s"), (5, "1s_to_5s"), (30, "5s_to_30s"), (120, "30s_to_120s"))
 # Outcome rows (used, discarded, saved) of a completed summary say what it cost and what it waited through:
 # the chat's prompt-cache tier when the pass started (``unknown`` when the local clock had no proven or
-# declared tier, ``none`` when the chat never touched a cache), how long the pass took to write it (the wait a
-# splice saved; the aux work a discard wasted), and how long it sat ready before that outcome (the pause).
+# declared tier, ``none`` when the chat never touched a cache), how long the host was awake while the pass
+# wrote it (the wait a splice avoided; the aux work a discard wasted), and how long it sat ready before that
+# outcome (the pause).
 PREPARED_COMPACTION_CACHE_TIERS = frozenset({"5m", "30m", "1h", "12h", "24h", "unknown", "none"})
 PREPARED_COMPACTION_READY_AGE_BUCKETS = frozenset({"none", "lt_1m", "1m_to_5m", "5m_to_1h", "1h_to_24h", "gte_24h"})
 _READY_AGE_THRESHOLDS = ((60, "lt_1m"), (300, "1m_to_5m"), (3600, "5m_to_1h"), (86_400, "1h_to_24h"))

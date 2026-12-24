@@ -298,3 +298,107 @@ def test_each_prepared_summary_outcome_names_its_cache_tier_pause_and_cost(marks
     assert [len(cc.calls) for cc in compressors] == [1, 1, 1, 1], "one summary call per pass, none for measuring"
     before_fields = {k: v for k, v in completed[0].items() if k not in {"cache_tier", "ready_age_bucket", "summary_bucket"}}
     assert contract.counter_dimensions_are_valid(contract.PREPARED_COMPACTION_METRIC, before_fields), "older rows drain"
+
+
+class _HostClock:
+    """``prepared_compaction``'s view of time with a host that can sleep and a user who can walk away:
+    ``slept`` pushes ``time.monotonic`` past the awake clock (Windows' monotonic counts sleep), ``away``
+    pushes the wall clock only. The awake clock is the real one."""
+
+    def __init__(self):
+        self.slept = self.away = 0.0
+
+    def monotonic(self):
+        return time.monotonic() + self.slept
+
+    def time(self):
+        return time.time() + self.away + self.slept
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def _clock_on(agent, tier, confidence):
+    """Give a real agent a live prompt-cache clock on *tier* for its own session, generation and route."""
+    from agent.prompt_cache_clock import CacheEvent, context_witness
+
+    session_id, generation, mark, route = context_witness(agent)
+    agent._prompt_cache_clock = CacheEvent(
+        route=route, destination=route, route_class="anthropic_spec", requested_ttl=tier, sent_at=time.time(),
+        read_tokens=0, write_tokens=4800, tier=tier, confidence=confidence, reason="test", session_id=session_id,
+        generation=generation, guaranteed_until=time.time() + 300)
+    agent._prompt_cache_compression_mark = mark
+    assert pc._cache_tier(agent) == (tier if confidence in ("proven", "declared") else "unknown")
+
+
+@pytest.mark.parametrize("saved_by", ["this_build", "older_build", "tampered"])
+def test_a_saved_summary_keeps_its_tier_pause_and_awake_cost_through_a_real_restore_and_splice(
+    tmp_path, monkeypatch, marks, saved_by,
+):
+    """A real agent prepares a summary on a proven 1h cache while the host sleeps an hour mid-pass, closes
+    (saved on the session row), and a NEW agent of the session on another tier splices it two hours later.
+    The saved and used rows carry the pass's own tier, its awake cost (not the sleep) and the real pause; a
+    row an older build saved reads unknown/none, and a tampered row never leaks its text or numbers."""
+    jsonschema = pytest.importorskip("jsonschema")
+    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
+    from tests.agent.test_prepared_compaction import _grow
+    from tests.agent.test_prepared_compaction_saved import _stub_summaries
+    from tests.agent.test_prepared_compaction_would_grow import _agent as _real_agent
+    from tests.fixtures.storage_seed import seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+
+    host = _HostClock()
+    monkeypatch.setattr(pc, "time", host)
+    db = storage_handle(tmp_path)
+    seed_session(db, "S-SAVED", "test")
+    msgs = _messages(30)[1:]
+
+    first, calls = _real_agent(db, "S-SAVED"), []
+    _clock_on(first, "1h", "proven")
+    _stub_summaries(first, calls)
+    summarise = first.context_compressor._generate_summary
+
+    def sleeping_summary(turns, **kw):
+        host.slept += 3600.0  # the laptop lid closed for an hour while the summary streamed
+        return summarise(turns, **kw)
+
+    first.context_compressor._generate_summary = sleeping_summary
+    pc.maybe_prepare(first, msgs, origin="tool-batch").join(5.0)
+    first.close()
+    saved_row = db.sessions.get_model_config_value("S-SAVED", pc.SAVED_SUMMARY_KEY)
+    assert saved_row["cache_tier"] == "1h" and saved_row["summary_seconds"] < 60, saved_row
+    if saved_by != "this_build":
+        row = {k: v for k, v in saved_row.items() if k not in {"cache_tier", "summary_seconds", "ready_at"}}
+        if saved_by == "tampered":
+            row.update(cache_tier=["S-SAVED secret"], summary_seconds="12.5s", ready_at=True)
+        first.context_compressor._durable_write(
+            "patch_session_model_config", "prepared summary", {pc.SAVED_SUMMARY_KEY: row})
+
+    host.away += 2 * 3600.0  # the user comes back two hours later, on an agent whose clock says 5m
+    second, calls = _real_agent(db, "S-SAVED"), []
+    _clock_on(second, "5m", "declared")
+    _stub_summaries(second, calls)
+    compressed, _ = second._compress_context(_grow(msgs, 6), "sys", approx_tokens=21_000, task_id="S-SAVED")
+    assert ["PREPARED" in m["content"] for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)] == [True]
+    assert calls == [], "the restored summary was spliced, not rewritten"
+
+    rows = [d for m, d, _h, _t in marks if m == contract.PREPARED_COMPACTION_METRIC]
+    outcome = {d["event"]: d for d in rows if d["event"] in {"saved", "used", "discarded"}}
+    assert set(outcome) == {"saved", "used"}
+    pick = ("cache_tier", "ready_age_bucket", "summary_bucket", "origin")
+    assert tuple(outcome["saved"][k] for k in pick) == ("1h", "lt_1m", "lt_1s", "none")
+    assert tuple(outcome["used"][k] for k in pick) == {
+        "this_build": ("1h", "1h_to_24h", "lt_1s", "restored"),
+        "older_build": ("unknown", "none", "none", "restored"),
+        "tampered": ("unknown", "none", "none", "restored"),
+    }[saved_by]
+
+    store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
+    for data in rows:
+        store.record_counter(contract.PREPARED_COMPACTION_METRIC, data, RESOURCE)
+    legacy = {k: v for k, v in outcome["used"].items() if k not in {"cache_tier", "ready_age_bucket", "summary_bucket"}}
+    store.record_counter(contract.PREPARED_COMPACTION_METRIC, legacy, RESOURCE)  # counted by an older build
+    [package_path] = store.create_and_export_package()
+    text = package_path.read_text(encoding="utf-8")
+    jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))).validate(json.loads(text))
+    assert "S-SAVED" not in text and "secret" not in text and "12.5" not in text, "no session text or raw seconds"

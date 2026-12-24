@@ -58,6 +58,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
+from agent import sleep_clock
 from agent.conversation_compression_deadline import CompressionClock, request_exceeds_model_window
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
@@ -138,7 +139,8 @@ class PreparedSummary(_Window):
     waited: Optional[float] = field(default=None, compare=False)  # seconds the taking compaction waited on the pass
     restored: bool = field(default=False, compare=False)  # loaded from the session row a closed agent saved it on
     # What opt-in shared metrics attribute to the summary's outcome: the chat's cache tier when the pass started,
-    # the seconds the pass took to write it, and the wall-clock time it was ready (``time.time()``: survives a save).
+    # the awake seconds the pass took to write it (host sleep excluded), and the wall-clock time it was ready
+    # (``time.time()``: survives a save, and a pause the host slept through still aged the cache).
     cache_tier: Optional[str] = field(default=None, compare=False)
     summary_seconds: Optional[float] = field(default=None, compare=False)
     ready_at: Optional[float] = field(default=None, compare=False)
@@ -797,6 +799,8 @@ class PreparedCompaction:
         entry: Optional[PreparedSummary] = None
         event, failure_class = "pass_cancelled", None  # a published summary records pass_completed instead
         started = time.monotonic()
+        # The cost a splice saves is the pass's awake time: a host asleep mid-pass made nobody wait.
+        awake_started = sleep_clock.awake_seconds()
         try:
             logger.info(
                 "prepared compaction: pass started session=%s origin=%s window=%d-%d turns=%d",
@@ -817,7 +821,8 @@ class PreparedCompaction:
                     summary, worker._previous_summary,
                     call_state={name: getattr(worker, name, None) for name in _SUMMARY_CALL_STATE},
                     telemetry={key: telemetry.get(key) for key in _SUMMARY_CALL_TELEMETRY},
-                    cache_tier=token.cache_tier, summary_seconds=time.monotonic() - started, ready_at=time.time(),
+                    cache_tier=token.cache_tier, summary_seconds=sleep_clock.awake_seconds() - awake_started,
+                    ready_at=time.time(),
                 )
                 logger.info("prepared compaction: pass completed session=%s window=%d-%d in %.1fs",
                             window.session_id, window.compress_start, window.compress_end, time.monotonic() - started)

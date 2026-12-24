@@ -6,6 +6,7 @@ _get_extract_char_limit, and the end-to-end web_extract_tool truncation behavior
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,12 @@ from tools import web_tools_truncate
 
 
 class TestImageConversion:
+    def test_unterminated_image_syntax_is_linear(self):
+        for bomb in ("![" * 20_000, "data:image/" * 20_000):
+            started = time.perf_counter()
+            assert web_tools_truncate.convert_base64_images_to_links(bomb) == bomb
+            assert time.perf_counter() - started < 1.0
+
     def test_markdown_base64_image_keeps_alt_drops_blob(self):
         blob = "A" * 5000
         text = f"before ![a cat]( data:image/png;base64,{blob}) after"

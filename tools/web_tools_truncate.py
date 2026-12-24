@@ -52,9 +52,12 @@ def convert_base64_images_to_links(text: str) -> str:
     def _md_repl(m: re.Match[str]) -> str:
         return f"[IMAGE: {alt}]" if (alt := (m.group("alt") or "").strip()) else "[IMAGE]"
 
-    out = re.sub(r"!\[(?P<alt>[^\]]*)\]\(\s*data:image/[^;]+;base64,[A-Za-z0-9+/=\s]+\)", _md_repl, text)
-    out = re.sub(r"\(\s*data:image/[^;]+;base64,[A-Za-z0-9+/=\s]+\)", "[IMAGE]", out)
-    return re.sub(r"data:image/[^;]+;base64,[A-Za-z0-9+/=]+", "[IMAGE]", out)
+    # Page text is arbitrary and ``re`` holds the GIL, so every scan must stop early: the alt text ends at
+    # the next ``[``, and the subtype is an RFC 6838 restricted name (at most 127 characters).
+    data_uri = r"data:image/[A-Za-z0-9!#$&^_.+-]{1,127};base64,"
+    out = re.sub(r"!\[(?P<alt>[^\[\]]*)\]\(\s*" + data_uri + r"[A-Za-z0-9+/=\s]+\)", _md_repl, text)
+    out = re.sub(r"\(\s*" + data_uri + r"[A-Za-z0-9+/=\s]+\)", "[IMAGE]", out)
+    return re.sub(data_uri + r"[A-Za-z0-9+/=]+", "[IMAGE]", out)
 
 
 def _store_full_text(url: str, content: str) -> Optional[str]:

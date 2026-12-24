@@ -30,7 +30,12 @@ Also apply this skill to **your own** output when writing user-facing prose such
 
 ## How to use it in Hermes
 
-The text usually arrives inline, as a file path, or as a voice sample. For a file, read it with `read_file`, apply edits with `patch` or `write_file`, and show the changed sections. The reply rules below decide what comes back.
+The text usually arrives one of three ways:
+1. **Inline.** The user pastes the text into the message. Work on it in place and reply with the rewrite.
+2. **File.** The user points at a file. Use `read_file` to load it, then `patch` or `write_file` to apply edits. For a markdown doc in a repo, a targeted `patch` per section is cleaner than rewriting the whole file.
+3. **Voice calibration sample.** The user provides a sample of their own writing (inline or by file path) and asks you to match it. Read the sample first, then rewrite. See `Voice` below.
+
+Always show the rewrite to the user. For file edits, show a diff or the changed section instead of silently overwriting. The reply rules in `What to return` decide what comes back.
 
 ## Start with the reader
 

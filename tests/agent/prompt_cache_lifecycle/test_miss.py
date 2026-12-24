@@ -580,3 +580,68 @@ def test_a_published_compaction_follows_the_held_ledger_and_every_alias_reads_th
         hold_state(home, (tip, tip), export_state(nxt))
         assert held_payload(home, chat) == held_payload(home, tip) == state
         assert held_payload(home, other) == before_other
+
+
+def _next_worker(home, chat, state):
+    """The owner holds a worker's result and hands it to the next worker, a fresh process whose rewrite count starts at 0."""
+    from agent.prompt_cache_lifecycle.miss import held_state, hold_state, parse_state
+    hold_state(home, (chat, chat), state)
+    worker = _agent(chat)
+    worker._prompt_cache_miss_ledger = parse_state(held_state(home, chat))
+    return worker
+
+
+def test_a_fresh_worker_judges_its_first_cold_reply_on_its_own_rewrites():
+    """Rewrite witnesses are per process: a compaction a reply already consumed never excuses the next worker's first
+    cold reply, while one no reported reply consumed yet (interrupted or unreported) stays the one expected rebuild."""
+    from agent.prompt_cache_lifecycle.miss import export_state, held_payload
+
+    def first_worker(after_compaction):
+        home, chat = "/profiles/" + uuid.uuid4().hex, "s-" + uuid.uuid4().hex
+        worker = _agent(chat)
+        _turn(worker, _request(), read=0, write=9_000)
+        worker.context_compressor.compression_count = 1
+        if after_compaction == "replied":
+            _turn(worker, _request(turns=2), read=0, write=10_000)  # the one expected rebuild
+            _turn(worker, _request(turns=3), read=9_500, write=0)
+        elif after_compaction == "unreported":
+            observe_request(worker, _request(turns=2))
+            observe_response(worker, SimpleNamespace(cache_read_tokens=0, cache_write_tokens=None, prompt_tokens=10_000,
+                                                     cache_reported=False, cache_write_reported=False))
+        elif after_compaction == "interrupted":
+            observe_request(worker, _request(turns=2))  # sent, never answered
+        return home, chat, export_state(worker)
+
+    home, chat, state = first_worker("replied")
+    nxt = _next_worker(home, chat, state)
+    cold = _turn(nxt, _request(turns=4), read=0, write=10_000)
+    assert (cold["expected"], cold["surprises"], cold["last"]["kind"]) == (1, 1, "surprise"), cold
+    warm_home, warm_chat, warm_state = first_worker("replied")  # control: a warm first reply stays a hit
+    assert _turn(_next_worker(warm_home, warm_chat, warm_state), _request(turns=4), read=9_500, write=0)["observed"] == "hit"
+    again = _next_worker(home, chat, export_state(nxt))  # repeated: a third worker's cold reply is a surprise too
+    repeat = _turn(again, _request(turns=5), read=0, write=10_000)
+    assert (repeat["expected"], repeat["surprises"]) == (1, 2), repeat
+    from agent.prompt_cache_lifecycle.miss import hold_state
+    hold_state(home, (chat, chat), export_state(again))
+    assert held_payload(home, chat) == repeat  # the next durable read shows the same counts
+
+    for outstanding in ("unreported", "interrupted"):
+        home, chat, state = first_worker(outstanding)
+        nxt = _next_worker(home, chat, state)
+        rebuilt = _turn(nxt, _request(turns=3), read=0, write=10_000)
+        assert (rebuilt["expected"], rebuilt["surprises"], rebuilt["last"]["cause"]) == (1, 0, "compaction"), (outstanding, rebuilt)
+        later = _turn(nxt, _request(turns=4), read=0, write=10_000)
+        assert (later["expected"], later["surprises"]) == (1, 1), (outstanding, later)
+
+
+def test_thinking_toggled_in_extra_body_explains_the_cold_reply():
+    """Kimi and Z.AI send thinking in ``extra_body``, which replaces a top-level ``thinking`` on the wire."""
+    from agent.prompt_cache_lifecycle.miss import request_thinking
+
+    on, off = ({**_request(turns=n), "extra_body": {"thinking": {"type": kind}}} for n, kind in ((1, "enabled"), (2, "disabled")))
+    assert (request_thinking(on), request_thinking(off)) == ("enabled", "disabled")
+    assert request_thinking({"thinking": {"type": "enabled"}, "extra_body": {"thinking": {"type": "disabled"}}}) == "disabled"
+    agent = _agent()
+    _turn(agent, on, read=0, write=9_000)
+    state = _turn(agent, off, read=0, write=10_000)
+    assert (state["last"]["kind"], state["last"]["cause"]) == ("surprise", "thinking_changed"), state

@@ -19,6 +19,33 @@ _WARM_WORKERS = 8
 _NEG_TTL = 30.0  # "not a git repo" TTL: a fresh `git init` shows within seconds
 
 
+def _may_have_git_root(cwd: str) -> bool:
+    """Skip only provable negatives. Let git handle all ambiguous layouts.
+
+    The bounded probe removes inherited GIT_DIR/WORK_TREE. Normal discovery on
+    POSIX walks physical ancestors looking for a .git directory/file or a
+    bare repository (HEAD). Permission errors, symlinks we cannot resolve
+    and other unusual filesystems must not turn into false negatives.
+    """
+    if os.name != "posix":
+        return True
+    try:
+        directory = os.path.realpath(cwd, strict=True)
+        while True:
+            for marker in (".git", "HEAD"):
+                try:
+                    os.lstat(os.path.join(directory, marker))
+                except FileNotFoundError:
+                    continue
+                return True
+            parent = os.path.dirname(directory)
+            if parent == directory:
+                return False
+            directory = parent
+    except (OSError, ValueError):
+        return True
+
+
 def run_git(cwd: str, *args: str) -> str:
     """``git -C <cwd> <args>`` → stripped stdout, or ``""`` on any failure. ``bounded_git_probe``
     bounds post-kill cleanup on Windows (a killed git's suspended descendant held the pipes).
@@ -30,6 +57,8 @@ def run_git(cwd: str, *args: str) -> str:
     # A missing dir can only fail at the price of a fork; deleted worktrees dominate a long
     # session history's cwds, so the stat pays off.
     if not cwd or not os.path.isdir(cwd):
+        return ""
+    if args == ("rev-parse", "--show-toplevel") and not _may_have_git_root(cwd):
         return ""
     return bounded_git_probe(["git", "-C", cwd, *args], timeout=_GIT_TIMEOUT)
 

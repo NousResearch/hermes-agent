@@ -3417,7 +3417,7 @@ Setting `approvals.mode: off` disables all safety checks for terminal commands. 
 
 ### Denial circuit breaker
 
-`approvals.denial_breaker_threshold` (default `3`) guards against the agent retrying variations of a command the smart-approval reviewer keeps denying — each retry burns another guardian LLM call. After that many consecutive denials in a session, the deny message escalates to a hard-stop instruction telling the agent to stop, report the blocked operation, and ask you to run it manually or `/approve`. Any approval resets the count; set `0` to disable:
+`approvals.denial_breaker_threshold` (default `3`) guards against the agent retrying variations of a command the approval layer keeps denying - each retry burns another turn (and another guardian LLM call on the smart-approval path). After that many consecutive denials in a session, the deny message escalates to a hard-stop instruction telling the agent to stop, report the blocked operation, and ask you to run it manually or `/approve`. Smart-approval reviewer denials and policy denials (`single_query_mode: deny`, `unattended_mode: deny`, `cron_mode: deny`) both count, so a headless run also stops after the threshold instead of retrying a blocked tool call until `agent.max_turns`. Any approval resets the count; set `0` to disable:
 
 ```yaml
 approvals:

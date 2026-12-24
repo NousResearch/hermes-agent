@@ -78,12 +78,12 @@ _permanent_approved: set = set()
 # Routed multiplex profiles: one permanent allowlist per profile home (see ``_permanent_set``).
 _permanent_approved_by_home: dict[str, set] = {}
 
-# --- Consecutive-denial circuit breaker for smart approvals ---------------------------------------------------------
-# Each retry of a smart-denied command burns another guardian LLM call. After ``approvals.denial_breaker_threshold``
-# consecutive guardian DENY verdicts in one session (default 3; 0 disables) the deny message escalates to a hard-stop
-# instruction; any approval resets the tally. Only TOOL RESULT text changes — no history surgery, no interrupts — so
-# it is prompt-cache-invariant. Capped so short-lived session keys cannot grow it without bound; oldest (least
-# recently denied) entries are evicted.
+# --- Consecutive-denial circuit breaker for approvals ---------------------------------------------------------------
+# Each retry of a denied command burns another turn (and another guardian LLM call on the smart path). After
+# ``approvals.denial_breaker_threshold`` consecutive denials in one session (default 3; 0 disables) the deny message
+# escalates to a hard-stop instruction; any approval resets the tally. Policy denials (single_query_mode /
+# unattended_mode / cron_mode) count too. Only TOOL RESULT text changes — no history surgery, no interrupts — so
+# it is prompt-cache-invariant. Capped so short-lived session keys cannot grow it without bound; oldest entries evicted.
 _denial_tally: dict[str, int] = {}
 _DENIAL_TALLY_MAX_SESSIONS = 256
 
@@ -97,8 +97,7 @@ def _get_denial_breaker_threshold() -> int:
 
 
 def _record_denial(session_key: str) -> int:
-    """Increment and return the session's consecutive guardian-denial count. Pop-and-reinsert
-    keeps actively-denying sessions at the most-recent end so eviction drops idle keys."""
+    """Increment and return the consecutive-denial count; pop-and-reinsert keeps active sessions newest."""
     with _lock:
         count = _denial_tally.pop(session_key, 0) + 1
         _denial_tally[session_key] = count
@@ -113,25 +112,28 @@ def _reset_denials(session_key: str) -> None:
         _denial_tally.pop(session_key, None)
 
 
-def _denial_breaker_addendum(session_key: str) -> str:
-    """Escalated hard-stop text once the breaker has tripped, else ''. Read-only: callers
-    increment via :func:`_record_denial`; the text is appended verbatim to the deny message."""
+def _denial_breaker_addendum(session_key: str, *, blocked_by: str = "the security reviewer") -> str:
+    """Escalated hard-stop text once the breaker has tripped, else '' (read-only; append verbatim)."""
     with _lock:
         count = _denial_tally.get(session_key, 0)
     threshold = _get_denial_breaker_threshold()
     if threshold <= 0 or count < threshold:
         return ""
-    # WARNING (was DEBUG): a failed/blocked guardian call is a real event the operator needs to see — the
-    # whole point of #82846 is that the hang was invisible. Log the elapsed time and error class too.
+    # WARNING (was DEBUG): a blocked call is a real event the operator needs to see (#82846).
     logger.warning(
-        "Smart-approval circuit breaker tripped for session %s: %d consecutive denials (threshold %d)",
+        "Denial circuit breaker tripped for session %s: %d consecutive denials (threshold %d)",
         session_key, count, threshold,
     )
-    return (
-        f" CIRCUIT BREAKER: {count} consecutive commands were blocked by "
-        "the security reviewer. STOP attempting variations of this "
-        "operation. Report the blocked operation to the user and either ask them to run it manually or use /approve."
-    )
+    return (f" CIRCUIT BREAKER: {count} consecutive commands were blocked by {blocked_by}. STOP attempting "
+            "variations of this operation. Report the blocked operation to the user and either ask them to "
+            "run it manually or use /approve.")
+
+
+def _policy_denial_addendum(session_key: str) -> str:
+    """Count one policy denial (``approvals.<ctx>_mode: deny``) and return the breaker addendum."""
+    _record_denial(session_key)
+    return _denial_breaker_addendum(session_key, blocked_by="the approval policy")
+
 
 # --- Gateway approval queue (the blocking wait loop lives in approval_gateway_wait) ---------------------------------
 
@@ -1129,7 +1131,8 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
 
     def block(subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
-        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)}
+        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)
+                + _policy_denial_addendum(get_current_session_key())}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
@@ -1610,19 +1613,17 @@ def _run_approval_gate(
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
 
-    Order: yolo bypass → session-cache short-circuit → interactive/gateway/unattended branch →
-    prompt → persistence. Input-shape checks (hardline, allowlist, pattern detection) are the
-    caller's job. ``fail_closed_when_no_human``: a non-interactive, non-gateway context with no
-    unattended context and no ask bridge BLOCKS instead of auto-approving, so a
-    plugin-flagged action never runs ungated. An active unattended context resolves
-    first: any deny blocks, and an approve (including ``single_query_mode: approve``)
-    skips that fail-closed branch.
-    Unattended deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes
-    an explicit ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys``
-    (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
-    explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
-    answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
-    ``once_only`` skips the session-cache short-circuit and offers neither session nor always.
+    Order: yolo bypass → session-cache short-circuit → interactive/gateway/unattended branch → prompt → persistence.
+    Input-shape checks (hardline, allowlist, pattern detection) are the caller's job. ``fail_closed_when_no_human``:
+    a non-interactive, non-gateway context with no unattended context and no ask bridge BLOCKS instead of
+    auto-approving, so a plugin-flagged action never runs ungated. An active unattended context resolves first: any
+    deny blocks, and an approve (including ``single_query_mode: approve``) skips that fail-closed branch. Unattended
+    deny text is ``ctx.block_message(subject, noun, advice)`` unless the caller passes an explicit
+    ``*_deny_message`` (the file-tool write gates word their own). ``pattern_keys`` (default ``[pattern_key]``) are
+    what a session/always answer persists. ``require_human`` (an explicit ``approvals.tools: ask`` rule): neither
+    yolo / mode=off nor an unattended approve-mode answers it, nor an automated callback marked
+    ``_is_auto_approve``; only a person does, else it blocks. ``once_only`` skips the session-cache short-circuit
+    and offers neither session nor always.
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1658,7 +1659,7 @@ def _run_approval_gate(
                     advice="Find an alternative approach that avoids this action.")
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
-            return _blocked(message, pattern_key=pattern_key, description=description)
+            return _blocked(message + _policy_denial_addendum(session_key), pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
@@ -1915,22 +1916,20 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
                              tool: str = "execute_code") -> dict:
     """Approve an execute_code script before its child process is spawned.
 
-    ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, which runs
-    on this host whatever the terminal backend (pass ``env_type="local"``), under its own key.
-    ``code`` may be a callable that builds the text to assess and show (browser_exec's code plus the
-    workspace files its harness loads); it is called only where someone is asked (a person or the
-    smart approver), never under a configured decision or an earlier grant, and may raise to refuse the call
-    (#157913).
+    ``tool="browser_exec"`` applies the same gate to browser_exec's harness script, which runs on this host whatever
+    the terminal backend (pass ``env_type="local"``), under its own key. ``code`` may be a callable that builds the
+    text to assess and show (browser_exec's code plus the workspace files its harness loads); it is called only
+    where someone is asked (a person or the smart approver), never under a configured decision or an earlier grant,
+    and may raise to refuse the call (#157913).
 
-    The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass
-    through ``terminal()`` / ``DANGEROUS_PATTERNS``; in gateway/ask contexts we fail closed by
-    approving the script as a whole. Same dict contract as ``check_all_command_guards``.
-    Documented limitation: a purely local non-interactive non-gateway session returns approved
-    (the terminal auto-approve contract); the hardline floor still blocks catastrophic
-    ``terminal()`` commands the script issues. Running arbitrary code headlessly without any
-    approval surface is trusted-by-config (set a gateway/ask surface or ``approvals.cron_mode``
-    to require approval). See #30882. When several unattended contexts are active, any
-    deny blocks; an earlier approve does not waive a later one (#156677).
+    The script can call ``subprocess``/``os.system``/``ctypes`` directly, none of which pass through ``terminal()``
+    / ``DANGEROUS_PATTERNS``; in gateway/ask contexts we fail closed by approving the script as a whole. Same dict
+    contract as ``check_all_command_guards``. Documented limitation: a purely local non-interactive non-gateway
+    session returns approved (the terminal auto-approve contract); the hardline floor still blocks catastrophic
+    ``terminal()`` commands the script issues. Running arbitrary code headlessly without any approval surface is
+    trusted-by-config (set a gateway/ask surface or ``approvals.cron_mode`` to require approval). See #30882. When
+    several unattended contexts are active, any deny blocks; an earlier approve does not waive a later one
+    (#156677).
     """
     pattern_key = tool
     gate_spec, description = _CODE_GATES[tool]
@@ -1954,7 +1953,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
     if denial is not None:
         return _denied(
             f"BLOCKED: {tool} runs arbitrary local Python (including "
-            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail,
+            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail
+            + _policy_denial_addendum(get_current_session_key()),
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
     if contexts:

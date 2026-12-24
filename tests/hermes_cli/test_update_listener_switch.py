@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -1175,7 +1176,8 @@ def test_missing_reply_rechecks_identity_and_marks_indeterminate_honestly(tmp_pa
     ])
     monkeypatch.setattr(control_socket, "identify_gateway", lambda _h, **_kw: next(recheck_moved))
     moved = replace_isolated_listener(home, expected_pid=50, profile="default")
-    assert moved.status == "replaced" and moved.new_listener_pid == 200
+    assert moved.status == "failed" and moved.indeterminate is True, "the gateway may have respawned it itself"
+    assert "from PID 100 to PID 200" in format_listener_switch_status(moved)
 
     recheck_old = iter([
         {"pid": 50, "instance_id": "i1", "listener_pid": 100, "state": "ready", "protocol": 1},
@@ -1216,7 +1218,8 @@ def test_missing_reply_rechecks_identity_and_marks_indeterminate_honestly(tmp_pa
         {"pid": 50, "instance_id": "i1", "listener_pid": 201, "state": "ready", "protocol": 1},
     ])
     monkeypatch.setattr(control_socket, "identify_gateway", lambda _h, **_kw: next(recheck_timeout_done))
-    assert replace_isolated_listener(home, expected_pid=50, profile="default").new_listener_pid == 201
+    timed_out_moved = replace_isolated_listener(home, expected_pid=50, profile="default")
+    assert timed_out_moved.status == "failed" and timed_out_moved.indeterminate is True
 
     monkeypatch.setattr(
         control_socket,
@@ -1231,6 +1234,28 @@ def test_missing_reply_rechecks_identity_and_marks_indeterminate_honestly(tmp_pa
     refused = replace_isolated_listener(home, expected_pid=50, profile="default")
     assert refused.status == "failed" and refused.indeterminate is False
     assert "remain running untouched" in format_listener_switch_status(refused).lower()
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass
+def test_a_listener_respawned_while_the_reply_was_lost_is_not_reported_as_switched(tmp_path, monkeypatch):
+    from hermes_cli.update_listener_switch import replace_isolated_listener
+
+    home = _short_home(tmp_path, "h")
+    with _spawn_listener_peer(tmp_path, home, _init_checkout(tmp_path / "repo")) as (_proc, info):
+        query = control_socket.query_gateway_control_response
+
+        def _crash(asked_home, verb, **kw):
+            if verb != "replace-listener":
+                return query(asked_home, verb, **kw)
+            os.kill(info["listener_pid"], signal.SIGKILL)
+            wait_until(lambda: (control_socket.identify_gateway(home) or {}).get("listener_pid")
+                       not in (None, info["listener_pid"]), timeout=15.0, what="the gateway to respawn its listener")
+            return None, True, None
+
+        monkeypatch.setattr(control_socket, "query_gateway_control_response", _crash)
+        outcome = replace_isolated_listener(home, expected_pid=info["pid"], profile="default")
+    assert (outcome.status, outcome.indeterminate) == ("failed", True)
 
 
 @pytest.mark.platforms("linux")

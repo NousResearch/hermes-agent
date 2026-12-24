@@ -668,16 +668,9 @@ def _reconcile_missing_reply(
         assert isinstance(current, dict)
         cur_listener = _positive_int(current.get("listener_pid"))
         if cur_listener is not None and cur_listener != old_listener_pid:
-            return ListenerSwitchResult(
-                status="replaced",
-                profile=profile,
-                gateway_pid=pid,
-                old_listener_pid=old_listener_pid,
-                new_listener_pid=cur_listener,
-                instance_id=instance_id,
-                reason="listener replacement confirmed on identity recheck after missing reply",
-            )
-    # replace_listener_verb does not cancel the coroutine on timeout, so an unchanged PID cannot rule out in-flight swap.
+            reason = f"{reason}; its listener changed from PID {old_listener_pid} to PID {cur_listener}"
+    # Neither PID proves the outcome: replace_listener_verb does not cancel the coroutine on timeout, so an
+    # unchanged one can still be in flight, and the gateway respawns a dead listener itself.
     return _blocked(
         "failed", profile, pid, reason,
         old_listener_pid=old_listener_pid, instance_id=instance_id, indeterminate=True,

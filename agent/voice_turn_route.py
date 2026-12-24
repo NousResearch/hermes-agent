@@ -371,6 +371,7 @@ def begin_voice_turn_route(agent: Any, messages: list[dict[str, Any]], system_pr
         from agent.chat_completion_helpers import rewrite_prompt_model_identity
         rewrite_prompt_model_identity(agent, agent.model, agent.provider)
         agent._turn_route_task = TASK
+        state["route"] = _runtime_key(agent)
         logger.info("Voice turn routed to %s (%s)", agent.model, agent.provider)
     # Binding another model resolves its profile effort; an unset voice effort must
     # still follow the session's live choice, not a newly resolved config default.
@@ -411,7 +412,9 @@ def end_voice_turn_route(agent: Any) -> None:
     unrouted = getattr(agent, "_voice_turn_unrouted", False)
     if not (state or unrouted):
         return
-    if getattr(agent, "_turn_received_provider_response", False) and not getattr(agent, "_fallback_activated", False):
+    on_bound_route = state is None or state.get("route", _runtime_key(agent)) == _runtime_key(agent)
+    if (on_bound_route and getattr(agent, "_turn_received_provider_response", False)
+            and not getattr(agent, "_fallback_activated", False)):
         # The last accepted request's reasoning; an omitted one (None) is the configured effort,
         # which the copied verdicts omit again.
         accepted = getattr(agent, "_accepted_wire_reasoning", None)

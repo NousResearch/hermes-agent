@@ -17,7 +17,6 @@
 :root[data-shell='portal'] {
   --artwork-unit: max(calc(100vw / 1280), calc(100vh / 880));
   --artwork-docked: 0;
-  --artwork-sidebar-docked: 0;
   --artwork-shift: 0;
   --artwork-over: linear-gradient(transparent);
   --artwork-over-blend: normal;
@@ -55,8 +54,29 @@
     --artwork-docked: 1;
   }
 
-  :root[data-shell='portal'][data-sessions-docked]:not([data-route-covered]) {
-    --artwork-sidebar-docked: 1;
+  /* Only Light Ascend thickens the stage veil beside a docked chat sidebar (80% -> 90%).
+     Scope that override directly to the stage-veil surfaces instead of setting an inherited
+     custom property on :root, which forced a full-document style recalc in every theme and
+     artwork whenever the sidebar toggled (data-sessions-docked) or an overlay opened
+     (data-route-covered). */
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    [data-tree-group]:not([data-pane-host], [data-composer-owner]):is([data-zone-page], :has([data-chat-landing='true'])),
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    [data-chat-surface][data-chat-landing='true'],
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    [data-overlay-surface][data-page-surface],
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    .discovery-splash-layer {
+    /* token-exempt: one artwork's own veil, Figma's per-screen value */
+    --portal-surface-stage-veil: color-mix(in srgb, var(--portal-raw-pure-white) 90%, transparent);
   }
 }
 
@@ -267,11 +287,7 @@
   /* Beside the chat sidebar Figma thickens the new chat's stage to white .90 (03 and 04,
      16292:27689 / 16292:28028) so the figure stays quiet behind the composer; pages keep .80. */
   /* token-exempt: one artwork's own veil, Figma's per-screen value */
-  --portal-surface-stage-veil: color-mix(
-    in srgb,
-    var(--portal-raw-pure-white) calc(80% + 10% * var(--artwork-sidebar-docked)),
-    transparent
-  );
+  --portal-surface-stage-veil: color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent);
   --artwork-x: 10.21;
   --artwork-y: -60.02;
   --artwork-w: 1296.33;

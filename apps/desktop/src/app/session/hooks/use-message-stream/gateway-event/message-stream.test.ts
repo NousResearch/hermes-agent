@@ -11,6 +11,7 @@ import type { GatewayEventName } from '@hermes/shared'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $billingBlock, clearBillingBlock } from '@/store/billing-block'
 import { $activeGatewayProfile } from '@/store/profile'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
 import {
@@ -270,5 +271,30 @@ describe('message.complete auth error surface enrichment', () => {
       provider: 'nous',
       providerLabel: 'Nous Portal'
     })
+  })
+})
+
+describe('billing wall redelivery', () => {
+  const wall = (seq: number) => {
+    const ctx = context('message.complete')
+    ctx.event = { replay_epoch: 'e1', seq, type: 'message.complete' }
+    ctx.payload = {
+      billing: { is_nous: false, message: 'Out of credits', provider: 'openrouter', provider_label: 'OpenRouter' },
+      text: 'completed'
+    } as GatewayEventContext['payload']
+    handleMessageStreamEvent(ctx)
+  }
+
+  it('does not bring back a dismissed banner when the same frame is delivered again', () => {
+    wall(7)
+    expect($billingBlock.get()?.sessionId).toBe('s1')
+
+    clearBillingBlock()
+    wall(7)
+    expect($billingBlock.get()).toBeNull()
+
+    wall(9)
+    expect($billingBlock.get()?.sessionId).toBe('s1')
+    clearBillingBlock()
   })
 })

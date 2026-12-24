@@ -30,6 +30,7 @@ import { atom } from 'nanostores'
 
 import { portalPresentation } from '@/store/shell-presentation'
 
+import { beFunctionOverrides } from './be-overrides'
 import { isBundledLocale, TRANSLATIONS } from './catalog'
 import { redesignCatalog } from './redesign'
 import type { Locale, Translations } from './types'
@@ -289,6 +290,11 @@ export function resolveTranslations(locale: Locale, shell: ShellWording = curren
         adaptStringOverrides(value, entry.translations) as TranslationOverride<Translations>
       )
     }
+  }
+
+  // Packs can only carry text: keep Belarusian plurals and starter lines as functions.
+  if (normalizeLocaleId(locale) === 'be') {
+    value = mergeTranslations<Translations>(value, beFunctionOverrides)
   }
 
   resolved.set(cacheKey, { version, value })

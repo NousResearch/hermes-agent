@@ -23,6 +23,7 @@ class LanguageOption(TypedDict):
 BUNDLED_LANGUAGE_INFO: dict[str, tuple[str, bool]] = {
     "af": ("Afrikaans", False),
     "ar": ("العربية", True),
+    "be": ("Беларуская", False),
     "de": ("Deutsch", False),
     "en": ("English", False),
     "es": ("Español", False),

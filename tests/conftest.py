@@ -20,7 +20,6 @@ test runner at ``scripts/run_tests.sh``.
 
 import asyncio
 import atexit
-import importlib
 import ipaddress
 import os
 import shutil
@@ -280,6 +279,11 @@ from tests._fixtures.live_system_guard import (
     _live_system_guard,
 )
 from tests._fixtures.fake_clock import fake_clock  # fixture registers here
+from tests._fixtures.macos_keychain_isolation import (  # fixtures register here
+    ALLOW_MACOS_KEYCHAIN_MARK as _ALLOW_MACOS_KEYCHAIN_MARK,
+    _macos_keychain_off_for_session,
+    _neutralize_macos_keychain_creds,
+)
 from tests._fixtures.fake_llm import _module_fake_llm, fake_llm  # fixture registers here
 from tests._fixtures.hermes_home import hermes_home  # fixture registers here
 from tests._fixtures.model_peer import model_peer  # fixture registers here
@@ -665,35 +669,6 @@ def _neutralize_webbrowser(monkeypatch):
     monkeypatch.setattr(_webbrowser, "get", lambda *_args, **_kwargs: browser)
 
     return opened
-
-
-@pytest.fixture(autouse=True)
-def _neutralize_macos_keychain_creds(request, monkeypatch):
-    """Default Anthropic credential resolution away from the real macOS Keychain."""
-    if request.node.get_closest_marker(_ALLOW_MACOS_KEYCHAIN_MARK):
-        return
-
-    try:
-        _mod = importlib.import_module("agent.anthropic_credentials")
-    except Exception:
-        return
-    monkeypatch.setattr(
-        _mod,
-        "_read_claude_code_credentials_from_keychain",
-        lambda *_args, **_kwargs: None,
-        raising=False,
-    )
-    # The #98334 refresh write also mirrors into the Keychain; keep that out of
-    # the real store in any test that hasn't explicitly opted in.
-    monkeypatch.setattr(
-        _mod,
-        "_mirror_claude_code_credentials_to_keychain",
-        lambda *_args, **_kwargs: None,
-        raising=False,
-    )
-    # The refresh guard and the metadata lookup read the item directly; "no item" here too.
-    monkeypatch.setattr(_mod, "_find_claude_code_keychain_item", lambda: None, raising=False)
-    return
 
 
 # ── Kanban write guard (#69283) ─────────────────────────────────────────────
@@ -1178,7 +1153,6 @@ def _wal_is_usable() -> bool:
 # is the env var alone.
 
 _AUDIO_GUARD_BYPASS_MARK = "real_audio_playback"
-_ALLOW_MACOS_KEYCHAIN_MARK = "allow_macos_keychain"
 
 
 def _relocate_basetemp_outside_operator_home(config) -> None:

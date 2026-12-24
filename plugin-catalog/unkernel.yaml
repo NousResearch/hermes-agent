@@ -1,7 +1,7 @@
 name: unkernel
 title: unkernel
 repo: https://github.com/khayyamsaleem/hermes-unkernel-plugin
-sha: b9b3cde3fdc80ed1330bae113379e964a84fa6a1
+sha: f46dc7e6bfa06427660572a5670fdcf187699111
 description: >-
   Local, daemonless terminal backend: Hermes' terminal, file and execute_code tools run inside an
   aarch64 Linux guest booted by unkernel (a real Linux kernel compiled to WebAssembly) as an
@@ -15,8 +15,8 @@ description: >-
   mounted read-only at /work by default, no host paths are written, the plugin declares no
   requires_env and contains no self-updater, and unkernel (GPL-2.0-or-later with an MIT SDK) is
   downloaded at runtime rather than redistributed. Commands run in the guest, so Hermes'
-  dangerous-command approvals are skipped while the sandbox is read-only and switched back on when a
-  writable mount is configured.
+  dangerous-command approvals are skipped while the sandbox is read-only and offline, and switched
+  back on when a writable mount or `network: true` is configured.
 maintainer: khayyamsaleem
 tier: community
 category: tools

@@ -612,6 +612,7 @@ function emptyDeltaPatchResult(
 }
 
 function recordHiddenSubagentForInbox(
+  owner: { connectionId: null | string; profile: string },
   source: null | string,
   subagentVisibleInSidebar: boolean,
   existing: unknown,
@@ -625,7 +626,7 @@ function recordHiddenSubagentForInbox(
     !fetched.project_id &&
     (fetched.show_subagents === false || Boolean(fetched.is_internal_child))
   ) {
-    rememberNonCronSessionIds([sessionId])
+    rememberNonCronSessionIds([sessionId], owner)
   }
 }
 
@@ -689,7 +690,7 @@ async function applySingleSessionDelta(
       (typeof raw.show_subagents === 'boolean'
         ? raw.show_subagents
         : $sessions.get().some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
-    recordHiddenSubagentForInbox(source, subagentVisibleInSidebar, existing, raw, sessionId)
+    recordHiddenSubagentForInbox(owner, source, subagentVisibleInSidebar, existing, raw, sessionId)
     const isNonSidebarSource = Boolean(source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar)
     // compression lineage rotation — never trigger a full sidebar reload for them.
     if (

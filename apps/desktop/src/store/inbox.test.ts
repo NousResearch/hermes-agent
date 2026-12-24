@@ -336,31 +336,85 @@ describe('inbox store', () => {
     }
   })
 
-  it('skips inbox.list for recently dropped non-cron sessions and remembered hidden subagents', async () => {
+  it('skips inbox.list for recently dropped non-cron sessions, lineage aliases, and owner-scoped hidden subagents', async () => {
     vi.useFakeTimers()
     const { rememberNonCronSessionIds } = await import('./inbox')
-    const sessionsAtom = $sessions as WritableAtom<Array<{ id: string; source?: string }>>
+    const sessionsAtom = $sessions as WritableAtom<
+      Array<{
+        _lineage_ids?: string[]
+        _lineage_root_id?: string
+        connection_id?: string
+        id: string
+        profile?: string
+        source?: string
+      }>
+    >
     $changeEventsAvailable.set(true)
-    sessionsAtom.set([{ id: 'chat-del', source: 'desktop' }])
+    sessionsAtom.set([
+      {
+        _lineage_ids: ['chat-del-mid'],
+        _lineage_root_id: 'chat-del-root',
+        connection_id: 'local',
+        id: 'chat-del',
+        profile: 'default',
+        source: 'desktop'
+      }
+    ])
     serveList([])
     const stop = watchInbox({ announce: false })
     try {
       await vi.advanceTimersByTimeAsync(0)
       requestGatewayForAgent.mockClear()
 
-      // Optimistically remove the desktop chat before its delete sessions.changed arrives.
+      // Optimistically remove the compressed desktop chat before its delete sessions.changed arrives.
       sessionsAtom.set([])
-      rememberNonCronSessionIds(['sub-hidden-1'])
+      rememberNonCronSessionIds(['sub-hidden-1'], { connectionId: 'local', profile: 'default' })
+      // Remembering the same ID under another profile must NOT suppress the active profile's inbox refresh.
+      rememberNonCronSessionIds(['shared-cron-id'], { connectionId: 'local', profile: 'coder' })
+
       notifySessionsChanged(
         {
           broadcast_id: 'del-1',
-          changes: [{ deleted_ids: ['chat-del'], profile: 'default', seq: 1, session_ids: ['sub-hidden-1'] }],
+          changes: [
+            {
+              deleted_ids: ['chat-del', 'chat-del-root', 'chat-del-mid'],
+              profile: 'default',
+              seq: 1,
+              session_ids: ['sub-hidden-1']
+            }
+          ],
           profiles: ['default']
         },
         { connectionId: 'local', replayEpoch: 'ep-1' }
       )
-      await vi.advanceTimersByTimeAsync(500)
+      await vi.advanceTimersByTimeAsync(6_000)
       expect(requestGatewayForAgent).not.toHaveBeenCalled()
+
+      // Same ID remembered under 'coder' does NOT hide a notice for 'default' (owner-scoped).
+      serveList([])
+      notifySessionsChanged(
+        {
+          broadcast_id: 'del-2',
+          changes: [{ deleted_ids: [], profile: 'default', seq: 2, session_ids: ['shared-cron-id'] }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+
+      // Positive control: a truly unknown ID triggers inbox.list once the coalesce/gap window elapses.
+      serveList([])
+      notifySessionsChanged(
+        {
+          broadcast_id: 'del-3',
+          changes: [{ deleted_ids: [], profile: 'default', seq: 3, session_ids: ['unknown-cron-run'] }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(2)
     } finally {
       stop()
       sessionsAtom.set([])

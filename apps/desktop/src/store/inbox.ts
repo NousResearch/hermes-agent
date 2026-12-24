@@ -19,7 +19,7 @@ import { atom } from 'nanostores'
 import { INBOX_ROUTE } from '@/app/routes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { normalizeChangeProfile } from '@/store/change-notice-keys'
+import { changeNoticeOwnerKey, normalizeChangeProfile } from '@/store/change-notice-keys'
 import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -34,6 +34,7 @@ import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState, $messagingSessions, $sessions, sessionMatchesStoredId } from '@/store/session'
+import { tombstoneRowIds } from '@/store/session-removal'
 
 export interface InboxItem {
   session_id: string
@@ -303,7 +304,16 @@ const RECENT_NON_CRON_TTL_MS = 120_000
 // still runs first so any active inbox row always triggers a refresh.
 const recentNonCronIds = new Map<string, number>()
 
-export function rememberNonCronSessionIds(ids: Iterable<string>): void {
+interface NonCronSessionOwner {
+  connectionId?: null | string
+  profile?: null | string
+}
+
+function recentNonCronKey(owner: NonCronSessionOwner, id: string): string {
+  return `${changeNoticeOwnerKey(owner.connectionId, owner.profile || 'default')}\u0000${id}`
+}
+
+export function rememberNonCronSessionIds(ids: Iterable<string>, owner: NonCronSessionOwner): void {
   const expiresAt = Date.now() + RECENT_NON_CRON_TTL_MS
 
   for (const raw of ids) {
@@ -313,8 +323,9 @@ export function rememberNonCronSessionIds(ids: Iterable<string>): void {
       continue
     }
 
-    recentNonCronIds.delete(id)
-    recentNonCronIds.set(id, expiresAt)
+    const key = recentNonCronKey(owner, id)
+    recentNonCronIds.delete(key)
+    recentNonCronIds.set(key, expiresAt)
 
     if (recentNonCronIds.size > MAX_RECENT_NON_CRON_IDS) {
       const oldest = recentNonCronIds.keys().next().value
@@ -326,15 +337,16 @@ export function rememberNonCronSessionIds(ids: Iterable<string>): void {
   }
 }
 
-function isRecentNonCronId(id: string): boolean {
-  const expiresAt = recentNonCronIds.get(id)
+function isRecentNonCronId(id: string, owner: NonCronSessionOwner): boolean {
+  const key = recentNonCronKey(owner, id)
+  const expiresAt = recentNonCronIds.get(key)
 
   if (expiresAt === undefined) {
     return false
   }
 
   if (expiresAt <= Date.now()) {
-    recentNonCronIds.delete(id)
+    recentNonCronIds.delete(key)
 
     return false
   }
@@ -357,16 +369,25 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): 
     return true
   }
 
-  const ids = matching.flatMap(entry => [...(entry.sessionIds ?? []), ...(entry.deletedIds ?? [])]).filter(Boolean)
+  const candidates = matching.flatMap(entry => {
+    const owner: NonCronSessionOwner = {
+      connectionId: notice.connectionId ?? scope.connectionId,
+      profile: entry.profile
+    }
 
-  if (ids.length === 0) {
+    return [...(entry.sessionIds ?? []), ...(entry.deletedIds ?? [])]
+      .filter(Boolean)
+      .map(id => ({ id, owner }))
+  })
+
+  if (candidates.length === 0) {
     return true
   }
 
   const inboxIds = new Set($inboxItems.get().map(entry => entry.session_id))
   const knownRows = [...$sessions.get(), ...$messagingSessions.get()]
 
-  for (const id of ids) {
+  for (const { id, owner } of candidates) {
     if (inboxIds.has(id)) {
       return true
     }
@@ -374,7 +395,7 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): 
     const row = knownRows.find(candidate => sessionMatchesStoredId(candidate, id))
 
     if (!row) {
-      if (isRecentNonCronId(id)) {
+      if (isRecentNonCronId(id, owner)) {
         continue
       }
 
@@ -483,27 +504,48 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     refreshIfOpen()
   }
 
-  const trackRemovedNonCron = (slice: { get: () => ReadonlyArray<{ id?: string; source?: null | string }>; listen: (fn: (rows: ReadonlyArray<{ id?: string; source?: null | string }>) => void) => () => void }) => {
-    const collect = (rows: ReadonlyArray<{ id?: string; source?: null | string }>) =>
-      new Set(
-        rows
-          .filter(r => r.id && r.source && r.source.trim().toLowerCase() !== 'cron')
-          .map(r => r.id!)
-      )
+  type TrackableSessionRow = Parameters<typeof tombstoneRowIds>[0] & {
+    connection_id?: null | string
+    profile?: null | string
+    source?: null | string
+  }
+
+  const trackRemovedNonCron = (slice: {
+    get: () => ReadonlyArray<TrackableSessionRow>
+    listen: (fn: (rows: ReadonlyArray<TrackableSessionRow>) => void) => () => void
+  }) => {
+    const collect = (rows: ReadonlyArray<TrackableSessionRow>) => {
+      const map = new Map<string, { id: string; owner: NonCronSessionOwner }>()
+
+      for (const row of rows) {
+        if (!row.id || !row.source || row.source.trim().toLowerCase() === 'cron') {
+          continue
+        }
+
+        const owner: NonCronSessionOwner = {
+          connectionId: row.connection_id,
+          profile: row.profile
+        }
+
+        for (const id of tombstoneRowIds(row)) {
+          if (id) {
+            map.set(recentNonCronKey(owner, id), { id, owner })
+          }
+        }
+      }
+
+      return map
+    }
+
     let prev = collect(slice.get())
 
     return slice.listen(nextRows => {
       const next = collect(nextRows)
-      const dropped: string[] = []
 
-      for (const id of prev) {
-        if (!next.has(id)) {
-          dropped.push(id)
+      for (const [key, entry] of prev) {
+        if (!next.has(key)) {
+          rememberNonCronSessionIds([entry.id], entry.owner)
         }
-      }
-
-      if (dropped.length > 0) {
-        rememberNonCronSessionIds(dropped)
       }
 
       prev = next

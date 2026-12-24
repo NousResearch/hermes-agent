@@ -39,6 +39,7 @@ import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cach
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $sessionsChangeTick } from '@/store/live-sync'
 import {
   $activeSessionId,
   $selectedStoredSessionId,
@@ -68,8 +69,8 @@ const id = 'background'
 const foreground = 'elsewhere'
 const tool = { name: 'todo_list', tool_id: 'first' }
 
-function setup() {
-  const chat = makeSessionInfo({ id, title: id, profile: 'default', source: 'local', message_count: 2 })
+function setup(profile = 'default') {
+  const chat = makeSessionInfo({ id, title: id, profile, source: 'local', message_count: 2 })
   $activeSessionId.set(foreground)
   $selectedStoredSessionId.set(foreground)
   $sessions.set([chat])
@@ -152,7 +153,7 @@ function setup() {
       busy: $sessionStates.get()[id]?.busy,
       cached: cached()?.busy,
       unread: $unreadFinishedSessionIds.get().includes(id),
-      marker: $unreadFinishedMarkers.get().default?.includes(id) ?? false
+      marker: $unreadFinishedMarkers.get()[profile]?.includes(id) ?? false
     }
     expect.soft(actual, step).toEqual({ row, busy, cached: cold ? undefined : busy, unread, marker: unread })
   }
@@ -184,9 +185,15 @@ async function mountBackgroundSync(
       updateSessionState: cache.updateSessionState
     })
   )
-  await act(async () => {
-    await new Promise(resolve => setTimeout(resolve))
-  })
+  await settlePolls()
+}
+
+const settlePolls = () => act(async () => new Promise<void>(resolve => setTimeout(resolve)))
+
+/** The gateway broadcast that makes the window read its live statuses again. */
+async function pollAgain() {
+  act(() => $sessionsChangeTick.set($sessionsChangeTick.get() + 1))
+  await settlePolls()
 }
 
 afterEach(() => {
@@ -195,6 +202,7 @@ afterEach(() => {
   testOverrides.resolveSessionOwner = null
   setPrimaryGateway(null)
   setPrimaryGatewayConnectionId(null)
+  vi.unstubAllGlobals()
   clearAllSessionStates()
   resetLiveRuntimeTracking()
   $sessions.set([])
@@ -363,8 +371,8 @@ it.each([
 
   // The owner is unknown when the poll is sent; the dispatcher finds it first.
   testOverrides.resolveSessionOwner = vi.fn(async () => ({ connectionId: scenario.polled, profile: 'default' }))
-  const agentRequest = vi.fn(async (connectionId: unknown) => {
-    if (connectionId !== scenario.polled) {
+  const agentRequest = vi.fn(async (connectionId: unknown, _profile: unknown, method: unknown) => {
+    if (connectionId !== scenario.polled || method !== 'session.active_list') {
       return new Promise(() => {})
     }
     if (scenario.answer === 'method not found') {
@@ -379,9 +387,105 @@ it.each([
 
   await mountBackgroundSync(cache, { activeConnectionId: 'local' })
   expect(agentRequest).toHaveBeenCalledWith(scenario.polled, 'default', 'session.active_list', {})
+  // A gateway that just failed to answer waits for the next poll.
+  const asked = agentRequest.mock.calls.filter(
+    ([connectionId, , method]) => connectionId === scenario.polled && method === 'session.active_list'
+  )
+  expect(asked).toHaveLength(1)
   check('first poll', scenario.row)
   poll('absent', $sessionStates.get(), 'local')
   check('own empty list', 'unread')
+})
+
+it.each([
+  { turn: 'finished while disconnected', rows: [], row: 'unread' },
+  { turn: 'is still running', rows: [{ id, session_key: id, status: 'working' }], row: 'working' }
+] as const)('asks for a parked turn of another profile on the shared gateway: it $turn', async ({ row, rows }) => {
+  const { cache, check, event, start } = setup('work')
+  // `work` also runs a turn this window never tracked; nothing here would ever clear it again.
+  const work = { sessions: [...rows, { id: 'untracked', session_key: 'untracked', status: 'working' }] }
+  const request = vi.fn(async (_method: string, params: { profile?: string }) =>
+    params.profile === 'work' ? work : { sessions: [] }
+  )
+  const asked = () => request.mock.calls.filter(([, params]) => params.profile === 'work').length
+  vi.stubGlobal('hermesDesktop', { getConnectionFor: async () => ({ sharedRemote: true }) })
+  act(() => {
+    setPrimaryGateway({ connectionState: 'open', request } as never, 'default')
+    setPrimaryGatewayConnectionId('homelab', 'remote')
+    $sessions.set([...$sessions.get(), makeSessionInfo({ id: foreground, profile: 'default' })])
+    recordSessionEventScope({ session_id: id, connectionId: 'homelab', profile: 'work' })
+  })
+  start()
+  act(() => reconcileBusyStatesOnReconnect({ connectionId: 'homelab', primary: true }))
+  check('socket reset', 'idle')
+
+  await mountBackgroundSync(cache, { activeConnectionId: 'homelab', focused: foreground })
+  expect(request).toHaveBeenCalledWith('session.active_list', {})
+  check('own profile answered', row)
+  expect($sessionStates.get().untracked).toBeUndefined()
+  expect(asked()).toBe(1)
+
+  // Settled or revived, the turn no longer waits on an answer.
+  await pollAgain()
+  expect(asked()).toBe(1)
+  if (row === 'working') {
+    event('tool.start', tool)
+    check('tool event', 'working')
+    event('message.complete', { text: 'Done' })
+    check('completion', 'unread')
+  }
+})
+
+it('settles only the parked turn from a parked-only read and leaves its neighbour to the next full read', () => {
+  const { cache, check, start } = setup()
+  const neighbour = 'neighbour'
+  const read = (working: string[], parkedOnly: boolean) =>
+    act(() => {
+      const sessions = working.map(key => ({ id: key, session_key: key, status: 'working' as const }))
+      rehydrateLiveSessionStatuses({ sessions }, Date.now(), 'default', $sessionStates.get(), 'homelab', parkedOnly)
+    })
+  start()
+  read([id, neighbour], false)
+  act(() => reconcileBusyStatesOnReconnect())
+  // The neighbour's stream resumes before the read answers, so it is no longer parked.
+  act(() => {
+    cache.updateSessionState(neighbour, state => ({ ...state, busy: true }), neighbour)
+  })
+
+  read([], true)
+  check('parked turn', 'unread')
+  expect($sessionStates.get()[neighbour]?.busy).toBe(true)
+  read([], false)
+  expect($sessionStates.get()[neighbour]?.busy).toBe(false)
+})
+
+it.each([
+  { selected: 'keeps failing', resolve: async () => ({ connectionId: 'remote-a', profile: 'default' }) },
+  { selected: 'cannot be named', resolve: async () => Promise.reject(new Error('Profile lookup failed')) }
+])('settles a parked turn from its own gateway while the selected one $selected', async ({ resolve }) => {
+  const { cache, check, start } = setup()
+  act(() => {
+    recordSessionEventScope({ session_id: id, connectionId: 'local', profile: 'default' })
+    $selectedStoredSessionId.set('hidden')
+  })
+  start()
+  act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
+
+  testOverrides.resolveSessionOwner = resolve
+  const own = vi.fn<() => Promise<unknown>>().mockRejectedValueOnce(new Error('WebSocket closed'))
+  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown, _profile: unknown, method: unknown) => {
+    if (connectionId === 'local' && method === 'session.active_list') {
+      return own()
+    }
+    throw new Error('Hermes gateway unavailable')
+  })
+
+  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+  expect(own).toHaveBeenCalledOnce()
+  check('neither gateway answered', 'idle')
+  own.mockResolvedValue({ sessions: [] })
+  await pollAgain()
+  check('own gateway answered', 'unread')
 })
 
 it('does not reap a runtime rebound to another busy chat before an empty poll', () => {

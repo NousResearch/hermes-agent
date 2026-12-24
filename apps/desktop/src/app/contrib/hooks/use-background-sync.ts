@@ -25,6 +25,7 @@ import { pendingSessionReplay } from '@/store/gateway'
 import {
   isPrimaryRider,
   primaryConnectionForProfile,
+  type PrimaryIdentity,
   primaryIdentity,
   sharedPrimaryRoute
 } from '@/store/gateway-shared-route'
@@ -62,14 +63,19 @@ import {
   setCurrentCwd
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { matchesLiveSnapshot, noteLiveSnapshot } from '@/store/session-live-source'
-import type { SessionOwnerRoute } from '@/store/session-request-router'
+import { matchesLiveSnapshot, noteLiveSnapshot, parkedReconnectOwners } from '@/store/session-live-source'
+import {
+  requestForSessionProfile,
+  type SessionOwnerRoute,
+  type SessionOwnerScope
+} from '@/store/session-request-router'
 import {
   $sessionStates,
   $sessionTiles,
   confirmReconnectSettlesExcept,
   matchesParkedReconnect,
   noteSessionEvent,
+  parkedReconnects,
   SESSION_WATCHDOG_TIMEOUT_MS,
   setLiveTurnBackend,
   setSessionStalled,
@@ -86,7 +92,7 @@ import {
 import { createTranscriptTailRefresh } from '@/store/transcript-tail'
 
 import type { ClientSessionState } from '../../types'
-import { dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
+import { type DispatchedSessionRpcOwner, dispatchedSessionRpcOwner, sessionRpcOwner } from '../session-rpc-dispatcher'
 import type { GatewayRequester } from '../types'
 
 import { useLiveWorkRoster } from './use-live-work-roster'
@@ -958,9 +964,6 @@ function applyLiveStatus(
   return true
 }
 
-const parkedOwnedBy = (scope: string) => (runtimeId: string, parked?: ClientSessionState) =>
-  matchesLiveSnapshot(runtimeId, scope, parked)
-
 /** One gateway's answer to a live-status read. `refused`: it answered without a list (an older gateway has no such
  *  method), so no later read will confirm its parked turns either. Null: nothing came back, which proves nothing
  *  about any turn; the next poll asks again. */
@@ -1033,16 +1036,20 @@ function reapVanishedRuntimes(
  * profile swap — drops out of `_sessions` without Desktop ever seeing the
  * `running: false` edge, so the row keeps spinning and the busy→idle transition
  * that paints the green "your turn" dot never fires. Reaping runtimes that
- * vanish between polls restores both. */
+ * vanish between polls restores both.
+ *
+ * `parkedOnly` applies the snapshot to the turns a reconnect parked and to
+ * nothing else: a backend this window does not poll, or one with no list. */
 export function rehydrateLiveSessionStatuses(
   response: LiveSessionStatusResponse,
   nowMs = Date.now(),
   profileKey = 'default',
   stateAtRequest = $sessionStates.get(),
-  connectionId: null | string = null
+  connectionId: null | string = null,
+  parkedOnly = false
 ): void {
   const scope = backendScopeKey(connectionId, profileKey)
-  const ownsParked = parkedOwnedBy(scope)
+  const ownsParked = (id: string, parked?: ClientSessionState) => matchesLiveSnapshot(id, scope, parked)
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(scope)
@@ -1056,6 +1063,10 @@ export function rehydrateLiveSessionStatuses(
     const working = session.status === 'working' || needsInput
 
     if (!runtimeSessionId || !storedSessionId || !ownsSnapshot(runtimeSessionId, storedSessionId)) {
+      continue
+    }
+
+    if (parkedOnly && !parkedReconnects.has(storedSessionId)) {
       continue
     }
 
@@ -1117,12 +1128,51 @@ export function rehydrateLiveSessionStatuses(
     setSessionStalled(storedSessionId, isQuiet)
   }
 
-  reapVanishedRuntimes(previouslyLive, seen, ownsSnapshot, stateAtRequest)
-  liveRuntimeIdsByScope.set(scope, seen)
+  if (parkedOnly) {
+    // The skipped rows are unknown, not gone. Keep them for this scope's next full read to judge.
+    liveRuntimeIdsByScope.set(scope, new Map([...(previouslyLive ?? []), ...seen]))
+  } else {
+    reapVanishedRuntimes(previouslyLive, seen, ownsSnapshot, stateAtRequest)
+    liveRuntimeIdsByScope.set(scope, seen)
+  }
 
   // A turn that started just before the drop may never have been polled.
   // Its own source can confirm it ended, but another gateway's absence cannot.
   confirmReconnectSettlesExcept(workingStoredIds, ownsParked)
+}
+
+/** Ask a backend this window is not polling about the turns a reconnect parked
+ *  for it. Only those: a row painted from its other turns would have no later
+ *  poll to clear it. */
+async function settleParkedTurns(owner: SessionOwnerRoute | string, requestGateway: GatewayRequester): Promise<void> {
+  const { connectionId, profile } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
+  const stateAtRequest = $sessionStates.get()
+  const answer = await readLiveList(requestForSessionProfile(owner, requestGateway, 'session.active_list'))
+
+  if (answer) {
+    rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, true)
+  }
+}
+
+/** The backend a live-status read is for: the owner captured at dispatch time (the dispatcher can probe unlisted
+ *  sessions asynchronously), else the one known before the request. */
+function polledBackend(
+  dispatched: DispatchedSessionRpcOwner | undefined,
+  known: { owner: SessionOwnerScope; primary: PrimaryIdentity | null },
+  active: { connectionId: null | string; profile: string }
+): { connectionId: null | string; profile: string } {
+  const { owner, primary } = dispatched ?? known
+
+  if (typeof owner !== 'string') {
+    return owner ?? active
+  }
+
+  // Routing a bare profile can establish that it shares the primary socket.
+  if (primary && isPrimaryRider(owner, primary)) {
+    return { connectionId: primary.connectionId, profile: owner }
+  }
+
+  return { connectionId: dispatched ? dispatched.connectionId : primaryConnectionForProfile(owner), profile: owner }
 }
 
 /** Params for the live-status poll. With a session open the session RPC
@@ -1561,6 +1611,19 @@ export function useBackgroundSync({
     let cancelled = false
     let inFlight = false
     let refreshPending = false
+    const askingParked = new Set<string>()
+
+    // The poll answers for one backend. A reconnect also parks turns of the
+    // other profiles and gateways this window follows, so each owner is asked
+    // for its own until it answers; a settled or revived turn is parked no more.
+    const askParkedOwners = (polled: string | undefined) => {
+      for (const [scope, owner] of parkedReconnectOwners()) {
+        if (scope !== polled && !askingParked.has(scope)) {
+          askingParked.add(scope)
+          void settleParkedTurns(owner, requestGateway).finally(() => askingParked.delete(scope))
+        }
+      }
+    }
 
     const refreshLiveStatuses = async () => {
       if (cancelled) {
@@ -1575,43 +1638,36 @@ export function useBackgroundSync({
 
       inFlight = true
       const stateAtRequest = $sessionStates.get()
+      let polled: string | undefined
 
       try {
         const params = await liveStatusParams(activeGatewayProfile)
-        const fallbackOwner = sessionRpcOwner($focusedStoredSessionId.get() ?? $selectedStoredSessionId.get())
-        const fallbackPrimary = typeof fallbackOwner === 'string' ? primaryIdentity(fallbackOwner) : null
+        const owner = sessionRpcOwner($focusedStoredSessionId.get() ?? $selectedStoredSessionId.get())
+        const known = { owner, primary: typeof owner === 'string' ? primaryIdentity(owner) : null }
         const pending = requestGateway<LiveSessionStatusResponse>('session.active_list', params)
         const answer = await readLiveList(pending)
+        const dispatched = dispatchedSessionRpcOwner(pending)
 
-        if (answer && !cancelled) {
-          // Prefer the owner captured at dispatch time; the dispatcher can probe unlisted sessions asynchronously.
-          const dispatched = dispatchedSessionRpcOwner(pending)
-          const owner = dispatched ? dispatched.owner : fallbackOwner
-          const primary = dispatched ? dispatched.primary : fallbackPrimary
-          const profile = typeof owner === 'string' ? owner : (owner?.profile ?? activeGatewayProfile)
-          const connectionId =
-            typeof owner === 'string'
-              ? dispatched
-                ? dispatched.connectionId
-                : primaryConnectionForProfile(profile)
-              : (owner?.connectionId ?? activeConnectionId)
-          // Routing a bare profile can establish that it shares the primary socket.
-          const source = primary && isPrimaryRider(profile, primary) ? primary.connectionId : connectionId
+        if ((answer || dispatched) && !cancelled) {
+          const active = { connectionId: activeConnectionId, profile: activeGatewayProfile }
+          const { connectionId, profile } = polledBackend(dispatched, known, active)
+          polled = backendScopeKey(connectionId, profile)
 
-          if (answer.refused) {
-            // Live stream events still work as before; leave the current sidebar
-            // state untouched — except completions the reconnect reconcile parked
-            // for this gateway: they light now (the pre-#113029 behaviour) rather
-            // than never. It says nothing about another gateway's turns.
-            confirmReconnectSettlesExcept(new Set(), parkedOwnedBy(backendScopeKey(source, profile)))
-          } else {
-            rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, source)
+          // A refusal leaves the sidebar as it was — except completions the reconnect
+          // reconcile parked for this gateway: they light now (the pre-#113029
+          // behaviour) rather than never.
+          if (answer) {
+            rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, answer.refused)
           }
         }
       } catch {
         // The route lookup failed, so no gateway was asked. The next poll retries.
       } finally {
         inFlight = false
+
+        if (!cancelled) {
+          askParkedOwners(polled)
+        }
 
         if (refreshPending && !cancelled) {
           refreshPending = false

@@ -3,11 +3,13 @@ import {
   type CloudSignInIpcSentinel,
   cloudSignInIpcSentinel,
   type HermesIpcResult,
+  ipcGatewayReauth,
   ipcNotFound,
   ipcOk
 } from '../../shared/src/cloud-signin-ipc'
 
 import { isExpectedApiNotFound } from './api-expected-404'
+import { isReauthRequiredError } from './backend-health'
 import { TransferDestinationMismatch } from './transfer-destination'
 
 /**
@@ -238,6 +240,12 @@ export function withCloudSignInSentinel<A extends unknown[], R>(
 
       if (isExpectedApiNotFound(error)) {
         return ipcNotFound(error.message)
+      }
+
+      // The gateway rejected the OAuth session (resolveRemoteOauthTicket's 401/403): the flag is an
+      // Error property the invoke would drop, so it rides the envelope instead.
+      if (error instanceof Error && isReauthRequiredError(error)) {
+        return ipcGatewayReauth(error.message)
       }
 
       throw error

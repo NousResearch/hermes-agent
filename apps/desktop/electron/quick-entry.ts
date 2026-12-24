@@ -406,6 +406,22 @@ export function sanitizeQuickEntrySettings(raw: unknown): QuickEntrySettings {
   }
 }
 
+/** Reject invalid edits before saving or rebinding. The default fallback is for reading the settings file. */
+export function parseQuickEntrySettingsPatch(
+  current: QuickEntrySettings,
+  patch: Partial<QuickEntrySettings>
+): null | QuickEntrySettings {
+  const enabled = patch?.enabled === undefined ? current.enabled : patch.enabled === true
+
+  if (typeof patch?.shortcut !== 'string' || !patch.shortcut.trim()) {
+    return { enabled, shortcut: current.shortcut }
+  }
+
+  const parsed = parseQuickEntryShortcut(patch.shortcut)
+
+  return parsed.ok ? { enabled, shortcut: parsed.accelerator } : null
+}
+
 /** The slice of Electron's `globalShortcut` we use (injected for testing). */
 export interface GlobalShortcutLike {
   isRegistered(accelerator: string): boolean

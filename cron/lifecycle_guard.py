@@ -302,10 +302,11 @@ _DOT_COMMAND_ARGUMENT = re.compile(r"^\.[A-Za-z]")
 # wrappers (`| timeout 5 bash`, `| sudo -u root sh`), so both are peeled before the interpreter name.
 _PIPE_TO_INTERPRETER = re.compile(
     r"\|\s*&?\s*"
-    r"(?:(?:/\S*/)?(?:sudo|doas|env|command|exec|nohup|setsid|nice|ionice|stdbuf|timeout)"
+    r"(?:(?:\S*/)?(?:sudo|doas|env|command|exec|nohup|setsid|nice|ionice|stdbuf|timeout|time|"
+    r"su|runuser|pkexec|setpriv|systemd-run|nsenter|unshare|busybox)"
     r"(?:\s+(?:--?[\w-]+(?:=\S+)?|[A-Za-z_][A-Za-z_0-9]*=\S+|"
     r"[A-Za-z_][A-Za-z_0-9.-]*|\d+(?:\.\d+)?[smhd]?))*\s+)*"
-    r"(?:/\S*/)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
+    r"(?:\S*/)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
 )
 # psql arguments are SQL data, but COPY ... TO/FROM PROGRAM runs a shell command on the server.
 # An argument carrying that shape must never be masked away.
@@ -1749,14 +1750,22 @@ def check_gateway_lifecycle(
 ) -> None:
     """Raise ``GatewayLifecycleBlocked`` if *prompt*, *script* or *monitor_script* contains a
     gateway-lifecycle command. Every script is read from disk and concatenated with the prompt so a
-    command cannot slip through by being split across fields. A job with a caller-chosen
-    *interpreter* never takes the ``.py`` fast path: a file merely named ``python3`` can be a shell
-    wrapper, and then the shell reference walk is what catches helpers the .py body sources.
-    Callers let the ``ValueError``-shaped exception propagate."""
+    command cannot slip through by being split across fields. Each script's relative references
+    resolve against its own directory; a caller-chosen *interpreter* file is scanned too, and a
+    job with an *interpreter* never takes the ``.py`` fast path: a file merely named ``python3``
+    can be a shell wrapper, and then the shell reference walk is what catches helpers the .py body
+    sources. Callers let the ``ValueError``-shaped exception propagate."""
     combined = str(prompt) if prompt is not None else ""
     scripts = [s for s in (script, monitor_script) if s]
+    if isinstance(interpreter, str) and interpreter.strip():
+        # The interpreter file runs too: a text file with a Python shebang can carry commands.
+        scripts.append(interpreter.strip())
     resolved_scripts: list[Optional[Path]] = []
     refusal: Optional[str] = None
+    # (text, cwd) per script: relative references resolve against each script's OWN directory.
+    segments: list[tuple[str, Optional[str]]] = []
+    if combined:
+        segments.append((combined, _resolve_script_directory(scripts[0]) if scripts else None))
     for candidate in scripts:
         resolved_script = _resolve_script_path(candidate)
         resolved_scripts.append(resolved_script)
@@ -1780,6 +1789,7 @@ def check_gateway_lifecycle(
             refusal = script_refusal
         if script_text:
             combined = f"{combined}\n{script_text}"
+            segments.append((script_text, _resolve_script_directory(candidate)))
 
     python_script = (
         bool(scripts)
@@ -1802,10 +1812,13 @@ def check_gateway_lifecycle(
         else:
             unsafe = _lifecycle_command_scan_with_data_exemption(combined)
     else:
-        unsafe, refusal = scan_gateway_lifecycle(
-            combined,
-            cwd=_resolve_script_directory(scripts[0]) if scripts else None,
-        )
+        unsafe = False
+        for segment_text, segment_cwd in segments:
+            segment_unsafe, segment_refusal = scan_gateway_lifecycle(segment_text, cwd=segment_cwd)
+            if segment_refusal and not refusal:
+                refusal = segment_refusal
+            if segment_unsafe:
+                unsafe = True
     if unsafe and refusal:
         raise GatewayLifecycleBlocked(
             f"Blocked: the lifecycle guard could not scan this cron job or referenced script: {refusal}. "

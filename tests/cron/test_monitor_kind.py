@@ -123,6 +123,25 @@ def test_create_job_monitor_script_and_url_mutually_exclusive(hermes_env):
         )
 
 
+def test_create_job_checks_monitor_script_lifecycle(hermes_env):
+    from cron.jobs import create_job
+
+    _write_script(hermes_env, "bad.sh", "hermes gateway restart\n")
+    with pytest.raises(ValueError, match="gateway lifecycle"):
+        create_job(prompt="p", schedule="every 5m", monitor_script="bad.sh")
+
+
+def test_merge_job_definition_checks_monitor_script(hermes_env):
+    from cron.job_definition import merge_job_definition
+    from cron.jobs import create_job
+
+    _write_script(hermes_env, "bad.sh", "hermes gateway restart\n")
+    local = create_job(prompt="p", schedule="every 5m")
+    authored = {"prompt": "p", "schedule": local["schedule"], "monitor_script": "bad.sh"}
+    with pytest.raises(ValueError, match="gateway lifecycle"):
+        merge_job_definition(dict(local), authored)
+
+
 def test_create_job_monitor_rejected_with_no_agent(hermes_env):
     from cron.jobs import create_job
 

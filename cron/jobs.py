@@ -1848,7 +1848,9 @@ def create_job(
         raise ValueError(EMPTY_PAYLOAD_ERROR)
     # Reject gateway-lifecycle commands (respawn loops) here, not just in the CLI: covers the tool.
     from cron.lifecycle_guard import check_gateway_lifecycle
-    check_gateway_lifecycle(prompt_text, f["script"])
+    check_gateway_lifecycle(
+        prompt_text, f["script"], f["monitor_script"], interpreter=f["interpreter"]
+    )
 
     label_source = (
         prompt_text

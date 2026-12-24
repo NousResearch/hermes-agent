@@ -387,18 +387,20 @@ def _resolve_script_path(script_path: str) -> tuple[Optional[Path], Optional[str
 
 
 def _interpreter_rejects_foreign_shebang(path: Path) -> bool:
-    """True when *path* is a text script whose ``#!`` names a non-Python interpreter. A file merely
-    named ``python3`` can be a bash wrapper; binary executables are not judged here (the lifecycle
-    guard also disables the ``.py`` fast path whenever a caller-chosen interpreter is set)."""
+    """True when *path* is a text script whose ``#!`` names a non-Python interpreter, or that has
+    no ``#!`` at all: execvp falls back to /bin/sh for a shebang-less text file, so a text file
+    merely named ``python3`` would run the job as shell. Binary executables (NUL bytes) are not
+    judged here (the lifecycle guard also disables the ``.py`` fast path whenever a caller-chosen
+    interpreter is set)."""
     from cron.lifecycle_guard import _INTERPRETER_IMAGE_RE
 
     try:
         with path.open("rb") as fh:
-            head = fh.read(512)
+            head = fh.read(4096)
     except OSError:
         return True
     if not head.startswith(b"#!"):
-        return False
+        return b"\x00" not in head
     line = head.split(b"\n", 1)[0].decode("utf-8", "replace")[2:].strip()
     parts = line.split()
     if not parts:
@@ -441,7 +443,7 @@ def _resolve_cron_interpreter(interpreter: str) -> tuple[Optional[str], Optional
                for name in names):
         return None, f"Interpreter must be a Python executable (python, python3, python3.12, ...): {resolved}"
     if _interpreter_rejects_foreign_shebang(resolved):
-        return None, f"Interpreter must be a Python executable (its shebang names another interpreter): {resolved}"
+        return None, f"Interpreter must be a Python executable (a text file needs a Python shebang): {resolved}"
     return str(resolved), None
 
 

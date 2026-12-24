@@ -22,6 +22,17 @@ REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
 _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: None}
 _VAULT_REDACTION_LOCK = threading.Lock()
 
+# Exact-match redaction of a very short all-digit value is never worth it: a 1-2 digit string
+# (a card expiry month is the classic case) collides constantly with ambient times, prices,
+# percentages and dates, silently replacing ordinary numbers across all model-facing output.
+# Such a value is not a secret worth protecting; the registry refuses it outright.
+_VAULT_REDACTION_MIN_DIGIT_LEN = 3
+
+
+def _is_short_all_digit(value: str) -> bool:
+    stripped = value.strip()
+    return stripped.isdigit() and len(stripped) < _VAULT_REDACTION_MIN_DIGIT_LEN
+
 
 def vault_scope() -> str:
     from hermes_constants import get_hermes_home
@@ -38,6 +49,12 @@ def register_vault_redaction_value(value) -> None:
     if not isinstance(value, str) or not value:
         return
     normalized = value.replace("\r", "").replace("\n", "")
+    if _is_short_all_digit(normalized):
+        # 1-2 digit strings (payment expiry months, split-OTP boxes, single digits)
+        # collide with ambient numbers so often that exact-matching them corrupts
+        # ordinary output — times, prices, percentages, dates — far more than it
+        # ever protects anything.
+        return
     with _VAULT_REDACTION_LOCK:
         bucket = _VAULT_REDACTION_VALUES.setdefault(vault_scope(), {})
         for v in (value, normalized):

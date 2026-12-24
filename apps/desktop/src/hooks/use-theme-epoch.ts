@@ -64,6 +64,7 @@ export const GEOMETRY_VARS = new Set([
 // use-theme-epoch.test.tsx derives this list from the stylesheets and fails on a missing alias.
 const GEOMETRY_NAMES = [
   ...GEOMETRY_VARS,
+  '--artwork-origin-x',
   '--global-nav-width',
   '--page-stage-gutter',
   '--page-stage-nav',

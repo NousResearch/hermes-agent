@@ -1,0 +1,62 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { describe, expect, it } from 'vitest'
+
+const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const DIST_ASSETS = path.resolve(SRC_ROOT, '../dist/assets')
+
+function walkCss(dir: string, out: string[] = []): string[] {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      walkCss(full, out)
+    } else if (entry.name.endsWith('.css')) {
+      out.push(full)
+    }
+  }
+  return out
+}
+
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, '')
+}
+
+describe('scroll compositing invariants', () => {
+  it('never uses background-attachment: fixed in desktop CSS', () => {
+    const hits: string[] = []
+    for (const file of walkCss(SRC_ROOT)) {
+      const text = stripCssComments(fs.readFileSync(file, 'utf8'))
+      if (/background-attachment\s*:\s*fixed\b/i.test(text)) {
+        hits.push(path.relative(SRC_ROOT, file))
+      }
+      // Also catch shorthand `background: ... fixed` (e.g. `no-repeat fixed` or `repeat fixed`).
+      if (/background\s*:[^;]*\b(?:no-repeat|repeat(?:-[xy])?)\s+fixed\b/i.test(text)) {
+        hits.push(`${path.relative(SRC_ROOT, file)} (shorthand)`)
+      }
+      // Also catch `--artwork-paint: ... fixed` custom property declarations.
+      if (/--artwork-paint\s*:[^;]*\bfixed\b/i.test(text)) {
+        hits.push(`${path.relative(SRC_ROOT, file)} (--artwork-paint)`)
+      }
+    }
+    expect(hits).toEqual([])
+  })
+
+  it('never emits background-attachment: fixed in built CSS assets when dist exists', () => {
+    if (!fs.existsSync(DIST_ASSETS)) {
+      return
+    }
+    const hits: string[] = []
+    for (const name of fs.readdirSync(DIST_ASSETS)) {
+      if (!name.endsWith('.css')) {
+        continue
+      }
+      const text = stripCssComments(fs.readFileSync(path.join(DIST_ASSETS, name), 'utf8'))
+      if (/background-attachment\s*:\s*fixed\b/i.test(text) || /--artwork-paint\s*:[^;]*\bfixed\b/i.test(text)) {
+        hits.push(name)
+      }
+    }
+    expect(hits).toEqual([])
+  })
+})

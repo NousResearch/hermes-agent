@@ -409,7 +409,7 @@ function applyRowPinned(
   profile?: null | string,
   markMatching = false,
   connectionId?: null | string
-): void {
+): boolean {
   // Session ids are only unique per profile; when the write names its owner,
   // leave a same-id twin in another profile carrying its own server flag.
   const owner = profile == null ? null : normalizeProfileKey(profile)
@@ -422,19 +422,28 @@ function applyRowPinned(
       : connectionId.trim()
     : undefined
 
+  let matchedSidebar = false
+
   const patchRows = (rows: SessionInfo[], portalOwner?: PortalSessionOwner): SessionInfo[] => {
     let changed = false
 
     const next = rows.map(row => {
       if (
         typeof row.pinned !== 'boolean' ||
-        (row.pinned === pinned && (!markMatching || (row as OptimisticSessionRow)[optimisticPin])) ||
         !sessionMatchesStoredId(row, pinId) ||
         !(connection
           ? rowConnectionId(row, portalOwner?.connectionId) === connection
           : ownedByPinScope(row, portalOwner?.connectionId)) ||
         (owner != null && normalizeProfileKey(row.profile) !== owner)
       ) {
+        return row
+      }
+
+      if (!portalOwner) {
+        matchedSidebar = true
+      }
+
+      if (row.pinned === pinned && (!markMatching || (row as OptimisticSessionRow)[optimisticPin])) {
         return row
       }
 
@@ -451,6 +460,8 @@ function applyRowPinned(
   setCronSessions(patchRows)
   setMessagingSessions(patchRows)
   patchPortalSessionRows(patchRows)
+
+  return matchedSidebar
 }
 
 function trimmed(value?: null | string): string {
@@ -1033,7 +1044,7 @@ export function settleRemotePinWrite(
   row: SessionInfo,
   pinned: boolean,
   captured?: Pick<CapturedPinEdits, 'intents' | 'matches'>
-): void {
+): boolean {
   const pinId = sessionPinId(row)
   const profile = normalizeProfileKey(row.profile)
   const intents = captured?.intents ?? readPinIntents()
@@ -1053,9 +1064,7 @@ export function settleRemotePinWrite(
   // Pinned the moment the caller's 10 s guard expires. Paint strictly under the
   // row's own (connection, profile) and touch no bookkeeping.
   if (!ownedByPinScope(row) || !ownedHere(pinId)) {
-    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
-
-    return
+    return applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
   }
 
   // Every held id this conversation resolves to: the header can hold an older
@@ -1067,6 +1076,8 @@ export function settleRemotePinWrite(
 
   // One reconcile, after every change here: a pass that saw half of it (a
   // still-held id no longer pending, say) would PATCH pinned=true.
+  let matchedSidebar = false
+
   batch(() => {
     // The pull looks a guard up by the row's root or current id, so the root
     // is guarded too when only an older tip is held.
@@ -1085,7 +1096,7 @@ export function settleRemotePinWrite(
     // Loaded rows already showing the value are marked too: a row cached
     // before this write is no confirmation of it, so only a later real page
     // releases the guard.
-    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
+    matchedSidebar = applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
 
     // The mirror matches what the backend now has, so the push pass sends
     // nothing, now or once the row loads.
@@ -1104,4 +1115,6 @@ export function settleRemotePinWrite(
     }
   })
   publishUnconfirmed()
+
+  return matchedSidebar
 }

@@ -45,6 +45,46 @@ def test_comma_separated_environment_pins(monkeypatch, deliver):
     assert deliver("MX2.test (relay); dmarc=pass header.from=example.com")[0]
 
 
+@pytest.mark.parametrize("pin", [
+    "mx.example.com:2525", "mx+relay.example.com", "mx.example.com/1", '"mx.example.com"',
+])
+def test_legacy_receiver_ids_remain_exact(deliver, monkeypatch, pin):
+    monkeypatch.setenv("EMAIL_AUTHSERV_ID", pin)
+    field = f"{pin.upper()}; dmarc=pass"
+    assert deliver(field)[0]
+    assert deliver(field, authserv_id=[pin])[0]
+    assert not deliver(field, authserv_id="mx.example.com")[0]
+    assert not deliver("mx.example.com; dmarc=pass")[0]
+
+
+@pytest.mark.parametrize("wire", ['"mail  relay"', '"mail\r\n  relay"', '"mail \n relay"'])
+def test_quoted_receiver_spaces_survive_unfolding(deliver, wire):
+    field = f"{wire}; dmarc=pass"
+    assert deliver(field, authserv_id='"mail  relay"')[0]
+    assert not deliver(field, authserv_id='"mail relay"')[0]
+    assert not deliver('"mail relay"; dmarc=pass', authserv_id=['"mail  relay"'])[0]
+
+
+def test_receiver_length_is_bounded_independently_of_dns(deliver):
+    pin = "x" * 1024
+    assert deliver(f"{pin}; dmarc=pass", authserv_id=pin)[0]
+    assert not deliver("mx.test; dmarc=pass", authserv_id=["mx.test", pin + "x"])[0]
+
+
+def test_quoted_comma_is_not_a_receiver_separator(deliver):
+    pins = '"a.test,b.test", mx.test'
+    assert deliver('"a.test,b.test"; dmarc=pass', authserv_id=pins)[0]
+    assert deliver("mx.test; dmarc=pass", authserv_id=pins)[0]
+    for part in ("a.test", "b.test"):
+        assert not deliver(f"{part}; dmarc=pass", authserv_id=pins)[0]
+
+
+@pytest.mark.parametrize("invalid", ['"unterminated,mx.test', 'mx.test,""', 'mx.test,bad name',
+                                     "mx.test,mx\nother", "mx.test,é.test", "mx.test,mx?.example"])
+def test_invalid_ids_reject_the_whole_list(deliver, invalid):
+    assert not deliver("mx.test; dmarc=pass", authserv_id=invalid)[0]
+
+
 @pytest.mark.parametrize("invalid", ["mx.test,", "mx.test,*.test", ["mx.test", 42], [], "mx.test;other"])
 def test_invalid_pin_sets_never_fall_back_to_the_environment(deliver, invalid):
     assert not deliver("mx.test; dmarc=pass header.from=example.com", authserv_id=invalid)[0]

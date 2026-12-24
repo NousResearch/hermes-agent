@@ -196,7 +196,7 @@ platforms:
     allow_encoded_auth_results: false
 ```
 
-Names are case-insensitive and contain ASCII letters, digits, dots, underscores or hyphens, starting with a letter or digit. Wildcards and empty entries invalidate the whole list. Without a valid pin, authenticated delivery stops. Prefer one stable receiver ID for a changing pool. Every relay must strip incoming fields claiming **any** pinned ID before prepending its own.
+IDs match exactly, ignoring ASCII case. Copy the receiver ID as reported, including punctuation such as +, : or / and any literal double quotes. For example, the YAML value '"mx.example.net"' matches a quoted ID only. Commas and spaces inside double quotes are part of the ID. Each entry can contain up to 1,024 printable ASCII characters. Empty entries, malformed quotes and unquoted wildcards invalidate the list. Without a valid pin, authenticated delivery stops. Prefer one stable receiver ID for a changing pool. Every relay must strip incoming fields claiming **any** pinned ID before prepending its own.
 
 By default, Hermes reads only the topmost field. It accepts DMARC pass or an aligned SPF or DKIM pass. SPF envelope aliases include `smtp.mail`, `mailfrom` and `return-path`. For each passing DKIM signature the signing domain `header.d` takes precedence. Only when absent can a receiver-reported `header.i` with a single `@` supply a domain. This compatibility rule does not establish a DMARC verdict. The visible author cannot supply a DKIM identity.
 

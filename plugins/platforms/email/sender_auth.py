@@ -36,24 +36,40 @@ _AUTH_PROP_RE = re.compile(
 )
 
 
-_RECEIVER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]*")
+# Receiver IDs are opaque, not necessarily hostnames. Keep the quotes as
+# part of the pin, just as the topmost field comparison does.
+_RECEIVER = re.compile(rf'(?:{_QUOTED}|[^\s",;()*?{{}}\\]+)')
+_SEPARATOR = re.compile(rf'{_QUOTED}|,')
 _POOL = re.compile(r"([a-zA-Z][a-zA-Z0-9._-]*)\{(0|[1-9][0-9]{0,5})\.\.(0|[1-9][0-9]{0,5})\}([a-zA-Z0-9._-]*)")
 _MAX_PINS = 1024
+_MAX_PIN_LENGTH = 1024  # Bound expanded pool storage independently of DNS naming rules.
 _MAX_FIELDS = 8
 _WORD = re.compile(r"=\?(?:utf-8|us-ascii)\?([bq])\?([!-~]+)\?=", re.ASCII | re.IGNORECASE)
 
 
 def parse_receiver_ids(value: object) -> frozenset[str]:
     """Accept a YAML list or comma-delimited exact names. Reject the entire set on a typo."""
-    names = value.split(",") if isinstance(value, str) else value
-    if not isinstance(names, list):
+    if isinstance(value, str):
+        # Split only on commas outside quoted IDs. YAML lists already have boundaries.
+        names = []
+        start = 0
+        for match in _SEPARATOR.finditer(value):
+            if match[0] == ",":
+                names.append(value[start:match.start()])
+                start = match.end()
+        names.append(value[start:])
+    elif isinstance(value, list):
+        names = value
+    else:
         return frozenset()
     pins: set[str] = set()
     remaining = _MAX_PINS
     for item in names:
-        if not isinstance(item, str) or not 0 < len(item.strip()) <= 253:
+        if not isinstance(item, str):
             return frozenset()
         name = item.strip()
+        if len(name) > _MAX_PIN_LENGTH or not name.isascii() or not name.isprintable() or name == '""':
+            return frozenset()
         if _RECEIVER.fullmatch(name):
             remaining -= 1
             if remaining < 0:
@@ -195,7 +211,8 @@ def _domains_aligned(a: str, b: str) -> bool:
 
 
 def _parse_stamp(raw: str, encoded_ids: frozenset[str]) -> list[str] | None:
-    stamp = " ".join(raw.split())
+    # Unfold continuation lines without merging distinct spaces inside quoted IDs.
+    stamp = re.sub(r"\r?\n(?=[ \t])", "", raw).strip()
     encoded = stamp.startswith("=?")
     if encoded:
         if not encoded_ids or (decoded := _decode_stamp(stamp)) is None:

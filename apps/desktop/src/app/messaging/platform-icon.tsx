@@ -86,6 +86,7 @@ const PLATFORM_ICONS: Record<string, PlatformIconSpec> = {
   weixin: { Icon: SiWechat, color: '#07C160', kind: 'brand' },
   wecom: { color: '#07C160', kind: 'brand', monogram: 'W' },
   qqbot: { Icon: SiQq, color: '#EB1923', kind: 'brand' },
+  onebot: { Icon: SiQq, color: '#EB1923', kind: 'brand' },
   yuanbao: { Icon: SiBilibili, color: '#FB7299', kind: 'brand' },
   dingtalk: { color: '#0089FF', kind: 'brand', monogram: 'D' },
   feishu: { color: '#3370FF', kind: 'brand', monogram: 'F' }

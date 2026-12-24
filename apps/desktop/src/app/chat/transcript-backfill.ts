@@ -492,6 +492,15 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     )
   }
 
+  // A compaction re-saves an earlier message under a newer row id but the same uid. When the page
+  // holds that copy, the window's row is the same message, not another one.
+  const refreshedUids = new Set(refreshedTail.map(message => message.messageUid))
+
+  const resavedInPage = (message: ChatMessage): boolean =>
+    message.messageUid !== undefined &&
+    refreshedUids.has(message.messageUid) &&
+    transcriptRowIds(message).every(rowId => !refreshedBySource.has(rowId))
+
   const windowPlaces = transcriptPlaces(previous)
   const pagePlaces = transcriptPlaces(refreshedTail)
   const placeOf = (rowId: number) => pagePlaces.get(rowId) ?? windowPlaces.get(rowId) ?? [rowId, 0]
@@ -572,7 +581,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   }
 
   const rawPreviousTrailing = place(
-    cut.window.filter(message => !anchorNotice(message) && !noLongerStored(message)),
+    cut.window.filter(message => !anchorNotice(message) && !noLongerStored(message) && !resavedInPage(message)),
     false
   )
 

@@ -107,3 +107,21 @@ it('keeps a compaction re-saved prompt ahead of its answer when overlapping offs
   expect(page.map(message => message.rowId)).toEqual([10, 11, 30, 21, 40, 41])
   expect(texts(page)).toEqual(['first', 'first answer', 'long', 'long answer', 'later', 'later answer'])
 })
+
+it('draws an opening turn a compaction re-saved once when the page holds the whole chat', () => {
+  const opened = [row(1, 'user', 'opening', { message_uid: 'u1' }), row(2, 'assistant', 'opening answer', { message_uid: 'a1' })]
+  const kept = [row(3, 'user', 'second', { message_uid: 'u2' }), row(4, 'assistant', 'second answer', { message_uid: 'a2' })]
+  const next = [row(7, 'user', 'third', { message_uid: 'u3' }), row(8, 'assistant', 'third answer', { message_uid: 'a3' })]
+  // Same uids, newer ids: the compaction re-saved the opening turn at its old place.
+  const resaved = [{ ...opened[0], id: 5 }, { ...opened[1], id: 6 }]
+  const page = toChatMessages([...resaved, ...kept, ...next])
+
+  expect(texts(graftRefreshedTailOntoBackfill(page, toChatMessages([...opened, ...kept])))).toEqual([
+    'opening',
+    'opening answer',
+    'second',
+    'second answer',
+    'third',
+    'third answer'
+  ])
+})

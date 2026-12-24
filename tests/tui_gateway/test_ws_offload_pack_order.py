@@ -120,12 +120,13 @@ async def test_write_async_small_frame_stays_inline(monkeypatch):
     fake_ws = _FakeWS()
     transport = ws_mod.WSTransport(fake_ws, loop, peer="test-peer")
 
-    def _forbid_to_thread(*a, **k):
+    def _forbid_offload(*a, **k):
         raise AssertionError("small frame should not hop to a worker thread")
 
-    monkeypatch.setattr(ws_mod.asyncio, "to_thread", _forbid_to_thread)
-    assert await transport.write_async({"jsonrpc": "2.0", "id": "small-1", "result": {"messages": [{"content": "hi"}]}})
-    assert fake_ws.sent == [{"jsonrpc": "2.0", "id": "small-1", "result": {"messages": [{"content": "hi"}]}}]
+    monkeypatch.setattr(ws_mod, "_ws_pack_executor", _forbid_offload)
+    monkeypatch.setattr(ws_mod.asyncio, "to_thread", _forbid_offload)
+    assert await transport.write_async({"jsonrpc": "2.0", "id": "small-1", "result": {"messages": [{"c": i} for i in range(63)]}})
+    assert fake_ws.sent == [{"jsonrpc": "2.0", "id": "small-1", "result": {"messages": [{"c": i} for i in range(63)]}}]
     transport.close()
 
 
@@ -220,3 +221,55 @@ async def test_write_async_does_not_deadlock_when_default_executor_is_saturated(
         else:
             loop._default_executor = None  # type: ignore[attr-defined]
         tiny.shutdown(wait=False)
+
+
+@pytest.mark.asyncio
+async def test_write_async_preserves_contextvars_on_pack_executor(tmp_path):
+    """Large-frame packing copies ContextVars so serialization errors carry the owning profile home."""
+    import contextvars
+    import threading
+    from hermes_constants import get_hermes_home, set_hermes_home_override
+    from tui_gateway import ws as ws_mod
+
+    loop = asyncio.get_running_loop()
+    profile_b = tmp_path / "profile-b"
+    profile_b.mkdir()
+    seen: list[tuple[str, str]] = []
+    real_pack = ws_mod._pack_ws_frame
+
+    class _Bad:
+        def __repr__(self) -> str:
+            return "bad"
+
+    def _spy_pack(obj, peer):
+        seen.append((threading.current_thread().name, str(get_hermes_home())))
+        return real_pack(obj, peer)
+
+    fake_ws = _FakeWS()
+    transport = ws_mod.WSTransport(fake_ws, loop, peer="profile-b-peer")
+    orig_pack = ws_mod._pack_ws_frame
+    token = set_hermes_home_override(profile_b)
+    try:
+        ws_mod._pack_ws_frame = _spy_pack
+        bad_large = {"jsonrpc": "2.0", "id": "large-bad", "result": {"messages": [{"c": i} for i in range(63)] + [{"bad": _Bad()}]}}
+        assert await transport.write_async(bad_large)
+        assert len(seen) == 1
+        assert seen[0][0].startswith("ws-pack")
+        assert seen[0][1] == str(profile_b)
+        assert fake_ws.sent[0]["error"]["code"] == -32603
+        # A subsequent call from a different context does not leak profile-b onto the reused worker thread.
+        other_ctx = contextvars.copy_context()
+        profile_c = tmp_path / "profile-c"
+        profile_c.mkdir()
+
+        async def _send_c():
+            set_hermes_home_override(profile_c)
+            return await transport.write_async({"jsonrpc": "2.0", "id": "large-c", "result": {"messages": [{"c": i} for i in range(64)]}})
+
+        assert await asyncio.create_task(_send_c(), context=other_ctx)
+        assert seen[1][1] == str(profile_c)
+    finally:
+        ws_mod._pack_ws_frame = orig_pack
+        transport.close()
+        from hermes_constants import reset_hermes_home_override
+        reset_hermes_home_override(token)

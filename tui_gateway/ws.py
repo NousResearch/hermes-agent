@@ -9,6 +9,7 @@ import asyncio
 import atexit
 import collections
 import contextlib
+import contextvars
 import concurrent.futures
 import itertools
 import json
@@ -438,7 +439,8 @@ class WSTransport:
                 await self._send_lines_locked(prefix)
                 if self._closed:
                     return False
-            line = await self._loop.run_in_executor(_ws_pack_executor(), _pack_ws_frame, obj, self._peer)
+            ctx = contextvars.copy_context()
+            line = await self._loop.run_in_executor(_ws_pack_executor(), ctx.run, _pack_ws_frame, obj, self._peer)
             if self._closed:
                 return False
             await self._send_lines_locked([line], sanitized=True)

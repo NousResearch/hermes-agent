@@ -4,16 +4,28 @@
  * backend's paths are missing on this computer by construction — a `true` for
  * them left the renderer nothing to say.
  */
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
-  showItemInFolder: vi.fn()
+  showItemInFolder: vi.fn(),
+  openPath: vi.fn(async (_target: string) => '')
 }))
+
+const dbus = vi.hoisted(() => ({
+  createClient: vi.fn(),
+  invokeDbus: vi.fn(),
+  invoke: vi.fn(),
+  destroy: vi.fn()
+}))
+
+vi.mock('dbus-native', () => ({ createClient: dbus.createClient }))
 
 vi.mock('electron', () => ({
   app: { getPath: () => os.tmpdir() },
@@ -24,7 +36,7 @@ vi.mock('electron', () => ({
   },
   shell: {
     showItemInFolder: electron.showItemInFolder,
-    openPath: vi.fn(async () => '')
+    openPath: electron.openPath
   }
 }))
 
@@ -53,9 +65,44 @@ registerFsIpc({
 
 const reveal = (target: string) => electron.handlers.get('hermes:fs:reveal')!({}, target)
 
+beforeEach(() => {
+  electron.openPath.mockReset().mockResolvedValue('')
+  dbus.invokeDbus.mockReset().mockResolvedValue(':1.42')
+  dbus.invoke.mockReset().mockResolvedValue(undefined)
+  dbus.destroy.mockClear()
+  dbus.createClient.mockReset().mockReturnValue({
+    connection: Object.assign(new EventEmitter(), { stream: { destroy: dbus.destroy } }),
+    invokeDbus: dbus.invokeDbus,
+    invoke: dbus.invoke
+  })
+})
+
 afterEach(() => {
   electron.showItemInFolder.mockClear()
 })
+
+function expectRevealed(target: string) {
+  if (process.platform === 'linux') {
+    expect(dbus.invoke).toHaveBeenCalledExactlyOnceWith(
+      {
+        destination: 'org.freedesktop.FileManager1',
+        path: '/org/freedesktop/FileManager1',
+        interface: 'org.freedesktop.FileManager1',
+        member: 'ShowItems',
+        signature: 'ass',
+        body: [[pathToFileURL(target).href], '']
+      },
+      expect.objectContaining({ timeout: 2000, signal: expect.any(AbortSignal) })
+    )
+    expect(dbus.destroy).toHaveBeenCalledOnce()
+    expect(electron.showItemInFolder).not.toHaveBeenCalled()
+  } else {
+    expect(electron.showItemInFolder).toHaveBeenCalledExactlyOnceWith(target)
+    expect(dbus.createClient).not.toHaveBeenCalled()
+  }
+
+  expect(electron.openPath).not.toHaveBeenCalled()
+}
 
 describe('hermes:fs:reveal', () => {
   it('reveals a path that exists on this computer', async () => {
@@ -63,7 +110,7 @@ describe('hermes:fs:reveal', () => {
     fs.mkdirSync(file)
 
     await expect(reveal(file)).resolves.toBe(true)
-    expect(electron.showItemInFolder).toHaveBeenCalledWith(file)
+    expectRevealed(file)
   })
 
   // A remote backend's workspace is not on this machine: showItemInFolder
@@ -71,6 +118,8 @@ describe('hermes:fs:reveal', () => {
   it('reports false without touching the file manager when the path is missing', async () => {
     await expect(reveal(path.join(scratch, 'not-here'))).resolves.toBe(false)
     expect(electron.showItemInFolder).not.toHaveBeenCalled()
+    expect(electron.openPath).not.toHaveBeenCalled()
+    expect(dbus.createClient).not.toHaveBeenCalled()
   })
 
   // The renderer may hand over a tilde path; the existence check runs on the
@@ -81,7 +130,51 @@ describe('hermes:fs:reveal', () => {
     fs.writeFileSync(here, 'x')
 
     await expect(reveal('~/tilde.md')).resolves.toBe(true)
-    expect(electron.showItemInFolder).toHaveBeenCalledWith(here)
+    expectRevealed(here)
+  })
+})
+
+// #165880: a portal without OpenURI must not send Electron into its
+// grandparent fallback. Exercise the Linux IPC against the native call boundary.
+describe.runIf(process.platform === 'linux')('Linux file reveal', () => {
+  it('selects a file with spaces, Unicode and URI metacharacters', async () => {
+    const parent = fs.mkdtempSync(path.join(scratch, 'reveal-'))
+    const file = path.join(parent, 'বাংলা #100%.docx')
+    fs.writeFileSync(file, 'x')
+
+    await expect(reveal(file)).resolves.toBe(true)
+    expectRevealed(file)
+    expect(dbus.invoke.mock.calls[0][0].body).toEqual([
+      [`${pathToFileURL(parent).href}/%E0%A6%AC%E0%A6%BE%E0%A6%82%E0%A6%B2%E0%A6%BE%20%23100%25.docx`],
+      ''
+    ])
+  })
+
+  it.each(['Downloads', 'Downloads/nested'])('opens the exact parent in %s when ShowItems fails', async relative => {
+    const parent = path.join(scratch, relative)
+    fs.mkdirSync(parent, { recursive: true })
+    const file = path.join(parent, 'report.docx')
+    fs.writeFileSync(file, 'x')
+    dbus.invoke.mockRejectedValue(new Error('FileManager1 unavailable'))
+
+    await expect(reveal(file)).resolves.toBe(true)
+    expect(electron.openPath).toHaveBeenCalledExactlyOnceWith(parent)
+    expect(electron.showItemInFolder).not.toHaveBeenCalled()
+    expect(dbus.destroy).toHaveBeenCalledOnce()
+  })
+
+  it('falls back when the session bus handshake fails and reports a failed directory open', async () => {
+    const parent = fs.mkdtempSync(path.join(scratch, 'no-bus-'))
+    const file = path.join(parent, 'report.docx')
+    fs.writeFileSync(file, 'x')
+    dbus.invokeDbus.mockRejectedValue(new Error('No session bus'))
+    electron.openPath.mockResolvedValue('No file manager')
+
+    await expect(reveal(file)).resolves.toBe(false)
+    expect(dbus.invoke).not.toHaveBeenCalled()
+    expect(dbus.destroy).toHaveBeenCalledOnce()
+    expect(electron.openPath).toHaveBeenCalledExactlyOnceWith(parent)
+    expect(electron.showItemInFolder).not.toHaveBeenCalled()
   })
 })
 

@@ -5,7 +5,9 @@
 // and the git binary stay injected.
 import fs from 'node:fs'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
+import { createClient } from 'dbus-native'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
 import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
@@ -36,6 +38,49 @@ export interface FsIpcDeps {
   resolveGitBinary: () => string | null
   /** Ready the Git this build carries, if any; false when there is none to run. */
   unpackGit?: () => Promise<boolean>
+}
+
+// Electron's portal failure fallback takes the parent twice on Linux (#165880).
+// Ask the file manager to select the original item without that fallback.
+async function showLinuxItem(local: string): Promise<boolean> {
+  try {
+    const bus = createClient({
+      busAddress:
+        process.env.DBUS_SESSION_BUS_ADDRESS ||
+        `unix:path=${process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid!()}`}/bus`,
+      authMethods: ['EXTERNAL'],
+      direct: true,
+      timeout: 2000
+    })
+    const abort = new AbortController()
+    const cancel = () => abort.abort()
+    const timer = setTimeout(cancel, 2000)
+    const options = { signal: abort.signal, timeout: 2000 }
+
+    try {
+      bus.connection.on('error', cancel)
+      bus.connection.on('close', cancel)
+      bus.name = await bus.invokeDbus<string>({ member: 'Hello' }, options)
+      await bus.invoke(
+        {
+          destination: 'org.freedesktop.FileManager1',
+          path: '/org/freedesktop/FileManager1',
+          interface: 'org.freedesktop.FileManager1',
+          member: 'ShowItems',
+          signature: 'ass',
+          body: [[pathToFileURL(local).href], '']
+        },
+        options
+      )
+
+      return true
+    } finally {
+      clearTimeout(timer)
+      bus.connection.stream.destroy()
+    }
+  } catch {
+    return false
+  }
 }
 
 export function registerFsIpc({
@@ -95,6 +140,10 @@ export function registerFsIpc({
 
       if (!fs.existsSync(local)) {
         return false
+      }
+
+      if (process.platform === 'linux') {
+        return (await showLinuxItem(local)) || (await shell.openPath(path.dirname(path.resolve(local)))) === ''
       }
 
       shell.showItemInFolder(local)

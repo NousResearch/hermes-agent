@@ -49,6 +49,9 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     "on_steer_drained",
     # Fail-open consumer on every inbound gateway message: a hung plugin must not stall the profile.
     "post_gateway_admission",
+    # Fail-open consumer of a transcribed voice message: same rationale, and it runs on the
+    # turn-preparation path, so a hung plugin must not stall that either.
+    "post_transcription_admission",
     # Observer on every local session's commands, fired by the gateway (gateway/session_commands.py).
     "pre_command",
     # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.

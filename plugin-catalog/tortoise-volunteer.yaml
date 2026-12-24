@@ -1,0 +1,28 @@
+name: tortoise-volunteer
+title: Tortoise Volunteer
+version: "0.2.1"
+repo: https://github.com/daniel-ospina/tortoise-hermes-plugin
+sha: 41711b3b4bf8683529175f3578d5ef316a18133b
+description: "Volunteering memory and session capture for Tortoise (an epistemic graph of what an organization has decided, measured and settled). The read half adds a pre_llm_call hook that injects Tortoise's why-context block — the pointers and the reasoning behind the beliefs a turn touches — into the current turn's user message, produced by the shared `tortoise volunteer` reflex pipeline (no second recall implementation, zero LLM on the hot path). The write half adds on_session_end and on_session_finalize hooks that file the finished session to Tortoise with harness=hermes, reading the turns from Hermes' own state.db through a private snapshot of the store. Both halves are fail-open: an empty graph, a missing credential, a reflex failure or an unreachable endpoint injects nothing and files nothing, and never breaks a turn or a teardown. Disclosure — network calls to the configured Tortoise API (https://api.premiselabs.co by default): the read half transmits the current turn's text to POST /v1/context through the local `tortoise` CLI (or to the user's local graph when no hosted key is set), the write half transmits the session's user and assistant turns to POST /v1/sessions with harness=hermes and a machine id of sha256(hostname, user); the read half runs one `tortoise volunteer` subprocess per turn (no shell, 5 s timeout per candidate, up to three candidates on a broken install); the write half reads Hermes' own state.db (the messages table) via a private copy, never the live file; credentials are TORTOISE_API_KEY (or the installer's MCP_TORTOISE_API_KEY alias) read through agent.secret_scope.get_secret and an optional TORTOISE_API_URL, and no token is refreshed or rotated; no telemetry; no self-updater; no tool-call interception. Requires the `tortoise` CLI on PATH (or TORTOISE_SRC_DIR / VIRTUAL_ENV) for the read half; without it the plugin injects nothing and records an install-inert breadcrumb."
+maintainer: daniel-ospina
+tier: community
+category: memory
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/daniel-ospina/tortoise-hermes-plugin#readme
+readme: true
+known_issues:
+  - "Session capture needs a Tortoise credential and an organization whose Agent-sessions switch is on; without both, capture is inert and the read half still works. A 409 from the API means the organization switched session recording off, and the plugin never re-posts that content."
+  - "The read half needs the `tortoise` CLI resolvable on PATH (or TORTOISE_SRC_DIR / VIRTUAL_ENV). No CLI, no injection — the plugin writes an install-inert breadcrumb rather than failing silently."
+  - "Injected context is appended to the current turn's user message, ephemeral and never persisted; a turn whose reflex returns nothing is silent by design."
+  - "Cross-turn re-mention de-duplication is not threaded by this seam: the reflex suppresses only from --prior-context, which the hook does not pass, so a pointer can surface again in a later turn."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - on_session_end
+    - on_session_finalize
+  provides_middleware: []
+  requires_env:
+    - TORTOISE_API_KEY
+    - MCP_TORTOISE_API_KEY
+    - TORTOISE_API_URL

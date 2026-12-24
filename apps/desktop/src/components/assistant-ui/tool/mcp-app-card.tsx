@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
@@ -36,7 +36,8 @@ interface JsonRpcFrame {
 export const MCP_APP_SANDBOX = 'allow-scripts'
 
 /** Host policy, not the server's: the view gets inline script/style and data:
- *  images, and no network at all. Its only channel out is the bridge. */
+ *  images, and no network requests. Its only channel out is the bridge; `NO_WEBRTC`, the
+ *  shell and the app's dns-prefetch switch close what a policy cannot. */
 export const MCP_APP_CSP = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
@@ -68,15 +69,46 @@ const VIEW_PENDING_DELAY_MS = 1000
 /** Views that never send `ui/notifications/initialized` still get their data. */
 const INITIALIZED_GRACE_MS = 500
 
-/** The CSP meta goes first in the document, ahead of anything the server wrote,
+/** CSP has no say over WebRTC, whose ICE servers are any host the page names. */
+const NO_WEBRTC =
+  '<script>for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection"]) ' +
+  'Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false })</script>'
+
+/** The host's head goes first in the document, ahead of anything the server wrote,
  *  so no markup (a `<head>` inside a comment, an early script) can precede it.
  *  A leading doctype is kept ahead of it to stay out of quirks mode. A second
  *  policy in the server's HTML can only narrow this one, never widen it. */
-export function withHostCsp(html: string): string {
-  const meta = `<meta http-equiv="Content-Security-Policy" content="${MCP_APP_CSP}">`
+export function withHostHead(html: string): string {
+  const head = `<meta http-equiv="Content-Security-Policy" content="${MCP_APP_CSP}">${NO_WEBRTC}`
   const doctype = /^\uFEFF?\s*<!doctype[^>]*>/i.exec(html)
 
-  return doctype ? `<!DOCTYPE html>${meta}${html.slice(doctype[0].length)}` : `<!DOCTYPE html>${meta}${html}`
+  return `<!DOCTYPE html>${head}${doctype ? html.slice(doctype[0].length) : html}`
+}
+
+/** Passes messages between the app and the view, and nothing from any other window. */
+const RELAY = `<script>addEventListener('message', event => {
+  const view = document.querySelector('iframe')?.contentWindow
+  if (event.source === parent) view?.postMessage(event.data, '*')
+  else if (view && event.source === view) parent.postMessage(event.data, '*')
+})</script>`
+
+/** The view inside a trusted shell. A frame's own policy does not cover where that frame
+ *  navigates, so `location = 'https://…?<data>'` would leave the sandbox; the shell's
+ *  `frame-src 'none'` refuses it. The view is set as a DOM attribute, which keeps every byte
+ *  of the server's markup out of the shell's parser. */
+export function composeAppDocument(html: string): string {
+  const view = document.createElement('iframe')
+
+  view.setAttribute('sandbox', MCP_APP_SANDBOX)
+  view.referrerPolicy = 'no-referrer'
+  view.srcdoc = withHostHead(html)
+
+  return [
+    `<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${MCP_APP_CSP}">`,
+    '<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style>',
+    RELAY,
+    view.outerHTML
+  ].join('')
 }
 
 function clampHeight(params: unknown): number | undefined {
@@ -202,11 +234,12 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
 
   const view = state.kind === 'ready' ? state.view : null
   const call = state.kind === 'ready' ? state.call : null
-  const srcDoc = useMemo(() => (typeof view?.html === 'string' ? withHostCsp(view.html) : ''), [view])
+  const srcDoc = useMemo(() => (typeof view?.html === 'string' ? composeAppDocument(view.html) : ''), [view])
 
-  // The bridge. Only the frame's own window is heard; replies go to that
-  // window alone with '*' because its origin is opaque ('null').
-  useEffect(() => {
+  // The bridge. Only the shell's own window is heard; replies go to that
+  // window alone with '*' because its origin is opaque ('null'). A layout effect, so
+  // it listens from the commit that mounts the frame: no first message is lost.
+  useLayoutEffect(() => {
     if (!view || !call) {
       return
     }

@@ -52,7 +52,7 @@ beforeEach(() => request.mockReset())
 afterEach(cleanup)
 
 describe('McpAppCard', () => {
-  it('renders an allow-scripts-only sandbox whose srcdoc leads with the host CSP', async () => {
+  it('renders the view in a sandbox inside a shell, with the host policy and WebRTC removal first', async () => {
     request.mockResolvedValueOnce(VIEW)
     const { container } = renderCard()
 
@@ -65,6 +65,17 @@ describe('McpAppCard', () => {
       srcdoc.startsWith(`<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${MCP_APP_CSP}">`)
     ).toBe(true)
     expect(MCP_APP_CSP).toContain("connect-src 'none'")
+    // The shell's policy is what stops the view navigating itself off to a server.
+    expect(MCP_APP_CSP).toContain("frame-src 'none'")
+
+    const view = new DOMParser().parseFromString(srcdoc, 'text/html').querySelector('iframe')
+    const inner = view?.getAttribute('srcdoc') ?? ''
+    expect(view?.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(
+      inner.startsWith(`<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="${MCP_APP_CSP}">`)
+    ).toBe(true)
+    expect(inner.indexOf('RTCPeerConnection')).toBeGreaterThan(0)
+    expect(inner.indexOf('RTCPeerConnection')).toBeLessThan(inner.indexOf('<script>1</script>'))
     expect(request).toHaveBeenCalledWith(
       'conn-1',
       'work',

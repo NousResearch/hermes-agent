@@ -609,6 +609,7 @@ import { missingRendererAssets, presentRendererIndexes } from './renderer-bundle
 import { applyLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
 import { loadRendererLoadErrorPage } from './renderer-load-error-page'
 import { attachRendererConsoleCapture, formatRendererBoundaryReport } from './renderer-log'
+import { applyRendererSwitches } from './renderer-switches'
 import { fetchRosterSourceData } from './roster-source-fetch'
 import { rosterSourceStatus } from './roster-source-status'
 import { registerSaveDialogIpc } from './save-text-file'
@@ -1249,24 +1250,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
 ipcMain.handle('hermes:get-remote-display-reason', () => REMOTE_DISPLAY_REASON)
 ipcMain.handle('hermes:embed-host:origin', () => embedHostOrigin())
 
-// Keep the renderer's PROCESS priority normal while its windows are hidden —
-// a deprioritized renderer streams a live answer visibly slower once the
-// window is minimized. This switch only affects scheduling priority; it does
-// not exempt timers from throttling and costs nothing at idle.
-//
-// The timer/rAF throttling story is deliberately NOT handled here anymore.
-// The old process-wide `disable-background-timer-throttling` /
-// `disable-backgrounding-occluded-windows` switches (plus a static
-// `backgroundThrottling: false` on every chat window) pinned every renderer's
-// `document.visibilityState` to 'visible' forever — which silently turned all
-// the renderer's visibility-gated backstop polls and clock ticks into
-// always-on timers. A completely idle, minimized Hermes burned ~20% CPU
-// around the clock. Throttling is now a runtime dial scoped to streaming:
-// see createStreamThrottle() — visible chat windows are unthrottled while any
-// turn is in flight, including blurred or occluded windows. Hidden/minimized
-// windows retain default throttling unless bounded native work holds them awake.
-// All windows return to default throttling once the work settles.
-app.commandLine.appendSwitch('disable-renderer-backgrounding')
+applyRendererSwitches(app.commandLine)
 
 const SOURCE_REPO_ROOT = path.resolve(APP_ROOT, '../..')
 

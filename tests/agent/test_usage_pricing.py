@@ -887,3 +887,32 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
     result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
     assert result.amount_usd is None
     assert result.status == "unknown"
+
+
+def test_normalize_usage_reads_zai_chat_shape():
+    """The zai (GLM) coding endpoint's chat-completions usage, verbatim from the provider (final
+    streaming chunk of the 2026-12-17 probe): reasoning lives in completion_tokens_details and the
+    cache hit rides prompt_tokens_details.cached_tokens like OpenAI's. normalize_usage must fold
+    all four buckets or the gateway session's per-turn token deltas read zero."""
+    usage = {
+        "completion_tokens": 5,
+        "prompt_tokens": 13,
+        "total_tokens": 18,
+        "completion_tokens_details": {
+            "accepted_prediction_tokens": None,
+            "audio_tokens": None,
+            "reasoning_tokens": 4,
+            "rejected_prediction_tokens": None,
+        },
+        "prompt_tokens_details": {
+            "audio_tokens": None,
+            "cached_tokens": 0,
+        },
+    }
+
+    normalized = normalize_usage(usage, provider="zai", api_mode="chat_completions")
+
+    assert normalized.input_tokens == 13
+    assert normalized.output_tokens == 5
+    assert normalized.reasoning_tokens == 4
+    assert normalized.cache_read_tokens == 0

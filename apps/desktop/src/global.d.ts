@@ -315,7 +315,7 @@ declare global {
       sshResolveHost: (host: string) => Promise<DesktopSshResolveResult>
       probeConnectionConfig: (remoteUrl: string) => Promise<DesktopConnectionProbeResult>
       oauthLoginConnectionConfig: (remoteUrl: string, options?: DesktopOauthLoginOptions) => Promise<DesktopOauthLoginResult>
-      onRemoteLogout?: (callback: (id: string) => void) => () => void
+      onRemoteLogout?: (callback: (id: string, baseUrl?: string) => void) => () => void
       oauthLogoutConnectionConfig: (remoteUrl: string) => Promise<DesktopOauthLogoutResult>
       // Hermes Cloud: one system-browser sign-in powers discovery + silent
       // per-agent sign-in (portal token exchange). `agentId` is an optional

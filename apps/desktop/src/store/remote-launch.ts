@@ -40,15 +40,14 @@ import {
 import {
   clearAllSidebarSnapshots,
   currentSidebarSnapshotScope,
-  dropSidebarSnapshotsForMachine,
-  dropSidebarSnapshotsForMachinePrefix,
+  dropSidebarSnapshotsMatching,
   hydrateSidebarSnapshot,
   isSidebarSnapshotRow,
   resetSidebarSnapshotLiveState,
   seedSidebarSnapshotMachine,
   sidebarSnapshotMachineKey
 } from './sidebar-snapshot'
-import { clearTranscriptTails } from './transcript-tail-cache'
+import { clearTranscriptTails, dropTranscriptTailsForConnection } from './transcript-tail-cache'
 import { isMainWindow, launchesOnThisMachine } from './windows'
 
 export type RemoteLaunchTarget = NonNullable<NonNullable<Window['hermesDesktop']>['remoteLaunch']>
@@ -73,6 +72,27 @@ export const $remoteLaunchActive = atom(false)
 let bootInstalled = false
 let verifiedRecorded = false
 let cleanupListeners: Array<() => void> = []
+const invalidatedConnections = new Set<string>()
+const invalidatedBaseUrls = new Set<string>()
+const normalizeBaseUrl = (url: string): string => url.trim().replace(/\/+$/, '')
+
+function registryIdFromMachineKey(machineKey: string): string | null {
+  if (!machineKey.startsWith('registry:')) {
+    return null
+  }
+  const end = machineKey.indexOf(':', 'registry:'.length)
+  try {
+    return end > 'registry:'.length ? decodeURIComponent(machineKey.slice('registry:'.length, end)) : null
+  } catch {
+    return null
+  }
+}
+
+function ownerMachineKey(owner: string | null): string {
+  if (!owner?.startsWith('remote:')) { return '' }
+  const parts = owner.slice('remote:'.length).split(':')
+  return parts.length >= 3 ? parts.slice(0, -2).join(':') : owner.slice('remote:'.length)
+}
 
 export function remoteLaunchTarget(): RemoteLaunchTarget | null {
   if (typeof window === 'undefined' || !isMainWindow() || window.hermesDesktop?.assumeFreshInstall) {
@@ -156,24 +176,15 @@ function writeVerifiedMap(map: VerifiedRemoteMap): void {
   writeJson(VERIFIED_KEY, Object.fromEntries(entries.slice(0, MAX_VERIFIED_MACHINES)))
 }
 
-function clearRemoteResumePrefs(): void {
+function clearRemoteResumePrefs(matches: (key: string) => boolean = key => key.includes('.remote.')): void {
   try {
     const doomed: string[] = []
-
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i)
-
-      if (key?.startsWith(RESUME_PREF_PREFIX) && key.includes('.remote.')) {
-        doomed.push(key)
-      }
+      if (key?.startsWith(RESUME_PREF_PREFIX) && matches(key)) { doomed.push(key) }
     }
-
-    for (const key of doomed) {
-      writeKey(key, null)
-    }
-  } catch {
-    // Storage unavailable.
-  }
+    doomed.forEach(key => writeKey(key, null))
+  } catch { /* Storage unavailable. */ }
 }
 
 export function clearRemoteLaunchState(): void {
@@ -199,34 +210,78 @@ export function clearSavedLaunchCaches(): void {
   }
 }
 
-/** Drop saved launch caches belonging to a removed registry connection. */
+function clearRemoteLaunchScope(
+  matchesMachine: (machine: string) => boolean,
+  options: { extraConnectionId?: string | null; extraResumeMatch?: (key: string) => boolean; dropBareTails?: boolean } = {}
+): void {
+  const map = readVerifiedMap()
+  const removed: string[] = []
+  for (const key of Object.keys(map)) {
+    if (matchesMachine(key)) {
+      delete map[key]
+      removed.push(key)
+    }
+  }
+  if (removed.length > 0) {
+    writeVerifiedMap(map)
+  }
+  dropSidebarSnapshotsMatching(matchesMachine)
+  const connIds = new Set<string>(options.extraConnectionId ? [options.extraConnectionId] : [])
+  let dropBare = Boolean(options.dropBareTails)
+  const suffixes = new Set<string>()
+  for (const key of removed) {
+    const id = registryIdFromMachineKey(key)
+    if (id) {
+      connIds.add(id)
+      suffixes.add(`.remote.${key.slice(`registry:${encodeURIComponent(id)}:`.length)}`)
+    } else if (key.startsWith('remote:')) {
+      dropBare = true
+      suffixes.add(`.remote.${key.slice('remote:'.length)}`)
+    }
+  }
+  connIds.forEach(dropTranscriptTailsForConnection)
+  if (dropBare) {
+    dropTranscriptTailsForConnection('')
+  }
+  clearRemoteResumePrefs(key => Boolean(options.extraResumeMatch?.(key)) || Array.from(suffixes).some(s => key.endsWith(s)))
+  const prevMachine = ownerMachineKey(readKey(LAST_LAUNCH_OWNER_KEY))
+  if (prevMachine && matchesMachine(prevMachine)) {
+    writeKey(LAST_LAUNCH_OWNER_KEY, null)
+  }
+}
+
+/** Drop saved launch caches belonging to a removed or updated registry connection. */
 export function clearRemoteLaunchForConnection(connectionId: string): void {
   const id = connectionId.trim()
-
   if (!id) {
     return
   }
-
+  invalidatedConnections.add(id)
   const prefix = `registry:${encodeURIComponent(id)}:`
-  const map = readVerifiedMap()
-  let changed = false
-
-  for (const key of Object.keys(map)) {
-    if (key.startsWith(prefix)) {
-      delete map[key]
-      changed = true
-    }
+  const sshPrefix = `.remote.${encodeURIComponent(`ssh:${id}:`)}`
+  clearRemoteLaunchScope(key => key.startsWith(prefix), { extraConnectionId: id, extraResumeMatch: key => key.includes(sshPrefix) })
+  if (remoteLaunchTarget()?.connectionId === id) {
+    abortRemoteLaunchOnFailure({ clearVerified: true })
   }
+}
 
-  if (changed) {
-    writeVerifiedMap(map)
+/** Drop saved launch caches belonging to a single normalized remote base URL (sign-out / re-auth). */
+export function clearRemoteLaunchForBaseUrl(baseUrl: string): void {
+  const norm = normalizeBaseUrl(baseUrl)
+  if (!norm) {
+    return
   }
-
-  dropSidebarSnapshotsForMachinePrefix(prefix)
-
+  invalidatedBaseUrls.add(norm)
+  const enc = encodeURIComponent(norm)
+  const bare = `remote:${enc}`
   const target = remoteLaunchTarget()
-
-  if (target?.connectionId === id) {
+  const targetMatches = Boolean(target && normalizeBaseUrl(target.baseUrl) === norm)
+  clearRemoteLaunchScope(key => key === bare || (key.startsWith('registry:') && key.endsWith(`:${enc}`)), {
+    dropBareTails: targetMatches && !target?.connectionId,
+    extraConnectionId: targetMatches ? target?.connectionId : null,
+    extraResumeMatch: key => key.endsWith(`.remote.${enc}`)
+  })
+  if (targetMatches) {
     abortRemoteLaunchOnFailure({ clearVerified: true })
   }
 }
@@ -243,6 +298,14 @@ export function recordRemoteLaunchVerified(
   const target = remoteLaunchTarget()
 
   if (!target) {
+    return
+  }
+
+  // The preload fingerprint is frozen at window load; refuse to re-verify after an update or logout.
+  if (
+    (target.connectionId && invalidatedConnections.has(target.connectionId)) ||
+    (target.baseUrl && invalidatedBaseUrls.has(normalizeBaseUrl(target.baseUrl)))
+  ) {
     return
   }
 
@@ -320,19 +383,27 @@ function reconcileLaunchOwner(target: RemoteLaunchTarget | null): void {
     const sameRemoteMachineDifferentIdentity =
       Boolean(machineKey) && previous.startsWith(`remote:${machineKey}:`) && current !== previous
 
-    if (sameRemoteMachineDifferentIdentity) {
-      // Account or token changed on the same remote machine: wipe all cached launch state.
-      clearSavedLaunchCaches()
+    if (sameRemoteMachineDifferentIdentity && machineKey) {
+      // Account or token changed on this remote machine: drop only its cached launch state.
+      clearRemoteLaunchScope(key => key === machineKey, {
+        dropBareTails: !registryIdFromMachineKey(machineKey),
+        extraConnectionId: registryIdFromMachineKey(machineKey)
+      })
     } else {
-      // Machine changed (local <-> remote, remote A <-> remote B, or remote lost credentials):
-      // wipe transcript tails so bare `connectionId: ''` entries never collide across backends.
-      clearTranscriptTails()
+      // Machine changed (local <-> remote, remote A <-> remote B, or targetless launch):
+      // drop the previous registry connection's tails (or bare tails when unscoped).
+      const prevConnId = registryIdFromMachineKey(ownerMachineKey(previous))
+      if (prevConnId) {
+        dropTranscriptTailsForConnection(prevConnId)
+      } else {
+        clearTranscriptTails()
+      }
     }
   }
 
   if (current) {
     writeKey(LAST_LAUNCH_OWNER_KEY, current)
-  } else if (previous?.startsWith('remote:')) {
+  } else if (previous) {
     writeKey(LAST_LAUNCH_OWNER_KEY, null)
   }
 }
@@ -385,19 +456,20 @@ function installLifecycleObservers(bootStore: RemoteLaunchBootStore): void {
   cleanupListeners.push(bootStore.listen(onState))
   cleanupListeners.push($gatewayState.listen(onState))
 
-  const offLogout = window.hermesDesktop?.onRemoteLogout?.(() => clearSavedLaunchCaches())
+  const offLogout = window.hermesDesktop?.onRemoteLogout?.((_id, baseUrl) => {
+    if (baseUrl) {
+      clearRemoteLaunchForBaseUrl(baseUrl)
+    } else {
+      clearSavedLaunchCaches()
+    }
+  })
 
   if (offLogout) {
     cleanupListeners.push(offLogout)
   }
 
   const offConnections = window.hermesDesktop?.connections?.onChanged?.(payload => {
-    if (
-      payload &&
-      typeof payload.connectionId === 'string' &&
-      payload.reason !== 'saved' &&
-      payload.reason !== 'updated'
-    ) {
+    if (payload && typeof payload.connectionId === 'string' && payload.reason !== 'saved') {
       clearRemoteLaunchForConnection(payload.connectionId)
     }
   })
@@ -437,11 +509,11 @@ export function installRemoteLaunchBoot(bootStore: RemoteLaunchBootStore): boole
 
   if (entry && entry.identity !== target.identityFingerprint) {
     // Returning to a machine with a different account/token (including after visiting another
-    // machine or local) must drop its cached sidebar page so old titles never flash on connect.
-    delete verifiedMap[machineKey]
-    writeVerifiedMap(verifiedMap)
-    dropSidebarSnapshotsForMachine(machineKey)
-    clearTranscriptTails()
+    // machine or local) must drop its cached launch state so old titles never flash on connect.
+    clearRemoteLaunchScope(key => key === machineKey, {
+      dropBareTails: !registryIdFromMachineKey(machineKey),
+      extraConnectionId: registryIdFromMachineKey(machineKey)
+    })
 
     return false
   }
@@ -475,6 +547,8 @@ export function _resetRemoteLaunchForTests(): void {
   }
 
   cleanupListeners = []
+  invalidatedConnections.clear()
+  invalidatedBaseUrls.clear()
   bootInstalled = false
   verifiedRecorded = false
   $remoteLaunchActive.set(false)

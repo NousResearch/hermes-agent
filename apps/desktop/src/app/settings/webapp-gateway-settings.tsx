@@ -7,7 +7,7 @@ import { useI18n } from '@/i18n'
 import { Check, Loader2 } from '@/lib/icons'
 import { $activeConnectionId, $connectionsRegistry, selectConnection } from '@/store/connections'
 import { notifyError } from '@/store/notifications'
-import { clearSavedLaunchCaches } from '@/store/remote-launch'
+import { clearRemoteLaunchForBaseUrl } from '@/store/remote-launch'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { CloudModePanel } from './cloud-mode-panel'
@@ -88,7 +88,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
     try {
       await window.hermesDesktop.oauthLogoutConnectionConfig(url)
       // The signed-out account's chats must not paint on the next launch.
-      clearSavedLaunchCaches()
+      clearRemoteLaunchForBaseUrl(url)
     } catch (err) {
       notifyError(err, g.signOutFailed)
       setSigningOut(false)

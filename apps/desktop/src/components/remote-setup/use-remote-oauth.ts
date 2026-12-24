@@ -3,7 +3,7 @@ import { type RefObject, useRef, useState } from 'react'
 import type { DesktopConnectionConfigInput, DesktopOauthLoginOptions } from '@/global'
 import { useI18n } from '@/i18n'
 import type { NotificationInput } from '@/store/notifications'
-import { clearSavedLaunchCaches } from '@/store/remote-launch'
+import { clearRemoteLaunchForBaseUrl } from '@/store/remote-launch'
 
 import type { RemoteSetupHost } from './use-remote-setup'
 
@@ -146,7 +146,7 @@ export function useRemoteOAuth(options: RemoteOAuthOptions): RemoteOAuth {
     try {
       const result = await window.hermesDesktop.oauthLogoutConnectionConfig(url)
       // The signed-out account's chats must not paint on the next launch.
-      clearSavedLaunchCaches()
+      clearRemoteLaunchForBaseUrl(url)
 
       if (current()) {
         setOAuthConnected(result.connected)

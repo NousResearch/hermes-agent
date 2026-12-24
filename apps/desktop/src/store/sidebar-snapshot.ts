@@ -751,7 +751,7 @@ export function dropSidebarSnapshotsForMachine(machine: string): void {
   dropSidebarSnapshotsMatching(candidate => candidate === machine)
 }
 
-function dropSidebarSnapshotsMatching(matches: (machine: string) => boolean): void {
+export function dropSidebarSnapshotsMatching(matches: (machine: string) => boolean): void {
   const index = readIndex()
   const doomed = new Set<string>()
   const kept: SnapshotIndexEntry[] = []

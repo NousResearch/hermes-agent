@@ -8,7 +8,7 @@ import { nativeLoginKey, nativeRefreshUrl, type NativeTokenSet } from './native-
 export class RemoteLogins {
   private readonly slots = new Map<string, { id: string; tokens: NativeTokenSet | null; ended: boolean; usedCookie: boolean; retryCleanup: boolean }>()
 
-  constructor(private readonly closeChats: (id: string) => void, private readonly cache: LoginCache) {}
+  constructor(private readonly closeChats: (id: string, baseUrl: string) => void, private readonly cache: LoginCache) {}
 
   signIn(url: string, tokens = this.cache.load(url)) {
     const slot = { id: randomUUID(), tokens, ended: false, usedCookie: false, retryCleanup: false }
@@ -67,7 +67,7 @@ export class RemoteLogins {
     const fallback = slot?.usedCookie && nativeLoginKey(this.cache.load(key) ?? tokens) === nativeLoginKey(tokens)
     if (!cloud && slot) {
       Object.assign(slot, { ended: true, retryCleanup: true })
-      this.closeChats(slot.id)
+      this.closeChats(slot.id, key)
     }
     const revoke = async () => {
       if (cloud || !tokens?.loginId) {
@@ -104,13 +104,14 @@ export class RemoteLogins {
   }
 }
 
-interface Sender { send(channel: string, id: string): void }
+interface Sender { send(channel: string, id: string, baseUrl: string): void }
 interface LoginCache { load(url: string): NativeTokenSet | null }
 
 export function windowLogins(cache: LoginCache) {
   const windows = new WeakMap<Sender, RemoteLogins>()
   return (sender: Sender) => {
-    const logins = windows.get(sender) ?? new RemoteLogins(id => sender.send('hermes:remote-logout', id), cache)
+    const logins =
+      windows.get(sender) ?? new RemoteLogins((id, baseUrl) => sender.send('hermes:remote-logout', id, baseUrl), cache)
     windows.set(sender, logins)
     return logins
   }

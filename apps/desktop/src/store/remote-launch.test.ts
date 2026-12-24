@@ -123,7 +123,7 @@ function makeConnection(target: RemoteLaunchTarget): HermesConnection {
   } as unknown as HermesConnection
 }
 
-let logoutListeners: Array<() => void> = []
+let logoutListeners: Array<(id?: string, baseUrl?: string) => void> = []
 let connChangeListeners: Array<(payload: { connectionId?: string; reason?: string }) => void> = []
 
 function installDesktop(
@@ -147,7 +147,7 @@ function installDesktop(
       }
     },
     localProfile: opts.localProfile ?? null,
-    onRemoteLogout: (cb: () => void) => {
+    onRemoteLogout: (cb: (id?: string, baseUrl?: string) => void) => {
       logoutListeners.push(cb)
 
       return () => {
@@ -457,5 +457,98 @@ describe('sanitizeSavedPreviewMessages', () => {
     expect(out.every(m => !m.pending)).toBe(true)
     expect(out[1]?.parts).toEqual([{ text: 'Please approve', type: 'text' }])
     expect(out[2]?.parts).toHaveLength(2)
+  })
+
+  it('invalidates verified record, tails, last-owner, and blocks re-verify on updated connection event (#2)', () => {
+    seedVerifiedRemote(TARGET_SSH, 'sess-ssh-1')
+    installDesktop({ remoteLaunch: TARGET_SSH })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(true)
+
+    connChangeListeners.forEach(fn => fn({ connectionId: 'conn-ssh', reason: 'updated' }))
+    expect($remoteLaunchActive.get()).toBe(false)
+    expect(loadTranscriptTail('sess-ssh-1', { connectionId: 'conn-ssh', profile: 'default' })).toBeNull()
+    expect(window.localStorage.getItem('hermes-desktop-last-launch-owner-v1')).toBeNull()
+
+    // Re-verifying with the stale preload fingerprint in the same window must be ignored.
+    recordRemoteLaunchVerified(makeConnection(TARGET_SSH), 'default')
+    expect(window.localStorage.getItem('hermes-desktop-remote-verified-v1')).toBeNull()
+
+    // Label-only 'saved' event preserves verified state.
+    _resetRemoteLaunchForTests()
+    seedVerifiedRemote(TARGET_SSH, 'sess-ssh-2')
+    installDesktop({ remoteLaunch: TARGET_SSH })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(true)
+    connChangeListeners.forEach(fn => fn({ connectionId: 'conn-ssh', reason: 'saved' }))
+    expect($remoteLaunchActive.get()).toBe(true)
+  })
+
+  it('keeps other gateways intact when signing out of one gateway with baseUrl (#5)', () => {
+    seedVerifiedRemote(TARGET_A, 'sess-a')
+    seedVerifiedRemote(TARGET_B, 'sess-b')
+    installDesktop({ remoteLaunch: TARGET_A })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(true)
+
+    logoutListeners.forEach(fn => fn('login-b', TARGET_B.baseUrl))
+    expect($remoteLaunchActive.get()).toBe(true)
+    expect(loadTranscriptTail('sess-a', { connectionId: 'conn-a', profile: 'default' })).not.toBeNull()
+    expect(loadTranscriptTail('sess-b', { connectionId: 'conn-b', profile: 'default' })).toBeNull()
+
+    // Relaunching A still hydrates; relaunching B does not.
+    _resetRemoteLaunchForTests()
+    _resetSidebarSnapshotForTests()
+    setSessions([])
+    installDesktop({ remoteLaunch: TARGET_A })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(true)
+    _resetRemoteLaunchForTests()
+    _resetSidebarSnapshotForTests()
+    setSessions([])
+    installDesktop({ remoteLaunch: TARGET_B })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
+  })
+
+  it('keeps unrelated gateway B intact when gateway A identity changes (#5)', () => {
+    seedVerifiedRemote(TARGET_B, 'sess-b')
+    seedVerifiedRemote(TARGET_A, 'sess-a')
+    installDesktop({ remoteLaunch: TARGET_A_OTHER_TOKEN })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
+    expect(loadTranscriptTail('sess-b', { connectionId: 'conn-b', profile: 'default' })).not.toBeNull()
+    _resetRemoteLaunchForTests()
+    _resetSidebarSnapshotForTests()
+    setSessions([])
+    installDesktop({ remoteLaunch: TARGET_B })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(true)
+  })
+
+  it('retires stale local marker after first targetless remote launch so later previews survive (#7 m1)', () => {
+    installDesktop({ localProfile: 'default', remoteLaunch: null })
+    expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
+
+    const survived: boolean[] = []
+    const scope = { connectionId: 'conn-targetless', profile: 'default' }
+    for (let i = 0; i < 3; i += 1) {
+      _resetRemoteLaunchForTests()
+      saveTranscriptTail('sess-t', [{ id: `m-${i}`, parts: [{ text: 'hi', type: 'text' }], role: 'assistant', timestamp: i }], scope)
+      installDesktop({ localProfile: null, remoteLaunch: null })
+      expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
+      survived.push(loadTranscriptTail('sess-t', scope) !== null)
+    }
+
+    expect(survived).toEqual([false, true, true])
+  })
+
+  it('does not delete saved sidebar snapshots or tails across repeated null-target Cloud renewals (#4)', () => {
+    const scope = { connectionId: 'cloud-portal', profile: 'default' }
+    const snapKey = sidebarSnapshotScopeKey('registry:cloud-portal:https%3A%2F%2Fcloud.example', ALL_PROFILES)
+    saveSidebarSnapshot(snapKey, [makeSession('sess-c1')])
+    saveTranscriptTail('sess-c1', [{ id: 'm1', parts: [{ text: 'hi', type: 'text' }], role: 'assistant', timestamp: 1 }], scope)
+
+    for (let i = 0; i < 2; i += 1) {
+      _resetRemoteLaunchForTests()
+      installDesktop({ localProfile: null, remoteLaunch: null })
+      expect(installRemoteLaunchBoot($desktopBoot)).toBe(false)
+    }
+
+    expect(window.localStorage.getItem(snapKey)).not.toBeNull()
+    expect(loadTranscriptTail('sess-c1', scope)).not.toBeNull()
   })
 })

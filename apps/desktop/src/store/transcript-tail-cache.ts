@@ -420,6 +420,25 @@ export function migrateTranscriptTailsForProfile(oldProfile: string, newProfile:
   writeIndex(store, ids)
 }
 
+/** Drop cached transcript tails belonging to a single connectionId (empty string targets bare/unregistered remote tails). */
+export function dropTranscriptTailsForConnection(connectionId: string): void {
+  const store = storage()
+  if (!store) { return }
+  const target = connectionId.trim()
+  const kept: string[] = []
+  for (const suffix of readIndex(store)) {
+    let matches = false
+    try {
+      const parsed: unknown = JSON.parse(suffix)
+      matches = Array.isArray(parsed) && parsed.length >= 3 && String(parsed[0] ?? '').trim() === target
+    } catch { matches = target === '' }
+    if (matches) {
+      try { store.removeItem(PREFIX + suffix) } catch { /* best effort */ }
+    } else { kept.push(suffix) }
+  }
+  writeIndex(store, kept)
+}
+
 /** Wipe the whole cache (connection/mode re-home, quota recovery). */
 export function clearTranscriptTails(): void {
   const store = storage()

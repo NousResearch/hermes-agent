@@ -760,6 +760,102 @@ class TestSnapshotScopeGuards:
         assert not any(p.startswith("chrome_cdp_profile/") for p in tree)
 
 
+def _tree(work_dir: Path) -> set[str]:
+    return set(subprocess.run(
+        ["git", f"--git-dir={_store_path()}", "ls-tree", "-r", "--name-only",
+         _ref_name(_project_hash(str(work_dir)))],
+        capture_output=True, text=True, check=True,
+    ).stdout.split())
+
+
+class TestWarmTakeReusesProvenFacts:
+    """A warm take skips rescans only when their answer is already known for this exact tree."""
+
+    def _git_calls(self, monkeypatch) -> list[list[str]]:
+        import agent.checkpoints.manager as cm
+        calls: list[list[str]] = []
+        real = cm._run_git
+
+        def spy(args, *a, **kw):
+            calls.append(list(args))
+            return real(args, *a, **kw)
+
+        monkeypatch.setattr(cm, "_run_git", spy)
+        return calls
+
+    def test_a_warm_edit_does_not_rescan_excludes_or_reread_the_ref(self, mgr, work_dir, monkeypatch):
+        assert mgr.ensure_checkpoint(str(work_dir), "first") is True
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "second") is True  # proves the tree clean
+
+        calls = self._git_calls(monkeypatch)
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('three')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "third") is True
+
+        assert sum(c[0] == "rev-parse" for c in calls) == 1
+        assert not any(c[:3] == ["ls-files", "--cached", "--ignored"] for c in calls)
+        assert not any(c == ["ls-files", "--cached", "-z"] for c in calls)
+        assert _tree(work_dir) == {"main.py", "README.md"}
+
+    def test_dropping_a_gitignore_negation_still_drops_the_excluded_path(self, mgr, work_dir):
+        # .gitignore beats info/exclude for ``add -A``, so the build/ tree is captured...
+        (work_dir / "build").mkdir()
+        (work_dir / "build" / "out.js").write_text("x\n")
+        (work_dir / ".gitignore").write_text("!build/\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "negated") is True
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "still negated") is True
+        assert "build/out.js" in _tree(work_dir)
+        # ...and once the negation goes, info/exclude must apply again to the tracked copy.
+        mgr.new_turn()
+        (work_dir / ".gitignore").write_text("# no negation\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "negation removed") is True
+        assert "build/out.js" not in _tree(work_dir)
+
+    def test_a_ref_moved_back_to_an_unclean_commit_is_rescanned(self, mgr, work_dir, monkeypatch):
+        import agent.checkpoints.manager as cm
+
+        profile = work_dir / "chrome_cdp_profile" / "Default"
+        profile.mkdir(parents=True)
+        (profile / "Cookies").write_text("cookie")
+        with monkeypatch.context() as old_build:
+            old_build.setattr(cm, "DEFAULT_EXCLUDES",
+                              [p for p in cm.DEFAULT_EXCLUDES if "chrome" not in p])
+            assert mgr.ensure_checkpoint(str(work_dir), "old build") is True
+        old = _run_git(["rev-parse", _ref_name(_project_hash(str(work_dir)))],
+                       _store_path(), str(work_dir))[1]
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "new build") is True  # drops it, recorded clean
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('three')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "clean") is True
+        assert not any(p.startswith("chrome_cdp_profile/") for p in _tree(work_dir))
+
+        # Another ref writer (a pruner trim, a manual reset) moves the ref back.
+        assert _run_git(["update-ref", _ref_name(_project_hash(str(work_dir))), old],
+                        _store_path(), str(work_dir))[0]
+        mgr.new_turn()
+        (work_dir / "main.py").write_text("print('four')\n")
+        assert mgr.ensure_checkpoint(str(work_dir), "after reset") is True
+        assert not any(p.startswith("chrome_cdp_profile/") for p in _tree(work_dir))
+
+    def test_a_lowered_cap_drops_a_file_an_earlier_checkpoint_kept(self, work_dir, checkpoint_base):
+        (work_dir / "weights.bin").write_bytes(b"\0" * (2 * 1024 * 1024))
+        roomy = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=10)
+        assert roomy.ensure_checkpoint(str(work_dir), "roomy") is True
+        assert "weights.bin" in _tree(work_dir)
+
+        tight = CheckpointManager(enabled=True, max_snapshots=5, max_file_size_mb=1)
+        (work_dir / "main.py").write_text("print('two')\n")
+        assert tight.ensure_checkpoint(str(work_dir), "tight") is True
+        assert "weights.bin" not in _tree(work_dir)
+        assert "main.py" in _tree(work_dir)
+
+
 class TestTouchProjectMalformedMeta:
     """_touch_project must not raise when the project metadata file is corrupted.
 

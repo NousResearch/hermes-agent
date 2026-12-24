@@ -157,12 +157,14 @@ def _queue_token_counts(
         logger.debug(fail_msg, target_session_id, *fail_extra, exc)
 
 
-def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]:
+def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bool = True) -> dict[str, Any]:
     """Translate Codex app-server token usage into Hermes accounting. Prompt bucket = uncached + cached
     + cache-write input; a turn with no usage still counts as one API call.
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
     the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
-    estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381)."""
+    estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381).
+    ``adjudicate=False`` (a compact-only turn) accounts the call but neither feeds the compressor, anchors,
+    nor consumes the pending post-compaction verdict: no request was sampled on the compacted thread."""
     from agent.prompt_cache_lifecycle import session_totals_lock
     from agent.turn_usage import (
         add_session_usage, cache_clock_column, unlatch_compressor_on_usage_less_response, usage_cost_or_unknown,
@@ -177,7 +179,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
         with session_totals_lock(agent):
             agent.session_api_calls += 1
             commit_session_id = agent.session_id if agent._session_db else None
-        unlatch_compressor_on_usage_less_response(compressor)
+        unlatch_compressor_on_usage_less_response(compressor, accepted=adjudicate)
         _queue_token_counts(
             agent, "Codex app-server api-call persistence failed (session=%s): %s",
             counts=lambda: billing(billing_mode="subscription_included"),
@@ -206,7 +208,8 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
                   "total_tokens": total_tokens, **token_counts}
     if compressor is not None:
         try:
-            compressor.update_from_response(usage_dict)
+            if adjudicate:
+                compressor.update_from_response(usage_dict)
             context_window = getattr(turn, "model_context_window", None)
             if isinstance(context_window, int) and context_window > 0:
                 compressor.context_length = context_window
@@ -215,7 +218,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
                 confirm_context_length(context_window, getattr(compressor, "model", ""), getattr(compressor, "base_url", ""))
         except Exception:
             logger.debug("codex app-server usage update failed", exc_info=True)
-    if isinstance(messages, list):
+    if adjudicate and isinstance(messages, list):
         from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 
         anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages)
@@ -273,7 +276,8 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
             record_boundary(compressor, used_fallback=False)
         elif hasattr(compressor, "_verify_compaction_cleared_threshold"):
             compressor._verify_compaction_cleared_threshold = True
-        if not getattr(turn, "token_usage_last", None):
+        # A forced (compact-only) turn never carries a fresh reading of the compacted thread, even with usage.
+        if force or not getattr(turn, "token_usage_last", None):
             compressor.last_prompt_tokens, compressor.last_completion_tokens = -1, 0
             compressor.awaiting_real_usage_after_compression = True
     # Provider-side context was rewritten; the usage anchor's transcript snapshot no longer matches.

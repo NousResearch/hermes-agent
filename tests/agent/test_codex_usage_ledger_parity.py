@@ -161,3 +161,30 @@ def test_unlatch_compressor_on_usage_less_response_respects_accepted_flag():
     assert comp.awaiting_real_usage_after_compression is False
     assert comp.updates == [{}]
     assert comp.usage_less_calls == 1
+
+
+@pytest.mark.parametrize("reading", [
+    # codex-rs recompute_token_usage after installing the compacted history: a local estimate, inputTokens=0.
+    {"inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0, "totalTokens": 12_000},
+    # The compaction request itself, priced on the pre-compaction history.
+    {"inputTokens": 88_000, "cachedInputTokens": 0, "outputTokens": 900, "reasoningOutputTokens": 0, "totalTokens": 88_900},
+    None,
+])
+def test_compact_only_turn_accounts_the_call_but_leaves_the_verdict_pending(reading):
+    agent, db, _ = _make_codex_agent(awaiting=True)
+    turn = SimpleNamespace(token_usage_last=reading, model_context_window=None)
+
+    _record_codex_app_server_usage(agent, turn, messages=[{"role": "user", "content": "hi"}], adjudicate=False)
+
+    assert agent.session_api_calls == 1
+    assert len(db.queued) == 1
+    assert agent.context_compressor.updates == []
+    assert agent.context_compressor.awaiting_real_usage_after_compression is True
+    assert getattr(agent, "_usage_anchor", None) is None
+
+    # The next real turn on the compacted thread adjudicates it.
+    real = SimpleNamespace(token_usage_last={"inputTokens": 20_000, "outputTokens": 50, "totalTokens": 20_050},
+                           model_context_window=None)
+    _record_codex_app_server_usage(agent, real)
+    assert agent.context_compressor.awaiting_real_usage_after_compression is False
+    assert agent.context_compressor.updates[-1]["prompt_tokens"] == 20_000

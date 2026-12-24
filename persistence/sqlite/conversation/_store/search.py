@@ -799,6 +799,11 @@ def _search_messages_impl(
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
         return []
+    # Only an inactive row can have left a session's live transcript. In-session search asks once per lineage
+    # segment, and each full-text query below visits every match in the store before the session filter applies.
+    if compacted_in_session is not None and holder._read_one(
+            "SELECT 1 FROM messages WHERE session_id = ? AND active = 0 LIMIT 1", (compacted_in_session,)) is None:
+        return []
     query = _sanitize_fts5_query(query)
     if not query:
         return []

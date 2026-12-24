@@ -21,7 +21,14 @@ from types import SimpleNamespace
 import pytest
 
 from tests.e2e.core.delivery._fake_platform import read_jsonl, wait_until
-from tests.e2e.core.delivery._progress_timeline import ProgressTimeline, Replay, ReplayBench, run_fixtures, timeline
+from tests.e2e.core.delivery._progress_timeline import (
+    OwnershipUnresolved,
+    ProgressTimeline,
+    Replay,
+    ReplayBench,
+    run_fixtures,
+    timeline,
+)
 
 pytestmark = pytest.mark.platforms("posix")  # POSIX process-group gateway harness
 
@@ -151,34 +158,125 @@ def test_a_turn_answered_twice_takes_its_latest_completion(tmp_path):
 
 
 def _journal_case(tmp_path, records, turns):
-    """A pure journal: ``turns`` = [(token, command, answer, inbound_t)], records = [(t, text)] posts."""
+    """A pure journal shaped like the real one.
+
+    ``turns`` = [(token, command, answer, inbound_t, run_t, out_t)]: the inbound op carries ``[in:<token>]``,
+    the fake model logs the turn's first request at ``run_t`` (its newest user message carries the token)
+    and its first output at ``out_t``. ``records`` = [(t, text)] or [(t, text, reply_to)] posts.
+    """
     (tmp_path / "platform.jsonl").write_text("".join(json.dumps(
-        {"kind": "post", "platform": "fk", "chat_id": "c", "message_id": f"p{i}", "t": t, "text": text}) + "\n"
-        for i, (t, text) in enumerate(records)))
-    ops = [{"op": "inbound", "platform": "fk", "chat_id": "c", "message_id": f"in-{tok}", "t": t0}
-           for tok, _, _, t0 in turns]
+        {"kind": "post", "platform": "fk", "chat_id": "c", "message_id": f"p{i}", "t": rec[0], "text": rec[1],
+         "reply_to": rec[2] if len(rec) > 2 else None}) + "\n"
+        for i, rec in enumerate(records)))
+    ops = [{"op": "inbound", "platform": "fk", "chat_id": "c", "message_id": f"in-{tok}", "t": t0,
+            "content": f"please check [in:{tok}]"} for tok, _, _, t0, _, _ in turns]
     gw = SimpleNamespace(spool=tmp_path, ops=lambda: ops)
-    llm = SimpleNamespace(requests=[])
-    replays = [Replay(tok, cmd, ans) for tok, cmd, ans, _ in turns]
-    return [timeline(gw, llm, r, fixture=r.token, platform="fk", chat_id="c", message_id=f"in-{r.token}",
-                     others=tuple(replays[:i])) for i, r in enumerate(replays)]
+    llm = SimpleNamespace(requests=[{"t": run, "done_t": out, "body": {"messages": [
+        {"role": "user", "content": f"please check [in:{tok}]"}]}} for tok, _, _, _, run, out in turns])
+    replays = [Replay(tok, cmd, ans) for tok, cmd, ans, *_ in turns]
+    return [timeline(gw, llm, r, fixture=r.token, platform="fk", chat_id="c", message_id=f"in-{r.token}")
+            for r in replays]
 
 
 @pytest.mark.parametrize(("first", "second"), [
     (("sleep 2", "ANSWER1 one is ready"), ("sleep 2", "ANSWER2 two is ready")),     # same command
     (("sleep 2", "ANSWER1 one is ready"), ("sleep 20", "ANSWER10 ten is ready")),  # prefixes of each other
+    (("sleep 2", "DONE result ready"), ("sleep 2", "DONE result ready")),          # the same whole answer (R3)
 ])
 @pytest.mark.parametrize("queued", [False, True])
 def test_each_turn_owns_its_own_tool_line_whatever_text_it_shares(tmp_path, first, second, queued):
-    # Turn A shows its tool line at 0.3 s and its answer at 2.4 s; B is received at 1.0 s (queued behind
-    # A) or 3.0 s (after it), shows its own tool line 0.3 s after A's answer, then its answer.
-    b_in = 1.0 if queued else 3.0
-    b_tool = (2.7 if queued else 3.3)
-    records = [(0.3, f"terminal: {first[0]}"), (2.4, first[1]), (b_tool, f"terminal: {second[0]}"), (b_tool + 2.1, second[1])]
-    a, b = _journal_case(tmp_path, records, [("a", first[0], first[1], 0.0), ("b", second[0], second[1], b_in)])
+    # Turn A runs at 0.05 s, shows its tool line at 0.3 s and its answer at 2.4 s; B is received at 1.0 s
+    # (queued behind A: its run starts at 2.5 s, after A's answer) or 3.0 s (after it: run at 3.05 s), shows
+    # its own tool line 0.2-0.25 s into its run, then its answer. A queued follow-up's answer is anchored
+    # to A's message, as the gateway anchors it.
+    b_in, b_run = (1.0, 2.5) if queued else (3.0, 3.05)
+    b_tool = 2.7 if queued else 3.3
+    records = [(0.3, f"terminal: {first[0]}"), (2.4, first[1], "in-a"), (b_tool, f"terminal: {second[0]}"),
+               (b_tool + 2.1, second[1], "in-a" if queued else "in-b")]
+    a, b = _journal_case(tmp_path, records, [("a", first[0], first[1], 0.0, 0.05, 0.06),
+                                             ("b", second[0], second[1], b_in, b_run, b_run + 0.01)])
     assert (a.evidence_ms, a.final_ms) == (300, 2400), a
     assert (b.evidence_ms, b.final_ms) == (round((b_tool - b_in) * 1000), round((b_tool + 2.1 - b_in) * 1000)), b
     assert b.boilerplate_before_evidence == 0, b
+
+
+def test_the_reviewers_identical_answer_witness_keeps_b_its_own_window(tmp_path):
+    # Astra r3 #2 verbatim: sequential A and B on one chat, distinct replay tokens, both "sleep 2" and the
+    # answer "DONE result ready"; B receipt -> B typing -> B tool post -> B final.
+    records = [(0.3, "terminal: sleep 2"), (2.4, "DONE result ready", "in-a"),
+               (3.3, "terminal: sleep 2"), (5.4, "DONE result ready", "in-b")]
+    turns = [("a", "sleep 2", "DONE result ready", 0.0, 0.05, 0.06), ("b", "sleep 2", "DONE result ready", 3.0, 3.05, 3.06)]
+    a, b = _journal_case(tmp_path, records, turns)
+    assert (a.evidence_ms, a.final_ms) == (300, 2400), a
+    assert (b.evidence_ms, b.final_ms, b.boilerplate_before_evidence) == (300, 2400, 0), b
+
+
+def test_a_receipt_notice_anchored_to_a_waiting_turn_is_that_turns_acknowledgement(tmp_path):
+    # B arrives while A works; the gateway answers B's receipt at once with a busy notice anchored to B.
+    # It is B's own acknowledgement (never A's boilerplate); B's tool line and answer come from B's run.
+    records = [(0.3, "terminal: sleep 2"), (1.1, "Queued: I'll answer after the current task", "in-b"),
+               (2.4, "DONE result ready", "in-a"), (2.7, "terminal: sleep 2"), (4.8, "DONE result ready", "in-a")]
+    a, b = _journal_case(tmp_path, records, [("a", "sleep 2", "DONE result ready", 0.0, 0.05, 0.06),
+                                             ("b", "sleep 2", "DONE result ready", 1.0, 2.5, 2.51)])
+    assert (a.evidence_ms, a.final_ms, a.boilerplate_before_evidence) == (300, 2400, 0), a
+    assert (b.ack_ms, b.ack_kind, b.boilerplate_before_evidence) == (100, "boilerplate", 1), b
+    assert (b.evidence_ms, b.final_ms) == (1700, 3800), b
+
+
+@pytest.mark.parametrize("at", [2.505, 2.51])
+def test_a_record_the_journals_cannot_attribute_is_refused_not_guessed(tmp_path, at):
+    # A record after B's run start (2.5 s) but not strictly after B's first model output (2.51 s) may be
+    # A's cancel-time progress flush or B's own: the timeline refuses rather than guess.
+    turns = [("a", "sleep 2", "DONE result ready", 0.0, 0.05, 0.06), ("b", "sleep 2", "DONE result ready", 2.45, 2.5, 2.51)]
+    records = [(0.3, "terminal: sleep 2"), (2.4, "DONE result ready", "in-a"), (at, "terminal: sleep 2"),
+               (2.7, "terminal: sleep 2"), (4.8, "DONE result ready", "in-b")]
+    with pytest.raises(OwnershipUnresolved, match="cannot be attributed"):
+        _journal_case(tmp_path, records, turns)
+
+
+@pytest.mark.parametrize(("at", "owner"), [(2.5, "a"), (2.52, "b")])
+def test_records_around_a_later_turns_run_start_resolve_by_its_boundaries(tmp_path, at, owner):
+    # Up to B's run start a record can only be A's (B has produced nothing yet); strictly after B's first
+    # model output it is B's.
+    turns = [("a", "sleep 2", "DONE result ready", 0.0, 0.05, 0.06), ("b", "sleep 2", "DONE result ready", 2.45, 2.5, 2.51)]
+    records = [(0.3, "terminal: sleep 2"), (2.4, "DONE result ready", "in-a"), (at, "terminal: sleep 2"),
+               (2.7, "terminal: sleep 2"), (4.8, "DONE result ready", "in-b")]
+    _, b = _journal_case(tmp_path, records, turns)
+    assert b.evidence_ms == round(((at if owner == "b" else 2.7) - 2.45) * 1000), b
+
+
+@pytest.mark.parametrize(("platform", "queue"), [("fk_tg", False), ("fk_ne", True)])
+def test_two_real_turns_sharing_command_and_whole_answer_each_keep_their_own_records(tmp_path, platform, queue):
+    # Astra r3 #2 through the real gateway: A then B on one chat, both "sleep 2" and "DONE result ready".
+    # fk_tg: B sent after A is idle (the reviewer's schedule). fk_ne queue mode: B queued behind A; its
+    # answer is anchored to A's message. Oracle from the inputs: B's first record naming the command and
+    # first record holding the answer after B's own first model request.
+    answer = "DONE result ready"
+    with ReplayBench(tmp_path, extra_config="  busy_input_mode: queue\n" if queue else "") as bench:
+        a = bench.send("a", platform, "c-same", sleep_s=2, answer=answer)
+        if queue:
+            wait_until(lambda: any(f"[in:{a.token}]" in json.dumps(r["body"]) for r in list(bench.llm.requests) if r["body"]),
+                       "A's first model request", proc=bench.gw.proc, log=bench.gw.log)
+        else:
+            bench.settle("a")
+        b = bench.send("b", platform, "c-same", sleep_s=2, answer=answer)
+        ta, tb = bench.settle("a", "b")
+        ops = bench.gw.ops()
+        journal = [r for r in read_jsonl(bench.gw.spool / "platform.jsonl") if r["kind"] in ("post", "edit")]
+        b_run = min(r["t"] for r in bench.llm.requests
+                    if r["body"] and f"[in:{b.token}]" in str([m for m in r["body"]["messages"] if m.get("role") == "user"][-1]))
+    t_b = next(o["t"] for o in ops if o["op"] == "inbound" and o.get("message_id") == "m-r2")
+    final_t = min(r["t"] for r in journal if r["t"] > b_run and answer in r.get("text", ""))
+    tool = [r["t"] for r in journal if r["t"] > b_run and "sleep 2" in r.get("text", "")]
+    posts = {r["message_id"]: r for r in journal if r["kind"] == "post"}
+    b_boilerplate = [p for p in posts.values() if b_run < p["t"] < final_t
+                     and "sleep 2" not in p["text"] and answer not in p["text"]]  # e.g. fk_ne's heartbeat
+    print("OBSERVED " + json.dumps({"a": ta.__dict__, "b": tb.__dict__, "b_boilerplate": [p["text"][:40] for p in b_boilerplate]}))
+    assert ta.final_ms is not None and tb.final_ms == round((final_t - t_b) * 1000), (tb, final_t - t_b)
+    assert tb.boilerplate_before_evidence == len(b_boilerplate if not tool else [p for p in b_boilerplate if p["t"] < tool[0]]), tb
+    assert tb.evidence_ms == round(((tool[0] if tool else final_t) - t_b) * 1000), tb
+    assert tb.ack_ms is not None and tb.ack_ms <= tb.evidence_ms, tb
+    assert tb.generation_ms is not None and tb.generation_ms <= tb.final_ms + 500, tb
 
 
 def test_consecutive_turns_with_the_same_command_time_their_own_tool_line(tmp_path):

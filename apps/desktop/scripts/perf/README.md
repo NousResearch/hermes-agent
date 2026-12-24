@@ -117,6 +117,12 @@ turn and reports, per fixture, durations only:
 Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's
 re-dial) and opt-in `stalled` (the re-dialled socket holds the turn's own answer frames `--hold-ms`; a
 sample whose hold never fired on that answer is rejected).
+A failed turn (deadline, missing completion, a log read) is rejected only after the app is idle again:
+it may settle for `--cleanup-ms` (default 90000); if it is still mid-turn, the scenario stops its own
+turn (the session the app's own `prompt.submit` for that turn's tag went to, only when that chat is in
+front and working) and waits `--stop-wait-ms` (default 30000). Anything else, or work still live after
+that, fails as `cleanup failed, the app is NOT idle: …`, naming the original failure (`lib/owned-turn.mjs`).
+An isolated instance's teardown then kills whatever Electron's quit guard still holds 5 s after SIGTERM.
 Spend-free against a `just desktop-rig` leg, whose fake model replays `[replay:tool-first]`:
 
 ```bash

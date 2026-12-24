@@ -234,6 +234,50 @@ function stopIsolatedGateway(home, mayHaveStarted) {
   spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true })
 }
 
+const TEARDOWN_GRACE_MS = 5000
+
+// Whether a child we spawned has exited, read without the event loop (a synchronous teardown cannot see
+// the 'exit' event): an unreaped child is a zombie, which counts as exited.
+function childExited(pid) {
+  if (process.platform === 'linux') {
+    try {
+      return readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^.*\) /s, '').startsWith('Z')
+    } catch {
+      return true
+    }
+  }
+
+  const state = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim()
+
+  return state === '' || state.startsWith('Z')
+}
+
+/** After SIGTERM: wait up to `graceMs` for `children` to exit, then SIGKILL the ones still running. */
+export function killSurvivors(children, graceMs = TEARDOWN_GRACE_MS) {
+  if (process.platform === 'win32') {
+    return // child.kill() already terminates the process there
+  }
+
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  const deadline = Date.now() + graceMs
+  let live = children.filter(child => child.pid && child.exitCode === null && child.signalCode === null)
+
+  while (live.length && Date.now() < deadline) {
+    Atomics.wait(pause, 0, 0, 100)
+    live = live.filter(child => !childExited(child.pid))
+  }
+
+  for (const child of live) {
+    console.warn(`[perf] pid ${child.pid} still running ${graceMs} ms after SIGTERM (quit guard: a chat still mid-turn?); killing it`)
+
+    try {
+      child.kill('SIGKILL')
+    } catch {
+      // already gone
+    }
+  }
+}
+
 // gateway/status.py's start-time fingerprint: /proc/<pid>/stat field 22 on
 // Linux, the process start in centiseconds elsewhere. 200 is its own drift
 // tolerance (2 s on either scale). Null when the process is gone.
@@ -347,6 +391,11 @@ export async function startIsolatedInstance({
         // already gone
       }
     }
+
+    // Electron's quit guard holds a SIGTERM while a chat is mid-turn (a scenario that could not hand the
+    // app back idle says so first). This instance is the harness's own: after a bounded grace, kill what
+    // is still there rather than leave it running.
+    killSurvivors(children)
 
     if (!electronShortcutPreexisted) {
       try {

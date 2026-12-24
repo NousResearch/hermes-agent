@@ -15,9 +15,24 @@ the scripted fake model. Every turn reports durations from the inbound message, 
                        is not read as a slow model.
 * ``delivery_stall_raw_ms`` - the same difference, signed, so a clock or log offset stays visible.
 
+Every platform record belongs to the turn that produced it, judged from the journals' own turn
+boundaries, never from text (two turns may share their command and their whole answer):
+
+* each turn is its inbound message (ops ``inbound``: message id, ``[in:<token>]`` content) and its agent
+  run: the first model request whose newest user message carries that token, and the first output that
+  request returned (``done_t``). A chat runs one agent turn at a time;
+* a post anchored (``reply_to``) to a turn that has not started its run is that turn's receipt
+  acknowledgement (a busy/queued notice); otherwise a post belongs to the turn whose run started last
+  before it. A queued follow-up's answer is anchored to the ORIGINAL message, so anchors alone cannot
+  say whose a record is;
+* a post landing after a later turn's run start but not strictly after that turn's first model output
+  cannot be attributed (the earlier turn's progress sender is only awaited after its slot is released)
+  and the timeline refuses to guess (``OwnershipUnresolved``); edits belong to their post.
+
 A follow-up queued behind an earlier turn on the same chat is timed from its own receipt, but the
-typing indicators and posts it is credited with start only once that earlier turn's answer is
-visible: typing carries no turn id, and until then it belongs to the turn still working.
+typing indicators it is credited with start only once the earlier turn's last record before the
+follow-up's own run is visible: typing carries no turn id, and until then it belongs to the turn still
+working.
 
 Evidence is classified positively from the replay script (``Replay.evidence``), so the rule cannot
 be gamed by a new kind of boilerplate: anything visible that lacks this turn's tool argument or
@@ -86,6 +101,65 @@ class ProgressTimeline:
     boilerplate_before_evidence: int
 
 
+class OwnershipUnresolved(RuntimeError):
+    """A record inside a turn's window that the journals cannot attribute to one turn."""
+
+
+@dataclass(frozen=True)
+class ChatTurn:
+    """One turn on a chat as the journals record it."""
+
+    message_id: str
+    t_in: float
+    run_t: Optional[float]  # first model request carrying this turn's [in:<token>] as the newest user message
+    out_t: Optional[float]  # earliest first output (done_t) among those requests
+
+
+_IN_TOKEN = re.compile(r"\[in:([^\]\s]+)\]")
+
+
+def _newest_user_token(request: dict) -> Optional[str]:
+    messages = (request.get("body") or {}).get("messages") or []
+    users = [m for m in messages if isinstance(m, dict) and m.get("role") == "user"]
+    found = _IN_TOKEN.search(str(users[-1].get("content") or "")) if users else None
+    return found.group(1) if found else None
+
+
+def chat_turns(ops: list[dict], requests: list[dict]) -> list[ChatTurn]:
+    """The chat's turns in receipt order, each with its agent run's first request and first output."""
+    by_token: dict[str, list[dict]] = {}
+    for r in requests:
+        token = _newest_user_token(r)
+        if token and "t" in r:
+            by_token.setdefault(token, []).append(r)
+    turns = []
+    for o in (o for o in ops if o["op"] == "inbound"):
+        found = _IN_TOKEN.search(str(o.get("content") or ""))
+        reqs = by_token.get(found.group(1), []) if found else []
+        outs = [r["done_t"] for r in reqs if r.get("done_t") is not None]
+        turns.append(ChatTurn(o["message_id"], o["t"], min((r["t"] for r in reqs), default=None), min(outs, default=None)))
+    return turns
+
+
+def record_owner(post: dict, turns: list[ChatTurn]) -> Optional[str]:
+    """The message id of the turn that produced ``post``, or None when the journals cannot tell."""
+    t, anchor = post["t"], post.get("reply_to")
+    for turn in turns:  # receipt acknowledgement, before the anchored turn's own run
+        if anchor == turn.message_id and turn.t_in < t and (turn.run_t is None or t < turn.run_t):
+            return turn.message_id
+    received = [turn for turn in turns if turn.t_in < t]
+    if len(received) <= 1:
+        return received[0].message_id if received else None
+    started = [turn for turn in received if turn.run_t is not None and turn.run_t < t]
+    if not started:
+        return None
+    latest = max(started, key=lambda turn: turn.run_t or 0.0)
+    if any(turn.run_t is not None and turn.run_t < (latest.run_t or 0.0) for turn in turns) and (
+            latest.out_t is None or t <= latest.out_t):
+        return None  # not strictly after the later turn's first output: an earlier turn's flush can land here
+    return latest.message_id
+
+
 class ReplayDirector:
     """Answers each main request from the replay owning the newest ``[in:<token>]`` user message."""
 
@@ -120,25 +194,33 @@ def _ms(t: Optional[float], t0: float) -> Optional[int]:
 
 
 def timeline(gw: GatewayProcess, llm: FakeLLMServer, replay: Replay, *, fixture: str, platform: str,
-             chat_id: str, message_id: str, others: tuple[Replay, ...] = ()) -> ProgressTimeline:
+             chat_id: str, message_id: str) -> ProgressTimeline:
     """Build the content-free timeline of one finished turn from the platform's own journals.
 
-    ``others`` are the replays sent earlier on this chat: whatever they show after this turn's receipt,
-    up to the last of their answers, is theirs.
+    Every other turn on the chat is read from the same journals (``chat_turns``); a record is this turn's
+    only if ``record_owner`` says so. Raises ``OwnershipUnresolved`` rather than guess.
     """
     ops = [o for o in gw.ops() if o.get("platform") == platform and o.get("chat_id") == chat_id]
     inbound = next(o for o in ops if o["op"] == "inbound" and o.get("message_id") == message_id)
     t0 = inbound["t"]
+    turns = chat_turns(ops, list(llm.requests))
+    me = next(turn for turn in turns if turn.message_id == message_id)
     journal = read_jsonl(gw.spool / "platform.jsonl")
-    mine = {r["message_id"] for r in journal
-            if r["kind"] == "post" and r["platform"] == platform and r["chat_id"] == chat_id}
-    visible = [r for r in journal if r["kind"] in ("post", "edit") and r["message_id"] in mine and r["t"] >= t0]
-    # Ownership by order, never by shared text (turns repeat commands): what an earlier turn shows
-    # after this receipt ends with that turn's answer; everything after the last such answer is this
-    # turn's. Until then, typing on this chat is the earlier turn's, not this one's.
-    prior = [i for i, r in enumerate(visible) if any(o.answer in r["text"] for o in others)]
-    own_from = visible[prior[-1]]["t"] if prior else t0
-    visible = [r for r in visible[prior[-1] + 1 if prior else 0:] if not any(o.answer in r["text"] for o in others)]
+    posts = {r["message_id"]: r for r in journal
+             if r["kind"] == "post" and r["platform"] == platform and r["chat_id"] == chat_id}
+    owner = {mid: record_owner(post, turns) for mid, post in posts.items()}  # an edit is its post's
+    shown = [r for r in journal if r["kind"] in ("post", "edit") and r["message_id"] in posts and r["t"] >= t0]
+    visible = [r for r in shown if owner[r["message_id"]] == message_id]
+    final_t = next((r["t"] for r in visible if replay.answer in r["text"]), None)
+    unresolved = [r for r in shown if owner[r["message_id"]] is None and (final_t is None or r["t"] <= final_t)]
+    if unresolved:
+        raise OwnershipUnresolved(f"{fixture}: {len(unresolved)} record(s) in this turn's window cannot be attributed "
+                                  f"to one turn (first at t={unresolved[0]['t']:.3f}, message {unresolved[0]['message_id']})")
+    # Typing carries no turn id: until the last record an earlier turn shows before this turn's own run,
+    # typing on this chat is the earlier turn's.
+    earlier = {turn.message_id for turn in turns if turn.t_in < t0}
+    own_from = max([t0] + [r["t"] for r in shown if owner[r["message_id"]] in earlier
+                           and (me.run_t is None or r["t"] < me.run_t)])
     typing = next((o["t"] for o in ops if o["op"] == "typing" and o["t"] >= own_from), None)
 
     evidence_t = next((r["t"] for r in visible if any(_holds(r["text"], e) for e in replay.evidence)), None)
@@ -149,7 +231,6 @@ def timeline(gw: GatewayProcess, llm: FakeLLMServer, replay: Replay, *, fixture:
 
     done = [r["done_t"] for r in llm.requests if r.get("replay_token") == replay.token and "done_t" in r]
     generation_t = max(done) if done else None
-    final_t = next((r["t"] for r in visible if replay.answer in r["text"]), None)
     raw = None if (final_t is None or generation_t is None) else _ms(final_t, generation_t)
     return ProgressTimeline(fixture, platform, _ms(ack_t, t0), ack_kind, _ms(evidence_t, t0),
                             _ms(generation_t, t0), _ms(final_t, t0), None if raw is None else max(0, raw), raw,
@@ -190,16 +271,18 @@ class ReplayBench:
         self.llm.stop()
 
     def send(self, fixture: str, platform: str, chat_id: str, *, sleep_s: float = 2.0,
-             fault: Optional[dict[str, Any]] = None) -> Replay:
-        """Arm a replay and inject its message without waiting for the answer."""
+             fault: Optional[dict[str, Any]] = None, answer: Optional[str] = None) -> Replay:
+        """Arm a replay and inject its message without waiting for the answer.
+
+        ``answer`` replaces the numbered default (turns may share their whole answer)."""
         gw = self.gw
         assert gw is not None
         self._n += 1
         token = f"r{self._n}"
-        replay = Replay(token, f"sleep {sleep_s:g}", f"ANSWER{self._n} the scripted result is ready")
+        replay = Replay(token, f"sleep {sleep_s:g}", answer or f"ANSWER{self._n} the scripted result is ready")
         self.director.arm(replay)
         if fault:
-            gw.fault(platform=platform, contains=f"ANSWER{self._n}", **fault)
+            gw.fault(platform=platform, contains=replay.answer.split()[0], **fault)
         message_id = f"m-{token}"
         self.turns[fixture] = (replay, platform, chat_id, message_id)
         gw.inject(platform, f"please check [in:{token}]", message_id, chat_id)
@@ -226,11 +309,8 @@ class ReplayBench:
         """The fixture's timeline rebuilt from the journals as they are now (after later work)."""
         assert self.gw is not None
         replay, platform, chat_id, message_id = self.turns[fixture]
-        order = list(self.turns)
-        others = tuple(r for f, (r, _, c, _) in self.turns.items()
-                       if c == chat_id and order.index(f) < order.index(fixture))  # sent earlier on this chat
         return timeline(self.gw, self.llm, replay, fixture=fixture, platform=platform, chat_id=chat_id,
-                        message_id=message_id, others=others)
+                        message_id=message_id)
 
     def reconnect(self, platform: str) -> None:
         gw = self.gw

@@ -46,8 +46,9 @@ from agent.conversation_compression_scaffolding import (
     strip_stale_todo_snapshot_from_merge_prefix,
 )
 from agent.conversation_compression_telemetry import (
-    _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
-    _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
+    _ATTEMPT_TELEMETRY_FIELDS, _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry,
+    _emit_bypassed_attempt_telemetry, _emit_compression_attempt_telemetry, _hold_across_memory_flush,
+    _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
 from agent.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
@@ -3417,23 +3418,6 @@ class _CommitOutcome:
     rolled_back: bool = False  # nothing was stored: the caller restores the prompt and tools
 
 
-_ATTEMPT_TELEMETRY_FIELDS = (
-    "_last_compression_telemetry", "_active_compression_telemetry", "_compression_telemetry_seed",
-)
-
-
-@contextlib.contextmanager
-def _hold_attempt_telemetry(compressor: Any):
-    """Restore the live attempt's telemetry after a call that may reset it (the memory flush)."""
-    held = tuple(getattr(compressor, name, None) for name in _ATTEMPT_TELEMETRY_FIELDS)
-    try:
-        yield
-    finally:
-        for name, value in zip(_ATTEMPT_TELEMETRY_FIELDS, held):
-            with contextlib.suppress(Exception):
-                setattr(compressor, name, value)
-
-
 def _commit_compaction(
     agent: Any, messages: list, compressed: list, *, in_place: bool, lease: _CompressionLease,
     new_system_prompt: str, tail_tagged_ids: set[int], compressed_user_turn_outcome: str,
@@ -3457,8 +3441,8 @@ def _commit_compaction(
             original_messages = messages_before_compression if messages_before_compression is not None else messages
             # Publish memory only after every refusal gate, from the immutable pre-compression snapshot.
             # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
-            # still needs (#118580), so hold it across the call.
-            with _hold_attempt_telemetry(agent.context_compressor):
+            # still needs (#118580) and the rapid-refill strikes (#175334), so hold them across the call.
+            with _hold_across_memory_flush(agent.context_compressor):
                 agent.commit_memory_session(RetainedTail.memory_input(original_messages, verbatim_tail))
             from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail

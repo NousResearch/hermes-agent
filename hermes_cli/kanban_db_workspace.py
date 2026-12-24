@@ -18,6 +18,7 @@ from typing import Optional
 from typing import TYPE_CHECKING
 import contextlib
 
+from hermes_cli._wsl_workspace_git import check_worktree_domain, run_wsl_git, wsl_path
 from hermes_cli.worktree_ops import release_lsp_clients
 from utils.git import run_git
 
@@ -37,7 +38,19 @@ def _path_key(path: Path | str | None) -> str:
     repo root as "not a repo" purely on Unicode form, so every path identity
     check here goes through this key.
     """
-    return unicodedata.normalize("NFC", str(path)) if path is not None else ""
+    if path is None:
+        return ""
+    if wsl := wsl_path(path):
+        # The UNC names alias each other; Linux filenames remain case- and form-sensitive.
+        return f"//wsl.localhost/{wsl.distro_key}{wsl.posix}"
+    return unicodedata.normalize("NFC", str(path))
+
+
+def _resolved_workspace_key(path: Path | str) -> str:
+    # Reject malformed WSL shares before filesystem I/O, but follow symlinks
+    # for cleanup so a different spelling of a live workspace still protects it.
+    wsl_path(path)
+    return _path_key(Path(path).expanduser().resolve(strict=False))
 
 # Statuses after which a task no longer needs a workspace: a child stops
 # needing its parent's handoff artifacts, and a sharer stops holding a dir.
@@ -59,6 +72,8 @@ def _git(repo_root: Path, *args: str, timeout: int) -> subprocess.CompletedProce
     :func:`noninteractive_repo_git_env` (GHSA-7x36-8jrh-v4pw): the dispatcher runs ``worktree add``
     unattended, which executes the repo's hooks, ``core.fsmonitor`` and smudge filters.
     """
+    if wsl := wsl_path(repo_root):
+        return run_wsl_git(wsl, args, timeout=timeout)
     from hermes_cli._subprocess_compat import FILTER_DISCOVERY_FAILED, workspace_git
     guarded = workspace_git(repo_root, worktree_add=args[:2] == ("worktree", "add"))
     if guarded is None:
@@ -109,8 +124,8 @@ def _conn_uses_path(
         if not other or other in checked:
             continue
         try:
-            other_key = _path_key(Path(other).expanduser().resolve(strict=False))
-        except OSError:
+            other_key = _resolved_workspace_key(other)
+        except (OSError, ValueError):
             continue
         # Recursive cleanup also removes a live task's directory below this one.
         # Use path components so a sibling such as work-2 does not pin work.
@@ -180,8 +195,8 @@ def _workspace_in_use_by_other(
     sibling DB is not reported as a live sharer.
     """
     try:
-        key = _path_key(Path(path).expanduser().resolve(strict=False))
-    except OSError as exc:
+        key = _resolved_workspace_key(path)
+    except (OSError, ValueError) as exc:
         _kb._log.warning("Cannot resolve workspace %s for task %s: %s", path, task_id, exc)
         return "unknown"
     if not key:
@@ -630,11 +645,26 @@ def _maybe_emit_scratch_tip(
 # Workspace resolution
 # ---------------------------------------------------------------------------
 
+def _git_out(path: Path, *args: str) -> Optional[str]:
+    if wsl := wsl_path(path):
+        result = run_wsl_git(wsl, args, timeout=30)
+        return (result.stdout.removesuffix("\n") or None) if result.returncode == 0 else None
+    return _kb._git_out(path, *args)
+
+
+def _git_reported_path(path: Path, reported: str) -> Path:
+    if wsl := wsl_path(path):
+        return Path(wsl.unc(reported))
+    return Path(reported).expanduser().resolve(strict=False)
+
+
 def _git_toplevel(path: Path) -> Optional[Path]:
     """Return the git toplevel containing ``path``, or ``None`` if not in a repo."""
-    out = _kb._git_out(path, "rev-parse", "--show-toplevel")
+    out = _git_out(path, "rev-parse", "--show-toplevel")
     if out is None:
         return None
+    if wsl_path(path):
+        return _git_reported_path(path, out)
     try:
         return Path(out).expanduser().resolve()
     except Exception:
@@ -650,8 +680,8 @@ def _git_branch_exists(repo_root: Path, branch_name: str) -> bool:
 
 
 def _git_abs_path(path: Path, flag: str) -> Optional[Path]:
-    out = _kb._git_out(path, "rev-parse", "--path-format=absolute", flag)
-    return Path(out).expanduser().resolve(strict=False) if out else None
+    out = _git_out(path, "rev-parse", "--path-format=absolute", flag)
+    return _git_reported_path(path, out) if out else None
 
 
 def _git_common_dir(path: Path) -> Optional[Path]:
@@ -659,7 +689,7 @@ def _git_common_dir(path: Path) -> Optional[Path]:
 
 
 def _git_current_branch(path: Path) -> Optional[str]:
-    return _kb._git_out(path, "branch", "--show-current")
+    return _git_out(path, "branch", "--show-current")
 
 
 def _is_linked_worktree_checkout(path: Path) -> bool:
@@ -667,9 +697,12 @@ def _is_linked_worktree_checkout(path: Path) -> bool:
 
     One ``rev-parse`` call answers both directories.
     """
-    out = _kb._git_out(
-        path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"
-    )
+    out = _git_out(path, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    if wsl_path(path):
+        lines = out.split("\n") if out else []
+        return len(lines) == 2 and (
+            _path_key(_git_reported_path(path, lines[0])) != _path_key(_git_reported_path(path, lines[1]))
+        )
     lines = out.splitlines() if out else []
     return len(lines) == 2 and (
         Path(lines[0]).resolve(strict=False) != Path(lines[1]).resolve(strict=False)
@@ -684,6 +717,7 @@ def _nearest_existing_path(path: Path) -> Path:
 
 
 def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
+    # Explicit WSL worktree resolution has already selected and probed the distro.
     current = _nearest_existing_path(path).resolve(strict=False)
     while True:
         repo_root = _git_toplevel(current)
@@ -697,6 +731,7 @@ def _repo_root_for_worktree_target(path: Path) -> Optional[Path]:
 def _ensure_git_worktree(repo_root: Path, target: Path, branch_name: str) -> None:
     """Materialize ``target`` as a linked git worktree under ``repo_root``."""
     target = target.expanduser()
+    check_worktree_domain(wsl_path(repo_root), wsl_path(target))
     repo_common = _git_common_dir(repo_root)
     if target.exists() and repo_common is not None and _path_key(_git_common_dir(target)) == _path_key(repo_common):
         return
@@ -751,12 +786,18 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
             )
         return _anchored_worktree(repo_root, task.id, branch_name)
 
+    # Parse the raw UNC spelling before Windows can reinterpret an incomplete share.
+    requested_wsl = wsl_path(task.workspace_path)
     requested = Path(task.workspace_path).expanduser()
     if not requested.is_absolute():
         raise ValueError(
             f"task {task.id} has non-absolute worktree path "
             f"{task.workspace_path!r}; use an absolute path"
         )
+    # Both exists() and resolve() can hit the UNC provider. Let the native
+    # launcher diagnose an unregistered distro before touching the share.
+    requested_wsl = requested_wsl or wsl_path(requested)
+    repo_root = _git_toplevel(requested) if requested_wsl else None
     requested_resolved = requested.resolve(strict=False)
 
     if requested.exists() and _is_linked_worktree_checkout(requested):
@@ -771,6 +812,8 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         fallback_root = _repo_root_for_worktree_target(requested.parent)
         if fallback_root is not None:
             fallback = fallback_root / ".worktrees" / task.id
+            # The root came from routed Git; resolve symlinks to avoid treating
+            # another spelling of the occupied checkout as a free fallback.
             if _path_key(fallback.resolve(strict=False)) != _path_key(requested_resolved):
                 _ensure_git_worktree(fallback_root, fallback, branch_name)
                 return fallback.resolve(strict=False), branch_name
@@ -778,7 +821,8 @@ def _resolve_worktree_workspace(task: Task, *, board: Optional[str] = None) -> t
         # own canonical worktree): keep the legacy reuse rather than fail dispatch.
         return requested_resolved, actual_branch or branch_name
 
-    repo_root = _git_toplevel(requested)
+    if not requested_wsl:
+        repo_root = _git_toplevel(requested)
     if repo_root is not None and _path_key(requested_resolved) == _path_key(repo_root):
         return _anchored_worktree(repo_root, task.id, branch_name)
 

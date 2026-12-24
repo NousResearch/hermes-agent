@@ -319,6 +319,11 @@ class TestSkillManageBatch(unittest.TestCase):
         for gone in ("", "- The api service has no smoke tests; open its health page."):
             r, text = run(gone, dict(later))
             self.assertEqual((r["success"], r.get("failed_index"), text), (False, 1, start), r)
+        # An untouched lesson between two replacements is not part of either replacement.
+        repeated = start + lesson + "\n"
+        path.write_text(repeated, encoding="utf-8")
+        r = self._call("probe", [{**later, "new_string": "- Use CI.", "replace_all": True}, dict(later)])
+        self.assertEqual((r["success"], r.get("failed_index"), path.read_text(encoding="utf-8")), (False, 1, repeated), r)
         # The batch's own reworded line, and a typo that never was the replaced text, still match.
         tweaked = lesson.replace("30", "45")
         r, text = run(tweaked, dict(later), start=start.replace(sibling, "- Stop."))

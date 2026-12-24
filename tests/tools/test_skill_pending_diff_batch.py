@@ -150,6 +150,21 @@ class TestSkillPendingDiffBatch(unittest.TestCase):
         ]}}
         self.assertIn("patch would fail: old_string is text", self.wa.skill_pending_diff(record))
 
+    def test_batch_preview_follows_a_transferred_display_name(self):
+        lesson = "- Run the smoke tests with a 30 second timeout on the api service."
+        sibling = "- Run the smoke tests with a 90 second timeout on the web service."
+        for name, display in (("alpha", "oldalias"), ("beta", "beta")):
+            folder = os.path.join(self.home, "skills", name)
+            os.makedirs(folder)
+            with open(os.path.join(folder, "SKILL.md"), "w", encoding="utf-8") as f:
+                f.write(SK.format(n=display) + f"{lesson}\n{sibling}\n")
+        ops = [{"action": "patch", "name": name, "old_string": old, "new_string": new} for name, old, new in (
+            ("alpha", lesson, "- Use CI."), ("alpha", "name: oldalias", "name: freshalias"),
+            ("beta", "name: beta", "name: oldalias"), ("oldalias", lesson, "- Run locally."))]
+        preview = self.wa.skill_pending_diff({"payload": {"action": "batch", "operations": ops}})
+        self.assertNotIn("patch would fail", preview)
+        self.assertIn("+- Run locally.", preview)
+
     def test_batch_preview_flags_failed_patch_without_folding(self):
         """In a batch, a failed patch op renders the failure and the NEXT op's base stays at
         the pre-patch staged content — approve aborts the batch at the failed op, so nothing

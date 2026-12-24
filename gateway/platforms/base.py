@@ -22,7 +22,7 @@ from contextvars import ContextVar
 from hermes_dir_acl import make_user_dir, unusable_dir_remedy
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
-from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.platforms.base_media_flags import image_batch_outcome, pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -2779,7 +2779,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         local files via ``send_image_file``); override to bundle natively (Signal). Returns success when at
         least one image was delivered (a ``link_fallback`` text is not one, #160210) — the outcome the turn-level
         delivery tracker records; every override must return it, or a media-only turn reports FAILURE (#106153)."""
-        delivered = shown = False  # shown: a link or notice reached the chat, so a failed batch says link_fallback
+        results: list[SendResult] = []
         for image_url, alt_text in images:
             if human_delay > 0:
                 await asyncio.sleep(human_delay)
@@ -2794,16 +2794,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 else:
                     sender, url_kw = self.send_image, {"image_url": image_url}
                 img_result = await sender(chat_id=chat_id, **url_kw, caption=alt_text or None, metadata=metadata)
-                shown = shown or img_result.success or bool(isinstance(r := img_result.raw_response, dict) and r.get("failure_notice_sent"))
+                results.append(img_result)
                 if not img_result.success:
                     logger.error("[%s] Failed to send image: %s", self.name, img_result.error)
-                else:
-                    delivered = delivered or not img_result.link_fallback
             except Exception as img_err:
                 logger.error("[%s] Error sending image: %s", self.name, img_err, exc_info=True)
         if not images:
             return SendResult(success=False, error="no images to send")
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send", link_fallback=shown and not delivered)
+        return SendResult(**image_batch_outcome(results))
 
     async def send_image(
         self, chat_id: str, image_url: str, caption: Optional[str] = None,

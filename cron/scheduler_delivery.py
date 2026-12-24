@@ -13,7 +13,7 @@ import contextlib
 import logging
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, List, Optional
 
@@ -1446,41 +1446,11 @@ def _live_send_text(
     return True, False, delivered_message_id
 
 
-def _resolve_named_dm_topic(t: _TargetDelivery, topic_name: str, metadata: dict, delivery_errors: list,
-                            n_media: int, *, refresh: bool) -> bool:
-    """Resolve a named DM topic to its thread id through the router's resolver (cached by the
-    adapter, so after a text send this is the id that send used), writing it to ``t.thread_id``
-    (mirroring/seeding key on the numeric id) and ``metadata``. False = media dropped, never General."""
-    from agent.async_utils import safe_schedule_threadsafe
-    from gateway.delivery import _ensure_named_dm_topic
-    future = safe_schedule_threadsafe(
-        _ensure_named_dm_topic(t.runtime_adapter, str(t.chat_id), topic_name, refresh=refresh), t.loop)
-    try:
-        if future is None:
-            raise RuntimeError("gateway loop unavailable")
-        t.thread_id = future.result(timeout=30)
-    except Exception as e:  # any resolver/adapter failure drops the media for this target
-        logger.warning("Job '%s': named DM topic %r unresolved", t.job["id"], topic_name, exc_info=True)
-        if n_media:
-            delivery_errors.append(f"{n_media} media attachment(s) not delivered to {t.where}: {e}")
-        return False
-    metadata.update(thread_id=t.thread_id, telegram_dm_topic_created_for_send=True)
-    return True
-
-
 def _live_send_media(
     t: _TargetDelivery, media_metadata: dict, media_files: list, delivery_errors: list,
     unverified_targets: list, topic_name: Optional[str] = None) -> None:
     """Send extracted media as native attachments with the same routing as the text send."""
-    routed_media_metadata = dict(media_metadata or {})
-    if t.is_relay:
-        routed_media_metadata["_relay_logical_platform"] = t.platform.value
-        logical_home = t.config.get_home_channel(t.platform)
-        if logical_home is not None and logical_home.chat_id == t.chat_id:
-            if logical_home.user_id:
-                routed_media_metadata["user_id"] = logical_home.user_id
-            if logical_home.scope_id:
-                routed_media_metadata["scope_id"] = logical_home.scope_id
+    routed_media_metadata = _attachment_metadata(t, media_metadata)
     _media_errors = _send_media_via_adapter(
         t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
         platform=t.platform, force_document=t.force_document,
@@ -1551,7 +1521,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
 @mask_session_context()
 def _deliver_via_live_adapter(
     t: _TargetDelivery, cleaned_text: str, media_files: list, *, target_errors: list,
-    delivery_errors: list, unverified_targets: list,
+    delivery_errors: list, unverified_targets: list, image_urls: Sequence[tuple[str, str]] = (),
 ) -> bool:
     """Deliver one target via the live gateway adapter; True once delivered. ``target_errors`` =
     this lane's soft failures (surfaced only if standalone also fails); ``delivery_errors`` =
@@ -1564,7 +1534,7 @@ def _deliver_via_live_adapter(
         # the same platform routing as live messages (Telegram's three-mode topic routing).
         text_to_send = cleaned_text.strip()
         adapter_ok, timed_out, delivered_message_id = True, False, None
-        if not text_to_send and not media_files:
+        if not text_to_send and not media_files and not image_urls:
             # Fail closed so the run reports the empty payload.
             _note_target_error(
                 job, f"live adapter send skipped (empty text and no media) for {t.where}",
@@ -1580,16 +1550,23 @@ def _deliver_via_live_adapter(
         # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
         # contended loop would also stall each media send for 30s (#38922): assume the text
         # landed, skip attachments and record the loss.
+        skip_images = "live adapter confirmation timed out" if timed_out else None
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
-            adapter_ok = _resolve_named_dm_topic(
-                t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
+            if not _resolve_named_dm_topic(
+                    t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False):
+                adapter_ok, skip_images = bool(text_to_send), "named DM topic unresolved"
+                target_errors.append(f"named DM topic unresolved for {t.where}")
         if adapter_ok and not timed_out and media_files:
             _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
         elif timed_out and media_files:
             _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
                                "(live adapter confirmation timed out)", delivery_errors)
+        images_landed = adapter_ok and bool(image_urls) and _deliver_image_urls(
+            t, media_metadata, image_urls, delivery_errors, unverified_targets, skip_reason=skip_images)
 
-        if adapter_ok:
+        # Only an image-only payload takes its status from the images: once text or media went out
+        # here, a failed image must not trigger a standalone resend of them.
+        if adapter_ok and (text_to_send or media_files or images_landed):
             logger.info(
                 # Log WHERE it went: a wrong-lane ghost delivery looks like a real one without it (#77763).
                 "Job '%s': delivered to %s:%s via live adapter thread=%s message_id=%s",
@@ -1897,6 +1874,10 @@ def _deliver_result(
         "see gateway.strict / media_delivery_allow_dirs in config.yaml"
     ] if _policy_dropped > 0 else []
 
+    # The live lane sends markdown images as native photos, like the chat path; the standalone lane
+    # keeps the markdown in its text.
+    image_urls, live_content = BasePlatformAdapter.extract_images(cleaned_delivery_content)
+
     # Resolve the mirror gate ONCE (default off): successful deliveries are appended to the target
     # chat's session transcript. Mirror the CLEAN, unwrapped output (not the header/footer).
     try:
@@ -1971,8 +1952,8 @@ def _deliver_result(
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
         delivered = t.live_adapter_ready and _deliver_via_live_adapter(
-            t, cleaned_delivery_content, media_files, target_errors=target_errors,
-            delivery_errors=delivery_errors, unverified_targets=unverified_targets)
+            t, live_content, media_files, target_errors=target_errors,
+            delivery_errors=delivery_errors, unverified_targets=unverified_targets, image_urls=image_urls)
         reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
@@ -1992,7 +1973,8 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
+from cron.scheduler_delivery_media import (
+    _attachment_metadata, _deliver_image_urls, _resolve_named_dm_topic, _send_media_via_adapter)
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (

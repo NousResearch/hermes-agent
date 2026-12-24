@@ -730,7 +730,12 @@ class CLIChatTurnMixin:
         except Exception:
             pass
         abandoned = getattr(self, "_abandoned_turn", None)
-        self._flush_stream(**({"blocking": False} if abandoned is not None and abandoned.turn is turn else {}))
+        if abandoned is not None and abandoned.turn is turn:
+            # Sealed before this flush: a delta the worker delivers after it has no box to land in.
+            self._seal_stream_writer(abandoned.thread)  # ty: ignore[missing-attribute]
+            self._flush_stream(blocking=False)  # ty: ignore[missing-attribute]
+        else:
+            self._flush_stream()  # ty: ignore[missing-attribute]
         if turn.use_streaming_tts and turn.text_queue is not None:
             turn.text_queue.put(None)  # end-of-text sentinel
             if turn.tts_thread is not None:

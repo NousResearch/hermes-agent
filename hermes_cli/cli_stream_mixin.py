@@ -13,6 +13,7 @@ import shutil
 import textwrap
 import threading
 import time
+import weakref
 
 from contextlib import contextmanager
 from io import StringIO
@@ -379,6 +380,11 @@ class CLIStreamMixin:
         self._turn_stream.write(value)
 
     def _stream_delta(self, text) -> None:
+        """The agent's ``stream_delta_callback``: a worker the CLI already settled and sealed paints nothing."""
+        if not self._stream_writer_sealed():
+            self._stream_delta_text(text)
+
+    def _stream_delta_text(self, text) -> None:
         """Line-buffered streaming callback for real-time token rendering.
 
         Emits complete lines via _cprint (reliable under prompt_toolkit's patch_stdout);
@@ -449,19 +455,19 @@ class CLIStreamMixin:
                 idx = prefilt_lower.find(tag.lower())
                 if idx != -1:
                     self._in_reasoning_block = False
-                    if self.show_reasoning:
+                    if self.show_reasoning:  # ty: ignore[missing-attribute]
                         inner = self._stream_prefilt[:idx]
                         if inner:
                             self._stream_reasoning_delta(inner)
                     after = self._stream_prefilt[idx + len(tag):]
                     self._stream_prefilt = ""
                     if after:  # re-filter: the remainder could contain another open tag
-                        self._stream_delta(after)
+                        self._stream_delta_text(after)
                     return
             # Stream reasoning live when show_reasoning is on; keep only a possible partial
             # close-tag tail.
             if len(self._stream_prefilt) > _MAX_CLOSE_TAG_LEN:
-                if self.show_reasoning:
+                if self.show_reasoning:  # ty: ignore[missing-attribute]
                     self._stream_reasoning_delta(self._stream_prefilt[:-_MAX_CLOSE_TAG_LEN])
                 self._stream_prefilt = self._stream_prefilt[-_MAX_CLOSE_TAG_LEN:]
             return
@@ -612,6 +618,8 @@ class CLIStreamMixin:
 
     def _flush_stream(self, *, blocking: bool = True) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
+        if self._stream_writer_sealed():
+            return
         lock = self.__dict__.setdefault("_stream_flush_lock", threading.Lock())
         if not lock.acquire(blocking=blocking):
             return
@@ -652,6 +660,15 @@ class CLIStreamMixin:
             self._release_held_status_lines()
         finally:
             lock.release()
+
+    def _seal_stream_writer(self, thread: threading.Thread) -> None:
+        """The CLI settled the interrupted turn *thread* runs and closed its box: whatever that worker
+        streams or flushes later belongs to no box on screen, this turn's or a later one's."""
+        self.__dict__.setdefault("_sealed_stream_writers", weakref.WeakSet()).add(thread)
+
+    def _stream_writer_sealed(self) -> bool:
+        sealed = self.__dict__.get("_sealed_stream_writers")
+        return bool(sealed) and threading.current_thread() in sealed
 
     def _reply_before_card(self, unstreamed: str) -> None:
         """A job card is about to open under this turn's reply, or a streamed reply's ``message.complete``

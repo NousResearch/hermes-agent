@@ -1,27 +1,23 @@
-import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import type { ConnectionOperationTarget, ConnectionRequestPayload } from '@hermes/shared'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { atom } from 'nanostores'
+import type { ConnectionOperationTarget } from '@hermes/shared'
+import { act, cleanup, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
-import { CatalogInstallTool } from '@/components/assistant-ui/catalog-install-tool'
-import { I18nProvider, resolveTranslations } from '@/i18n'
+import {
+  answers,
+  move,
+  renderCard,
+  resetCards,
+  SESSION_ID,
+  show
+} from '@/components/assistant-ui/cards/connect-card-harness'
+import { resolveTranslations } from '@/i18n'
 import {
   noteChatPluginCardDeclined,
   noteChatPluginCardInstallClicked,
   noteChatPluginCardOffered
 } from '@/store/chat-plugin-card-metrics'
-import {
-  $connectionRequests,
-  applyOperationStatus,
-  normalizeConnectionRequest,
-  setConnectionRequest
-} from '@/store/connection-request'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
-import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { $profiles } from '@/store/profile'
-import { setSessionOwnerHint } from '@/store/session'
 
 vi.mock('@/store/chat-plugin-card-metrics', () => ({
   noteChatPluginCardDeclined: vi.fn(),
@@ -32,7 +28,6 @@ vi.mock('@/store/chat-plugin-card-metrics', () => ({
 // The wording the active shell renders (the redesign by default).
 const en = resolveTranslations('en')
 
-const SESSION_ID = 'session-1'
 const SHA = '5023f3a4ea5023f3a4ea5023f3a4ea5023f3a4ea'
 
 const NVIDIA_APP: ConnectionOperationTarget = {
@@ -62,86 +57,13 @@ const OBSIDIAN: ConnectionOperationTarget = {
   tier: 'community'
 }
 
-const PAYLOAD: ConnectionRequestPayload = {
-  deadline_at: 1_800_000_000,
-  op_id: 'operation-1',
-  seq: 1,
-  targets: [NVIDIA_APP, OBSIDIAN],
-  timeout_seconds: 600,
-  tool_call_id: 'catalog-call-1'
+function openCard(targets: ConnectionOperationTarget[] = [NVIDIA_APP, OBSIDIAN]) {
+  show({ targets })
+
+  return renderCard(card => <div data-testid="catalog">{card}</div>)
 }
 
-const ARGS = {
-  action: 'install',
-  items: [
-    { id: 'nvidia-app', kind: 'plugin' },
-    { id: 'obsidian-notes', kind: 'skill' }
-  ]
-}
-
-const PROPS: ToolCallMessagePartProps = {
-  addResult: vi.fn(),
-  args: ARGS,
-  argsText: JSON.stringify(ARGS),
-  isError: false,
-  respondToApproval: vi.fn(),
-  resume: vi.fn(),
-  status: { type: 'running' },
-  toolCallId: 'catalog-call-1',
-  toolName: 'manage_catalog',
-  type: 'tool-call'
-}
-
-function view(sessionId: string): SessionView {
-  return {
-    $awaitingResponse: atom(false),
-    $busy: atom(false),
-    $cwd: atom(''),
-    $fast: atom(false),
-    $lastVisibleIsUser: atom(false),
-    $messages: atom([]),
-    $messagesEmpty: atom(false),
-    $model: atom(''),
-    $provider: atom(''),
-    $reasoningEffort: atom(''),
-    $reasoningEffortPending: atom(false),
-    $reasoningEffortWire: atom(''),
-    $runtimeId: atom(sessionId),
-    $storedId: atom(sessionId),
-    $transcriptStoredId: atom(sessionId),
-    $turnStartedAt: atom(null),
-    kind: 'primary'
-  }
-}
-
-/** Open the card from a wire payload, as the `connection.request` handler does. */
-function openCard(payload: ConnectionRequestPayload = PAYLOAD) {
-  const request = normalizeConnectionRequest(payload, SESSION_ID)
-
-  if (!request) {
-    throw new Error('fixture payload did not normalize')
-  }
-
-  setConnectionRequest(request)
-
-  return render(
-    <I18nProvider configClient={null} initialLocale="en">
-      <SessionViewProvider value={view(SESSION_ID)}>
-        <div data-testid="catalog">
-          <CatalogInstallTool {...PROPS} />
-        </div>
-      </SessionViewProvider>
-    </I18nProvider>
-  )
-}
-
-/** Move the open operation to a newer snapshot, as `connection.update` does. */
-function pushFrame(targets: ConnectionOperationTarget[], seq: number) {
-  const current = $connectionRequests.get()[SESSION_ID]
-  const status = { deadline_at: 1_800_000_000, op_id: 'operation-1', seq, settled: false, targets }
-
-  act(() => setConnectionRequest(applyOperationStatus(current, status)))
-}
+const pushFrame = (targets: ConnectionOperationTarget[], seq: number) => move({ seq, targets })
 
 const row = (name: string) => {
   const node = screen.getByTestId('catalog').querySelector<HTMLElement>(`[data-connector-row="${name}"]`)
@@ -153,20 +75,16 @@ const row = (name: string) => {
   return within(node)
 }
 
-let rpc: ReturnType<typeof vi.fn>
-
 beforeEach(() => {
   // Radix Select scrolls the chosen option into view; jsdom has no layout.
-  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
-  rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: vi.fn()
+  })
   $desktopMetricsGate.set(null)
   vi.mocked(noteChatPluginCardDeclined).mockClear()
   vi.mocked(noteChatPluginCardInstallClicked).mockClear()
   vi.mocked(noteChatPluginCardOffered).mockClear()
-  setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
-  // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
-  setPrimaryGateway({ request: rpc } as never)
-  setPrimaryGatewayConnectionId('local')
   $profiles.set([
     {
       has_env: false,
@@ -183,17 +101,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  $connectionRequests.set({})
+  resetCards()
   $desktopMetricsGate.set(null)
-  $gateway.set(null)
-  setPrimaryGateway(null)
   vi.clearAllMocks()
 })
-
-const respondedWith = (targets: unknown[]) => [
-  'connection.respond',
-  { op_id: 'operation-1', owner: { session_id: SESSION_ID, type: 'session' }, result: { targets } }
-]
 
 describe('the catalog install card', () => {
   it('draws plugin and skill rows as catalog items with their purpose, and a platform only when restricted', () => {
@@ -212,7 +123,7 @@ describe('the catalog install card', () => {
     openCard()
     expect(row('nvidia-app').queryByText('Installed')).toBeNull()
 
-    pushFrame([{ ...NVIDIA_APP, resolved: true, state: 'connected' }], 2)
+    pushFrame([{ ...NVIDIA_APP, resolved: true, state: 'connected' }, OBSIDIAN], 2)
 
     expect(row('nvidia-app').getByRole('status').textContent).toContain('Installed')
     expect(row('obsidian-notes').queryByText('Installed')).toBeNull()
@@ -233,12 +144,7 @@ describe('the catalog install card', () => {
     const skip = await screen.findByRole('button', { name: en.connectors.skipRemaining })
     fireEvent.click(skip)
 
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
-      op_id: 'operation-1',
-      owner: { session_id: SESSION_ID, type: 'session' },
-      result: { targets: [{ name: 'obsidian-notes', status: 'skipped' }] }
-    })
+    expect(answers.mock.calls).toEqual([[{ action: 'skip_rest', rev: 2, values: {} }]])
     expect(row('nvidia-app').getByText(/Installed/)).toBeTruthy()
   })
 
@@ -246,13 +152,17 @@ describe('the catalog install card', () => {
     openCard()
 
     fireEvent.click(row('obsidian-notes').getByRole('button', { name: 'Install' }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenLastCalledWith(...respondedWith([{ env: null, name: 'obsidian-notes', status: 'approved' }]))
+    expect(answers).toHaveBeenLastCalledWith({
+      action: 'run:obsidian-notes',
+      rev: 1,
+      values: {}
+    })
+    pushFrame([NVIDIA_APP, { ...OBSIDIAN, state: 'initiated' }], 2)
 
     fireEvent.click(row('nvidia-app').getByRole('button', { name: 'Advanced' }))
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(rpc).toHaveBeenCalledTimes(1)
+    expect(answers).toHaveBeenCalledTimes(1)
 
     fireEvent.click(row('nvidia-app').getByRole('button', { name: 'Advanced' }))
     const dialog = within(screen.getByRole('dialog'))
@@ -261,25 +171,23 @@ describe('the catalog install card', () => {
     fireEvent.click(dialog.getByRole('switch', { name: /Force reinstall/ }))
     fireEvent.click(dialog.getByRole('button', { name: 'Install' }))
 
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2))
-    expect(rpc).toHaveBeenLastCalledWith(
-      ...respondedWith([
-        {
-          env: { agent_half: '1', enable: '1', force: '1', ref: SHA, target_profile: 'work' },
-          name: 'nvidia-app',
-          status: 'approved'
-        }
-      ])
-    )
+    expect(answers).toHaveBeenLastCalledWith({
+      action: 'run:nvidia-app',
+      rev: 2,
+      values: {
+        'agent_half:nvidia-app': true,
+        'enable:nvidia-app': true,
+        'force:nvidia-app': true,
+        'ref:nvidia-app': SHA,
+        'target_profile:nvidia-app': 'work'
+      }
+    })
   })
 
   it('settles each row to its outcome and retries only the failed one', async () => {
     const tools = Array.from({ length: 12 }, (_, index) => `nvapp_client_tool_${index}`)
 
-    openCard({
-      ...PAYLOAD,
-      targets: [NVIDIA_APP, { ...NVIDIA_APP, display: 'NVIDIA Broadcast', name: 'nvidia-broadcast' }, OBSIDIAN]
-    })
+    openCard([NVIDIA_APP, { ...NVIDIA_APP, display: 'NVIDIA Broadcast', name: 'nvidia-broadcast' }, OBSIDIAN])
     pushFrame(
       [
         { ...NVIDIA_APP, state: 'connected', tools },
@@ -304,14 +212,11 @@ describe('the catalog install card', () => {
     expect(row('obsidian-notes').queryByRole('button')).toBeNull()
 
     fireEvent.click(row('nvidia-broadcast').getByRole('button', { name: 'Try again' }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenLastCalledWith(
-      ...respondedWith([{ env: null, name: 'nvidia-broadcast', status: 'approved' }])
-    )
+    expect(answers.mock.calls).toEqual([[{ action: 'run:nvidia-broadcast', rev: 2, values: {} }]])
   })
 
   it('hides the redundant per-row Skip button on a single-item card while keeping footer Not now', () => {
-    openCard({ ...PAYLOAD, targets: [NVIDIA_APP] })
+    openCard([NVIDIA_APP])
 
     expect(row('nvidia-app').getByRole('button', { name: 'Install' })).toBeTruthy()
     expect(row('nvidia-app').queryByRole('button', { name: 'Skip' })).toBeNull()
@@ -330,10 +235,9 @@ describe('the catalog install card’s plugin counters', () => {
     expect(vi.mocked(noteChatPluginCardOffered).mock.calls.length).toBeGreaterThan(offeredSoFar)
   })
 
-  it('reports Install pressed on a plugin row', async () => {
+  it('reports Install pressed on a plugin row', () => {
     openCard()
     fireEvent.click(row('nvidia-app').getByRole('button', { name: 'Install' }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
     expect(noteChatPluginCardInstallClicked).toHaveBeenCalledWith(SESSION_ID)
   })
 
@@ -342,27 +246,23 @@ describe('the catalog install card’s plugin counters', () => {
     fireEvent.click(row('nvidia-app').getByRole('button', { name: 'Advanced' }))
     const dialog = within(await screen.findByRole('dialog'))
     fireEvent.click(dialog.getByRole('button', { name: 'Install' }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
     expect(noteChatPluginCardInstallClicked).toHaveBeenCalledWith(SESSION_ID)
   })
 
-  it('reports Not now as a decline', async () => {
+  it('reports Not now as a decline', () => {
     openCard()
     fireEvent.click(screen.getByRole('button', { name: en.connectors.skip }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
     expect(noteChatPluginCardDeclined).toHaveBeenCalledWith(SESSION_ID)
   })
 
-  it('does not report a skill-only card as a plugin offer, Install or decline', async () => {
-    openCard({ ...PAYLOAD, targets: [OBSIDIAN] })
+  it('does not report a skill-only card as a plugin offer, Install or decline', () => {
+    openCard([OBSIDIAN])
     expect(noteChatPluginCardOffered).not.toHaveBeenCalled()
 
     fireEvent.click(row('obsidian-notes').getByRole('button', { name: 'Install' }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
     expect(noteChatPluginCardInstallClicked).not.toHaveBeenCalled()
 
     fireEvent.click(screen.getByRole('button', { name: en.connectors.skip }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(2))
     expect(noteChatPluginCardDeclined).not.toHaveBeenCalled()
   })
 })

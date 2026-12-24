@@ -88,7 +88,7 @@ class ServerRequest:
         self.locked: dict[str, str | None] = {}
         self.on_result = on_result
         # Client transports that answered NOT_SHOWN_CODE (no window there shows this session).
-        self.declined: set = set()
+        self.declined: dict[Any, Any] = {}  # client connection -> the code it declined with
         # Set = the frame goes to this one client socket and only a response from it settles the request.
         self.transport: Any = None
         # Published but frame not yet written; a cancel in that gap parks its reason in ``withdrawn`` for _register.
@@ -132,6 +132,7 @@ _clients: Callable[[str], list] = lambda sid: []
 # Error code a client answers when none of its windows shows the request's session, and the refusal the
 # tool reports once every attached client said so. Mirrored in apps/desktop server-requests.ts.
 NOT_SHOWN_CODE = 4404
+_NO_HANDLER_CODE = -32601  # JSON-RPC: the client has no handler for this request
 NOT_SHOWN_MESSAGE = ("No Hermes Desktop window is showing this chat, so its preview, terminal and tour are out "
                      "of reach. Ask the user to open this chat in the Desktop app, then retry.")
 
@@ -168,6 +169,13 @@ def advertise_cards(transport: Any, cards: bool) -> None:
 def draws_cards(transport: Any) -> bool:
     with _lock:
         return transport in _card_clients
+
+
+def shows_connect(transport: Any) -> bool:
+    """Whether *transport*'s client shows a Connect card: as a card, or from the events other clients read. The phone
+    apps read neither, and a turn they watch alone must not wait for them."""
+    client = getattr(transport, "client_identity", None)
+    return draws_cards(transport) or not (isinstance(client, dict) and client.get("kind") == "mobile")
 
 
 def forget(transport: Any) -> None:
@@ -289,13 +297,26 @@ def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | 
     return settle
 
 
-def _is_not_shown(frame: dict) -> bool:
+def is_decline(frame: dict, transport: Any, method: str | None) -> bool:
+    """One client is not the one to act: no window here shows the session or, from a connection that can be counted,
+    it has no handler for the request. An error on a card is never more than that: a client that joins late and
+    cannot draw it must not close it for the one that can."""
     error = frame.get("error")
-    return isinstance(error, dict) and error.get("code") == NOT_SHOWN_CODE
+    if not isinstance(error, dict):
+        return False
+    return error.get("code") == NOT_SHOWN_CODE or (
+        transport is not None and (error.get("code") == _NO_HANDLER_CODE or method == "card"))
 
 
-def _decline(rid: str, transport: Any) -> bool:
-    """One client's "no window here shows this session". Settles only once every answering client
+def clients_to_answer(sid: str, method: str | None) -> set:
+    """The clients whose decline counts: once every one of them declined, no answer can come."""
+    clients = set(_clients(sid))
+    with _lock:
+        return clients & _card_clients if method == "card" else clients
+
+
+def _decline(rid: str, transport: Any, code: Any) -> bool:
+    """One client's decline (:func:`is_decline`). Settles only once every answering client
     attached to the session declined: a bystander window must not beat the owner (#113348), and with
     no owner at all the agent gets the refusal now rather than at the deadline (#119333). A decline
     from an unknown transport (relayed, proxied) is recorded nowhere and the wait goes on."""
@@ -304,17 +325,18 @@ def _decline(rid: str, transport: Any) -> bool:
     if req is None:
         logger.debug("server request %s: decline dropped, request no longer open", rid)
         return False
-    clients = set(_clients(req.sid)) if transport is not None else set()
+    clients = clients_to_answer(req.sid, req.method) if transport is not None else set()
     with _lock:
         if _open.get(rid) is not req:
             return True  # settled meanwhile
         if transport is not None:
-            req.declined.add(transport)
-        if not clients or not clients <= req.declined:
+            req.declined[transport] = code
+        if not clients or not clients <= req.declined.keys():
             return True
         _open.pop(rid, None)
-        req.result = {"value": json.dumps({"success": False, "error": NOT_SHOWN_MESSAGE})}
-        req.answered = True
+        # A window request's agent reads why it failed; every other asker hears that no answer can come.
+        req.answered = req.on_result is None and set(req.declined.values()) == {NOT_SHOWN_CODE}
+        req.result = {"value": json.dumps({"success": False, "error": NOT_SHOWN_MESSAGE})} if req.answered else None
     if req.on_result is not None:
         req.on_result(req.result)
     req.event.set()
@@ -324,7 +346,7 @@ def _decline(rid: str, transport: Any) -> bool:
 def resolve_response(frame: dict, transport: Any = None) -> bool:
     """Route one client response frame to its open request. False when nothing is waiting for that id
     (already timed out / cancelled, or owned by another process — see the compute-host bridge).
-    *transport* is the client connection the frame arrived on (counts a NOT_SHOWN_CODE decline)."""
+    *transport* is the client connection the frame arrived on (counts a decline)."""
     rid = frame.get("id")
     if not isinstance(rid, str):
         return False
@@ -333,8 +355,8 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
     if pinned is not None and pinned.transport is not None and pinned.transport is not transport:
         logger.debug("server request %s: response from a client it was not sent to dropped", rid)
         return False
-    if _is_not_shown(frame) and (pinned is None or pinned.transport is None):
-        return _decline(rid, transport)
+    if is_decline(frame, transport, pinned.method if pinned is not None else None) and (pinned is None or pinned.transport is None):
+        return _decline(rid, transport, frame["error"].get("code"))
     with _lock:
         req = _open.get(rid)
         if req is None:
@@ -362,6 +384,7 @@ def resolve_response(frame: dict, transport: Any = None) -> bool:
         logger.warning("server request %s (%s) answered with error %s: %s",
                        rid, req.method, req.error.get("code"), req.error.get("message"))
     if req.on_result is not None:
+        _emit_cancel(req, "resolved")  # every other client still shows the question
         req.on_result(req.result)
     req.event.set()
     return True

@@ -31,7 +31,7 @@ import { bootSeededPin, invalidateBootBackground, writeBootTheme } from '../lib/
 import { defaultThemeForCurrentBackground, fromSkin, skinIsLight, type Theme, themeToneHex } from '../theme.js'
 import type { Msg, SubagentProgress } from '../types.js'
 
-import { applyConnectionRequest, applyConnectionUpdate } from './connectionOperationStore.js'
+import { withdrawConnectCard } from './connectCard.js'
 import { applyDelegationStatus, getDelegationState } from './delegationStore.js'
 import { createBillingVerificationPresenter, createFreeTierChallengePresenter } from './gatewayBrowserLinks.js'
 import {
@@ -1348,23 +1348,6 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     }
 
     switch (ev.type) {
-      case 'connection.request':
-        if (ev.payload) {
-          applyConnectionRequest(ev.payload)
-        }
-
-        return
-
-      case 'connection.update':
-        if (ev.payload) {
-          // The settling frame is the only record of how each app ended; the card is gone by then.
-          for (const line of applyConnectionUpdate(ev.payload)) {
-            sys(line)
-          }
-        }
-
-        return
-
       case 'gateway.ready':
         handleReady(ev.payload?.skin)
 
@@ -1722,6 +1705,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         }
 
         forgetServerRequest(id)
+        withdrawConnectCard(id)
         patchOverlayState(prev => {
           const next = { ...prev }
           let changed = false

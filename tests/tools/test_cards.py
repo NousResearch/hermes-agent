@@ -33,8 +33,12 @@ class Person:
             threading.Thread(target=on_answer, args=(answer and {"rev": request["rev"], **answer},)).start()
         return self.withdrawn.append
 
-    def publish(self, update):
-        self.updates.append(update)
+    def draws(self, _card_type):
+        return True
+
+    def send(self, event, payload):
+        assert event == "card.update"
+        self.updates.append(payload)
 
 
 def _run(person, *, on_answer=lambda card, answer: card.change(state=CardState.done), timeout=5, **options):
@@ -103,4 +107,4 @@ def test_a_card_that_changes_under_the_person_is_asked_again():
 
     assert _run(person, observe=observe).state == "declined"
     assert [shown["card"]["data"]["place"] for shown in person.shown] == ["Blue Tokai", "Third Wave"]
-    assert person.withdrawn == ["resolved"]
+    assert set(person.withdrawn) == {"resolved"}

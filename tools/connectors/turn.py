@@ -4,6 +4,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Generator
 
+from tools.cards.run import channel_for
+
 __all__ = [
     "CARD",
     "LINK",
@@ -27,7 +29,7 @@ def connection_surface() -> str:
 
 
 def agent_connection_surface(agent: Any) -> str:
-    if getattr(agent, "connection_callback", None) is not None:
+    if channel_for("connect", getattr(agent, "card_channel", None)) is not None:
         return CARD
     return SIDE if getattr(agent, "side_agent", False) else LINK
 

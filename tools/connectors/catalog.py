@@ -25,9 +25,9 @@ from typing import Any, Callable, Dict, List, Optional
 from hermes_cli.observability.shared_metrics.install_origin import install_origin
 from hermes_cli.plugin_install_phase import InstallPhase
 from hermes_constants import get_hermes_home, profile_name_for_home
-from tools.connectors.contract import Actor, SettleReason, TargetState
+from tools.connectors.contract import Actor, TargetState
 from tools.connectors.mcp import _fail, _move
-from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
+from tools.connectors.operation import ConnectionOperation, Target
 from tools.skill_revocation import (SkillRevoked, installed_notice, match_installed, refresh, refuse_install,
                                     revocations)
 
@@ -191,10 +191,9 @@ class _Runner:
 
     def __init__(self, installer: HostInstaller):
         self.installer = installer
-        self.op_id: Optional[str] = None
         self.facts: dict[str, Any] = {}  # row name -> PluginCatalogEntry | skill meta; never on the wire
         self.work: dict[str, _Work] = {}
-        # The Advanced values the user approved per row; Try again (env null) reuses them. Values
+        # The Advanced values the user approved per row; a Try again without any reuses them. Values
         # are credentials in part, so they stay here, off the target.
         self.approved_env: dict[str, dict[str, str]] = {}
         # Built on the tool call's thread: the calling chat's own home is the default install
@@ -205,8 +204,6 @@ class _Runner:
     # -- prepare: resolve each id and draw its row ------------------------------------------------
 
     def prepare(self, operation: ConnectionOperation) -> None:
-        _RUNNERS[operation.op_id] = self
-        self.op_id = operation.op_id
         for target in operation.targets:
             target.extra = {"display": _display(target.name), "target_profile": self.label}
             try:
@@ -238,8 +235,8 @@ class _Runner:
 
     # -- the card's answer ------------------------------------------------------------------------
 
-    def approve(self, operation: ConnectionOperation, target: Target, env: Optional[dict[str, str]]) -> None:
-        approved = {**self.approved_env.get(target.name, {}), **(env or {})}
+    def approve(self, operation: ConnectionOperation, target: Target, env: dict[str, str]) -> None:
+        approved = {**self.approved_env.get(target.name, {}), **env}
         actor = Actor.user if target.state == TargetState.failed else Actor.backend_watcher
         if target.name not in self.facts:  # failed at prepare: Try again resolves once more
             try:
@@ -327,10 +324,6 @@ class _Runner:
             extra, detail = _installed_row(target, work.outcome)
             _move(operation, target, TargetState.connected, Actor.backend_watcher, detail=detail, **extra)
 
-    def close(self) -> None:
-        if self.op_id is not None:
-            _RUNNERS.pop(self.op_id, None)
-
     def _detail(self, exc: Any, target: Target) -> str:
         from agent.redact import redact_sensitive_text
 
@@ -406,56 +399,5 @@ def _save_credentials(env: dict[str, str]) -> None:
         save_env_value(key, value)
 
 
-# op_id -> the runner driving it, so the card's answer (RPC thread) finds the work.
-_RUNNERS: dict[str, _Runner] = {}
-
-
-def owns(op_id: str) -> bool:
-    return op_id in _RUNNERS
-
-
-def apply_answer(operation: ConnectionOperation, raw: str) -> None:
-    """The card's ``connection.respond`` for a catalog operation: skip, approve (with the Advanced
-    values or null for defaults), approve again on a failed row (Try again), and Continue."""
-    try:
-        answer = json.loads(raw)
-    except (TypeError, ValueError):
-        answer = {}
-    answer = answer if isinstance(answer, dict) else {}
-    runner = _RUNNERS.get(operation.op_id)
-    for entry in answer.get("targets") or ():
-        if not isinstance(entry, dict):
-            continue
-        target = operation.target(str(entry.get("name") or "").strip())
-        if target is None:
-            continue
-        status = str(entry.get("status") or "").lower()
-        if status == "skipped":
-            try:
-                operation.transition(target.name, TargetState.skipped, Actor.user)
-            except IllegalTransition:
-                if not target.resolved and not operation.settled:
-                    raise
-        elif status == "approved" and runner is not None and target.state in (TargetState.pending, TargetState.failed):
-            env = entry.get("env")
-            runner.approve(operation, target, {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else None)
-    if answer.get("settled_by") == SettleReason.continue_.value and not operation.all_resolved:
-        operation.settle(SettleReason.continue_)
-
-
-def retry(operation: ConnectionOperation, names: list[str]) -> Optional[str]:
-    runner = _RUNNERS.get(operation.op_id)
-    if runner is None or operation.settled:
-        return "this operation has settled; its result is frozen"
-    for name in names:
-        target = operation.target(name)
-        if target is not None and target.state == TargetState.failed:
-            runner.approve(operation, target, None)
-    return None
-
-
 def open_runner(installer: Optional[HostInstaller] = None) -> _Runner:
     return _Runner(installer or HostInstaller())
-
-
-Callback = Callable[[dict[str, Any]], Optional[str]]

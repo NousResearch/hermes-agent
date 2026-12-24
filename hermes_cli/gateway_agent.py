@@ -189,8 +189,8 @@ class GatewayAgent:
 
     def __init__(self, *, session_db=None, persistence=None, session_id=None, model=None, provider=None, base_url=None,
                  api_mode=None, max_iterations=90, quiet_mode=True, tool_progress_mode="all",
-                 reasoning_config=None, service_tier=None, clarify_callback=None, connection_callback=None,
-                 connection_update_callback=None,
+                 reasoning_config=None, service_tier=None, clarify_callback=None, connect_card_callback=None,
+                 connect_card_closed_callback=None,
                  reasoning_callback=None, thinking_callback=None, tool_progress_callback=None,
                  tool_start_callback=None, tool_complete_callback=None, stream_delta_callback=None,
                  tool_gen_callback=None, notice_callback=None, notice_clear_callback=None,
@@ -213,10 +213,10 @@ class GatewayAgent:
         self.quiet_mode = quiet_mode
         self._service_tier = None
         self.clarify_callback = clarify_callback
-        # The manage_connections card: the gateway runs the operation and streams connection.request /
-        # connection.update; the card answers through connection_respond / connection_retry.
-        self.connection_callback = connection_callback
-        self.connection_update_callback = connection_update_callback
+        # The Connect card's own panel: shows the card and returns the press (``{action, values}``), or None when
+        # nobody pressed. The second one closes it once the card has settled.
+        self.connect_card_callback = connect_card_callback
+        self.connect_card_closed_callback = connect_card_closed_callback
         self._reasoning_callback = None
         self._show_reasoning_sent = None
         self.thinking_callback = thinking_callback
@@ -237,6 +237,7 @@ class GatewayAgent:
         self._open_request = None  # (request id, method, asking thread) of the server request a modal is answering
         # Requests closed so far: one can close while its frame still waits for this agent's thread.
         self._closed_requests = deque(maxlen=64)
+        self._let_go = None  # the id of a card whose panel closed because the stream broke: it gets no reply
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
@@ -1116,6 +1117,7 @@ class GatewayAgent:
             if isinstance(frame, Exception):
                 if lost_before(frame, self._epoch):
                     continue  # the previous connection's loss, already reported; this turn is live
+                self._close_connect_card()
                 return frame
             params = frame.get("params") if isinstance(frame, dict) else None
             if not isinstance(params, dict) or params.get("session_id") != self.session_id:
@@ -1157,7 +1159,7 @@ class GatewayAgent:
             if row.get("status") == "unknown":
                 return lost  # its completion was the one the hole lost: no other is owed
             turn.gapped |= row.get("status") != "queued"  # one still queued lost nothing
-            self._restore_connection_card(snapshot.get("pending_connection"))
+            self._restore_cards(snapshot.get("open_requests") or [])
             for prompt in snapshot.get("prompts") or []:
                 if row.get("status") == "started" and prompt.get("execution_generation") == row.get("execution_generation") \
                         and prompt.get("prompt_id") not in turn.answered and not stop():
@@ -1445,32 +1447,22 @@ class GatewayAgent:
                              execution_generation=payload.get("execution_generation", self._generation),
                              prompt_id=payload.get("prompt_id"), answer=str(answer))
 
-    def _on_connection_request(self, payload, stream_callback, starts):
-        if self.connection_callback is not None:
-            self.connection_callback(payload)
+    def _on_card_update(self, payload, stream_callback, starts):
+        if payload["card"]["type"] == "connect" and payload["state"] not in ("open", "working"):
+            self._close_connect_card()
 
-    def _on_connection_update(self, payload, stream_callback, starts):
-        if self.connection_update_callback is not None:
-            self.connection_update_callback(payload)
+    def _close_connect_card(self):
+        if self.connect_card_closed_callback is not None:
+            self.connect_card_closed_callback()
 
-    def _restore_connection_card(self, pending):
-        """After a replay gap, the resume snapshot's open operation: (re)open the card from it, or
-        close a stale card when none remains (the gap may have eaten the request or the settle)."""
-        if pending:
-            if self.connection_callback is not None:
-                self.connection_callback(pending)
-        elif self.connection_update_callback is not None:
-            self.connection_update_callback({"settled": True})
-
-    def connection_respond(self, op_id, result):
-        """The card's answer to the gateway's open operation (``connection.respond``); returns its result."""
-        return self.connection.call("connection.respond", op_id=op_id, result=result,
-                                    owner={"type": "session", "session_id": self.session_id})
-
-    def connection_retry(self, name):
-        """The card's Try again on a failed or expired row: the gateway re-mints it on the open operation."""
-        return self.connection.call("connectors.connect", connectors=[name], reconnect=True,
-                                    owner={"type": "session", "session_id": self.session_id})
+    def _restore_cards(self, open_requests):
+        """After a replay gap: ask the card still waiting again, or close a Connect panel whose card settled in
+        the hole."""
+        cards = [frame for frame in open_requests if frame.get("method") == "card"]
+        if not any(frame["params"]["card"]["type"] == "connect" for frame in cards):
+            self._close_connect_card()
+        for frame in cards:
+            self._answer_request(frame)
 
     def _answer_request(self, frame):
         """A gateway server→client request (``sudo``, ``secret``, the ``vault.*`` prompts, ``clarify``): main's own modal
@@ -1479,6 +1471,8 @@ class GatewayAgent:
         # health: allow PLC0415 -- the vault store costs ~30 ms of CLI startup; only a server request needs it
         from agent.vault_backends.unlock import VaultPromptUnavailable
         method = frame["method"]
+        if method == "card":
+            return self._answer_card(frame)
         self._open_request = (frame["id"], method, threading.get_ident())
         if frame["id"] in self._closed_requests:
             self._open_request = None
@@ -1488,7 +1482,7 @@ class GatewayAgent:
         except Exception as exc:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
             if not isinstance(exc, VaultPromptUnavailable):
                 logger.debug("server request %s failed", method, exc_info=True)
-            if method.startswith("vault.") or method == "card":
+            if method.startswith("vault."):
                 # No panel answered (none registered, it timed out, it broke): an error response,
                 # so the gateway reports the prompt unavailable instead of reading the user's decline.
                 self.connection.reply(frame["id"], error={"code": -32000, "message": "prompt not answered"})
@@ -1496,10 +1490,33 @@ class GatewayAgent:
             answer = {"outcome": "cancelled"} if method == "clarify" else ""
         finally:
             self._open_request = None
-        if method in ("clarify", "card"):
+        if method == "clarify":
             self.connection.reply(frame["id"], answer)
         else:
             self.connection.reply(frame["id"], {"value": answer if isinstance(answer, str) else ""})
+
+    def _answer_card(self, frame):
+        """A ``card`` on its panel, asked again when the answer could not be sent. A card let go in a broken stream
+        gets no reply: it is still open, and ``_recover`` asks it again."""
+        rid = frame["id"]
+        for _ in range(_CARD_ANSWER_TRIES):
+            if rid in self._closed_requests:
+                return
+            self._open_request, self._let_go = (rid, "card", threading.get_ident()), None
+            answer, error = None, None
+            try:
+                answer = self._ask_card(frame["params"])
+            except _NotDrawnHere:
+                error = {"code": -32601, "message": "this terminal cannot draw the card"}
+            except Exception:  # health: allow BLE001 -- a broken panel must not end the turn; nobody declined
+                logger.debug("card %s was not answered", rid, exc_info=True)
+                error = {"code": -32000, "message": "prompt not answered"}
+            finally:
+                self._open_request = None
+            if self._let_go == rid or self.connection.reply(rid, answer, error=error):
+                return
+            if answer is None or answer["action"] is None:
+                return  # nothing was pressed, and words typed on the card have reached the turn already
 
     def _on_prompt_suggestion(self):
         if self.prompt_suggestion_callback is not None:
@@ -1509,10 +1526,19 @@ class GatewayAgent:
         """``request.cancel`` (connection loop thread): the gateway settled or withdrew a request. When
         this agent thread is parked in the modal answering it (another viewer completed the form, the
         turn timed out or was interrupted), release that modal so the pump reads the turn's remaining
-        frames; its late reply to the already-settled request is dropped by the gateway."""
-        self._closed_requests.append(payload.get("id"))  # before the read below: _answer_request writes, then checks
+        frames; its late reply to the already-settled request is dropped by the gateway. None: the stream broke, and
+        an open card must not hold the thread that recovers it."""
         current = self._open_request
-        if current is None or payload.get("id") != current[0] or self.modal_withdraw_callback is None:
+        if payload is None:
+            if current is None or current[1] != "card":
+                return
+            self._let_go = current[0]
+        else:
+            self._closed_requests.append(payload.get("id"))  # before the read below: _answer_request writes, then checks
+            current = self._open_request
+            if current is None or payload.get("id") != current[0]:
+                return
+        if self.modal_withdraw_callback is None:
             return
         try:
             self.modal_withdraw_callback(current[1], owner=current[2])
@@ -1523,7 +1549,16 @@ class GatewayAgent:
         return clarify_reply(self.clarify_callback, params)
 
     def _ask_card(self, params):
-        return card_reply(self.clarify_callback, params, self._say_to_turn)
+        if params["card"]["type"] != "connect":
+            return card_reply(self.clarify_callback, params, self._say_to_turn)
+        data = params["card"]["data"]
+        if data.get("display") or self.connect_card_callback is None or any(
+                target["kind"] in ("plugin", "skill") for target in data["targets"]):
+            raise _NotDrawnHere
+        press = self.connect_card_callback(params)
+        if press is None:
+            raise RuntimeError("the Connect card closed without a press")
+        return {"rev": params["rev"], **press}
 
     def _say_to_turn(self, text):
         """Words typed on a card reach the turn that waits on it, or run as the next message."""
@@ -1829,6 +1864,10 @@ def clarify_reply(callback, params) -> dict:
     return out
 
 
+class _NotDrawnHere(Exception):
+    """Another client attached to the session may draw it."""
+
+
 def card_reply(callback, params, say) -> dict:
     """A ``card`` request on the clarify panel: its words, its link and its buttons. Picking the main button of a
     card with a link opens that page, where the person answers; the card stays until the outcome is known there.
@@ -1856,6 +1895,7 @@ def card_reply(callback, params, say) -> dict:
 
 
 _CARD_PANEL_GRACE_SECONDS = 10
+_CARD_ANSWER_TRIES = 3
 _SECRET_LOCK = threading.Lock()
 def _vault_panel(callback):
     """The turn's registered vault panel; none registered means nobody can answer, not a decline."""
@@ -1904,6 +1944,5 @@ _HANDLERS = {
     "review.summary": GatewayAgent._on_review_summary,
     "approval.request": GatewayAgent._on_approval,
     "clarify.request": GatewayAgent._on_clarify,
-    "connection.request": GatewayAgent._on_connection_request,
-    "connection.update": GatewayAgent._on_connection_update,
+    "card.update": GatewayAgent._on_card_update,
 }

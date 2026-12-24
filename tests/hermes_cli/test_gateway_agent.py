@@ -4,6 +4,7 @@ import json
 import threading
 import time
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -157,18 +158,85 @@ def test_approval_request_calls_cli_approval_callback_then_responds(make_agent):
     assert respond == {"session_id": SID, "execution_generation": 7, "prompt_id": "p1", "choice": "once"}
 
 
-def test_connection_card_events_reach_the_cli_card(make_agent):
-    """The gateway runs manage_connections; its card events must reach the CLI's card callbacks."""
-    opened, updates = [], []
-    request = {"op_id": "op1", "seq": 1, "deadline_at": 0, "timeout_seconds": 300,
-               "targets": [{"name": "linear", "kind": "mcp", "action": "install", "state": "pending"}]}
-    update = {**request, "seq": 2, "settled": False}
-    agent, _ = make_agent(
-        [frame("connection.request", request), frame("connection.update", update),
-         frame("message.complete", {"text": "ok", "outcome": "completed"})],
-        connection_callback=opened.append, connection_update_callback=updates.append)
+def _connect_card(state="open", rev=1, **data):
+    row = {"name": "linear", "kind": "mcp", "action": "install", "state": "pending"}
+    return {"card_id": "card_1", "rev": rev, "state": state, "deadline_at": 0, "session_id": SID,
+            "card": {"type": "connect", "data": {"op_id": "op1", "targets": [row], **data}}}
+
+
+def _card_request(params, request_id="srq-1"):
+    return {"jsonrpc": "2.0", "id": request_id, "method": "card", "params": params}
+
+
+@pytest.mark.parametrize("press, data, reply", [
+    ({"action": "run:linear", "values": {}}, {}, {"result": {"rev": 1, "action": "run:linear", "values": {}}}),
+    (None, {}, {"error": {"code": -32000, "message": "prompt not answered"}}),
+    ({"action": "continue", "values": {}}, {"targets": [], "display": {"suggested": []}},
+     {"error": {"code": -32601, "message": "this terminal cannot draw the card"}}),
+], ids=["a press", "closed without one", "a card only the desktop draws"])
+def test_a_connect_card_is_answered_by_its_own_panel_and_closed_when_it_settles(make_agent, press, data, reply):
+    asked, closed, replies = [], [], []
+    params = _connect_card(**data)
+    agent, client = make_agent(
+        [_card_request(params), frame("card.update", _connect_card("working", 2)),
+         frame("card.update", _connect_card("done", 3)), frame("message.complete", {"text": "ok", "outcome": "completed"})],
+        connect_card_callback=lambda card: asked.append(card) or press,
+        connect_card_closed_callback=lambda: closed.append(True))
+
+    async def send(text):
+        replies.append(json.loads(text))
+
+    client.websocket = SimpleNamespace(send=send)
     agent.run_conversation("connect linear")
-    assert opened == [request] and updates == [update]
+    assert replies == [{"jsonrpc": "2.0", "id": "srq-1", **reply}]
+    assert asked == ([] if data else [params]) and closed == [True]
+
+
+def test_a_press_that_could_not_be_sent_is_asked_for_again(make_agent):
+    asked, sent = [], []
+    agent, client = make_agent(
+        [_card_request(_connect_card()), frame("message.complete", {"text": "ok", "outcome": "completed"})],
+        connect_card_callback=lambda _params: asked.append(True) or {"action": "run:linear", "values": {}})
+
+    async def send(text):
+        if len(asked) == 1:
+            raise OSError("the socket is gone for a moment")
+        sent.append(json.loads(text))
+
+    client.websocket = SimpleNamespace(send=send)
+    agent.run_conversation("connect linear")
+    assert len(asked) == 2 and [reply["result"]["action"] for reply in sent] == ["run:linear"]
+
+
+@pytest.mark.parametrize("broken", ["gap", "disconnect"])
+def test_a_card_on_screen_does_not_keep_the_turn_from_noticing_a_broken_stream(make_agent, broken):
+    """The turn's thread waits in the panel, and only it can re-attach or report the loss."""
+    shown, let_go, replies, closed = threading.Event(), threading.Event(), [], []
+
+    def panel(_params):
+        shown.set()
+        assert let_go.wait(5)
+
+    agent, client = make_agent([_card_request(_connect_card())], connect_card_callback=panel,
+                               connect_card_closed_callback=lambda: closed.append(True),
+                               modal_withdraw_callback=lambda _method, owner: let_go.set())
+
+    async def send(text):
+        replies.append(text)
+
+    client.websocket = SimpleNamespace(send=send)
+    out = {}
+    worker = threading.Thread(target=lambda: out.update(agent.run_conversation("connect linear")), daemon=True)
+    worker.start()
+    assert shown.wait(5)
+    client.script = {"gap": [frame("session.replay_gap", {}, admission=None),
+                             frame("message.complete", {"text": "ok", "outcome": "completed"})],
+                     "disconnect": ["disconnect"]}[broken]
+    asyncio.run_coroutine_threadsafe(client._play(), agent.connection.loop).result(5)
+    worker.join(5)
+    assert not worker.is_alive() and closed == [True]
+    assert replies == [], "the card may still be open for this terminal: it was not refused"
+    assert ("session.resume" in dict(client.calls)) == (broken == "gap")
 
 
 def test_interrupt_sends_session_interrupt_and_settles_interrupted(make_agent):
@@ -1026,12 +1094,12 @@ def test_another_viewer_answering_a_vault_prompt_releases_mains_panel(make_agent
 
 def _card_turn(make_agent, *after, panel, **options):
     request = {"jsonrpc": "2.0", "id": "srq-card", "method": "card", "params": {
-        "session_id": SID, "rev": 3, "deadline_at": time.time() + 600, "view": {"title": "Let this agent use your Gmail?", "actions": [
+        "session_id": SID, "rev": 3, "card": {"type": "grant", "data": {}}, "deadline_at": time.time() + 600, "view": {"title": "Let this agent use your Gmail?", "actions": [
             {"id": "allow", "label": "Allow", "role": "primary"}, {"id": "not_now", "label": "Not now", "role": "decline"}]}}}
     done = frame("message.complete", {"text": "ok", "outcome": "completed"})
     agent, _client = make_agent([request, *after, done], clarify_callback=panel, **options)
     replies, out = [], {}
-    agent.connection.reply = lambda _id, *answer, **error: replies.append(error or answer[0])
+    agent.connection.reply = lambda _id, answer, *, error=None: replies.append(error or answer)
     turn = threading.Thread(target=lambda: out.update(agent.run_conversation("mail?")), daemon=True)
     turn.start()
     turn.join(5)

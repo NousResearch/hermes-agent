@@ -67,8 +67,6 @@ export const connectionEn = {
       form: '↑/↓ or Tab move · ←/→ select · Enter confirm · Esc skip · Ctrl+C stop the turn'
     },
     notice: {
-      answerNotDelivered: 'That answer did not reach Hermes. Try again.',
-      restartFailed: 'Hermes could not start that again. Try again.',
       browserDidNotOpen: 'The browser did not open. Copy the link above.'
     }
   },

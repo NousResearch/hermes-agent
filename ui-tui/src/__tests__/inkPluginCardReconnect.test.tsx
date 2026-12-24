@@ -35,7 +35,7 @@ const { FakeWebSocket } = vi.hoisted(() => {
 
 vi.mock('undici', () => ({ WebSocket: FakeWebSocket }))
 
-import { resetConnectionOperationsForTests } from '../app/connectionOperationStore.js'
+import { resetConnectCardForTests } from '../app/connectCard.js'
 import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
 import { resetOverlayState } from '../app/overlayStore.js'
 import { resetServerRequestsForTests } from '../app/serverRequestStore.js'
@@ -49,7 +49,7 @@ import type { Msg } from '../types.js'
 const originalWebSocket = globalThis.WebSocket
 beforeEach(() => {
   (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket as unknown as typeof WebSocket
-  resetOverlayState(); resetUiState(); resetTurnState(); resetServerRequestsForTests(); resetConnectionOperationsForTests()
+  resetOverlayState(); resetUiState(); resetTurnState(); resetServerRequestsForTests(); resetConnectCardForTests()
   turnController.fullReset()
 })
 afterEach(() => { FakeWebSocket.instances = []; vi.useRealTimers(); resetUiState(); (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket })

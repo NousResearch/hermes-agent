@@ -13556,6 +13556,21 @@
             ],
             "title": "Role",
             "type": "string"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fields"
           }
         },
         "required": [
@@ -13754,11 +13769,15 @@
           "card": {
             "discriminator": {
               "mapping": {
+                "connect": "#/components/schemas/ConnectCard",
                 "grant": "#/components/schemas/GrantCard"
               },
               "propertyName": "type"
             },
             "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConnectCard"
+              },
               {
                 "$ref": "#/components/schemas/GrantCard"
               }
@@ -13840,11 +13859,15 @@
           "card": {
             "discriminator": {
               "mapping": {
+                "connect": "#/components/schemas/ConnectCard",
                 "grant": "#/components/schemas/GrantCard"
               },
               "propertyName": "type"
             },
             "oneOf": [
+              {
+                "$ref": "#/components/schemas/ConnectCard"
+              },
               {
                 "$ref": "#/components/schemas/GrantCard"
               }
@@ -15863,6 +15886,65 @@
         "title": "ConfigShowResult",
         "type": "object"
       },
+      "ConnectCard": {
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "const": "connect",
+            "title": "Type",
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/components/schemas/ConnectData"
+          }
+        },
+        "required": [
+          "type",
+          "data"
+        ],
+        "title": "ConnectCard",
+        "type": "object"
+      },
+      "ConnectData": {
+        "additionalProperties": false,
+        "properties": {
+          "op_id": {
+            "title": "Op Id",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/ConnectionOperationTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "working": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Working",
+            "type": "array"
+          },
+          "display": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConnectionDisplay"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "op_id",
+          "targets"
+        ],
+        "title": "ConnectData",
+        "type": "object"
+      },
       "ConnectionActor": {
         "description": "``tools/connectors/contract.py::Actor``.",
         "enum": [
@@ -15912,7 +15994,7 @@
         "type": "object"
       },
       "ConnectionAnswerStatus": {
-        "description": "What the card says about one row: ``tools/connectors/mcp.py::apply_answer``.",
+        "description": "What the user said about one row.",
         "enum": [
           "approved",
           "skipped"
@@ -15968,7 +16050,7 @@
       },
       "ConnectionDisplay": {
         "additionalProperties": false,
-        "description": "``manage_connections`` action ``display``: the directory card, with these slugs pinned as Suggested.",
+        "description": "``manage_connections`` action ``display``: the list of apps, with these slugs pinned as Suggested.",
         "properties": {
           "suggested": {
             "items": {
@@ -16584,8 +16666,12 @@
       },
       "ConnectionRequestPayload": {
         "additionalProperties": false,
-        "description": "``ConnectionOperation.request_payload``: opens the card; also the ``pending_connection`` resume\nsnapshot so a client that missed the event restores the card with the server's deadline.",
+        "description": "``event_clients.request_payload``: a Connect card for a client that draws none; also the ``pending_connection``\na resume restores it from.",
         "properties": {
+          "card_id": {
+            "title": "Card Id",
+            "type": "string"
+          },
           "op_id": {
             "title": "Op Id",
             "type": "string"
@@ -16634,6 +16720,7 @@
           }
         },
         "required": [
+          "card_id",
           "op_id",
           "seq",
           "deadline_at",
@@ -16935,6 +17022,18 @@
               }
             ],
             "title": "Owner"
+          },
+          "card_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Card Id"
           },
           "target": {
             "anyOf": [
@@ -58728,7 +58827,7 @@
     },
     {
       "name": "connection.request",
-      "summary": "A connection operation opened on this session; the desktop renders its card.",
+      "summary": "A Connect card opened on this session, for clients that do not draw cards.",
       "params": [
         {
           "name": "payload",

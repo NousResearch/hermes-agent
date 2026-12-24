@@ -22,7 +22,6 @@ import { hostHas } from '@/lib/host-capabilities'
 import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
-import { parkCard } from '@/store/cards'
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
@@ -51,6 +50,7 @@ import { parkThemePick } from '@/store/theme-pick'
 import { $toursEnabled } from '@/store/tours'
 
 import { approval } from './approval-request'
+import { openCardRequest } from './card-request'
 import { DEVICE_REQUEST_HANDLERS } from './device-requests'
 import {
   declineIfSessionStopped,
@@ -830,26 +830,10 @@ const themePick: Handler = ctx => {
 }
 
 const card: Handler = ctx => {
-  if (!ctx.sessionId || declineIfSessionStopped(ctx)) {
-    return
+  if (ctx.sessionId && !declineIfSessionStopped(ctx)) {
+    // SAFETY: the backend validates every `card` frame against CardRequestParams before it sends it.
+    openCardRequest(ctx.deps, ctx.sessionId, ctx.request, ctx.request.params as unknown as CardRequestParams)
   }
-
-  // SAFETY: the backend validates every `card` frame against CardRequestParams before it sends it.
-  const params = ctx.request.params as unknown as CardRequestParams
-
-  if (!parkCard(params, ctx.request.id)) {
-    return
-  }
-
-  rememberServerRequest(ctx.request)
-
-  // The row the card is drawn on: `tool.start` may not have arrived yet.
-  if (params.tool_call_id) {
-    ctx.deps.upsertToolCall(ctx.sessionId, { name: 'manage_connections', tool_id: params.tool_call_id }, 'running')
-  }
-
-  markNeedsInput(ctx)
-  notifyInput(ctx, params.view.title)
 }
 
 const SETUP_BEATS: readonly SetupBeat[] = ['name', 'theme', 'layout', 'connectors', 'plugins', 'tour', 'build']

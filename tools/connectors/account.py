@@ -8,9 +8,19 @@ from typing import TYPE_CHECKING
 
 from tools.connectors import live
 from tools.connectors import managed
+from tools.connectors.contract import (
+    LINK_STILL_VALID,
+    NOT_ALLOWED,
+    SETTLED,
+    UNKNOWN_TARGET,
+    Actor,
+    SettleReason,
+    TargetState,
+    allowed,
+)
 from tools.connectors.effects import forget_accounts
-from tools.connectors.operation import ConnectionOperation, Target
-from tools.connectors.run import drive_operation
+from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
+from tools.connectors.run import drive_account_operation
 
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
@@ -84,12 +94,11 @@ def _run(start: AccountOperationStart, action: str, initiator: ConnectorInitiato
     # Tag this thread's log lines with the operation, the way a turn thread carries its session.
     set_session_context(start.operation.session_key)
     try:
-        drive_operation(
+        drive_account_operation(
             start.operation,
             managed.managed_kind(managed.managed_client(creates_guest=True, initiator=initiator), action, force=False),
-            connection_callback=lambda _payload: start.done.set(),
+            on_prepared=start.done.set,
             tick_seconds=managed.WATCH_TICK_SECONDS,
-            with_urls_in_result=False,
         )
     except Exception:
         live.close(start.operation)
@@ -100,6 +109,42 @@ def _run(start: AccountOperationStart, action: str, initiator: ConnectorInitiato
             forget_accounts(names)
         start.done.set()
         clear_session_context()
+
+
+def reissue(operation: ConnectionOperation, names: list[str], *,
+            initiator: ConnectorInitiator | None = None) -> str | None:
+    """New links for the failed or expired apps of an account operation, or why there are none."""
+    raw_targets = [operation.target(name) for name in names]
+    if any(target is None for target in raw_targets):
+        return UNKNOWN_TARGET
+    targets = [target for target in raw_targets if target is not None]
+    if any(target.state not in (TargetState.failed, TargetState.expired) for target in targets):
+        return LINK_STILL_VALID
+    if operation.settled:
+        return SETTLED
+    if any(allowed(target.kind, target.state, TargetState.initiated) is None for target in targets):
+        return NOT_ALLOWED
+    client = managed.managed_client(creates_guest=True, initiator=initiator or managed.CARD_RETRY, call=operation.call)
+    managed.mint(client, operation, [target.name for target in targets], reinitiate=True, actor=Actor.user)
+    return None
+
+
+def respond(operation: ConnectionOperation, skipped: list[str], *, end: bool) -> bool:
+    """The page skips apps, or ends the operation with whatever is unresolved. Returns whether it settled; raises
+    ``IllegalTransition`` for a row that cannot be skipped any more."""
+    for target in filter(None, map(operation.target, skipped)):
+        try:
+            operation.transition(target.name, TargetState.skipped, Actor.user)
+        except IllegalTransition:
+            # The row ended by itself in the meantime, which is no error of the page's.
+            if not target.resolved and not operation.settled:
+                raise
+    if end:
+        operation.settle(SettleReason.continue_)
+    operation.settle_if_all_resolved()
+    if operation.settled:
+        live.close(operation)
+    return operation.settled
 
 
 def wait_for_prepare(start: AccountOperationStart) -> bool:

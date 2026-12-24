@@ -7,7 +7,7 @@ import type {
 import { atom } from 'nanostores'
 
 import type { ProfileScope } from '@/hermes'
-import { type ConnectionTarget, parseConnectionTarget } from '@/store/connection-request'
+import { type ConnectionTarget, parseConnectionTarget } from '@/store/connection-target'
 import { noteFreeTierAppConnected } from '@/store/free-tier-sign-in'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { normalizeProfileKey } from '@/store/profile'

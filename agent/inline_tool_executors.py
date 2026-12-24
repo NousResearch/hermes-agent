@@ -280,14 +280,13 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
 
 
 def _manage_connections(agent, args: dict, ctx: InlineToolContext) -> Any:
-    # The GUI callback lives on the agent; registry dispatch never forwards it.
+    # The card channel lives on the agent; registry dispatch never forwards it.
     from tools.connectors import manage_connections
     from tools.connectors.gateway import config as gateway_config
 
     result = manage_connections(
         args, session_id=getattr(agent, "session_id", None), tool_call_id=ctx.tool_call_id,
         turn_id=getattr(agent, "_current_turn_id", None) or None,
-        connection_callback=getattr(agent, "connection_callback", None),
         connectors_available=gateway_config.connectors_available,
         card_surface=getattr(agent, "platform", None) == "desktop",
         card_channel=getattr(agent, "card_channel", None),
@@ -328,12 +327,13 @@ def _scope_in_connected_mcp_servers(agent, result: Any) -> None:
 
 
 def _manage_catalog(agent, args: dict, ctx: InlineToolContext) -> Any:
-    # The card callback lives on the agent; only a desktop chat draws catalog rows.
+    # The card channel lives on the agent; only a desktop chat draws catalog rows.
+    from tools.cards.run import channel_for
     from tools.connectors.catalog_tool import manage_catalog
 
     return manage_catalog(
         args, session_id=getattr(agent, "session_id", None), tool_call_id=ctx.tool_call_id,
-        connection_callback=getattr(agent, "connection_callback", None),
+        channel=channel_for("connect", getattr(agent, "card_channel", None)),
         card_surface=getattr(agent, "platform", None) == "desktop",
     )
 

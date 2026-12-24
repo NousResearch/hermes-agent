@@ -84,7 +84,7 @@ class Target:
 
 @dataclass
 class ConnectionOperation:
-    # The gateway installs its ``connection.update`` emitter here once; pure data otherwise.
+    # The gateway installs its ``connection.update`` emitter for account operations here; pure data otherwise.
     on_change: ClassVar[
         Optional[Callable[[ConnectionOperation, Optional[dict[str, Any]], dict[str, Any]], None]]
     ] = None
@@ -102,6 +102,8 @@ class ConnectionOperation:
     deadline_at: float = 0.0
     settled_at: Optional[float] = None
     settled_by: Optional[SettleReason] = None
+    # Words the person sent from a display card instead of connecting apps.
+    said: Optional[str] = None
     # Monotonic write counter. Every frame carries the seq of the snapshot it was built from, so a
     # renderer that keeps the highest seq per op can drop a frame that arrives after a newer one.
     seq: int = 0
@@ -270,23 +272,6 @@ class ConnectionOperation:
             if listing:
                 target["tools_listing"] = listing
         return result
-
-    def request_payload(self) -> dict[str, Any]:
-        """The ``connection.request`` payload and the resume snapshot: identity, live target snapshots
-        (links included, the panel owns them), server-owned deadline."""
-        with self._lock:
-            targets = [t.snapshot() for t in self.targets]
-            seq = self.seq
-        payload: dict[str, Any] = {
-            "op_id": self.op_id,
-            "seq": seq,
-            "deadline_at": self.deadline_at,
-            "timeout_seconds": OPERATION_DEADLINE_SECONDS,
-            "targets": targets,
-        }
-        if self.tool_call_id:
-            payload["tool_call_id"] = self.tool_call_id
-        return payload
 
 
 class DetachedOperation(ConnectionOperation):

@@ -1,16 +1,19 @@
-import type { CardField } from '@hermes/shared'
-import { type FC, useState } from 'react'
+import type { CardAction, CardField } from '@hermes/shared'
+import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { answerCard, type ChatCard, isCardSettled } from '@/store/cards'
 
 import { CardShell } from './card-shell'
+import { ConnectBody } from './connect-body'
 import { GrantBody } from './grant-body'
 
-const BODIES: Partial<Record<ChatCard['card']['type'], FC<{ card: ChatCard }>>> = { grant: GrantBody }
-
 export function CardHost({ card }: { card: ChatCard }) {
+  if (card.card.type === 'connect') {
+    return <ConnectBody card={card} />
+  }
+
   if (isCardSettled(card)) {
     return card.outcome ? (
       <p className="my-1 text-sm text-(--ui-text-secondary)" data-card-outcome={card.state}>
@@ -19,9 +22,7 @@ export function CardHost({ card }: { card: ChatCard }) {
     ) : null
   }
 
-  const Body = BODIES[card.card.type] ?? ViewBody
-
-  return <Body card={card} />
+  return card.card.type === 'grant' ? <GrantBody card={card} data={card.card.data} /> : <ViewBody card={card} />
 }
 
 const VARIANTS = { decline: 'ghost', primary: 'default', secondary: 'secondary' } as const
@@ -33,7 +34,11 @@ function ViewBody({ card }: { card: ChatCard }) {
     Object.fromEntries(fields.map(field => [field.id, field.value ?? (field.kind === 'toggle' ? false : '')]))
   )
 
-  const missing = fields.some(field => field.required && values[field.id] === '')
+  const submits = (action: CardAction) => fields.filter(field => action.fields?.includes(field.id) ?? true)
+
+  const submit = (action: CardAction) =>
+    answerCard(card, action.id, Object.fromEntries(submits(action).map(field => [field.id, values[field.id]])))
+
   const waiting = card.requestId === null
 
   return (
@@ -59,9 +64,12 @@ function ViewBody({ card }: { card: ChatCard }) {
       <div className="flex gap-2">
         {actions.map(action => (
           <Button
-            disabled={waiting || (missing && action.role !== 'decline')}
+            disabled={
+              waiting ||
+              (action.role !== 'decline' && submits(action).some(field => field.required && values[field.id] === ''))
+            }
             key={action.id}
-            onClick={() => answerCard(card, action.id, action.role === 'decline' ? {} : values)}
+            onClick={() => (action.role === 'decline' ? answerCard(card, action.id) : submit(action))}
             size="sm"
             variant={VARIANTS[action.role]}
           >

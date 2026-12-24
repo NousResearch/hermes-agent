@@ -14,16 +14,16 @@ Contracts:
 import contextlib
 import json
 import sys
-import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from tests.connect_card import CONTINUE, Person, run, skip
 from tools.connectors.contract import SettleReason, TargetState
 from tools.connectors import live
 from tools.connectors.mcp import _configured_names as _real_configured_names
-from tools.connectors.mcp import _McpBackend, apply_answer
+from tools.connectors.mcp import _McpBackend
 from tools.connectors.tool import manage_connections
 from tools.registry import registry
 
@@ -61,7 +61,7 @@ class FakeBackend:
         self.registration_error = registration_error
         self.oauth_error = oauth_error
 
-    def start_oauth(self, name):
+    def start_oauth(self, name, **_kwargs):
         self.calls.append(("start_oauth", name))
         if self.oauth_error:
             raise RuntimeError(self.oauth_error)
@@ -145,35 +145,14 @@ def _linear(**kw):
 # ---------------------------------------------------------------------------
 
 
-def _answering(answer, *, session_id="s1", delay=0.01):
-    """A card that emits (callback returns None) and answers the live operation a moment later,
-    the way ``connection.respond`` does from the renderer."""
-    seen = []
-
-    def callback(payload):
-        seen.append(payload)
-
-        def respond():
-            operation = live.get(session_id, payload["op_id"])
-            if operation is not None:
-                apply_answer(operation, answer)
-
-        if answer is not None:
-            threading.Timer(delay, respond).start()
-
-    callback.seen = seen
-    return callback
-
-
-def _mcp(args, callback, **kw):
+def _mcp(args, person, **kw):
     with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
-        return json.loads(manage_connections(args, connection_callback=callback, session_id="s1", **kw))
+        return json.loads(manage_connections(args, card_channel=person, session_id="s1", **kw))
 
 
 def test_enable_flips_the_server_and_reports_its_registered_tools():
     backend = FakeBackend(registered_tools=["mcp__paper__read", "mcp__paper__write"])
-    answer = json.dumps({"targets": [{"name": "paper", "status": "approved"}]})
-    out = _mcp({"action": "enable", "connectors": [_mcp_target("paper")]}, _answering(answer), mcp_backend=backend)
+    out = _mcp({"action": "enable", "connectors": [_mcp_target("paper")]}, Person(run("paper")), mcp_backend=backend)
 
     assert ("enable", "paper") in backend.calls
     (settled,) = out["targets"]
@@ -184,10 +163,8 @@ def test_enable_flips_the_server_and_reports_its_registered_tools():
     assert "tool_describe" in settled["tools_listing"] and "tool_call" in settled["tools_listing"]
 
 
-def test_a_card_claim_other_than_approved_or_skipped_moves_nothing(backend):
-    answer = json.dumps({"targets": [{"name": "paper", "status": "connected", "tools": ["x"]}],
-                         "settled_by": "continue"})
-    out = _mcp({"action": "enable", "connectors": [_mcp_target("paper")]}, _answering(answer), mcp_backend=backend)
+def test_continue_runs_nothing(backend):
+    out = _mcp({"action": "enable", "connectors": [_mcp_target("paper")]}, Person(CONTINUE), mcp_backend=backend)
 
     assert backend.calls == []
     (settled,) = out["targets"]
@@ -197,7 +174,7 @@ def test_a_card_claim_other_than_approved_or_skipped_moves_nothing(backend):
 
 def test_no_answer_settles_by_deadline_and_marks_targets_not_connected(backend):
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
-        out = _mcp({"action": "enable", "connectors": [_linear()]}, _answering(None), mcp_backend=backend)
+        out = _mcp({"action": "enable", "connectors": [_linear()]}, Person(), mcp_backend=backend)
     assert out["settled_by"] == SettleReason.deadline.value
     assert out["targets"][0]["state"] == TargetState.not_connected.value
     assert "error" not in out
@@ -206,8 +183,7 @@ def test_no_answer_settles_by_deadline_and_marks_targets_not_connected(backend):
 def test_a_credential_in_a_failure_never_reaches_the_model():
     secret = "sk-proj-" + "a1B2c3D4e5F6g7H8i9J0" * 2
     backend = FakeBackend(registration_error=f"{secret} was rejected")
-    answer = json.dumps({"targets": [{"name": "linear", "status": "approved"}]})
-    out = _mcp({"action": "enable", "connectors": [_linear()]}, _answering(answer), mcp_backend=backend)
+    out = _mcp({"action": "enable", "connectors": [_linear()]}, Person(run("linear")), mcp_backend=backend)
     assert secret not in json.dumps(out)
     assert out["targets"][0]["state"] == TargetState.connected.value
     assert "tools" not in out["targets"][0]
@@ -230,7 +206,7 @@ def test_off_desktop_authorize_returns_the_link_at_once_and_opens_no_operation(b
     assert target["state"] == TargetState.initiated.value
     assert target["connect_url"] == "https://auth.example/paper/1"
     assert out["status"] == "initiated"
-    assert live.current("s1") is None
+    assert not live._open
 
 
 def test_registry_dispatch_never_blocks_and_fails_closed_on_headless_mutations(backend):
@@ -280,8 +256,7 @@ def test_enable_and_authorize_work_for_a_configured_server_without_the_catalog_m
     class RealEnable(_McpBackend, FakeBackend):
         """The production enable; the fake only keeps the registration bookkeeping."""
 
-    approved = _answering(json.dumps({"targets": [{"name": "mine", "status": "approved"}]}))
-    enabled = _mcp({"action": "enable", "connectors": [_mcp_target("mine")]}, approved, mcp_backend=RealEnable())
+    enabled = _mcp({"action": "enable", "connectors": [_mcp_target("mine")]}, Person(run("mine")), mcp_backend=RealEnable())
     assert enabled["targets"][0]["state"] == TargetState.connected.value
     assert load_config()["mcp_servers"]["mine"]["enabled"] is True
 
@@ -294,31 +269,31 @@ def test_enable_and_authorize_work_for_a_configured_server_without_the_catalog_m
 # ---------------------------------------------------------------------------
 
 
-def _agent(callback):
-    return SimpleNamespace(session_id="s1", connection_callback=callback)
+def _agent(person):
+    return SimpleNamespace(session_id="s1", card_channel=person)
 
 
-def test_inline_executor_hands_the_agent_callback_to_the_tool(backend):
+def test_inline_executor_hands_the_agents_card_channel_to_the_tool(backend):
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 
-    callback = _answering(json.dumps({"targets": [{"name": "paper", "status": "approved"}]}))
+    person = Person(run("paper"))
     with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
         out = json.loads(INLINE_TOOL_EXECUTORS["manage_connections"](
-            _agent(callback), {"action": "enable", "connectors": [_mcp_target("paper")]}, InlineToolContext("task")))
-    assert len(callback.seen) == 1
+            _agent(person), {"action": "enable", "connectors": [_mcp_target("paper")]}, InlineToolContext("task")))
+    assert person.first["targets"][0]["name"] == "paper"
     assert out["targets"][0]["state"] == TargetState.connected.value
 
 
 def test_setup_mcp_replay_shim_without_an_action_enables_and_never_installs(backend):
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 
-    callback = _answering(json.dumps({"targets": [{"name": "linear", "status": "skipped"}]}))
+    person = Person(skip("linear"))
     with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
         out = json.loads(INLINE_TOOL_EXECUTORS["setup_mcp"](
-            _agent(callback), {"server": "linear", "reason": "old convo"}, InlineToolContext("task", tool_call_id="call-9")))
-    (target,) = callback.seen[0]["targets"]
+            _agent(person), {"server": "linear", "reason": "old convo"}, InlineToolContext("task", tool_call_id="call-9")))
+    (target,) = person.first["targets"]
     assert (target["name"], target["kind"], target["action"], target["state"]) == ("linear", "mcp", "enable", "pending")
-    assert callback.seen[0]["tool_call_id"] == "call-9"
+    assert person.shown[0]["tool_call_id"] == "call-9"
     assert out["targets"][0]["state"] == TargetState.skipped.value
 
 
@@ -336,18 +311,18 @@ def test_setup_mcp_replay_shim_without_an_action_enables_and_never_installs(back
 # ---------------------------------------------------------------------------
 
 
-def test_a_desktop_session_with_no_callback_gets_the_link_at_once_and_opens_no_operation(backend):
-    """A call that arrives without the callback (registry dispatch, say from execute_code) has
+def test_a_desktop_session_with_no_card_channel_gets_the_link_at_once_and_opens_no_operation(backend):
+    """A call that arrives without the channel (registry dispatch, say from execute_code) has
     nothing to render a card, so an operation would block the tool for its whole deadline with
     nobody to answer it. The link goes to the model instead, the way it does off the desktop."""
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.2), \
          patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
         out = json.loads(manage_connections({"action": "authorize", "connectors": [_mcp_target("paper")]},
-                                            connection_callback=None, session_id="s1", mcp_backend=backend))
+                                            session_id="s1", mcp_backend=backend))
 
     assert out["status"] == "initiated"
     assert out["targets"][0]["connect_url"] == "https://auth.example/paper/1"
-    assert live.current("s1") is None
+    assert not live._open
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +364,6 @@ def _park_attempt(home, name="linear", session_key="s1", profile_key="stamped"):
     operation = ConnectionOperation(targets=[], session_key=session_key)
     runner = mcp._Runner("authorize", backend=None)
     runner.operation = operation
-    runner.op_id = None
     runner.work = {name: mcp._Work(attempt=attempt)}
     with _as_home(home):
         if profile_key == "stamped":
@@ -475,7 +449,7 @@ def test_e2e_carded_oauth_park_and_adopt_stay_inside_their_profile(tmp_path):
     with _as_home(home_a):
         with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
             out = _mcp({"action": "authorize", "connectors": [_linear()]},
-                       _answering(None), mcp_backend=backend)
+                       Person(), mcp_backend=backend)
     assert out["settled_by"] == SettleReason.deadline.value
     backend.attempts["linear"].approve(["read"])  # the browser flow lands after the card closed
 

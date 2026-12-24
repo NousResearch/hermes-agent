@@ -27,8 +27,6 @@ project: the tool records the folder (``moved: pending``) and the running turn k
 session's ``workspace`` mutation (policy cwd, state.db row, terminal drop, ``session.info``) is
 committed at the turn boundary, where a policy mutation is allowed (``apply_pending_workspace``).
 ``create`` only creates, and a delegated child never moves its parent.
-
-Card for ``manage_connections``: ``connection_callback`` publishes ``connection.request`` on the turn, and each later change of an operation is published as ``connection.update`` on the session that owns it (looked up by its session key, the route); the card answers through ``connection.respond`` (``gateway/session_connections.py``).
 """
 from __future__ import annotations
 
@@ -38,12 +36,16 @@ import threading
 import time
 from typing import Any, Callable
 
+from tui_gateway import server_requests
+from tui_gateway.server_requests import draws_cards
+from tui_gateway.session_cards import tell_clients_without_cards
+
 logger = logging.getLogger(__name__)
 
 # Agent attributes ``wire`` installs for one local-viewer turn (restored by ``local_viewer_events``).
 CALLBACK_ATTRS = ("read_terminal_callback", "read_preview_callback", "drive_preview_callback",
                   "read_window_below_callback", "theme_callback", "tour_callback", "setup_beat_callback",
-                  "connection_callback", "card_channel")
+                  "card_channel")
 
 # main: tui_gateway/agent_callbacks.py ``_read_block`` budgets and tui_gateway/server.py's preview.act ladder.
 _TERMINAL_READ_TIMEOUT_S = 30
@@ -154,9 +156,10 @@ def _install_connection_hook() -> None:
             if previous is not None:
                 previous(operation, change, snapshot)
             return
-        from tui_gateway.connector_payload import connector_ui_payload
+        from tools.connectors import event_clients
+        from tools.connectors.ui_payload import connector_ui_payload
         payload = {**snapshot, "settled": snapshot.get("settled_at") is not None, **(change or {}),
-                   "owner": {"type": "session", "session_id": route[1]}}
+                   "owner": {"type": "session", "session_id": route[1]}, "card_id": event_clients.card_id(operation)}
         live.event_stream.publish(route[1], connector_ui_payload(payload), event_type="connection.update")
 
     on_change._local_desktop_ui = True
@@ -316,6 +319,17 @@ class _ViewerCards:
 
     def __init__(self, turn):
         self._turn = turn
+        self._told = set()
+
+    def _viewers(self):
+        authority, session_id, _generation = self._turn._approval_owner
+        live = authority.sessions.get(session_id)
+        return live.event_stream.fanout.transports() if live is not None else []
+
+    def draws(self, card_type):
+        """One viewer that draws cards is enough. The Connect card also reaches the others, as events."""
+        viewers = self._viewers()
+        return any(map(draws_cards if card_type != "connect" else server_requests.shows_connect, viewers))
 
     def ask(self, request, on_answer):
         from gateway.session_server_requests import ask_viewers_async
@@ -326,23 +340,26 @@ class _ViewerCards:
         except AuthorityRefusal:
             on_answer(None)  # the turn is over: its card must not open in the next one
             return lambda reason: None
-        return ask_viewers_async(authority.sessions[session_id].event_stream, session_id, "card", request, on_answer)
+        connect = request["card"]["type"] == "connect"
+        if not connect and request["card_id"] not in self._told:
+            self._told.add(request["card_id"])
+            tell_clients_without_cards(self._viewers(), session_id, request["view"])
 
-    def publish(self, update):
-        self._turn._publish_execution("card.update", update)
+        def answered(raw):
+            # No viewer that draws cards can answer; one that gets the Connect card as events still may.
+            if raw is None and connect and not all(map(draws_cards, self._viewers())):
+                return
+            on_answer(raw)
+        return ask_viewers_async(authority.sessions[session_id].event_stream, session_id, "card", request, answered)
+
+    def send(self, event, payload):
+        self._turn._publish_execution(event, payload)
 
 
 def _card_channel(turn):
-    """The channel when every attached viewer draws cards, else None: one that cannot would show nothing, while
-    the link in the tool's result reaches all of them."""
+    """The channel to the viewers of this turn; a finite one (one prompt and exit) has nobody who stays to answer."""
     from gateway.session_finite import is_finite_turn
-    from tui_gateway.server_requests import draws_cards
-    if is_finite_turn():
-        return None  # one prompt and exit: nobody stays to answer
-    authority, session_id, _generation = turn._approval_owner
-    live = authority.sessions.get(session_id)
-    viewers = live.event_stream.fanout.transports() if live is not None else []
-    return _ViewerCards(turn) if viewers and all(map(draws_cards, viewers)) else None
+    return None if is_finite_turn() else _ViewerCards(turn)
 
 
 def wire(turn, agent):
@@ -372,8 +389,6 @@ def wire(turn, agent):
     agent.theme_callback = lambda payload: _theme(turn, agent, dict(payload or {}))
     agent.tour_callback = lambda payload: _tour(turn, agent, dict(payload or {}))
     agent.setup_beat_callback = lambda payload: _setup_beat(turn, agent, dict(payload or {}))
-    # Fire-and-forget: the tool thread waits on its own operation; the card answers by op_id.
-    agent.connection_callback = lambda payload: publish("connection.request", dict(payload)) and None
     # Asked when a card opens: a viewer can attach in the middle of a turn.
     agent.card_channel = lambda: _card_channel(turn)
     return key, publish

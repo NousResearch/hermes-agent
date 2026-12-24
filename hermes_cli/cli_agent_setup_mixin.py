@@ -698,7 +698,6 @@ class CLIAgentSetupMixin:
                 _single_query_clarify_callback
                 if single_query_mode
                 else self._clarify_callback)
-            connection_callback = None if single_query_mode else self._connection_callback
             self.agent = AIAgent(
                 model=effective_model, api_key=runtime.get("api_key"),
                 base_url=runtime.get("base_url"), provider=runtime.get("provider"),
@@ -723,8 +722,9 @@ class CLIAgentSetupMixin:
                 openrouter_min_coding_score=self._openrouter_min_coding_score,
                 session_id=self.session_id, platform="cli", session_db=self._session_db,
                 persistence=getattr(self._session_db, "persistence", None),
-                clarify_callback=clarify_callback, connection_callback=connection_callback,
-                connection_update_callback=None if single_query_mode else self._connection_on_change,
+                clarify_callback=clarify_callback,
+                connect_card_callback=None if single_query_mode else self._ask_connect_card,  # ty: ignore[missing-attribute]  # HermesCLI mixin
+                connect_card_closed_callback=None if single_query_mode else self._connection_close,  # ty: ignore[missing-attribute]  # HermesCLI mixin
                 # The gateway's model-guard refusal is asked like main's own guard; -q cannot answer it.
                 model_confirm_callback=None if single_query_mode else self._confirm_owner_model_switch,
                 # Another viewer answering the gateway's clarify/sudo/secret request closes this modal.

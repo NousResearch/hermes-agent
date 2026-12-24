@@ -67,7 +67,7 @@ let subscriptions = 0
 const snapshot = (extra: Record<string, unknown> = {}) => ({
   session_id: 'a', stored_session_id: 'a', subscription_id: `sub-${++subscriptions}`, running: true, authority_epoch: 1,
   execution_generation: 4, replay_epoch: 'r1', last_sequence: 10, revision: 1, messages: [], message_count: 0, pending: [],
-  prompts: [], info: { model: 'test', tools: {}, skills: {} }, pending_connection: null, todo_state: null, ...extra
+  prompts: [], info: { model: 'test', tools: {}, skills: {} }, todo_state: null, ...extra
 })
 
 let resumeReply: Record<string, unknown> = snapshot()

@@ -3,6 +3,7 @@ import type { ServerRequest } from '@hermes/shared/json-rpc-channel'
 
 import { openExternalUrl } from '../lib/openExternalUrl.js'
 
+import { openConnectCard, updateConnectCard } from './connectCard.js'
 import { patchOverlayState } from './overlayStore.js'
 import { respondToServerRequest } from './serverRequestStore.js'
 
@@ -11,6 +12,12 @@ let shown = { cardId: '', requestId: '', rev: 0 }
 
 /** `card.update`: closes the prompt of a card that settled anywhere, and writes the line that says how. */
 export function reportSettledCard(update: CardUpdatePayload | undefined, sys: (text: string) => void): void {
+  if (update?.card.type === 'connect') {
+    updateConnectCard(update, update.card.data).forEach(sys)
+
+    return
+  }
+
   if (!update || update.card_id !== shown.cardId || update.state === 'open' || update.state === 'working') {
     return
   }
@@ -29,7 +36,13 @@ export function reportSettledCard(update: CardUpdatePayload | undefined, sys: (t
  */
 export function openCard(request: ServerRequest, sys?: (text: string) => void): boolean {
   // SAFETY: the backend validates every `card` frame against CardRequestParams before it sends it.
-  const { card_id: cardId, rev, view } = request.params as unknown as CardRequestParams
+  const params = request.params as unknown as CardRequestParams
+  const { card, card_id: cardId, rev, view } = params
+
+  if (card.type === 'connect') {
+    return openConnectCard(request.id, params, card.data)
+  }
+
   const primary = view.actions?.find(action => action.role === 'primary')
   const decline = view.actions?.find(action => action.role === 'decline')
   const link = view.link

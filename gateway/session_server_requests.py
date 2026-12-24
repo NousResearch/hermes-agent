@@ -17,7 +17,7 @@ import threading
 import uuid
 
 from approval.clarify_batch import settle_batch
-from tui_gateway.server_requests import NOT_SHOWN_CODE
+from tui_gateway.server_requests import NOT_SHOWN_CODE, draws_cards
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +90,21 @@ def may_settle(authority, actor, session_id, events) -> bool:
     return live is not None and actor in live.subscribers.values()
 
 
-def _is_decline(frame) -> bool:
+def _is_decline(frame, pending) -> bool:
+    """An error on a card (``ask_viewers_async``) is always one viewer's: a viewer that joins late and cannot draw it
+    must not close it for the one that can."""
     error = frame.get("error")
-    return isinstance(error, dict) and error.get("code") in _DECLINE_CODES
+    return isinstance(error, dict) and (error.get("code") in _DECLINE_CODES or pending.on_result is not None)
+
+
+def _count_late_viewers(request_id) -> None:
+    """A card stays open for minutes and is handed to each viewer that joins, which can then answer it too."""
+    with _lock:
+        pending = _open.get(request_id)
+    if pending is not None and pending.events is not None and pending.on_result is not None:
+        attached = frozenset(filter(draws_cards, pending.events.fanout.transports()))
+        with _lock:
+            pending.recipients |= attached
 
 
 def _all_declined(pending) -> bool:
@@ -123,6 +135,7 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
     A decline (an error in ``_DECLINE_CODES`` from *transport*) settles nothing until every viewer the
     request was written to has declined or disconnected: a bystander window or a terminal must not beat
     the window that acts (#113348), and with none to act the agent hears so at once (#119333)."""
+    _count_late_viewers(frame["id"])
     with _lock:
         pending = _open.get(frame["id"])
         if pending is None:
@@ -131,11 +144,11 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             return False
         if not session_ok(pending.session_id, pending.events):
             return False
-        if pending.target is None and _is_decline(frame):
+        if pending.target is None and _is_decline(frame, pending):
             if transport is None:
                 return True  # a decline no connection can be counted for: the wait goes on
             pending.declined.add(transport)
-            if not _all_declined(pending):
+            if not pending.recipients or not _all_declined(pending):
                 return True
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
@@ -180,11 +193,12 @@ def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: F
 
 
 def ask_viewers_async(events, session_id, method, params, on_result):
-    """Send one request and return at once: ``on_result`` gets the answer's ``result`` dict, or None when none can
-    come any more. Returns ``withdraw(reason)``. A reconnecting viewer is handed the open request again."""
+    """Send one card and return at once: ``on_result`` gets the answer's ``result`` dict, or None when none can come
+    any more, which only the viewers that draw cards can say. Returns ``withdraw(reason)``. A reconnecting viewer is
+    handed the open request again."""
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
     pending = _Pending(session_id, None, events, method, {"session_id": session_id, **params})
-    pending.recipients = frozenset(events.fanout.transports())
+    pending.recipients = frozenset(filter(draws_cards, events.fanout.transports()))
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, True)
 

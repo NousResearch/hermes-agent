@@ -146,7 +146,7 @@ def _emit_reasoning_delta(sid: str, text: str) -> None:
 
 def _agent_cbs(sid: str) -> dict:
     # Late import: bind_module rebinds this function to server.py's globals and skips plain imports.
-    from tui_gateway.session_cards import session_card_channel
+    from tui_gateway.session_cards import SessionCards
     from tui_gateway.theme_bridge import theme_request
 
     def _read_block(method: str, timeout: int):
@@ -182,10 +182,7 @@ def _agent_cbs(sid: str) -> dict:
         "drive_preview_callback": lambda payload: _preview_action_request(sid, dict(payload)),
         # read_window_below (desktop GUI): main process enumerates native windows.
         "read_window_below_callback": lambda: _ask("window.read", sid, {}, timeout=30),
-        # manage_connections card. Fire-and-forget: the tool thread waits on its own operation
-        # (tools/connectors/run.py), and the card drives it through connection.respond by op_id.
-        "connection_callback": lambda payload: _emit("connection.request", sid, dict(payload)) and None,
-        "card_channel": lambda: session_card_channel(sid),
+        "card_channel": lambda: SessionCards(sid),
         # tour (desktop GUI): renderer drives driver.js and answers the ``tour`` request.
         "tour_callback": lambda payload: _tour_request(sid, payload),
         # set_theme (desktop GUI): theme.apply with the tour probe ladder, or a theme.pick card.

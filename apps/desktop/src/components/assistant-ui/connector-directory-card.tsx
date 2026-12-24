@@ -28,7 +28,7 @@ import { useI18n } from '@/i18n'
 import { connectorIconUrl } from '@/lib/connector-tools'
 import { Plug } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import type { ConnectionOwner } from '@/store/connection-request'
+import type { ConnectionOwner } from '@/store/connection-owner'
 import { $freeTierStatus } from '@/store/free-tier'
 
 /** Same shape as the `manage_connections` display result. */

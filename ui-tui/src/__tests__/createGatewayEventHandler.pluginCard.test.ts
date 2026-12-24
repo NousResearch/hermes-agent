@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { resetConnectionOperationsForTests } from '../app/connectionOperationStore.js'
+import { resetConnectCardForTests } from '../app/connectCard.js'
 import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
 import { resetOverlayState } from '../app/overlayStore.js'
 import { resetServerRequestsForTests } from '../app/serverRequestStore.js'
@@ -64,7 +64,7 @@ describe('createGatewayEventHandler', () => {
     resetUiState()
     resetTurnState()
     resetServerRequestsForTests()
-    resetConnectionOperationsForTests()
+    resetConnectCardForTests()
     turnController.fullReset()
     patchUiState({ showReasoning: true })
   })

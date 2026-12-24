@@ -2,6 +2,7 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { parkCard, updateCard } from './cards'
 import { clearClarifyRequest, setClarifyRequest } from './clarify'
 import {
   $activeSessionAwaitingInput,
@@ -22,6 +23,7 @@ import {
   setSecretRequest,
   setSudoRequest
 } from './prompts'
+import { releasedCard } from './released-connection-card'
 import { isSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
 import { resetServerRequestsForTests } from './server-requests'
 import { $activeSessionId, setActiveSessionId } from './session'

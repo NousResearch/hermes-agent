@@ -275,7 +275,7 @@ export interface SubscriptionOverlayState {
 }
 
 export interface ConnectionOverlayState {
-  opId: string
+  cardId: string
 }
 
 export interface OverlayState {

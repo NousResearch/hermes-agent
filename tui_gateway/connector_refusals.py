@@ -1,5 +1,5 @@
-"""Connector refusals both connector handlers send: the legacy one (``methods_connectors``) and the session authority's (``gateway/session_connections``). Each entry is ``(code, ConnectorErrorReason, message)``."""
-from tools.connectors.run import LINK_STILL_VALID, MIXED_KINDS, NOT_ALLOWED, REFUSED, SETTLED, UNKNOWN_TARGET
+"""Connector refusals both connector handlers send: the sidecar's (``methods_connectors``) and the session authority's (``gateway/session_connections``). Each entry is ``(code, ConnectorErrorReason, message)``."""
+from tools.connectors.contract import LINK_STILL_VALID, NOT_ALLOWED, SETTLED, UNKNOWN_TARGET
 
 from tui_gateway.contracts.connectors import ConnectorErrorReason as Reason
 
@@ -9,14 +9,11 @@ UNKNOWN_OPERATION = (4004, Reason.unknown_operation, "No open operation with tha
 UNKNOWN_TARGET_REFUSAL = (4004, Reason.unknown_target, "No such target on the open operation.")
 CONNECTORS_UNAVAILABLE = (4031, Reason.connectors_unavailable, "Connectors are not available in this session.")
 REQUEST_FAILED = (5034, Reason.connector_request_failed, "Connector request failed. Try again explicitly.")
-REISSUE_REFUSED = (4002, Reason.reissue_refused, "The target cannot be run again.")
 REISSUE_REFUSALS = {
     UNKNOWN_TARGET: UNKNOWN_TARGET_REFUSAL,
-    MIXED_KINDS: (4000, Reason.invalid_params, "One target kind per request."),
     LINK_STILL_VALID: (4002, Reason.link_still_valid, "Reopen the stored link."),
     SETTLED: (4002, Reason.reissue_refused, "The operation has settled."),
     NOT_ALLOWED: (4002, Reason.reissue_refused, "This target cannot be run again."),
-    REFUSED: REISSUE_REFUSED,
 }
 
 

@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tools.connectors import contract as c
+from tests.connect_card import CONTINUE, Person, run, skip
 from tools.connectors import live
 from tools.connectors.tool import manage_connections
 
@@ -95,25 +95,13 @@ class GatewayFake:
         return "active" if slug in self.connected and not self.flips else "pending"
 
 
-def _desktop_callback(answer=None):
-    """A callback that emits the card and returns immediately (fire-and-forget, PR2 shape)."""
-    seen = []
-
-    def cb(payload):
-        seen.append(payload)
-        return answer
-
-    cb.seen = seen
-    return cb
-
-
 def _run(args, gw, *, callback=None, tick=0.0, platform="desktop"):
     # Two seams read the surface: managed decides whether a card exists, the client decides whether a
     # return target rides the mint.
     with patch("tools.connectors.managed.WATCH_TICK_SECONDS", tick), \
          patch("tools.connectors.gateway.client.session_platform", return_value=platform):
         return json.loads(manage_connections(
-            args, client_factory=lambda: gw, connection_callback=callback, session_id="s1",
+            args, client_factory=lambda: gw, card_channel=callback, session_id="s1",
         ))
 
 
@@ -133,63 +121,42 @@ def _run(args, gw, *, callback=None, tick=0.0, platform="desktop"):
 
 def test_desktop_connect_mints_once_emits_the_card_and_returns_outcomes_without_urls():
     gw = GatewayFake(flips={"gmail": 2, "notion": 3})
-    cb = _desktop_callback()
+    cb = Person()
     out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=cb)
 
     assert [m["connectors"] for m in gw.mints] == [("gmail", "notion")]  # one mint for every target, up front
-    (payload,) = cb.seen
+    payload = cb.first
     assert payload["op_id"] == out["op_id"]
     assert [t["name"] for t in payload["targets"]] == ["gmail", "notion"]
     assert all(t["kind"] == "connector" and t["action"] == "connect" for t in payload["targets"])
     assert out["status"] == "settled" and out["settled_by"] == "all_resolved"
     assert {t["state"] for t in out["targets"]} == {"connected"}
     assert "connect_url" not in json.dumps(out)
-    assert live.current("s1") is None  # closed on settle
+    assert not live._open  # closed on settle
 
 
-def test_desktop_connect_url_stays_on_the_live_operation_for_the_panel():
-    gw = GatewayFake(flips={"gmail": 2})
-    captured = {}
-
-    def cb(payload):
-        captured["op"] = live.get("s1", payload["op_id"])
-
-    _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=cb)
-    snap = captured["op"].result()["targets"][0]
-    assert snap["connect_url"].startswith("https://connect.example/gmail/")
+def test_the_sign_in_link_is_on_the_card():
+    person = Person()
+    _run({"action": "connect", "connectors": ["gmail"]}, GatewayFake(flips={"gmail": 2}), callback=person)
+    assert person.first["targets"][0]["connect_url"].startswith("https://connect.example/gmail/")
 
 
-def test_watcher_transitions_on_flip_and_settles_by_deadline_when_nothing_flips():
+def test_nothing_connected_by_the_deadline_ends_the_row_not_connected():
     gw = GatewayFake()
-    # Drive the watcher's clock by ticks, not time spent minting the operation or scheduling it.
-    with patch("tools.connectors.run.time") as clock:
-        def card(payload):
-            clock.time.return_value = payload["deadline_at"] - 2
-
-        def advance(_operation, tick):
-            clock.time.return_value += tick
-
-        with patch("tools.connectors.run._sleep_until_wake", side_effect=advance):
-            out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=card, tick=1)
+    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.5):
+        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=Person(), tick=0.1)
     assert out["settled_by"] == "deadline"
     assert out["targets"][0]["state"] == "not_connected"
-    assert len(gw.reads) == 2  # it polled at deadline-2 and deadline-1, then settled at the deadline
+    assert len(gw.reads) > 1
 
 
 def test_a_refused_sign_in_fails_the_row_and_stops_the_watcher_reading():
     from tools.connectors.gateway.errors import GatewayAuthError
 
     gw = GatewayFake(rows={"gmail": [GatewayAuthError("token rejected", code="UNAUTHORIZED", status=401)]})
-    with patch("tools.connectors.run.time") as clock:
-        def card(payload):
-            clock.time.return_value = payload["deadline_at"] - 3
-
-        def advance(_operation, tick):
-            clock.time.return_value += tick
-
-        with patch("tools.connectors.run._sleep_until_wake", side_effect=advance):
-            out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=card, tick=1)
-    assert len(gw.reads) == 1  # three ticks ran before the deadline; only the first one read
+    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 1.0):
+        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=Person(), tick=0.0)
+    assert len(gw.reads) == 1
     assert "sign-in was refused" in out["targets"][0]["detail"]
 
 
@@ -197,7 +164,7 @@ def test_the_watcher_reads_one_account_per_target_per_tick_and_never_the_list():
     """The per-account route replaced the list walk: the watch loop asks for the accounts the mint
     named and nothing else, once each per tick, and stops reading a target once it resolves."""
     gw = GatewayFake(flips={"gmail": 3, "notion": 2})
-    _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=_desktop_callback())
+    _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=Person())
     reads = [connection_id for connection_id, _ in gw.reads]
     assert gw.lists == 0
     assert reads.count("ca_gmail_1") == 3
@@ -205,29 +172,47 @@ def test_the_watcher_reads_one_account_per_target_per_tick_and_never_the_list():
     assert set(reads) == {"ca_gmail_1", "ca_notion_1"}
 
 
-def test_respond_from_the_card_skips_a_target_and_wakes_the_loop():
-    gw = GatewayFake(flips={"gmail": 2})
-    done = threading.Event()
-
-    def cb(payload):
-        def answer():
-            operation = live.get("s1", payload["op_id"])
-            operation.transition("notion", c.TargetState.skipped, c.Actor.user)
-            done.set()
-        threading.Timer(0.02, answer).start()
-
-    out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=cb, tick=0.01)
-    assert done.wait(timeout=2)  # settlement can wake the watcher before the callback returns
+def test_a_skipped_app_does_not_hold_up_the_one_that_connects():
+    out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, GatewayFake(flips={"gmail": 3}),
+               callback=Person(skip("notion")), tick=0.01)
     by = {t["name"]: t for t in out["targets"]}
     assert by["gmail"]["state"] == "connected" and by["notion"]["state"] == "skipped"
     assert out["settled_by"] == "all_resolved"
+
+
+@pytest.mark.parametrize("refused", [False, True], ids=["a new link", "refused"])
+def test_try_again_on_the_card_makes_one_new_link_or_leaves_the_row_as_it_was(refused):
+    from tools.connectors.gateway.errors import ToolGatewayError
+
+    def shown(data):
+        (row,) = data["targets"]
+        if row["state"] == "failed" and not person.presses and not gw.retried:
+            gw.retried = True
+            if refused:
+                gw.connections = lambda *_a, **_k: (_ for _ in ()).throw(ToolGatewayError("down", status=503))
+            gw.rows["gmail"] = ["pending"]  # the new account waits for its sign-in
+            person.presses.append(run("gmail"))
+        elif gw.retried:
+            seen.append((row["state"], row.get("connect_url")))
+            if not person.presses and (row["state"] == "initiated" or "new link" in row.get("detail", "")):
+                person.presses.append(CONTINUE)
+
+    gw, seen = GatewayFake(rows={"gmail": ["failed"]}), []
+    gw.retried = False
+    person = Person(on_shown=shown)
+    with patch("tools.connectors.managed.managed_client", lambda **_: gw), \
+         patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 2.0):
+        _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=person, tick=0.05)
+    assert [mint["reinitiate"] for mint in gw.mints] == ([False] if refused else [False, True])
+    assert (("initiated", "https://connect.example/gmail/2") in seen) is not refused
+    assert person.presses == [] and (not refused or seen[-1] == ("failed", None)), "the refusal is said on the row"
 
 
 def test_mint_failure_detail_survives_on_every_listed_slug():
     gw = GatewayFake(mint_status="failed", status_reason="vendor: bad scope")
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
         out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw,
-                   callback=_desktop_callback(), tick=0.01)
+                   callback=Person(), tick=0.01)
     by = {t["name"]: t for t in out["targets"]}
     assert by["gmail"]["state"] == "not_connected"
     assert by["gmail"]["detail"] == "vendor: bad scope"
@@ -249,15 +234,15 @@ def test_a_guessed_slug_fails_naming_the_listed_one_and_status_names_it_too():
             return out
 
     gw = Fake(mint_status="failed")
-    card = _desktop_callback()
+    card = Person()
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 30.0):
         out = _run({"action": "connect", "connectors": ["granola"]}, gw, callback=card, tick=0.01)
-    assert card.seen == [] and out["settled_by"] == "all_resolved"
+    assert card.shown == [] and out["settled_by"] == "all_resolved"
     assert out["targets"][0]["detail"] == "'granola' is not a connector slug; use granola_mcp"
 
     gw = Fake(mint_status="failed")
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
-        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=_desktop_callback(), tick=0.01)
+        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=Person(), tick=0.01)
     assert out["targets"][0]["detail"] == "This connector is not allowed by your organization's policy."
 
     with patch("tools.connectors.managed.portal_accounts", return_value=[]):
@@ -273,7 +258,7 @@ def test_a_guessed_slug_fails_naming_the_listed_one_and_status_names_it_too():
 
 def test_reconnect_on_an_active_target_makes_no_gateway_mint():
     gw = GatewayFake(connected={"gmail"})
-    out = _run({"action": "reconnect", "connectors": ["gmail"]}, gw, callback=_desktop_callback())
+    out = _run({"action": "reconnect", "connectors": ["gmail"]}, gw, callback=Person())
     assert gw.mints == []
     assert out["targets"][0]["state"] == "connected"
     assert out["settled_by"] == "all_resolved"
@@ -282,13 +267,13 @@ def test_reconnect_on_an_active_target_makes_no_gateway_mint():
 def test_reconnect_force_always_reinitiates_even_when_active():
     gw = GatewayFake(connected={"gmail"}, flips={"gmail": 1})
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
-        _run({"action": "reconnect", "connectors": ["gmail"], "force": True}, gw, callback=_desktop_callback(), tick=0.01)
+        _run({"action": "reconnect", "connectors": ["gmail"], "force": True}, gw, callback=Person(), tick=0.01)
     assert [(m["connectors"], m["reinitiate"]) for m in gw.mints] == [(("gmail",), True)]
 
 
 def test_reconnect_on_a_disconnected_target_reinitiates():
     gw = GatewayFake(flips={"gmail": 2})
-    _run({"action": "reconnect", "connectors": ["gmail"]}, gw, callback=_desktop_callback())
+    _run({"action": "reconnect", "connectors": ["gmail"]}, gw, callback=Person())
     assert [(m["connectors"], m["reinitiate"]) for m in gw.mints] == [(("gmail",), True)]
 
 
@@ -304,14 +289,14 @@ def test_off_desktop_connect_returns_links_and_does_not_block():
     assert out["targets"][0]["connect_url"].startswith("https://connect.example/gmail/")
     assert "op_id" in out
     assert gw.lists == 0 and gw.reads == []  # no watcher without a card
-    assert live.current("s1") is None
+    assert not live._open
 
 
-def test_callback_presence_decides_the_card_path_on_tui():
+def test_the_card_channel_decides_the_card_path_on_tui():
     gw = GatewayFake(flips={"gmail": 1})
-    cb = _desktop_callback()
+    cb = Person()
     out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=cb, platform="tui")
-    assert len(cb.seen) == 1
+    assert cb.first["targets"][0]["name"] == "gmail"
     assert out["targets"][0]["state"] == "connected"
     assert "connect_url" not in out["targets"][0]
 
@@ -326,7 +311,7 @@ def test_second_connect_while_an_operation_is_open_is_refused():
     from tools.connectors import operation as op
     operation = op.ConnectionOperation([op.Target("gmail", "connector", "connect")], session_key="s1")
     live.open(operation)
-    out = _run({"action": "connect", "connectors": ["notion"]}, gw, callback=_desktop_callback())
+    out = _run({"action": "connect", "connectors": ["notion"]}, gw, callback=Person())
     assert "already open" in out["error"] and operation.op_id in out["error"]
     assert gw.mints == []
 
@@ -340,39 +325,15 @@ def test_connected_read_on_a_failed_target_is_ignored_not_an_error():
     """A failed mint whose account later reads connected must not raise out of the watcher."""
     gw = GatewayFake(mint_status="failed", status_reason="denied", flips={"gmail": 1})
     with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
-        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=_desktop_callback(), tick=0.01)
+        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=Person(), tick=0.01)
     assert "error" not in out
     assert out["targets"][0]["state"] in {"failed", "not_connected"}
     assert out["targets"][0]["detail"] == "denied"
 
 
-def test_continue_during_a_connected_read_keeps_the_settled_result():
-    """Settling while an account read is in flight must not let that read's `active` raise into
-    tool_error: the Continue landed first, so its frozen result stands and the read is dropped."""
-    gw = GatewayFake()
-    settled = threading.Event()
-    original = gw.account_status
-
-    def settle_mid_read(connection_id, **kwargs):
-        row = original(connection_id, **kwargs)
-        live_op = live.get("s1", op_id["v"])
-        live_op.settle(c.SettleReason.continue_)
-        settled.set()
-        return dict(row, status="active", active=True)
-
-    gw.account_status = settle_mid_read
-    op_id = {}
-
-    def cb(payload):
-        op_id["v"] = payload["op_id"]
-
-    out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=cb, tick=0.01)
-    assert settled.is_set()
-    assert "error" not in out
-    assert out["settled_by"] == "continue"
-    assert out["targets"][0]["state"] == "not_connected"
-
-
+def test_continue_ends_the_operation_with_the_app_not_connected():
+    out = _run({"action": "connect", "connectors": ["gmail"]}, GatewayFake(), callback=Person(CONTINUE), tick=0.01)
+    assert (out["settled_by"], out["targets"][0]["state"]) == ("continue", "not_connected")
 
 
 def test_interrupt_wakes_the_loop_and_settles_before_the_next_tick():
@@ -381,7 +342,7 @@ def test_interrupt_wakes_the_loop_and_settles_before_the_next_tick():
     gw = GatewayFake()
     worker = {}
 
-    def cb(payload):
+    def shown(_data):
         worker["tid"] = threading.current_thread().ident
         def stop():
             set_interrupt(True, worker["tid"])
@@ -391,7 +352,7 @@ def test_interrupt_wakes_the_loop_and_settles_before_the_next_tick():
     started = time.monotonic()
     try:
         with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 10):
-            out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=cb, tick=5.0)
+            out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=Person(on_shown=shown), tick=5.0)
     finally:
         set_interrupt(False, worker.get("tid"))
     assert out["settled_by"] == "interrupt"

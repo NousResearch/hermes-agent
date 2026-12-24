@@ -1,10 +1,9 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-import { useSessionView } from '@/app/chat/session-view'
 import { CatalogAdvancedDialog } from '@/components/assistant-ui/catalog-advanced-dialog'
-import { connectionRequestOwnsPart, useConnectorFocusHandoff } from '@/components/assistant-ui/connector-tool'
+import { useConnectorFocusHandoff } from '@/components/assistant-ui/connector-tool'
 import { ToolFallback } from '@/components/assistant-ui/tool/fallback'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { Button } from '@/components/ui/button'
@@ -19,16 +18,9 @@ import {
   noteChatPluginCardInstallClicked,
   noteChatPluginCardOffered
 } from '@/store/chat-plugin-card-metrics'
-import {
-  type CatalogEntry,
-  connectionOpOf,
-  connectionOwnerFor,
-  type ConnectionRequest,
-  type ConnectionTarget,
-  respondToConnectionRequest,
-  skipRemainingTargets,
-  toolConnectionRequest
-} from '@/store/connection-request'
+import { type ConnectOffer, runTarget, skipRemainingTargets, skipTarget } from '@/store/connect-card'
+import { connectionOwnerFor } from '@/store/connection-owner'
+import type { CatalogEntry, ConnectionTarget } from '@/store/connection-target'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -36,7 +28,10 @@ import { profileLabel } from '@/store/profile'
 import { $recordsIaMetrics } from '@/store/shell-policy'
 
 type CatalogCopy = ReturnType<typeof useI18n>['t']['assistant']['catalogInstall']
-type CatalogTarget = ConnectionTarget & { catalog: CatalogEntry; kind: 'plugin' | 'skill' }
+type CatalogTarget = ConnectionTarget & {
+  catalog: CatalogEntry
+  kind: 'plugin' | 'skill'
+}
 
 const SHELL_CLASS = `${WIDGET_SHELL_CLASS} text-[length:var(--conversation-text-font-size)] text-(--ui-text-primary)`
 const ROW_CLASS = 'text-[length:var(--conversation-text-font-size)] text-(--ui-text-primary)'
@@ -89,29 +84,10 @@ function retriedRow(target: CatalogTarget, result: AgentPluginInstallResult): Ca
   }
 }
 
-/** `manage_catalog`: the host's catalog-install card. The model named ids; every word on a row is the
- *  host's resolution of that id. The card lives on the tool row that opened the operation only. */
+/** A `manage_catalog` row without an open card: history, or the wait for the card. */
 export function CatalogInstallTool(props: ToolCallMessagePartProps) {
   const { t } = useI18n()
-  const view = useSessionView()
-  const runtimeId = useStore(view.$runtimeId)
-  const opId = connectionOpOf(props.args)
-  const running = props.result === undefined
-  // Only an install opens an operation; a search row that reuses an install's call id draws no card.
-  const opens = opId !== null || props.args.action === 'install'
 
-  const $request = useMemo(
-    () => toolConnectionRequest(runtimeId, props.toolCallId, opId, running),
-    [opId, props.toolCallId, running, runtimeId]
-  )
-
-  const request = useStore($request)
-
-  if (opens && request && connectionRequestOwnsPart(props, request)) {
-    return <CatalogInstallCard request={request} />
-  }
-
-  // `tool.start` arrives before `connection.request`; a finished call with no card is plain history.
   if (props.result !== undefined || props.status?.type !== 'running') {
     return <ToolFallback {...props} />
   }
@@ -124,10 +100,11 @@ export function CatalogInstallTool(props: ToolCallMessagePartProps) {
   )
 }
 
-export function CatalogInstallCard({ request }: { request: ConnectionRequest }) {
+/** The host's catalog-install card. The model named ids; every word on a row is the host's resolution of that id. */
+export function CatalogInstallCard({ offer }: { offer: ConnectOffer }) {
   const { t } = useI18n()
   const cardRef = useRef<HTMLDivElement | null>(null)
-  const rows = request.targets.filter(isCatalogTarget)
+  const rows = offer.targets.filter(isCatalogTarget)
   const unresolved = rows.some(target => !target.catalog.resolved)
   // One row already answered: dismissing skips only the rest and never undoes that install.
   const anyResolved = rows.some(target => target.catalog.resolved)
@@ -138,27 +115,27 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
   // counting it again.
   const metricsGate = useStore($desktopMetricsGate)
   const recordsIaMetrics = useStore($recordsIaMetrics)
-  const sessionKey = request.sessionId || request.opId
+  const sessionKey = offer.sessionId
   const hasPlugin = rows.some(target => target.kind === 'plugin')
 
   useEffect(() => {
-    if (hasPlugin && !request.settled) {
+    if (hasPlugin && !offer.settled) {
       noteChatPluginCardOffered(sessionKey)
     }
-  }, [hasPlugin, metricsGate, recordsIaMetrics, request.settled, sessionKey])
+  }, [hasPlugin, metricsGate, recordsIaMetrics, offer.settled, sessionKey])
 
-  useConnectorFocusHandoff(request.targets, cardRef)
+  useConnectorFocusHandoff(offer.targets, cardRef)
 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-2" data-catalog-install-card data-connector-offer ref={cardRef}>
       {/* One shared surface for every row: the rows own the dividers, never a card each. */}
       <div className={cn(SHELL_CLASS, 'connector-card')}>
         {rows.map(target => (
-          <CatalogRow key={target.name} request={request} showRowSkip={rows.length > 1} target={target} />
+          <CatalogRow key={target.name} offer={offer} showRowSkip={rows.length > 1} target={target} />
         ))}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-3.5">
-        {unresolved && !request.settled ? (
+        {unresolved && !offer.settled ? (
           <Button
             className="connector-skip"
             onClick={() => {
@@ -166,7 +143,7 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
                 noteChatPluginCardDeclined(sessionKey)
               }
 
-              void skipRemainingTargets(request)
+              skipRemainingTargets(offer)
             }}
             size="xs"
             variant="secondary"
@@ -185,43 +162,30 @@ export function CatalogInstallCard({ request }: { request: ConnectionRequest }) 
 }
 
 interface CatalogRowProps {
-  request: ConnectionRequest
+  offer: ConnectOffer
   showRowSkip?: boolean
   target: CatalogTarget
 }
 
 /** One catalog item: what it is, what the agent can do with it, and one decision. */
-export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowProps) {
+export function CatalogRow({ offer, showRowSkip = true, target }: CatalogRowProps) {
   const { t } = useI18n()
   const copy = t.assistant.catalogInstall
   const { catalog } = target
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  // The operation and seq an answer was sent at; the verbs stay held until a newer frame of that
-  // operation answers it, so a second click cannot send the answer twice. Keyed by op so a seq from
-  // another operation can never hold this row.
-  const [sentAt, setSentAt] = useState<null | { opId: string; seq: number }>(null)
   // Try again on a failed plugin row after the operation settled: a fresh host install (which enables a
   // plugin already on disk). The settled operation is frozen, so the row draws that install's result.
   const [retry, setRetry] = useState<null | { row: CatalogTarget; status: 'done' } | { status: 'running' }>(null)
-  const sending = (sentAt?.opId === request.opId && request.seq <= sentAt.seq) || retry?.status === 'running'
-  const sessionKey = request.sessionId || request.opId
+  const sending = offer.busy(target.name) || retry?.status === 'running'
+  const sessionKey = offer.sessionId
 
-  const answer = async (status: 'approved' | 'skipped', env: Record<string, string> | null = null) => {
-    if (status === 'approved' && target.kind === 'plugin') {
+  const install = (env?: Record<string, string>) => {
+    if (target.kind === 'plugin') {
       noteChatPluginCardInstallClicked(sessionKey)
     }
 
-    setSentAt({ opId: request.opId, seq: request.seq })
-
-    try {
-      const sent = await respondToConnectionRequest(request, { targets: [{ env, name: target.name, status }] })
-
-      if (!sent) {
-        setSentAt(null)
-      }
-    } catch (error) {
-      notifyError(error, copy.sendFailed)
-      setSentAt(null)
+    if (!runTarget(offer, target.name, env)) {
+      notifyError(new Error(copy.sendFailed), copy.sendFailed)
     }
   }
 
@@ -231,7 +195,7 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
     }
 
     setRetry({ status: 'running' })
-    const owner = request.sessionId ? await connectionOwnerFor(request.sessionId, 'plugins.manage') : null
+    const owner = await connectionOwnerFor(offer.sessionId, 'plugins.manage')
 
     if (!owner) {
       setRetry({ row: { ...target, detail: copy.sendFailed }, status: 'done' })
@@ -261,15 +225,12 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
 
   const shown = retry?.status === 'done' ? retry.row : target
 
-  const onRetry = !request.settled
-    ? () => void answer('approved')
-    : target.kind === 'plugin'
-      ? () => void retrySettled()
-      : undefined
+  const onRetry = !offer.settled ? () => install() : target.kind === 'plugin' ? () => void retrySettled() : undefined
 
   const description = catalog.description.trim()
   const repeated = [catalog.display, target.name, copy.kind[target.kind], catalog.tier ? copy.tier[catalog.tier] : '']
-  const showDescription = description !== '' && !repeated.some(word => word && word.toLowerCase() === description.toLowerCase())
+  const showDescription =
+    description !== '' && !repeated.some(word => word && word.toLowerCase() === description.toLowerCase())
   const prerequisites = [
     ...catalog.platforms.map(platformName),
     catalog.requiresHermes ? copy.requiresHermes(catalog.requiresHermes) : ''
@@ -283,18 +244,14 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
           <span className="min-w-0 font-medium leading-4.5 break-words">{catalog.display}</span>
           <span className={TYPE_BADGE}>{copy.kind[target.kind]}</span>
           {catalog.tier ? (
-            <span className={cn(PILL, 'bg-(--ui-bg-quaternary) text-muted-foreground')}>
-              {copy.tier[catalog.tier]}
-            </span>
+            <span className={cn(PILL, 'bg-(--ui-bg-quaternary) text-muted-foreground')}>{copy.tier[catalog.tier]}</span>
           ) : null}
         </div>
         {showDescription ? (
           <p className="min-w-0 leading-4.5 break-words text-(--ui-text-secondary)">{catalog.description}</p>
         ) : null}
         {prerequisites.length > 0 ? (
-          <p className={cn(CAPTION, 'min-w-0 break-words text-(--ui-text-tertiary)')}>
-            {prerequisites.join(' · ')}
-          </p>
+          <p className={cn(CAPTION, 'min-w-0 break-words text-(--ui-text-tertiary)')}>{prerequisites.join(' · ')}</p>
         ) : null}
       </div>
 
@@ -302,12 +259,12 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
         <RowOutcome
           copy={copy}
           onAdvanced={() => setAdvancedOpen(true)}
-          onInstall={() => void answer('approved')}
+          onInstall={() => install()}
           onRetry={onRetry}
-          onSkip={() => void answer('skipped')}
+          onSkip={() => skipTarget(offer, target.name)}
           retryLabel={t.connectors.retry}
           sending={sending}
-          settled={request.settled}
+          settled={offer.settled}
           showRowSkip={showRowSkip}
           skippedLabel={t.connectors.skipped}
           target={shown}
@@ -322,7 +279,7 @@ export function CatalogRow({ request, showRowSkip = true, target }: CatalogRowPr
         onCancel={() => setAdvancedOpen(false)}
         onInstall={env => {
           setAdvancedOpen(false)
-          void answer('approved', env)
+          install(env)
         }}
         open={advancedOpen}
       />

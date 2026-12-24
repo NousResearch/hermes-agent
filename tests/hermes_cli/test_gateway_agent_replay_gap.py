@@ -198,21 +198,24 @@ def test_gap_completes_the_voice_stream_without_terminal_streaming(agents):
     assert "".join(spoken) == final
 
 
-@pytest.mark.parametrize("pending", [{"op_id": "op1", "seq": 3, "targets": [{"name": "linear", "state": "initiated"}]}, None])
-def test_gap_recovery_restores_or_clears_the_connection_card(agents, monkeypatch, pending):
-    """A gap can eat the card's connection.request or its settling update: the resume snapshot's
-    pending_connection re-opens the card, and its absence closes a stale one."""
-    opened, updates, final = [], [], "done"
+@pytest.mark.parametrize("waiting", [True, False], ids=["still waiting", "settled in the hole"])
+def test_gap_recovery_asks_the_open_card_again_or_closes_the_stale_one(agents, monkeypatch, waiting):
+    """A gap can eat a card's request or its settling update: the resume snapshot's open requests say which."""
+    asked, closed, final = [], [], "done"
     agent, client = agents([GAP], result={"final_response": final, "completed": True},
-                           connection_callback=opened.append, connection_update_callback=updates.append)
+                           connect_card_callback=lambda params: asked.append(params["rev"]),
+                           connect_card_closed_callback=lambda: closed.append(True))
+    card = {"id": "srq-9", "method": "card", "params": {"rev": 4, "card": {"type": "connect", "data": {
+        "op_id": "op1", "targets": [{"name": "linear", "kind": "mcp", "state": "pending"}]}}}}
     original = client.rpc
 
     async def rpc(method, **params):
         if method == "session.resume":
             await client.events.put(frame("message.complete", {"text": final, "outcome": "completed"}))
-            return {"pending": [{"admission_id": "adm-1", "status": "started"}], "pending_connection": pending}
+            return {"pending": [{"admission_id": "adm-1", "status": "started"}],
+                    "open_requests": [card] if waiting else []}
         return await original(method, **params)
 
     monkeypatch.setattr(client, "rpc", rpc)
     assert run_turn(agent, "connect linear", 5) is not None
-    assert (opened, updates) == (([pending], []) if pending else ([], [{"settled": True}]))
+    assert (asked, closed) == (([4], []) if waiting else ([], [True]))

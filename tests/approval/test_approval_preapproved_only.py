@@ -184,6 +184,7 @@ def test_continuation_carries_the_mode_and_its_report():
 
 
 def test_mcp_form_elicitation_and_connection_changes_refuse_before_any_prompt(monkeypatch):
+    from tests.connect_card import Person
     from tools.connectors import mcp as connectors_mcp
     from tools.mcp.elicitation import ElicitationHandler, bound_form_asker
 
@@ -194,7 +195,7 @@ def test_mcp_form_elicitation_and_connection_changes_refuse_before_any_prompt(mo
         preapproved.enable(SESSION_KEY)
         with bound_form_asker(lambda questions: asked.append(questions) or {"outcome": "submitted"}):
             outcome = ElicitationHandler("tracker", {})._ask("Confirm deleting the board?", {})
-        changed = connectors_mcp.run_mcp_operation(["tracker"], "install", connection_callback=lambda card: None,
+        changed = connectors_mcp.run_mcp_operation(["tracker"], "install", channel=Person(),
                                                    session_id=None)
         assert outcome.action == "decline" and asked == [] and notified == []
         assert "preapproved" in changed and "Denied by user" not in changed

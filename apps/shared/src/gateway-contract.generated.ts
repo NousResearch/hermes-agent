@@ -1310,7 +1310,7 @@ export interface ConnectionAnswerTarget {
   detail?: string | null
   env?: Record<string, string> | null
 }
-/** What the card says about one row: ``tools/connectors/mcp.py::apply_answer``. */
+/** What the user said about one row. */
 export type ConnectionAnswerStatus = 'approved' | 'skipped'
 export interface ConnectionRespondResult {
   status: 'ok'
@@ -3720,8 +3720,9 @@ export interface OpenRequestEntry {
   method: string
   params: Record<string, unknown>
 }
-/** ``ConnectionOperation.request_payload``: opens the card; also the ``pending_connection`` resume snapshot so a client that missed the event restores the card with the server's deadline. */
+/** ``event_clients.request_payload``: a Connect card for a client that draws none; also the ``pending_connection`` a resume restores it from. */
 export interface ConnectionRequestPayload {
+  card_id: string
   op_id: string
   seq: number
   deadline_at: number
@@ -3730,7 +3731,7 @@ export interface ConnectionRequestPayload {
   tool_call_id?: string | null
   display?: ConnectionDisplay | null
 }
-/** ``manage_connections`` action ``display``: the directory card, with these slugs pinned as Suggested. */
+/** ``manage_connections`` action ``display``: the list of apps, with these slugs pinned as Suggested. */
 export interface ConnectionDisplay {
   suggested: string[]
 }
@@ -6568,7 +6569,7 @@ export interface CardRequestParams {
   tool_call_id?: string | null
   outcome?: string | null
   view: CardView
-  card: GrantCard
+  card: ConnectCard | GrantCard
 }
 export type CardState = 'open' | 'working' | 'done' | 'declined' | 'dismissed' | 'expired' | 'withdrawn'
 export interface CardView {
@@ -6595,10 +6596,21 @@ export interface CardAction {
   id: string
   label: string
   role: 'primary' | 'secondary' | 'decline'
+  fields?: string[] | null
 }
 export interface CardLink {
   label: string
   url: string
+}
+export interface ConnectCard {
+  type: 'connect'
+  data: ConnectData
+}
+export interface ConnectData {
+  op_id: string
+  targets: ConnectionOperationTarget[]
+  working?: string[]
+  display?: ConnectionDisplay | null
 }
 export interface GrantCard {
   type: 'grant'
@@ -6635,7 +6647,7 @@ export interface CardUpdatePayload {
   tool_call_id?: string | null
   outcome?: string | null
   view: CardView
-  card: GrantCard
+  card: ConnectCard | GrantCard
 }
 /** ``methods_connectors._connection_update``: one target transition (``target``/``from``/``to``/ ``actor``) or the settlement (none of those), with the full snapshot. */
 export interface ConnectionUpdatePayload {
@@ -6647,6 +6659,7 @@ export interface ConnectionUpdatePayload {
   settled_by?: ConnectionSettleReason | null
   targets: ConnectionOperationTarget[]
   owner: SessionOwner | AccountOwner
+  card_id?: string | null
   target?: string | null
   from?: ConnectionTargetState | null
   to?: ConnectionTargetState | null
@@ -8307,7 +8320,7 @@ export interface BackendGatewayEventMap {
   'btw.complete': SideAgentCompletePayload
   /** A card changed or settled; sent to every client attached to the session. */
   'card.update': CardUpdatePayload
-  /** A connection operation opened on this session; the desktop renders its card. */
+  /** A Connect card opened on this session, for clients that do not draw cards. */
   'connection.request': ConnectionRequestPayload
   /** One transition or the settlement of an open connection operation. */
   'connection.update': ConnectionUpdatePayload

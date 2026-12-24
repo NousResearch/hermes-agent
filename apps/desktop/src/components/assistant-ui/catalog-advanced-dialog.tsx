@@ -19,7 +19,7 @@ import { useI18n } from '@/i18n'
 import { ExternalLink } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 import { COMMIT_SHA_RE } from '@/store/agent-plugins'
-import type { CatalogEntry } from '@/store/connection-request'
+import type { CatalogEntry } from '@/store/connection-target'
 import { $profiles, normalizeProfileKey, profileLabel } from '@/store/profile'
 
 interface CatalogAdvancedDialogProps {
@@ -28,7 +28,7 @@ interface CatalogAdvancedDialogProps {
   /** A skill has no agent/desktop halves, no enable step and no commit pin; it keeps profile and force. */
   kind: 'plugin' | 'skill'
   onCancel: () => void
-  /** The `connection.respond` env map (CATALOG-ROW-CONTRACT.md): every value a string. */
+  /** The row's Advanced values (CATALOG-ROW-CONTRACT.md): every value a string. */
   onInstall: (env: Record<string, string>) => void
   open: boolean
 }

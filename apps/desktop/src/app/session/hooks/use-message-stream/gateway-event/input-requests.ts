@@ -1,21 +1,13 @@
-import type { CardUpdatePayload, ConnectionRequestPayload, ConnectionUpdatePayload, GatewayEvent } from '@hermes/shared'
+import type { CardUpdatePayload, ConnectionUpdatePayload, GatewayEvent } from '@hermes/shared'
 
 import { applyAccountConnectionUpdate } from '@/app/capabilities/connectors/data/account-operations'
 import { abortPreviewTyping } from '@/app/chat/right-rail/preview-typing-abort'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
-import { connectionRequestToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-connection'
 import { abortPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { settlePendingClarifyToolCall, textPart } from '@/lib/chat-messages'
-import { closeCardRequest, isCardSettled, updateCard } from '@/store/cards'
+import { $cards, closeCardRequest, isCardSettled, updateCard } from '@/store/cards'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
-import {
-  type ConnectionRequest,
-  normalizeConnectionRequest,
-  setConnectionRequest,
-  updateConnectionRequest
-} from '@/store/connection-request'
-import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import {
   $secretRequests,
@@ -37,11 +29,18 @@ import {
   withSpaceRuns
 } from '@/store/prompts'
 import { requestRoute, SAFETY_SETTINGS_ROUTE } from '@/store/recovery-requests'
+import {
+  dropReplacedCards,
+  releasedCard,
+  type ReleasedOperation,
+  releasedRequest
+} from '@/store/released-connection-card'
 import { forgetServerRequest } from '@/store/server-requests'
 import { clearSetupBeat } from '@/store/setup-beat'
 import { clearThemePick } from '@/store/theme-pick'
 import { clearDeviceConsent } from '@/store/user-device'
 
+import { openCardRequest } from './card-request'
 import type { GatewayEventContext } from './types'
 
 /** Settings → Safety, where `approvals.timeout` lives (settings/constants.ts). */
@@ -55,15 +54,19 @@ const TIMED_OUT_LINE_KEYS: Partial<Record<string, string>> = {
 const timedOutLine = (kind?: string): string =>
   translateNow((kind && TIMED_OUT_LINE_KEYS[kind]) || 'assistant.approval.timedOutSystemLine')
 
-type ConnectionRequestEvent = GatewayEvent<'connection.request'> & { payload: ConnectionRequestPayload }
-type ConnectionUpdateEvent = GatewayEvent<'connection.update'> & { payload: ConnectionUpdatePayload }
-type CardUpdateEvent = GatewayEvent<'card.update'> & { payload: CardUpdatePayload }
+type ConnectionUpdateEvent = GatewayEvent<'connection.update'> & {
+  payload: ConnectionUpdatePayload
+}
+type CardUpdateEvent = GatewayEvent<'card.update'> & {
+  payload: CardUpdatePayload
+}
+
+/** Opens a connection operation. A gateway with cards sends it too, naming the card it repeats. */
+const isReleasedRequestEvent = (event: GatewayEvent): event is GatewayEvent & { payload: ReleasedOperation } =>
+  String(event.type) === 'connection.request' && event.payload !== undefined
 
 const isCardUpdateEvent = (event: GatewayEvent): event is CardUpdateEvent =>
   event.type === 'card.update' && event.payload !== undefined
-
-const isConnectionRequestEvent = (event: GatewayEvent): event is ConnectionRequestEvent =>
-  event.type === 'connection.request' && event.payload !== undefined
 
 const isConnectionUpdateEvent = (event: GatewayEvent): event is ConnectionUpdateEvent =>
   event.type === 'connection.update' && event.payload !== undefined
@@ -110,21 +113,51 @@ function handlePromptSettledEvent(ctx: GatewayEventContext): boolean {
   return true
 }
 
-function handleCardUpdateEvent({ deps, event, sessionId }: GatewayEventContext): boolean {
-  if (!isCardUpdateEvent(event)) {
+function moveCard({ deps, sessionId }: GatewayEventContext, update: CardUpdatePayload): void {
+  if (sessionId && updateCard(sessionId, update) && isCardSettled(update)) {
+    deps.updateSessionState(sessionId, state => ({
+      ...state,
+      needsInput: false
+    }))
+  }
+}
+
+function handleCardUpdateEvent(ctx: GatewayEventContext): boolean {
+  if (!isCardUpdateEvent(ctx.event)) {
     return false
   }
 
-  if (sessionId && updateCard(sessionId, event.payload) && isCardSettled(event.payload)) {
-    deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
-  }
+  moveCard(ctx, ctx.event.payload)
 
   return true
 }
 
-// A display card has no targets to name.
-const connectionRequestNoticeBody = (request: ConnectionRequest): string =>
-  request.targets.map(target => target.name).join(', ') || translateNow('connectors.title')
+/** The chat's connection operation as a gateway released before the card protocol sends it. */
+function handleReleasedConnection(ctx: GatewayEventContext, operation: ReleasedOperation): void {
+  const { deps, sessionId } = ctx
+
+  if (!sessionId || operation.card_id || deps.sessionInterrupted(sessionId)) {
+    return
+  }
+
+  const card = releasedCard(operation, sessionId)
+  const opens = isReleasedRequestEvent(ctx.event)
+
+  // Such a gateway also reports on an operation it never asked about, or one a newer request replaced.
+  if (!opens && !$cards.get()[card.card_id]) {
+    return
+  }
+
+  if (operation.settled) {
+    moveCard(ctx, card)
+  } else {
+    if (opens) {
+      dropReplacedCards(card)
+    }
+
+    openCardRequest(deps, sessionId, releasedRequest(operation, sessionId), card)
+  }
+}
 
 /** What a withdrawn approval leaves in the chat on timeout: the line, and the toast's button.
  *  A folder or site card says what was not granted. Its sender owns the wait, so its toast has
@@ -159,32 +192,8 @@ function approvalTimeoutNotice(approval: ApprovalRequest) {
 export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, occurredAt } = ctx
 
-  if (isConnectionRequestEvent(event)) {
-    // An interrupted/deleted session's runtime has no turn left to consent to a
-    // connection; the backend withdraws its request on the same boundary. Drop
-    // the frame rather than parking a stale consent card (#75587).
-    if (sessionId && deps.sessionInterrupted(sessionId)) {
-      return true
-    }
-
-    // Park per-session and upsert a stable tool row so the card renders even if tool.start was missed.
-    const request = normalizeConnectionRequest(event.payload, sessionId ?? null)
-
-    if (request) {
-      setConnectionRequest(request)
-
-      if (sessionId) {
-        deps.upsertToolCall(sessionId, connectionRequestToolPayload(request), 'running')
-        deps.updateSessionState(sessionId, state => ({ ...state, needsInput: true }))
-      }
-
-      dispatchNativeNotification({
-        body: connectionRequestNoticeBody(request),
-        kind: 'input',
-        sessionId,
-        title: translateNow('notifications.native.inputTitle')
-      })
-    }
+  if (isReleasedRequestEvent(event)) {
+    handleReleasedConnection(ctx, event.payload)
 
     return true
   }
@@ -192,14 +201,8 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
   if (isConnectionUpdateEvent(event)) {
     if (event.payload.owner.type === 'account') {
       applyAccountConnectionUpdate(event.payload)
-
-      return true
-    }
-
-    updateConnectionRequest(sessionId ?? null, event.payload)
-
-    if (event.payload.settled && sessionId) {
-      deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
+    } else {
+      handleReleasedConnection(ctx, event.payload)
     }
 
     return true

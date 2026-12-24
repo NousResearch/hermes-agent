@@ -10,9 +10,10 @@ from __future__ import annotations
 
 from pydantic import Field
 
+from tools.cards.connect import CatalogAppState, CatalogTier
+
 from .base import JsonValue, Params, Result, WireEnum
 from .common import OpenModel, ProfileParams, SessionLiveInfo
-from .connectors_operation import CatalogAppState, CatalogTier
 from .registry import method
 
 

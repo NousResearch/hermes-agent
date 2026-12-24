@@ -227,10 +227,16 @@ class SessionState:
                 listener(payload)
         elif kind == "session.replay_gap":
             self.gaps += 1
+            self.stream_broke()
         if kind in prompt_suggestion.FRAMES and prompt_suggestion.advance(self, kind, payload) \
                 and kind == "prompt.suggestion":
             for listener in list(self.suggestion_listeners):
                 listener()
+
+    def stream_broke(self):
+        """Frames were lost, maybe the one that ends an open request: the listeners hear None."""
+        for listener in list(self.request_listeners):
+            listener(None)
 
     def apply_usage(self, usage):
         """One session-cumulative usage dict (``session.usage`` payload or ``session.stats`` result)."""
@@ -386,6 +392,8 @@ class GatewayConnection:
     def _put_loss(self, error):
         error.connection_epoch = self.epoch
         self.events.put(error)
+        for state in list(self.states.values()):
+            state.stream_broke()
 
     async def _resubscribe(self, client):
         """A new socket is a new viewer: the gateway streams a session's frames only to connections

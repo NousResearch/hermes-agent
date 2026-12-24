@@ -1,5 +1,5 @@
-"""Live operations, one open per (profile, session), found by ``op_id``. The RPC layer reads and
-drives operations through here; the tool thread that minted one closes it on settle.
+"""Live operations, one open per (profile, session). The RPC layer finds them here: the Connectors page's by
+``op_id``, a chat's by its session key. The thread that opened an operation closes it on settle.
 
 The profile is part of the key: two multiplexed profiles can carry the same timestamp-based
 session key, and each side (the tool thread under the turn's profile override, the RPC under the
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, Optional, Tuple
+from typing import Optional
 
 from hermes_constants import get_process_hermes_home, hermes_home_key
 from tools.connectors.operation import ConnectionOperation
@@ -34,10 +34,6 @@ def _profile_key(profile_home: Optional[str]) -> str:
     return hermes_home_key(profile_home or get_process_hermes_home())
 
 
-def _key(session_key: str, profile_home: Optional[str]) -> tuple[str, str]:
-    return _profile_key(profile_home), session_key
-
-
 def open(operation: ConnectionOperation) -> None:
     operation.profile_key = hermes_home_key()
     key = (operation.profile_key, operation.session_key)
@@ -52,14 +48,8 @@ def open(operation: ConnectionOperation) -> None:
 
 def current(session_key: str, *, profile_home: Optional[str] = None) -> Optional[ConnectionOperation]:
     with _lock:
-        operation = _open.get(_key(session_key, profile_home))
+        operation = _open.get((_profile_key(profile_home), session_key))
     return operation if operation is not None and not operation.settled else None
-
-
-def get(session_key: str, op_id: str, *, profile_home: Optional[str] = None) -> Optional[ConnectionOperation]:
-    with _lock:
-        operation = _open.get(_key(session_key, profile_home))
-    return operation if operation is not None and operation.op_id == op_id else None
 
 
 def get_by_op_id(op_id: str, *, profile_home: Optional[str] = None) -> Optional[ConnectionOperation]:

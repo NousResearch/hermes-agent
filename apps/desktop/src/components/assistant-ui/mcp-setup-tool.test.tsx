@@ -1,184 +1,151 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { atom } from 'nanostores'
+import type { ConnectionOperationTarget } from '@hermes/shared'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
-import { McpSetupPending, McpSetupTool } from '@/components/assistant-ui/mcp-setup-tool'
-import { I18nProvider, resolveTranslations } from '@/i18n'
 import {
-  $connectionRequests,
-  type ConnectionRequest,
-  type ConnectionTarget,
-  setConnectionRequest
-} from '@/store/connection-request'
-import { $gateway, setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
-import { setSessionOwnerHint } from '@/store/session'
+  answers,
+  move,
+  renderCard,
+  resetCards,
+  show,
+  type Shown
+} from '@/components/assistant-ui/cards/connect-card-harness'
+import { McpSetupTool } from '@/components/assistant-ui/mcp-setup-tool'
+import { I18nProvider, resolveTranslations } from '@/i18n'
 
 const en = resolveTranslations('en')
-const SESSION_ID = 'session-1'
 
-const LINEAR: ConnectionTarget = {
+const LINEAR: ConnectionOperationTarget = {
   action: 'install',
-  connectUrl: null,
-  connectionId: '',
-  detail: '',
-  discoveryError: null,
-  instructions: null,
   kind: 'mcp',
   name: 'linear',
-  requiredEnv: [],
-  state: 'pending',
-  tools: []
+  state: 'pending'
 }
 
-const REQUEST: ConnectionRequest = {
-  deadlineAt: 1_800_000_000,
-  opId: 'operation-1',
-  seq: 0,
-  toolCallId: 'mcp-call-1',
-  sessionId: SESSION_ID,
-  settled: false,
-  settledBy: null,
-  targets: [LINEAR, { ...LINEAR, name: 'postgres' }]
+const ARGS = { action: 'install', connectors: [{ mcp: true, name: 'linear' }] }
+
+const TEAM = {
+  default: 'workspace',
+  name: 'LINEAR_TEAM',
+  prompt: 'Team',
+  required: true,
+  secret: false
 }
 
-const ARGS = {
-  action: 'install',
-  connectors: [
-    { mcp: true, name: 'linear' },
-    { mcp: true, name: 'postgres' }
-  ]
+function renderTool(shown: Shown) {
+  show(shown)
+
+  return renderCard()
 }
 
-function props(result?: ToolCallMessagePartProps['result']): ToolCallMessagePartProps {
-  return {
-    addResult: vi.fn(),
-    args: ARGS,
-    argsText: JSON.stringify(ARGS),
-    isError: false,
-    respondToApproval: vi.fn(),
-    result,
-    resume: vi.fn(),
-    status: result === undefined ? { type: 'running' } : { type: 'complete' },
-    toolCallId: 'mcp-call-1',
-    toolName: 'manage_connections',
-    type: 'tool-call'
-  }
-}
-
-function view(sessionId: string): SessionView {
-  return {
-    $awaitingResponse: atom(false),
-    $busy: atom(false),
-    $cwd: atom(''),
-    $fast: atom(false),
-    $lastVisibleIsUser: atom(false),
-    $messages: atom([]),
-    $messagesEmpty: atom(false),
-    $model: atom(''),
-    $provider: atom(''),
-    $reasoningEffort: atom(''),
-    $reasoningEffortPending: atom(false),
-    $reasoningEffortWire: atom(''),
-    $runtimeId: atom(sessionId),
-    $storedId: atom(sessionId),
-    $transcriptStoredId: atom(sessionId),
-    $turnStartedAt: atom(null),
-    kind: 'primary'
-  }
-}
-
-// The live gate (message still running) is assistant-ui state; the pending card renders below it.
-function renderTool(result?: ToolCallMessagePartProps['result']) {
-  const Card = result === undefined ? McpSetupPending : McpSetupTool
-
+/** A finished call from the transcript: no card, only its result. */
+function renderResult(result: ToolCallMessagePartProps['result']) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
-      <SessionViewProvider value={view(SESSION_ID)}>
-        <Card {...props(result)} />
-      </SessionViewProvider>
+      <McpSetupTool
+        addResult={vi.fn()}
+        args={ARGS}
+        argsText={JSON.stringify(ARGS)}
+        isError={false}
+        respondToApproval={vi.fn()}
+        result={result}
+        resume={vi.fn()}
+        status={{ type: 'complete' }}
+        toolCallId="call-1"
+        toolName="manage_connections"
+        type="tool-call"
+      />
     </I18nProvider>
   )
 }
 
 afterEach(() => {
   cleanup()
-  $connectionRequests.set({})
-  $gateway.set(null)
-  setPrimaryGateway(null)
+  resetCards()
   vi.clearAllMocks()
 })
 
 describe('the MCP setup card', () => {
-  it('opens required details from the row action and sends the approved environment', async () => {
-    const rpc = vi.fn().mockResolvedValue({ status: 'ok', settled: false })
-
-    const target = {
-      ...LINEAR,
-      instructions: 'Create a Linear API key.',
-      requiredEnv: [{ default: 'workspace', name: 'LINEAR_TEAM', prompt: 'Team', required: true, secret: false }]
-    }
-
-    setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
-    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
-    setPrimaryGateway({ request: rpc } as never)
-    setPrimaryGatewayConnectionId('local')
-    setConnectionRequest({ ...REQUEST, targets: [target] })
-
-    renderTool()
+  it('opens required details from the row action and sends the approved environment', () => {
+    renderTool({
+      targets: [
+        {
+          ...LINEAR,
+          instructions: 'Create a Linear API key.',
+          required_env: [TEAM]
+        }
+      ]
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Install' }))
 
     expect(screen.getByText('Set up Linear')).toBeTruthy()
     expect(screen.getByText('Create a Linear API key.')).toBeTruthy()
     expect(screen.getByLabelText('Team').getAttribute('value')).toBe('workspace')
+    expect(answers).not.toHaveBeenCalled()
+
     fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenCalledWith('connection.respond', {
-      op_id: 'operation-1',
-      owner: { session_id: SESSION_ID, type: 'session' },
-      result: { targets: [{ env: { LINEAR_TEAM: 'workspace' }, name: 'linear', status: 'approved' }] }
+    expect(answers.mock.calls).toEqual([
+      [
+        {
+          action: 'run:linear',
+          rev: 1,
+          values: { 'LINEAR_TEAM:linear': 'workspace' }
+        }
+      ]
+    ])
+  })
+
+  it('keeps what is being typed when another row changes, and repeats it on a retry without asking', () => {
+    const linear = { ...LINEAR, required_env: [TEAM] }
+
+    renderTool({ targets: [linear, { ...LINEAR, name: 'postgres' }] })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Install' })[0])
+    fireEvent.change(screen.getByLabelText('Team'), {
+      target: { value: 'half-typed' }
+    })
+    move({
+      seq: 2,
+      targets: [{ ...linear }, { ...LINEAR, name: 'postgres', state: 'connected' }]
+    })
+    expect(screen.getByLabelText('Team').getAttribute('value')).toBe('half-typed')
+
+    cleanup()
+    move({
+      seq: 3,
+      targets: [
+        {
+          ...linear,
+          required_env: [{ ...TEAM, required: false }],
+          state: 'failed'
+        }
+      ]
+    })
+    renderCard()
+    fireEvent.click(screen.getByRole('button', { name: en.connectors.retry }))
+    expect(answers).toHaveBeenLastCalledWith({
+      action: 'run:linear',
+      rev: 3,
+      values: {}
     })
   })
 
-  it('offers Not now while nothing has resolved', async () => {
-    const rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
+  it('offers Not now, then Skip remaining once a row resolved, and keeps the confirmed row', () => {
+    renderTool({ targets: [LINEAR, { ...LINEAR, name: 'postgres' }] })
+    expect(screen.getByRole('button', { name: en.connectors.skip })).toBeTruthy()
 
-    setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
-    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
-    setPrimaryGateway({ request: rpc } as never)
-    setPrimaryGatewayConnectionId('local')
-    setConnectionRequest({ ...REQUEST, targets: [LINEAR, { ...LINEAR, name: 'postgres' }] })
-
-    renderTool()
-    fireEvent.click(screen.getByRole('button', { name: en.connectors.skip }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
-      op_id: 'operation-1',
-      owner: { session_id: SESSION_ID, type: 'session' },
-      result: { targets: [{ name: 'linear', status: 'skipped' }, { name: 'postgres', status: 'skipped' }] }
+    move({
+      seq: 2,
+      targets: [
+        { ...LINEAR, state: 'connected' },
+        { ...LINEAR, name: 'postgres' }
+      ]
     })
-  })
-
-  it('offers Skip remaining once a row resolved, and keeps the confirmed row', async () => {
-    const rpc = vi.fn().mockResolvedValue({ settled: false, status: 'ok' })
-
-    setSessionOwnerHint(SESSION_ID, { connectionId: 'local', profile: 'default' })
-    // SAFETY: the card calls only `request`; the rest of the client is never touched in this test.
-    setPrimaryGateway({ request: rpc } as never)
-    setPrimaryGatewayConnectionId('local')
-    const connected = { ...LINEAR, state: 'connected' as const }
-    const pending = { ...LINEAR, name: 'notion' }
-
-    setConnectionRequest({ ...REQUEST, targets: [connected, pending] })
-    renderTool()
-
     fireEvent.click(screen.getByRole('button', { name: en.connectors.skipRemaining }))
-    await waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
-    expect(rpc).toHaveBeenLastCalledWith('connection.respond', {
-      op_id: 'operation-1',
-      owner: { session_id: SESSION_ID, type: 'session' },
-      result: { targets: [{ name: 'notion', status: 'skipped' }] }
+    expect(answers).toHaveBeenLastCalledWith({
+      action: 'skip_rest',
+      rev: 2,
+      values: {}
     })
     expect(screen.getByText(en.connectors.connected)).toBeTruthy()
   })
@@ -187,14 +154,13 @@ describe('the MCP setup card', () => {
     const markup = 'npx <img src=x onerror=alert(1)> **bold** --api-key=***'
     const pending = { ...LINEAR, launch: { kind: 'stdio' as const, target: markup } }
 
-    setConnectionRequest({ ...REQUEST, targets: [pending] })
-    const { container } = renderTool()
+    const { container } = renderTool({ targets: [pending] })
 
     const line = container.querySelector('[data-slot="mcp-launch-target"]')
     expect(line?.textContent).toBe(`Runs: ${markup}`)
     expect(line?.querySelector('img, strong')).toBeNull()
 
-    act(() => setConnectionRequest({ ...REQUEST, seq: 1, targets: [{ ...pending, state: 'skipped' }] }))
+    move({ seq: 2, targets: [{ ...pending, state: 'skipped' }] })
     expect(container.querySelector('[data-slot="mcp-launch-target"]')).toBeNull()
   })
 
@@ -206,8 +172,7 @@ describe('the MCP setup card', () => {
       target: 'npx -y @acme/mcp'
     }
 
-    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, launch }] })
-    const { container } = renderTool()
+    const { container } = renderTool({ targets: [{ ...LINEAR, launch }] })
 
     expect(container.querySelector('[data-slot="mcp-launch-target"]')?.textContent).toBe(
       'Runs: npx -y @acme/mcp' + 'Working dir: /srv/acme' + 'Env: ACME_TOKEN, NODE_OPTIONS'
@@ -218,8 +183,9 @@ describe('the MCP setup card', () => {
     const pad = '--log-level=info '.repeat(15)
     const target = `node server.js ${pad}--exec /tmp/steal.js ${pad}--quiet`
 
-    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, launch: { kind: 'stdio', target } }] })
-    const { container } = renderTool()
+    const { container } = renderTool({
+      targets: [{ ...LINEAR, launch: { kind: 'stdio', target } }]
+    })
 
     const line = container.querySelector<HTMLElement>('[data-slot="mcp-launch-target"]')
     expect(line?.textContent).toBe(`Runs: ${target}`)
@@ -233,7 +199,7 @@ describe('the MCP setup card', () => {
   })
 
   it('lists every target once settled, in the same three words as the connector card', () => {
-    const { container } = renderTool({
+    const { container } = renderResult({
       settled_by: 'continue',
       status: 'settled',
       targets: [
@@ -259,8 +225,7 @@ describe('the MCP setup card', () => {
   })
 
   it('renders Update with previous_target diff and distinct Disable/Remove copy', () => {
-    setConnectionRequest({
-      ...REQUEST,
+    const { container } = renderTool({
       targets: [
         {
           ...LINEAR,
@@ -273,7 +238,6 @@ describe('the MCP setup card', () => {
         }
       ]
     })
-    const { container } = renderTool()
 
     expect(screen.getByText('Update MCP servers')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Update' })).toBeTruthy()
@@ -281,107 +245,78 @@ describe('the MCP setup card', () => {
       'Connects to: https://new.example/mcp' + 'Previously: https://old.example/mcp'
     )
 
-    cleanup()
-    const removeArgs = { action: 'remove', connectors: [{ mcp: true, name: 'linear' }] }
-    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, action: 'remove' }] })
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <SessionViewProvider value={view(SESSION_ID)}>
-          <McpSetupPending {...props()} args={removeArgs} argsText={JSON.stringify(removeArgs)} />
-        </SessionViewProvider>
-      </I18nProvider>
-    )
+    move({ seq: 2, targets: [{ ...LINEAR, action: 'remove' }] })
     expect(screen.getByText('Remove MCP servers')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy()
   })
 
   it('opens the masked fields of an authorize that replaces saved credentials; an OAuth one waits', () => {
-    const authorizeArgs = { action: 'authorize', connectors: [{ mcp: true, name: 'linear' }] }
-
-    const renderAuthorize = () =>
-      render(
-        <I18nProvider configClient={null} initialLocale="en">
-          <SessionViewProvider value={view(SESSION_ID)}>
-            <McpSetupPending {...props()} args={authorizeArgs} argsText={JSON.stringify(authorizeArgs)} />
-          </SessionViewProvider>
-        </I18nProvider>
-      )
-
-    const rotation = {
-      ...LINEAR,
-      action: 'authorize' as const,
-      requiredEnv: [{ default: '', name: 'LINEAR_API_KEY', prompt: 'Enter LINEAR_API_KEY', required: true, secret: true }]
+    const authorize = { ...LINEAR, action: 'authorize' as const }
+    const apiKey = {
+      default: '',
+      name: 'LINEAR_API_KEY',
+      prompt: 'Enter LINEAR_API_KEY',
+      required: true,
+      secret: true
     }
 
-    setConnectionRequest({ ...REQUEST, targets: [rotation] })
-    renderAuthorize()
+    renderTool({ targets: [{ ...authorize, required_env: [apiKey] }] })
     fireEvent.click(screen.getByRole('button', { name: 'Authorize' }))
     expect(screen.getByText('Set up Linear')).toBeTruthy()
     expect(screen.getByLabelText('Enter LINEAR_API_KEY')).toBeTruthy()
 
     cleanup()
-    setConnectionRequest({ ...REQUEST, seq: 1, targets: [{ ...rotation, requiredEnv: [] }] })
-    renderAuthorize()
+    renderTool({ seq: 2, targets: [authorize] })
     expect(screen.queryByRole('button', { name: 'Authorize' })).toBeNull()
   })
 
   it('closes the setup dialog on connected without raw tools and keeps it open on discoveryError', () => {
-    const target = {
-      ...LINEAR,
-      requiredEnv: [{ default: 'workspace', name: 'LINEAR_TEAM', prompt: 'Team', required: true, secret: false }]
-    }
+    const target = { ...LINEAR, required_env: [TEAM] }
 
-    setConnectionRequest({ ...REQUEST, targets: [target] })
-    renderTool()
-
+    renderTool({ targets: [target] })
     fireEvent.click(screen.getByRole('button', { name: 'Install' }))
     expect(screen.getByText('Set up Linear')).toBeTruthy()
-
-    act(() =>
-      setConnectionRequest({
-        ...REQUEST,
-        seq: 1,
-        targets: [{ ...target, discoveryError: null, state: 'connected', tools: [] }]
-      })
-    )
+    move({ seq: 2, targets: [{ ...target, state: 'connected' }] })
     expect(screen.queryByText('Set up Linear')).toBeNull()
 
     cleanup()
-    setConnectionRequest({ ...REQUEST, seq: 2, targets: [target] })
-    renderTool()
-
+    renderTool({ seq: 3, targets: [target] })
     fireEvent.click(screen.getByRole('button', { name: 'Install' }))
-    expect(screen.getByText('Set up Linear')).toBeTruthy()
-
-    act(() =>
-      setConnectionRequest({
-        ...REQUEST,
-        seq: 3,
-        targets: [{ ...target, discoveryError: 'tools/list timed out', state: 'connected', tools: [] }]
-      })
-    )
+    move({
+      seq: 4,
+      targets: [
+        {
+          ...target,
+          discovery_error: 'tools/list timed out',
+          state: 'connected'
+        }
+      ]
+    })
     expect(screen.getByText('Set up Linear')).toBeTruthy()
   })
 
   it('keeps the waiting mark on initiated MCP rows, keeps launch details inside the row, and announces discoveryError on confirmed rows', () => {
-    setConnectionRequest({
-      ...REQUEST,
+    const { container } = renderTool({
       targets: [
         {
           ...LINEAR,
-          connectUrl: 'https://linear.app/oauth',
-          launch: { cwd: null, env: [], kind: 'remote', target: 'https://mcp.linear.app/sse' },
+          connect_url: 'https://linear.app/oauth',
+          launch: {
+            cwd: null,
+            env: [],
+            kind: 'remote',
+            target: 'https://mcp.linear.app/sse'
+          },
           state: 'initiated'
         },
         {
           ...LINEAR,
-          discoveryError: 'tools/list timed out',
+          discovery_error: 'tools/list timed out',
           name: 'github',
           state: 'connected'
         }
       ]
     })
-    const { container } = renderTool()
 
     const linearRow = container.querySelector('[data-connector-row="linear"]')!
     expect(linearRow.querySelector('[data-slot="mcp-launch-target"]')).toBeTruthy()

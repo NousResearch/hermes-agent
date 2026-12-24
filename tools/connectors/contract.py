@@ -72,3 +72,10 @@ for _kind in ("plugin", "skill"):
 
 def allowed(kind: str, current: TargetState, to: TargetState) -> Optional[Actor]:
     return TRANSITIONS.get((kind, current), {}).get(to)
+
+
+# Why a Try again made no new attempt.
+UNKNOWN_TARGET = "unknown_target"
+LINK_STILL_VALID = "link_still_valid"
+SETTLED = "settled"
+NOT_ALLOWED = "not_allowed"

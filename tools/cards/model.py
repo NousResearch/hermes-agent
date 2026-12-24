@@ -59,6 +59,8 @@ class CardAction(CardModel):
     id: str
     label: str
     role: Literal["primary", "secondary", "decline"]
+    # The fields this action submits; None submits them all. A card with several rows answers one at a time.
+    fields: list[str] | None = None
 
 
 class CardLink(CardModel):
@@ -79,6 +81,9 @@ class CardView(CardModel):
         roles = [action.role for action in self.actions]
         if self.actions and (roles.count("decline") != 1 or roles.count("primary") > 1):
             raise ValueError("a card with actions has exactly one decline and at most one primary")
+        known = {field.id for field in self.fields}
+        if any(not known.issuperset(action.fields or ()) for action in self.actions):
+            raise ValueError("an action submits a field the card does not have")
         return self
 
 
@@ -118,7 +123,7 @@ def check_answer(view: CardView, rev: int, answer: CardAnswer) -> None:
     action = next((a for a in view.actions if a.id == answer.action), None)
     if action is None:
         raise InvalidAnswer(f"unknown action {answer.action!r}")
-    fields = {field.id: field for field in view.fields}
+    fields = {f.id: f for f in view.fields if action.fields is None or f.id in action.fields}
     if unknown := sorted(set(answer.values) - set(fields)):
         raise InvalidAnswer(f"unknown fields {unknown}")
     for name, value in answer.values.items():
@@ -128,5 +133,5 @@ def check_answer(view: CardView, rev: int, answer: CardAnswer) -> None:
         if field.kind == "select" and value not in field.options:
             raise InvalidAnswer(f"field {name!r} is not one of its options")
     if action.role != "decline" and (
-            missing := [f.id for f in view.fields if f.required and answer.values.get(f.id) in (None, "")]):
+            missing := [name for name, f in fields.items() if f.required and answer.values.get(name) in (None, "")]):
         raise InvalidAnswer(f"required fields are empty: {missing}")

@@ -153,24 +153,11 @@ def _connector_meta(identifier: str):
 
 def _connector_install(identifier: str) -> dict:
     """The settled row of ``manage_catalog`` install, on a card where the user approves whatever it offers."""
-    import threading
-
-    from tools.connectors import live
-    from tools.connectors.catalog import apply_answer
+    from tests.connect_card import Person, run
     from tools.connectors.catalog_tool import manage_catalog
 
-    def card(payload):
-        offered = [{"name": t["name"], "status": "approved"} for t in payload["targets"] if t["state"] == "pending"]
-        answer = {"targets": offered} if offered else {"settled_by": "continue"}
-
-        def respond():
-            if (operation := live.get("s1", payload["op_id"], profile_home=None)) is not None:
-                apply_answer(operation, json.dumps(answer))
-
-        threading.Timer(0.01, respond).start()
-
     reply = json.loads(manage_catalog({"action": "install", "items": [{"kind": "skill", "id": identifier}]},
-                                      session_id="s1", connection_callback=card, card_surface=True))
+                                      session_id="s1", channel=Person(run(identifier)), card_surface=True))
     return reply["targets"][0]
 
 

@@ -406,3 +406,46 @@ def test_auto_never_joins_on_a_surface_that_is_not_a_chat(platform_key):
 
     assert gateway_delegation_inline(_interim(False), platform_key, interim_enabled=False) is False
     assert gateway_delegation_inline({"delegation": {"gateway_mode": "inline"}}, platform_key, interim_enabled=True)
+
+
+@pytest.mark.parametrize("is_bot, expected_inline", [(True, True), (False, False)])
+def test_bot_peer_interim_opt_in_does_not_switch_delegation_to_background(is_bot, expected_inline):
+    """Bot chats keep inline delegation even when their commentary lane is on."""
+    from types import SimpleNamespace
+
+    from agent.subagents.config import agent_joins_delegation
+    from gateway.session_execution import GatewaySessionAgentMixin
+
+    def build_agent(*_args):
+        agent = SimpleNamespace()
+        agent_joins_delegation(agent)  # Freeze the mode as the first tool build does.
+        return agent
+
+    lookup = SimpleNamespace(agent=None, reused=False, evicted=None)
+    runner = SimpleNamespace(
+        _agent_config_signature=lambda *a, **k: "sig",
+        _extract_cache_busting_config=lambda _config: {},
+        _idle_compact_after_for_source=lambda *_: 0,
+        _agent_cache_lock=None,
+        _agent_cache=None,
+    )
+    fake = SimpleNamespace(
+        _ctx=SimpleNamespace(
+            source=SimpleNamespace(is_bot=is_bot, user_id=None, user_id_alt=None),
+            user_config={"delegation": {"gateway_mode": "auto"}},
+            interim_assistant_messages_enabled=True,
+            enabled_toolsets=[], session_key="s", session_id="s",
+        ),
+        _runner=runner,
+        _skip_context_files=lambda _platform: False,
+        _cached_sid_is_dead=lambda _lock, _cache: (None, False),
+        _current_message_count=lambda: 0,
+        _lookup_cached_agent=lambda *a: lookup,
+        _build_fresh_agent=build_agent,
+    )
+
+    resolved, reused = GatewaySessionAgentMixin._resolve_turn_agent(
+        fake, {"model": "m", "runtime": {}}, "slack", {}, 1, {}, None,
+    )
+    assert not reused
+    assert agent_joins_delegation(resolved) is expected_inline

@@ -18,6 +18,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState
@@ -110,6 +111,7 @@ import {
   usePickerProviders,
   useSelectModelFamily
 } from './model-picker/use-model-picker-filters'
+import { useSearchActiveDescendant } from './model-picker/use-search-active-descendant'
 
 // Lets the host dropdown (model-pill, a kanban field trigger, …) hand the panel
 // a way to dismiss itself so clicking a model row commits + closes, while the
@@ -722,6 +724,9 @@ export function ModelCatalogMenu({
     }
   }, [followKb, kbActiveKey, kbIndex])
 
+  // Focus stays in the search field, so tell screen readers which row is highlighted (#149793).
+  useSearchActiveDescendant(searchRef, listRef)
+
   // Search owns focus. Rows must accept a click before the first pointer move (#53980, #123040).
   const kbRowProps = (key: string) => {
     const active = kbActiveKey === key
@@ -1073,6 +1078,8 @@ function ModelFamilyRow({
   const showPricing = useStore($showModelPricing)
 
   const rowKey = `${provider.slug}:${family.id}`
+  const nameId = useId()
+  const factsId = useId()
 
   // The active id may be the base or its -fast / -900k sibling; either way this
   // one family row represents them all.
@@ -1175,6 +1182,8 @@ function ModelFamilyRow({
   return (
     <DropdownMenuSub onOpenChange={open => onSubOpenChange?.(open, rowKey)}>
       <DropdownMenuSubTrigger
+        // Name the row from its text, or the star button's "Add to favorites" is read before every model.
+        aria-labelledby={hasSecondaryFacts ? `${nameId} ${factsId}` : nameId}
         onClick={event => {
           // Shift-click stars, the same gesture that pins a chat row in the
           // sidebar. Nothing is picked and the menu stays open, so a second
@@ -1226,7 +1235,7 @@ function ModelFamilyRow({
             <Codicon name={favorite ? 'star-full' : 'star-empty'} size="0.75rem" />
           </button>
         </Tip>
-        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
+        <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)} id={nameId}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
           <span className="min-w-0 truncate">
             <HighlightMatches foldSeparators query={search} text={name} />
@@ -1243,7 +1252,7 @@ function ModelFamilyRow({
             never squeeze the model name to a stub (#163445). The column is
             absent when empty so it cannot push the name off the checkmark. */}
         {hasSecondaryFacts ? (
-          <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+          <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5" id={factsId}>
             <ModelResetBadge time={limit.reset} />
             {loadProgress ? (
               <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>

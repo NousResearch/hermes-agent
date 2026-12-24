@@ -829,7 +829,7 @@ gateway:
     interrupting_tail: ". Mesajınızı kısa süre içinde yanıtlayacağım."
     slash_rejected: "⏳ Ajan çalışıyor — `/{command}` tur ortasında çalıştırılamaz. Mevcut yanıtı bekleyin veya önce `/stop` kullanın."
     reject_goal: "Ajan çalışıyor — çalışma sırasında /goal status / pause / clear / wait kullanın ya da yeni bir hedef belirlemeden önce /stop kullanın."
-    reject_loop: "Ajan çalışıyor — çalışma sırasında /loop status / pause / stop kullanın ya da yeni bir döngü başlatmadan önce /stop kullanın."
+    reject_loop: "Ajan çalışıyor. Yeni bir döngü başlatmadan önce bu turun bitmesini bekleyin ya da /stop kullanın."
     draining_maintenance: "⏳ Bu ajan bir bakım işlemi için boşaltılıyor ve şu anda yeni tur kabul etmiyor. Kısa süre içinde geri dönecek — lütfen biraz sonra yeniden gönderin."
     compressing_history: "⏳ Sohbet geçmişi hâlâ sıkıştırılıyor. Bu mesaj işlenmedi. Lütfen biraz sonra tekrar gönderin."
     another_turn_running: "⏳ Bu oturumda başka bir tur hâlâ çalışıyor. Transkripti korumak için bu mesaj işlenmedi. Aktif turun bitmesini bekleyin, ardından yeniden gönderin."

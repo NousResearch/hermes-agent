@@ -125,7 +125,7 @@ export function startRosterPublisher(): () => void {
             }
 
             lastSessionRefetchAt = Date.now()
-            void observer.refetch()
+            void observer.refetch({ cancelRefetch: false })
           }, delay)
         })
       : null

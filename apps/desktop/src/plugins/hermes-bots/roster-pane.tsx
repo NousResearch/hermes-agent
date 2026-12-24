@@ -256,7 +256,10 @@ function useRosterWindowViewed(): boolean {
   return windowViewed
 }
 
-function useRosterSessionChangeRefetch(active: boolean, refetch: () => Promise<unknown>) {
+function useRosterSessionChangeRefetch(
+  active: boolean,
+  refetch: (options?: { cancelRefetch?: boolean }) => Promise<unknown>
+) {
   useEffect(() => {
     if (!active || typeof host.onEvent !== 'function') {
       return
@@ -276,7 +279,7 @@ function useRosterSessionChangeRefetch(active: boolean, refetch: () => Promise<u
       timer = setTimeout(() => {
         timer = null
         lastAt = Date.now()
-        void refetch()
+        void refetch({ cancelRefetch: false })
       }, delay)
     })
 
@@ -302,9 +305,21 @@ function useRosterWakeAndOpenRefetch(gatewayUp: boolean, paneVisible: boolean, r
       return
     }
 
-    return window.hermesDesktop?.onPowerResume?.(() => {
+    const onFocus = () => {
+      if (rosterWindowIsViewed()) {
+        void refetch()
+      }
+    }
+
+    window.addEventListener('focus', onFocus)
+    const stopResume = window.hermesDesktop?.onPowerResume?.(() => {
       void refetch()
     })
+
+    return () => {
+      window.removeEventListener('focus', onFocus)
+      stopResume?.()
+    }
   }, [gatewayUp, paneVisible, refetch])
 }
 

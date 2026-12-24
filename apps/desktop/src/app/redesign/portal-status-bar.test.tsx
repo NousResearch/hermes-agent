@@ -229,6 +229,28 @@ describe('right-clicking the redesign’s status bar', () => {
     expect(screen.getByText('workspace-cwd')).toBeTruthy()
   })
 
+  it('keeps the menu open across touch presses on its workspace checkbox', async () => {
+    render(
+      <MemoryRouter>
+        <PortalStatusBar>
+          <PortalStatusBarItems contributed={new Set()} items={[item('workspace-cwd', { toggleLabel: 'Workspace' })]} />
+        </PortalStatusBar>
+      </MemoryRouter>
+    )
+
+    openContextMenu(screen.getByText('workspace-cwd'))
+    const row = await screen.findByRole('menuitemcheckbox', { name: 'Workspace' })
+
+    for (const checked of [false, true]) {
+      fireEvent.pointerDown(row, { pointerType: 'touch' })
+      expect(screen.getByRole('menuitemcheckbox')).toBe(row)
+      fireEvent.pointerUp(row, { pointerType: 'touch' })
+      fireEvent.click(row)
+      expect(row.getAttribute('aria-checked')).toBe(String(checked))
+      expect($statusbarHiddenIds.get().includes('workspace-cwd')).toBe(!checked)
+    }
+  })
+
   it('toggles a contributed item but will not hide a locked one', async () => {
     render(
       <MemoryRouter>

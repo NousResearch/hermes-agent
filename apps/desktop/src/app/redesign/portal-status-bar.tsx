@@ -225,7 +225,22 @@ export function PortalStatusBar({ children }: { children?: ReactNode }) {
     // edit, so the menu waits for the bar to open. Open, the whole frame is the target.
     open ? (
       <ContextMenu>
-        <ContextMenuTrigger asChild>{frame}</ContextMenuTrigger>
+        <ContextMenuTrigger
+          asChild
+          onPointerDown={event => {
+            // Portalled menu presses bubble through React. Don't let Radix treat a tap on a
+            // checkbox as a new long press on the bar, closing and re-anchoring the menu.
+            if (
+              event.pointerType !== 'mouse' &&
+              event.target instanceof Node &&
+              !event.currentTarget.contains(event.target)
+            ) {
+              event.preventDefault()
+            }
+          }}
+        >
+          {frame}
+        </ContextMenuTrigger>
       </ContextMenu>
     ) : (
       frame

@@ -126,6 +126,33 @@ export function InboxView(props: InboxViewProps) {
     </Tip>
   )
 
+  const unread = items.filter(item => item.unread)
+
+  const markAllRead = () => {
+    Promise.all(unread.map(item => markInboxItemRead(item.session_id))).catch(error =>
+      notifyError(error, copy.markReadFailed)
+    )
+  }
+
+  const headerActions = (
+    <>
+      {unread.length > 0 && (
+        <Tip label={t.sidebar.markAllRead}>
+          <Button
+            aria-label={t.sidebar.markAllRead}
+            className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+            onClick={markAllRead}
+            size="icon-titlebar"
+            variant="ghost"
+          >
+            <TitlebarIcon name="check-all" />
+          </Button>
+        </Tip>
+      )}
+      {refreshControl}
+    </>
+  )
+
   const body =
     !loaded && loadError ? (
       <div className="grid h-full place-items-center px-6">
@@ -204,7 +231,7 @@ export function InboxView(props: InboxViewProps) {
       <section {...props} aria-label={copy.title} className={cn('inbox-page', props.className)} data-page-surface="">
         <div className="inbox-stage page-stage">
           <PageHeader
-            actions={refreshControl}
+            actions={headerActions}
             description={items.length === 0 ? undefined : copy.emptyDesc}
             title={copy.title}
           />
@@ -218,7 +245,7 @@ export function InboxView(props: InboxViewProps) {
     <PageSearchShell
       {...props}
       searchHidden={items.length === 0}
-      searchTrailingAction={refreshControl}
+      searchTrailingAction={headerActions}
       tabs={[{ id: 'all', label: copy.title, meta: loaded ? items.length : null }]}
     >
       {body}

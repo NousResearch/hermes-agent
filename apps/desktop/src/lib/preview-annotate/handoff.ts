@@ -25,6 +25,8 @@ const DESTINATION_PREFIX = 'hermes.desktop.previewAnnotate.destination.v1:'
 const DESTINATION_MAX_AGE_MS = 24 * 60 * 60 * 1000
 
 export interface PreviewAnnotateComposerDestination {
+  /** Stored session on that surface; finds it again after a remount. */
+  conversationId?: string
   kind: 'composer'
   surfaceId: string
   target: string
@@ -176,8 +178,11 @@ export function capturePreviewAnnotateDestination(anchor: Element | null = null)
   const target = composer?.dataset.composerTarget?.trim()
   const surfaceId = composer?.dataset.composerSurfaceId?.trim()
 
+  const conversationId = composer?.dataset.composerConversation?.trim()
+
   if (target && surfaceId) {
     return {
+      ...(conversationId ? { conversationId } : {}),
       kind: 'composer',
       surfaceId,
       target,

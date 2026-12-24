@@ -6,6 +6,7 @@ import { $hoveredTreeGroup } from '@/components/pane-shell/tree/store'
 import {
   ackComposerInsert,
   blurComposerInput,
+  composerDestinationVisible,
   focusComposerInput,
   getActiveComposer,
   markActiveComposer,
@@ -135,6 +136,20 @@ describe('focusComposerInput', () => {
     expect(selection.isCollapsed).toBe(true)
     expect(input.contains(selection.anchorNode)).toBe(true)
     expect(caretOffsetInEditor(input)).toBe(input.textContent.length)
+  })
+})
+
+describe('composerDestinationVisible', () => {
+  it('follows a remounted surface only while it shows the same conversation', () => {
+    const surface = document.createElement('div')
+    surface.dataset.composerTarget = 'main'
+    surface.dataset.composerSurfaceId = 'remounted'
+    surface.dataset.composerConversation = 'session-a'
+    document.body.append(surface)
+
+    expect(composerDestinationVisible('main', 'original', 'session-a')).toBe(true)
+    expect(composerDestinationVisible('main', 'original', 'session-b')).toBe(false)
+    expect(composerDestinationVisible('main', 'original')).toBe(false)
   })
 })
 

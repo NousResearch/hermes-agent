@@ -159,3 +159,12 @@ def test_sudo_wrong_password_failure_matches_all_rejection_forms():
         "Oct 26 10:00:01 host sudo: alice : 1 incorrect password attempt ; TTY=pts/0",
     ):
         assert not terminal_tool_sudo._sudo_wrong_password_failure(output), output
+
+
+def test_terminal_description_points_background_waits_at_process_manage():
+    """Agents slept for fixed periods (``sleep 240; cat log``) while a background job they could
+    wait on was running; the sleep always runs out, the wait returns on exit."""
+    from tools.terminal_tool import TERMINAL_TOOL_DESCRIPTION
+
+    assert "process_manage wait" in TERMINAL_TOOL_DESCRIPTION
+    assert "returns when it exits" in TERMINAL_TOOL_DESCRIPTION

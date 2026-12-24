@@ -226,22 +226,21 @@ def get_status(execution_id: str) -> Optional[dict]:
     }
 
 
-def settle_redelivered(execution_id: str) -> bool:
+def mark_redelivered(execution_id: str) -> None:
     """Flip a failed row (or its tombstone) to delivered after the gateway ledger redelivered the
     payload the live adapter had rejected (#175701). Only a failed row settles: any other status
     is left alone, so a replay of the outcome is a no-op."""
     with _transaction() as conn:
-        cur = conn.execute(
+        conn.execute(
             "UPDATE deliveries SET status='delivered', error=NULL, finished_at=? "
             "WHERE execution_id=? AND status='failed'",
             (_hermes_now().isoformat(), str(execution_id)),
         )
-        tomb = conn.execute(
+        conn.execute(
             "UPDATE delivery_tombstones SET terminal_status='delivered' "
             "WHERE execution_id=? AND terminal_status='failed'",
             (str(execution_id),),
         )
-    return bool(cur.rowcount or tomb.rowcount)
 
 
 def claim_next(*, execution_id: Optional[str] = None) -> Optional[dict]:

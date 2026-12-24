@@ -35,9 +35,7 @@ _LEDGER_OUTCOME = {
 
 def _settle_job_record(job_id: str, execution_id: str, delivery_error: Optional[str]) -> bool:
     """Stamp the outcome onto the job only while *execution_id* is still its current run:
-    the ledger's latest attempt for the job AND the job's latest recorded completion. A
-    ``delivery_failed`` booking re-derives from the outcome too, so a redelivered obligation
-    settles the job to ``ok`` (see :func:`settle_redelivered_obligation`)."""
+    the ledger's latest attempt for the job AND the job's latest recorded completion."""
     from cron.executions import latest_execution
     from cron.jobs import _with_job, save_jobs
     from cron.jobs_error_text import sanitize_persisted_error
@@ -54,7 +52,7 @@ def _settle_job_record(job_id: str, execution_id: str, delivery_error: Optional[
         if not completions or completions[-1] != execution_id:
             return False
         status = job.get("last_status")
-        if status in ("delivery_queued", "delivery_failed"):
+        if status == "delivery_queued":
             status = "delivery_failed" if delivery_error else "ok"
         if (status, delivery_error) == (job.get("last_status"), job.get("last_delivery_error")):
             return True
@@ -214,7 +212,8 @@ def record_delivery_result(
             uncertain=uncertain)
         # The payload keeps the run's execution id (an Inbox failure lane files into that run's
         # session); the queue key is the notice's own.
-        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id)
+        notice_job = dict(job, failure_deliver=lane, _failure_incident_id=incident_id,
+                          _delivery_failure_notice=True)
         if built:
             # Bare platforms this code put in the lane would each resolve as a mirror-eligible
             # "home" target the user never addressed, so that notice never mirrors into chat
@@ -342,23 +341,26 @@ def settle_quietly(job_id: Optional[str], execution_id: Optional[str]) -> None:
         logger.warning("Cron delivery %s: outcome write-back failed", execution_id, exc_info=True)
 
 
-def settle_redelivered_obligation(job_id: Optional[str], execution_id: Optional[str]) -> bool:
-    """Write a redelivered cron obligation's success back onto the run that booked delivery_failed.
+def settle_redelivered(obligation_id: str) -> None:
+    """A text the live adapter had refused arrived through the gateway's delivery ledger (#175701).
 
-    The live-adapter rejection lane (``cron.scheduler_delivery_standalone._queue_for_live_reconnect``)
-    books the run failed (queue row, execution ledger, job record, delivery incident) and hands
-    the payload to the gateway delivery ledger (#175701). Once the ledger redelivers the
-    obligation the text reached the user, so the cron books follow the delivered outcome the
-    same way a drained queued delivery settles. Every write is idempotent, and the job record
-    and incident are only touched while *execution_id* is still the job's latest run."""
-    if not job_id or not execution_id:
-        return False
-    from cron.delivery_queue import settle_redelivered
-    from cron.executions import settle_redelivered_outcome
+    Every run it completes is booked delivered. The job's status and its delivery incident follow
+    only while that run is the job's latest one that had something to send."""
+    from cron.delivery_queue import mark_redelivered
+    from cron.executions import latest_send_execution_id, settle_owed_redelivery
     from cron.incidents import resolve_delivery_incidents
+    from cron.jobs import _with_job, save_jobs
 
-    settled = settle_redelivered(str(execution_id))
-    settle_redelivered_outcome(str(execution_id))
-    if _settle_job_record(str(job_id), str(execution_id), None):
-        resolve_delivery_incidents(str(job_id))
-    return settled
+    def apply(jobs, _i, job):
+        if job.get("last_status") == "delivery_failed":
+            job["last_status"] = "ok"
+        job["last_delivery_error"] = None
+        save_jobs(jobs)
+
+    for run in settle_owed_redelivery(obligation_id):
+        mark_redelivered(run["id"])
+        if latest_send_execution_id(run["job_id"]) != run["id"]:
+            continue
+        _with_job(run["job_id"], apply, missing=None)
+        if run["status"] == "completed":  # a failed run's text was its failure notice, not output
+            resolve_delivery_incidents(run["job_id"])

@@ -81,8 +81,7 @@ def _normalize_command_stt_input(audio: Path, tmpdir: str, provider_name: str,
     if transcode_error or not converted_path:
         return None, (f"stt.providers.{provider_name}.normalize: true but the audio could not be "
                       f"normalized for the command provider: {transcode_error or 'unknown ffmpeg failure'}")
-    logger.info("Normalized %s to 16 kHz mono for command STT provider '%s'",
-                audio.name, provider_name)
+    logger.info("Normalized audio to 16 kHz mono for command STT provider '%s'", provider_name)
     return converted_path, None
 
 
@@ -122,7 +121,7 @@ def _transcribe_command_stt(
                 "output_dir": str(output_path.parent), "format": output_format,
                 "language": str(language), "model": str(model_override or config.get("model") or ""),
             })
-            logger.info("Transcribing %s via command STT provider '%s'...", audio.name, provider_name)
+            logger.info("Transcribing via command STT provider '%s'...", provider_name)
             result = _run_command_stt(command, timeout, env_passthrough=_command_stt_env_passthrough(config))
             transcript_text = _read_command_stt_output(output_path, result.stdout or "", output_format)
     except subprocess.TimeoutExpired:
@@ -186,9 +185,9 @@ def _dispatch_to_plugin_provider(
     # a buggy plugin can't break dispatch for everyone.
     try:
         available = plugin_provider.is_available()
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
         logger.warning(
-            "STT plugin provider '%s' is_available() raised: %s — treating as unavailable", key, exc, exc_info=True,
+            "STT plugin provider '%s' is_available() raised %s — treating as unavailable", key, type(exc).__name__,
         )
         available = False
     if not available:
@@ -202,8 +201,8 @@ def _dispatch_to_plugin_provider(
     extra_kwargs: dict[str, Any] = {} if prompt is None else {"prompt": prompt}
     try:
         result = plugin_provider.transcribe(file_path, model=model, language=language, **extra_kwargs)
-    except Exception as exc:
-        logger.warning("STT plugin provider '%s' raised: %s", key, exc, exc_info=True)
+    except Exception as exc:  # health: allow BLE001 -- STT failures may include private audio data in tracebacks
+        logger.warning("STT plugin provider '%s' raised %s", key, type(exc).__name__)
         return _error_result(f"STT plugin '{key}' raised: {exc}", provider=key)
     if not isinstance(result, dict):
         return _error_result(f"STT plugin '{key}' returned a non-dict result", provider=key)

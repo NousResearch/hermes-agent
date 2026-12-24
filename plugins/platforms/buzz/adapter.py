@@ -538,6 +538,9 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         _rm_cfg = _setting_or("BUZZ_REQUIRE_MENTION", extra, "require_mention", True)
         self.require_mention = str(_rm_cfg).strip().lower() not in ("false", "0", "no", "off")
         self._reply_to_mode: str = _reply_to_mode(config, extra)
+        # Opt-in: a top-level channel message joins the session of the thread its reply opens (default: channel session).
+        _tls = _setting_or("BUZZ_TOP_LEVEL_THREAD_SESSIONS", extra, "top_level_thread_sessions", False)
+        self._top_level_thread_sessions = str(_tls).strip().lower() in ("true", "1", "yes", "on")
         # Inbound transport: "auto" (WebSocket with poll fallback), "websocket" (required), "poll".
         _transport_raw = _scoped_platform_setting("BUZZ_TRANSPORT", extra, "transport")
         _transport = (_transport_raw or str(extra.get("transport", "auto") or "auto")).strip().lower()
@@ -1741,6 +1744,8 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         elif localized_urls and localized_type not in (message_type, MessageType.TEXT):
             # Mixed sources use document semantics so audio isn't routed to STT.
             message_type = MessageType.DOCUMENT
+        if not thread_id and chat_type != "dm" and self._top_level_thread_sessions and self._reply_to_mode != "off":
+            thread_id = message_id  # the reply threads under this message; in-thread follow-ups resolve to the same root
         source = self.build_source(
             chat_id=chat_id, chat_name=self._channel_names.get(chat_id, chat_id), chat_type=chat_type,
             user_id=user_id, user_name=user_name, thread_id=thread_id, message_id=message_id,
@@ -1820,6 +1825,7 @@ _YAML_BRIDGE = (  # (extra key, env var, kind) for apply_yaml_bridge
     ("reaction_only_users", "BUZZ_REACTION_ONLY_USERS", "csv"), ("allow_all_users", "BUZZ_ALLOW_ALL_USERS", "lower"),
     ("require_mention", "BUZZ_REQUIRE_MENTION", "lower"), ("reply_in_thread", "BUZZ_REPLY_IN_THREAD", "lower"),
     ("reply_to_mode", "BUZZ_REPLY_TO_MODE", "lower"),
+    ("top_level_thread_sessions", "BUZZ_TOP_LEVEL_THREAD_SESSIONS", "lower"),
 )
 
 

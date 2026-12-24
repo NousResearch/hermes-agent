@@ -452,7 +452,7 @@ def failure_state(version: str, *, repository: str, inspect, repo: Path, remote:
         return empty
     run_id = int(listed["databaseId"])
     rows = waiver.latest_rows(repository, run_id, inspect)
-    jobs = {row["name"]: row.get("conclusion") for row in rows}
+    jobs = failure_report.conclusions(rows)
     read_log = read_log or (lambda job_id: failure_report.fetch_log(repository, job_id))
     title = f"Failure report: {ref} ({listed.get('url', '')})"
     if listed["status"] != "completed":

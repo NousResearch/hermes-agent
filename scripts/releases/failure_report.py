@@ -35,7 +35,7 @@ from pathlib import Path
 from scripts.releases import waiver
 
 # Setup steps: a red here never reached the job's own work.
-INFRA_STEP = re.compile(r"^(Set up job|Set up runner|Set up .+|Initialize containers|"
+INFRA_STEP = re.compile(r"^(Set up job|Set up runner|Set up .+|Initialize containers|Checkout( .+)?|"
                         r"Run (useblacksmith|actions)/checkout.*|Run \./\.github/actions/setup-.*)$")
 INFRA_LOG = re.compile(
     r"Failed to connect to|Operation timed out|Connection reset by peer|Could not resolve host|"
@@ -78,6 +78,13 @@ def failed_step(row: dict) -> str:
     steps = row.get("steps") or []
     index = _failed_index(steps)
     return steps[index]["name"] if index is not None else ""
+
+
+def conclusions(rows: list[dict]) -> dict[str, str | None]:
+    """The run listing ``rows`` as waiver's ``{name: conclusion}``: a red job whose first failed
+    step is a setup step reads ``waiver.SETUP_FAILED``, so its tests are never read as executed."""
+    return {row["name"]: waiver.SETUP_FAILED if row.get("conclusion") in BAD and INFRA_STEP.fullmatch(failed_step(row))
+            else row.get("conclusion") for row in rows}
 
 
 def excerpt(log: str) -> str:

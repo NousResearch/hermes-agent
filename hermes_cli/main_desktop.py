@@ -22,6 +22,7 @@ import time as _time_mod
 from pathlib import Path
 from typing import Callable, Optional
 from hermes_cli.desktop_console import desktop_console_output, desktop_launch_notice
+from hermes_cli.macos_signing import codesign_failure_detail, is_macho_file
 from hermes_platform.host import facts
 
 # Log-record parity with the origin module.
@@ -725,45 +726,6 @@ def _desktop_macos_has_valid_real_signature(app: Path) -> bool:
         return False
 
 
-_MACHO_THIN_MAGICS = frozenset({
-    b"\xfe\xed\xfa\xce",  # MH_MAGIC (32-bit big-endian)
-    b"\xce\xfa\xed\xfe",  # MH_CIGAM (32-bit little-endian)
-    b"\xfe\xed\xfa\xcf",  # MH_MAGIC_64 (64-bit big-endian)
-    b"\xcf\xfa\xed\xfe",  # MH_CIGAM_64 (64-bit little-endian)
-    b"\xca\xfe\xba\xbf",  # FAT_MAGIC_64 (universal 64-bit big-endian)
-    b"\xbf\xba\xfe\xca",  # FAT_CIGAM_64 (universal 64-bit little-endian)
-})
-# Java .class files share 0xCAFEBABE with bytes 6-7 as major version (>= 45);
-# real universal Mach-O binaries carry a small nfat_arch count in bytes 4-7.
-_MACHO_FAT_MAX_ARCHES = 20
-
-
-def _is_macho_file(path: Path) -> bool:
-    """Return True if *path* starts with a Mach-O thin or universal magic header."""
-    try:
-        with path.open("rb") as fh:
-            header = fh.read(8)
-    except OSError:
-        return False
-    if len(header) < 4:
-        return False
-    magic = header[:4]
-    if magic in _MACHO_THIN_MAGICS:
-        return True
-    if len(header) < 8:
-        return False
-    if magic == b"\xca\xfe\xba\xbe":  # FAT_MAGIC
-        return 1 <= int.from_bytes(header[4:8], "big") <= _MACHO_FAT_MAX_ARCHES
-    if magic == b"\xbe\xba\xfe\xca":  # FAT_CIGAM
-        return 1 <= int.from_bytes(header[4:8], "little") <= _MACHO_FAT_MAX_ARCHES
-    return False
-
-
-def _codesign_failure_detail(result: subprocess.CompletedProcess) -> str:
-    """Return trimmed stderr/stdout from a failed codesign invocation."""
-    return (result.stderr or result.stdout or "").strip()
-
-
 def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str = "-") -> bool:
     """Sign a local build inside-out (Mach-O files, nested frameworks/helpers, main bundle) with the
     repo's entitlements and an identifier-pinned DR when ad-hoc — a plain ``--deep --sign -`` gives
@@ -795,10 +757,11 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
             args += ["--requirements", f'=designated => identifier "{identifier}"']
         args.append(str(path))
         result = subprocess.run(
-            args, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            args, check=False, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=120,
         )
         if result.returncode != 0:
-            detail = _codesign_failure_detail(result)
+            detail = codesign_failure_detail(result)
             message = f"codesign failed for {path} (exit {result.returncode})"
             raise RuntimeError(f"{message}: {detail}" if detail else message)
 
@@ -816,7 +779,7 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
             fp = root_path / name
             if fp.is_symlink():
                 continue
-            if _is_macho_file(fp):
+            if is_macho_file(fp):
                 standalone.append(fp)
     for fp in sorted(standalone, key=lambda p: len(p.parts), reverse=True):
         sign_path(fp, runtime=False)
@@ -839,7 +802,7 @@ def _desktop_macos_local_codesign(app: Path, *, desktop_dir: Path, identity: str
     sign_path(app, entitlements=ent_main, identifier=_desktop_macos_bundle_id(app))
     verified = _codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace")
     if verified.returncode != 0:
-        detail = _codesign_failure_detail(verified)
+        detail = codesign_failure_detail(verified)
         message = f"codesign verification failed for {app} (exit {verified.returncode})"
         raise RuntimeError(f"{message}: {detail}" if detail else message)
     return True
@@ -854,7 +817,7 @@ def _macos_legacy_adhoc_resign(codesign: str, app: Path) -> bool:
             [codesign, "--force", "--deep", "--sign", "-", str(app)], check=False, capture_output=True, text=True, encoding="utf-8", errors="replace"
         )
         if result.returncode != 0:
-            detail = _codesign_failure_detail(result)
+            detail = codesign_failure_detail(result)
             suffix = f": {detail}" if detail else ""
             print(
                 f"  (warning: legacy ad-hoc re-sign failed (exit {result.returncode}){suffix}; "
@@ -863,7 +826,7 @@ def _macos_legacy_adhoc_resign(codesign: str, app: Path) -> bool:
             return False
         verified = _codesign_verify(codesign, app, check=False, text=True, encoding="utf-8", errors="replace")
         if verified.returncode != 0:
-            detail = _codesign_failure_detail(verified)
+            detail = codesign_failure_detail(verified)
             suffix = f": {detail}" if detail else ""
             print(
                 f"  (warning: legacy ad-hoc re-sign did not pass strict verification{suffix}; "

@@ -441,6 +441,7 @@ def test_desktop_macos_local_codesign_signs_native_binaries(tmp_path, monkeypatc
     ) in signed
 
 
+@pytest.mark.require_symlinks
 def test_desktop_macos_local_codesign_detects_macho_by_magic(tmp_path, monkeypatch):
     """Step 1 signs every standalone Mach-O binary by magic header and skips non-Mach-O / symlinks."""
     desktop_dir = tmp_path / "apps" / "desktop"

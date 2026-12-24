@@ -50,10 +50,8 @@ async def test_write_async_offloads_large_resume_frame_and_preserves_order(monke
     t_large = asyncio.create_task(transport.write_async(large_frame))
 
     # Wait on the event loop until the worker thread enters _pack_ws_frame (must NOT block the loop).
-    deadline = loop.time() + 3.0
-    while not entered.is_set():
-        assert loop.time() < deadline, "_pack_ws_frame did not run off the event loop"
-        await asyncio.sleep(0.002)
+    from tests.waiting import async_wait_until
+    await async_wait_until(entered.is_set, timeout=3.0, what="_pack_ws_frame to run off the event loop")
 
     assert pack_thread_ids and pack_thread_ids[0] != loop_thread_id
     # The earlier buffered token must already be flushed ahead of the large frame, and the large frame not yet sent.
@@ -76,7 +74,6 @@ async def test_write_async_offloads_large_resume_frame_and_preserves_order(monke
     assert await t_large is True
     assert await t_after2 is True
     # Wait for any queued write() task to drain without sleeping on a fixed timer.
-    from tests.waiting import async_wait_until
     await async_wait_until(lambda: len(fake_ws.sent) == 5, timeout=3.0, what="queued ws frames to drain")
     transport.close()
 
@@ -95,6 +92,17 @@ def test_pack_ws_frame_matches_serialize_frame_and_sanitizes_surrogates():
         {"jsonrpc": "2.0", "id": 4, "result": {"note": "__HERMES_WS_PACK_SLOT_messages__", "messages": [{"content": "__HERMES_WS_PACK_SLOT_messages__"}] * 100}},
         {"jsonrpc": "2.0", "id": 5, "result": {"messages": [{"bad": object()}] * 80}},
         {"jsonrpc": "2.0", "id": 6, "result": {"messages": [{"c": f"m{i}"} for i in range(90)], "display_messages": [{"c": f"d{i}"} for i in range(90)]}},
+        # Cross-key marker literal inside an earlier list must not be replaced by the later list.
+        {"jsonrpc": "2.0", "id": 7, "result": {
+            "messages": [{"content": "__HERMES_WS_PACK_SLOT_display_messages__"}] + [{"content": f"m{i}"} for i in range(63)],
+            "display_messages": [{"content": f"d{i}"} for i in range(64)],
+        }},
+        {"jsonrpc": "2.0", "id": 8, "result": {
+            "messages": [{"content": "__HERMES_WS_PACK_SLOT_events__"}] + [{"content": f"m{i}"} for i in range(63)],
+            "events": [{"type": "x"} for _ in range(64)],
+        }},
+        # Non-string key in result dict must still match json.dumps via fallback.
+        {"jsonrpc": "2.0", "id": 9, "result": {1: "one", "messages": [{"c": i} for i in range(64)]}},
     ]
     for obj in cases:
         expected = _sanitize_ws_text(serialize_frame(obj, "peer", _log))
@@ -156,3 +164,59 @@ async def test_write_async_preserves_order_behind_busy_send_lock():
     transport.close()
     tags = [f.get("id") or f.get("params", {}).get("tag") for f in fake_ws.sent]
     assert tags == ["first", "pre", "large", "after"], f"wrong queued wire order: {tags}"
+
+
+@pytest.mark.asyncio
+async def test_write_async_does_not_deadlock_when_default_executor_is_saturated():
+    import concurrent.futures
+    from tui_gateway import ws as ws_mod
+
+    loop = asyncio.get_running_loop()
+    prev_executor = getattr(loop, "_default_executor", None)
+    tiny = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="tiny-default")
+    loop.set_default_executor(tiny)
+    fake_ws = _FakeWS()
+    transport = ws_mod.WSTransport(fake_ws, loop, peer="test-peer")
+    worker_started = threading.Event()
+    worker_done = threading.Event()
+
+    def _blocking_sync_write():
+        worker_started.set()
+        transport.write({"jsonrpc": "2.0", "id": "sync-from-default-pool", "result": {"ok": True}})
+        worker_done.set()
+
+    try:
+        # Hold _send_lock via a gated send, occupy the sole default worker with sync write(), then pack a large frame.
+        gate = asyncio.Event()
+        entered = asyncio.Event()
+
+        class _GateWS(_FakeWS):
+            async def send_text(self, text: str) -> None:
+                frame = json.loads(text)
+                if frame.get("id") == "hold":
+                    entered.set()
+                    await gate.wait()
+                self.sent.append(frame)
+
+        transport._ws = _GateWS()
+        t_hold = asyncio.create_task(transport.write_async({"jsonrpc": "2.0", "id": "hold", "result": {}}))
+        await entered.wait()
+        large = {"jsonrpc": "2.0", "id": "large-pack", "result": {"messages": [{"c": i} for i in range(64)]}}
+        t_large = asyncio.create_task(transport.write_async(large))
+        await asyncio.sleep(0)
+        fut = loop.run_in_executor(None, _blocking_sync_write)
+        from tests.waiting import async_wait_until
+        await async_wait_until(worker_started.is_set, timeout=2.0, what="default executor worker to start")
+        await async_wait_until(lambda: worker_done.is_set() or len(getattr(transport._send_lock, "_waiters", None) or ()) >= 2,
+                               timeout=2.0, what="sync write queued behind send lock")
+        gate.set()
+        await asyncio.wait_for(asyncio.gather(t_hold, t_large, fut), timeout=3.0)
+        ids = [f.get("id") for f in transport._ws.sent]
+        assert ids[:2] == ["hold", "large-pack"] and "sync-from-default-pool" in ids
+    finally:
+        transport.close()
+        if prev_executor is not None:
+            loop.set_default_executor(prev_executor)
+        else:
+            loop._default_executor = None  # type: ignore[attr-defined]
+        tiny.shutdown(wait=False)

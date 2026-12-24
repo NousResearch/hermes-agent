@@ -6,6 +6,7 @@ after accept). Mount as ``@app.websocket("/api/ws") async def ws(ws): await hand
 from __future__ import annotations
 
 import asyncio
+import atexit
 import collections
 import contextlib
 import concurrent.futures
@@ -92,7 +93,27 @@ def _sanitize_ws_text(text: str) -> str:
 _WS_OFFLOAD_LIST_KEYS = ("messages", "display_messages", "events", "entries")
 _WS_OFFLOAD_LIST_LEN = 64
 _WS_PACK_CHUNK_LEN = 64
-_WS_PACK_SENTINEL_PREFIX = "__HERMES_WS_PACK_SLOT_"
+_WS_PACK_EXECUTOR_LOCK = threading.Lock()
+_WS_PACK_EXECUTOR: concurrent.futures.ThreadPoolExecutor | None = None
+
+
+def _ws_pack_executor() -> concurrent.futures.ThreadPoolExecutor:
+    """Return a small dedicated executor for pure-CPU JSON packing.
+
+    Keeping packing off asyncio's default executor prevents a deadlock when default-pool
+    workers are blocked in synchronous ``WSTransport.write()`` waiting on ``_send_lock``.
+    """
+    global _WS_PACK_EXECUTOR
+    executor = _WS_PACK_EXECUTOR
+    if executor is not None:
+        return executor
+    with _WS_PACK_EXECUTOR_LOCK:
+        if _WS_PACK_EXECUTOR is None:
+            _WS_PACK_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
+                max_workers=2, thread_name_prefix="ws-pack",
+            )
+            atexit.register(_WS_PACK_EXECUTOR.shutdown, wait=False)
+        return _WS_PACK_EXECUTOR
 
 
 def _large_list_keys(obj: Any) -> list[str]:
@@ -107,36 +128,54 @@ def _large_list_keys(obj: Any) -> list[str]:
     ]
 
 
-def _pack_ws_frame(obj: dict, peer: str) -> str:
-    """Serialize and UTF-8-sanitize a JSON-RPC frame, chunking large list fields to yield the GIL.
+def _pack_list_json(items: list[Any], parts: list[str]) -> None:
+    parts.append("[")
+    for idx in range(0, len(items), _WS_PACK_CHUNK_LEN):
+        if idx:
+            parts.append(", ")
+        chunk = json.dumps(items[idx:idx + _WS_PACK_CHUNK_LEN], ensure_ascii=False)[1:-1]
+        parts.append(_sanitize_ws_text(chunk))
+        time.sleep(0)  # release the GIL between slices so the event loop keeps running
+    parts.append("]")
 
-    Output is byte-identical to ``_sanitize_ws_text(serialize_frame(obj, peer, _log))``; on any
-    sentinel collision or serialization error, falls back to ``serialize_frame`` so the #92506
-    JSON-RPC error frame behavior is preserved.
+
+def _pack_ws_frame(obj: dict, peer: str) -> str:
+    """Serialize and UTF-8-sanitize a JSON-RPC frame in one structural pass (no string markers).
+
+    Large list fields are encoded in 64-item slices with ``time.sleep(0)`` GIL yields between
+    slices. Output is byte-identical to ``_sanitize_ws_text(serialize_frame(obj, peer, _log))``;
+    on any non-string top-level/result key or serialization error, falls back to ``serialize_frame``
+    so the #92506 JSON-RPC error frame behavior is preserved.
     """
-    keys = _large_list_keys(obj)
+    keys = set(_large_list_keys(obj))
     if keys:
-        result = obj["result"]
-        shell_result = dict(result)
-        sentinels = {key: f"{_WS_PACK_SENTINEL_PREFIX}{key}__" for key in keys}
-        shell_result.update(sentinels)
         try:
-            outer = json.dumps({**obj, "result": shell_result}, ensure_ascii=False)
-            markers = {key: json.dumps(sent) for key, sent in sentinels.items()}
-            if all(outer.count(marker) == 1 for marker in markers.values()):
-                out = _sanitize_ws_text(outer)
-                for key in keys:
-                    items = result[key]
-                    parts = ["["]
-                    for idx in range(0, len(items), _WS_PACK_CHUNK_LEN):
-                        chunk = json.dumps(items[idx:idx + _WS_PACK_CHUNK_LEN], ensure_ascii=False)[1:-1]
-                        if idx:
-                            parts.append(", ")
-                        parts.append(_sanitize_ws_text(chunk))
-                        time.sleep(0)  # release the GIL between slices so the event loop keeps running
-                    parts.append("]")
-                    out = out.replace(markers[key], "".join(parts), 1)
-                return out
+            parts = ["{"]
+            for i, (ok, ov) in enumerate(obj.items()):
+                if not isinstance(ok, str):
+                    raise TypeError("non-string object key")
+                if i:
+                    parts.append(", ")
+                parts.append(_sanitize_ws_text(json.dumps(ok, ensure_ascii=False)))
+                parts.append(": ")
+                if ok != "result":
+                    parts.append(_sanitize_ws_text(json.dumps(ov, ensure_ascii=False)))
+                    continue
+                parts.append("{")
+                for j, (rk, rv) in enumerate(ov.items()):
+                    if not isinstance(rk, str):
+                        raise TypeError("non-string result key")
+                    if j:
+                        parts.append(", ")
+                    parts.append(_sanitize_ws_text(json.dumps(rk, ensure_ascii=False)))
+                    parts.append(": ")
+                    if rk in keys:
+                        _pack_list_json(rv, parts)
+                    else:
+                        parts.append(_sanitize_ws_text(json.dumps(rv, ensure_ascii=False)))
+                parts.append("}")
+            parts.append("}")
+            return "".join(parts)
         except (TypeError, ValueError):
             pass
     return _sanitize_ws_text(serialize_frame(obj, peer, _log))
@@ -399,7 +438,7 @@ class WSTransport:
                 await self._send_lines_locked(prefix)
                 if self._closed:
                     return False
-            line = await asyncio.to_thread(_pack_ws_frame, obj, self._peer)
+            line = await self._loop.run_in_executor(_ws_pack_executor(), _pack_ws_frame, obj, self._peer)
             if self._closed:
                 return False
             await self._send_lines_locked([line], sanitized=True)

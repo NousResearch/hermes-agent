@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { Dialog as DialogPrimitive } from 'radix-ui'
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useConnectionsCopy } from '@/app/capabilities/connectors/redesign/connections-copy'
@@ -21,7 +21,14 @@ import { codiconIcon } from '@/components/ui/codicon'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { KbdCombo } from '@/components/ui/kbd'
-import { MenuBackdropScrim } from '@/components/ui/menu-scrim'
+import {
+  MenuBackdropScrim,
+  SCRIM_DIALOG_CONTENT_PROPS,
+  suspendScrimFocusReclaim,
+  useHideSiblingsFromScreenReaders,
+  useReclaimScrimFocus,
+  useScrimModalMode
+} from '@/components/ui/menu-scrim'
 import { getHermesConfigRecord, listAllProfileSessions } from '@/hermes'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { type Translations, useI18n } from '@/i18n'
@@ -651,9 +658,18 @@ export function CommandPalette() {
     return () => clearTimeout(timer)
   }, [mounted, open, retire])
 
+  const useScrim = useScrimModalMode(true, open, false)
+  const handleOpenChange = useCallback((next: boolean) => {
+    if (!next) {
+      suspendScrimFocusReclaim()
+    }
+
+    setCommandPaletteOpen(next)
+  }, [])
+
   return (
-    <DialogPrimitive.Root modal={false} onOpenChange={setCommandPaletteOpen} open={open}>
-      {mounted && <CommandPaletteBody key={openCount} onExited={retire} />}
+    <DialogPrimitive.Root modal={!useScrim} onOpenChange={handleOpenChange} open={open}>
+      {mounted && <CommandPaletteBody key={openCount} onExited={retire} open={open} useScrim={useScrim} />}
     </DialogPrimitive.Root>
   )
 }
@@ -719,44 +735,60 @@ function usePaletteInputs() {
   }
 }
 
-function preventOutsideFocus(event: Event) {
-  // Match DialogContentModal when running under modal={false} + MenuBackdropScrim:
-  // opening from a programmatic trigger button must not dismiss on outside focusin.
-  event.preventDefault()
-}
-
-function preventTabKey(event: { key: string; preventDefault: () => void }) {
-  if (event.key === 'Tab') {
-    event.preventDefault()
-  }
-}
-
-function preventSecondaryPointerOutside(event: {
-  detail: { originalEvent: { button: number; ctrlKey: boolean } }
-  preventDefault: () => void
-}) {
-  const { button, ctrlKey } = event.detail.originalEvent
-
-  if (button === 2 || (button === 0 && ctrlKey)) {
-    event.preventDefault()
-  }
-}
-
-const SCRIM_DIALOG_PROPS = {
-  'aria-describedby': undefined,
-  'aria-modal': 'true' as const,
-  onFocusOutside: preventOutsideFocus,
-  onKeyDown: preventTabKey,
-  onPointerDownOutside: preventSecondaryPointerOutside
-}
-
 function focusIfInactive(input: HTMLInputElement | null) {
   if (input && document.activeElement !== input) {
     input.focus({ preventScroll: true })
   }
 }
 
-function CommandPaletteBody({ onExited }: { onExited: () => void }) {
+function CommandPaletteDialogFrame({
+  children,
+  onExited,
+  open,
+  title,
+  useScrim
+}: {
+  children: ReactNode
+  onExited: () => void
+  open: boolean
+  title: string
+  useScrim: boolean
+}) {
+  const [contentNode, setContentNode] = useState<HTMLDivElement | null>(null)
+  useHideSiblingsFromScreenReaders(useScrim && open, contentNode)
+  useReclaimScrimFocus(useScrim && open, contentNode)
+
+  return (
+    <DialogPrimitive.Portal>
+      {useScrim ? (
+        <MenuBackdropScrim className="z-(--z-over-modal)" dataState={open ? 'open' : 'closed'} />
+      ) : (
+        <DialogPrimitive.Overlay className="fixed inset-0 z-(--z-over-modal)" />
+      )}
+      <DialogPrimitive.Content
+        aria-describedby={undefined}
+        className={cn(
+          HUD_POSITION,
+          HUD_SURFACE,
+          'pointer-events-auto',
+          'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-top-2 data-[state=open]:zoom-in-95'
+        )}
+        onAnimationEnd={event => {
+          if (event.target === event.currentTarget && event.currentTarget.dataset.state === 'closed') {
+            onExited()
+          }
+        }}
+        ref={setContentNode}
+        {...(useScrim ? SCRIM_DIALOG_CONTENT_PROPS : undefined)}
+      >
+        <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
+        {children}
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  )
+}
+
+function CommandPaletteBody({ onExited, open, useScrim }: { onExited: () => void; open: boolean; useScrim: boolean }) {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
   const portal = usePortalShell()
@@ -1799,28 +1831,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   }
 
   return (
-    <DialogPrimitive.Portal>
-      {/* Transparent scrim avoids Radix's modal body/root style-recalc mutations. */}
-      <MenuBackdropScrim className="z-(--z-over-modal)" />
-      <DialogPrimitive.Content
-        className={cn(
-          HUD_POSITION,
-          HUD_SURFACE,
-          'z-(--z-over-modal-content) w-[min(34rem,calc(100vw-2rem))] overflow-hidden duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-top-2 data-[state=open]:zoom-in-95'
-        )}
-        // The close animation finishing is what retires this whole subtree —
-        // the CSS owns the duration, not a hardcoded timer. Guarded on the
-        // content itself (descendants animate too) and on the closed state, so
-        // an OPEN animation never unmounts the palette we just opened.
-        onAnimationEnd={event => {
-          if (event.target === event.currentTarget && event.currentTarget.dataset.state === 'closed') {
-            onExited()
-          }
-        }}
-        {...SCRIM_DIALOG_PROPS}
-      >
-        <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
-        <Command className="bg-transparent" loop shouldFilter={false}>
+    <CommandPaletteDialogFrame onExited={onExited} open={open} title={t.commandCenter.paletteTitle} useScrim={useScrim}>
+      <Command className="bg-transparent" loop shouldFilter={false}>
           <HighlightWatcher onValue={handleHighlight} />
           {activePage && (
             <button
@@ -1886,7 +1898,6 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             )}
           </CommandList>
         </Command>
-      </DialogPrimitive.Content>
-    </DialogPrimitive.Portal>
+    </CommandPaletteDialogFrame>
   )
 }

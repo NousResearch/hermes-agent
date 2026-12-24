@@ -174,3 +174,42 @@ it('traps Tab, ignores outside right-click, dismisses on scrim click or Escape, 
   stopRelease()
   composer.remove()
 })
+
+it('reclaims focus from background composer retries and stays native modal over an existing modal layer', async () => {
+  const composer = globalThis.document.createElement('input')
+  globalThis.document.body.append(composer)
+  composer.focus()
+
+  renderPalette()
+  act(() => {
+    openCommandPalette()
+  })
+
+  const input = screen.getByRole<HTMLInputElement>('combobox')
+  const dialog = screen.getByRole('dialog')
+  expect(globalThis.document.activeElement).toBe(input)
+  expect(dialog.className).toContain('pointer-events-auto')
+
+  // Simulate classic composer focus retry stealing focus while palette is open.
+  act(() => {
+    composer.focus()
+  })
+  expect(globalThis.document.activeElement).toBe(input)
+
+  act(() => {
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+  })
+  expect($commandPaletteOpen.get()).toBe(false)
+
+  // Simulate an active modal Dialog/Sheet holding body scroll lock.
+  globalThis.document.body.setAttribute('data-scroll-locked', '1')
+  act(() => {
+    openCommandPalette()
+  })
+  expect(globalThis.document.querySelector('[data-slot="menu-backdrop-scrim"]')).toBeNull()
+  act(() => {
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
+  })
+  globalThis.document.body.removeAttribute('data-scroll-locked')
+  composer.remove()
+})

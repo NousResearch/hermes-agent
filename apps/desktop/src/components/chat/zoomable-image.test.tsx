@@ -518,6 +518,8 @@ describe('ZoomableImage zoomSrc', () => {
     expect(globalThis.document.body.hasAttribute('data-hermes-drag-lock')).toBe(true)
     expect(globalThis.document.body.style.pointerEvents).toBe('')
     expect(globalThis.document.body.hasAttribute('data-scroll-locked')).toBe(false)
+    expect(overlay!.getAttribute('data-state')).toBe('open')
+    expect(overlay!.className).toContain('data-[state=closed]:fade-out-0')
 
     // Focus staying on/moving to an outside opener button must not immediately dismiss the lightbox.
     fireEvent.focusIn(opener)

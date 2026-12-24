@@ -3,13 +3,67 @@ import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
-import { MenuBackdropScrim } from '@/components/ui/menu-scrim'
+import {
+  cycleContainerTabFocus,
+  MenuBackdropScrim,
+  preventScrimOutsideFocus,
+  preventScrimSecondaryPointerOutside,
+  suspendScrimFocusReclaim,
+  useHideSiblingsFromScreenReaders,
+  useReclaimScrimFocus,
+  useScrimModalMode
+} from '@/components/ui/menu-scrim'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
-function Dialog({ ...props }: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+const DialogOpenContext = React.createContext(false)
+const DialogScrimContext = React.createContext(false)
+
+function Dialog({
+  defaultOpen = false,
+  modal = true,
+  onOpenChange,
+  open,
+  scrimBackdrop = false,
+  ...props
+}: React.ComponentProps<typeof DialogPrimitive.Root> & {
+  /** Replace Radix's modal lock with `MenuBackdropScrim` when no other native
+   *  modal layer is active, pairing `modal={false}` and `DialogContent` scrim
+   *  behavior from one place. */
+  scrimBackdrop?: boolean
+}) {
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen)
+  const isOpen = open ?? uncontrolledOpen
+  const insideDialog = React.useContext(DialogPortalContainerContext) !== null
+  const useScrim = useScrimModalMode(modal && scrimBackdrop, isOpen, insideDialog)
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next) {
+      suspendScrimFocusReclaim()
+    }
+
+    if (open === undefined) {
+      setUncontrolledOpen(next)
+    }
+
+    onOpenChange?.(next)
+  }
+
+  return (
+    <DialogOpenContext.Provider value={isOpen}>
+      <DialogScrimContext.Provider value={useScrim}>
+        <DialogPrimitive.Root
+          data-slot="dialog"
+          defaultOpen={defaultOpen}
+          modal={useScrim ? false : modal}
+          onOpenChange={handleOpenChange}
+          open={open}
+          {...props}
+        />
+      </DialogScrimContext.Provider>
+    </DialogOpenContext.Provider>
+  )
 }
 
 function DialogTrigger({ ...props }: React.ComponentProps<typeof DialogPrimitive.Trigger>) {
@@ -189,16 +243,23 @@ function DialogContent({
   // modal): both layers step above the parent so its scrim dims the parent too.
   // Shared z tokens alone would slot this backdrop under the parent's content.
   const nested = React.useContext(DialogPortalContainerContext) !== null
+  const dialogOpen = React.useContext(DialogOpenContext)
+  const rootScrim = React.useContext(DialogScrimContext)
+  const useScrim = scrimBackdrop || rootScrim
 
-  const overlay = scrimBackdrop ? (
+  useHideSiblingsFromScreenReaders(useScrim && dialogOpen, contentNode)
+  useReclaimScrimFocus(useScrim && dialogOpen, contentNode)
+
+  const overlay = useScrim ? (
     <MenuBackdropScrim
       className={cn(
-        'z-(--z-modal-backdrop) bg-black/22',
+        'z-(--z-modal-backdrop) bg-black/22 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0',
         blurBackdrop && 'backdrop-blur-[0.125rem]',
         nested && 'z-[calc(var(--z-modal)+1)]',
         overlayClassName
       )}
       dataSlot="dialog-overlay"
+      dataState={dialogOpen ? 'open' : 'closed'}
     />
   ) : (
     <DialogOverlay blur={blurBackdrop} className={cn(nested && 'z-[calc(var(--z-modal)+1)]', overlayClassName)} />
@@ -207,57 +268,24 @@ function DialogContent({
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event)
 
-    if (!scrimBackdrop || event.defaultPrevented || event.key !== 'Tab') {
-      return
-    }
-
-    const focusables = [
-      ...event.currentTarget.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
-      )
-    ]
-
-    if (focusables.length === 0) {
-      event.preventDefault()
-
-      return
-    }
-
-    const first = focusables[0]!
-    const last = focusables[focusables.length - 1]!
-    const active = document.activeElement
-
-    if (event.shiftKey && (active === first || !event.currentTarget.contains(active))) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && (active === last || !event.currentTarget.contains(active))) {
-      event.preventDefault()
-      first.focus()
+    if (useScrim) {
+      cycleContainerTabFocus(event)
     }
   }
 
-  // Match DialogContentModal when running under modal={false} + MenuBackdropScrim:
-  // ignore focusin outside the dialog (e.g. a programmatic opener button without
-  // DialogTrigger receiving focus on click) and ignore right-click outside.
   const handleFocusOutside = (event: Parameters<NonNullable<typeof onFocusOutside>>[0]) => {
     onFocusOutside?.(event)
 
-    if (scrimBackdrop) {
-      event.preventDefault()
+    if (useScrim) {
+      preventScrimOutsideFocus(event)
     }
   }
 
   const handlePointerDownOutside = (event: Parameters<NonNullable<typeof onPointerDownOutside>>[0]) => {
     onPointerDownOutside?.(event)
 
-    if (!scrimBackdrop) {
-      return
-    }
-
-    const originalEvent = event.detail.originalEvent
-
-    if (originalEvent.button === 2 || (originalEvent.button === 0 && originalEvent.ctrlKey)) {
-      event.preventDefault()
+    if (useScrim) {
+      preventScrimSecondaryPointerOutside(event)
     }
   }
 
@@ -279,7 +307,7 @@ function DialogContent({
       <DialogPortal>
         {overlay}
         <DialogPrimitive.Content
-          aria-modal={scrimBackdrop ? 'true' : undefined}
+          aria-modal={useScrim ? 'true' : undefined}
           className={cn(
             // The same split as the plain variant. The shell must not clip,
             // because it crops the popovers that portal into it. The banner
@@ -339,7 +367,7 @@ function DialogContent({
     <DialogPortal>
       {overlay}
       <DialogPrimitive.Content
-        aria-modal={scrimBackdrop ? 'true' : undefined}
+        aria-modal={useScrim ? 'true' : undefined}
         className={cn(
           // The SHELL: position, size, and skin. It has no overflow of its own,
           // and that is deliberate. It is the portal container for the popovers

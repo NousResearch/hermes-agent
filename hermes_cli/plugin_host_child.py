@@ -37,6 +37,11 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.services import ModelHost
     from hermes_sdk import Services
 
+# Launched as `python -P -m hermes_cli.plugin_host_child` with only the repo root on PYTHONPATH:
+# the PM runtime (ruamel, pydantic, ...) isn't importable until it is activated. The gateway does so
+# through hermes_bootstrap before importing hermes_cli; do the same here or the imports below fail.
+import hermes_bootstrap  # side effect: select + activate the committed runtime
+
 from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_sdk import (declared_computer_use, declared_engine, legacy_entry, memory_registration,
                                    publish_profiles, registration)
@@ -958,7 +963,6 @@ def extract_profiles_main(path: str, module_name: str) -> int:
     import json
     reader, writer = _take_protocol_streams()
     del reader
-    import hermes_bootstrap
     try:
         payload = {"profiles": [_extraction_entry(p) for p in capture_profiles(path, module_name)]}
     except Exception as exc:
@@ -977,7 +981,6 @@ def _leave_interrupt_to_hermes(_signum: int, _frame: Optional[types.FrameType]) 
 def main() -> int:
     signal.signal(signal.SIGINT, _leave_interrupt_to_hermes)
     reader, writer = _take_protocol_streams()
-    import hermes_bootstrap
     from agent.ssl_verify import install_truststore
     install_truststore()
     from hermes_logging import DisplayNameFormatter

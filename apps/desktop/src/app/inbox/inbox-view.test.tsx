@@ -482,3 +482,32 @@ it.each<[string, boolean, null | string[], string[], boolean]>([
     $connection.set(null)
   }
 })
+
+it.each([true, false])('marks every unread result read from the header (redesign: %s)', async redesign => {
+  const items = ['run-1', 'run-2', 'run-3'].map((id, index) => ({
+    delivered_at: 1_800_000_000,
+    job_id: id,
+    job_name: id,
+    preview: '',
+    running: false,
+    session_id: id,
+    unread: index !== 1
+  }))
+
+  _resetInboxForTests()
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValueOnce({ items, unread_count: 2 })
+  await renderInbox(redesign)
+  vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }))
+  })
+
+  const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
+  expect(reads.map(call => call[3])).toEqual([
+    { read: true, session_id: 'run-1' },
+    { read: true, session_id: 'run-3' }
+  ])
+  expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Mark all as read' })).toBeNull()
+})

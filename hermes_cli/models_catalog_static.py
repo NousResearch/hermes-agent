@@ -230,7 +230,7 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
         "z-ai/glm-5.3", "z-ai/glm-5.2", "moonshotai/kimi-k2.6", "minimaxai/minimax-m3",
     ],
     "kimi-coding": [
-        "k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k",
+        "k3.2-flash", "k3.1-pro", "k3.1-pro-highspeed", "k3", "k3-256k",
         "kimi-for-coding", "kimi-for-coding-highspeed",
     ],
     "kimi-coding-cn": [

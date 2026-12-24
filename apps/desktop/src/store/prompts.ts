@@ -90,6 +90,8 @@ function keyedPromptStore<T extends KeyedPrompt>(): PromptStore<T> {
 export interface ApprovalRequest extends KeyedPrompt {
   // false when the backend won't honor a permanent allow → hide "Always allow".
   allowPermanent?: boolean
+  /** The chat's YOLO waives this prompt. Absent (always from an older gateway) means a person must answer. */
+  allowYolo?: boolean
   choices?: string[]
   command: string
   description: string
@@ -171,7 +173,10 @@ export interface ApprovalJob {
   summary: string
 }
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<
+  ApprovalRequest,
+  'allowYolo' | 'boundary' | 'effect' | 'fileDiff' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'
+>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -336,14 +341,19 @@ function approvalBoundary(raw: unknown): ApprovalBoundary | undefined {
  *  it runs on (live request params, `approval.pending` entries, resume snapshots). Missing or
  *  unknown kinds read as a command, so an older or newer backend never gets a blank card. */
 /** A command card's machine (`runs_on`, a backend's name, never free text: anything else is dropped
- *  rather than drawn on the card) and the boundary facts for it. */
+ *  rather than drawn on the card), the boundary facts for it, and whether the chat's YOLO waives it. */
 function commandFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
   const boundary = runsOn ? approvalBoundary(raw?.boundary) : undefined
 
   const fileDiff = approvalFileDiff(raw?.file_diff)
 
-  return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}), ...(fileDiff ? { fileDiff } : {}) }
+  return {
+    ...(runsOn ? { runsOn } : {}),
+    ...(boundary ? { boundary } : {}),
+    ...(fileDiff ? { fileDiff } : {}),
+    ...(raw?.allow_yolo === true ? { allowYolo: true } : {})
+  }
 }
 
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {

@@ -3479,6 +3479,7 @@ export interface PendingApproval {
   pattern_keys?: string[] | null
   allow_permanent?: boolean | null
   allow_session?: boolean | null
+  allow_yolo?: boolean | null
   smart_denied?: boolean | null
   choices?: string[] | null
   tool_name?: string | null
@@ -6014,6 +6015,7 @@ export interface CanonicalPendingPrompt {
   deadline_at?: number | null
   remaining_s?: number | null
   restored?: boolean | null
+  allow_yolo?: boolean | null
   why?: string | null
   effect?: Record<string, unknown> | null
   file_diff?: ApprovalFileDiff | null
@@ -6550,6 +6552,7 @@ export interface ApprovalRequestParams {
   choices?: ApprovalChoice[]
   allow_permanent?: boolean | null
   allow_session?: boolean | null
+  allow_yolo?: boolean | null
   smart_denied?: boolean | null
   tool_name?: string | null
   gateway_session_id?: string | null

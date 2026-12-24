@@ -16,7 +16,8 @@ def _kept_jobs(result: dict, jobs: list | None, include) -> dict:
 def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
                             *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
                             smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None, file_diff: dict | None = None) -> dict:
+                            effect: dict | None = None, file_diff: dict | None = None,
+                            yolo_waives: bool = False) -> dict:
     """Build display fields from already-redacted command and description."""
     # Smart DENY overrides are one-operation decisions, so the UI must not offer a
     # permanent or session scope.
@@ -25,6 +26,7 @@ def _gateway_command_prompt(command: str, description: str, pattern_key: str, pa
         "pattern_keys": pattern_keys, "description": description,
         "allow_permanent": allow_permanent,
         "allow_session": not one_shot,
+        "allow_yolo": yolo_waives,
         "why": why, "effect": effect, **({"file_diff": file_diff} if file_diff else {}),
     }
     if runs_on:

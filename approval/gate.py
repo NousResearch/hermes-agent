@@ -1341,7 +1341,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
-               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None) -> dict:
+               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None,
+               yolo_waives: bool = False) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
@@ -1365,6 +1366,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
     it as one line saying which policy asked. ``once_only`` asks for the same one-call answer from
     the caller (a connector effect whose recipients or account the card could not name).
+
+    ``yolo_waives``: the calling gate skips this prompt while the chat's YOLO is on. The card carries it
+    as ``allow_yolo``, so a client's "approve everything (YOLO)" never answers a prompt YOLO does not waive.
     """
     from agent.redact import redact_approval_display
 
@@ -1454,6 +1458,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
                 why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None, file_diff=file_diff,
+                yolo_waives=yolo_waives,
             )
             data.update(_kind_field(kind, [{**job, "name": redact_approval_display(str(job.get("name") or "")),
                                              "summary": redact_approval_display(str(job.get("summary") or ""))}
@@ -1649,7 +1654,7 @@ def _run_approval_gate(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key, preview=preview,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-        effect=effect, once_only=once_only,
+        effect=effect, once_only=once_only, yolo_waives=not require_human,
     )
 
 
@@ -1865,6 +1870,8 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
         once_only=wiped is not None,  # two identical wipes asked at once are two answers
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
+        # Under a bypass an unread command is refused and a disk wipe is still asked: YOLO approves neither.
+        yolo_waives=not unread and not wiped,
     )
 
 
@@ -1975,7 +1982,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
-        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
+        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access), yolo_waives=True,
     )
 
 

@@ -131,3 +131,56 @@ async def test_a_batched_schedule_card_answered_canonically_saves_only_the_kept_
             await viewer.close()
         assert [r.get('proposed', False) for r in results] == [True, True], results
         assert [job['name'] for job in cron_jobs.load_jobs()] == ['Pack']
+
+
+@pytest.mark.asyncio
+async def test_only_a_card_yolo_waives_tells_the_client_so(tmp_path, monkeypatch):
+    """The Desktop's "approve everything (YOLO)" answers every waiting card marked ``allow_yolo``. The mark must
+    survive the gate, a managed worker's frame, the live event and the replay, and must never sit on an
+    ``approvals.tools: ask`` card, which the gate asks about even under YOLO."""
+    import contextvars
+    import threading
+    from agent.managed_worker import APPROVAL_FRAME_FIELDS
+    from approval import context as approval_context, gate, tool_policy
+
+    for name in ("HERMES_INTERACTIVE", "HERMES_EXEC_ASK", "HERMES_CRON_SESSION", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "desktop")
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    asks = [
+        lambda: gate.check_all_command_guards("rm -rf ./build", "local"),
+        lambda: tool_policy._ask("terminal", {"command": "ls"}, None, "terminal: ask"),
+    ]
+    with storage_handle(tmp_path) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id='owned',
+                                     instance_id='current', persistence=db, epoch=epoch)
+        live = authority.sessions['s'] = LiveSession(None, 'route')
+        gate.register_gateway_notify('route', lambda data: live.controls.register(
+            's', 'route', 1, {k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS}))
+
+        def turn(ask):
+            token = approval_context.set_current_session_key('route')
+            try:
+                ask()
+            finally:
+                approval_context.reset_current_session_key(token)
+
+        workers = [threading.Thread(target=contextvars.copy_context().run, args=(turn, ask), daemon=True) for ask in asks]
+        viewer = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+        try:
+            for worker in workers:
+                worker.start()
+            cards = await async_wait_until(lambda: (found := live.controls.snapshot('s', 1)) and len(found) == 2 and found,
+                                           what='both cards registered on the session')
+            replay = await viewer.dispatch({'id': 1, 'method': 'approval.pending', 'params': {'session_id': 's'}})
+            for rows in (cards, replay['result']['approvals']):
+                assert {row['command'].split()[0]: row.get('allow_yolo') for row in rows} == {
+                    'rm': True, 'terminal': None}, rows
+        finally:
+            gate.unregister_gateway_notify('route')
+            await viewer.close()
+            for worker in workers:
+                worker.join(10)

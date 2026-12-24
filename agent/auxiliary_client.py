@@ -3005,14 +3005,14 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
         return None, None
     from agent.anthropic_credentials import _is_oauth_token
     is_oauth = _is_oauth_token(token)
-    if _aux_probe_active():
-        # Probe: token + adapter import resolved; skip real client construction.
+    if _aux_probe_active():  # Probe: token + adapter import resolved; skip client construction.
         return _AuxProbeClientStub(api_key="", base_url=base_url), model
     logger.debug("Auxiliary client: Anthropic native (%s) at %s (oauth=%s)", model, base_url, is_oauth)
     try:
         real_client = build_anthropic_client(token, base_url, provider="anthropic")
-    except ImportError:
-        return None, None  # Adapter imports fine but the anthropic SDK itself is missing.
+    except ImportError as exc:
+        logger.warning("%s", exc)
+        return None, None
     return AnthropicAuxiliaryClient(real_client, model, token, base_url, is_oauth=is_oauth), model
 
 
@@ -5011,7 +5011,7 @@ def _resolve_api_key_branch(req: _ResolveRequest, pconfig: Any, resolve_creds: C
         client, default_model = _try_anthropic(explicit_api_key=req.explicit_api_key,
                                                explicit_base_url=req.explicit_base_url, requested_model=req.model)
         return _route_or_warn(req, client, default_model,
-                              "resolve_provider_client: anthropic requested but no Anthropic credentials found")
+                              "resolve_provider_client: anthropic requested but unavailable (missing credentials or SDK)")
     creds = resolve_creds(provider)
     api_key = str(creds.get("api_key", "")).strip()
     # Explicit api_key override (fallback_model / custom_providers entry) lets callers

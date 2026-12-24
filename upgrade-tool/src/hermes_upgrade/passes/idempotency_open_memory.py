@@ -29,7 +29,12 @@ def schema_pending(db: sqlite3.Connection) -> bool:
 
 
 def needs_mode(home: HomeView, key: str) -> bool:
-    info = followed(home, key)
+    try:
+        info = followed(home, key)
+    except (OSError, ValueError):
+        # The release's own chmod of an entry it cannot look up fails, and it goes on. The main file and
+        # a companion SQLite uses were looked at by the store boundary before this.
+        return False
     return info is not None and info.mode != 0o600 and info.owned_by_effective_user is not False
 
 

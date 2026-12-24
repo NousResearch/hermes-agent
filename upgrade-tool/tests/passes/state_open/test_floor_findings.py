@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from sqlite3 import connect
 from unittest.mock import Mock
 
@@ -25,13 +26,13 @@ from hermes_upgrade.routines.sessions_duplicate_titles import since_0_20_0 as du
 from hermes_upgrade.routines.state_title_unique import since_0_20_0 as unique
 
 
-def _run(root, target):
+def _run(root, target, **evidence):
     install = discover(root)
     return run(
         install,
         [migration(_previous(target), target)],
         reporter=Mock(spec=Reporter),
-        evidence=detect(install),
+        evidence=replace(detect(install), **evidence),
     )
 
 
@@ -174,7 +175,9 @@ def test_fatal_seed_keeps_declaration_and_stops_open(tmp_path, target, profile):
         CREATE TABLE schema_version(version INTEGER NOT NULL);
         CREATE TRIGGER reject_seed BEFORE INSERT ON schema_version BEGIN SELECT RAISE(ABORT,'seed'); END;
     """)
-    report = _run(root, target)
+    # Detection holds an unstamped store with a user's trigger; this is the opener's own answer to it.
+    assert detect(discover(root)).unrecognised
+    report = _run(root, target, unrecognised=())
     assert len(report.owed) == 1 and "Q01:" in report.owed[0].message
     assert store.execute("SELECT version FROM schema_version") == []
     assert store.execute("SELECT name FROM sqlite_schema WHERE name='messages'") == [("messages",)]

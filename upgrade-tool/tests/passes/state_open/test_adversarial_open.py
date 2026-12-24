@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from harness import CATALOGUE
 from test_review_regressions import Store
 from test_state_open import CACHE, ONLY, execute
 
@@ -102,7 +103,9 @@ def test_cache_parent_respects_creation_umask(tmp_path, target, parent, mask):
             path.symlink_to(sibling.name, target_is_directory=True)
         except OSError:
             pytest.skip("requires symlink support")
-    registry = Registry(plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS)
+    registry = Registry(
+        plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS, **CATALOGUE,
+    )
     move = replace(migration(target), steps=registry.steps(target))
     # v0.23.0 schema:763-769 and v0.23.3 _schema.py:832-839 use default mkdir then mkstemp.
     assert execute(tmp_path, move) == [False]
@@ -397,7 +400,11 @@ def test_fresh_seed_error_stops_after_prior_statements(tmp_path, target):
         WHEN NEW.key='store_created_at_utc' BEGIN SELECT RAISE(ABORT,'seed failure'); END;
     """)
     install = discover(tmp_path)
-    result = run(install, [migration(target)], evidence=detect(install), reporter=Mock(spec=Reporter))
+    # Detection holds an unstamped store with a user's trigger; this is the opener's own answer to it.
+    evidence = detect(install)
+    assert evidence.unrecognised
+    result = run(install, [migration(target)], evidence=replace(evidence, unrecognised=()),
+                 reporter=Mock(spec=Reporter))
     # v1.0.2:_schema.py:1147-1163 seeds one statement at a time in the no-version branch.
     assert len(result.owed) == 1 and "open stopped" in result.owed[0].message
     stamp = {"0.23.1": 33, "0.23.6": 34, "1.0.2": 35}[target]
@@ -527,7 +534,7 @@ def test_failed_empty_alignment_drop_keeps_word_writers(tmp_path):
                     db.set_authorizer(None)
 
     binding = replace(BINDING, open_work=open_with_denied_drop)
-    registry = Registry(plan.PLANS, plan.PASSES, {"state-open": binding}, VARIANTS)
+    registry = Registry(plan.PLANS, plan.PASSES, {"state-open": binding}, VARIANTS, **CATALOGUE)
     move = replace(migration(target), steps=registry.steps(target))
     install = discover(tmp_path)
     result = run(install, [move], evidence=detect(install), reporter=Mock(spec=Reporter))

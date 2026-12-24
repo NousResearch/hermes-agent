@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import harness
 import pytest
+from harness import CATALOGUE
 from test_state_open import ENGINE, execute
 
 from hermes_upgrade import RELEASES
@@ -26,7 +27,7 @@ TARGETS = ("0.23.0", "0.22.7", "0.22.6")
 
 
 def migration(before: str, after: str) -> Migration:
-    only = Registry(plan.PLANS, plan.PASSES, {"state-open": BINDING}, VARIANTS)
+    only = Registry(plan.PLANS, plan.PASSES, {"state-open": BINDING}, VARIANTS, **CATALOGUE)
     # Only this pass runs, so only its own notices are judged: another pass's row reports work that is not
     # done here (H08: the golden homes hold legacy Relay exporter lines).
     rows = tuple(n for n in registry.notices(after) if plan.NOTICES[n.id][1] == "state-open")

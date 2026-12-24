@@ -7,6 +7,7 @@ from sqlite3 import connect
 
 import harness
 import pytest
+from harness import CATALOGUE
 from test_0_22_6 import _files, _previous, migration
 from test_0_22_6 import test_created as check_created
 from test_0_22_6 import test_recovery as check_recovery
@@ -81,7 +82,7 @@ def test_early_network_mount_still_attempts_wal(tmp_path: Path, mount: str, expe
     target = "0.22.5"
     host = replace(Machine.current(), sqlite_version=(3, 54, 1), mount_type=lambda _: mount)
     binding = replace(BINDING, machine=host)
-    only = Registry(plan.PLANS, plan.PASSES, {"state-open": binding}, VARIANTS)
+    only = Registry(plan.PLANS, plan.PASSES, {"state-open": binding}, VARIANTS, **CATALOGUE)
     move = replace(migration(_previous(target), target), steps=only.steps(target))
     assert execute(tmp_path, move) == [False]
     with closing(connect(tmp_path / "state.db")) as db:

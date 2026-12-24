@@ -2,10 +2,11 @@
 state of the same path (coordinator ruling); when that state cannot be put back the pair rolls back.
 
 Each case runs one real engine pair: an earlier step stages the path successfully, then the pass under
-test fails to write it (an injected overlay `View.write_bytes` error, before the stage is modified).
+test fails to write it (an injected overlay `View.write_bytes` error, before the stage is modified, or
+after it when the earlier stage must be rewritten). tests/engine/test_savepoint.py has every earlier edit.
 """
 
-import sys
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -14,10 +15,9 @@ import pytest
 import yaml
 
 from hermes_upgrade.detect import detect
-from hermes_upgrade.engine import api
+from hermes_upgrade.engine import api, staging
 from hermes_upgrade.engine.home import View, discover
 from hermes_upgrade.engine.runner import MigrationRolledBackError, run
-from hermes_upgrade.passes import scoped_write
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.registry import steps
 
@@ -44,15 +44,26 @@ def failing(path: str, marker: bytes, *, restore_fails: bool = False):
     seen = []
 
     def write(view, rel, data):
-        if view.id == "root" and rel == path:
-            if seen and restore_fails:
-                raise PermissionError("synthetic failure putting the earlier stage back")
-            if marker in data and data not in (PRIOR, b"gone:x\n"):
-                seen.append(data)
-                raise PermissionError("synthetic stage failure before modifying the prior image")
+        if view.id == "root" and rel == path and marker in data and data not in (PRIOR, b"gone:x\n"):
+            if restore_fails:
+                original(view, rel, b"x: partial\n")
+            seen.append(data)
+            raise PermissionError("synthetic stage failure")
         return original(view, rel, data)
 
-    return patch.object(View, "write_bytes", write)
+    allocate = staging.create_private_file
+
+    def create(target):
+        if seen and target.name.startswith(".restore-"):
+            raise PermissionError("synthetic failure putting the earlier stage back")
+        return allocate(target)
+
+    @contextmanager
+    def patched():
+        with patch.object(View, "write_bytes", write), patch.object(staging, "create_private_file", create):
+            yield
+
+    return patched()
 
 
 def seed(root: Path, name: str) -> tuple[Path, Path]:
@@ -67,22 +78,21 @@ def seed(root: Path, name: str) -> tuple[Path, Path]:
 
 
 def capture_fails(path: str, writes: list):
-    # The pass's own reads succeed; only scoped_write's capture of the visible image fails, so no write
-    # of the path has been attempted when it does.
-    read, write = View.read_bytes, View.write_bytes
+    # The pass's own reads succeed; only the savepoint of the staged image fails, so no write of the
+    # path has been attempted when it does.
+    savepoint, write = View.savepoint, View.write_bytes
 
-    def failing_read(view, rel):
-        caller = sys._getframe(1).f_globals["__name__"]
-        if view.id == "root" and rel == path and caller == scoped_write.__name__:
-            raise PermissionError("synthetic failure capturing the visible image")
-        return read(view, rel)
+    def failing_savepoint(view, rel):
+        if view.id == "root" and rel == path:
+            raise PermissionError("synthetic failure capturing the staged image")
+        return savepoint(view, rel)
 
     def counting_write(view, rel, data):
         if rel == path and data not in (PRIOR, b"gone:x\n"):
             writes.append(view.id)
         return write(view, rel, data)
 
-    return patch.multiple(View, read_bytes=failing_read, write_bytes=counting_write)
+    return patch.multiple(View, savepoint=failing_savepoint, write_bytes=counting_write)
 
 
 def execute(root: Path, name: str, patcher=None, **kw):

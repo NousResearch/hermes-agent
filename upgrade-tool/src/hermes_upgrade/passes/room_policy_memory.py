@@ -8,10 +8,11 @@ from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
 
-from hermes_upgrade.engine.api import HomeView, StepContext, UpgradeError
+from hermes_upgrade.engine.api import StepContext, UpgradeError
 from hermes_upgrade.lib import effective_config
 from hermes_upgrade.lib.writers import config as yaml_config
 from hermes_upgrade.lib.writers import since
+from hermes_upgrade.passes.admission import pair_token
 from hermes_upgrade.passes.api import PassState
 from hermes_upgrade.passes.launch import resolve_launch_scope
 from hermes_upgrade.passes.room_existing_memory import State, schema_transaction
@@ -196,19 +197,20 @@ class Prepared:
     capacity: int | None
 
 
-# The current migration only: (its writable root view, each staged placement's committed unit).
+# The current migration only: (its pair token, each staged placement's committed unit).
 # The engine makes one set of writable views per migration and hands it to every step, so
 # room-policy and room-replay share the entry; the next migration (the next release's process) has
 # another. The staged file's one connection is the placement: aliases of the file share it, and a
 # discarded stage, whose work is lost, never comes back with it. The strong references keep both
 # identities from being reused while the entry lives.
-_prepared: tuple[HomeView, dict[sqlite3.Connection, Prepared]] | None = None
+_prepared: tuple[object, dict[sqlite3.Connection, Prepared]] | None = None
 
 
 def _committed(state: PassState) -> dict[sqlite3.Connection, Prepared]:
     global _prepared
-    if _prepared is None or _prepared[0] is not state.ctx.root:
-        _prepared = (state.ctx.root, {})
+    pair = pair_token(state.ctx)
+    if _prepared is None or _prepared[0] is not pair:
+        _prepared = (pair, {})
     return _prepared[1]
 
 

@@ -6,10 +6,11 @@ import sqlite3
 
 from ruamel.yaml.error import YAMLError
 
-from hermes_upgrade.engine.api import EntryInfo, HomeView, UpgradeError
+from hermes_upgrade.engine.api import HomeView, UpgradeError
 from hermes_upgrade.lib import effective_config, envfile
 from hermes_upgrade.lib.release_data import defaults
 from hermes_upgrade.lib.writers import config, since
+from hermes_upgrade.passes.scoped_write import scoped
 from hermes_upgrade.passes.seed_profile_env_memory import roster
 from hermes_upgrade.passes.welcome_guest_memory import AUTH, SHARED, State
 
@@ -178,34 +179,17 @@ def run(work: None, state: State) -> None:
     image = config.save(target, data, original, raw=True, platform=machine.platform,
                         old=info.mode if info else None, umask=machine.umask)
     try:
-        root.write_bytes(CONFIG, image.data)
-        if image.mode is not None:
-            root.chmod(CONFIG, image.mode)
+        with scoped(root, CONFIG):
+            root.write_bytes(CONFIG, image.data)
+            if image.mode is not None:
+                root.chmod(CONFIG, image.mode)
     except UpgradeError:
         raise  # engine safety checks are not the release's I/O failures
     except Exception:
         # v0.22.0 hermes_cli/free_tier_bootstrap.py:202-215: the bootstrap catches a failed latch,
         # logs it and goes on to settlement and grandfathering (the auth member, untouched here);
         # the next boot tries again. Nothing is published, earlier staged edits are kept.
-        _restore(root, CONFIG, info, original)
         state.stop("onboarding-latch-first-install", "config.yaml could not be written; first-install "
                    "onboarding was not recorded (Hermes tries again at the next desktop start).")
     state.ctx.owe("external", "First-install onboarding was enabled. The trial reservation is outside "
                   "the installation and was not written.")
-
-
-# A fresh stage (new identity) is discarded, an existing one gets its bytes and mode back.
-# Original: undo a failed publication without discarding an earlier pass's staged edit.
-def _restore(home: HomeView, path: str, before: EntryInfo | None, original: bytes) -> None:
-    after = home.info(path)
-    if after is None or after.kind != "file":
-        return
-    if before is None or (before.dev, before.ino) != (after.dev, after.ino):
-        home.discard(path)
-        if before is None or (after := home.info(path)) is None:
-            return
-        # A rewrite also gives an earlier pass's stage a new identity: put its bytes and mode back.
-    if before.mode is not None and after.mode != before.mode:
-        home.chmod(path, before.mode)
-    if home.read_bytes(path) != original:
-        home.write_bytes(path, original)

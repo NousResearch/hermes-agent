@@ -13,6 +13,7 @@ from unittest.mock import Mock
 
 import harness
 import pytest
+from harness import CATALOGUE
 from test_0_23_2 import CACHE_NOTICE, PAIRS, _cache_state, _only, execute_noticed, umask_notices
 from test_state_open import CACHE, execute
 
@@ -479,7 +480,7 @@ def _current_umask_pair(target: str) -> tuple[Migration, Machine]:
     )
     registry = Registry(
         plan.PLANS, plan.PASSES, {"state-open": dataclasses.replace(BINDING, machine=machine)}, VARIANTS,
-        {"state-open": HOLDS}, notice_rows=plan.NOTICES, notice_predicates=NOTICES,
+        {"state-open": HOLDS}, notice_predicates=NOTICES, **CATALOGUE,
     )
     move = Migration(_source(target), target, registry.steps(target), notices=registry.notices(target),
                      holds=registry.holds(target))

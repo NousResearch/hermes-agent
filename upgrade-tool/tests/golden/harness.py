@@ -25,6 +25,10 @@ from masks import AUTH, BACKUP, INSTALL, OPTIONAL, SKILL, STATE, STATE_GENERATOR
 from masks import COLUMNS as COLUMNS
 
 from hermes_upgrade import RELEASES
+from hermes_upgrade.passes import plan
+
+# What a Registry of one pass needs from the catalogue when the pass gives a save-result notice.
+CATALOGUE = {"notice_rows": plan.NOTICES, "notice_triggers": plan.NOTICE_TRIGGERS}
 
 
 class Lineage(NamedTuple):

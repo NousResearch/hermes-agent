@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from harness import CATALOGUE
 from test_state_open import CACHE, MIGRATION, SOURCE, TARGET
 
 from hermes_upgrade.engine import api
@@ -49,6 +50,7 @@ def fixed(*, trigram: bool = True) -> api.Migration:
         {"state-open": replace(BINDING, machine=machine)},
         VARIANTS,
         {"state-open": HOLDS},
+        **CATALOGUE,
     )
     return api.Migration(SOURCE, TARGET, only.complete_steps(TARGET), holds=only.holds(TARGET))
 

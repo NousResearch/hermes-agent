@@ -11,15 +11,16 @@ on a private copy, and siblings continue.
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 
 from hermes_upgrade import RELEASES, git_tag
 from hermes_upgrade.engine.api import StepContext
-from hermes_upgrade.passes.api import Binding, Group, Member, Settings
-from hermes_upgrade.passes.executions_open_memory import integrity_failed, schema_probe
+from hermes_upgrade.passes.api import Binding, Group, Member, Refused, Settings
+from hermes_upgrade.passes.executions_open_memory import planning_reader
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.notepad_open_memory import KEY
-from hermes_upgrade.passes.other_store_boundary import REFUSED, opener_refused
+from hermes_upgrade.passes.other_store_boundary import original_refusal, write_refusal
+from hermes_upgrade.passes.store_look import may_exist
 from hermes_upgrade.routines.notepad_declared_schema import VARIANTS
 
 
@@ -28,21 +29,17 @@ def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[sqlite3.Connection, str]]:
     home = member.home
-    fault = home.linked_store_fault(KEY)
-    probe = None if fault else schema_probe(home, KEY)
-    if probe is None or (write and integrity_failed(probe)):
-        damage = fault or (
-            "SQLite could not read the notepad schema" if probe is None else "SQLite integrity check failed"
-        )
-        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
-            yield db, damage
+    probe, reason = None, original_refusal(home, KEY)
+    if not reason:
+        probe, reason = planning_reader(home, KEY, "notepad", full=write)
+    if probe is None:
+        yield None, Refused("notepad-open", f"{KEY}: {reason}")
         return
     # Write opens follow a pending probe only. v2026.8.13:cron/notepad.py:41-60 and
     # v1.0.2:cron/notepad.py:36-57 run the CREATE on the actual path, so stored permissions that
     # refuse that write leave the original untouched; the staged copy is not the opener's access.
-    if write and opener_refused(home, KEY):
-        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
-            yield db, REFUSED
+    if write and (reason := write_refusal(home, KEY)):
+        yield None, Refused("notepad-open", f"{KEY}: {reason}")
         return
     db = home.store(KEY) if write else probe
     if write:
@@ -52,7 +49,7 @@ def open_work(
 
 
 def members(ctx: StepContext) -> Iterator[Member]:
-    if ctx.home.store_exists(KEY):
+    if may_exist(ctx.home, KEY):
         yield Member(ctx.home, KEY)
 
 

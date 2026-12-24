@@ -336,6 +336,7 @@ def test_engine_never_schedules_deletion_of_a_non_file_companion(tmp_path, monke
     companions = other_store_boundary._companions
     monkeypatch.setattr(other_store_boundary, '_companions',
                         lambda home, key, switch=False: companions(home, key))
+    monkeypatch.setattr(other_store_boundary, '_not_file', lambda *args: None)  # nor in a later round
     started(tmp_path)
     path, side = directory(tmp_path, '-shm')
     before, original = entry(side), path.read_bytes()

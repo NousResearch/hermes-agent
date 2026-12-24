@@ -103,16 +103,33 @@ def journal_mode(conn: Connection) -> str:
 
 
 @contextmanager
-def transaction(conn: Connection) -> Iterator[None]:
+def transaction(conn: Connection, *, on_boundary_error=None) -> Iterator[None]:
+    """Run an immediate transaction; optionally route only BEGIN/COMMIT failures.
+
+    Call the boundary handler after cleanup with the original SQLite exception. A
+    failed rollback or an exception from the body is never sent to this handler.
+    """
     if conn.in_transaction:
         raise RuntimeError('A transaction is already active')
-    conn.execute('BEGIN IMMEDIATE')
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+    except sqlite3.Error as error:
+        if on_boundary_error is not None:
+            on_boundary_error(error)
+        raise  # a context manager cannot suppress an error before it yields
     try:
         yield
-        conn.execute('COMMIT')
     except BaseException:
         if conn.in_transaction:
             conn.execute('ROLLBACK')
+        raise
+    try:
+        conn.execute('COMMIT')
+    except sqlite3.Error as error:
+        if conn.in_transaction:
+            conn.execute('ROLLBACK')
+        if on_boundary_error is not None:
+            on_boundary_error(error)
         raise
 
 

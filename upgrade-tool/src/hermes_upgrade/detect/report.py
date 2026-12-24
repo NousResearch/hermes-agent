@@ -51,6 +51,8 @@ class Detection:
     information: tuple[str, ...] = ()
     # Additional binding evidence, not independent installation-start witnesses.
     components: tuple[Datum, ...] = ()
+    unrecognised: tuple[Key, ...] = ()
+    unusable_stamp_structures: tuple[Key, ...] = ()
 
     def status(self, home: str, datum: str) -> str:
         """A missing managed path is not a damaged or unversioned one."""
@@ -169,21 +171,23 @@ def detect(
     start = requested or min((detected, target), key=index_of)
     floor = max((d.level for d in rows if d.level), key=index_of, default=None)
     below = tuple(d.key for d in rows if d.status == "older")
-    newer = tuple(
-        d.key
-        for d in rows
-        if d.status == "newer" and not d.path.startswith(("state.db#", "shared-state.db#"))
-    )
+    newer = tuple(dict.fromkeys((d.home, d.path.partition('#')[0]) for d in rows if d.status == 'newer'))
     unknown = tuple(d.key for d in rows if d.status == "unknown")
     no_evidence = not any(d.level and d.path not in (CACHE, PROMPT) for d in rows)
     ambiguous = tuple(d.key for d in rows if d.status == "ambiguous-stamp")
     roots = {home.id: home.path for home in installation.homes}
+    unrecognised = tuple(d.key for d in rows if d.status == 'unrecognised')
+    unusable = tuple(d.key for d in rows if d.status == 'unusable-stamp-structure')
+    held_paths = {(home, path.partition('#')[0]) for home, path in (*unrecognised, *unusable)}
     information = tuple(
         f"unrecognised objects in {roots[d.home] / d.path}: {', '.join(map(repr, d.unrecognised_objects))}; "
-        "left as they are"
-        for d in rows if d.unrecognised_objects
+        "not used as version evidence"
+        for d in rows if d.unrecognised_objects and (d.home, d.path.partition('#')[0]) not in held_paths
     )
-    allowed = not (no_evidence or newer or ambiguous or conflicts or (below and not force_older_data))
+    allowed = not (
+        no_evidence or newer or ambiguous or unrecognised or unusable or conflicts
+        or (below and not force_older_data)
+    )
     return Detection(
         tuple(rows),
         floor,
@@ -199,4 +203,6 @@ def detect(
         ambiguous,
         information,
         tuple(components),
+        unrecognised,
+        unusable,
     )

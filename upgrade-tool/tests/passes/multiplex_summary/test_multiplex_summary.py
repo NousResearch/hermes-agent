@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import harness
 import pytest
+from harness import CATALOGUE
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
@@ -41,7 +42,7 @@ def _image(root: Path) -> dict:
 
 def _migration(target: str, *extra: api.Step) -> api.Migration:
     planned = {t: {PASS: plan.PLANS[t][PASS]} for t in TARGETS}
-    only = Registry(planned, plan.PASSES, {PASS: BINDING}, VARIANTS)
+    only = Registry(planned, plan.PASSES, {PASS: BINDING}, VARIANTS, **CATALOGUE)
     return api.Migration(RELEASES[RELEASES.index(target) - 1], target, (*only.steps(target), *extra),
                          notices=registry.notices(target))
 

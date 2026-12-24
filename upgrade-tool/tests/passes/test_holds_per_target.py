@@ -1,6 +1,7 @@
 """A pass may declare its home holds per target."""
 
 import pytest
+from harness import CATALOGUE
 
 from hermes_upgrade.engine.api import Hold, UpgradeError
 from hermes_upgrade.passes import plan
@@ -15,7 +16,7 @@ TARGET = "0.23.1"
 def registry(holds: object) -> Registry:
     # Every target of the pass: its variants for other targets must stay planned as it grows.
     slots = {t: {"state-open": seq["state-open"]} for t, seq in plan.PLANS.items() if "state-open" in seq}
-    return Registry(slots, plan.PASSES, {"state-open": BINDING}, VARIANTS, {"state-open": holds})
+    return Registry(slots, plan.PASSES, {"state-open": BINDING}, VARIANTS, {"state-open": holds}, **CATALOGUE)
 
 
 def test_tuple_holds_at_every_target() -> None:

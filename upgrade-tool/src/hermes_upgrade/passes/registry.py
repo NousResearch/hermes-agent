@@ -45,6 +45,7 @@ def _build() -> Registry:
     return Registry(
         plan.PLANS, plan.PASSES, bindings, variants, guards,
         notice_rows=plan.NOTICES, notice_predicates=predicates,
+        notice_triggers=getattr(plan, 'NOTICE_TRIGGERS', {}),
     )
 
 

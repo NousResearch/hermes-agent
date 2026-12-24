@@ -9,7 +9,6 @@ From 0.23.6 core leaves the file unused (v1.0.2 memory_provider_migration.py:
 """
 
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 from hermes_upgrade import RELEASES
@@ -33,21 +32,16 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
             yield scratch, Memory(False)
 
 
-def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
-    for suffix in ("-wal", "-shm", "-journal"):
-        key = member.key + suffix
-        if member.home.info(key, follow_symlinks=False):
-            yield Member(member.home, key)
-
-
 def save(db: sqlite3.Connection, state: PassState[Memory], stopped: bool) -> None:
     if stopped:
         state.home.discard(state.key)
 
 
 _GROUP = Group(ROUTINE, ROUTINE, "atomic", "v2026.8.13:plugins/memory/retaindb/__init__.py:381-390")
-BINDING = Binding(open_work, writes=writes, save=save, groups=dict.fromkeys(
+_BINDING = Binding(open_work, save=save, groups=dict.fromkeys(
     RELEASES[1:RELEASES.index("0.23.6")], (_GROUP,),
 ))
 NOTICES = {"other-stores-retaindb-replay": NoticePredicate(entries=pending_replay)}
-BINDING, VARIANTS = protect(BINDING, VARIANTS)
+_PROTECTED = protect(_BINDING, VARIANTS)
+BINDING = _PROTECTED[0]
+VARIANTS = _PROTECTED[1]

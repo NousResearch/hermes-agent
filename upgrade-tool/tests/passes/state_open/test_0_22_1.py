@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import harness
 import pytest
+from harness import CATALOGUE
 from test_0_22_6 import _files, _previous, migration
 from test_state_open import ENGINE, execute
 
@@ -102,7 +103,9 @@ def test_wal_managed_leaf_and_external_backend(tmp_path, external):
         mount_type=lambda _: "ext4",
         managed_file=lambda key: b"database: {journal_mode: delete}\n" if key == "config.yaml" else None,
     )
-    only = Registry(plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=host)}, VARIANTS)
+    only = Registry(
+        plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=host)}, VARIANTS, **CATALOGUE,
+    )
     move = replace(migration(_previous(TARGET), TARGET), steps=only.steps(TARGET))
     install = discover(tmp_path)
     report = run(install, [move], reporter=Mock(spec=Reporter), evidence=detect(install))

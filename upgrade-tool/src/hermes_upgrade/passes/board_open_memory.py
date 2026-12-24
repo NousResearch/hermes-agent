@@ -8,7 +8,7 @@ import stat
 from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import tzinfo
 from pathlib import PurePath, PurePosixPath
 from shutil import copyfileobj
@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ruamel.yaml import YAMLError as RuamelError
 from yaml import YAMLError, safe_load
 
-from hermes_upgrade.engine.api import EntryInfo, HomeView, StepContext, UpgradeError
+from hermes_upgrade.engine.api import EntryInfo, HomeView, StepContext, StoreFamilyError, UpgradeError
 from hermes_upgrade.lib import effective_config, envfile, sqlitex
 from hermes_upgrade.lib.writers import config, since
 from hermes_upgrade.passes.api import Member, PassState, StopMember
@@ -39,6 +39,7 @@ class Memory:
     backup: DiagnosticBackup | None = None
     discard_on_stop: bool = False
     finish_open: Callable[[], None] | None = None
+    journal_unknown: bool = False
 
 
 type State = PassState[Memory]
@@ -67,7 +68,8 @@ def engine_read():
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9\-_]{0,63}$")
 _BOARDS = "kanban/boards"
 _DEFAULT = "kanban.db"
-_PARENT_ERROR = "board directory or ancestor is not owner-writable and searchable"
+PARENT_ERROR = "board directory or ancestor is not owner-writable and searchable"
+PATH_ERROR = "K01: board path cannot be resolved"
 SELECTION_UNKNOWN = "K15: Kanban board selection could not be determined; boards were left for Hermes."
 
 
@@ -243,14 +245,14 @@ def members(ctx: StepContext) -> Iterator[Member]:
         if blocked_parent(root, destination, Machine.current()):
             if destination not in rejected:
                 rejected.add(destination)
-                yield BoardMember(root, destination, problem=_PARENT_ERROR)
+                yield BoardMember(root, destination, problem=PARENT_ERROR)
             continue
         try:
             physical = local_board_key(root, root.location(destination))
         except (ValueError, StoredPathDenied):
             if destination not in rejected:
                 rejected.add(destination)
-                yield BoardMember(root, destination, problem="K01: board path cannot be resolved")
+                yield BoardMember(root, destination, problem=PATH_ERROR)
             continue
         if physical is None:
             continue
@@ -278,9 +280,19 @@ def members(ctx: StepContext) -> Iterator[Member]:
             yield BoardMember(root, physical, problem=f"K14: hard-linked board group withheld: {paths}")
 
 
+@dataclass(slots=True)
+class Diagnostics:
+    """Shared by every view-bound copy of one member: its admission finds damage, its write open uses
+    the backup destinations that were declared for it."""
+
+    damaged: bool = False
+    plan: DiagnosticPlan | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class BoardMember(Member):
     problem: str | None = None
+    diagnostics: Diagnostics = field(default_factory=Diagnostics, compare=False)
 
 
 _SWITCHES = ("HERMES_KANBAN_HOME", "HERMES_KANBAN_DB", "HERMES_KANBAN_DISPATCH_IN_GATEWAY")
@@ -560,62 +572,153 @@ def repairable_indexes(messages: tuple[str, ...] | None) -> tuple[str, ...]:
     return tuple(indexes)
 
 
+_MEMBERS = ("", "-wal", "-shm")
+
+
 @dataclass(frozen=True, slots=True)
 class DiagnosticBackup:
     present: bool
     errors: tuple[str, ...] = ()
 
 
+NO_BACKUP = DiagnosticBackup(False, ("its destination could not be established; none was written",))
+
+
 def _copy_diagnostic(home: HomeView, src: str, dst: str) -> str | None:
-    # Allocate both stage paths before the best-effort copy; allocation failures are fatal.
-    source = home.writable(src)
-    destination = home.create(dst)
+    # Allocate the destination before the best-effort copy; allocation failures are fatal. A side entry
+    # left beside the board is only read: the engine stages none of a store's companions on its own.
+    undo = home.savepoint(dst)
     try:
-        with source.open("rb") as reader, destination.open("wb") as writer:
-            copyfileobj(reader, writer)
+        destination = home.create(dst)
+    except StoreFamilyError as exc:
+        if not dst.endswith(_MEMBERS[1:]):
+            raise
+        return type(exc).__name__  # beside an earlier backup of the same image
+    try:
+        with destination.open("wb") as writer:
+            if src.endswith(_MEMBERS[1:]):
+                writer.write(home.read_bytes(src))
+            else:
+                with home.writable(src).open("rb") as reader:
+                    copyfileobj(reader, writer)
     except OSError as exc:
-        home.discard(dst)
+        undo()
         return type(exc).__name__
     return None
 
 
-# Copied from hermes-agent v2026.8.13 hermes_cli/kanban_db.py:1944-2017;
-# changes: hash and copy the private recovered image, not the live file.
-def backup_corrupt(member: Member, *, mode: int | None = None) -> DiagnosticBackup:
-    home, key = member.home, member.key
+# Original: the parents the first open creates, outermost first; declared and created from one list.
+def missing_parents(home: HomeView, key: str) -> tuple[str, ...]:
+    parents = [p.as_posix() for p in PurePosixPath(key).parents if p.parts and not home.is_dir(p.as_posix())]
+    return tuple(reversed(parents))
+
+
+def _physical_key(home: HomeView, key: str) -> str:
     root = PurePosixPath(home.location())
     physical = PurePosixPath(home.location(key))
-    if physical.is_relative_to(root):
-        key = physical.relative_to(root).as_posix()
-    with home.writable(key).open("rb") as stream:
-        token = hashlib.file_digest(stream, "sha256").hexdigest()[:16]
-    backup = f"{key}.corrupt.{token}.bak"
-    if not home.exists(backup):
-        if error := _copy_diagnostic(home, key, backup):
-            return DiagnosticBackup(False, (f"main copy failed ({error})",))
-        if mode is not None:
-            home.chmod(backup, mode)
-        _prune(home, key, backup)
+    return physical.relative_to(root).as_posix() if physical.is_relative_to(root) else key
+
+
+def _corrupt_backup(key: str, token: str) -> str:
+    return f"{key}.corrupt.{token}.bak"
+
+
+@dataclass(frozen=True, slots=True)
+class DiagnosticPlan:
+    backup: str
+    victims: tuple[str, ...]  # entries of the oldest backups that retention removes
+    mode: int | None  # of the board as stored
+
+
+_LOOKUP_FAILED = (OSError, ValueError, sqlite3.Error, UpgradeError)
+
+# Original: what backup_corrupt may publish or prune, looked up before a damaged board is opened for
+# write. The name is the digest of the staged image, which the engine computes read-only: store_digest
+# recovers the family on a private copy with the statements staging runs. The release catches a failed
+# hash or listing (v2026.8.13:hermes_cli/kanban_db.py:1986-1992,2156-2176): a failed lookup gives no
+# plan, so no backup is written or claimed (K12), and a failed listing prunes nothing.
+def plan_backup(home: HomeView, key: str) -> DiagnosticPlan | None:
+    try:
+        key = _physical_key(home, key)
+        entry = home.info(key)
+        if entry is None or entry.kind != "file" or not entry.size:
+            return None
+        backup = _corrupt_backup(key, home.store_digest(key)[:16])
+        fresh = not home.exists(backup)
+    except _LOOKUP_FAILED:
+        return None
+    victims = ()
+    if fresh:
+        with suppress(*_LOOKUP_FAILED):
+            victims = tuple(path + suffix for path in _pruned(home, key, backup) for suffix in _MEMBERS
+                            if home.exists(path + suffix))
+    return DiagnosticPlan(backup, victims, entry.mode)
+
+
+# Original: the declaration of a member whose admission found damage; a healthy board has none.
+def diagnostic_destinations(member: Member) -> Iterator[str]:
+    if not isinstance(member, BoardMember) or not member.diagnostics.damaged:
+        return
+    plan = member.diagnostics.plan = plan_backup(member.home, member.key)
+    if plan is not None:
+        yield from (plan.backup + suffix for suffix in _MEMBERS)
+        yield from plan.victims
+
+
+# Copied from hermes-agent v2026.8.13 hermes_cli/kanban_db.py:1944-2017;
+# changes: hash and copy the private recovered image, not the live file.
+def backup_corrupt(member: Member, plan: DiagnosticPlan | None) -> DiagnosticBackup:
+    home = member.home
+    if plan is None:
+        return NO_BACKUP
+    backup = plan.backup
+    # A second look at what the plan decided, over the image that is staged by now. The release repairs
+    # the index also when its fingerprint cannot be read (v2026.8.13:hermes_cli/kanban_db.py:1986-1993,
+    # 2174-2185): a look that fails, like another answer, is no backup. Staging the image and creating
+    # or writing a backup are no looks; their failure is fatal.
+    image = home.writable(member.key)
+    try:
+        key = _physical_key(home, member.key)
+        with image.open("rb") as stream:
+            token = hashlib.file_digest(stream, "sha256").hexdigest()[:16]
+        if backup != _corrupt_backup(key, token):
+            return NO_BACKUP  # not the image the declared name stands for
+        present = frozenset(suffix for suffix in _MEMBERS if home.exists(backup + suffix))
+        sides = tuple(s for s in _MEMBERS[1:] if s not in present and home.is_file(key + s))
+        kept = "" not in present or home.is_file(backup)  # one made below is there without another look
+    except _LOOKUP_FAILED:
+        return NO_BACKUP
     failures = []
-    for suffix in ("-wal", "-shm"):
-        if not home.is_file(key + suffix) or home.exists(backup + suffix):
-            continue
+    undo = []
+    # Side entries first: the engine reserves the companion names of a database that is already there.
+    for suffix in sides:
+        undo.append(home.savepoint(backup + suffix))
         if error := _copy_diagnostic(home, key + suffix, backup + suffix):
             failures.append(f"{suffix} copy failed ({error})")
-    return DiagnosticBackup(home.is_file(backup), tuple(failures))
+    if "" not in present:
+        if error := _copy_diagnostic(home, key, backup):
+            for restore in reversed(undo):
+                restore()
+            return DiagnosticBackup(False, (f"main copy failed ({error})",))
+        if plan.mode is not None:
+            home.chmod(backup, plan.mode)
+        for path in plan.victims:
+            # The release prunes each entry as it can. One that cannot be looked up again stays: remove()
+            # looks before it stages the deletion.
+            with suppress(OSError):
+                home.remove(path)
+    return DiagnosticBackup(kept, tuple(failures))
 
 
-# Copied from hermes-agent v2026.8.13 hermes_cli/kanban_db.py:1896-1941; changes: overlay removals.
-def _prune(home: HomeView, key: str, keep: str) -> None:
+# Copied from hermes-agent v2026.8.13 hermes_cli/kanban_db.py:1896-1941; changes: the selection
+# only; plan_backup lists it and backup_corrupt removes it.
+def _pruned(home: HomeView, key: str, keep: str) -> list[str]:
     old = {
         path: entry.mtime_ns or 0
         for path in home.glob(f"{key}.corrupt.*.bak")
         if path != keep and (entry := home.info(path)) and entry.kind == "file"
     }
-    for path in sorted(old, key=old.__getitem__, reverse=True)[9:]:
-        for suffix in ("", "-wal", "-shm"):
-            if home.exists(path + suffix):
-                home.remove(path + suffix)
+    return sorted(old, key=old.__getitem__, reverse=True)[9:]
 
 
 # Copied from hermes-agent v2026.8.13 hermes_cli/kanban_db.py:2073-2103;

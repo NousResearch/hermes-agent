@@ -201,6 +201,16 @@ def _through(home: HomeView, dest: str) -> str | None:
     return target.relative_to(base).as_posix()
 
 
+# Original: what a relocation writes besides the destination file: the directories it creates or grants,
+# and the in-home target of a dangling destination link (see _decision).
+def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
+    yield Member(member.home, "plugin-data")
+    yield Member(member.home, DEST_DIR)
+    target = _through(member.home, member.key)
+    if target is not None and target != member.key:
+        yield Member(member.home, target)
+
+
 # Original: the legacy file is one the release's copy would read: a directory fails read_text inside the
 # release's try, and so do unreadable bytes and text in another encoding: nothing is written.
 def _copyable(home: HomeView, legacy: str, encoding: Literal["utf-8", "utf-8-sig"]) -> bool:

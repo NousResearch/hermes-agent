@@ -13,7 +13,6 @@ Leave today's latch, install ID and counter to the live event (b).
 """
 
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 from hermes_upgrade import RELEASES
@@ -21,6 +20,7 @@ from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.metrics_latch_memory import Memory
+from hermes_upgrade.passes.metrics_open_memory import OUTBOX, ROOT
 from hermes_upgrade.passes.other_store_boundary import protect
 from hermes_upgrade.routines.metrics_daily_latch_keys import ROUTINE, VARIANTS
 
@@ -37,15 +37,10 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
             yield scratch, Memory(False)
 
 
-def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
-    for suffix in ("-wal", "-shm", "-journal"):
-        key = member.key + suffix
-        if member.home.info(key, follow_symlinks=False):
-            yield Member(member.home, key)
-
-
 _GROUP = Group(ROUTINE, ROUTINE, "autocommit", "v1.0.0:hermes_cli/observability/shared_metrics.py:352-386")
-BINDING = Binding(
-    open_work, writes=writes, groups=dict.fromkeys(RELEASES[RELEASES.index("1.0.0"):], (_GROUP,)),
+_BINDING = Binding(
+    open_work, groups=dict.fromkeys(RELEASES[RELEASES.index("1.0.0"):], (_GROUP,)),
 )
-BINDING, VARIANTS = protect(BINDING, VARIANTS)
+_PROTECTED = protect(_BINDING, VARIANTS, directories=(ROOT, OUTBOX))
+BINDING = _PROTECTED[0]
+VARIANTS = _PROTECTED[1]

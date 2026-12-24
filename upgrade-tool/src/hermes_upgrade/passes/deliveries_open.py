@@ -8,12 +8,11 @@ chmod still require a modelled start; none is inferred from a queue file.
 
 import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
-from dataclasses import replace
+from contextlib import contextmanager
 
 from hermes_upgrade import git_tag
 from hermes_upgrade.engine.api import StepContext
-from hermes_upgrade.passes.api import Binding, Group, Member, Settings
+from hermes_upgrade.passes.api import Binding, Group, Member, Refused, Settings
 from hermes_upgrade.passes.deliveries_open_memory import (
     KEY,
     TARGETS,
@@ -25,9 +24,10 @@ from hermes_upgrade.passes.deliveries_open_memory import (
     private,
     settings,
 )
-from hermes_upgrade.passes.executions_open_memory import integrity_failed, schema_probe
+from hermes_upgrade.passes.executions_open_memory import planning_reader
 from hermes_upgrade.passes.machine import Machine
-from hermes_upgrade.passes.other_store_boundary import REFUSED, opener_refused
+from hermes_upgrade.passes.other_store_boundary import original_refusal, write_refusal
+from hermes_upgrade.passes.store_look import UNOBSERVED, StoreUnobserved, may_exist
 from hermes_upgrade.routines import (
     deliveries_declared_schema,
     deliveries_widen_status,
@@ -46,23 +46,23 @@ def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
     home = member.home
-    memory = settings(home, machine, ctx.target, exists=True)
-    fault = home.linked_store_fault(KEY)
-    probe = None if fault else schema_probe(home, KEY)
-    if probe is None or (write and integrity_failed(probe)):
-        damage = fault or (
-            "SQLite could not read the queue schema" if probe is None else "SQLite integrity check failed"
-        )
-        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
-            yield db, replace(memory, damage=damage)
+    probe, reason, memory = None, original_refusal(home, KEY), None
+    if not reason:
+        try:
+            memory = settings(home, machine, ctx.target, exists=True)
+        except StoreUnobserved:
+            reason = UNOBSERVED
+    if memory is not None:
+        probe, reason = planning_reader(home, KEY, "queue", full=write)
+    if probe is None or memory is None:
+        yield None, Refused("deliveries-open", f"{KEY}: {reason}")
         return
     # Write opens follow a pending probe only. The tagged queue opener runs its initializer on the
     # actual path (v2026.9.7:cron/delivery_queue.py:97-129; v1.0.2:89-151), so stored permissions
     # that refuse that write leave the queue untouched and reported once (J23 retired); the staged
     # copy is not the opener's access.
-    if write and opener_refused(home, KEY):
-        with closing(sqlite3.connect(":memory:", autocommit=True)) as db:
-            yield db, replace(memory, damage=REFUSED)
+    if write and (reason := write_refusal(home, KEY, switch=memory.journal.enable_wal)):
+        yield None, Refused("deliveries-open", f"{KEY}: {reason}")
         return
     db = home.store(KEY) if write else probe
     if write:
@@ -71,7 +71,7 @@ def open_work(
 
 
 def members(ctx: StepContext) -> Iterator[Member]:
-    if ctx.home.store_exists(KEY):
+    if may_exist(ctx.home, KEY):
         yield Member(ctx.home, KEY)
 
 

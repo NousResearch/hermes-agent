@@ -9,11 +9,10 @@ readers now see the retained rows (first :98-115,215-240; final :127-144,
 """
 
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 from hermes_upgrade import RELEASES
-from hermes_upgrade.engine.api import StepContext
+from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.other_store_boundary import followed, protect
@@ -27,6 +26,7 @@ from hermes_upgrade.passes.responses_open_memory import (
     prefer_wal,
     sqlite_provider,
 )
+from hermes_upgrade.passes.store_look import switches_to_wal
 from hermes_upgrade.routines.response_admission_settlement import VARIANTS as ADMISSION_VARIANTS
 from hermes_upgrade.routines.response_constructor_retention import ROUTINE as RETENTION
 from hermes_upgrade.routines.response_constructor_retention import VARIANTS as RETENTION_VARIANTS
@@ -79,11 +79,13 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
 def _journal(ctx: StepContext, member: Member, machine: Machine) -> tuple[bool, bool]:
     """(reached start, the start's WAL setup switches the store to WAL before its first DDL)."""
     home, key = member.home, member.key
-    header_is_wal = home.store_exists(key) and home.read_prefix(key, 20)[18:20] == b"\x02\x02"
     api = api_startup(home, ctx.target, machine)
     startup = (gateway_launch_selected(ctx, home, machine) and api.constructor
                and (api.usable_key or ctx.target not in IDENTITIES))
-    return startup, startup and not header_is_wal and prefer_wal(home, machine, ctx.target)
+    # The header is asked last: nothing depends on it without a start that prefers WAL.
+    if not startup or not prefer_wal(home, machine, ctx.target):
+        return startup, False
+    return startup, not home.store_exists(key) or switches_to_wal(home, key)
 
 
 def switches(ctx: StepContext, member: Member, machine: Machine) -> bool:
@@ -96,22 +98,24 @@ def switches(ctx: StepContext, member: Member, machine: Machine) -> bool:
 def _needs_mode(member: Member) -> bool:
     home, key = member.home, member.key
     main = home.info(key)
-    return main is None or any(
-        _chmod_needed(info) for info in (main, *(followed(home, key + s) for s in ("-wal", "-shm")))
+    return main is None or _chmod_needed(main) or any(
+        _companion_needs(home, key + s) for s in ("-wal", "-shm")
     )
+
+
+def _companion_needs(home: HomeView, key: str) -> bool:
+    # The release's own chmod of an entry it cannot look up fails, and it goes on (save does the same).
+    # A companion SQLite uses was looked at by the boundary before this.
+    try:
+        return _chmod_needed(followed(home, key))
+    except (OSError, ValueError):
+        return False
 
 
 def _chmod_needed(info) -> bool:
     # The engine journals chmod rather than trying it here. A known foreign
     # owner is not a permission grant; leave that member to the real opener.
     return info is not None and info.mode != 0o600 and info.owned_by_effective_user is not False
-
-
-def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
-    for suffix in ("-wal", "-shm", "-journal"):
-        key = member.key + suffix
-        if member.home.info(key, follow_symlinks=False):
-            yield Member(member.home, key)
 
 
 def save(db: sqlite3.Connection, state: PassState[Memory], stopped: bool) -> None:
@@ -134,10 +138,9 @@ def invocation(ctx: StepContext, member: Member, machine: Machine) -> ResponseOp
     return ResponseOpen()
 
 
-BINDING = Binding(
+_BINDING = Binding(
     open_work,
     invocation=invocation,
-    writes=_writes,
     save=save,
     groups={target: (_DDL, _SETTLE) if target in IDENTITIES else (_OLD,) for target in RELEASES[1:]},
 )
@@ -157,4 +160,6 @@ def admitted(ctx: StepContext, member: Member, machine: Machine) -> bool:
         return True  # a looping main link: the boundary refuses it
 
 
-BINDING, VARIANTS = protect(BINDING, VARIANTS, admitted=admitted, switches=switches)
+_PROTECTED = protect(_BINDING, VARIANTS, chmods_companions=True, admitted=admitted, switches=switches)
+BINDING = _PROTECTED[0]
+VARIANTS = _PROTECTED[1]

@@ -23,7 +23,6 @@ when it is in the root, leaving even healthy profiles unchanged.
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, suppress
-from dataclasses import replace
 from functools import partial
 
 from ruamel.yaml.error import YAMLError
@@ -463,11 +462,13 @@ def _save_round(db: sqlite3.Connection, state: PassState[Memory], stopped: bool)
     if state.extra.native_detached and not present(db, "fts_cjk_rebuild_high_water"):
         _, _, _, _, kind, message = NOTICE_ROWS[_CJK_NOTICE]
         state.ctx.owe(kind, message)
+    # The file is withheld whatever a slot caught: the release opens the store all the same.
+    if state.extra.cache_leaf_withheld and not stopped:
+        state.notice("state-schema-umask-cache", after_caught=True)
 
 
 # Owner ruling S7R-01/S7R-03 = B: the bounded umask differences (Q09, Q08) each give one notice.
 _STORE_MODE_NOTICE = "state-schema-umask-store-mode"
-_CACHE_NOTICE = "state-schema-umask-cache"
 
 
 # Original: the release's own file creation keeps no owner read under this umask (Q09).
@@ -556,6 +557,8 @@ def _floor_hold(home: HomeView, *, target: str) -> str | None:
             header = home.read_prefix("state.db", 100)
         except PermissionError:
             return _unreadable(home)
+        except OSError:
+            return _UNREADABLE_STATE  # a failed look: the hold's answer, never a rolled back pair
         if _quarantine_kind(target, header):
             return None
         if not header.startswith(b"SQLite format 3"):
@@ -568,7 +571,7 @@ def _floor_hold(home: HomeView, *, target: str) -> str | None:
 def _refuse_links(home: HomeView) -> str | None:
     try:
         return None if _unreadable_store(home) or _invalid(home) else state_file_mode.refuse_links(home)
-    except PermissionError:
+    except OSError:
         return None  # The following Q01 readability hold owns this diagnostic.
 
 
@@ -605,11 +608,11 @@ HOLDS = {
     },
     **{target: _holds(target, ("Q01", _unrecoverable)) for target in _LATER},
     **{target: _holds(target, ("Q01-links", _refuse_links), ("Q01", _unrecoverable)) for target in _LINKED},
+    # Copied from hermes-agent v1.0.2 persistence/sqlite/_holder.py:457-469; changes: admit no raw repair.
+    # The tagged _handle_quarantine_if_invalid at 524-544 still uses the headerless backup path above.
+    # A malformed catalog instead needs a backed-up repair and reopen the overlay cannot yet express.
+    "1.0.2": _holds("1.0.2", ("Q01-links", _refuse_links), ("Q01", _unrecoverable)),
 }
-# Copied from hermes-agent v1.0.2 persistence/sqlite/_holder.py:457-469; changes: admit no raw repair.
-# The tagged _handle_quarantine_if_invalid at 524-544 still uses the headerless backup path above.
-# A malformed catalog instead needs a backed-up repair and reopen the overlay cannot yet express.
-HOLDS["1.0.2"] = _holds("1.0.2", ("Q01-links", _refuse_links), ("Q01", _unrecoverable))
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_dbfile.py:696-730; changes: reserve the whole family.
@@ -693,6 +696,18 @@ def _leaf_mode(machine: Machine) -> int:
     return machine.created_mode(0o600)
 
 
+# Original: a failed write must not leave the original link tombstoned. Prepare the replacement of a
+# link at a private overlay name first, just as the release writes a temporary sibling.
+def _cache_stage(home: HomeView) -> str:
+    entry = home.info(CACHE, follow_symlinks=False)
+    if entry is None or entry.kind != "symlink":
+        return CACHE
+    suffix = 0
+    while home.info(stage := f"{CACHE}.upgrade-{suffix}.json", follow_symlinks=False) is not None:
+        suffix += 1
+    return stage
+
+
 # Copied from hermes-agent v0.23.0 hermes_state_schema.py:763-769; changes: staged leaf replacement,
 # the outcome of the suppressed mkstemp decided from stored permission bits (_cache_outcome).
 def _save_cache(home: HomeView, machine: Machine, image: Image) -> bool:
@@ -703,22 +718,17 @@ def _save_cache(home: HomeView, machine: Machine, image: Image) -> bool:
             home.chmod("cache", mode)
         return False
     leaf = _leaf_mode(machine) if machine.platform.posix_modes else image.mode
-    stage = CACHE
-    entry = home.info(CACHE, follow_symlinks=False)
-    if entry and entry.kind == "symlink":
-        # A failed write must not leave the original link tombstoned. Prepare the replacement
-        # at a private overlay name first, just as the release writes a temporary sibling.
-        suffix = 0
-        stage = f"{CACHE}.upgrade-{suffix}.json"
-        while home.info(stage, follow_symlinks=False) is not None:
-            suffix += 1
-            stage = f"{CACHE}.upgrade-{suffix}.json"
+    stage = _cache_stage(home)
+    try:
+        undo = home.savepoint(stage)
+    except OSError:
+        return False
     try:
         home.write_bytes(stage, image.data)
         if leaf is not None:
             home.chmod(stage, leaf)
     except Exception:  # The tagged writer leaves the database open on cache faults.
-        home.discard(stage)
+        undo()
         return False
     if stage != CACHE:
         home.remove(CACHE)
@@ -741,7 +751,12 @@ def _cache_eligible(ctx: StepContext, home: HomeView) -> bool:
 
 def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
     if _cache_eligible(ctx, member.home) and _cached_tables(member.home, ctx.target) is None:
+        # The directory the release's mkdir makes, the file, and the name a linked file is replaced through.
+        yield Member(member.home, "cache")
         yield Member(member.home, CACHE)
+        with suppress(OSError, ValueError):  # A leaf nobody can inspect is not replaced through a sibling.
+            if (stage := _cache_stage(member.home)) != CACHE:
+                yield Member(member.home, stage)
     for suffix in ("-wal", "-shm"):
         if member.home.exists(member.key + suffix):
             yield Member(member.home, member.key + suffix)
@@ -789,6 +804,8 @@ def open_work(
             yield work
         return
     exists = home.store_exists(key)
+    # A failed look is the Q01 hold's answer, which keeps state.db from every pass. One that fails only
+    # here ends the pair: later passes would otherwise write a database this release did not open.
     header = home.read_prefix(key, 100) if exists else b""
     kind = _quarantine_kind(ctx.target, header) if exists else None
     if (
@@ -817,15 +834,16 @@ def open_work(
     # Stage a mode-only replacement before SQLite consumes the family. If the main
     # is byte-identical the engine elides its sidecar tombstones, not these mode edits.
     if write and private:
+        # Beside an absent or empty main SQLite unlinks a nonempty -wal unread: nothing to tighten.
+        unlinked = home.store_remnants(key)
         for suffix, info in zip(("-wal", "-shm"), family[1:], strict=True):
-            if info and info.kind == "file" and info.mode != 0o600:
+            if info and info.kind == "file" and info.mode != 0o600 and suffix not in unlinked:
+                home.chmod(key + suffix, 0o600)  # first, as the release: it also admits the copy
                 home.writable(key + suffix)
-                home.chmod(key + suffix, 0o600)
     db = home.store(key) if write else home.store_reader(key)
     cache_eligible = _cache_eligible(ctx, home)
     tables = _cached_tables(home, ctx.target) if cache_eligible else None
-    if write and cache_eligible and tables is None and _cache_leaf_suppressed(home, machine):
-        _owe_notice(ctx, _CACHE_NOTICE)
+    withheld = write and cache_eligible and tables is None and _cache_leaf_suppressed(home, machine)
     memory = Memory(
         version(db),
         cache_miss=tables is None and cache_eligible and _cache_outcome(home, machine)[0] is not None,
@@ -838,6 +856,7 @@ def open_work(
         schema_cache=tables,
         save_schema_cache=partial(_save_cache, home, machine) if write and cache_eligible else None,
         uncertain_workers=partial(uncertain_workers, ctx),
+        cache_leaf_withheld=withheld,
     )
     yield db, memory
 
@@ -857,6 +876,8 @@ def _floor_work(
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
     home, key = member.home, member.key
     exists = home.store_exists(key)
+    # A failed look is the Q01 hold's answer, which keeps state.db from every pass. One that fails only
+    # here ends the pair: later passes would otherwise write a database this release did not open.
     header = home.read_prefix(key, 100) if exists else b""
     if exists and (kind := _quarantine_kind(ctx.target, header)):
         if write:
@@ -885,19 +906,18 @@ def _floor_work(
     private = False
     if ctx.target == "0.21.3" and machine.platform.posix_modes:
         private = not exists
-        for suffix in ("", "-wal", "-shm"):
+        for suffix in (s for s in ("", "-wal", "-shm") if s not in home.store_remnants(key)):
             path = key + suffix
             info = home.info(path, follow_symlinks=False)
             if info and info.kind == "file" and info.mode != 0o600:
                 if suffix and write:
+                    home.chmod(path, 0o600)  # first, as the release: it also admits the copy
                     home.writable(path)
-                    home.chmod(path, 0o600)
                 private = True
     db = home.store(key) if write else home.store_reader(key)
     eligible = _cache_eligible(ctx, home)
     tables = _cached_tables(home, ctx.target) if eligible else None
-    if write and eligible and tables is None and _cache_leaf_suppressed(home, machine):
-        _owe_notice(ctx, _CACHE_NOTICE)
+    withheld = write and eligible and tables is None and _cache_leaf_suppressed(home, machine)
     if write and not exists and machine.platform.posix_modes:
         home.chmod(key, _fresh_floor_mode(machine))
         if ctx.target != "0.21.3" and _store_mode_differs(machine):
@@ -913,7 +933,20 @@ def _floor_work(
         needs_mode=main is not None and main.kind == "file",
         schema_cache=tables,
         save_schema_cache=save_cache,
+        cache_leaf_withheld=withheld,
     )
+
+
+# Forward targets admit their current stamp for declaration repairs but never reopen a closed rung.
+_FORWARD_STAMPS = {"0.23.6": 34, "1.0.0": 35, "1.0.1": 35, "1.0.2": 35}
+_EARLY_STAMPS = dict.fromkeys(EARLY_30, 30) | dict.fromkeys(FLOOR_TARGETS[1:], 26) | {"0.20.1": 25}
+
+
+def _admit(db: sqlite3.Connection, state: PassState[Memory]) -> bool:
+    stamp = state.extra.original_version
+    if state.target in _EARLY_STAMPS:
+        return stamp is None or 25 <= stamp <= _EARLY_STAMPS[state.target]
+    return stamp is None or 25 <= stamp <= _FORWARD_STAMPS.get(state.target, 33)
 
 
 BINDING = Binding(
@@ -946,31 +979,11 @@ BINDING = Binding(
         "0.22.7": Settings(True, "v0.22.7:hermes_state.py:818"),
         "0.23.0": Settings(True, "v0.23.0:hermes_state.py:818"),
     },
-    admit=lambda db, state: state.extra.original_version is None or 25 <= state.extra.original_version <= 33,
+    admit=_admit,
     writes=_writes,
     invocation=_open_attempt,
     save=_save_round,
+    result_notice_ids=("state-schema-umask-cache",),
     groups=GROUPS,
     weights=_weights,
 )
-
-
-# Forward targets admit their current stamp for declaration repairs but never reopen a closed rung.
-_BASE_ADMIT = BINDING.admit
-_FORWARD_STAMPS = {"0.23.6": 34}
-_FORWARD_STAMPS["1.0.0"] = 35
-_FORWARD_STAMPS.update({"1.0.1": 35, "1.0.2": 35})
-_EARLY_STAMPS = dict.fromkeys(EARLY_30, 30) | dict.fromkeys(FLOOR_TARGETS[1:], 26) | {"0.20.1": 25}
-
-
-def _admit(db: sqlite3.Connection, state: PassState[Memory]) -> bool:
-    stamp = state.extra.original_version
-    if state.target in _EARLY_STAMPS:
-        return stamp is None or 25 <= stamp <= _EARLY_STAMPS[state.target]
-    ceiling = _FORWARD_STAMPS.get(state.target)
-    if ceiling is None:
-        return _BASE_ADMIT is None or _BASE_ADMIT(db, state)
-    return stamp is None or 25 <= stamp <= ceiling
-
-
-BINDING = replace(BINDING, admit=_admit)

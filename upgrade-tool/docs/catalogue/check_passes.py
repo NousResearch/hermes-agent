@@ -1,4 +1,8 @@
-"""Validate PASSES.md against the ten target-membership tables; no Hermes imports."""
+"""Validate PASSES.md against membership tables and static registration declarations.
+
+A registration has one unconditional single-name assignment (optionally with a type annotation).
+Enforces syntax only; it does not decide what arbitrary Python does.
+"""
 
 import argparse
 import ast
@@ -6,6 +10,8 @@ import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
+
+from hermes_upgrade.lib.notice_text import template_names
 
 HERE = Path(__file__).resolve().parent
 AREAS = 'config credentials cron gateway home-layout kanban other-stores state-backfills state-fts state-schema'.split()
@@ -74,46 +80,180 @@ def parse(text, problems):
     return seq, orders
 
 
-# registry._build reads the plan tables and BINDING/HOLDS/NOTICES/VARIANTS. Binding consumes
-# the groups supplied by passes, whose slot routines may also export declared schema tables.
-_REGISTRATIONS = frozenset({
-    'BINDING', 'HOLDS', 'NOTICES', 'VARIANTS', 'GROUPS', 'SCHEMAS', 'LOAD', 'PASSES', 'PLANS',
-})
+_REGISTRATIONS = frozenset({'BINDING', 'NOTICES', 'HOLDS'})
 
 
-def _names(target):
-    if isinstance(target, ast.Name):
-        yield target.id
-    elif isinstance(target, ast.Tuple | ast.List):
-        for item in target.elts:
-            yield from _names(item)
-    elif isinstance(target, ast.Starred):
-        yield from _names(target.value)
+def _named_globals(node):
+    value = node.value
+    if isinstance(value, ast.Name):
+        return value.id
+    if (isinstance(node, ast.Subscript) and isinstance(value, ast.Call)
+            and isinstance(value.func, ast.Name) and value.func.id == 'globals'
+            and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str)):
+        return node.slice.value
+    return None
+
+
+def _module_nodes(node):
+    yield node
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        children = (child for field, value in ast.iter_fields(node) if field != 'body'
+                    for child in (value if isinstance(value, list) else [value]) if isinstance(child, ast.AST))
+    elif isinstance(node, ast.Lambda):
+        children = iter((node.args,))
+    elif isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+        # Comprehension targets are local, but a named expression binds the enclosing scope.
+        for child in ast.walk(node):
+            if isinstance(child, ast.NamedExpr):
+                yield child.target
+        return
+    else:
+        children = ast.iter_child_nodes(node)
+    for child in children:
+        yield from _module_nodes(child)
+
+
+def _module_table(node):
+    return (isinstance(node, ast.Attribute) and node.attr == 'modules'
+            and isinstance(node.value, ast.Name) and node.value.id == 'sys')
+
+
+def _module_object(node):
+    return isinstance(node, ast.Subscript) and _module_table(node.value)
+
+
+def _dynamic(node):
+    if isinstance(node, ast.Call):
+        func = node.func
+        name = (func.id if isinstance(func, ast.Name) else func.attr
+                if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                and func.value.id == 'builtins' else None)
+        if name in {'globals', 'vars', 'exec', 'eval'}:
+            return f'{name}() is not allowed in registration modules'
+        if name == 'setattr' and node.args and _module_object(node.args[0]):
+            return 'setattr on a module object is not allowed'
+    if isinstance(node, ast.Subscript | ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del):
+        if _module_table(node.value) or _module_object(node.value) or _module_table(node):
+            return 'writes through sys.modules are not allowed'
+    return None
+
+
+def _bindings(tree):
+    allowed = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target = stmt.targets[0]
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            target = stmt.target
+        else:
+            continue
+        if isinstance(target, ast.Name):
+            allowed[id(target)] = stmt
+    for node in _module_nodes(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            yield node, node.id, id(node) in allowed
+        elif isinstance(node, ast.Subscript | ast.Attribute) and isinstance(node.ctx, ast.Store | ast.Del):
+            yield node, _named_globals(node), False
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            for alias in node.names:
+                yield node, alias.asname or alias.name.split('.', 1)[0], False
+        elif isinstance(node, ast.Global):
+            for name in node.names:
+                yield node, name, False
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.ExceptHandler):
+            yield node, node.name, False
+        elif isinstance(node, ast.MatchAs | ast.MatchStar):
+            yield node, node.name, False
+        elif isinstance(node, ast.MatchMapping):
+            yield node, node.rest, False
+
+
+def _literal_integer_names(node):
+    if not isinstance(node, ast.Tuple):
+        raise ValueError('integer names must be a literal tuple')
+    names = ast.literal_eval(node)
+    if not all(isinstance(name, str) for name in names) or len(set(names)) != len(names):
+        raise ValueError('integer names must be unique strings')
+    return set(names)
+
+
+def _check_notice_fields(stmt, name, templates, label, problems):
+    value = stmt.value
+    registrations = []
+    if name == 'NOTICES' and isinstance(value, ast.Dict):
+        for key, call in zip(value.keys, value.values, strict=True):
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                kw = {kw.arg: kw.value for kw in call.keywords} if isinstance(call, ast.Call) else {}
+                # The one string field (api.SESSION_ID_NOTICE): only a literal True declares it.
+                session = kw.get('names_session')
+                fields = {'session_id'} if isinstance(session, ast.Constant) and session.value is True else set()
+                if session is not None and not fields:
+                    problems.append(f'{label}:{stmt.lineno}: {key.value}: names_session must be a literal True')
+                registrations.append((key.value, kw.get('integer_names'), 'integers' in kw, fields))
+    if name == 'BINDING' and isinstance(value, ast.Call):
+        declared_results = set()
+        named_results = set()
+        for kw in value.keywords:
+            if kw.arg == 'result_notice_ids' and isinstance(kw.value, ast.Tuple):
+                declared_results.update(node.value for node in kw.value.elts
+                                        if isinstance(node, ast.Constant) and isinstance(node.value, str))
+            if kw.arg == 'result_notice_integer_names':
+                if not isinstance(kw.value, ast.Dict):
+                    problems.append(f'{label}:{stmt.lineno}: result notice names must be a literal mapping')
+                    continue
+                for key, names in zip(kw.value.keys, kw.value.values, strict=True):
+                    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                        named_results.add(key.value)
+                        registrations.append((key.value, names, bool(templates.get(key.value)), set()))
+                    else:
+                        problems.append(f'{label}:{stmt.lineno}: result notice IDs must be literal strings')
+        if named_results - declared_results or any(templates.get(id) for id in declared_results - named_results):
+            problems.append(f'{label}:{stmt.lineno}: result notice integer names do not match declared result IDs')
+    for id, names, supplier, fields in registrations:
+        try:
+            declared = _literal_integer_names(names) if names is not None else set()
+            if declared | fields != templates.get(id, set()) or declared & fields or bool(declared) != supplier:
+                raise ValueError('declared notice integer names do not match the template and supplier')
+        except (ValueError, SyntaxError) as exc:
+            problems.append(f'{label}:{stmt.lineno}: {id}: {exc}')
 
 
 def check_registrations(root: Path, problems: list[str]) -> None:
     source = root / 'src/hermes_upgrade'
+    plan = source / 'passes/plan.py'
+    templates = {}
+    if plan.is_file():
+        for stmt in ast.parse(plan.read_text(encoding='utf-8')).body:
+            if isinstance(stmt, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'NOTICES'
+                                                    for t in stmt.targets):
+                templates = {id: template_names(row[-1]) for id, row in ast.literal_eval(stmt.value).items()}
     for path in sorted((*source.glob('passes/*.py'), *source.glob('routines/*/__init__.py'))):
         label = path.relative_to(root)
         tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(label))
         first = {}
-        for stmt in tree.body:
-            if isinstance(stmt, ast.Assign):
-                targets = stmt.targets
-            elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
-                targets = (stmt.target,)
+        for node in ast.walk(tree):
+            if message := _dynamic(node):
+                problems.append(f'{label}:{node.lineno}: {message}')
+            if isinstance(node, ast.Global):
+                for name in set(node.names) & (_REGISTRATIONS | {'__getattr__'}):
+                    problems.append(f'{label}:{node.lineno}: global {name} is not allowed')
+        for node, name, plain in sorted(_bindings(tree), key=lambda entry: (entry[0].lineno, entry[0].col_offset)):
+            if name == '__getattr__':
+                problems.append(f'{label}:{node.lineno}: module __getattr__ is not allowed')
+                continue
+            if name not in _REGISTRATIONS:
+                continue
+            if not plain:
+                problems.append(f'{label}:{node.lineno}: {name} must use a plain module-level assignment')
+            elif name in first:
+                problems.append(f'{label}:{node.lineno}: duplicate {name} assignment (first at {first[name]})')
             else:
-                continue
-            names = {name for target in targets for name in _names(target)} & _REGISTRATIONS
-            value = stmt.value
-            if value is None:
-                continue
-            reads = {node.id for node in ast.walk(value) if isinstance(node, ast.Name)
-                     and isinstance(node.ctx, ast.Load)}
-            for name in sorted(names):
-                line = first.setdefault(name, stmt.lineno)
-                if line != stmt.lineno and name not in reads:
-                    problems.append(f'{label}:{stmt.lineno}: duplicate {name} assignment (first at line {line})')
+                first[name] = node.lineno
+        if path != plan:
+            for stmt in tree.body:
+                for name, lineno in first.items():
+                    if stmt.lineno == lineno:
+                        _check_notice_fields(stmt, name, templates, label, problems)
 
 
 def main():

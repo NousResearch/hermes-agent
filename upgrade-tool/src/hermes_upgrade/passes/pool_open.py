@@ -84,10 +84,21 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import cast
 
 from hermes_upgrade.engine.api import HomeView, Step, StepContext
-from hermes_upgrade.passes.api import Binding, Member, NoticePredicate, PassState, StopMember
+from hermes_upgrade.passes.admission import Guard
+from hermes_upgrade.passes.api import (
+    Binding,
+    Member,
+    NoticePredicate,
+    PassState,
+    StopMember,
+    own_members,
+    read_only,
+    writable_views,
+)
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
@@ -197,6 +208,10 @@ def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
                 yield Member(ctx.root, ANTHROPIC)
     elif diagnostic_copy_needed(member.home, ctx.target):
         yield Member(member.home, "auth.json.corrupt")
+    if _MODELED_START.get() is True:  # A started release makes the store's directory private.
+        yield Member(member.home, "")
+        if not member.home.is_root:
+            yield Member(ctx.root, "")
 
 
 # PC-6: a stored value of an unexpected JSON type. The tagged typed opener has no
@@ -218,6 +233,8 @@ _ACCOUNT_FOLD = (
 
 def _guarded(action):
     def pending(work, state) -> bool:
+        if state.extra.defer_creation:
+            return False  # Hermes seeds the store at its next start (_deferred_creations reports it).
         try:
             return action.pending(work, state)
         except _HOSTILE:
@@ -1255,10 +1272,6 @@ def _fork_holds(ctx: StepContext, machine: Machine, actions) -> dict[tuple[str, 
     return holds
 
 
-def _admit(work: Work, state: PassState[Memory]) -> bool:
-    return not state.extra.defer_creation
-
-
 def _deferred_creations(ctx: StepContext, machine: Machine) -> dict[str, list[str]]:
     owed: dict[str, list[str]] = {}
     for member in _members(ctx):
@@ -1285,21 +1298,25 @@ def _deferred_creations(ctx: StepContext, machine: Machine) -> dict[str, list[st
 class _PoolBinding(Binding):
     modeled_start: bool | None = None
 
-    def step(self, target, spec, actions) -> Step:
+    def step(self, target, spec, actions, *, notice_ids=MappingProxyType({}), machine=None) -> Step:
         actions = tuple(map(_guarded, actions))
-        bound = super().step(target, spec, actions)
+        bound = super().step(target, spec, actions, notice_ids=notice_ids, machine=machine)
+
+        def host() -> Machine:
+            return self.machine or machine or Machine.current()
 
         def needed(ctx: StepContext) -> bool:
-            machine = self.machine or Machine.current()
+            machine = host()
             with _MODELED_START.set(self.modeled_start):
                 return bound.needed(ctx) or bool(_deferred_creations(ctx, machine)) or bool(
                     _fork_holds(ctx, machine, actions)
                 )
 
         def apply(ctx: StepContext) -> None:
-            machine = self.machine or Machine.current()
+            machine = host()
             with _MODELED_START.set(self.modeled_start):
-                holds = _fork_holds(ctx, machine, actions)
+                with read_only(ctx, "The pool census is read-only", machine) as read:
+                    holds = _fork_holds(read, machine, actions)
                 by_provider: dict[str, set[str]] = {}
                 for home, provider in holds:
                     by_provider.setdefault(provider, {ctx.root.id}).add(home)
@@ -1308,7 +1325,9 @@ class _PoolBinding(Binding):
                     ctx.owe("pool-open", f"{AUTH}#{provider}: Withheld cross-home grant changes ({names}).")
                 with _FORK_HOLDS.set(holds):
                     _apply_round(ctx, machine, actions)
-                    for home_id, providers in _deferred_creations(ctx, machine).items():
+                    with read_only(ctx, "The pool census is read-only", machine) as read:
+                        deferred = _deferred_creations(read, machine)
+                    for home_id, providers in deferred.items():
                         names = ", ".join(providers)
                         ctx.owe("pool-open", f"{home_id}/{AUTH}: Hermes will seed {names} at its next start.")
 
@@ -1319,8 +1338,16 @@ def _apply_round(ctx: StepContext, machine: Machine, actions) -> None:
     # Only the member census is captured up front; each load sees the preceding
     # visits' staged writes, even when it had nothing to do in the initial image.
     slots = {action.name: action.variant.publishes for action in actions}
-    for member in tuple(_members(ctx)):
-        _apply_member(ctx, member, machine, actions, slots)
+    with read_only(ctx, "Member selection is read-only", machine) as read:
+        members = own_members(ctx, _members(read))
+    for member in members:
+        guard = Guard(ctx)
+        # Members of one home share its store, so each visit gets its own declared destinations.
+        bound, own = writable_views(ctx, member, (member, *_writes(ctx, member)), guard)
+        try:
+            _apply_member(bound, own, machine, actions, slots)
+        finally:
+            guard.check()
 
 
 def _apply_member(ctx, member, machine, actions, slots) -> None:
@@ -1328,7 +1355,7 @@ def _apply_member(ctx, member, machine, actions, slots) -> None:
         return
     with _open(ctx, member, True, machine) as (work, memory):
         state = PassState(ctx.target, member.home, member.key, memory, ctx, machine)
-        if not _admit(work, state) or not any(action.pending(work, state) for action in actions):
+        if not any(action.pending(work, state) for action in actions):
             return
         if any(
             out.home.id in ctx.held or ctx.evidence.later_than(out.home.id, out.key, ctx.target)
@@ -1355,4 +1382,4 @@ def _apply_member(ctx, member, machine, actions, slots) -> None:
         _save(work, state, stopped)
 
 
-BINDING = _PoolBinding(_open, members=_members, writes=_writes, save=_save, admit=_admit)
+BINDING = _PoolBinding(_open, members=_members, writes=_writes, save=_save)

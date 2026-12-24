@@ -6,6 +6,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from typing import BinaryIO
 
 
 def chmod_durable(path: Path, mode: int) -> None:
@@ -101,6 +102,16 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
+def _read_block(stream: BinaryIO, src: Path) -> bytes:
+    """A failed read names ``src``, as a failed open does; a failed write of the copy names nothing."""
+    try:
+        return stream.read(1024 * 1024)
+    except OSError as exc:
+        if exc.filename is None:
+            exc.filename = os.fspath(src)
+        raise
+
+
 def copy_file(src: Path, dst: Path, *, writable: bool = False, fingerprint: bool = False,
               max_mode: int = 0o7777) -> str | None:
     """Durable independent copy. Optionally hash the pre-image during transfer."""
@@ -123,15 +134,13 @@ def copy_file(src: Path, dst: Path, *, writable: bool = False, fingerprint: bool
                 cloned = True
             except OSError:
                 pass
-        if digest is not None:
-            # A reflink copies no userspace bytes. Hash the source once in that
-            # case, otherwise hash each buffer we already have to transfer.
-            while block := a.read(1024 * 1024):
+        # A reflink copies no userspace bytes. Hash the source once in that
+        # case, otherwise hash each buffer we already have to transfer.
+        while (digest is not None or not cloned) and (block := _read_block(a, src)):
+            if digest is not None:
                 digest.update(block)
-                if not cloned:
-                    b.write(block)
-        elif not cloned:
-            shutil.copyfileobj(a, b)
+            if not cloned:
+                b.write(block)
         b.flush()
         if os.name != 'nt':
             os.fchmod(b.fileno(), mode)

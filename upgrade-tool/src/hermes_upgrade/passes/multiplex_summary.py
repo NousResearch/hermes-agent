@@ -13,26 +13,25 @@ has no predicate, because the marker's presence alone would also report an unlin
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from functools import partial
 
 from hermes_upgrade.engine.api import HomeView, StepContext
-from hermes_upgrade.passes.api import Binding, Member
+from hermes_upgrade.passes.api import Binding, Member, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.multiplex_summary_memory import Memory
-from hermes_upgrade.passes.plan import NOTICES as NOTICE_ROWS
 from hermes_upgrade.routines.multiplex_consume_notice import VARIANTS
 
 __all__ = ["BINDING", "VARIANTS"]
-
-_NOTICE = "gateway-multiplex-rewritten"
-
 
 @contextmanager
 def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine,
 ) -> Iterator[tuple[HomeView, Memory]]:
-    *_, kind, text = NOTICE_ROWS[_NOTICE]
-    yield member.home, Memory(partial(ctx.owe, kind, text))
+    yield member.home, Memory()
 
 
-BINDING = Binding(open_work)
+def save(home: HomeView, state: PassState[Memory], stopped: bool) -> None:
+    if state.extra.acknowledged and not stopped:
+        state.notice("gateway-multiplex-rewritten")
+
+
+BINDING = Binding(open_work, save=save, result_notice_ids=("gateway-multiplex-rewritten",))

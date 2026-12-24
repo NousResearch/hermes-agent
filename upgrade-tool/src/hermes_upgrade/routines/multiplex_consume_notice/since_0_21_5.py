@@ -36,4 +36,4 @@ def pending(home: HomeView, state: State) -> bool:
 def run(home: HomeView, state: State) -> None:
     if pending(home, state):
         home.remove(MARKER)
-        state.extra.acknowledged()
+        state.extra.acknowledged = True

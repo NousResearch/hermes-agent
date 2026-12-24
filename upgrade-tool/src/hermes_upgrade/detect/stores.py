@@ -150,6 +150,10 @@ class AmbiguousStamp(ValueError):
     """Rows that claim to stamp the same datum disagree."""
 
 
+class BadStamp(ValueError):
+    """A present stamp is not a supported numeric value."""
+
+
 def _stamp(rows: Iterator[tuple]) -> int | None:
     values = set()
     for (raw,) in rows:
@@ -159,7 +163,9 @@ def _stamp(rows: Iterator[tuple]) -> int | None:
     if len(values) > 1:
         raise AmbiguousStamp
     kind, value = next(iter(values), (None, None))
-    return value if kind is int else None
+    if kind is not None and kind is not int:
+        raise BadStamp
+    return value
 
 
 class Schema:
@@ -200,13 +206,26 @@ class Schema:
             return None
         return _stamp(self.db.execute(f"SELECT value FROM {table} WHERE key=?", (key,)))
 
+    def main_stamp(self, kind: str) -> int | None:
+        """The primary numeric stamp, independent of ancillary state or hosted projections."""
+        if kind == STATE and "schema_version" in self.sql:
+            return _stamp(self.db.execute("SELECT version FROM schema_version"))
+        if kind in (METRICS, VERIFY):
+            return self.value("telemetry_state" if kind == METRICS else "meta", "schema_version")
+        return None
+
+    @staticmethod
+    def stamp_level(kind: str, stamp: int) -> str | None:
+        """The first release independently proved by a supported primary stamp."""
+        if kind == STATE:
+            return next((target for target, (value, _) in CORE.items() if stamp == value), None)
+        if kind == METRICS and stamp == 2:
+            return '0.20.1'
+        return BASE if stamp == 1 and kind in (METRICS, VERIFY) else None
+
     def core(self) -> Shape:
-        stamp = None
-        if "schema_version" in self.sql:
-            stamp = _stamp(self.db.execute("SELECT version FROM schema_version"))
-        fts = self.value("state_meta", "fts_storage_version")
-        telegram = self.value("state_meta", "telegram_dm_topic_schema_version")
-        if (stamp or 0) > 35 or (fts or 0) > 3 or (telegram or 0) > 3:
+        stamp = self.main_stamp(STATE)
+        if (stamp or 0) > 35:
             return Shape(status="newer")
         if stamp is not None and stamp < 25:
             return Shape(status="older")
@@ -223,6 +242,20 @@ class Schema:
                 break
             level = target
         return dated(level, CORE) if level else Shape()
+
+    def ancillary_stamps(self, path: str) -> Iterator[tuple[str, Shape]]:
+        """Record each unusable or future keyed stamp without replacing the main evidence."""
+        for name in ("fts_storage_version", "telegram_dm_topic_schema_version"):
+            key = f"{path}#state_meta.{name}"
+            try:
+                value = self.value("state_meta", name)
+            except AmbiguousStamp:
+                yield key, Shape(status="ambiguous-stamp")
+            except (BadStamp, sqlite3.Error):
+                yield key, Shape()
+            else:
+                if value is not None and value > 3:
+                    yield key, Shape(status="newer")
 
     def old_board(self) -> bool:
         tasks = self.info("tasks")
@@ -293,7 +326,8 @@ class Schema:
             return "1.0.1"
         return "0.22.1"
 
-    def hosted(self, path: str) -> Iterator[tuple[str, Shape]]:
+    def hosted(self, path: str, *, check_missing: bool = False) -> Iterator[tuple[str, Shape]]:
+        """Date per-room transcripts; with unknown DDL, require a stamp for materialized rooms."""
         if level := self.work_level():
             yield f"{path}:hosted_room_work_records_source", dated(level, ("0.22.1", "1.0.1"))
         if path == STATE and "delivery_obligations" in self.sql:
@@ -307,24 +341,44 @@ class Schema:
             if levels:
                 yield f"{path}:hosted_rooms", dated(max(levels, key=index_of), sorted(changes, key=index_of))
         policy = "hosted_room_policy_transcript_state"
-        if self.has(f"{policy}.room_id {policy}.schema_version"):
-            rooms = {}
+        materialized = set()
+        transcript = 'hosted_room_policy_transcript'
+        if (check_missing or policy in self.sql) and self.has(f'{transcript}.room_id'):
+            materialized = {room for (room,) in self.db.execute(
+                f'SELECT DISTINCT room_id FROM {transcript}'
+            ) if isinstance(room, str) and room}
+        rooms = {}
+        if policy in self.sql:
+            if not self.sql[policy].startswith('create table ') or not self.has(
+                f"{policy}.room_id {policy}.schema_version"
+            ):
+                for room in sorted(materialized):
+                    yield f'{path}#{room}', Shape(status='unusable-stamp-structure')
+                if not materialized:
+                    yield f'{path}#{policy}', Shape(status='unusable-stamp-structure')
+                return
             for room, raw in self.db.execute(f"SELECT room_id,schema_version FROM {policy}"):
                 if isinstance(room, str) and room:
                     rooms.setdefault(room, []).append((raw,))
-            for room, versions in rooms.items():
-                key = f"{path}#{room}"
-                try:
-                    stamp = _stamp(iter(versions))
-                except AmbiguousStamp:
-                    yield key, Shape(status="ambiguous-stamp")
-                    continue
-                if stamp is not None and stamp > 5:
-                    yield key, Shape(status="newer")
-                elif stamp in TRANSCRIPT.values() and self.has("hosted_room_policy_transcript"):
-                    yield key, dated(next(r for r, n in TRANSCRIPT.items() if stamp == n), TRANSCRIPT)
-                else:
-                    yield key, Shape()
+        if check_missing:
+            for room in sorted(materialized - rooms.keys()):
+                yield f'{path}#{room}', Shape(status='unrecognised')
+        for room, versions in rooms.items():
+            key = f"{path}#{room}"
+            try:
+                stamp = _stamp(iter(versions))
+            except AmbiguousStamp:
+                yield key, Shape(status="ambiguous-stamp")
+                continue
+            except BadStamp:
+                yield key, Shape()
+                continue
+            if stamp is not None and stamp > 5:
+                yield key, Shape(status="newer")
+            elif stamp in TRANSCRIPT.values() and self.has("hosted_room_policy_transcript"):
+                yield key, dated(next(r for r, n in TRANSCRIPT.items() if stamp == n), TRANSCRIPT)
+            else:
+                yield key, Shape()
 
     def main(self, path: str) -> Shape:
         core = self.core() if path == STATE else Shape()

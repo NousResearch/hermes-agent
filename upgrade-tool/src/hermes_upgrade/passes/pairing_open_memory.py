@@ -22,7 +22,7 @@ OLD = "pairing"
 NEW = "platforms/pairing"
 DAMAGE = "pairing-open"
 # Damaged-input reports (credentials.md, pairing-merge-directories "Damaged input (A13)"); each is
-# scoped to one path and vetoes only the remaining reruns of this slot, never the member.
+# scoped to one path and vetoes no slot.
 UNREADABLE = "pairing-unreadable-active"  # scope: the active file left as it is
 UNLISTED = "pairing-unlisted-alternate"  # scope: the alternate directory the release cannot list
 
@@ -49,7 +49,7 @@ class Plan:
 
     @property
     def due(self) -> bool:
-        return bool(self.create or self.writes or self.unreadable or self.unlisted or self.crash)
+        return bool(self.create or self.writes or self.crash)
 
 
 type State = PassState[Memory]
@@ -218,11 +218,6 @@ def construct(home: HomeView, target: str, memory: Memory, *, bom: bool) -> Plan
 
 
 # Original: stage the planned construction; directories get the release's Path.mkdir() mode.
-# A damaged file is isolated (credentials.md, pairing-merge-directories "Damaged input (A13)"): the
-# release merges each file on its own, so the independent files are published as the release
-# publishes them, the damaged one is left byte-identical and reported once, scoped to its path.
-# The scoped hold vetoes only the remaining reruns of this slot in this invocation; it is not a
-# whole-member hold (nothing else of the member is withheld).
 def apply(home: HomeView, state: State, plan: Plan) -> None:
     if plan.crash is not None:
         state.stop(DAMAGE, f"Pairing store construction fails as the release's does: {plan.crash}.")
@@ -232,17 +227,26 @@ def apply(home: HomeView, state: State, plan: Plan) -> None:
         home.write_bytes(dest, image.data)
         if image.mode is not None:
             home.chmod(dest, image.mode)
+
+
+# A damaged file is isolated (credentials.md, pairing-merge-directories "Damaged input (A13)"): the
+# release merges each file on its own, so the independent files are published as the release
+# publishes them, the damaged one is left byte-identical and reported once, scoped to its path.
+# Reported at admission, from the stored entries: it vetoes no slot and withholds nothing else.
+def report(state: State, plan: Plan) -> None:
+    if plan.crash is not None:
+        return  # the construction ends there; apply() reports the crash alone
     for dest in plan.unreadable:
         state.hold(
             f"{UNREADABLE}:{dest}",
             "Active pairing file left unchanged: the release would rewrite it without its current "
             "content (read denied) or replace the link.",
-            blocks=(ROUTINE,),
+            blocks=(),
         )
     if plan.unlisted is not None:
         state.hold(
             f"{UNLISTED}:{plan.unlisted}",
             "Alternate pairing directory cannot be listed; nothing was merged from it, as the "
             "release's directory scan finds nothing there.",
-            blocks=(ROUTINE,),
+            blocks=(),
         )

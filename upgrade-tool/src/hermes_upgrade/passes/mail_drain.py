@@ -9,12 +9,13 @@ import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from functools import cache, partial
 
 from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import Binding, Member, NoticePredicate
-from hermes_upgrade.passes.executions_open_memory import damaged_store
+from hermes_upgrade.passes.executions_open_memory import UNREADABLE, damaged_store
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.mail_drain_memory import (
     EXEC,
@@ -25,6 +26,7 @@ from hermes_upgrade.passes.mail_drain_memory import (
     queue_row,
     read_record,
 )
+from hermes_upgrade.passes.other_store_boundary import original_refusal
 from hermes_upgrade.routines import cron_mail_disposition, cron_mail_settle_suppression
 
 VARIANTS = (*cron_mail_disposition.VARIANTS, *cron_mail_settle_suppression.VARIANTS)
@@ -69,23 +71,59 @@ def open_work(
     yield record, None
 
 
-def _status(home: HomeView, eid: str):
-    if not home.store_exists(QUEUE):
+def _present(home: HomeView, key: str) -> bool:
+    """Whether a store is there to ask; an original that cannot be looked at is unavailable evidence."""
+    try:
+        info = home.info(key)
+    except (OSError, ValueError) as exc:
+        if home.own_failure(exc, key):
+            raise
+        return False
+    return info is not None and info.kind == "file"
+
+
+def _queue(home: HomeView) -> sqlite3.Connection | None:
+    """A reader of the deliveries queue, or ``None`` (no receipt) without a queue that can be read.
+
+    As for the ledger, SQLite opens only the tool's private copy: any other failure is the tool's own.
+    """
+    if not _present(home, QUEUE):
         return None
     try:
-        db = home.store_reader(QUEUE)
+        return home.store_reader(QUEUE, private=True)
+    except UNREADABLE:
+        return None
+    except sqlite3.DatabaseError as exc:
+        if not _unusable(exc, 0):
+            raise
+        return None
+
+
+def _unusable(exc: sqlite3.DatabaseError, uncoded: int) -> bool:
+    """Whether the queue's content fails the question: damage, or a schema without the columns."""
+    return damaged_store(exc) or getattr(exc, "sqlite_errorcode", uncoded) & 0xFF == sqlite3.SQLITE_ERROR
+
+
+def _status(db: sqlite3.Connection | None, eid: str):
+    if db is None:
+        return None
+    try:
         return queue_row(db, eid)
-    except OSError, sqlite3.Error:
+    except sqlite3.DatabaseError as exc:
+        # Python's own error for text that is not UTF-8 has no code: the content again.
+        if not _unusable(exc, sqlite3.SQLITE_ERROR):
+            raise
         return None
 
 
 def claimed(ctx: StepContext) -> Iterator[str]:
+    queue = cache(partial(_queue, ctx.home))  # one private copy, made for the first record that needs it
     for key in paths(ctx.home):
         record = read_record(ctx.home, key, bom=ctx.target not in ("0.21.4", "0.21.5")).data or {}
         job = record.get("job")
         eid = job.get("execution_id") if isinstance(job, dict) else None
         if record.get("status") == "claimed":
-            row = _status(ctx.home, str(eid)) if eid else None
+            row = _status(queue(), str(eid)) if eid else None
             if not row or row[0] != "delivered":
                 yield key
 
@@ -100,10 +138,10 @@ def missing_outcome(ctx: StepContext) -> Iterator[str]:
         # A JSON list or object status is valid in the envelope but is no terminal status.
         if eid and isinstance(status, str) and status in {"suppressed", "transferred", "settled"}:
             candidates.append((key, str(eid)))
-    if not candidates or not ctx.home.store_exists(EXEC):
-        return
+    if not candidates or not _present(ctx.home, EXEC) or original_refusal(ctx.home, EXEC):
+        return  # a refused ledger is executions-open's single report
     try:
-        db = ctx.home.store_reader(EXEC)
+        db = ctx.home.store_reader(EXEC, private=True)
         if not sqlitex.has_column(db, "executions", "delivery_outcome"):
             return
         active = {
@@ -113,15 +151,19 @@ def missing_outcome(ctx: StepContext) -> Iterator[str]:
                 "SELECT 1 FROM executions WHERE id=? AND delivery_outcome='queued'", (eid,)
             ).fetchone()
         }
+    except UNREADABLE:
+        # Original: a ledger that cannot be read, or that is damaged, is executions-open's single report;
+        # for this read-only notice it is only unavailable evidence. Other failures stay fatal, one on
+        # the tool's private copy included.
+        return
     except sqlite3.DatabaseError as exc:
-        # Original: a corrupt or non-database ledger is executions-open's single Q07 report; for this
-        # read-only notice it is only unavailable evidence. I/O and other failures stay fatal.
         if not damaged_store(exc):
             raise
         return
     settled = {"delivered", "suppressed", "failed", "unknown"}
+    queue = _queue(ctx.home) if active else None
     for key, eid in candidates:
-        receipt = _status(ctx.home, eid)
+        receipt = _status(queue, eid)
         if eid in active and (not receipt or receipt[0] not in settled):
             yield key
 

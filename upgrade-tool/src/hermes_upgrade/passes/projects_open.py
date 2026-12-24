@@ -14,7 +14,6 @@ The VFS-dependent WAL decision stays with the real opener.
 """
 
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing, contextmanager
 
 from hermes_upgrade import RELEASES
@@ -42,15 +41,10 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
             yield scratch, mem
 
 
-def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
-    for suffix in ("-wal", "-shm", "-journal"):
-        key = member.key + suffix
-        if member.home.info(key, follow_symlinks=False):
-            yield Member(member.home, key)
-
-
 _GROUP = Group(ROUTINE, ROUTINE, "autocommit", "v1.0.2:hermes_cli/projects_db.py:114-133")
-BINDING = Binding(open_work, writes=writes, groups={
+_BINDING = Binding(open_work, groups={
     target: (_GROUP,) for target in RELEASES[RELEASES.index("0.20.1"):]
 })
-BINDING, VARIANTS = protect(BINDING, VARIANTS)
+_PROTECTED = protect(_BINDING, VARIANTS)
+BINDING = _PROTECTED[0]
+VARIANTS = _PROTECTED[1]

@@ -38,6 +38,7 @@ class Memory:
     ladder_version: int | None = None
     ladder_entered: bool = False
     native_detached: bool = False
+    cache_leaf_withheld: bool = False  # only the umask keeps the schema cache file from the pair (Q08)
     uncertain_workers: Callable[[], Iterator[str]] | None = None
 
 

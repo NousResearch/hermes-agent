@@ -8,7 +8,6 @@ generation. From 0.21.7 the bundled opener is gone; 1.0.2 only names the
 external provider. The catalogue cannot prove that provider's reader.
 """
 
-from collections.abc import Iterator
 from contextlib import contextmanager
 
 from hermes_upgrade import RELEASES
@@ -27,16 +26,11 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
     yield (member.home.store(member.key) if write else member.home.store_reader(member.key)), Memory()
 
 
-def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
-    for suffix in ("-wal", "-shm", "-journal"):
-        key = member.key + suffix
-        if member.home.info(key, follow_symlinks=False):
-            yield Member(member.home, key)
-
-
 _GROUP = Group(ROUTINE, ROUTINE, "autocommit", "v0.21.6:plugins/memory/holographic/store.py:126-134")
-BINDING = Binding(open_work, members=members, writes=writes, groups=dict.fromkeys(
+_BINDING = Binding(open_work, members=members, groups=dict.fromkeys(
     RELEASES[1:RELEASES.index("0.21.7")], (_GROUP,),
 ))
 NOTICES = {"other-stores-holographic-shards": NoticePredicate(entries=shards)}
-BINDING, VARIANTS = protect(BINDING, VARIANTS)
+_PROTECTED = protect(_BINDING, VARIANTS)
+BINDING = _PROTECTED[0]
+VARIANTS = _PROTECTED[1]

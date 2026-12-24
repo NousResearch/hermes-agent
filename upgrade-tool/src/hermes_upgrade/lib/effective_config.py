@@ -318,6 +318,13 @@ def layered_process_environment(
     return env
 
 
+# The switches the releases read from the process environment themselves.
+_SWITCHES = frozenset({
+    _BACKEND, _IGNORE, 'HERMES_HOME', 'HERMES_MANAGED_DIR', 'HERMES_TIMEZONE', 'HERMES_MANAGED',
+    'HERMES_SQLITE_JOURNAL_MODE', 'HERMES_SQLITE_WAL', 'HERMES_INSTALL_STATE_DIR',
+})
+
+
 def _as_written(key: str) -> str:
     return key
 
@@ -336,13 +343,19 @@ def _environment(
             names.add(binding.name)
             names.update(_DOTENV_NAME.findall(binding.raw or ''))
 
+    fold = str.upper if machine.platform.fold_env_keys else _as_written
+    asked = {fold(name) for name in wanted if fold(name).startswith('HERMES_')}
+
     def inherited(key: str) -> str | EnvUnknown | None:
         # The initial process environment, before any dotenv layer is evaluated (v1.0.2
         # env_loader.py:621-640 resolves each layer against it). Without a declared launch
-        # environment, only the release's own HERMES_* switches come from the Machine.
+        # environment, only the release's own HERMES_* switches and the names the caller reads
+        # itself come from the Machine. Any other HERMES_* name set in the upgrade tool's own
+        # environment is unknown (owner ruling L2-9): Hermes may run with another environment.
         if launch is not None:
             return launch(key)
-        return machine.hermes_env(key) if key.startswith('HERMES_') else None
+        value = machine.hermes_env(key) if key.startswith('HERMES_') else None
+        return value if value is None or key in _SWITCHES or key in asked else UNRESOLVED
 
     def layer(data: bytes):
         # The home's dotenv overrides the process; the administrator's layer overrides both.

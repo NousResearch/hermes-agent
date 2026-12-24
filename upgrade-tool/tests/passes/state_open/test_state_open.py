@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import harness
 import pytest
+from harness import CATALOGUE
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.detect import detect
@@ -25,7 +26,7 @@ TARGET = "0.23.1"
 SOURCE = "0.23.0"
 CACHE = "cache/schema_columns.json"
 SLOTS = plan.PLANS[TARGET]["state-open"]
-ONLY = Registry(plan.PLANS, plan.PASSES, {"state-open": BINDING}, VARIANTS)
+ONLY = Registry(plan.PLANS, plan.PASSES, {"state-open": BINDING}, VARIANTS, **CATALOGUE)
 MIGRATION = api.Migration(SOURCE, TARGET, ONLY.steps(TARGET), holds=HOLDS[TARGET])
 
 
@@ -205,7 +206,9 @@ def test_unknown_or_outside_scope(tmp_path: Path, stamp: int | None) -> None:
             db.execute("create table schema_version(version integer)")
             db.execute("insert into schema_version values(?)", (stamp,))
     before = path.read_bytes()
-    assert execute(root) == [True]
+    # The lower stamp reaches the binding's admission and is declined without
+    # opening a writer. The newer stamp is skipped earlier by the version gate.
+    assert execute(root) == [stamp == 34]
     assert before == path.read_bytes()
     assert not (root / CACHE).exists()
 

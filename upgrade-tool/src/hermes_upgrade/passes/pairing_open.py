@@ -16,11 +16,19 @@ target and at 1.0.2: ``PairingStore._load_json`` / ``is_approved`` / ``list_appr
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.passes import launch
 from hermes_upgrade.passes.api import Binding, Member
 from hermes_upgrade.passes.machine import Machine
-from hermes_upgrade.passes.pairing_open_memory import Memory, json_children, legacy_has_content
+from hermes_upgrade.passes.pairing_open_memory import (
+    Memory,
+    State,
+    construct,
+    json_children,
+    legacy_has_content,
+    report,
+)
 from hermes_upgrade.routines.pairing_merge_directories import VARIANTS
 
 __all__ = ["BINDING", "VARIANTS"]
@@ -39,6 +47,8 @@ def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
     # Machine here, so this takes the case-insensitive candidate set, a superset of both platform
     # rules of construct(); an alternate the release cannot list (or a link loop) yields nothing.
     home = member.home
+    if member.key == "platforms/pairing":
+        yield Member(home, "platforms")  # created with it
     for alternate in ("pairing", "platforms/pairing"):
         try:
             if alternate == member.key or home.info(alternate) is None or not home.is_dir(alternate):
@@ -66,4 +76,11 @@ def open_work(
     yield member.home, Memory(machine.platform, machine.created_mode(0o777), machine.family == "win32")
 
 
-BINDING = Binding(open_work, members=members, writes=writes, invocation=served)
+def admit(home: HomeView, state: State) -> bool:
+    if state.invocation is True:
+        bom = RELEASES.index(state.target) >= RELEASES.index("0.21.6")  # the variants' reader boundary
+        report(state, construct(home, state.target, state.extra, bom=bom))
+    return True
+
+
+BINDING = Binding(open_work, members=members, writes=writes, invocation=served, admit=admit)

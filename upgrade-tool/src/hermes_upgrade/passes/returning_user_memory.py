@@ -19,10 +19,11 @@ nothing is latched (never a guess).
 
 from dataclasses import dataclass
 
-from hermes_upgrade.engine.api import EntryInfo, HomeView, StepContext, UpgradeError
+from hermes_upgrade.engine.api import HomeView, StepContext, UpgradeError
 from hermes_upgrade.lib.writers import config
 from hermes_upgrade.passes.api import PassState
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.scoped_write import scoped
 from hermes_upgrade.passes.seed_profile_env_memory import roster
 from hermes_upgrade.passes.setup_adopt_memory import guided
 
@@ -136,33 +137,16 @@ def mark_seen(state: State) -> bool:
     except Exception:
         state.stop("H15", "Cannot safely read or round-trip config.yaml; setup introduction not latched.")
     try:
-        home.write_bytes(path, image.data)
-        if image.mode is not None:
-            home.chmod(path, image.mode)
+        with scoped(home, path):
+            home.write_bytes(path, image.data)
+            if image.mode is not None:
+                home.chmod(path, image.mode)
     except UpgradeError:
         raise  # engine safety checks are not the release's I/O failures
     except Exception:
-        _restore(home, path, info, original)
         state.stop("H15", "config.yaml could not be written; setup introduction not latched "
                    "(the release's mark_seen returns False and retries at the next start).")
     return True
-
-
-# Original: undo a failed publication without discarding an earlier pass's staged edit: a fresh
-# stage (new identity) is discarded, an existing one gets its bytes and mode back.
-def _restore(home: HomeView, path: str, before: EntryInfo | None, original: bytes) -> None:
-    after = home.info(path)
-    if after is None or after.kind != "file":
-        return
-    if before is None or (before.dev, before.ino) != (after.dev, after.ino):
-        home.discard(path)
-        if before is None or (after := home.info(path)) is None:
-            return
-        # A rewrite also gives an earlier pass's stage a new identity: put its bytes and mode back.
-    if before.mode is not None and after.mode != before.mode:
-        home.chmod(path, before.mode)
-    if home.read_bytes(path) != original:
-        home.write_bytes(path, original)
 
 
 def intro_owner(machine: Machine | None, ctx: StepContext):

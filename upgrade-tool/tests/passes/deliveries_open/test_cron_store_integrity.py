@@ -1,5 +1,6 @@
 """Protect damaged preimages without withholding healthy cron siblings."""
 
+import errno
 import json
 import os
 import sqlite3
@@ -12,9 +13,11 @@ from unittest.mock import Mock
 import pytest
 
 from hermes_upgrade.detect import detect
+from hermes_upgrade.engine import home
 from hermes_upgrade.engine.api import Migration, Reporter
 from hermes_upgrade.engine.home import View, discover
 from hermes_upgrade.engine.runner import MigrationRolledBackError, evaluate_notices, recover, run
+from hermes_upgrade.lib import fsx
 from hermes_upgrade.passes import deliveries_open, executions_open, mail_drain, notepad_open, plan
 from hermes_upgrade.passes.api import Registry
 
@@ -29,7 +32,7 @@ PASSES = {
 }
 
 
-def migrate(root, *names, notices=False):
+def migrate(root, *names, notices=False, evidence=None):
     # notices=True registers the shipped mail notice callbacks exactly as the release registry does.
     registry = Registry(
         plan.PLANS,
@@ -47,7 +50,7 @@ def migrate(root, *names, notices=False):
         install,
         [Migration("1.0.1", "1.0.2", registry.steps("1.0.2"), notices=registry.notices("1.0.2"))],
         reporter=reporter,
-        evidence=detect(install),
+        evidence=evidence or detect(install),
     )
     return [(entry.kind, entry.message) for entry in result.owed]
 
@@ -199,11 +202,14 @@ def test_failed_savepoint_release_cannot_leave_transaction_open(tmp_path, monkey
 
 
 @pytest.mark.parametrize("leftover", [False, True], ids=["alone", "shm-leftover"])
-@pytest.mark.parametrize("lane", ["deliveries", "notepad"])
+@pytest.mark.parametrize("lane", ["deliveries", "executions", "notepad"])
 def test_unreadable_store_is_not_mislabeled_as_corruption(tmp_path, lane, leftover):
     store = tmp_path / f"cron/{lane}.db"
     store.parent.mkdir()
     store.touch()
+    kind = "deliveries" if lane == "notepad" else "notepad"
+    sibling = tmp_path / f"cron/{kind}.db"
+    sibling.touch()
     if leftover:  # deciding whether SQLite uses it must not replace the opener's own error
         Path(f"{store}-shm").touch()
     before = image(store)
@@ -216,13 +222,218 @@ def test_unreadable_store_is_not_mislabeled_as_corruption(tmp_path, lane, leftov
             assert oracle.sqlite_errorcode in (sqlite3.SQLITE_CANTOPEN, sqlite3.SQLITE_READONLY)
         else:
             pytest.skip("process can read a mode-000 file")
-        with pytest.raises(MigrationRolledBackError) as failure:
-            migrate(tmp_path, f"{lane}-open")
-        assert isinstance(failure.value.__cause__, sqlite3.OperationalError)
+        # Rule 10a: one report by path, without a word about damage; the healthy sibling upgrades.
+        assert migrate(tmp_path, f"{lane}-open", f"{kind}-open") == [
+            ("damaged", f"{lane}-open: cron/{lane}.db: stored permissions prevent opening"),
+        ]
         assert store.stat().st_mode & 0o777 == 0
     finally:
         store.chmod(before[2] & 0o777)
     assert image(store) == before
+    assert declared(sibling)
+
+
+def declared(store):
+    with closing(sqlite3.connect(store)) as db:
+        return bool(db.execute("SELECT 1 FROM sqlite_schema WHERE type='table'").fetchall())
+
+
+LANES = ["deliveries", "executions", "notepad"]
+
+
+def lane_pair(root, lane):
+    kind = "deliveries" if lane == "notepad" else "notepad"
+    store, sibling = root / f"cron/{lane}.db", root / f"cron/{kind}.db"
+    store.parent.mkdir()
+    with closing(sqlite3.connect(store, autocommit=True)) as db:
+        db.execute("CREATE TABLE kept(x)")
+    sibling.touch()
+    return store, sibling, (f"{lane}-open", f"{kind}-open")
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EIO, errno.ELOOP], ids=errno.errorcode.get)
+@pytest.mark.parametrize("where", ["lstat", "read"])
+@pytest.mark.parametrize("lane", LANES)
+def test_failed_look_at_a_cron_store_is_its_one_report(tmp_path, monkeypatch, lane, where, code):
+    store, sibling, names = lane_pair(tmp_path, lane)
+    before, hits = image(store), []
+    original = Path.lstat if where == "lstat" else home.reader
+
+    def look(path, *args, **kwargs):
+        if path == store:
+            hits.append(True)
+            raise OSError(code, os.strerror(code), str(path))
+        return original(path, *args, **kwargs)
+
+    install = discover(tmp_path)
+    evidence = detect(install)
+    with monkeypatch.context() as patched:
+        patched.setattr(*((Path, "lstat", look) if where == "lstat" else (home, "reader", look)))
+        owed = migrate(tmp_path, *names, evidence=evidence)
+    text = "stored files could not be inspected" if where == "lstat" else "stored file could not be read"
+    assert hits and owed == [("damaged", f"{lane}-open: cron/{lane}.db: {text}")]
+    assert image(store) == before and declared(sibling)
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EMFILE], ids=errno.errorcode.get)
+@pytest.mark.parametrize("lane", LANES)
+def test_failure_of_the_tools_own_reader_is_not_the_stores(tmp_path, monkeypatch, lane, code):
+    store, sibling, names = lane_pair(tmp_path, lane)
+    before = image(store), image(sibling)
+    evidence = detect(discover(tmp_path))
+    original = home.reader
+
+    def full(path, *args, **kwargs):
+        if path == store:
+            raise OSError(code, os.strerror(code))
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched, pytest.raises(MigrationRolledBackError) as failure:
+        patched.setattr(home, "reader", full)
+        migrate(tmp_path, *names, evidence=evidence)
+    assert failure.value.__cause__.errno == code and (image(store), image(sibling)) == before
+
+
+def wal_family(store, *, ledger=True):
+    """Leave committed content in a -wal beside the store, as an unclean close does."""
+    live = store.with_name("live.db")
+    with closing(sqlite3.connect(live, autocommit=True)) as db:
+        assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+        db.execute("CREATE TABLE kept(x)")
+        if ledger:
+            db.execute("CREATE TABLE executions(id TEXT PRIMARY KEY, delivery_outcome TEXT)")
+        for suffix in ("", "-wal"):
+            Path(f"{store}{suffix}").write_bytes(Path(f"{live}{suffix}").read_bytes())
+    live.unlink()
+    assert Path(f"{store}-wal").stat().st_size
+
+
+def fail_sqlite(patched, store):
+    """SQLite's I/O error at the first open of the store's private copy (or of the original)."""
+    connect, content, hits = sqlite3.connect, store.read_bytes(), []
+
+    def fail(db, *args, **kwargs):
+        text = os.fspath(db)
+        private = "hermes-upgrade-probe-" in text and Path(text).is_file()
+        if text.startswith(store.as_uri()) or (private and Path(text).read_bytes() == content):
+            hits.append(text)
+            exc = sqlite3.OperationalError("disk I/O error")
+            exc.sqlite_errorcode = sqlite3.SQLITE_IOERR
+            raise exc
+        return connect(db, *args, **kwargs)
+
+    patched.setattr(sqlite3, "connect", fail)
+    return hits
+
+
+def fail_reads(patched, path):
+    """A bad sector: the entry and its header can be looked at, the copy cannot be made."""
+    original = fsx._read_block
+
+    def fail(stream, src):
+        if src == path:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), str(path))
+        return original(stream, src)
+
+    patched.setattr(fsx, "_read_block", fail)
+
+
+@pytest.mark.parametrize("wal", [False, True], ids=["clean", "wal"])
+@pytest.mark.parametrize("lane", LANES)
+def test_sqlite_error_is_the_stores_only_when_the_original_cannot_be_read(tmp_path, monkeypatch, lane, wal):
+    # EM-06-CRON-PRIVATE-IO: SQLite only opens the tool's copy, so its error is never the original's.
+    store, sibling, names = lane_pair(tmp_path, lane)
+    if wal:
+        wal_family(store)
+    family = [store, *([Path(f"{store}-wal")] if wal else [])]
+    before, other = [image(p) for p in family], image(sibling)
+    evidence = detect(discover(tmp_path))
+    with monkeypatch.context() as patched, pytest.raises(MigrationRolledBackError) as failure:
+        hits = fail_sqlite(patched, store)
+        migrate(tmp_path, *names, evidence=evidence)
+    assert hits and failure.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_IOERR
+    assert [image(p) for p in family] == before and image(sibling) == other
+    for unreadable in family:
+        sibling.write_bytes(b"")
+        with monkeypatch.context() as patched:
+            fail_sqlite(patched, store)
+            fail_reads(patched, unreadable)
+            owed = migrate(tmp_path, *names, evidence=evidence)
+        assert owed == [("damaged", f"{lane}-open: cron/{lane}.db: stored file could not be read")]
+        assert [image(p) for p in family] == before and declared(sibling)
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_failed_write_of_the_private_copy_is_not_the_stores(tmp_path, monkeypatch, lane):
+    store, sibling, names = lane_pair(tmp_path, lane)
+    wal_family(store)
+    before, original = (image(store), image(sibling)), home.copy_file
+    evidence = detect(discover(tmp_path))
+
+    def fail(src, dst, **kwargs):
+        if src == store:
+            raise OSError(errno.EIO, "copy could not be flushed")  # as fsync: it names no file
+        return original(src, dst, **kwargs)
+
+    with monkeypatch.context() as patched, pytest.raises(MigrationRolledBackError) as failure:
+        patched.setattr(home, "copy_file", fail)
+        migrate(tmp_path, *names, evidence=evidence)
+    assert failure.value.__cause__.errno == errno.EIO
+    assert (image(store), image(sibling)) == before
+
+
+def test_mail_notice_tells_the_tools_failure_from_an_unreadable_ledger(tmp_path, monkeypatch):
+    envelope(tmp_path, "settled")
+    ledger = tmp_path / "cron/executions.db"
+    wal_family(ledger)
+    before = image(ledger)
+    evidence = detect(discover(tmp_path))
+    with monkeypatch.context() as patched, pytest.raises(MigrationRolledBackError) as failure:
+        hits = fail_sqlite(patched, ledger)
+        migrate(tmp_path, "mail-drain", notices=True, evidence=evidence)
+    assert hits and failure.value.__cause__.sqlite_errorcode == sqlite3.SQLITE_IOERR
+    with monkeypatch.context() as patched:
+        fail_sqlite(patched, ledger)
+        fail_reads(patched, ledger)
+        assert migrate(tmp_path, "mail-drain", notices=True, evidence=evidence) == []
+    assert image(ledger) == before
+
+
+@pytest.mark.parametrize("lane", LANES)
+def test_failed_staging_of_a_cron_store_is_fatal(tmp_path, monkeypatch, lane):
+    store, sibling, names = lane_pair(tmp_path, lane)
+    before, original = (image(store), image(sibling)), View.store
+
+    def fail(view, rel):
+        if rel == f"cron/{lane}.db":
+            raise OSError(errno.EIO, "stage write failed")
+        return original(view, rel)
+
+    monkeypatch.setattr(View, "store", fail)
+    with pytest.raises(MigrationRolledBackError, match="stage write failed"):
+        migrate(tmp_path, *names)
+    assert (image(store), image(sibling)) == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="requires POSIX modes")
+def test_cron_directory_nobody_may_search_is_one_report_per_store(tmp_path):
+    cron = tmp_path / "cron"
+    for lane in LANES:
+        cron.mkdir(exist_ok=True)
+        (cron / f"{lane}.db").touch()
+    before = [image(cron / f"{lane}.db") for lane in LANES]
+    evidence = detect(discover(tmp_path))
+    cron.chmod(0)
+    try:
+        if os.access(cron / "notepad.db", os.F_OK):
+            pytest.skip("process can search a mode-000 directory")
+        owed = migrate(tmp_path, *(f"{lane}-open" for lane in LANES), evidence=evidence)
+    finally:
+        cron.chmod(0o755)
+    assert sorted(owed) == [
+        ("damaged", f"{lane}-open: cron/{lane}.db: stored permissions prevent opening") for lane in LANES
+    ]
+    assert [image(cron / f"{lane}.db") for lane in LANES] == before
 
 
 def corrupt_table_page(store, table):
@@ -377,9 +588,9 @@ def test_mail_notice_does_not_open_ledger_without_terminal_candidate(tmp_path, m
     (tmp_path / "cron/executions.db").write_bytes(b"Not a database. Only fixture text.")
     original = View.store_reader
 
-    def guarded(view, rel):
+    def guarded(view, rel, **options):
         assert rel != "cron/executions.db", "J16 opened the ledger without a terminal record"
-        return original(view, rel)
+        return original(view, rel, **options)
 
     row = plan.NOTICES["cron-missing-outcome"]
     notice = mail_drain.NOTICES["cron-missing-outcome"].bind(
@@ -392,7 +603,7 @@ def test_mail_notice_does_not_open_ledger_without_terminal_candidate(tmp_path, m
     assert not evaluate_notices(install, [migration], evidence=evidence)
 
 
-def test_mail_notice_keeps_unreadable_ledger_fatal(tmp_path):
+def test_mail_notice_leaves_an_unreadable_ledger_to_its_member(tmp_path):
     envelope(tmp_path, "settled")
     ledger = tmp_path / "cron/executions.db"
     with closing(sqlite3.connect(ledger, autocommit=True)) as db:
@@ -407,10 +618,10 @@ def test_mail_notice_keeps_unreadable_ledger_fatal(tmp_path):
             pass
         else:
             pytest.skip("process can read a mode-000 file")
-        # Only diagnosed corruption is unavailable evidence; an I/O failure is not presumed damage.
-        with pytest.raises(MigrationRolledBackError) as failure:
-            migrate(tmp_path, "mail-drain", notices=True)
-        assert isinstance(failure.value.__cause__, sqlite3.OperationalError)
+        # Rule 10a: a notice's evidence that cannot be read is unknown; the ledger's own pass reports it.
+        assert migrate(tmp_path, "executions-open", "mail-drain", notices=True) == [
+            ("damaged", "executions-open: cron/executions.db: stored permissions prevent opening"),
+        ]
     finally:
         ledger.chmod(before[2] & 0o777)
     assert image(ledger) == before

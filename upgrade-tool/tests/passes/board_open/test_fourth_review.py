@@ -24,6 +24,7 @@ from hermes_upgrade.passes import board_open_memory as memory
 from hermes_upgrade.passes.api import Member, Registry
 from hermes_upgrade.passes.board_open_memory import family_status
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.routines import kanban_event_kind_rename
 
 
 def test_blocked_pin_parent_does_not_stage(tmp_path):
@@ -239,23 +240,27 @@ def test_pending_board_read_failure_is_local(tmp_path, monkeypatch):
     monkeypatch.setattr(Machine, 'current', classmethod(lambda cls: fixed))
     before = board.read_bytes()
     assert before[18:20] == b'\x01\x01'
-    original = View.store_reader
     denied = []
 
-    def reader(view, key):
-        db = original(view, key)
-        if key == 'kanban.db' and view.overlay is not None:
-            def authorize(action, table, column, *_):
-                if action == sqlite3.SQLITE_READ and (table, column) == ('task_events', 'kind'):
-                    denied.append(key)
-                    return sqlite3.SQLITE_DENY
-                return sqlite3.SQLITE_OK
+    # Admission reads a detached image, so the failure is injected at the event-kind pending
+    # query itself, for this board only, inside the pass's own pending wrapper.
+    def failing(variant):
+        def pending(db, state):
+            if state.key == 'kanban.db':
+                denied.append(state.key)
+                raise sqlite3.OperationalError('access to task_events.kind is prohibited')
+            return variant.pending(db, state)
 
-            db.set_authorizer(authorize)
-        return db
+        return board_open._board_variant(replace(variant, pending=pending))
 
-    monkeypatch.setattr(View, 'store_reader', reader)
-    assert len(migrate(tmp_path, '1.0.2')[1]) == 1
+    variants = tuple(v for v in board_open.VARIANTS if v.routine != 'kanban-event-kind-rename')
+    variants += tuple(map(failing, kanban_event_kind_rename.VARIANTS))
+    registry = Registry(plan.PLANS, plan.PASSES, {'board-open': board_open.BINDING}, variants)
+    installation = discover(tmp_path)
+    migration = api.Migration('1.0.1', '1.0.2', registry.complete_steps('1.0.2'))
+    reporter = Mock(spec=api.Reporter)
+    result = run(installation, [migration], reporter=reporter, evidence=detect(installation))
+    assert len(result.owed) == 1 and 'board pending query failed' in result.owed[0].message
     assert denied and sibling.exists() and board.read_bytes() == before
 
 

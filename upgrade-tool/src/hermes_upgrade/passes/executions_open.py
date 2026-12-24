@@ -19,17 +19,17 @@ from dataclasses import replace
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import HomeView, StepContext
-from hermes_upgrade.passes.api import Binding, Group, Member, Settings
+from hermes_upgrade.passes.api import Binding, Group, Member, Refused, Settings
 from hermes_upgrade.passes.executions_open_memory import (
     Memory,
     configure,
     inspect,
-    integrity_failed,
     network_default,
-    schema_probe,
+    planning_reader,
 )
 from hermes_upgrade.passes.machine import Machine
-from hermes_upgrade.passes.other_store_boundary import REFUSED, opener_refused
+from hermes_upgrade.passes.other_store_boundary import original_refusal, write_refusal
+from hermes_upgrade.passes.store_look import UNOBSERVED, journal_mode, may_exist
 from hermes_upgrade.routines import (
     executions_declared_schema,
     executions_delivery_outcome,
@@ -97,7 +97,7 @@ _INCIDENTS = "executions-declared-schema/incidents"
 
 def _scheduler_start_established(home_view: HomeView, profile: str | None) -> bool:
     # Interim launch-scope resolver: never infer a scheduler launch for an absent ledger.
-    return home_view.store_exists("cron/executions.db")
+    return may_exist(home_view, "cron/executions.db")
 
 
 def _members(ctx: StepContext) -> Iterator[Member]:
@@ -105,13 +105,22 @@ def _members(ctx: StepContext) -> Iterator[Member]:
         yield Member(ctx.home, "cron/executions.db")
 
 
+# The parent open_work creates for an absent ledger; the same test guards the mkdir there.
+def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
+    if not may_exist(member.home, member.key) and member.home.info("cron") is None:
+        yield Member(member.home, "cron")
+
+
 @contextmanager
 def open_work(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
     home, key = member.home, member.key
-    exists = home.store_exists(key)
-    memory = inspect(home, key, machine, target=ctx.target, exists=exists)
+    exists = may_exist(home, key)
+    if exists and (reason := original_refusal(home, key)):
+        yield None, Refused("executions-open", f"{key}: {reason}")
+        return
+    memory = inspect(home, machine, target=ctx.target)
     target = ctx.target
     # v0.22.1:hermes_state_wal.py:277-304 defers transitions under a held process config lock;
     # the stopped Hermes process cannot hold that lock during an offline upgrade.
@@ -140,22 +149,22 @@ def open_work(
         with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
             yield empty, memory
         return
-    fault = home.linked_store_fault(key)
-    probe = schema_probe(home, key) if exists and not fault else None
-    if exists and (probe is None or (write and integrity_failed(probe))):
-        damage = fault or (
-            "SQLite could not read the execution schema" if probe is None else "SQLite integrity check failed"
-        )
-        with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
-            yield empty, replace(memory, damage=damage)
+    if exists and memory.enable_wal:
+        if (mode := journal_mode(home, key)) == "unknown":
+            yield None, Refused("executions-open", f"{key}: {UNOBSERVED}")
+            return
+        memory = replace(memory, enable_wal=mode == "rollback")
+    probe, reason = planning_reader(home, key, "execution", full=write) if exists else (None, "")
+    if reason:
+        yield None, Refused("executions-open", f"{key}: {reason}")
         return
     # Write opens follow a pending probe only. The tagged opener initializes the actual path and
     # propagates a failed write (v1.0.2:hermes_cli/sqlite_util.py:42-66), so stored permissions that
     # refuse it leave the ledger untouched and reported once (J23 retired); the staged copy is not
     # the opener's access.
-    if write and exists and opener_refused(home, key):
-        with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
-            yield empty, replace(memory, damage=REFUSED)
+    # configure() switches a store that is not in WAL mode to WAL exactly when enable_wal is set.
+    if write and exists and (reason := write_refusal(home, key, switch=memory.enable_wal)):
+        yield None, Refused("executions-open", f"{key}: {reason}")
         return
     if write and not exists and home.info("cron") is None:
         home.mkdir("cron", mode=machine.created_mode(0o777))
@@ -197,6 +206,7 @@ def _invocation(ctx: StepContext, member: Member, machine: Machine) -> set[str]:
 BINDING = Binding(
     open_work,
     members=_members,
+    writes=_writes,
     invocation=_invocation,
     groups={target: _groups(target, source) for target, source in _INITIALIZERS.items()},
     settings={target: Settings(False, source) for target, source in _INITIALIZERS.items()},

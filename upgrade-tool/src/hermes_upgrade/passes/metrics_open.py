@@ -35,10 +35,11 @@ from contextlib import closing, contextmanager
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import HomeView, StepContext
+from hermes_upgrade.passes.admission import pair_token
 from hermes_upgrade.passes.api import Binding, Group, Member, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.metrics_open_memory import OUTBOX, ROOT, Memory, Open, observed, reached_boot
-from hermes_upgrade.passes.other_store_boundary import protect
+from hermes_upgrade.passes.other_store_boundary import protect, repair, repairable
 from hermes_upgrade.routines.metrics_counter_resource_key import VARIANTS as COUNTER_VARIANTS
 from hermes_upgrade.routines.metrics_schema import ROUTINE as SCHEMA
 from hermes_upgrade.routines.metrics_schema import VARIANTS as SCHEMA_VARIANTS
@@ -47,26 +48,42 @@ __all__ = ["BINDING", "VARIANTS"]
 VARIANTS = (*SCHEMA_VARIANTS, *COUNTER_VARIANTS)
 
 
-def _repair(home: HomeView, store: str) -> None:
-    # Before the opener writes, as _ensure_private does; the engine judges the store's access by it.
-    for key, mode in ((ROOT, 0o700), (OUTBOX, 0o700), (store, 0o600)):
-        info = home.info(key)
-        if info is not None and info.mode is not None and info.mode != mode:
-            home.chmod(key, mode)
+def _modes(store: str) -> dict[str, int]:
+    return {ROOT: 0o700, OUTBOX: 0o700, store: 0o600}
+
+
+def _owed_mode(home: HomeView, path: str, mode: int) -> bool:
+    try:
+        return home.info(path) is None or repairable(home, path, mode)
+    except (OSError, ValueError):
+        return False  # the boundary reports an entry the constructor cannot use
+
+
+_answer: tuple[object, dict[str, bool]] | None = None
+
+
+def _reached(ctx: StepContext, home: HomeView, machine: Machine) -> bool:
+    """``reached_boot``, asked once per pair and home.
+
+    The boundary takes the constructor's directory steps by this answer and ``open_work`` writes the
+    store by it: a look that fails in between must not leave one without the other.
+    """
+    global _answer
+    pair = pair_token(ctx)
+    if _answer is None or _answer[0] is not pair:
+        _answer = pair, {}
+    if home.id not in _answer[1]:
+        _answer[1][home.id] = reached_boot(ctx, home, machine)
+    return _answer[1][home.id]
 
 
 @contextmanager
 def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
     home, key = member.home, member.key
     existing = home.store_exists(key)
-    boot = reached_boot(ctx, home, machine)
-    needs_modes = boot and any(
-        (info := home.info(p)) is None or (info.mode is not None and info.mode != mode)
-        for p, mode in ((ROOT, 0o700), (OUTBOX, 0o700), (key, 0o600))
-    )
+    boot = _reached(ctx, home, machine)
+    needs_modes = boot and any(_owed_mode(home, p, mode) for p, mode in _modes(key).items())
     mem = Memory(existing or boot, boot, needs_modes)
-    if write and boot:
-        _repair(home, key)
     if existing:
         if not boot:
             try:
@@ -85,22 +102,22 @@ def open_work(ctx: StepContext, member: Member, write: bool, machine: Machine):
 
 
 def writes(ctx: StepContext, member: Member) -> Iterator[Member]:
-    for suffix in ("-wal", "-shm", "-journal"):
-        key = member.key + suffix
-        if member.home.info(key, follow_symlinks=False):
-            yield Member(member.home, key)
+    # The directories a reached constructor creates or makes private.
+    yield Member(member.home, ROOT)
+    yield Member(member.home, OUTBOX)
 
 
 def save(db: sqlite3.Connection, state: PassState[Memory], stopped: bool) -> None:
     if stopped:
         state.home.discard(state.key)
+        if state.extra.boot:
+            # The tag's chmod precedes the schema transaction that failed.
+            repair(state.home, state.key, _modes(state.key)[state.key])
         return
     if not state.extra.boot:
         return
-    for key in (ROOT, OUTBOX):
-        if state.home.info(key) is None:
-            state.home.mkdir(key, mode=0o700, exist_ok=True)
-    _repair(state.home, state.key)
+    # The boundary took the directory steps before the open; the open can have created the main.
+    repair(state.home, state.key, _modes(state.key)[state.key])
 
 
 _END = SCHEMA + "/finish"
@@ -111,7 +128,7 @@ def invocation(ctx: StepContext, member: Member, machine: Machine) -> Open:
     return Open()
 
 
-BINDING = Binding(open_work, invocation=invocation, writes=writes, save=save, groups={
+_BINDING = Binding(open_work, invocation=invocation, writes=writes, save=save, groups={
     target: (Group(_START, _END, "atomic", "v1.0.2:hermes_cli/observability/shared_metrics.py:547-582"),)
     for target in RELEASES[1:]
 })
@@ -120,9 +137,11 @@ BINDING = Binding(open_work, invocation=invocation, writes=writes, save=save, gr
 def repairs(ctx: StepContext, member: Member, machine: Machine) -> dict[str, int]:
     # The reached constructor chmods directory, outbox and main before _ensure_schema opens the
     # file (v1.0.2:hermes_cli/observability/shared_metrics.py:195-218); declarations alone do not.
-    if not reached_boot(ctx, member.home, machine):
+    if not _reached(ctx, member.home, machine):
         return {}
-    return {ROOT: 0o700, OUTBOX: 0o700, member.key: 0o600}
+    return _modes(member.key)
 
 
-BINDING, VARIANTS = protect(BINDING, VARIANTS, repairs=repairs)
+_PROTECTED = protect(_BINDING, VARIANTS, repairs=repairs, directories=(ROOT, OUTBOX))
+BINDING = _PROTECTED[0]
+VARIANTS = _PROTECTED[1]

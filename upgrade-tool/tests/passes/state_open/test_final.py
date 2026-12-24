@@ -8,6 +8,7 @@ from pathlib import Path
 
 import harness
 import pytest
+from harness import CATALOGUE
 from test_0_23_2 import _assert_later, _image
 from test_damage import apply
 from test_moved import migration
@@ -113,7 +114,9 @@ def test_quarantine_reserves_backup_family_and_moves_wal_shm_but_not_rollback_jo
     # Fixed machine clock/PID pin the destination. Q05 reserves the family; the tagged
     # v1.0.2:_state/dbfile.py:689-704 would reserve just the main and never move -journal.
     machine = replace(Machine.current(), platform=WINDOWS, now=fixed_clock, local_zone=UTC, pid=77)
-    only = Registry(plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS)
+    only = Registry(
+        plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS, **CATALOGUE,
+    )
     (entry,) = apply(root, Migration("1.0.1", "1.0.2", only.steps("1.0.2"), holds=HOLDS["1.0.2"])).owed
     backup = root / "state.db.notadb-20250101-000000-77-1.bak"
     assert entry.kind == "damaged" and entry.message.startswith("Q01:") and backup.name in entry.message

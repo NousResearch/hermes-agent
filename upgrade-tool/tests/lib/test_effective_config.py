@@ -114,17 +114,20 @@ def test_environment_uses_profile_and_restricted_machine_facts(tmp_path, monkeyp
     profile = tmp_path / 'profiles/test'
     profile.mkdir(parents=True)
     (tmp_path / '.env').write_text('ONLY_ROOT=not-profile\n', encoding='utf-8')
-    (profile / '.env').write_text('HERMES_MODE=profile\nV=${HERMES_MODE}/${HERMES_OTHER}/${GHOST:-none}\n'
-                                  'INDETERMINATE=${GHOST}\nKEEP="$V"\n', encoding='utf-8')
+    (profile / '.env').write_text('HERMES_MODE=profile\n'
+                                  'V=${HERMES_MODE}/${HERMES_TIMEZONE}/${GHOST:-none}\n'
+                                  'INDETERMINATE=${GHOST}\nKEEP="$V"\n'
+                                  'OTHER=${HERMES_OTHER:-none}\n', encoding='utf-8')
     monkeypatch.setenv('GHOST', 'must-not-read')
-    switches = {'HERMES_MODE': 'shell', 'HERMES_OTHER': 'other'}
+    switches = {'HERMES_MODE': 'shell', 'HERMES_OTHER': 'other', 'HERMES_TIMEZONE': 'zone'}
     machine = Machine('linux', POSIX, lambda: datetime.now(UTC), UTC, Mock(), 1, 'test', Mock(),
                       (3, 50, 0), True, True, hermes_env=switches.get)
     inst = discover(tmp_path)
     home = View(inst.homes[1], tmp_path / '.upgrade')
     env = build_environment('1.0.2', home, machine)
     assert env['HERMES_MODE'] == 'profile'
-    assert env['V'] == 'profile/other/none'
+    assert env['V'] == 'profile/zone/none'
+    assert env['OTHER'] is UNRESOLVED  # owner ruling L2-9: not a switch the releases read themselves
     assert env['KEEP'] == '$V'
     assert lookup(effective_config('1.0.2', b'val: ${INDETERMINATE}', None, env), 'val') is UNRESOLVED
     assert lookup(effective_config('1.0.2', b'val: ${ONLY_ROOT}', None, env), 'val') is UNRESOLVED
@@ -255,17 +258,19 @@ def test_layered_process_environment_is_the_key_case_rule(platform, expected):
 
 
 def test_without_a_launch_environment_only_hermes_switches_come_from_the_machine(tmp_path):
-    (tmp_path / '.env').write_text('MUX=${SOURCE:-true}\nMODE=${HERMES_MODE:-none}\n', encoding='utf-8')
+    (tmp_path / '.env').write_text('MUX=${SOURCE:-true}\nZONE=${HERMES_TIMEZONE:-none}\n'
+                                   'MODE=${HERMES_MODE:-none}\n', encoding='utf-8')
     asked = []
 
     def switches(name):
         asked.append(name)
-        return {'HERMES_MODE': 'shell'}.get(name)
+        return {'HERMES_MODE': 'shell', 'HERMES_TIMEZONE': 'zone'}.get(name)
     machine = Machine('linux', POSIX, lambda: datetime.now(UTC), UTC, Mock(), 1, 'test', Mock(),
                       (3, 50, 0), True, True, hermes_env=switches)
     home = View(discover(tmp_path).homes[0], tmp_path / '.upgrade')
     env = build_environment('1.0.2', home, machine)
-    assert (env['MUX'], env['MODE']) == ('true', 'shell')
+    assert (env['MUX'], env['ZONE'], env['MODE']) == ('true', 'zone', UNRESOLVED)  # L2-9
+    assert build_environment('1.0.2', home, machine, wanted=('HERMES_MODE',))['HERMES_MODE'] == 'shell'
     assert all(name.startswith('HERMES_') for name in asked)
 
 

@@ -12,6 +12,7 @@ from unittest.mock import Mock
 
 import harness
 import pytest
+from harness import CATALOGUE
 from test_damage import apply
 from test_review_regressions import Store
 from test_state_open import CACHE, ENGINE, MIGRATION, assert_created, execute
@@ -40,6 +41,7 @@ def migration(**machine_overrides) -> Migration:
         plan.PASSES,
         {"state-open": replace(BINDING, machine=machine)},
         VARIANTS,
+        **CATALOGUE,
     )
     return Migration(SOURCE, TARGET, registry.steps(TARGET), holds=HOLDS[TARGET])
 
@@ -209,7 +211,9 @@ PAIRS = (("0.22.5", "0.22.6"), ("0.23.1", "0.23.2"), ("1.0.1", "1.0.2"))
 
 def _only(source: str, target: str, mask: int = 0o022) -> Migration:
     machine = replace(Machine.current(), umask=mask)
-    only = Registry(plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS)
+    only = Registry(
+        plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS, **CATALOGUE,
+    )
     return Migration(source, target, only.steps(target), holds=HOLDS[target])
 
 

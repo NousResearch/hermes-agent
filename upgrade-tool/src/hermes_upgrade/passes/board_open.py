@@ -6,14 +6,24 @@ from collections.abc import Iterator, Mapping
 from contextlib import closing, contextmanager, suppress
 from dataclasses import replace
 from functools import wraps
-from pathlib import PurePosixPath
 
 from hermes_upgrade import RELEASES, git_tag
 from hermes_upgrade.engine.api import HomeView, StepContext, UpgradeError
 from hermes_upgrade.lib.writers import since
-from hermes_upgrade.passes.api import Binding, Group, Member, NoticePredicate, StopMember
+from hermes_upgrade.passes.api import (
+    Binding,
+    Group,
+    Member,
+    NoticePredicate,
+    Refused,
+    StopBeforeOpen,
+    StopMember,
+)
 from hermes_upgrade.passes.board_open_memory import (
+    PARENT_ERROR,
+    PATH_ERROR,
     BoardMember,
+    EngineReadError,
     Memory,
     ProbeState,
     backup_corrupt,
@@ -21,11 +31,13 @@ from hermes_upgrade.passes.board_open_memory import (
     busy_timeout,
     configured_journal_mode,
     cross_vm,
+    diagnostic_destinations,
     discard_keeping_repair,
     engine_read,
     family_status,
     integrity_messages,
     members,
+    missing_parents,
     outside_pin_entries,
     permissions,
     repair_indexes,
@@ -35,6 +47,7 @@ from hermes_upgrade.passes.board_open_memory import (
     wants_wal,
 )
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.store_look import UNOBSERVED, StoreUnobserved, read_header, unobserved
 from hermes_upgrade.routines import (
     kanban_copy_failure_count,
     kanban_copy_failure_error,
@@ -183,13 +196,25 @@ def _groups(target: str) -> tuple[Group, ...]:
 def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
     if isinstance(member, BoardMember) and member.problem:
         return
-    if blocked_parent(member.home, member.key, Machine.current()):
+    home, key = member.home, member.key
+    machine = Machine.current()
+    if blocked_parent(home, key, machine):
         return
-    if family_status(ctx, member.home, member.key) == "unavailable":
-        return
+    try:
+        if family_status(ctx, home, key) == "unavailable":
+            return
+    except OSError:
+        pass  # a declaration only: admission looked before it, and the write open decides by its own look
     for suffix in ("-wal", "-shm", "-journal"):
-        if member.home.exists(member.key + suffix):
-            yield Member(member.home, member.key + suffix)
+        if home.exists(key + suffix):
+            yield Member(home, key + suffix)
+    # Each discovered board has its own parent chain (root, umbrella or boards/<slug>), so one
+    # member owns each absent parent; the framework refuses a destination two members declare.
+    if machine.platform.posix_modes and not home.store_exists(key):
+        for parent in missing_parents(home, key):
+            yield Member(home, parent)
+    for path in diagnostic_destinations(member):
+        yield Member(home, path)
 
 
 def _inspect(member: Member, set_wal: bool) -> tuple[sqlite3.Connection | None, Memory]:
@@ -200,8 +225,10 @@ def _inspect(member: Member, set_wal: bool) -> tuple[sqlite3.Connection | None, 
         return None, Memory(header_fault="board is not a regular file")
     if entry is None or entry.size == 0:
         return None, Memory(set_wal=set_wal)
-    with engine_read():
-        header = home.read_prefix(key, 20)
+    try:
+        header = read_header(home, key)
+    except OSError as exc:  # the tool's own failure, never one of the tagged opener's
+        raise EngineReadError(str(exc)) from exc
     if not header.startswith(b"SQLite format 3\x00"):
         return None, Memory(header_fault="invalid SQLite header; original retained")
     try:
@@ -216,6 +243,8 @@ def _inspect(member: Member, set_wal: bool) -> tuple[sqlite3.Connection | None, 
         integrity_messages=messages,
         bad_board=messages != ("ok",),
         set_wal=set_wal and header[18:20] != b"\x02\x02",
+        # A read-only reader is a detached image; only the file header carries the board's mode.
+        journal_unknown=header[18:20] not in (b"\x01\x01", b"\x02\x02"),
     )
 
 
@@ -223,6 +252,9 @@ def _inspect(member: Member, set_wal: bool) -> tuple[sqlite3.Connection | None, 
 def _open(
     ctx: StepContext, member: Member, write: bool, machine: Machine
 ) -> Iterator[tuple[sqlite3.Connection, Memory]]:
+    if isinstance(member, BoardMember) and member.problem in (PARENT_ERROR, PATH_ERROR):
+        # Nothing under an unsearchable ancestor or behind a link loop may be inspected.
+        raise StopBeforeOpen("board-open", f"{member.key}: {member.problem}")
     if isinstance(member, BoardMember) and member.problem:
         reader, memory = None, Memory(unavailable=member.problem)
     else:
@@ -232,6 +264,8 @@ def _open(
             if write and exc.discard:
                 discard_keeping_repair(member.home, member.key, machine)
             reader, memory = None, Memory(open_error=exc.__cause__)
+        except StoreUnobserved:
+            reader, memory = None, Refused("board-open", f"{member.key}: {UNOBSERVED}")
     if reader is None:
         with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
             yield empty, memory
@@ -251,7 +285,7 @@ def _tagged_open(*, discard=False):
     # The per-slug caller catches Exception; typed engine errors never belong to it.
     try:
         yield
-    except UpgradeError:
+    except UpgradeError, StoreUnobserved:
         raise
     except Exception as exc:
         raise BoardOpenError(discard=discard) from exc
@@ -272,10 +306,14 @@ def _prepare(ctx: StepContext, member: Member, write: bool, machine: Machine):
     home, key = member.home, member.key
     # Unlike the tagged mkdir-before-preflight, the overlay must be able to publish before staging.
     if blocked_parent(home, key, machine):
-        return None, Memory(unavailable="board directory or ancestor is not owner-writable and searchable")
+        raise StopBeforeOpen("board-open", f"{key}: {PARENT_ERROR}")
     if fault := home.linked_store_fault(key):
-        return None, Memory(unavailable=f"K01: {fault}")
-    if family_status(ctx, home, key) == "unavailable":
+        raise StopBeforeOpen("board-open", f"{key}: K01: {fault}")
+    try:
+        status = family_status(ctx, home, key)
+    except OSError as exc:
+        unobserved(home, exc, key)
+    if status == "unavailable":
         return None, Memory(unavailable="K01: SQLite family is unavailable")
     scope = home.location()
     with _tagged_open():
@@ -289,34 +327,38 @@ def _prepare(ctx: StepContext, member: Member, write: bool, machine: Machine):
         # grant before the first read of the original (Overlay.grant_read).
         return None, Memory(mode_repair=True)
     set_wal = wants_wal(ctx, member, machine)
-    with _tagged_open():
-        reader, memory = _inspect(member, set_wal)
+    try:
+        with _tagged_open():
+            reader, memory = _inspect(member, set_wal)
+    except StoreUnobserved:
+        for path in changes if write else ():
+            home.discard(path)  # the member is left as it was found, its modes included
+        raise
     memory.mode_repair = bool(changes) and not write
     if not write:
+        if isinstance(member, BoardMember):
+            member.diagnostics.damaged = memory.bad_board
         memory.set_wal |= (
             configured_journal_mode(ctx, machine) == "delete"
             and reader is not None
-            and _probe_mode(reader, machine) not in {"wal", "delete"}
+            and memory.journal_unknown
         )
         return reader, memory
     if memory.header_fault:
         return reader, memory
     indexes = repairable_indexes(memory.integrity_messages) if memory.bad_board else ()
     if memory.bad_board:
-        entry = home.info(key)
         # Overlay.store recovers the stopped WAL on its private image; the
         # source is never opened writable. Back up before any REINDEX.
         home.store(key)
-        memory.backup = backup_corrupt(member, mode=entry.mode if entry is not None else None)
+        plan = member.diagnostics.plan if isinstance(member, BoardMember) else None
+        memory.backup = backup_corrupt(member, plan)
         if not indexes:
             discard_keeping_repair(home, key, machine)
             return reader, memory
     fresh = not home.store_exists(key)
     if fresh and machine.platform.posix_modes:
-        parents = [
-            p.as_posix() for p in PurePosixPath(key).parents if p.parts and not home.is_dir(p.as_posix())
-        ]
-        for parent in reversed(parents):
+        for parent in missing_parents(home, key):
             home.mkdir(parent, mode=machine.created_mode(0o777))
     db = home.store(key)
     if fresh and machine.platform.posix_modes:

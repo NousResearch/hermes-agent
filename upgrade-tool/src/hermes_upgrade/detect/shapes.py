@@ -68,7 +68,10 @@ HASHES = {
 @dataclass(frozen=True, slots=True)
 class Shape:
     level: str | None = None
-    status: Literal["known", "unknown", "older", "newer", "undated", "ambiguous-stamp"] = "unknown"
+    status: Literal[
+        "known", "unknown", "older", "newer", "undated", "ambiguous-stamp", "unrecognised",
+        "unusable-stamp-structure",
+    ] = "unknown"
     milestones: tuple[str, ...] = ()
     unrecognised_objects: tuple[str, ...] = ()
 
@@ -85,8 +88,13 @@ def mapping(value) -> dict:
 
 
 def number(value) -> int | None:
-    if type(value) is int or (isinstance(value, str) and value.strip().lstrip("-").isdecimal()):
-        return int(value)
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.strip().removeprefix("-").isdecimal():
+        try:
+            return int(value)
+        except ValueError:
+            return None  # may exceed Python's integer input limit
     return None
 
 

@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import sqlite3
@@ -15,9 +16,16 @@ from hermes_upgrade.engine import txn
 from hermes_upgrade.engine.api import Migration, Reporter
 from hermes_upgrade.engine.home import View, discover
 from hermes_upgrade.engine.journal import InstallationJournal
-from hermes_upgrade.engine.runner import RecoveryRequiredError, recover, rollback, run
+from hermes_upgrade.engine.runner import (
+    MigrationRolledBackError,
+    RecoveryRequiredError,
+    recover,
+    rollback,
+    run,
+)
 from hermes_upgrade.lib import envfile
 from hermes_upgrade.passes import launch, metrics_open, plan, registry
+from hermes_upgrade.passes.admission import pair_token
 
 PASS = "metrics-open"
 DATUM = "telemetry/shared_metrics/metrics.sqlite3"
@@ -354,6 +362,8 @@ def test_parent_search_grant_is_restored_when_the_pair_rolls_back(tmp_path, monk
 
 
 PARENT = DATUM.rpartition('/')[0]
+OUTBOX_DENIED = (f'{PARENT}/outbox: stored permissions prevent using this directory; '
+                 f'{DATUM} was not opened.')
 
 
 def _proved_startup(monkeypatch):
@@ -406,9 +416,12 @@ def test_reached_constructor_repairs_owned_parent_directory(tmp_path, monkeypatc
         assert 'SEARCH_GRANT' not in types
         parent.chmod(0o755)
         # No reached repair (declaration-only open) or a chmod a non-owner cannot apply: the stored
-        # modes decide; without search access nothing below the parent can be opened at all.
+        # modes decide; without search access nothing below the parent can be opened at all. The
+        # constructor stops earlier, at the outbox it cannot create there.
         reason = 'prevent opening.' if stored == 0o400 else 'prevent opening for write.'
-        assert [o.message for o in owed] == [f'other-store-open: {DATUM}: stored permissions {reason}']
+        denied = OUTBOX_DENIED if case == 'foreign-owner' else f'{DATUM}: stored permissions {reason}'
+        assert [o.message for o in owed] == [f'other-store-open: {denied}']
+        assert not (parent / 'outbox').exists()
         assert (repaired, image(path)) == (stored, before)
     finally:
         parent.chmod(0o755)
@@ -462,6 +475,328 @@ def test_parent_repair_survives_every_commit_cut(tmp_path, monkeypatch, undo, st
     finally:
         for directory, _, _ in tmp_path.walk():
             directory.chmod(0o755)
+
+
+def _reached(root, monkeypatch):
+    authored_env(monkeypatch)
+    path = seed(root, '1')
+    consent(root)
+    mirror(root)
+    return path
+
+
+def _stamp(path):
+    with closing(sqlite3.connect(f'{path.as_uri()}?mode=ro', uri=True)) as db:
+        return db.execute('SELECT value FROM telemetry_state').fetchall()
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
+@pytest.mark.parametrize('stored', [0, 0o200, 0o400, 0o444], ids=oct)
+def test_reached_repair_precedes_the_reading_of_the_main(tmp_path, monkeypatch, stored):
+    # EM-07: v1.0.2:hermes_cli/observability/shared_metrics.py:195-218 chmods before it opens.
+    path = _reached(tmp_path, monkeypatch)
+    before = image(path)
+    path.chmod(stored)
+    try:
+        assert execute(tmp_path, '1.0.2') == (False, ())
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600 and _stamp(path) == [('2',)]
+        rollback(discover(tmp_path), reporter=Mock(spec=Reporter))
+        assert stat.S_IMODE(path.stat().st_mode) == stored
+    finally:
+        path.chmod(0o600)
+    assert image(path) == before
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
+def test_planning_repairs_nothing(tmp_path, monkeypatch):
+    from hermes_upgrade.engine.home import readonly_views
+
+    path = _reached(tmp_path, monkeypatch)
+    path.chmod(0)
+    (step,) = [step for step in registry.migration('1.0.1', '1.0.2').steps if step.id == PASS]
+    installation = discover(tmp_path)
+    try:
+        with readonly_views(installation) as views:
+            context = Mock(home=views[0], root=views[0], homes=tuple(views), target='1.0.2', held=frozenset(),
+                           evidence=detect(installation))
+            assert step.needed(context)
+        assert stat.S_IMODE(path.stat().st_mode) == 0 and not (tmp_path / '.upgrade').exists()
+    finally:
+        path.chmod(0o600)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
+@pytest.mark.parametrize('refusal', ['foreign-owner', 'read-only-filesystem'])
+def test_chmod_the_tool_cannot_make_is_left_out(tmp_path, monkeypatch, refusal):
+    path = _reached(tmp_path, monkeypatch)
+    outbox = path.parent / 'outbox'
+    outbox.mkdir(mode=0o755)
+    outbox.chmod(0o755)
+    if refusal == 'foreign-owner':
+        _owned_dir_elsewhere(monkeypatch, PARENT + '/outbox')
+    else:
+        statvfs = os.statvfs
+        monkeypatch.setattr(os, 'statvfs', lambda p: (
+            Mock(f_flag=os.ST_RDONLY) if os.fspath(p) == str(outbox) else statvfs(p)))
+    for skipped in (False, False):  # a proved start stamps again; the refused chmod never blocks it
+        assert execute(tmp_path, '1.0.2') == (skipped, ())
+    assert stat.S_IMODE(outbox.stat().st_mode) == 0o755 and _stamp(path) == [('2',)]
+    operations = [op for r in InstallationJournal(tmp_path).records if r['type'] == 'COMMIT_INTENT'
+                  for op in r['data']['operations']]
+    assert not [op for op in operations if op['rel'] == PARENT + '/outbox']
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
+def test_unrepairable_main_is_the_openers_one_report(tmp_path, monkeypatch):
+    path = _reached(tmp_path, monkeypatch)
+    before = image(path)
+    path.chmod(0)
+    _owned_elsewhere(monkeypatch, DATUM)
+    try:
+        _, owed = execute(tmp_path, '1.0.2')
+        denied = f'other-store-open: {DATUM}: stored permissions prevent opening.'
+        assert [o.message for o in owed] == [denied]
+        assert stat.S_IMODE(path.stat().st_mode) == 0
+    finally:
+        path.chmod(0o600)
+    assert image(path) == before
+
+
+@pytest.mark.parametrize('stamp', ['1', 'suspicious'], ids=['refused-opener', 'refused-schema'])
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
+def test_repair_outlives_an_open_that_fails_later(tmp_path, monkeypatch, stamp):
+    # The tag's chmods are done when the opener or its schema transaction fails; no byte changes.
+    path = _reached(tmp_path, monkeypatch)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute('UPDATE telemetry_state SET value=?', (stamp,))
+    if stamp == '1':
+        journal = path.with_name(path.name + '-journal')
+        journal.touch()
+        journal.chmod(0o400)
+    path.chmod(0)
+    _, owed = execute(tmp_path, '1.0.2')
+    assert len(owed) == 1 and owed[0].kind == 'damaged'
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600 and _stamp(path) == [(stamp,)]
+    rollback(discover(tmp_path), reporter=Mock(spec=Reporter))
+    assert stat.S_IMODE(path.stat().st_mode) == 0
+    path.chmod(0o600)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
+def test_damaged_main_keeps_its_mode(tmp_path, monkeypatch):
+    # PASSES.md Q07: a store left for its damage is exactly as found, modes included.
+    path = _reached(tmp_path, monkeypatch)
+    path.write_bytes(b'not a database, only some text' * 40)
+    before = image(path)
+    path.chmod(0o200)
+    try:
+        _, owed = execute(tmp_path, '1.0.2')
+        assert [o.message for o in owed] == [f'Q07: {DATUM}: could not open SQLite store.']
+        assert stat.S_IMODE(path.stat().st_mode) == 0o200
+    finally:
+        path.chmod(0o644)
+    assert image(path) == before
+
+
+@pytest.mark.parametrize('start', [True, False], ids=['constructor', 'declaration'])
+@pytest.mark.parametrize('kind', ['file', 'dangling', 'loop'])
+def test_outbox_that_is_no_directory_ends_the_constructor(tmp_path, monkeypatch, kind, start):
+    # mkdir(exist_ok=True) raises there before the store is opened, in every reader of the package.
+    path = _reached(tmp_path, monkeypatch)
+    if not start:
+        (tmp_path / 'sessions/sessions.json').unlink()
+    outbox = path.parent / 'outbox'
+    if kind == 'file':
+        outbox.write_bytes(b'local notes')
+        outbox.chmod(0o644)
+    else:
+        try:
+            outbox.symlink_to(outbox.name if kind == 'loop' else 'nowhere')
+        except (OSError, NotImplementedError):
+            pytest.skip('requires symlinks')
+    with pytest.raises(OSError):
+        outbox.mkdir(parents=True, exist_ok=True, mode=0o700)
+    def entry():
+        st = outbox.lstat()
+        return st.st_ino, st.st_mode, st.st_mtime_ns
+
+    before = image(path), entry()
+    _, owed = execute(tmp_path, '1.0.2')
+    assert [o.message for o in owed] == [
+        f'other-store-open: {PARENT}/outbox: not a directory; {DATUM} was not opened.']
+    assert (image(path), entry()) == before
+
+
+def _denied_link(outbox, elsewhere):
+    """An outbox that leads below a directory nobody may search; returns that directory."""
+    target = elsewhere / 'locked/outbox'
+    target.mkdir(parents=True)
+    try:
+        outbox.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip('requires symlinks')
+    target.parent.chmod(0)
+    if os.access(target, os.F_OK):
+        target.parent.chmod(0o700)
+        pytest.skip('process can search a mode-000 directory')
+    return target.parent
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires POSIX modes')
+@pytest.mark.parametrize('start', [True, False], ids=['constructor', 'declaration'])
+def test_denied_outbox_ends_the_constructor_before_the_store(tmp_path, monkeypatch, start):
+    # v1.0.2:hermes_cli/observability/shared_metrics.py:195-218: mkdir(outbox) raises after the
+    # parent's chmod and before the database is touched, chmodded or opened (EM-07-OUTBOX-ACCESS).
+    root = tmp_path / 'home'
+    path = _reached(root, monkeypatch)
+    if not start:
+        (root / 'sessions/sessions.json').unlink()
+    path.chmod(0o640)
+    path.parent.chmod(0o755)
+    before = image(path)
+    opened, original = [], View.store
+    monkeypatch.setattr(View, 'store', lambda view, rel: opened.append(rel) or original(view, rel))
+    locked = _denied_link(path.parent / 'outbox', tmp_path)
+    try:
+        with pytest.raises(OSError):
+            (path.parent / 'outbox').mkdir(mode=0o700, parents=True, exist_ok=True)
+        for _ in range(2):
+            _, owed = execute(root, '1.0.2')
+            assert [o.message for o in owed] == [f'other-store-open: {OUTBOX_DENIED}']
+        assert opened == [] and image(path) == before and stat.S_IMODE(path.stat().st_mode) == 0o640
+        assert stat.S_IMODE(path.parent.stat().st_mode) == (0o700 if start else 0o755)
+    finally:
+        locked.chmod(0o700)
+
+
+@pytest.mark.parametrize('code', [errno.EACCES, errno.EIO, errno.ELOOP])
+def test_outbox_nobody_can_look_at_is_the_one_report(tmp_path, monkeypatch, code):
+    path = _reached(tmp_path, monkeypatch)
+    before, original = image(path), View.info
+
+    def fail(view, rel='', **kwargs):
+        if rel == PARENT + '/outbox':
+            raise OSError(code, os.strerror(code))
+        return original(view, rel, **kwargs)
+
+    monkeypatch.setattr(View, 'info', fail)
+    _, owed = execute(tmp_path, '1.0.2')
+    assert len(owed) == 1 and owed[0].message.startswith(f'other-store-open: {PARENT}/outbox: ')
+    assert owed[0].message.endswith(f'; {DATUM} was not opened.') and image(path) == before
+
+
+def _permission(monkeypatch, answer, *, foreign=False):
+    """The answer to "may this directory be created?", where no stored owner bits decide it."""
+    info, permits = View.info, View.permits
+
+    def shaped(view, rel='', **kwargs):
+        entry = info(view, rel, **kwargs)
+        if entry is None or rel not in ('telemetry', PARENT):
+            return entry
+        return replace(entry, owned_by_effective_user=False) if foreign else replace(entry, mode=None)
+
+    def permission(view, action, rel, dst=None):
+        return answer if action == 'create' else permits(view, action, rel, dst)
+
+    monkeypatch.setattr(View, 'info', shaped)
+    monkeypatch.setattr(View, 'permits', permission)
+
+
+@pytest.mark.parametrize('missing', ['root', 'outbox'])
+@pytest.mark.parametrize('foreign', [False, True], ids=['no-modes', 'foreign-owner'])
+def test_only_a_proved_right_makes_a_directory(tmp_path, monkeypatch, missing, foreign):
+    # EM-07-OUTBOX-MKDIR-UNKNOWN: an unknown answer ends the constructor there, with one report.
+    path = _reached(tmp_path, monkeypatch)
+    _proved_startup(monkeypatch)
+    if missing == 'root':
+        for entry in (path.parent / 'pending_installs', path.parent):
+            path.unlink(missing_ok=True)
+            entry.rmdir()
+    elif os.name != 'nt':
+        path.parent.chmod(0o777)
+    made = PARENT if missing == 'root' else PARENT + '/outbox'
+    if os.name != 'nt':
+        (tmp_path / 'telemetry').chmod(0o777)
+    before = image(path) if missing == 'outbox' else None
+    for answer, reason in ((None, 'could not determine whether this directory can be created'),
+                           (False, 'stored permissions prevent using this directory')):
+        with monkeypatch.context() as patched:
+            _permission(patched, answer, foreign=foreign)
+            _, owed = execute(tmp_path, '1.0.2')
+        assert [o.message for o in owed] == [f'other-store-open: {made}: {reason}; {DATUM} was not opened.']
+        assert not (tmp_path / made).exists() and (image(path) if before else None) == before
+    with monkeypatch.context() as patched:
+        _permission(patched, True, foreign=foreign)
+
+        def fail(view, rel, **kwargs):
+            raise OSError(errno.EIO, 'mkdir failed')
+
+        patched.setattr(View, 'mkdir', fail)  # a mkdir that really fails is no observation
+        with pytest.raises(MigrationRolledBackError, match='mkdir failed'):
+            execute(tmp_path, '1.0.2')
+    _permission(monkeypatch, True, foreign=foreign)
+    assert execute(tmp_path, '1.0.2') == (False, ())
+    assert (path.parent / 'outbox').is_dir() and _stamp(path) == [('2',)]
+
+
+def _refuse_open(path, how):
+    """Make the tagged opener fail after the constructor's directory steps; returns the report's reason."""
+    journal = path.with_name(path.name + '-journal')
+    if how == 'read-only-journal':
+        journal.touch(mode=0o400)
+        return 'stored permissions prevent opening for write.'
+    if how == 'journal-directory':
+        journal.mkdir()
+        return 'stored -journal is not a regular file.'
+    if how == 'not-a-database':
+        path.write_bytes(b'not a database, only some text' * 40)
+        return 'could not open SQLite store.'
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE telemetry_state SET value='suspicious'")
+    return None
+
+
+@pytest.mark.parametrize('how', ['read-only-journal', 'journal-directory', 'not-a-database', 'schema'])
+def test_outbox_made_before_a_refused_open_stays(tmp_path, monkeypatch, how):
+    # The tag's mkdir(outbox) precedes touch, chmod, open and the schema transaction
+    # (EM-07-OUTBOX-CREATE-ORDER); rollback takes it back.
+    path = _reached(tmp_path, monkeypatch)
+    reason = _refuse_open(path, how)
+    before, outbox = image(path), path.parent / 'outbox'
+    _, owed = execute(tmp_path, '1.0.2')
+    assert len(owed) == 1 and image(path) == before and outbox.is_dir()
+    if reason is not None:
+        assert owed[0].message.endswith(f': {DATUM}: {reason}')
+    if os.name != 'nt':
+        assert stat.S_IMODE(outbox.stat().st_mode) == 0o700
+    rollback(discover(tmp_path), reporter=Mock(spec=Reporter))
+    assert not outbox.exists() and image(path) == before
+
+
+def test_reached_start_is_one_answer_for_the_whole_open(tmp_path, monkeypatch):
+    # A config look that fails after the first answer changes neither the directory steps nor the stamp.
+    path = _reached(tmp_path, monkeypatch)
+    original, asked = metrics_open.reached_boot, []
+
+    def once(ctx, home, machine):  # planning and the transaction are two readings of the originals
+        first = all(pair is not pair_token(ctx) for pair in asked)
+        asked.append(pair_token(ctx))
+        return first and original(ctx, home, machine)
+
+    monkeypatch.setattr(metrics_open, 'reached_boot', once)
+    assert execute(tmp_path, '1.0.2') == (False, ())
+    assert len({id(pair) for pair in asked}) == len(asked) > 0
+    assert (path.parent / 'outbox').is_dir() and _stamp(path) == [('2',)]
+    monkeypatch.setattr(metrics_open, 'reached_boot', original)  # the next pair asks again
+    (tmp_path / 'sessions/sessions.json').unlink()
+    assert execute(tmp_path, '1.0.2') == (True, ())
+
+
+def test_outbox_is_not_made_without_a_reached_constructor(tmp_path, monkeypatch):
+    path = _reached(tmp_path, monkeypatch)
+    (tmp_path / 'sessions/sessions.json').unlink()
+    _refuse_open(path, 'journal-directory')
+    assert len(execute(tmp_path, '1.0.2')[1]) == 1 and not (path.parent / 'outbox').exists()
 
 
 @pytest.mark.parametrize('pair', [p for t in TARGETS for p in harness.pass_pairs(PASS, t)])

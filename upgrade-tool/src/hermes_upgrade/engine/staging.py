@@ -33,7 +33,12 @@ from hermes_upgrade.engine.home import (
     StoreName,
     companion,
     family_wal_mode,
+    original_read,
+    recover_store,
     regular_member,
+    remnants,
+    removable,
+    used_companions,
     wal_mode,
 )
 from hermes_upgrade.engine.journal import Journal
@@ -57,6 +62,22 @@ class VisibleFamily:
 
 _DIRECTORY_ACCESS = os.R_OK | os.W_OK | os.X_OK
 _ACCESS_OPTIONS = {'effective_ids': True} if os.access in os.supports_effective_ids else {}
+
+
+# What Overlay.savepoint never takes back: fixed facts, caches, slot numbers, open connections and the
+# grants already applied to live originals.
+_PERMANENT = frozenset((
+    'work', 'homes', 'names', 'retained_workspaces', 'journal', 'txn', 'withheld', 'carried', 'next_slot',
+    'connections', 'read_grants', 'search_grants', 'discard_failure', 'poisoned',
+))
+
+
+def _is_regular(path: Path) -> bool:
+    """Whether the entry itself is a regular file; unlike ``is_file``, a failed look is no answer."""
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def directory_access(path: Path, access: int, mode: int | None = None) -> bool:
@@ -335,6 +356,8 @@ class Overlay:
         self.chmod_stages: set[Path] = set()
         # Originals given owner read before COMMIT_INTENT (grant_read): physical -> (logical, home, change).
         self.read_grants: dict[Path, tuple[Path, Home, ModeChange]] = {}
+        # The error of a read grant that could not be made (View.own_failure).
+        self.grant_failure: Exception | None = None
         # Original directories given owner search before COMMIT_INTENT (grant_search).
         self.search_grants: dict[Path, tuple[Home, ModeChange]] = {}
         self.acls: dict[Path, tuple[Home, AclGrant]] = {}
@@ -345,8 +368,8 @@ class Overlay:
         self.stages: dict[Path, Path | None] = {}
         self.preimages: dict[Path, tuple[str, int]] = {}
         self.sidecar_deletes: dict[Path, list[Operation]] = {}
-        # Companions left beside a rollback-mode store: stage -> [(logical, home, physical, identity)].
-        self.inactive: dict[Path, list[tuple[Path, Home, Path, tuple[int, int, int]]]] = {}
+        # Companions a store does not use, left beside it: stage -> [(logical, home, physical, identity)].
+        self.inactive: dict[Path, list[tuple[Path, Home, Path, tuple[int, int, int] | None]]] = {}
         self.directories: set[Path] = set()
         self.directory_modes: dict[Path, int] = {}
         self.verbatim: set[Path] = set()
@@ -804,6 +827,10 @@ class Overlay:
                     return Path(op['stage']) / p.relative_to(a)
                 return None
         return p
+
+    def private(self, q: Path) -> bool:
+        """Whether the physical path ``q`` is the tool's own: its workspace, or the slot of a stage."""
+        return q.is_relative_to(self.work) or any(q.is_relative_to(s.parent) for s in self.stages)
 
     def shared(self, q: Path | None) -> Path | None:
         """The in-place stage of the ORIGINAL regular file ``q``'s inode, reached through another
@@ -1277,6 +1304,7 @@ class Overlay:
 
     def guard_family_split(self, path: Path, home: Home, *, copy_main: bool = False) -> None:
         main = self._recognized_main(path)
+        self._guard_unobserved(path, home)
         if main is not None and (self.sidecar_deletes.get(main) or any(
             self._exists(StoreFamily(path).member(suffix))
             or (main in self.stores and StoreFamily(main).member(suffix).exists()) for suffix in SIDECARS
@@ -1295,9 +1323,10 @@ class Overlay:
             return False
         home = self.homes[op['home']].path
         label = path.relative_to(home).as_posix() if path.is_relative_to(home) else path.name
-        left = {companion(path, side.name[-4:]) for side, *_ in self.inactive.get(stage, ())}
+        left = {companion(path, '-' + side.name.rpartition('-')[2])
+                for side, *_ in self.inactive.get(stage, ())}
         for suffix in SIDECARS:
-            # The companions of a rollback-mode store stay beside it (check_companions).
+            # The companions the store does not use stay beside it (check_companions).
             if (side := companion(path, suffix)) not in left and self._exists(side):
                 raise StoreFamilyError(label + suffix, 'member-changed',
                                        detail='unexpected published SQLite companion')
@@ -1435,6 +1464,52 @@ class Overlay:
                 op.pop('parent_owner', None)
         self.ops.append(op)
 
+    def savepoint(self, p: Path) -> Callable[[], None]:
+        """Remember the staged edits; the returned call undoes a failed edit of the file ``p`` since then.
+
+        The operation an earlier pass staged for ``p`` comes back with its bytes and mode, also when
+        the failed edit had rewritten its stage already.
+        """
+        stage = self.content(p)
+        if stage in self.stores or self.connections.get(stage) is not None:
+            raise UpgradeError(f'no savepoint for an open SQLite store: {p.name}')
+        staged = None
+        if stage is not None and stage in self.stages and stage not in self.directories:
+            staged = stage.read_bytes(), stage.stat()
+        ops = [(op, op.copy()) for op in self.ops]
+        state = {name: copy(value) for name, value in vars(self).items() if name not in _PERMANENT}
+        state['modes'] = {q: (home, change.copy()) for q, (home, change) in self.modes.items()}
+
+        def restore() -> None:
+            earlier = {id(op) for op, _ in ops}
+            if any(Path(op['path']) != p for op in self.ops if id(op) not in earlier):
+                raise UpgradeError(f'cannot undo a failed edit of {p.name}: other edits were staged since')
+            self.__dict__.update(state)
+            for op, image in ops:
+                op.clear()
+                op.update(image)
+            self.ops = [op for op, _ in ops]
+            if staged is None:
+                return
+            assert stage is not None
+            data, st = staged
+            try:
+                now = stage.stat()
+                if (now.st_ino, now.st_mode, now.st_mtime_ns) == (st.st_ino, st.st_mode, st.st_mtime_ns) \
+                        and stage.read_bytes() == data:
+                    return
+                scratch = stage.parent / f'.restore-{self.next_slot}'
+                self.next_slot += 1
+                create_private_file(scratch)
+                scratch.write_bytes(data)
+                scratch.chmod(stat.S_IMODE(st.st_mode))
+                os.utime(scratch, ns=(st.st_atime_ns, st.st_mtime_ns))
+                scratch.replace(stage)
+            except OSError as exc:
+                raise UpgradeError(f'cannot restore the earlier staged state of {p.name}') from exc
+
+        return restore
+
     def _independent(self, op: Operation, sides: list[Operation]) -> bool:
         paths = {Path(o['path']) for o in (op, *sides)}
         for later in self.ops[self.ops.index(op) + 1:]:
@@ -1445,10 +1520,25 @@ class Overlay:
                 return False
         return True
 
+    def unobserved(self, side: Path) -> bool:
+        """Whether staging could not look at this ``-wal``/``-shm`` of a store proved to be in rollback mode.
+
+        SQLite does not use the entry there, so the stage stands and the commit does not compare it.
+        It is never "absent": whatever would use it later in the pair must refuse the store.
+        """
+        return any(p == side and found is None
+                   for sides in self.inactive.values() for p, _, _, found in sides)
+
+    def _guard_unobserved(self, main: Path, home: Home) -> None:
+        """A family move or copy needs every companion: refuse one staging could not look at."""
+        for suffix in SIDECARS:
+            if self.unobserved(side := companion(main, suffix)):
+                raise self.family_error(side, home, 'SQLite companion cannot be examined')
+
     def check_companions(self) -> None:
-        """Require each companion left beside a rollback-mode store to be the entry the stage saw."""
+        """Require each companion left beside a store that does not use it to be the entry the stage saw."""
         for _, _, physical, identity in (side for sides in self.inactive.values() for side in sides):
-            if _identity(physical) != identity:
+            if identity is not None and _identity(physical) != identity:
                 raise VerificationError(f'store companion changed during the upgrade: {physical.name}')
 
     def switched_companions(self) -> None:
@@ -1466,7 +1556,14 @@ class Overlay:
         for s, sides in list(self.inactive.items()):
             if s not in self.stages or not wal_mode(s, companion(s, '-wal')):
                 continue
+            left = []
             for side, home, physical, identity in sides:
+                if side.name.endswith('-journal'):
+                    left.append((side, home, physical, identity))  # idle: WAL mode never uses it
+                    continue
+                if identity is None:
+                    raise VerificationError(
+                        f'store switched to WAL beside a companion that cannot be examined: {physical.name}')
                 if _identity(physical) != identity or self.lookup(side) != physical:
                     raise VerificationError(f'store companion changed during the upgrade: {physical.name}')
                 # SQLite opens a companion as a file and unlinks only a file; a directory (even an
@@ -1481,6 +1578,8 @@ class Overlay:
                 self.remove(side, home, raw_family=True)
                 self.sidecar_deletes.setdefault(s, []).append(self.ops[-1])
             del self.inactive[s]
+            if left:
+                self.inactive[s] = left
 
     def close_store(self, stage: Path) -> None:
         if conn := self.connections.pop(stage, None):
@@ -1498,6 +1597,7 @@ class Overlay:
         )
 
     def copy_store(self, src: Path, dst: Path, home: Home, *, label: str) -> None:
+        self._guard_unobserved(src, home)
         family = self.visible_family(src, home, label, grant=True, unused=True)
         if family is None:
             raise FileNotFoundError(label)
@@ -1674,27 +1774,38 @@ class Overlay:
         A later stage of the original keeps the requested mode apart from the temporary
         access used to copy and verify it (``stage_requests``, review EG2-01).
         """
+        if (grant := self._due_grant(physical, logical)) is not None:
+            self._grant(physical, logical, home, grant)
+
+    def _due_grant(self, physical: Path, logical: Path) -> ModeChange | None:
+        """The grant ``grant_read`` owes, if any. Only looks at the original."""
         if (os.name == 'nt' or ownership.privileged() or physical in self.read_grants
                 or physical in self.stages or physical.is_relative_to(self.work)):
-            return
+            return None
         pending = self.modes.get(logical)
         if pending is None or os.access(physical, os.R_OK, **_ACCESS_OPTIONS):
-            return
+            return None
         try:
             st = physical.lstat()
         except FileNotFoundError:
-            return
+            return None
         change = pending[1]
         if (not stat.S_ISREG(st.st_mode) or change['directory'] or st.st_uid != os.geteuid()
                 or change['dev'] not in (None, st.st_dev) or change['ino'] not in (None, st.st_ino)
                 or not change['after'] & stat.S_IRUSR or os.statvfs(physical).f_flag & os.ST_RDONLY):
-            return
+            return None
         before = stat.S_IMODE(st.st_mode)
-        grant = ModeChange(before=before, after=before | (change['after'] & (stat.S_IRUSR | stat.S_IWUSR)),
-                           dev=st.st_dev, ino=st.st_ino, directory=False)
-        self.journal.append(self.txn, 'READ_GRANT', {'path': str(physical), 'change': grant})
-        self.read_grants[physical] = logical, home, grant
-        chmod_durable(physical, grant['after'])
+        return ModeChange(before=before, after=before | (change['after'] & (stat.S_IRUSR | stat.S_IWUSR)),
+                          dev=st.st_dev, ino=st.st_ino, directory=False)
+
+    def _grant(self, physical: Path, logical: Path, home: Home, grant: ModeChange) -> None:
+        try:
+            self.journal.append(self.txn, 'READ_GRANT', {'path': str(physical), 'change': grant})
+            self.read_grants[physical] = logical, home, grant
+            chmod_durable(physical, grant['after'])
+        except (OSError, ValueError) as exc:
+            self.grant_failure = exc
+            raise
 
     def grant_family_read(self, logical: Path, home: Home, *, unused: bool = False) -> None:
         """grant_read for a store main and every recovery sidecar a reader or stage would copy.
@@ -1703,22 +1814,30 @@ class Overlay:
         they keep their stored modes, on which a later switch to WAL is judged; only a forensic copy
         reads them (``unused``). A staged main is read with its private companions only. A main that
         stays unreadable (no repair of its mode is pending) gets no further grant: the opener that
-        follows reports it with its own error.
+        follows reports it with its own error. A look at an original that fails is a
+        ``StoreUnreadableError``; a failure of the grant itself (journal, chmod) keeps its type.
         """
+        def repair(physical: Path, name: Path) -> None:
+            with original_read():
+                grant = self._due_grant(physical, name)
+            if grant is not None:
+                self._grant(physical, name, home, grant)
+
         main = self.lookup(logical)
         if main in self.stages:
             return
         if main is not None:
-            self.grant_read(main, logical, home)
+            repair(main, logical)
         try:
-            used = unused or family_wal_mode(logical, self.lookup)
+            with original_read():
+                used = unused or family_wal_mode(logical, self.lookup)
         except PermissionError:
             return
         for suffix in SIDECARS if used else ('-journal',):
             member = companion(logical, suffix)
             physical = self.lookup(member)
             if physical is not None:
-                self.grant_read(physical, member, home)
+                repair(physical, member)
 
     def _read_grant_ops(self) -> list[Operation]:
         """Carry each pre-intent read grant into the intent and settle the live original's mode.
@@ -1755,20 +1874,21 @@ class Overlay:
                 self.ops.append(settle)
         return front
 
-    def _check_store_access(self, p: Path, family: VisibleFamily | None, label: str, home: Home) -> None:
+    def _check_store_access(self, p: Path, family: VisibleFamily | None, members: dict[str, Path],
+                            label: str, home: Home) -> None:
         if ownership.privileged():
             return
-        if family is not None:
-            for side in family.members.values():
-                # Without a grant the opener is denied as SQLite denies it; refuse before
-                # staging rather than poisoning the family with a half-copied stage.
-                if not os.access(side, os.R_OK, **_ACCESS_OPTIONS):
-                    raise sqlite3.OperationalError('unable to open database file')
+        for side in members.values():
+            # Without a grant the opener is denied as SQLite denies it; refuse before
+            # staging rather than poisoning the family with a half-copied stage.
+            if not os.access(side, os.R_OK, **_ACCESS_OPTIONS):
+                raise sqlite3.OperationalError('unable to open database file')
         main = family.main if family else None
         if main is not None and main not in self.stages and not self._file_writable(main, p):
             raise sqlite3.OperationalError('attempt to write a readonly database')
-        members = family.members if family else {}
         wal, participating = self._participating(main, members) if main is not None else (False, set())
+        if main is None or not main.stat().st_size:
+            participating |= members.keys()  # creating the database writes through an empty -journal
         logical = StoreFamily(p)
         for suffix, side in members.items():
             if suffix in participating and not self._file_writable(side, logical.member(suffix)):
@@ -1811,13 +1931,15 @@ class Overlay:
             left = {side for side, *_ in self.inactive.get(visible, ())}
             for suffix in SIDECARS:
                 side = companion(logical, suffix)
-                if side not in left and self._member(side, label + suffix) is not None:
+                with original_read():  # no private member: whatever is there now is an original
+                    appeared = side not in left and self._member(side, label + suffix) is not None
+                if appeared:
                     raise StoreFamilyError(label + suffix, 'member-changed')
             return VisibleFamily(visible, dict(StoreFamily(visible).sidecars()))
         if main is None:
             return None
         try:
-            suffixes = SIDECARS if unused or family_wal_mode(logical, self.lookup) else ('-journal',)
+            suffixes = SIDECARS if unused else used_companions(logical, self.lookup)
         except PermissionError as exc:
             if os.access(visible, os.R_OK, **_ACCESS_OPTIONS):
                 raise  # not the main: a companion that cannot be examined
@@ -1828,8 +1950,7 @@ class Overlay:
         origin = self.stages.get(visible, visible)
         anchor = visible if visible in self.copied_families else origin
         expected = {suffix: member for suffix in suffixes
-                    if anchor is not None and (member := companion(anchor, suffix)).is_file()
-                    and not member.is_symlink()}
+                    if anchor is not None and _is_regular(member := companion(anchor, suffix))}
         for suffix in SIDECARS:
             current, original = members.get(suffix), expected.get(suffix)
             if current == original:
@@ -1847,34 +1968,57 @@ class Overlay:
         return VisibleFamily(main, members)
 
     def _remnants(self, p: Path, label: str) -> dict[str, Path]:
-        """Companions beside an absent main: SQLite meets them when it creates the store there."""
-        suffixes = SIDECARS if family_wal_mode(p, self.lookup) else ('-journal',)
-        members = {suffix: self._member(companion(p, suffix), label + suffix) for suffix in suffixes}
-        return {suffix: member for suffix, member in members.items() if member is not None}
+        """``remnants`` of an absent or empty main, each proved removable before anything is staged."""
+        found = remnants(p, self.lookup)
+        for suffix, entry in found.items():
+            regular_member(entry, label + suffix)
+            if not self.removable(companion(p, suffix)):
+                raise StoreMemberReadOnlyError(label + suffix)
+        return found
+
+    def removable(self, side: Path) -> bool:
+        """Whether SQLite is proved able to unlink the original behind the companion ``side``."""
+        entry = self.lookup(side)
+        entry = self.stages.get(entry, entry) if entry is not None else None
+        pending = self.modes.get(side.parent)
+        return entry is None or removable(entry, pending[1]['after'] if pending else None)
 
     def _stage_store(self, p: Path, home: Home, *, raw: bool, label: str | None = None) -> Path:
         """Copy the recovery sidecars SQLite uses, then optionally normalize the pre-image with SQLite.
 
         The ``-wal``/``-shm`` of a rollback-mode store are left alone, as SQLite leaves them; the
-        commit requires them unchanged (``check_companions``), because the decision rests on them.
+        commit requires them unchanged (``check_companions``), because the decision rests on them. The
+        remnants beside an absent or empty main are deleted without being read, as SQLite unlinks them.
         """
         visible = self.lookup(p)
         label = label or p.relative_to(home.path).as_posix()
         family = self.visible_family(p, home, label, grant=True)
+        retired: dict[str, Path] = {}
+        members = family.members if family else {}
         if visible not in self.stores:
-            self._check_store_access(p, family, label, home)
-        members = (family.members if family else
-                   self._remnants(p, label) if not self._exists(p) else {})
+            retired = self._remnants(p, label)
+            if family is None and '-journal' not in retired \
+                    and (journal := self._member(companion(p, '-journal'), label + '-journal')) is not None:
+                members = {'-journal': journal}  # empty: the first write uses it
+            self._check_store_access(p, family, members, label, home)
         fresh = visible not in self.stages
         s = self.stage(p, home, create=not self._exists(p), store=True)
         if s not in self.stores:
             copied = self.copied_families.get(s, {})
             target = StoreFamily(s)
-            if not (family_wal_mode(p, self.lookup) or copied):
-                for suffix in ('-wal', '-shm'):
+            if not copied:
+                for suffix in (suffix for suffix in SIDECARS if suffix not in members | retired):
                     side = companion(p, suffix)
-                    if (q := self.lookup(side)) is not None and (found := _identity(q)) is not None:
-                        self.inactive.setdefault(s, []).append((side, home, q, found))
+                    if (q := self.lookup(side)) is None:
+                        continue
+                    try:
+                        if (found := _identity(q)) is None:
+                            continue
+                    except OSError:
+                        if suffix == '-journal' or family_wal_mode(p, self.lookup):
+                            raise  # every open looks for a journal; WAL mode uses the other two
+                        found = None  # not absent: unobserved (``unobserved``)
+                    self.inactive.setdefault(s, []).append((side, home, q, found))
             try:
                 for suffix in copied:
                     # The copied member already occupies the right slot. Keep
@@ -1891,6 +2035,10 @@ class Overlay:
                     copy_file(member, target.member(suffix), writable=True)
                     self.remove(side, home, raw_family=True)
                     self.sidecar_deletes.setdefault(s, []).append(self.ops[-1])
+                for suffix in (suffix for suffix in retired if suffix not in copied):
+                    # Never read: the commit renames the original into its backup slot.
+                    self.remove(companion(p, suffix), home, raw_family=True)
+                    self.sidecar_deletes.setdefault(s, []).append(self.ops[-1])
             except BaseException:
                 self.poisoned = True
                 raise
@@ -1900,10 +2048,7 @@ class Overlay:
                 self.raw_baselines[s] = family
             if not raw and fresh and s in self.preimages and s in self.sidecar_deletes:
                 # Compare like with like: recovery alone is not a migration.
-                with closing(sqlite3.connect(s, autocommit=True)) as db:
-                    db.execute('select count(*) from sqlite_schema').fetchone()
-                    if db.execute('pragma wal_checkpoint(TRUNCATE)').fetchone()[0]:
-                        raise VerificationError('busy WAL during stage recovery')
+                recover_store(s)
                 self.preimages[s] = sha256_file(s), self.preimages[s][1]
         return s
 

@@ -1,3 +1,4 @@
+import errno
 import os
 import shutil
 import sqlite3
@@ -602,3 +603,27 @@ def test_managed_listener_veto(tmp_path):
     machine = replace(Machine.current(), managed_file=lambda key: b"gateway: {api_port: 70000}")
     execute(tmp_path, "1.0.2", machine)
     assert physical(path) == before
+
+
+def test_store_header_nobody_can_read_is_left_alone(tmp_path, monkeypatch):
+    """The header is asked only for a journal change; a failed look is one report and no change."""
+    gateway_witness(tmp_path)
+    (tmp_path / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
+    for name in ("state.db", "shared-state.db"):
+        create(tmp_path / name, "CREATE TABLE retained(n);")
+    path = tmp_path / "shared-state.db"
+    before = path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns
+    original, hits = View.read_prefix, []
+
+    def fail(view, rel, size):
+        if rel == path.name:
+            hits.append(rel)
+            raise OSError(errno.EIO, "injected")
+        return original(view, rel, size)
+
+    monkeypatch.setattr(View, "read_prefix", fail)
+    monkeypatch.setattr(room_open, "journal_action", lambda *args, **kwargs: "wal")
+    _, result = execute(tmp_path, "1.0.2")
+    assert hits == [path.name]
+    assert [o.message for o in result.owed] == ["room-open: Cannot read hosted-room placement schema."]
+    assert (path.read_bytes(), path.stat().st_ino, path.stat().st_mtime_ns) == before

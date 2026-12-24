@@ -8,6 +8,7 @@ import sys
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_board_faults import Fault
@@ -193,6 +194,105 @@ def test_backup_uses_closed_probe_checkpoint_image(tmp_path, monkeypatch):
         assert backup.read_bytes() == expected
 
 
+_FAMILIES = ('wal', 'wal-without-shm', 'wal-and-journal', 'empty-wal', 'none')
+
+
+def damaged_family(board, kind):
+    """A board with a damaged index whose recovery sidecars are of the given kind."""
+    broken(board, wal=kind in ('wal', 'wal-without-shm'))
+    if kind == 'wal-without-shm':
+        Path(f'{board}-shm').unlink()
+    elif kind == 'wal-and-journal':
+        # A rollback-mode board stopped inside a transaction: the hot journal undoes the update.
+        code = ("import sqlite3,os,sys; c=sqlite3.connect(sys.argv[1], autocommit=True);"
+                "c.create_collation('NOCASE', lambda a, b: (a < b) - (a > b));"
+                "c.execute('pragma cache_size=1'); c.execute('begin immediate');"
+                "c.execute(\"insert into sample select printf('%01000d', value) from json_each('[' || "
+                "(select group_concat(x) from (with recursive n(x) as (values(1) union all select x+1 from n "
+                "where x<200) select x from n)) || ']')\"); os._exit(0)")
+        subprocess.run([sys.executable, '-c', code, str(board)], check=True)
+        assert Path(f'{board}-journal').stat().st_size
+    elif kind == 'empty-wal':
+        Path(f'{board}-wal').touch()
+    paths = (Path(str(board) + suffix) for suffix in ('', '-wal', '-shm', '-journal'))
+    return tuple(p for p in paths if p.exists())
+
+
+@pytest.mark.parametrize('kind', _FAMILIES)
+def test_backup_name_declared_at_admission_is_the_apply_image(tmp_path, monkeypatch, kind):
+    """Owner ruling item 2 = A: admission asks the engine for the recovered image's digest."""
+    family = damaged_family(tmp_path / 'kanban.db', kind)
+    before = tuple(snap(p) for p in family)
+    declared, hashed = [], []
+    original = View.store_digest
+
+    def digest(view, rel):
+        declared.append(original(view, rel))
+        return declared[-1]
+
+    def fail(*args):
+        raise sqlite3.OperationalError('reindex failed')
+
+    real = board_open.backup_corrupt
+
+    def backup(member, plan):
+        hashed.append(hashlib.sha256(member.home.writable(member.key).read_bytes()).hexdigest())
+        return real(member, plan)
+
+    monkeypatch.setattr(View, 'store_digest', digest)
+    monkeypatch.setattr(board_open, 'repair_indexes', fail)
+    monkeypatch.setattr(board_open, 'backup_corrupt', backup)
+    for _ in range(2):
+        assert len(migrate(tmp_path, '1.0.2')[1]) == 1
+        assert tuple(snap(p) for p in family) == before
+        backup_file, *companions = sorted(tmp_path.glob('kanban.db.corrupt.*'))
+        # v2026.8.13 kanban_db.py:2005-2016 copies the entries the failed open left beside the board; SQLite
+        # neither uses nor removes an empty -wal beside a board in rollback mode.
+        assert [p.name for p in companions] == [f'{backup_file.name}-wal'] * (kind == 'empty-wal')
+        image = hashlib.sha256(backup_file.read_bytes()).hexdigest()
+        assert backup_file.name == f'kanban.db.corrupt.{image[:16]}.bak'
+        assert declared and set(declared) == set(hashed) == {image}
+    recovered = kind in ('wal', 'wal-without-shm', 'wal-and-journal')
+    assert (image != hashlib.sha256(before[0][0]).hexdigest()) is recovered
+
+
+@pytest.mark.parametrize('kind', _FAMILIES)
+def test_backup_under_an_undeclared_name_is_not_written(tmp_path, monkeypatch, kind):
+    """If admission and apply disagree on the image, no backup is written or claimed (K12).
+
+    The index repair goes on without one, as the release does ("<backup failed>",
+    v2026.8.13:hermes_cli/kanban_db.py:2160-2186).
+    """
+    board = tmp_path / 'kanban.db'
+    damaged_family(board, kind)
+    monkeypatch.setattr(View, 'store_digest', lambda view, rel: '0' * 64)
+    (owed,) = migrate(tmp_path, '1.0.2')[1]
+    assert owed.message.startswith('K12: kanban.db: ') and 'none was written' in owed.message
+    assert not list(tmp_path.glob('kanban.db.corrupt.*'))
+    with closing(sqlite3.connect(board)) as db:
+        assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+
+
+def test_prune_with_a_recovered_family_goes_through_declared_destinations(tmp_path, monkeypatch):
+    family = damaged_family(tmp_path / 'kanban.db', 'wal')
+    before = tuple(snap(p) for p in family)
+    old = [tmp_path / f'kanban.db.corrupt.{i:016x}.bak' for i in range(11)]
+    for i, path in enumerate(old):
+        path.write_bytes(b'old')
+        stamp = (1_600_000_000 + i) * 1_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+    Path(f'{old[0]}-wal').write_bytes(b'companion')
+
+    def fail(*args):
+        raise sqlite3.OperationalError('reindex failed')
+
+    monkeypatch.setattr(board_open, 'repair_indexes', fail)
+    assert len(migrate(tmp_path, '1.0.2')[1]) == 1
+    assert tuple(snap(p) for p in family) == before
+    kept = {p.name for p in tmp_path.glob('kanban.db.corrupt.*')}
+    assert {p.name for p in old[2:]} < kept and len(kept) == 10
+
+
 @pytest.mark.parametrize('failed_suffix', ['', '-wal'])
 def test_diagnostic_copy_failure_main_aborts_sidecars_are_best_effort(tmp_path, monkeypatch, failed_suffix):
     class CopyView:
@@ -207,6 +307,17 @@ def test_diagnostic_copy_failure_main_aborts_sidecars_are_best_effort(tmp_path, 
 
         is_file = exists
 
+        def info(self, key):
+            return SimpleNamespace(kind='file', size=1, mode=None)
+
+        def store_digest(self, key):
+            return hashlib.sha256((tmp_path / key).read_bytes()).hexdigest()
+
+        def read_bytes(self, key):
+            if key == 'kanban.db' + failed_suffix:
+                raise OSError('copy2 failed')
+            return (tmp_path / key).read_bytes()
+
         def glob(self, key):
             return ()
 
@@ -215,8 +326,8 @@ def test_diagnostic_copy_failure_main_aborts_sidecars_are_best_effort(tmp_path, 
             path.touch()
             return path
 
-        def discard(self, key):
-            (tmp_path / key).unlink()
+        def savepoint(self, key):
+            return (tmp_path / key).unlink
 
     from hermes_upgrade.passes import board_open_memory as memory
 
@@ -230,7 +341,8 @@ def test_diagnostic_copy_failure_main_aborts_sidecars_are_best_effort(tmp_path, 
     monkeypatch.setattr(memory, 'copyfileobj', fail)
     for suffix in ('', '-wal', '-shm'):
         (tmp_path / f'kanban.db{suffix}').write_bytes(suffix.encode())
-    backup_corrupt(Member(CopyView(), 'kanban.db'))
+    member = Member(CopyView(), 'kanban.db')
+    backup_corrupt(member, memory.plan_backup(member.home, member.key))
     assert sorted(p.name.rsplit('.bak', 1)[1] for p in tmp_path.glob('*.bak*')) == (
         [] if failed_suffix == '' else ['', '-shm']
     )
@@ -244,6 +356,22 @@ def test_known_difference_backup_copy2_mtime_not_preserved(tmp_path):
     assert migrate(tmp_path, '1.0.2') == (False, ())
     (backup,) = tmp_path.glob('kanban.db.corrupt.*.bak')
     assert backup.stat().st_mtime_ns != 1_600_000_000_000_000_000
+
+
+def test_prune_removes_oldest_backups_through_declared_destinations(tmp_path):
+    board = tmp_path / 'kanban.db'
+    broken(board)
+    old = [tmp_path / f'kanban.db.corrupt.{i:016x}.bak' for i in range(11)]
+    for i, path in enumerate(old):
+        path.write_bytes(b'old')
+        stamp = (1_600_000_000 + i) * 1_000_000_000
+        os.utime(path, ns=(stamp, stamp))
+    Path(f'{old[0]}-wal').write_bytes(b'companion')
+    Path(f'{old[1]}-shm').write_bytes(b'companion')
+    assert migrate(tmp_path, '1.0.2') == (False, ())
+    kept = {p.name for p in tmp_path.glob('kanban.db.corrupt.*')}
+    assert {p.name for p in old[2:]} < kept and len(kept) == 10
+    assert all(p.read_bytes() == b'old' for p in old[2:])
 
 
 @pytest.mark.parametrize('target', ['0.20.1', '1.0.2'])

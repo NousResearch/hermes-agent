@@ -7,7 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing, contextmanager, redirect_stdout
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import pytest
@@ -15,11 +15,16 @@ from harness import stage
 from toy_cli import TOY, chain
 
 from hermes_upgrade import cli, migrations
-from hermes_upgrade.engine.api import CommitAccessError, External
+from hermes_upgrade.engine.api import CommitAccessError, External, Migration, Notice, Owed, Step
 from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.engine.lock import installation_lock
 from hermes_upgrade.engine.staging import Overlay
+from hermes_upgrade.passes.api import Coverage
 from hermes_upgrade.preflight import capabilities, space
+
+# Engine item H1: the engine tags every notice row with its notice id, and the report then keeps
+# one row per home and id for the invocation. Without it nothing identifies a row.
+ENGINE_NOTICE_IDS = 'id' in {field.name for field in fields(Owed)}
 
 
 @pytest.fixture
@@ -125,6 +130,116 @@ def test_upgrade(invoke, root):
     result = invoke('rollback', '--json')
     assert result['outcome'] == 'rolled-back' and result['backup_locations'] == locations
     assert tree(root, data_only=True) == original
+
+
+@pytest.mark.parametrize('relative', ['state.db', 'profiles/work/state.db'])
+@pytest.mark.parametrize('force', [False, True])
+def test_ambiguous_state_stamp_refusal(invoke, root, capsys, relative, force):
+    store = root / relative
+    # v2026.8.3 hermes_state_common.py:155: there is no singleton constraint.
+    with closing(sqlite3.connect(store, autocommit=True)) as db:
+        db.executescript('CREATE TABLE schema_version(version INTEGER NOT NULL);'
+                         'INSERT INTO schema_version VALUES (33), (35);')
+    message = 'Disagreeing version stamps; store held.'
+    assert cli.main(['plan', '--home', str(root), '--to', '0.20.2'], coverage=TOY.coverage) == 3
+    out = capsys.readouterr().out
+    assert message in out and str(store) in out
+    plan = invoke('plan', '--json', code=3)
+    assert not plan['allowed'] and not plan['migrations']
+    assert any(p['code'] == 'ambiguous-stamp' and p['message'] == message
+               and str(store) in p['paths'] for p in plan['problems'])
+    args = ['--force-older-data'] if force else []
+    refusal = invoke('run', *args, code=3)
+    assert message in refusal and str(store) in refusal
+    assert (root / 'counter').read_bytes() == b'0'
+    assert not (root / '.upgrade').exists()
+
+
+def test_ambiguous_stamp_is_recognized_without_a_release_floor(invoke, root):
+    for config in root.rglob('config.yaml'):
+        config.unlink()
+    with closing(sqlite3.connect(root / 'state.db', autocommit=True)) as db:
+        db.executescript('CREATE TABLE schema_version(version INTEGER NOT NULL);'
+                         'INSERT INTO schema_version VALUES (33), (35);')
+    plan = invoke('plan', '--json', code=3)
+    assert plan['no_evidence'] and not plan['allowed']
+    assert {problem['code'] for problem in plan['problems']} >= {'ambiguous-stamp', 'no-evidence'}
+
+
+def test_refusal_precedes_session_even_with_complete_state_writer(root, capsys, monkeypatch):
+    with closing(sqlite3.connect(root / 'state.db', autocommit=True)) as db:
+        db.executescript('CREATE TABLE schema_version(version integer);'
+                         'INSERT INTO schema_version VALUES (25), (36);')
+    before = tree(root)
+    calls = []
+
+    def needed(ctx):
+        calls.append('needed')
+        return True
+
+    def apply(ctx):
+        ctx.home.store('state.db').execute('UPDATE schema_version SET version=25')
+
+    writer = Step('toy', 'toy', 'each-home', needed, apply, datum='state.db')
+    migration = Migration('0.20.0', '0.20.1', (writer,))
+    monkeypatch.setattr(migrations, 'MIGRATIONS', (migration, *migrations.MIGRATIONS[1:]))
+    args = ['--home', str(root), '--from', '0.20.0', '--to', '0.20.1']
+
+    def coverage():
+        return {'0.20.1': Coverage(('toy',), (), (), ())}
+
+    assert cli.main(['plan', *args], coverage=coverage) == 3
+    assert not calls
+    capsys.readouterr()
+
+    def unexpected_session(*args, **kwargs):
+        pytest.fail('ambiguous data reached session creation')
+
+    monkeypatch.setattr(cli.runner, 'session', unexpected_session)
+    assert cli.main(['plan', *args], coverage=coverage) == 3
+    assert 'Disagreeing version stamps' in capsys.readouterr().out
+    assert cli.main(['run', *args, '--force-older-data', '--assume-stopped'], coverage=coverage) == 3
+    assert 'Disagreeing version stamps' in capsys.readouterr().err
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize('relative', ['state.db', 'profiles/work/state.db'])
+def test_stamped_store_unknown_objects_are_plan_information(invoke, root, relative):
+    store = root / relative
+    with closing(sqlite3.connect(store, autocommit=True)) as db:
+        db.executescript('CREATE TABLE schema_version(version integer);'
+                         'INSERT INTO schema_version VALUES (25); CREATE TABLE local_notes(body);')
+    message = f"unrecognised objects in {store}: 'local_notes'; not used as version evidence"
+    assert message in invoke('plan')
+    plan = invoke('plan', '--json')
+    assert message in plan['information'] and plan['allowed']
+
+
+@pytest.mark.parametrize('relative', ['state.db', 'profiles/work/state.db'])
+@pytest.mark.parametrize(('command', 'force'), [('plan', False), ('run', False), ('run', True)])
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_unstamped_store_unknown_objects_refused(root, capsys, relative, force, command, json_mode):
+    store = root / relative
+    with closing(sqlite3.connect(store, autocommit=True)) as db:
+        db.executescript('CREATE TABLE schema_version(version integer); CREATE TABLE local_notes(body);')
+    args = [command, '--home', str(root), '--to', '0.20.2']
+    if force:
+        args.append('--force-older-data')
+    if json_mode:
+        args.append('--json')
+    before = tree(root)
+    assert cli.main(args, coverage=TOY.coverage) == 3
+    out, err = capsys.readouterr()
+    if json_mode:
+        assert not err
+        result = json.loads(out.splitlines()[-1])
+        assert result['exit_code'] == 3
+        problems = [problem for problem in result['problems'] if problem['code'] == 'unrecognised']
+        assert [p['paths'] for p in problems] == [[str(store)]]
+    else:
+        assert (out + err).count(str(store)) == 1
+    assert (out + err).count('local_notes') == (2 if json_mode and command == 'plan' else 1)
+    assert tree(root) == before
 
 
 def test_json_and_finalize(invoke, root):
@@ -246,6 +361,23 @@ def test_crash(invoke, root, action):
         assert tree(root, data_only=True) == before
     else:
         assert (root / 'counter').read_text() == ('2' if action == 'run' else '1')
+
+
+def test_run_rechecks_stamps_after_recovery(invoke, root):
+    crash(root, HERMES_UPGRADE_CRASH_IN_OP='0')
+    store = root / 'profiles/work/state.db'
+    with closing(sqlite3.connect(store, autocommit=True)) as db:
+        db.executescript('CREATE TABLE schema_version(version integer);'
+                         'INSERT INTO schema_version VALUES (25), (35);')
+    before = store.read_bytes()
+    events = invoke('run', '--json', '--force-older-data', code=3)
+    assert [event['event'] for event in events] == ['recovered', 'error']
+    assert events[0]['outcome'] == 'completed'
+    assert any(p['code'] == 'ambiguous-stamp' and p['paths'] == [str(store)]
+               for p in events[1]['problems'])
+    assert (root / 'counter').read_bytes() == b'1'  # Recovery only; the next pair did not run.
+    assert store.read_bytes() == before
+    assert not invoke('status', '--json')['pending']
 
 
 def test_crash_before_commit(invoke, root):
@@ -372,12 +504,89 @@ def test_non_home_and_no_evidence(invoke, root):
     assert 'no-evidence' in invoke('run', '--force-older-data', home=empty, code=3)
 
 
+def test_explicit_report_ids_do_not_collapse_same_text_or_unidentified_entries():
+    from dataclasses import dataclass
+
+    from hermes_upgrade.engine.api import Owed
+
+    @dataclass(frozen=True, slots=True)
+    class IdentifiedOwed(Owed):
+        id: str | None = None
+
+    first, second = '0.20.0__0.20.1', '0.20.1__0.20.2'
+    old = IdentifiedOwed(first, 'root', 'damaged', 'same', 'C52')
+    other = IdentifiedOwed(first, 'root', 'damaged', 'same', 'C58')
+    profile = IdentifiedOwed(first, 'profile:work', 'damaged', 'same', 'C52')
+    untagged = IdentifiedOwed(second, 'root', 'damaged', 'same')
+    repeated = IdentifiedOwed(second, 'root', 'damaged', 'changed wording', 'C52')
+    assert cli._invocation_owed((old, other, profile, repeated, untagged, untagged)) == (
+        old, other, profile, untagged, untagged,
+    )
+
+
+def test_report_keeps_one_row_per_identified_member():
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True, slots=True)
+    class MemberOwed(Owed):
+        id: str | None = None
+        identity: tuple[str, str, str] | None = None
+
+    first, second = '0.20.0__0.20.1', '0.20.1__0.20.2'
+    rows = [
+        MemberOwed(pair, 'root', '(b)', 'same', id='K10', identity=('K10', 'root', member))
+        for pair in (first, second) for member in ('boards/a.db', 'boards/b.db')
+    ]
+    whole_home = MemberOwed(second, 'root', '(b)', 'same', id='K10')
+    assert cli._invocation_owed((*rows, whole_home, whole_home)) == (*rows[:2], whole_home)
+
+
+def test_repeated_notice_coalesces_across_pairs_only_by_engine_id(root, capsys, monkeypatch):
+    start, *targets = ('0.20.0', '0.20.1', '0.20.2', '0.20.3')
+    message = 'Unresolved path has not been migrated.'
+    notice = Notice('persistent-path', 'each-home', 'damaged', message, applies=lambda home: True)
+    from hermes_upgrade.passes.plan import NOTICES as notice_rows
+
+    row = ('C52', 'counter', targets[0], targets[-1], notice.kind, message)
+    monkeypatch.setitem(notice_rows, notice.id, row)
+    # The same notice fires on each pair while unrelated staged work advances.
+    def apply(ctx):
+        ctx.home.write_text('counter', ctx.target)
+
+    writer = Step('counter', 'counter', 'each-home', lambda ctx: True, apply)
+    pairs = list(zip((start, *targets[:-1]), targets, strict=True))
+    monkeypatch.setattr(migrations, 'MIGRATIONS', tuple(
+        Migration(source, target, (writer,), notices=(notice,)) for source, target in pairs
+    ))
+    def coverage():
+        return {target: Coverage(('counter',), (), (), ()) for target in targets}
+
+    assert cli.main(['run', '--home', str(root), '--to', targets[-1], '--json'], coverage=coverage) == 8
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    finished = next(event for event in events if event['event'] == 'run_finished')
+    # Text never identifies a row: only an id carried by the engine coalesces, first pair kept.
+    kept = pairs[:1] if ENGINE_NOTICE_IDS else pairs
+    expected = [{'migration': f'{source}__{target}', 'home': home, 'kind': 'damaged', 'message': message}
+                for source, target in kept for home in ('root', 'profile:work')]
+
+    def plain(rows):
+        return [{key: row[key] for key in ('migration', 'home', 'kind', 'message')} for row in rows]
+
+    assert plain(finished['owed']) == plain(events[-1]['damaged']) == expected
+    assert {row.get('id') for row in finished['owed']} == {notice.id if ENGINE_NOTICE_IDS else None}
+    journal = [json.loads(line) for line in (root / '.upgrade/journal.jsonl').read_text().splitlines()]
+    intents = [record['data']['owed'] for record in journal if record['type'] == 'COMMIT_INTENT']
+    assert [len(entries) for entries in intents] == [2, 2, 2]
+    assert [entries[0]['migration'] for entries in intents] == [f'{src}__{dst}' for src, dst in pairs]
+
+
 def test_skipped_steps_still_report_notices(invoke, root):
     invoke('run')
     events = invoke('run', '--from', '0.20.0', '--json')
     assert all(e['skipped'] for e in events if e['event'] == 'step_finished')
     owed = next(e['owed'] for e in events if e['event'] == 'run_finished')
-    assert len(owed) == 4 and all(item['kind'] == 'network' for item in owed)
+    # Two pairs and two homes; with engine notice ids the invocation keeps one row per home.
+    assert len(owed) == (2 if ENGINE_NOTICE_IDS else 4) and all(item['kind'] == 'network' for item in owed)
 
 
 def test_corruption(invoke, root):

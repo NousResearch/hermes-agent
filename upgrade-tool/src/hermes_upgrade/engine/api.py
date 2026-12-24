@@ -201,11 +201,21 @@ class HomeView(Protocol):
         """Whether a SQLite store's main file exists. Never stages it."""
         ...
 
-    def store_reader(self, rel: str) -> sqlite3.Connection:
+    def store_digest(self, rel: str) -> str:
+        """SHA-256 (hex) of the main file ``store(rel)`` would expose right after staging.
+
+        Read-only: sidecars are recovered on a private copy by the same statements staging runs,
+        and nothing is staged. Lets a pass name, before it may write, a file derived from that image.
+        """
+        ...
+
+    def store_reader(self, rel: str, *, private: bool = False) -> sqlite3.Connection:
         """A read-only snapshot of the logical family at open. Later writes do not change it.
 
         The engine never opens an original with a connection that can write to it or to its
-        sidecars; it owns closing the connection.
+        sidecars; it owns closing the connection. ``private``: SQLite reads a complete private copy
+        even of a clean original, so an SQLite error never means that the original cannot be read;
+        that is ``engine.home.StoreUnreadableError``.
         """
         ...
 
@@ -354,6 +364,37 @@ class HomeView(Protocol):
         """
         ...
 
+    def staged(self, rel: str) -> bool:
+        """Whether what is at ``rel`` is the transaction's own (staged or created), not an original."""
+        ...
+
+    def own_failure(self, exc: Exception, rel: str) -> bool:
+        """Whether a question about ``rel`` failed with ``exc`` on the tool's side: at an entry that is
+        ``staged``, or in a read grant the question started. A pass that turns a failed look at an
+        original into its member's report lets such an error through, and the pair rolls back."""
+        ...
+
+    def store_remnants(self, rel: str) -> tuple[str, ...]:
+        """The companion suffixes (``-journal``, ``-wal``) SQLite unlinks without reading them when it
+        opens this store, because its main is absent or empty. Read-only."""
+        ...
+
+    def store_journal_idle(self, rel: str) -> bool:
+        """Whether SQLite, on opening this store, leaves its regular ``-journal`` alone: it is empty or
+        finished. A WAL-mode store then never uses it. Read-only."""
+        ...
+
+    def companion_removable(self, rel: str, suffix: str) -> bool:
+        """Whether this account is proved able to unlink that companion of the store: a regular file
+        in a directory that allows it, a repair of the directory staged earlier included. Read-only."""
+        ...
+
+    def may_chmod(self, rel: str) -> bool:
+        """Whether the commit could change this entry's mode (its owner or root, a writable
+        filesystem). For a release's best-effort chmod: ask first and leave a refused one out, because
+        a staged mode change that cannot be made refuses the release pair. Read-only."""
+        ...
+
     def user_access(self, rel: str, sid: str) -> bool | None:
         """Windows: whether the entry's DACL holds one ACCESS_ALLOWED ACE for ``sid`` covering
         FILE_ALL_ACCESS, inheritable to files and subdirectories on a directory (OI|CI), and not
@@ -374,6 +415,16 @@ class HomeView(Protocol):
         """The real absolute path this entry has (or would have) in the installation, symlinks resolved.
 
         Never a staging path. For comparing with absolute paths recorded in the data; never for I/O.
+        """
+        ...
+
+    def savepoint(self, rel: str) -> Callable[[], None]:
+        """Remember the edit staged for the file ``rel`` (none, a CREATE, a REPLACE, a removal, a
+        pending mode; bytes and mode of its stage). The returned call puts exactly that back.
+
+        For a best-effort write that failed: ``discard`` would also drop what an earlier pass
+        staged. Between the two only ``rel`` may be edited. A state that cannot be put back raises
+        ``UpgradeError``, which refuses the release pair. Not for a store that is open for writing.
         """
         ...
 

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 from hermes_upgrade.engine.api import StepContext
 from hermes_upgrade.passes.api import Binding, Member
-from hermes_upgrade.passes.install_identity_memory import PATH, Memory
+from hermes_upgrade.passes.install_identity_memory import LOCK, PATH, Memory
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.routines.install_create_id import VARIANTS as CREATE
 from hermes_upgrade.routines.install_publish_identity import VARIANTS as PUBLISH
@@ -31,4 +31,9 @@ def _members(ctx: StepContext) -> Iterator[Member]:
     yield Member(ctx.root, PATH)
 
 
-BINDING = Binding(open_work, members=_members)
+# Original: the publication lock file, which the release creates beside the identity from 0.21.0.
+def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
+    yield Member(member.home, LOCK)
+
+
+BINDING = Binding(open_work, members=_members, writes=_writes)

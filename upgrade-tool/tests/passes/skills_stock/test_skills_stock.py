@@ -377,7 +377,7 @@ def test_later(tmp_path, lineage):
             assert {p: snapshot(p) for p in root.rglob(".bundled_manifest")} == before
 
 
-def test_failed_staging_discards_partial_output():
+def test_failed_staging_undoes_partial_output():
     home = Mock(spec=api.HomeView)
     home.chmod.side_effect = PermissionError
     ctx = Mock(spec=api.StepContext)
@@ -385,7 +385,8 @@ def test_failed_staging_discards_partial_output():
         "1.0.2", home, KEY, Memory(0o640, changed=True), ctx, replace(Machine.current(), platform=POSIX)
     )
     save({}, state, False)
-    home.discard.assert_called_once_with(KEY)
+    home.savepoint.assert_called_once_with(KEY)
+    home.savepoint.return_value.assert_called_once_with()
     assert state.held and KEY in ctx.owe.call_args.args[1]
 
 

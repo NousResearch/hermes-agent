@@ -13,7 +13,16 @@ import yaml
 from hermes_upgrade.detect import shapes as s
 from hermes_upgrade.detect.catalog import unrecognised
 from hermes_upgrade.detect.files import file_shape, files
-from hermes_upgrade.detect.stores import AUTHORITY, CORE, LADDERS, POLICY, TRANSCRIPT, AmbiguousStamp, Schema
+from hermes_upgrade.detect.stores import (
+    AUTHORITY,
+    CORE,
+    LADDERS,
+    POLICY,
+    TRANSCRIPT,
+    AmbiguousStamp,
+    BadStamp,
+    Schema,
+)
 from hermes_upgrade.engine.api import HomeView, Marker, StoreFamilyError
 from hermes_upgrade.engine.home import SIDECARS, View, family_members, reader, regular_member
 
@@ -34,6 +43,7 @@ class Scan(View):
 
 
 def _store(home: HomeView, path: str, kind: str) -> dict[str, s.Shape]:
+    """Date a store without treating foreign objects as release witnesses."""
     def inspect(db: sqlite3.Connection) -> dict[str, s.Shape]:
         schema = Schema(db)
         hosted = kind in (s.STATE, s.SHARED)
@@ -41,12 +51,37 @@ def _store(home: HomeView, path: str, kind: str) -> dict[str, s.Shape]:
             shape = schema.main(kind) if hosted else schema.ordinary(kind)
         except AmbiguousStamp:
             shape = s.Shape(status="ambiguous-stamp")
-        rows = dict(schema.hosted(path)) if hosted else {}
-        if any(row.status == "ambiguous-stamp" for row in rows.values()):
-            shape = s.Shape(status="ambiguous-stamp")
-        elif shape.status != "ambiguous-stamp" and any(row.status == "newer" for row in rows.values()):
-            shape = s.Shape(status="newer")
-        return {path: replace(shape, unrecognised_objects=unrecognised(kind, schema.sql)), **rows}
+        except BadStamp:
+            shape = s.Shape()
+        extras = unrecognised(kind, schema.sql)
+        rows = {}
+        if kind == s.STATE:
+            rows.update(schema.ancillary_stamps(path))
+        if hosted:
+            # Keep rows already established if a later independent hosted probe fails.
+            with suppress(*_BAD):
+                rows.update(schema.hosted(path, check_missing=bool(extras)))
+        if shape.status not in ('older', 'newer', 'ambiguous-stamp'):
+            statuses = {row.status for row in rows.values()}
+            if 'newer' in statuses:
+                shape = s.Shape(status='newer')
+            elif 'ambiguous-stamp' in statuses:
+                shape = s.Shape(status='ambiguous-stamp')
+        # A feature-only state file has no core session stamp.
+        requires_stamp = kind in (s.METRICS, s.VERIFY) or (
+            kind == s.STATE and (schema.has('sessions messages') or 'schema_version' in schema.sql)
+        )
+        if extras and requires_stamp and shape.status not in ('older', 'newer', 'ambiguous-stamp'):
+            with suppress(*_BAD):
+                stamp = schema.main_stamp(kind)
+                if stamp is None:
+                    shape = s.Shape(status='unrecognised')
+                elif (level := schema.stamp_level(kind, stamp)) and not shape.proves(level):
+                    shape = s.dated(level, (*shape.milestones, level))
+        for key, row in rows.items():
+            if row.status == 'unrecognised':
+                rows[key] = replace(row, unrecognised_objects=extras)
+        return {path: replace(shape, unrecognised_objects=extras), **rows}
 
     if kind == s.BOARD:
         _board_entries(home, path)
@@ -98,8 +133,8 @@ def _stores(home: HomeView, custom: str | None) -> Iterator[tuple[str, str]]:
             p = p.relative_to(home.location())
         if not p.is_absolute() and ".." not in p.parts and str(p) not in LADDERS and str(p) != s.STATE:
             yield str(p), s.MEMORY
+    yield s.SHARED, s.SHARED
     if home.is_root:
-        yield s.SHARED, s.SHARED
         yield s.BOARD, s.BOARD
         with suppress(*_BAD):
             for path in home.glob("kanban/boards/*/kanban.db"):

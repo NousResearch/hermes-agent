@@ -165,9 +165,10 @@ def test_a_store_with_its_own_refusal_is_reported_once(tmp_path, side, name, tar
     healthy = root / 'profiles/healthy' / key
     healthy.parent.mkdir(parents=True)
     with closing(sqlite3.connect(healthy)) as db, db:
-        db.execute('CREATE TABLE unrelated(n)')
+        # An unstamped metrics ledger with objects no release writes is held at detection.
+        db.execute('CREATE TABLE telemetry_state(key TEXT PRIMARY KEY,value TEXT)'
+                   if name.startswith('metrics-') else 'CREATE TABLE unrelated(n)')
         if name == 'metrics-latch':
-            db.execute('CREATE TABLE telemetry_state(key TEXT PRIMARY KEY,value TEXT)')
             db.execute('INSERT INTO telemetry_state VALUES (?,?)',
                        ('daily_once:hermes.desktop.feature_use:{"area":"projects"}', '9999-12-31'))
     original = healthy.read_bytes()

@@ -186,6 +186,7 @@ def _detect(inst: Installation, args: argparse.Namespace, directory: Path) -> De
 
 
 def _findings(inst: Installation, evidence: Detection, force: bool) -> list[Problem]:
+    """Report refusals with datum paths; force lifts only the supported-floor check."""
     roots = {h.id: h.path for h in inst.homes}
     problems = []
     for code, keys, message, override in (
@@ -201,6 +202,28 @@ def _findings(inst: Installation, evidence: Detection, force: bool) -> list[Prob
         if keys:
             paths = tuple(str(roots[home] / path) for home, path in keys)
             problems.append(Problem(code, message, paths, override))
+    ambiguous_paths = tuple(dict.fromkeys(
+        str(roots[home] / path.partition('#')[0]) for home, path in evidence.ambiguous_stamps
+    ))
+    if ambiguous_paths:
+        diagnostic = next(d.diagnostic for d in evidence.data if d.key in evidence.ambiguous_stamps)
+        assert diagnostic is not None
+        problems.append(Problem('ambiguous-stamp', diagnostic, ambiguous_paths))
+    unusable = tuple(dict.fromkeys(
+        str(roots[home] / path.partition('#')[0]) for home, path in evidence.unusable_stamp_structures
+    ))
+    if unusable:
+        problems.append(Problem('unusable-stamp-structure', 'Unusable transcript stamp table; store held.',
+                                unusable))
+    held_paths = {}
+    for datum in evidence.data:
+        if datum.key in evidence.unrecognised:
+            path = roots[datum.home] / datum.path.partition('#')[0]
+            held_paths.setdefault(path, set()).update(datum.unrecognised_objects)
+    for path, objects in held_paths.items():
+        names = ', '.join(map(repr, sorted(objects)))
+        message = f'Unstamped store with unrecognised objects ({names}); store held.'
+        problems.append(Problem('unrecognised', message, (str(path),)))
     if evidence.no_evidence:
         problems.append(
             Problem('no-evidence', 'No evidence of a supported Hermes release.', (str(inst.root),))
@@ -286,11 +309,15 @@ def _show_plan(
     inst: Installation, evidence: Detection, items: list[Planned], problems: list[Problem], machine: bool
 ) -> None:
     start = items[0].source if items else evidence.target
+    if _held_stores(evidence):
+        # Do not advertise a no-op when planning stopped before evaluating predicates.
+        start = evidence.start
     if machine:
         print(
             json.dumps(
                 {
                     **asdict(evidence),
+                    **({'exit_code': int(Exit.REFUSED)} if _held_stores(evidence) else {}),
                     'root': str(inst.root),
                     'homes': [h.id for h in inst.homes],
                     'start': start,
@@ -324,6 +351,8 @@ def _show_plan(
             _print(f'    External {entry.id}: {entry.description}')
             for i, location in enumerate(entry.locations):
                 _print(f'      {"write" if i == 0 else "read only"}: {location}')
+    for message in evidence.information:
+        _print(message)
     for p in problems:
         _print(_problem(p))
     if not problems:
@@ -348,17 +377,20 @@ def _upgrade(
 ) -> Exit:
     inst = session.installation
     findings = _findings(inst, evidence, args.force_older_data)
-    if findings and args.command == 'run':
+    if (findings and args.command == 'run') or _held_stores(evidence):
         # Do not evaluate conversion predicates on unsupported input. Still collect all refusals.
         chain, items = migrations.between(evidence.start, evidence.target), []
     else:
         chain, items = _plan(session, evidence, args.source, coverage)
+    external_files = () if _held_stores(evidence) else (
+        entry for migration in chain for entry in session.externals(migration)
+    )
     problems = preflight.check_all(
         inst,
         required_capabilities=preflight.required_capabilities(chain),
         assume_stopped=args.assume_stopped,
         probe_dir=session.probe_dir,
-        external_files=(entry for migration in chain for entry in session.externals(migration)),
+        external_files=external_files,
     )
     problems.extend(findings)
     if args.command == 'run' and problems:
@@ -373,7 +405,7 @@ def _upgrade(
             break
     if args.command == 'plan':
         _show_plan(inst, evidence, items, problems, args.json)
-        return Exit.OK
+        return Exit.REFUSED if _held_stores(evidence) else Exit.OK
     if problems:
         raise Failure(Exit.INCOMPLETE, 'Incomplete implementation', *problems)
     if not writable:
@@ -392,7 +424,7 @@ def _upgrade(
         reporter.run_finished(0, 0, ())
         owed = ()
     status = session.status()
-    entries = _sections((*recovered, *notices, *owed))
+    entries = _sections(_invocation_owed((*recovered, *notices, *owed)))
     code = _completion(entries)
     backups = str(inst.root / '.upgrade') if status.committed else None
     if args.json:
@@ -424,10 +456,40 @@ def _upgrade(
 type Sections = dict[str, list[dict[str, str]]]
 
 
+def _owed_id(entry: Owed) -> str | None:
+    """Bridge to H1 without guessing IDs in older engines or legacy records."""
+    return getattr(entry, 'id', None)
+
+
+def _owed_member(entry: Owed) -> str | None:
+    """The member key of an engine notice identity (notice id, home, member), when one is carried."""
+    identity = getattr(entry, 'identity', None)
+    return identity[2] if identity else None
+
+
+def _invocation_owed(owed: Sequence[Owed]) -> tuple[Owed, ...]:
+    """Coalesce only explicit identities, leaving unidentified rows in original order.
+
+    One row per home and id for the whole invocation, the first pair's; rows the engine
+    identifies by member stay one per member.
+    """
+    seen: set[tuple[str, str, str | None]] = set()
+    result = []
+    for entry in owed:
+        id = _owed_id(entry)
+        if id is not None:
+            key = entry.home, id, _owed_member(entry)
+            if key in seen:
+                continue
+            seen.add(key)
+        result.append(entry)
+    return tuple(result)
+
+
 def _sections(owed: Sequence[Owed]) -> Sections:
     sections: Sections = {'notices': [], 'damaged': [], 'held': []}
     groups = {}
-    for entry in dict.fromkeys(owed):
+    for entry in owed:
         groups.setdefault((entry.migration, entry.home), []).append(entry)
     for group in groups.values():
         for entry in group:
@@ -491,7 +553,7 @@ class _Report:
             self.renderer.migration_failed(index, total, error)
 
     def run_finished(self, completed: int, total: int, owed: Sequence[Owed]) -> None:
-        combined = tuple(dict.fromkeys((*self.notices, *owed)))
+        combined = _invocation_owed((*self.notices, *owed))
         self.renderer.run_finished(completed, total, combined if self.machine else ())
         if not self.machine:
             _show_sections(_sections(combined))
@@ -604,8 +666,14 @@ def _require_stopped(session: runner.Session, args: argparse.Namespace, action: 
         raise Failure(Exit.REFUSED, f'Stop Hermes before {action}', *problems)
 
 
+def _held_stores(evidence: Detection) -> bool:
+    return bool(evidence.ambiguous_stamps or evidence.unrecognised or evidence.unusable_stamp_structures)
+
+
 def _recognized(evidence: Detection) -> bool:
-    return not evidence.no_evidence or bool(evidence.below_floor or evidence.too_new)
+    return not evidence.no_evidence or _held_stores(evidence) or bool(
+        evidence.below_floor or evidence.too_new
+    )
 
 
 def _needs_writer(
@@ -621,6 +689,8 @@ def _needs_writer(
     if not _recognized(evidence):
         return False
     if args.command == 'run':
+        if _held_stores(evidence):
+            return False
         reports = coverage()
         return not any(
             reports[m.target].missing_passes for m in migrations.between(evidence.start, evidence.target)
@@ -686,6 +756,16 @@ def _dispatch(args: argparse.Namespace, coverage: CoverageSource) -> Exit:
         raise Failure(Exit.USAGE, str(exc)) from exc
     inst = _installation(args.home)
     directory = _outside(inst, args.tmp_dir)
+    if args.command in ('plan', 'run') and not (inst.root / '.upgrade/journal.jsonl').exists():
+        evidence = _detect(inst, args, directory)
+        if _held_stores(evidence):
+            # With no journal, a refusal needs neither a session nor a writer. Preserve the
+            # locked path when there may be pending recovery or a corrupt journal to diagnose.
+            problems = _findings(inst, evidence, args.force_older_data)
+            if args.command == 'plan':
+                _show_plan(inst, evidence, [], problems, args.json)
+                return Exit.REFUSED
+            raise Failure(Exit.REFUSED, 'Preflight refused', *problems)
     writable = _needs_writer(inst, args, directory, coverage)
     with runner.session(inst, create=writable, probe_dir=directory) as session:
         return _locked(session, args, coverage, writable)

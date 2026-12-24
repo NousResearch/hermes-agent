@@ -30,9 +30,11 @@ CASES = [
 def seed(path, name):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute('CREATE TABLE unrelated(n INTEGER)')
-        if name == 'metrics-latch':
+        if name.startswith('metrics-'):  # objects no release writes hold an unstamped ledger at detection
             db.execute('CREATE TABLE telemetry_state(key TEXT PRIMARY KEY,value TEXT)')
+        else:
+            db.execute('CREATE TABLE unrelated(n INTEGER)')
+        if name == 'metrics-latch':
             db.execute('INSERT INTO telemetry_state VALUES (?,?)',
                        ('daily_once:hermes.desktop.feature_use:{"area":"projects"}', '9999-12-31'))
 
@@ -58,6 +60,8 @@ def test_damaged_store_does_not_block_healthy_profile(tmp_path, name, target, ke
     else:
         seed(bad, name)
         with closing(sqlite3.connect(bad)) as db, db:
+            if name.startswith('metrics-'):  # stamped: extra objects do not hold it at detection
+                db.execute("INSERT INTO telemetry_state VALUES ('schema_version', '1')")
             db.execute('CREATE TABLE broken(a INTEGER, b INTEGER)')
             db.execute('INSERT INTO broken VALUES (1, 2)')
             db.execute('CREATE INDEX broken_index ON broken(a)')
@@ -146,7 +150,8 @@ def wal_family(path, name):
     with closing(sqlite3.connect(path, autocommit=True)) as db:
         assert db.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
         db.execute('PRAGMA wal_autocheckpoint=0')
-        db.execute('INSERT INTO unrelated VALUES (1)')
+        db.execute('INSERT INTO telemetry_state VALUES (1, 1)' if name.startswith('metrics-') else
+                   'INSERT INTO unrelated VALUES (1)')
         main, wal = path.read_bytes(), Path(f'{path}-wal').read_bytes()
     path.write_bytes(main)
     Path(f'{path}-wal').write_bytes(wal)
@@ -177,7 +182,9 @@ def test_readonly_wal_companion_keeps_family(tmp_path, name, target, key, suffix
         ]
         assert [physical(p) for p in family] == before
         with closing(sqlite3.connect(f'file:{bad}?mode=ro', uri=True)) as db:
-            assert db.execute('SELECT n FROM unrelated').fetchall() == [(1,)]
+            row = "SELECT value FROM telemetry_state WHERE key='1'" if name.startswith('metrics-') else (
+                'SELECT n FROM unrelated')
+            assert [int(value) for value, in db.execute(row)] == [1]
         assert good.read_bytes() != original_good
     finally:
         companion.chmod(0o644)
@@ -268,8 +275,10 @@ def test_only_companions_the_opener_uses_decide(tmp_path, name, target, key, cas
     try:
         owed = execute(tmp_path, name, target)
         if refused:
+            # A reader ignores an empty journal; only the write that follows pending work needs it.
+            what = 'opening for write' if case == 'rollback-empty-journal-000' else 'opening'
             assert [(o.kind, o.message) for o in owed] == [
-                ('damaged', f'other-store-open: {key}: stored permissions prevent opening.'),
+                ('damaged', f'other-store-open: {key}: stored permissions prevent {what}.'),
             ]
             assert {p: entry(p) for p in family} == before
         else:

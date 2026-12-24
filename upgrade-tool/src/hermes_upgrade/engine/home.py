@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import mkdtemp
@@ -25,10 +25,11 @@ from hermes_upgrade.engine.api import (
     StoreFamilyError,
     StoreLineage,
     UpgradeError,
+    VerificationError,
 )
 from hermes_upgrade.engine.probes import outside
 from hermes_upgrade.engine.stores import supported
-from hermes_upgrade.lib.fsx import copy_file, private_directory, remove_tree
+from hermes_upgrade.lib.fsx import copy_file, private_directory, remove_tree, sha256_file
 
 if TYPE_CHECKING:
     from hermes_upgrade.engine.staging import Overlay
@@ -47,6 +48,51 @@ class LinkedStoreError(UpgradeError, sqlite3.OperationalError):
     also an OperationalError: a pass that only gathers evidence treats it as an unreadable store.
     Where nothing handles it, the pair is refused before COMMIT_INTENT.
     """
+
+
+class StoreUnreadableError(OSError):
+    """An original SQLite family that could not be looked at or read (``original_read``).
+
+    The type is given where the original is read. A failure of the tool's own copy of it keeps the type
+    it has, whatever error code SQLite reports there.
+    """
+
+
+class StoreDeniedError(StoreUnreadableError, PermissionError):
+    """``StoreUnreadableError`` for callers that tell a refused read from other errors."""
+
+
+class StoreVanishedError(StoreUnreadableError, FileNotFoundError):
+    """``StoreUnreadableError`` for callers that tell a missing file from other errors."""
+
+
+# Failures of the tool's own process, whatever file they surface on.
+_RESOURCES = frozenset({errno.ENOSPC, errno.EDQUOT, errno.EMFILE, errno.ENFILE, errno.ENOMEM, errno.EROFS})
+
+
+@contextmanager
+def original_read(*paths: Path) -> Iterator[None]:
+    """Raise ``StoreUnreadableError`` for an I/O error of this block, which only reads an original.
+
+    ``paths``: the block also writes the tool's copy; only an error that names one of these originals
+    counts (``copy_file`` names the file it could not read).
+    """
+    try:
+        yield
+    except StoreUnreadableError:
+        raise
+    except OSError as exc:
+        named = isinstance(exc.filename, str | bytes) and Path(os.fsdecode(exc.filename)) in paths
+        if exc.errno in _RESOURCES or (paths and not named):
+            raise
+        raise _unreadable(exc) from exc
+
+
+def _unreadable(exc: OSError) -> StoreUnreadableError:
+    kind = (StoreDeniedError if isinstance(exc, PermissionError) else
+            StoreVanishedError if isinstance(exc, FileNotFoundError) else StoreUnreadableError)
+    return (kind(*exc.args) if exc.errno is None else
+            kind(exc.errno, exc.strerror, exc.filename, getattr(exc, 'winerror', None)))
 
 
 def reserved(name: str) -> bool:
@@ -146,22 +192,31 @@ def sidecar_size(path: Path) -> int | None:
     return path.stat().st_size
 
 
-def _wal_present(wal: Path) -> bool:
-    """Whether SQLite's VFS reports a ``-wal`` (``unixAccess``): a nonempty file or any other type.
+def _present(entry: Path) -> bool:
+    """Whether SQLite's VFS reports a companion (``unixAccess``): a nonempty file or any other type.
 
     It follows a link there, so one to an empty or missing file, or a loop, is absent.
     """
     try:
-        linked = stat.S_ISLNK(wal.lstat().st_mode)
+        linked = stat.S_ISLNK(entry.lstat().st_mode)
     except FileNotFoundError:
         return False
     try:
-        st = wal.stat()
+        st = entry.stat()
     except OSError:
         if linked:
             return False
         raise  # Only a missing entry is absent; access and I/O errors are not.
     return not stat.S_ISREG(st.st_mode) or st.st_size > 0
+
+
+def _vacant(main: Path) -> bool:
+    """No database yet: SQLite creates one at an absent main and in an empty file alike."""
+    try:
+        st = main.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    return stat.S_ISREG(st.st_mode) and st.st_size == 0
 
 
 def wal_mode(main: Path, wal: Path) -> bool:
@@ -171,10 +226,11 @@ def wal_mode(main: Path, wal: Path) -> bool:
     ``-wal`` exists that its VFS reports as present; the unix VFS reports a zero-length file as
     absent (``unixAccess``), so an empty ``-wal`` beside a rollback-header main is never opened.
     Companions of a rollback-mode store are neither copied nor removed: SQLite leaves them in
-    place, and a mode-000 leftover does not stop the opener either.
+    place, and a mode-000 leftover does not stop the opener either. Beside an absent or empty main a
+    nonempty ``-wal`` is never opened but unlinked (``remnants``): that store is not in WAL mode.
     """
-    if _wal_present(wal):
-        return True
+    if _present(wal):
+        return not _vacant(main)
     try:
         with main.open('rb') as f:
             return f.read(20)[19:20] == b'\x02'
@@ -199,8 +255,51 @@ def family_wal_mode(main: Path, lookup: Callable[[Path], Path | None]) -> bool:
     """``wal_mode`` of a canonical main as an overlay (``lookup``) shows it and its ``-wal``."""
     physical, wal = lookup(main), lookup(companion(main, '-wal'))
     if physical is None:
-        return wal is not None and _wal_present(wal)
+        return False
     return wal_mode(physical, wal if wal is not None else companion(physical, '-wal'))
+
+
+def remnants(main: Path, lookup: Callable[[Path], Path | None]) -> dict[str, Path]:
+    """The ``-journal`` and ``-wal`` SQLite unlinks, unread, at its first lock of an absent or empty main.
+
+    They belonged to a deleted database (pager.c hasHotJournal, pagerOpenWalIfPresent). Only entries
+    its VFS reports as present count: an empty ``-journal`` is opened by the first write instead, an
+    empty ``-wal`` and any ``-shm`` only by a switch to WAL; otherwise SQLite never touches them. A
+    link or another non-file is returned too: the caller refuses it, it is never removed.
+    """
+    physical = lookup(main)
+    if physical is not None and not _vacant(physical):
+        return {}
+    entries = {suffix: lookup(companion(main, suffix)) for suffix in ('-journal', '-wal')}
+    return {suffix: entry for suffix, entry in entries.items() if entry is not None and _present(entry)}
+
+
+def idle_journal(journal: Path) -> bool:
+    """Whether SQLite looks at a regular ``-journal`` and ignores it: empty, or finished (first byte 0).
+
+    Such a journal is not hot. A WAL-mode store never uses it; a write in rollback mode writes into it.
+    One that cannot be read is not idle: SQLite takes it for hot.
+    """
+    try:
+        st = journal.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        if st.st_size == 0:
+            return True
+        with journal.open('rb', buffering=0) as f:
+            return f.read(1) == b'\0'
+    except PermissionError:
+        return False
+
+
+def used_companions(main: Path, lookup: Callable[[Path], Path | None]) -> tuple[str, ...]:
+    """The suffixes of the companions SQLite opens beside a main, as an overlay (``lookup``) shows them."""
+    unread = remnants(main, lookup)
+    wal = family_wal_mode(main, lookup)
+    journal = lookup(companion(main, '-journal')) if wal else None
+    idle = journal is not None and journal.exists(follow_symlinks=False) and idle_journal(journal)
+    return tuple(suffix for suffix in (SIDECARS if wal else ('-journal',))
+                 if suffix not in unread and not (idle and suffix == '-journal'))
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,7 +358,8 @@ _ADVICE = ('. Close Hermes, then open and close the database once or replace the
 
 def linked_fault(name: StoreName, others: Sequence[StoreName], lookup: Callable[[Path], Path | None],
                  *, store: bool = True,
-                 retained: Callable[[tuple[int, int]], int] = lambda identity: 0) -> str | None:
+                 retained: Callable[[tuple[int, int]], int] = lambda identity: 0,
+                 unobserved: Callable[[Path], bool] = lambda side: False) -> str | None:
     """Why a database with links or several names must be left alone, or ``None``.
 
     The one engine-wide rule (coordinator rulings on GWB-WIN-ALIAS-WAL and GWB-WIN-CROSS-NAME-WAL).
@@ -296,8 +396,9 @@ def linked_fault(name: StoreName, others: Sequence[StoreName], lookup: Callable[
             continue
         seen.add(path)
         for suffix in suffixes:
-            entry = lookup(companion(path, suffix))
-            if entry is not None and (state := _pending(entry, empty=empty)):
+            entry = lookup(side := companion(path, suffix))
+            state = 'cannot be examined' if unobserved(side) else entry and _pending(entry, empty=empty)
+            if state:
                 return (f'the database is reached {how}, and {path.name}{suffix} beside '
                         f'{_place(path, owner, name)} {state}{outcome}')
     if store and not RESOLVES_LINKS and name.identity is not None:
@@ -324,9 +425,8 @@ def regular_member(path: Path, label: str) -> Path | None:
 
 
 def family_members(main: Path, label: str) -> dict[str, Path]:
-    """The members SQLite uses beside a physical main (``wal_mode``), by suffix."""
-    used = SIDECARS if wal_mode(main, companion(main, '-wal')) else ('-journal',)
-    return {suffix: member for suffix in used
+    """The members SQLite uses beside a physical main (``used_companions``), by suffix."""
+    return {suffix: member for suffix in used_companions(main, lambda p: p)
             if (member := regular_member(companion(main, suffix), label + suffix)) is not None}
 
 
@@ -366,20 +466,55 @@ class Confined(sqlite3.Connection):
         super().set_authorizer(chained)
 
 
+def recover_store(main: Path) -> None:
+    """Fold the recovery sidecars beside a private copy into its main file.
+
+    The one recovery both staging (``Overlay.store``) and ``View.store_digest`` run, so the image a
+    step is given and the image admission hashed come from the same statements.
+    """
+    with closing(sqlite3.connect(main, autocommit=True)) as db:
+        db.execute('select count(*) from sqlite_schema').fetchone()
+        if db.execute('pragma wal_checkpoint(TRUNCATE)').fetchone()[0]:
+            raise VerificationError('busy WAL during stage recovery')
+
+
+def recovered_digest(main: Path, sides: dict[str, Path], probe: Path) -> str:
+    """SHA-256 of ``main`` after recovering ``sides`` on a private copy under ``probe``."""
+    directory = Path(mkdtemp(dir=probe, prefix='hermes-upgrade-probe-'))
+    try:
+        if os.name != 'nt':
+            directory.chmod(0o700)
+        copy = directory / 'db'
+        copy_file(main, copy, writable=True)
+        for suffix, side in sides.items():
+            copy_file(side, Path(f'{copy}{suffix}'), writable=True)
+        recover_store(copy)
+        return sha256_file(copy)
+    finally:
+        remove_tree(directory)
+
+
 def reader(path: Path, probe: Path | None, *, installation: Installation | None = None,
            label: str | None = None, members: dict[str, Path] | None = None,
-           snapshot: bool = False) -> sqlite3.Connection:
+           snapshot: bool = False, private: bool = False) -> sqlite3.Connection:
     """Use external scratch for nontransactional probes; clean originals need none.
 
     ``snapshot`` always reads a private copy, so later writes to a staged store are not visible.
+    ``private`` does so for an original, and reads every byte of the members it copies (a reflink alone
+    reads none): once the copy is made, no failure can come from the original.
     """
-    directory = None
+    directory = conn = None
     label = label or path.name
-    if regular_member(path.resolve(), label) is None:
-        raise FileNotFoundError(label)
-    if members is None:
-        members = family_members(path, label)
-    if snapshot or any(member.stat().st_size for suffix, member in members.items() if suffix != '-shm'):
+    with nullcontext() if snapshot else original_read():
+        if regular_member(path.resolve(), label) is None:
+            raise FileNotFoundError(label)
+        if members is None:
+            members = family_members(path, label)
+        recovered = snapshot or any(member.stat().st_size for suffix, member in members.items()
+                                    if suffix != '-shm')
+    if private and not recovered:
+        members = {}  # an empty companion holds nothing to recover: the main is the whole store
+    if recovered or private:
         if installation is not None:
             probe = outside(installation, probe)
         else:
@@ -391,7 +526,7 @@ def reader(path: Path, probe: Path | None, *, installation: Installation | None 
             if os.name != 'nt':
                 directory.chmod(0o700)
             for suffix, src in (('', path), *members.items()):
-                copy_file(src, directory / ('db' + suffix), writable=True)
+                copy_file(src, directory / ('db' + suffix), writable=True, fingerprint=private)
             path = directory / "db"
             with closing(sqlite3.connect(path, autocommit=True)) as recovery:
                 recovery.execute("select count(*) from sqlite_schema").fetchone()
@@ -403,6 +538,9 @@ def reader(path: Path, probe: Path | None, *, installation: Installation | None 
         conn.execute("PRAGMA query_only=ON")
         return conn
     except BaseException:
+        if conn is not None:
+            conn.directory = None
+            conn.close()  # Windows cannot delete a file SQLite still has open
         if directory:
             remove_tree(directory)
         raise
@@ -603,12 +741,14 @@ def _owns(user: int, *owners: int) -> bool:
         return False
 
 
-def _posix_unlinkable(entry: os.stat_result, path: Path, pending: int | None) -> bool:
+def _posix_unlinkable(entry: os.stat_result, path: Path, pending: int | None, *,
+                      repaired: bool = False) -> bool:
     """unlink(2) needs the directory: write and search, the sticky rule; a mapped entry, no mount.
 
     The kernel answers for the effective user (mode, ACL, privilege, read-only filesystem). A mode
     ``pending`` for the directory in this transaction must grant it too; it cannot grant it alone,
-    since the commit deletes before it changes modes.
+    unless the release makes that repair before it opens the store (``repaired``): the commit applies
+    the bits a directory gains ahead of its renames (``Overlay.seal_modes``).
     """
     parent = path.parent
     holder = parent.stat()
@@ -626,7 +766,26 @@ def _posix_unlinkable(entry: os.stat_result, path: Path, pending: int | None) ->
         classes = (6,) if holder.st_uid == user else (0, 3, 6)
         if not any(pending >> bits & 3 == 3 for bits in classes):
             return False
+        if repaired and holder.st_uid == user:
+            return not os.statvfs(parent).f_flag & os.ST_RDONLY
     return os.access(parent, os.W_OK | os.X_OK, effective_ids=os.access in os.supports_effective_ids)
+
+
+def removable(entry: Path, pending: int | None) -> bool:
+    """Whether SQLite is proved able to unlink the original companion ``entry``: only a regular file.
+
+    ``pending``: the mode a repair of its directory staged in this transaction. Reads nothing of the
+    file and needs no access to it.
+    """
+    try:
+        st = entry.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        if os.name == 'nt':
+            return _windows_unlinkable(entry)
+        return _posix_unlinkable(st, entry, pending, repaired=True)
+    except OSError:
+        return False
 
 
 class View:
@@ -832,7 +991,8 @@ class View:
             return None
         name, others, known = group
         return linked_fault(name, others, self.overlay.lookup if self.overlay else lambda p: p,
-                            store=known, retained=self._retained)
+                            store=known, retained=self._retained,
+                            unobserved=self.overlay.unobserved if self.overlay else lambda side: False)
 
     def linked_store_fault(self, rel: str) -> str | None:
         """Why the store ``rel`` must be left alone because of a link or another name (``linked_fault``).
@@ -864,7 +1024,12 @@ class View:
         ``store`` classifies the same entry (``companion``), also for a main linked out of the home.
         """
         main = self._database(rel)
-        return None if main is None else self._entry(companion(main, suffix))
+        if main is None:
+            return None
+        side = companion(main, suffix)
+        if self.overlay is not None and self.overlay.unobserved(side):
+            raise OSError(errno.EIO, 'store companion could not be examined at staging', str(side))
+        return self._entry(side)
 
     def store_directory(self, rel: str) -> EntryInfo | None:
         """The directory that holds the database ``rel`` names, where SQLite creates its companions."""
@@ -882,6 +1047,54 @@ class View:
             self.overlay.grant_read(physical, main, self.home)  # the decision reads the header
         return family_wal_mode(main, self.overlay.lookup)
 
+    def store_remnants(self, rel: str) -> tuple[str, ...]:
+        """The companions SQLite unlinks, unread, when it opens this absent or empty store."""
+        main = self._database(rel)
+        lookup = self.overlay.lookup if self.overlay else lambda p: p
+        return () if main is None else tuple(remnants(main, lookup))
+
+    def store_journal_idle(self, rel: str) -> bool:
+        """Whether the store's regular ``-journal`` is empty or finished, so that no open plays it back."""
+        main = self._database(rel)
+        if main is None:
+            return False
+        journal = companion(main, '-journal')
+        if self.overlay is not None:
+            journal = self.overlay.lookup(journal)
+        return journal is not None and idle_journal(journal)
+
+    def companion_removable(self, rel: str, suffix: str) -> bool:
+        """Whether SQLite is proved able to unlink that companion, as ``store`` decides it."""
+        main = self._database(rel)
+        if main is None:
+            return False
+        if self.overlay is None:
+            return removable(companion(main, suffix), None)
+        return self.overlay.removable(companion(main, suffix))
+
+    def staged(self, rel: str) -> bool:
+        """Whether what is at ``rel`` is this transaction's own: staged from an original, or created."""
+        try:
+            q = self.overlay.lookup(self._resolve(rel)) if self.overlay else None
+        except (OSError, ValueError):
+            return False  # a path nothing can follow: its links are originals
+        return self.overlay is not None and q is not None and self.overlay.private(q)
+
+    def own_failure(self, exc: Exception, rel: str) -> bool:
+        """Whether a look at ``rel`` failed with ``exc`` on the tool's side, not on an original entry.
+
+        That is a read grant the look started (its journal record, its chmod), or an entry of this
+        transaction: the one the error names, else the one at ``rel``.
+        """
+        if self.overlay is None:
+            return False
+        if exc is self.overlay.grant_failure:
+            return True
+        name = getattr(exc, 'filename', None)
+        if isinstance(name, str | bytes):
+            return self.overlay.private(Path(os.fsdecode(name)))
+        return self.staged(rel)
+
     def _database(self, rel: str) -> Path | None:
         """The canonical main of a store; ``None`` as in ``info``: a target nothing can address."""
         try:
@@ -894,6 +1107,8 @@ class View:
         try:
             st = q.lstat() if q is not None else None
         except (FileNotFoundError, NotADirectoryError):
+            if self.overlay and q in self.overlay.stages:
+                raise  # this transaction staged it: a stage that is gone says nothing about the original
             st = None
         if st is None or q is None:
             if self.overlay and self.overlay.is_dir(logical):
@@ -993,6 +1208,19 @@ class View:
                 raise self.overlay.family_error(target, self.home,
                                                 'a SQLite companion must stay readable and writable')
             self.overlay.chmod(target, self.home, stat.S_IMODE(mode), entry)
+
+    def may_chmod(self, rel: str) -> bool:
+        """Whether the commit's check of a mode change (``Overlay.check_commit_access``) would pass."""
+        if os.name == 'nt':
+            return True
+        try:
+            physical = self._physical(self._resolve(rel))
+            if physical is None:
+                return True
+            return (physical.lstat().st_uid == os.geteuid() or os.geteuid() == 0) \
+                and not os.statvfs(physical).f_flag & os.ST_RDONLY
+        except (OSError, ValueError):
+            return False
 
     def user_access(self, rel: str, sid: str) -> bool | None:
         # Owner ruling D4. Only a committed entry has a DACL to read; unknown is never a reason
@@ -1280,29 +1508,85 @@ class View:
         """Test the main file without opening SQLite."""
         return self.is_file(rel)
 
-    def store_reader(self, rel: str) -> sqlite3.Connection:
-        """Open a view-owned snapshot; subsequent writer changes are not visible."""
+    def store_reader(self, rel: str, *, private: bool = False) -> sqlite3.Connection:
+        """Open a view-owned snapshot; subsequent writer changes are not visible.
+
+        An original that cannot be looked at or read raises ``StoreUnreadableError``. With ``private``
+        SQLite never opens the original, only the tool's complete copy of the members it uses: every
+        SQLite error, and every other ``OSError``, is then the tool's own failure or damage in the data.
+        """
         self._require_live()
-        self.admit_store(rel)
-        logical = self._store_path(rel)
-        p = self.overlay.lookup(logical) if self.overlay else logical
-        if p is None:
-            raise FileNotFoundError(rel)
+        with original_read():
+            self.admit_store(rel)
+            logical = self._store_path(rel)
+            p = self.overlay.lookup(logical) if self.overlay else logical
+            if p is None:
+                raise FileNotFoundError(rel)
         if self.overlay:
+            staged = p in self.overlay.stages
             # Only the write phase starts a read grant (EG2-02); a read-only view
             # (predicate, notice) reads what is live, including a grant already applied.
-            family = self.overlay.visible_family(logical, self.home, rel, grant=not self.readonly)
-            if family is None:
-                raise FileNotFoundError(rel)
+            if not self.readonly:
+                self.overlay.grant_family_read(logical, self.home)
+            # Beside a stage only the original's own entries count, by name.
+            beside = [q for main in (logical, self.overlay.stages.get(p)) if staged and main is not None
+                      for q in (main, *(companion(main, suffix) for suffix in SIDECARS))]
+            with original_read(*beside):
+                try:
+                    family = self.overlay.visible_family(logical, self.home, rel)
+                except sqlite3.OperationalError as exc:
+                    # No connection is open yet: a look at the original that failed, as SQLite words it.
+                    cause = exc.__cause__
+                    if staged or not private or not isinstance(cause, OSError) or cause.errno in _RESOURCES:
+                        raise
+                    raise _unreadable(cause) from exc
+                if family is None:
+                    raise FileNotFoundError(rel)
             probe = self.work / 'probe' / self.overlay.txn
             if probe.resolve() != probe:
                 raise ValueError(f'unsafe probe directory: {probe}')
-            conn = reader(p, probe, label=rel, members=family.members, snapshot=p in self.overlay.stages)
+            with nullcontext() if staged else original_read(p, *family.members.values()):
+                conn = reader(p, probe, label=rel, members=family.members, snapshot=staged,
+                              private=private and not staged)
         else:
             installation = self.installation or Installation(self.home.path, (self.home,))
-            conn = reader(p, self.probe_dir, installation=installation, label=rel)
+            with original_read(p, *(companion(p, suffix) for suffix in SIDECARS)):
+                conn = reader(p, self.probe_dir, installation=installation, label=rel, private=private)
         self.readers.append(conn)
         return conn
+
+    def store_digest(self, rel: str) -> str:
+        """SHA-256 of the main file ``store(rel)`` would expose right after staging; stages nothing.
+
+        A family with sidecars is recovered on a private copy by the statements staging runs. A
+        file that is already staged, or has no sidecar, is hashed as it is: staging copies it
+        byte for byte and does not recover it again. Like ``store`` it refuses a store that a link
+        or another name puts out of reach, and leaves out companions SQLite does not open.
+        """
+        self._require_live()
+        self.admit_store(rel)
+        logical = self._store_path(rel)
+        overlay = self.overlay
+        if overlay is None:
+            main = regular_member(logical, rel)
+            sides = family_members(logical, rel) if main is not None else {}
+        else:
+            # The members and read grants of store_reader and staging, from the same question.
+            family = overlay.visible_family(logical, self.home, rel, grant=not self.readonly)
+            main = family.main if family is not None else None
+            sides = family.members if family is not None and main not in overlay.stages else {}
+        if main is None:
+            raise FileNotFoundError(rel)
+        if not sides:
+            return sha256_file(main)
+        if overlay:
+            probe = self.work / 'probe' / overlay.txn
+            if probe.resolve() != probe:
+                raise ValueError(f'unsafe probe directory: {probe}')
+            private_directory(probe)
+        else:
+            probe = outside(self.installation or Installation(self.home.path, (self.home,)), self.probe_dir)
+        return recovered_digest(main, sides, probe)
 
     def close(self) -> None:
         """Close all outstanding readers and erase their probe copies."""
@@ -1432,6 +1716,11 @@ class View:
         source = origin._resolve(src)
         overlay.guard_family_split(source, origin.home, copy_main=True)
         overlay.copy(source, target, self.home, preserve_metadata=preserve_metadata)
+
+    def savepoint(self, rel: str) -> Callable[[], None]:
+        """Remember what is staged for ``rel`` now; the returned call puts exactly that back."""
+        overlay, p = self._write(rel, admit=False)
+        return overlay.savepoint(p)
 
     def discard(self, rel: str) -> None:
         """Restore the selected subtree's original overlay image."""

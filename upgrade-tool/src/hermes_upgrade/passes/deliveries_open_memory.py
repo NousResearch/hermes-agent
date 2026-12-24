@@ -11,6 +11,7 @@ from hermes_upgrade.passes.api import PassState
 from hermes_upgrade.passes.executions_open_memory import Memory as Journal
 from hermes_upgrade.passes.executions_open_memory import configure, damaged_store, inspect, network_default
 from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.store_look import switches_to_wal
 
 KEY = "cron/deliveries.db"
 TARGETS = RELEASES[RELEASES.index("0.21.1") :]
@@ -30,7 +31,7 @@ type State = PassState[Memory]
 def settings(home: HomeView, machine: Machine, target: str, *, exists: bool) -> Memory:
     if not start_established(home):
         return Memory(Journal(False, False, False), private=False)
-    journal = inspect(home, KEY, machine, target=target, exists=exists)
+    journal = inspect(home, machine, target=target)
     position = TARGETS.index(target)
     mount = machine.mount_type(home.location(KEY)) if machine.family == "linux" else ""
     cross_vm = position >= TARGETS.index("0.21.3") and mount in {
@@ -51,7 +52,9 @@ def settings(home: HomeView, machine: Machine, target: str, *, exists: bool) -> 
             guard_unknown=position >= TARGETS.index("0.21.3"),
             network_default=network,
             typed_lock_errors=position >= TARGETS.index("0.21.5"),
-            enable_wal=journal.enable_wal and not (cross_vm or network),
+            enable_wal=journal.enable_wal and not (cross_vm or network) and (
+                not exists or switches_to_wal(home, KEY)
+            ),
         ),
         machine.platform.posix_modes and (info is None or info.mode != 0o600),
     )

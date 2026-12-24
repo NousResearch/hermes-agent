@@ -7,6 +7,7 @@ made at an earlier target stays, as it stays after a real update (credentials.md
 
 from pathlib import PurePath
 
+from hermes_upgrade.passes.scoped_write import stage
 from hermes_upgrade.passes.seed_profile_env_memory import PATH, State, outcome, pending_names, resolves
 
 ROUTINE = "dotenv-seed-profile"
@@ -51,12 +52,7 @@ def run(work: None, state: State) -> None:
         if result.image is None:
             failures.append(f"{name}/.env: could not read root .env")
             continue
-        try:
-            view.write_bytes(PATH, result.image.data)
-            if result.image.mode is not None:
-                view.chmod(PATH, result.image.mode)
-        except OSError:
-            view.discard(PATH)
+        if stage(view, PATH, result.image.data, result.image.mode) is not None:
             failures.append(f"{name}/.env: could not seed file")
     if failures:
         state.stop("seed-profile-env", "; ".join(failures))

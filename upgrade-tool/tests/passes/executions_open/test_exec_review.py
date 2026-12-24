@@ -17,22 +17,29 @@ from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.runner import MigrationRolledBackError, run
 from hermes_upgrade.passes.api import Member
 from hermes_upgrade.passes.executions_open import open_work
-from hermes_upgrade.passes.executions_open_memory import _lock_error, inspect
+from hermes_upgrade.passes.executions_open_memory import _journal, _lock_error, inspect
 from hermes_upgrade.passes.machine import Machine
 
 
 @pytest.mark.parametrize("before,after", [("0.20.0", "0.20.1"), ("0.23.1", "0.23.2"), ("1.0.1", "1.0.2")])
 @pytest.mark.parametrize(
-    "user,managed,delete",
+    "user,managed,delete,unknown",
     [
-        (None, b"database: {journal_mode: DELETE}", True),
-        ("database: {journal_mode: DELETE}", b"database: {other: true}", True),
-        ("database: {journal_mode: DELETE}", b"database: null", True),
-        ("database: {journal_mode: '${ HERMES_JOURNAL_MODE }'}", None, True),
-        ("database: {journal_mode: WAL}", b"database: {journal_mode: '${env:HERMES_JOURNAL_MODE}'}", True),
+        (None, b"database: {journal_mode: DELETE}", True, False),
+        ("database: {journal_mode: DELETE}", b"database: {other: true}", True, False),
+        ("database: {journal_mode: DELETE}", b"database: null", True, False),
+        # Owner ruling L2-9: a reference outside the reader's nine names is not reproducible here,
+        # even when the variable is set. The mode is unknown and the store keeps its current one.
+        ("database: {journal_mode: '${ HERMES_JOURNAL_MODE }'}", None, False, True),
+        (
+            "database: {journal_mode: WAL}",
+            b"database: {journal_mode: '${env:HERMES_JOURNAL_MODE}'}",
+            False,
+            True,
+        ),
     ],
 )
-def test_effective_mode(before, after, user, managed, delete) -> None:
+def test_effective_mode(before, after, user, managed, delete, unknown) -> None:
     del before
     home = Mock(spec=HomeView)
     home.exists.side_effect = lambda name: name == "config.yaml" and user is not None
@@ -44,11 +51,38 @@ def test_effective_mode(before, after, user, managed, delete) -> None:
         managed_file=lambda name: managed if name == "config.yaml" else None,
         hermes_env=lambda name: "DeLeTe" if name == "HERMES_JOURNAL_MODE" else None,
     )
-    assert inspect(home, KEY, machine, target=after, exists=False).require_delete is delete
+    inspected = inspect(home, machine, target=after)
+    assert (inspected.require_delete, inspected.journal_unknown) == (delete, unknown)
+    assert not (unknown and inspected.enable_wal)
     ctx = Mock(spec=StepContext, target=after)
     home.store_exists.return_value = False
     with open_work(ctx, Member(home, KEY), False, machine) as (_, memory):
-        assert memory.require_delete is delete
+        assert (memory.require_delete, memory.journal_unknown) == (delete, unknown)
+        assert not (unknown and memory.enable_wal)
+
+
+@pytest.mark.parametrize("stored", ["wal", "delete"])
+def test_unknown_configured_mode_keeps_the_stored_mode(tmp_path: Path, stored: str) -> None:
+    """Owner ruling L2-9: with an unreproducible reference neither DELETE nor WAL is applied."""
+    home = Mock(spec=HomeView)
+    home.exists.side_effect = lambda name: name == "config.yaml"
+    home.is_file.side_effect = home.exists.side_effect
+    user = "database: {journal_mode: '${HERMES_JOURNAL_MODE}'}"
+    home.read_text.return_value = user
+    home.read_bytes.return_value = user.encode()
+    opposite = {"wal": "delete", "delete": "wal"}[stored]
+    machine = replace(
+        Machine.current(),
+        managed_file=lambda name: None,
+        hermes_env=lambda name: opposite if name == "HERMES_JOURNAL_MODE" else None,
+    )
+    memory = inspect(home, machine, target="1.0.2")
+    assert memory.journal_unknown
+    with closing(sqlite3.connect(tmp_path / "store.db", autocommit=True)) as db:
+        assert db.execute(f"PRAGMA journal_mode={stored}").fetchone() == (stored,)
+        db.execute("CREATE TABLE t(x)")
+        assert _journal(db, memory, machine) == stored
+        assert db.execute("PRAGMA journal_mode").fetchone() == (stored,)
 
 
 @pytest.mark.parametrize("target,typed", [("0.21.4", False), ("0.21.5", True), ("1.0.2", True)])

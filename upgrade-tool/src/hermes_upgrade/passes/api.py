@@ -2,15 +2,19 @@
 
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from sqlite3 import Connection
+from sqlite3 import Error as SQLiteError
 from types import MappingProxyType
-from typing import Literal, Never
+from typing import Literal, Never, Protocol, cast
 
 from hermes_upgrade.engine.api import Hold, HomeView, Notice, Scope, Step, StepContext, UpgradeError
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import sqlitex
+from hermes_upgrade.lib.notice_text import render_notice, template_names
 from hermes_upgrade.lib.rowid import RowId
+from hermes_upgrade.passes.admission import Guard, PassViolation, _owe, guarded_views
 from hermes_upgrade.passes.machine import Machine
 
 
@@ -77,10 +81,45 @@ class Group:
     mode: Literal["atomic", "autocommit"]
     source: str
     settings: Settings | None = None
+    on_transaction_error: Callable[[PassState, SQLiteError], None] | None = None
+
+    def __post_init__(self) -> None:
+        if self.on_transaction_error is not None and (
+            self.mode != 'atomic' or not callable(self.on_transaction_error)
+        ):
+            raise ValueError('transaction error handler requires an atomic group')
+
+
+class _SuppressedTransaction(Exception):
+    """The group's handler explicitly recorded a caught boundary exception."""
 
 
 class StopMember(Exception):
     """Exit this member, not the migration."""
+
+
+class StopBeforeOpen(Exception):
+    """The tagged opener declined this member before yielding any work."""
+
+    def __init__(self, damage_id: str, message: str) -> None:
+        self.damage_id = damage_id
+        self.message = message
+        super().__init__(f'{damage_id}: {message}')
+
+
+@dataclass(frozen=True, slots=True)
+class Refused:
+    """What an opener yields as its facts for a member it leaves alone (the work is not used).
+
+    A refusal while members are admitted is the member's outcome for the whole pair: it is reported
+    once, the member is not looked at again and never opened for write. The next pair decides afresh.
+    ``final=False`` is for stored permissions the write open repairs before it looks: there the write
+    open decides.
+    """
+
+    damage_id: str
+    message: str
+    final: bool = True
 
 
 @dataclass(slots=True)
@@ -117,6 +156,33 @@ class PassState[E]:
     _slots: Mapping[str, bool] = field(default_factory=dict, init=False)
     _blocked: set[str] = field(default_factory=set, init=False)
     _hold_all: bool = field(default=False, init=False)
+    _closure: Mapping[str, frozenset[str]] = field(default_factory=dict, init=False)
+    _admitting: bool = field(default=False, init=False)
+    _denied: bool = field(default=False, init=False)
+    _preview: bool = field(default=False, init=False)
+    _guard: Guard = field(default_factory=Guard, init=False)
+    _hold_epoch: int = field(default=0, init=False)
+    _stop_recorded: bool = field(default=False, init=False)
+    _result_notices: dict[str, tuple[str, str, bool]] | None = field(default=None, init=False)
+    _notice_ids: Mapping[str, tuple[str, str]] = field(default_factory=dict, init=False)
+
+    def notice(
+        self, id: str, *, integers: Mapping[str, int] = MappingProxyType({}), after_caught: bool = False,
+    ) -> None:
+        """Queue a catalogue-owned result notice from a successful save, not a predicate.
+
+        A member whose slot caught an error the release catches gives no result notice, because the
+        reported result may be the one that failed. ``after_caught=True`` is for a fact no slot decides.
+        """
+        if self._result_notices is None or id not in self._notice_ids:
+            self._guard.fail(f'undeclared result notice or outside save: {id}')
+        kind, text = self._notice_ids[id]
+        self._result_notices[id] = (kind, _render_notice(self._guard, id, text, integers), after_caught)
+
+    @property
+    def blocked_slots(self) -> frozenset[str]:
+        """The dependency- and group-closed scoped vetoes, available to the save callback."""
+        return frozenset(self._blocked)
 
     @property
     def held(self) -> bool:
@@ -128,22 +194,28 @@ class PassState[E]:
         return slot in self._blocked or (self.held and self._slots.get(slot, False))
 
     def hold(self, damage_id: str, message: str, *, blocks: Iterable[str] | None = None) -> None:
-        """Report damage once per member invocation. None vetoes all later publications;
-        explicit active slot names veto only those slots across that invocation's reopens.
+        """Report damage once per member. Scoped vetoes are legal only in Binding.admit.
+
+        There ``blocks=()`` reports without a veto: damaged input beside data that still converts.
         """
         if blocks is None:
             self._hold_all = True
         else:
+            if not self._admitting:
+                self._guard.fail('Scoped hold outside read-only admission')
             names = set(blocks)
             if unknown := names.difference(self._slots):
-                raise UpgradeError(f"Unknown hold slots: {', '.join(sorted(unknown))}")
-            self._blocked.update(names)
+                self._guard.fail(f"Unknown hold slots: {', '.join(sorted(unknown))}")
+            self._blocked.update(member for name in names for member in self._closure[name])
+        self._hold_epoch += 1
         if damage_id not in self._damage:
             self._damage.add(damage_id)
-            self.ctx.owe("damaged", f"{damage_id}: {message}")
+            if not self._preview:
+                self.ctx.owe("damaged", f"{damage_id}: {message}")
 
     def stop(self, damage_id: str, message: str) -> Never:
         self.hold(damage_id, message)
+        self._stop_recorded = True
         raise StopMember
 
     @contextmanager
@@ -152,7 +224,7 @@ class PassState[E]:
             raise ValueError("missing exception boundary source")
         try:
             yield
-        except StopMember, RollbackGroup:
+        except StopMember, StopBeforeOpen, RollbackGroup, PassViolation:
             raise
         except error as failure:
             if self._slot is not None:
@@ -216,6 +288,71 @@ class Variant[W, E]:
             raise ValueError(f"{self.routine}: only coordinated variants require later slots")
 
 
+def writable_views(
+    ctx: StepContext, m: Member, destinations: Iterable[Member], guard: Guard, *, tree: bool = False,
+) -> tuple[StepContext, Member]:
+    """The context and member an opener may write with: only ``destinations`` are writable."""
+    owned = {(dest.home.id, dest.key) for dest in destinations}
+
+    # Path aliases are not a declaration. A SQLite handle is bound to the member's own key or to a
+    # second store its binding declares (a transfer between two databases).
+    # Existing file-tree bindings use the relative root as their owning datum.
+    def check(view, method, key):
+        owner = (view.id, key)
+        if method == 'store' and owner != (m.home.id, m.key) and owner not in owned:
+            guard.fail(f'Writable store outside member: {key}')
+        if owner in owned or (tree and view.id == m.home.id):
+            return
+        # The stock SQLite opener can move its own damaged family to quarantine.
+        if method == 'move' and view.id == m.home.id and key.startswith(m.key + '.'):
+            return
+        guard.fail(f'Writable path outside member: {key}')
+
+    bound, home = guarded_views(ctx, m.home, check, guard, readonly=False)
+    return bound, replace(m, home=home)
+
+
+@contextmanager
+def read_only(ctx: StepContext, message: str, machine: Machine | None = None) -> Iterator[StepContext]:
+    """``ctx`` with read-only views; a write fails the pair even when the caller swallows it."""
+    guard = Guard(ctx)
+
+    def deny(view, method, key):
+        guard.fail(message)
+
+    read, _ = guarded_views(ctx, ctx.home, deny, guard, readonly=True, machine=machine)
+    try:
+        yield read
+    finally:
+        guard.close()
+        guard.check()
+
+
+def own_members(ctx: StepContext, members: Iterable[Member]) -> tuple[Member, ...]:
+    """The members a read-only callback selected, on the transaction's own views of their homes."""
+    views = {h.id: h for h in ctx.homes}
+    return tuple(replace(m, home=views[m.home.id]) for m in members)
+
+
+def _places(out: Member) -> tuple[str | tuple[int, int], ...]:
+    """Where a destination is: its resolved path and, when it can be looked up, its identity.
+
+    A look that fails (a loop, a directory without search access) decides nothing here: the opener
+    reports or repairs the entry, and the engine refuses a store with a second name it cannot rule out.
+    """
+    try:
+        path = out.home.location(out.key)
+    except (OSError, ValueError):
+        path = f'{out.home.location()}/{out.key}'
+    try:
+        info = out.home.info(out.key)
+    except (OSError, ValueError):
+        return (path,)
+    if info is None or info.dev is None or info.ino is None:
+        return (path,)
+    return path, (info.dev, info.ino)
+
+
 @dataclass(frozen=True, slots=True)
 class _Bound[W, E]:
     name: str
@@ -224,8 +361,18 @@ class _Bound[W, E]:
     run: _Action[W, E]
 
 
+def _affected(name: str, relationships: Mapping[str, set[str]]) -> frozenset[str]:
+    seen = {name}
+    pending = [name]
+    while pending:
+        extra = relationships[pending.pop()] - seen
+        seen.update(extra)
+        pending.extend(extra)
+    return frozenset(seen)
+
+
 class RollbackGroup(Exception):
-    """After any state.hold(), abort this atomic group only, preserving earlier groups."""
+    """Abort an atomic group only after a hold raised in that same group."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,7 +389,10 @@ class MachineMembers:
 class Binding[W, E]:
     """open_work(ctx, member, write, machine) yields (work, extra); never close engine stores.
     members and writes are read-only. weights takes one pre-write snapshot per eligible member.
-    groups partitions a SQLite sequence in plan order. machine=None observes the host at execution.
+    A scoped veto can only be recorded by admit(work, state), using read-only views. The
+    entire member list is admitted before any writable open; admit is not replayed on reopen.
+    A hold controls scheduling only. An explicit False admission discards the member's
+    declared destinations at pass exit; a plain hold leaves already-run work in place.
     """
 
     open_work: Callable[[StepContext, Member, bool, Machine], AbstractContextManager[tuple[W, E]]]
@@ -258,6 +408,8 @@ class Binding[W, E]:
     evidence_key: str | None = None  # replaces the fixed plan datum for level checks
     invocation: Callable[[StepContext, Member, Machine], object] | None = None
     save: Callable[[W, PassState[E], bool], None] | None = None
+    result_notice_ids: tuple[str, ...] = ()
+    result_notice_integer_names: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not callable(self.open_work) or any(
@@ -295,11 +447,25 @@ class Binding[W, E]:
             raise UpgradeError(f"{spec.id}: uncovered transaction slots at {target}: {names[start:]}")
         return tuple(result)
 
-    def step(self, target: str, spec: Pass, actions: tuple[_Bound[W, E], ...]) -> Step:
+    def step(
+        self, target: str, spec: Pass, actions: tuple[_Bound[W, E], ...], *,
+        notice_ids: Mapping[str, tuple[str, str]] = MappingProxyType({}),
+        machine: Machine | None = None,
+    ) -> Step:
         if self.members is None and spec.datum_kind != "fixed":
             raise UpgradeError(f"{spec.id}: supply members for {spec.datum} at {target}")
         groups = self._partition(target, spec, actions)
         slot_publications = {a.name: a.variant.publishes for a in actions}
+        relationships = {a.name: set() for a in actions}
+        for action in actions:
+            for required in action.variant.requires:
+                relationships[required].add(action.name)
+        for span, group in groups:
+            if span and span.mode == 'atomic':
+                group_names = {a.name for a in group}
+                for name in group_names:
+                    relationships[name].update(group_names)
+        closure = {name: _affected(name, relationships) for name in relationships}
         defaults = self.settings.get(target)
         if self.settings and (not isinstance(defaults, Settings) or not defaults.source):
             raise UpgradeError(f"{spec.id}: missing or invalid connection settings at {target}")
@@ -308,8 +474,18 @@ class Binding[W, E]:
             raise UpgradeError(f"{spec.id}: set evidence_key on each enumerated member")
         fixed_key = self.evidence_key or spec.datum
 
+        def store_held(ctx: StepContext, home: str, *keys: str) -> bool:
+            physical = {key.partition('#')[0] for key in keys}
+            for finding in ('ambiguous_stamps', 'unrecognised', 'unusable_stamp_structures'):
+                held = getattr(ctx.evidence, finding, ())
+                if isinstance(held, tuple) and any(
+                    h == home and path.partition('#')[0] in physical for h, path in held
+                ):
+                    return True
+            return False
+
         def blocked(ctx: StepContext, m: Member) -> bool:
-            if m.home.id in ctx.held:
+            if m.home.id in ctx.held or store_held(ctx, m.home.id, m.key, m.evidence_key or m.key):
                 return True
             # Evidence has no path-admissibility method; Detection additionally exposes
             # its preflight findings. Do not equate 'later supported level' with refusal.
@@ -323,39 +499,129 @@ class Binding[W, E]:
 
         def candidates(ctx: StepContext, machine: Machine) -> Iterator[Member]:
             if ctx.home.id in ctx.held or (
-                spec.datum_kind == "fixed" and ctx.evidence.later_than(ctx.home.id, fixed_key, target)
+                spec.datum_kind == "fixed" and (
+                    store_held(ctx, ctx.home.id, spec.datum, fixed_key)
+                    or ctx.evidence.later_than(ctx.home.id, fixed_key, target)
+                )
             ):
                 return
-            if isinstance(self.members, MachineMembers):
-                members = self.members(ctx, machine)
-            elif self.members:
-                members = self.members(ctx)
-            else:
-                members = (Member(ctx.home, spec.datum, self.evidence_key),)
-            for m in members:
+            if self.members is None:
+                m = Member(ctx.home, spec.datum, self.evidence_key)
+                if not blocked(ctx, m):
+                    yield m
+                return
+            with read_only(ctx, 'Member selection is read-only', machine) as read:
+                members = tuple(self.members(read, machine) if isinstance(self.members, MachineMembers)
+                                else self.members(read))
+            for m in own_members(ctx, members):
                 if not blocked(ctx, m):
                     yield m
 
         def new_invocation(ctx: StepContext, m: Member, machine: Machine) -> object:
             return self.invocation(ctx, m, machine) if self.invocation else None
 
+        def readonly_view(ctx: StepContext, m: Member, guard: Guard):
+            def deny(view, method, key):
+                guard.fail('Admission and probes are read-only')
+
+            bound, home = guarded_views(ctx, m.home, deny, guard, readonly=True)
+            return bound, replace(m, home=home)
+
+        # Members refused in this pair before anything was opened for write. The engine asks ``needed``
+        # right before ``apply``: it starts the pair's record and ``apply`` settles from it.
+        refused: dict[tuple[str, str], StopBeforeOpen | Refused] = {}
+
+        def note_stop(admitted: PassState, stop: StopBeforeOpen | Refused) -> None:
+            admitted.hold(stop.damage_id, stop.message)
+            admitted._stop_recorded = True
+
+        def refuse(m: Member, stop: StopBeforeOpen | Refused, admitted: PassState | None) -> tuple[str, ...]:
+            refused[m.home.id, m.key] = stop
+            if admitted is None:
+                return tuple(slot_publications)
+            note_stop(admitted, stop)
+            return ()
+
         def probe(
-            ctx: StepContext, m: Member, machine: Machine, invocation: object,
-            skip: Iterable[str] = (),
+            ctx: StepContext, m: Member, machine: Machine, invocation: object, *,
+            admitted: PassState | None = None, admission: bool = False,
         ) -> tuple[str, ...]:
-            with self.open_work(ctx, m, False, machine) as (work, extra):
-                state = PassState(target, m.home, m.key, extra, ctx, machine, invocation=invocation)
-                state._slots = slot_publications
-                state._blocked.update(skip)
-                if self.admit and not self.admit(work, state):
-                    return ()
-                return tuple(a.name for a in actions if not state.blocked(a.name) and a.pending(work, state))
+            guard = Guard(ctx)
+            read_ctx, read_member = readonly_view(ctx, m, guard)
+            yielded = False
+            try:
+                with self.open_work(read_ctx, read_member, False, machine) as (work, extra):
+                    yielded = True
+                    guard.check()
+                    if isinstance(extra, Refused):
+                        if admission and extra.final:
+                            return refuse(m, extra, admitted)
+                        return tuple(slot_publications)
+                    state = PassState(target, read_member.home, m.key, extra, read_ctx, machine,
+                                      invocation=invocation)
+                    state._slots = slot_publications
+                    state._closure = closure
+                    state._guard = guard
+                    state._preview = admitted is None
+                    if admitted is not None:
+                        state._blocked = admitted._blocked
+                        state._hold_all = admitted.held
+                        state._damage = admitted._damage
+                    if admission and self.admit:
+                        state._admitting = True
+                        try:
+                            admitted_work = guard.read_store(work) if isinstance(work, Connection) else work
+                            eligible = self.admit(cast(W, admitted_work), state)
+                        finally:
+                            state._admitting = False
+                            guard.check()
+                        if admitted is not None:
+                            admitted._hold_all = state.held
+                            admitted._denied = not eligible
+                        if not eligible:
+                            # Even a debt-free rejection must run the admission sweep on apply,
+                            # to discard any already-staged change to the rejected member.
+                            return tuple(slot_publications) if admitted is None else ()
+                    names = []
+                    for action in actions:
+                        if not state.blocked(action.name) and action.pending(work, state):
+                            names.append(action.name)
+                        guard.check()
+                    if admitted is None and (state.blocked_slots or state.held or state._damage):
+                        # Apply repeats the admission and reports the damage even with nothing to write.
+                        return tuple(names or slot_publications)
+                    return tuple(names)
+            except StopBeforeOpen as stop:
+                if yielded:
+                    guard.fail('StopBeforeOpen raised after the opener yielded')
+                if admission:
+                    return refuse(m, stop, admitted)
+                if admitted is not None:
+                    note_stop(admitted, stop)
+                return tuple(slot_publications) if admitted is None else ()
+            finally:
+                guard.close()
+                guard.check()
+            raise UpgradeError(f'{spec.id}: read-only opener swallowed an error')
+
+        def host() -> Machine:
+            # Read when the pair runs, not when the registry is built: a process fact can change between.
+            return self.machine or machine or Machine.current()
 
         def needed(ctx: StepContext) -> bool:
-            machine = self.machine or Machine.current()
-            return any(
-                probe(ctx, m, machine, new_invocation(ctx, m, machine)) for m in candidates(ctx, machine)
-            )
+            refused.clear()
+            machine = host()
+            for m in candidates(ctx, machine):
+                guard = Guard(ctx)
+                rctx, rm = readonly_view(ctx, m, guard)
+                try:
+                    invocation = new_invocation(rctx, rm, machine)
+                finally:
+                    guard.close()
+                    guard.check()
+                if probe(ctx, m, machine, invocation, admission=True):
+                    return True
+            return False
 
         def token(work: W) -> object:
             if self.progress_key:
@@ -364,17 +630,40 @@ class Binding[W, E]:
                 return work.total_changes, work.execute("pragma schema_version").fetchone()[0]
             return None
 
+        def on_boundary_error(
+            span: Group, group: tuple[_Bound[W, E], ...], state: PassState[E], error: SQLiteError,
+        ) -> Never:
+            assert span.on_transaction_error is not None
+            state._slot = span.first
+            previous = state._caught.get(span.first, set()).copy()
+            try:
+                span.on_transaction_error(state, error)
+            finally:
+                state._slot = None
+                state._guard.check()
+            if previous == state._caught.get(span.first, set()):
+                raise error
+            for action in group:
+                state._caught.setdefault(action.name, set()).add(type(error).__name__)
+            raise _SuppressedTransaction from error
+
         def run_groups(work: W, state: PassState[E], weights: Mapping[str, int], bar: _Bar) -> None:
             if defaults:
                 defaults.apply(work)
             for span, group in groups:
                 atomic = span and span.mode == "atomic"
+                boundary = None
+                if span is not None and span.on_transaction_error is not None:
+                    boundary = partial(on_boundary_error, span, group, state)
+                if all(state.blocked(a.name) or (boundary and a.name in state._caught) for a in group):
+                    continue
                 if atomic and not isinstance(work, Connection):
                     raise UpgradeError("atomic group requires SQLite")
                 if span and span.settings:
                     span.settings.apply(work)
+                epoch = state._hold_epoch
                 try:
-                    with sqlitex.transaction(work) if atomic else nullcontext():
+                    with sqlitex.transaction(work, on_boundary_error=boundary) if atomic else nullcontext():
                         for a in group:
                             bar.weight = weights.get(a.name, 0)
                             if a.name not in state._caught and not state.blocked(a.name):
@@ -383,11 +672,14 @@ class Binding[W, E]:
                                     a.run(work, state)
                                 finally:
                                     state._slot = None
+                                    state._guard.check()
                             if bar.weight:
                                 bar.update(state.ctx, 1, 1)
                                 bar.offset += bar.weight
+                except _SuppressedTransaction:
+                    continue
                 except RollbackGroup:
-                    if not atomic or not state._damage:
+                    if not atomic or state._hold_epoch == epoch:
                         raise
                 finally:
                     if span and span.settings and defaults:
@@ -401,9 +693,17 @@ class Binding[W, E]:
             weights: Mapping[str, int],
             bar: _Bar,
             invocation: object,
+            admitted: PassState,
+            destinations: tuple[Member, ...],
+            guard: Guard,
         ) -> None:
             caught: dict[str, set[str]] = {}
-            left = settle_rounds(ctx, m, machine, pending, weights, bar, invocation, caught)
+            result_notices: dict[str, tuple[str, str, bool]] = {}
+            left = settle_rounds(ctx, m, machine, pending, weights, bar, invocation, caught, result_notices,
+                                 admitted, destinations, guard)
+            for id, (kind, text, after_caught) in result_notices.items():
+                if after_caught or not caught:
+                    _owe(ctx, kind, text, id)
             if left:
                 # An error the release catches is its normal path and is not reported; only the
                 # work it then leaves undone is.
@@ -419,36 +719,79 @@ class Binding[W, E]:
             bar: _Bar,
             invocation: object,
             caught: dict[str, set[str]],
+            result_notices: dict[str, tuple[str, str, bool]],
+            admitted: PassState,
+            destinations: tuple[Member, ...],
+            guard: Guard,
         ) -> tuple[str, ...]:
-            """Settle unblocked slots across reopens; return only unblocked caught slots still pending.
-
-            Save runs after each round, including after a hold or stop, as before. A scoped hold
-            is not a stop: save may publish unrelated changes and can inspect blocked slots.
-            """
             start = bar.offset
-            blocked_slots: set[str] = set()
-            damage: set[str] = set()
+            blocked_slots = admitted._blocked
+            damage = admitted._damage
+            initial_legacy_hold = admitted.held
             for attempt in range(4):
-                # Reuse the same interval on reopens. _Bar.sent never retreats.
                 bar.offset = start
-                with self.open_work(ctx, m, True, machine) as (work, extra):
-                    state = PassState(target, m.home, m.key, extra, ctx, machine, bar, invocation)
-                    state._caught = caught
-                    state._slots = slot_publications
-                    state._blocked = blocked_slots
-                    state._damage = damage
-                    before = token(work)
-                    stopped = False
-                    try:
-                        run_groups(work, state, weights, bar)
-                    except StopMember:
-                        stopped = True
-                    if self.save:
-                        self.save(work, state, stopped)
-                    changed = not stopped and before != token(work)
-                if stopped or state.held:
+                state = None
+                changed = None
+                caught_before = {name: errors.copy() for name, errors in caught.items()}
+                bound_ctx, bound_member = writable_views(
+                    ctx, m, destinations, guard, tree=spec.datum_kind == 'tree',
+                )
+                try:
+                    with self.open_work(bound_ctx, bound_member, True, machine) as (work, extra):
+                        guard.check()
+                        if isinstance(extra, Refused):
+                            if attempt:
+                                # This pair's own work on the member is staged: it is no longer untouched.
+                                raise UpgradeError(f'{spec.id}: refused after staging: {extra.message}')
+                            note_stop(admitted, extra)
+                            result_notices.clear()
+                            return ()
+                        state = PassState(target, bound_member.home, m.key, extra, bound_ctx, machine,
+                                          bar, invocation)
+                        state._guard = guard
+                        state._caught = caught
+                        state._slots = slot_publications
+                        state._blocked = blocked_slots
+                        state._hold_all = initial_legacy_hold
+                        state._damage = damage
+                        before = token(work)
+                        stopped = False
+                        try:
+                            run_groups(work, state, weights, bar)
+                        except StopMember:
+                            stopped = True
+                        if self.save:
+                            state._notice_ids = notice_ids
+                            save_notices: dict[str, tuple[str, str, bool]] = {}
+                            state._result_notices = save_notices
+                            try:
+                                self.save(work, state, stopped)
+                            finally:
+                                state._result_notices = None
+                                guard.check()
+                            result_notices.update(save_notices)
+                        changed = not stopped and before != token(work)
+                except StopBeforeOpen as stop:
+                    if state is not None:
+                        guard.fail('StopBeforeOpen raised after the opener yielded')
+                    note_stop(admitted, stop)
+                    result_notices.clear()
                     return ()
-                unsettled = probe(ctx, m, machine, invocation, skip=blocked_slots)
+                finally:
+                    guard.check()
+                if state is None:
+                    raise UpgradeError(f'{spec.id}: work context suppressed an exception before admission')
+                admitted._hold_all = state.held
+                if state._stop_recorded or state.held or blocked_slots:
+                    result_notices.clear()
+                if state._stop_recorded or (changed is not None and (stopped or state.held)):
+                    return ()
+                if changed is None and caught_before == caught:
+                    raise UpgradeError(f'{spec.id}: work context swallowed error without stop or suppression')
+                unsettled = probe(ctx, m, machine, invocation, admitted=admitted)
+                if admitted._stop_recorded:
+                    result_notices.clear()
+                    return ()
                 remaining = tuple(name for name in unsettled if name not in caught)
                 if not remaining:
                     return tuple(name for name in unsettled if name in caught)
@@ -457,30 +800,76 @@ class Binding[W, E]:
                 )
                 if attempt == 3 or (not changed and remaining == still_pending):
                     state.hold(spec.id, "Unsettled slots: " + ", ".join(remaining))
+                    admitted._hold_all = state.held
+                    result_notices.clear()
                     return ()
                 pending = remaining
             return ()
 
         def apply(ctx: StepContext) -> None:
-            machine = self.machine or Machine.current()
+            machine = host()
             jobs = []
+            denied = []
+            owners = {}
+            known = dict(refused)
+            refused.clear()
             for m in tuple(candidates(ctx, machine)):
-                invocation = new_invocation(ctx, m, machine)
-                pending = probe(ctx, m, machine, invocation)
+                if (stop := known.get((m.home.id, m.key))) is not None:
+                    note_stop(PassState(target, m.home, m.key, None, ctx, machine), stop)
+                    continue
+                guard = Guard(ctx)
+                rctx, rm = readonly_view(ctx, m, guard)
+                try:
+                    invocation = new_invocation(rctx, rm, machine)
+                    admitted = PassState(target, m.home, m.key, None, ctx, machine)
+                    pending = probe(ctx, m, machine, invocation, admitted=admitted, admission=True)
+                    if admitted._stop_recorded and not pending:
+                        # The opener can refuse a member whose ancestor cannot be searched.
+                        continue
+                    outputs = tuple(self.writes(rctx, rm)) if self.writes else ()
+                finally:
+                    guard.close()
+                    guard.check()
+                # Resolve declared output views back to their transaction capabilities.
+                views = {h.id: h for h in (ctx.home, m.home, *(ctx.homes if outputs else ()))}
+                outputs = tuple(replace(out, home=views[out.home.id]) for out in outputs)
+                destinations = (m, *outputs)
+                # Rows of one store (`state.db#room`) share it; any other shared destination is an overlap.
+                store, row, _ = m.key.partition('#')
+                owner = (m.home.id, store, bool(row))
+                for out in destinations:
+                    path, *identity = _places(out)
+                    if any(owners.setdefault(place, owner) != owner for place in (path, *identity)):
+                        raise UpgradeError(
+                            f'{spec.id}: members have overlapping writable destinations: {path}'
+                        )
+                if admitted._denied:
+                    denied.extend(destinations)
                 if not pending:
                     continue
-                if self.writes and any(blocked(ctx, out) for out in self.writes(ctx, m)):
+                if any(blocked(ctx, out) for out in outputs):
                     ctx.owe(spec.id, f"{spec.id}: dependent data held or newer than {target}")
                     continue
-                weights = dict(self.weights(ctx, m)) if self.weights else {}
+                try:
+                    weights = dict(self.weights(rctx, rm)) if self.weights else {}
+                finally:
+                    guard.close()
+                    guard.check()
                 if weights.keys() - {a.name for a in actions} or any(v < 0 for v in weights.values()):
                     raise UpgradeError(f"{spec.id}: invalid progress weights")
-                jobs.append((m, pending, weights, invocation))
-            bar = _Bar(sum(sum(w.values()) for _, _, w, _ in jobs))
-            for m, pending, weights, invocation in jobs:
+                jobs.append((m, pending, weights, invocation, admitted, destinations, guard))
+            bar = _Bar(sum(sum(job[2].values()) for job in jobs))
+            for m, pending, weights, invocation, admitted, destinations, guard in jobs:
                 end = bar.offset + sum(weights.values())
-                settle(ctx, m, machine, pending, weights, bar, invocation)
+                settle(ctx, m, machine, pending, weights, bar, invocation, admitted, destinations, guard)
                 bar.offset = end
+            written = {(dest.home.id, dest.key) for job in jobs for dest in job[5]}
+            for dest in denied:
+                if (dest.home.id, dest.key) in written:
+                    raise UpgradeError(f'{spec.id}: a declined row shares {dest.key} with a converted one')
+                dest.home.discard(dest.key)
+            for _, _, _, _, _, _, guard in jobs:
+                guard.check()
 
         return Step(
             spec.id,
@@ -515,6 +904,49 @@ def _shown(key: object) -> str:
     return "(its ID could not be shown)"
 
 
+class NoticeContext(StepContext, Protocol):
+    """Read-only notice context with the machine used by its owning step.
+
+    The engine calls notice callbacks after the pair's steps: ``home``, ``root`` and ``homes``
+    show what the steps left. ``before()`` is the same context over the views at the start of
+    the pair, for evidence a step of the same pair stamps over or removes (PASSES.md section 4).
+    It needs the engine's ``HomeView.before``; without it reading a pair-start view raises.
+    """
+
+    @property
+    def machine(self) -> Machine: ...
+
+    def before(self) -> NoticeContext: ...
+
+
+def forced_below_floor(ctx: StepContext, key: str) -> bool:
+    """Whether this run was admitted by ``--force-older-data`` with ``key`` of this home below the floor.
+
+    Detection lists the datum in ``below_floor`` and can only be ``allowed`` with such a datum when
+    the caller forced it; a plan, an unforced caller or evidence without these fields gives False.
+    The stored value itself is the predicate's to read; this answers only who admitted the run.
+    """
+    evidence = ctx.evidence
+    listed = getattr(evidence, 'below_floor', ())
+    return (
+        getattr(evidence, 'allowed', False) is True
+        and isinstance(listed, tuple)
+        and (ctx.home.id, key) in listed
+    )
+
+
+def _render_notice(guard: Guard, id: str, text: str, values: Mapping[str, int]) -> str:
+    try:
+        return render_notice(text, values)
+    except ValueError as exc:
+        guard.fail(f'{id}: {exc}')
+
+
+def _check_notice_names(id: str, text: str, names: tuple[str, ...]) -> None:
+    if len(set(names)) != len(names) or template_names(text) != set(names):
+        raise UpgradeError(f'{id}: declared notice integer names do not match the template')
+
+
 @dataclass(frozen=True, slots=True)
 class NoticePredicate:
     """Select a home or enumerate canonical member keys; the catalogue owns the wording.
@@ -524,28 +956,56 @@ class NoticePredicate:
     """
 
     applies: Callable[[HomeView], bool] | None = None
-    entries: Callable[[StepContext], Iterable[Hashable]] | None = None
+    entries: Callable[[NoticeContext], Iterable[Hashable]] | None = None
     names_session: bool = False
+    integer_names: tuple[str, ...] = ()
+    integers: Callable[[NoticeContext], Mapping[str, int] | None] | None = None
+
+    @property
+    def template_fields(self) -> tuple[str, ...]:
+        """Every field the catalogue text must have: the integers, and the session name when shown."""
+        return (*self.integer_names, *(('session_id',) if self.names_session else ()))
 
     def __post_init__(self) -> None:
-        callbacks = tuple(cb for cb in (self.applies, self.entries) if cb is not None)
+        callbacks = tuple(cb for cb in (self.applies, self.entries, self.integers) if cb is not None)
         if len(callbacks) != 1 or not callable(callbacks[0]):
-            raise ValueError("notice requires exactly one callable: applies or entries")
+            raise ValueError("notice requires exactly one callable: applies, entries or integers")
         if self.names_session and self.entries is None:
             raise ValueError("notice names entries only")
 
-    def bind(self, id: str, scope: Scope, kind: str, text: str) -> Notice:
+    def bind(self, id: str, scope: Scope, kind: str, text: str, *, machine: Machine | None = None) -> Notice:
         if self.names_session and id != SESSION_ID_NOTICE:
             raise ValueError(f"notice {id}: only {SESSION_ID_NOTICE} names a session")
         if text.count(_SESSION_ID) != self.names_session:
             raise ValueError(f"notice {id}: {_SESSION_ID} belongs once in a text that names a session")
+        _check_notice_names(id, text, self.template_fields)
+        if bool(self.integer_names) != (self.integers is not None):
+            raise UpgradeError(f'{id}: integer names require an integer predicate')
         select = self.entries
-        if select is None:
+        supply = self.integers
+        if select is None and supply is None:
             return Notice(id, scope, kind, text, applies=self.applies)
 
         def entries(ctx: StepContext) -> Iterator[tuple[str, str]]:
-            for key in dict.fromkeys(select(ctx)):
-                yield kind, text.replace(_SESSION_ID, _shown(key)) if self.names_session else text
+            bound_machine = machine or Machine.current()
+            guard = Guard(ctx)
+
+            def refuse(*_):
+                guard.fail('Notice predicates are read-only')
+
+            view, _ = guarded_views(ctx, ctx.home, refuse, guard, readonly=True, machine=bound_machine)
+            read = cast(NoticeContext, view)
+            try:
+                if supply is not None:
+                    values = supply(read)
+                    if values is not None:
+                        yield kind, _render_notice(guard, id, text, values)
+                elif select is not None:
+                    for key in dict.fromkeys(select(read)):
+                        yield kind, text.replace(_SESSION_ID, _shown(key)) if self.names_session else text
+            finally:
+                guard.close()
+                guard.check()
 
         return Notice(id, scope, kind, text, entries=entries)
 
@@ -571,6 +1031,8 @@ class Registry:
         *,
         notice_rows: Mapping[str, NoticeRow] | None = None,
         notice_predicates: Mapping[str, NoticePredicate] | None = None,
+        notice_triggers: Mapping[str, str] | None = None,
+        machine: Machine | None = None,
     ) -> None:
         if any(not isinstance(b, Binding) or n not in passes for n, b in bindings.items()):
             raise UpgradeError("invalid binding")
@@ -581,6 +1043,8 @@ class Registry:
         self.bindings = MappingProxyType(dict(bindings))
         self._notice_rows = dict(notice_rows or {})
         self._notice_predicates = dict(notice_predicates or {})
+        self._machine = machine
+        self._result_notice_owners = self._validate_notice_triggers(notice_triggers or {})
         self._holds = {}
         for name, guards in (holds or {}).items():
             # A tuple holds at every target; a mapping gives each target's holds.
@@ -632,6 +1096,38 @@ class Registry:
             for target, plan in self.plans.items()
         }
 
+    def _validate_notice_triggers(self, triggers: Mapping[str, str]) -> dict[str, str]:
+        results = {}
+        for id, mode in triggers.items():
+            if id not in self._notice_rows or mode not in {'predicate', 'save-result'}:
+                raise UpgradeError(f'invalid notice trigger: {id}')
+            if mode == 'save-result' and id in self._notice_predicates:
+                raise UpgradeError(f'{id}: save-result notice cannot have a predicate')
+        for name, binding in self.bindings.items():
+            if not set(binding.result_notice_integer_names) <= set(binding.result_notice_ids):
+                raise UpgradeError(f'{name}: integer names declared for unknown result notice')
+            for id in binding.result_notice_ids:
+                row = self._notice_rows.get(id)
+                if row is None:
+                    raise UpgradeError(f'{name}: unknown result notice {id}')
+                if row[1] != name:
+                    raise UpgradeError(f'{name}: notice {id} belongs to {row[1]}')
+                if triggers.get(id, 'predicate') != 'save-result':
+                    raise UpgradeError(f'{name}: notice {id} not declared save-result')
+                if binding.save is None:
+                    raise UpgradeError(f'{name}: result notice {id} requires save')
+                _check_notice_names(id, row[-1], binding.result_notice_integer_names.get(id, ()))
+                results[id] = name
+        for id, predicate in self._notice_predicates.items():
+            _check_notice_names(id, self._notice_rows[id][-1], predicate.template_fields)
+            if bool(predicate.integer_names) != (predicate.integers is not None):
+                raise UpgradeError(f'{id}: integer names require an integer predicate')
+        for id, mode in triggers.items():
+            owner = self._notice_rows[id][1]
+            if mode == 'save-result' and owner in self.bindings and id not in results:
+                raise UpgradeError(f'{owner}: missing binding result notice {id}')
+        return results
+
     def _lookup(self, slot: Slot) -> _Bound | None:
         v = self.variants.get((slot.routine, slot.since))
         if v is None:
@@ -650,8 +1146,17 @@ class Registry:
 
     def _step(self, target: str, name: str) -> Step:
         return self.bindings[name].step(
-            target, self.passes[name], tuple(self.resolve(target, s) for s in self.plans[target][name])
+            target, self.passes[name], tuple(self.resolve(target, s) for s in self.plans[target][name]),
+            machine=self._machine_for(name),
+            notice_ids={
+                id: (kind, text) for id, (_, _, _, _, kind, text) in self._notices_at(target)
+                if self._result_notice_owners.get(id) == name
+            },
         )
+
+    def _machine_for(self, name: str) -> Machine | None:
+        """The injected machine; ``None`` reads the current one at each evaluation."""
+        return self.bindings[name].machine or self._machine
 
     def steps(self, target: str) -> tuple[Step, ...]:
         """Strict: fail eagerly on incomplete bound passes (useful for isolated tests)."""
@@ -691,13 +1196,18 @@ class Registry:
             if name in ready or (name not in self.plans[target] and any(
                 name in steps for steps in self._steps.values()
             )):
-                found.append(predicate.bind(id, self.passes[name].scope, kind, text))
+                found.append(predicate.bind(
+                    id, self.passes[name].scope, kind, text, machine=self._machine_for(name),
+                ))
         return tuple(found)
 
     def notice_coverage(self, target: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
         present, missing = [], []
         for id, _ in self._notices_at(target):
-            (present if id in self._notice_predicates else missing).append(id)
+            implemented = (
+                id in self._notice_predicates or self._result_notice_owners.get(id) in self._steps[target]
+            )
+            (present if implemented else missing).append(id)
         return tuple(present), tuple(missing)
 
     def _coverage(self, target: str) -> Coverage:

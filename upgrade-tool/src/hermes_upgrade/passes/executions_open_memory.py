@@ -7,7 +7,8 @@ from dataclasses import dataclass
 
 from ruamel.yaml import YAMLError
 
-from hermes_upgrade.engine.api import HomeView
+from hermes_upgrade.engine.api import HomeView, StoreCompanionError
+from hermes_upgrade.engine.home import LinkedStoreError, StoreUnreadableError
 from hermes_upgrade.lib import effective_config, sqlitex, yamlio
 from hermes_upgrade.passes.api import Deviation, PassState
 from hermes_upgrade.passes.machine import Machine
@@ -45,19 +46,44 @@ PREEXISTING_DAMAGE = Deviation(
 )
 
 
+# Original: what a private reader raises when it is the original that cannot be looked at or read. The
+# other two are refusals of its entries, decided before anything is copied. SQLite only ever opens the
+# tool's complete copy, so every other error is the tool's own failure, or damage (``damaged_store``).
+UNREADABLE = (StoreUnreadableError, LinkedStoreError, StoreCompanionError)
+
+
 def damaged_store(exc: sqlite3.DatabaseError) -> bool:
     return getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
 
 
 def schema_probe(home: HomeView, key: str) -> sqlite3.Connection | None:
     try:
-        db = home.store_reader(key)
+        db = home.store_reader(key, private=True)
         db.execute("SELECT count(*) FROM sqlite_schema").fetchone()
     except sqlite3.DatabaseError as exc:
         if not damaged_store(exc):
             raise
         return None
     return db
+
+
+def planning_reader(
+    home: HomeView, key: str, what: str, *, full: bool
+) -> tuple[sqlite3.Connection | None, str]:
+    """A reader of an existing cron store, or why the store is left as it is.
+
+    Asked after ``original_refusal`` and before anything is staged: what cannot be read here is this
+    store's one report, not corruption and not the pair's failure. ``full`` runs the Q07 check.
+    """
+    try:
+        db = schema_probe(home, key)
+        if db is None:
+            return None, f"SQLite could not read the {what} schema"
+        if full and integrity_failed(db):
+            return None, "SQLite integrity check failed"
+    except UNREADABLE:
+        return None, "stored file could not be read"
+    return db, ""
 
 
 def integrity_failed(db: sqlite3.Connection) -> bool:
@@ -120,12 +146,12 @@ def _lock_error(exc: sqlite3.OperationalError, *, typed: bool) -> bool:
     return "locked" in str(exc).lower() or "busy" in str(exc).lower()
 
 
-def inspect(home: HomeView, key: str, machine: Machine, *, target: str, exists: bool) -> Memory:
+def inspect(home: HomeView, machine: Machine, *, target: str) -> Memory:
+    # The caller drops ``enable_wal`` for an existing store that is in WAL mode already.
     opted_out = _configured_delete(target, home, machine)
     affected = vulnerable(machine.sqlite_version)
-    header = home.read_prefix(key, 20) if exists else b""
     return Memory(
-        opted_out is False and not affected and header[18:20] != b"\x02\x02",
+        opted_out is False and not affected,
         opted_out is True,
         affected,
         journal_unknown=opted_out is None,

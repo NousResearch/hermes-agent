@@ -22,7 +22,7 @@ from ruamel.yaml.error import YAMLError
 from hermes_upgrade import git_tag
 from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.lib.writers import since
-from hermes_upgrade.passes.api import Binding, Group, MachineMembers, Member, Settings
+from hermes_upgrade.passes.api import Binding, Group, MachineMembers, Member, Refused, Settings
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.plan import PLANS
 from hermes_upgrade.passes.room_launch import root_launch
@@ -35,6 +35,7 @@ from hermes_upgrade.passes.room_open_memory import (
     needs_import,
     read_config,
 )
+from hermes_upgrade.passes.store_look import StoreUnobserved, switches_to_wal
 from hermes_upgrade.routines import (
     rooms_import_pre_isolation,
     rooms_reconcile_authority,
@@ -105,6 +106,7 @@ def _open_work(
     conn = None
     memory = None
     action = "inherit"
+    refused = False
     try:
         # Shared startup runs in root scope first; canonical home opens use their own config.
         write_open = key == STATE_DB or (
@@ -114,22 +116,24 @@ def _open_work(
             )
         )
         policy = rooms_reconcile_authority.connection.for_target(ctx.target)
-        if (key == SHARED_DB or not policy.profile_holder) and (
-            created or home.read_prefix(key, 20)[18:20] != b"\x02\x02"
-        ):
+        if key == SHARED_DB or not policy.profile_holder:
             action = journal_action(
                 home, key, ctx.root if key == SHARED_DB else home, ctx.target, machine,
                 cross_vm=policy.cross_vm, network=policy.network,
             )
+            # A store in WAL mode already keeps it under every policy.
+            if action != "inherit" and not created and not switches_to_wal(home, key):
+                action = "inherit"
         if not created:
             conn = home.store_reader(key)
             conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
             memory = Memory(
                 needs_import(conn, key, ctx.target), journal_pending=write_open and action == "wal"
             )
-    except (OSError, sqlite3.Error):
-        with closing(sqlite3.connect(":memory:")) as empty:
-            yield empty, Memory(unreadable=True, existing=False)
+    except (OSError, StoreUnobserved, sqlite3.Error):
+        refused = True
+    if refused:
+        yield None, Refused("room-open", "Cannot read hosted-room placement schema.")
         return
     if write:
         # Staging failures belong to the tool, not the tagged SQLite opener.

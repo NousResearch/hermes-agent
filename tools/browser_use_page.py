@@ -45,7 +45,7 @@ _SECRET_WORDS = (
 
 _SETUP_JS = r"""
 (() => {
-  if (globalThis.H) return;
+  if (Object.hasOwn(globalThis, 'H')) return;  // not a page element with that id
   const CONTROL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[contenteditable=""],[contenteditable=true],' +
     ['button','link','checkbox','radio','switch','tab','menuitem','menuitemcheckbox','menuitemradio','option',
      'combobox','textbox','searchbox','slider','spinbutton','treeitem','gridcell'].map(r => `[role=${r}]`).join(',');
@@ -118,8 +118,8 @@ _SETUP_JS = r"""
   const state = el => { const s = [];
     const hide = secret(el);
     if (hide && el.value) s.push('filled');
-    if (el.tagName === 'SELECT') { if (!hide) s.push('= ' + JSON.stringify(cut(el.selectedOptions[0]?.text, 40)));
-      if (el.options.length < 13) s.push('of ' + [...el.options].map(o => cut(o.text, 24)).join(' | '));
+    if (el.tagName === 'SELECT') { if (!hide) s.push('= ' + JSON.stringify(cut(el.selectedOptions[0]?.label, 40)));
+      if (el.options.length < 13) s.push('of ' + [...el.options].map(o => cut(o.label, 24)).join(' | '));
       else s.push(el.options.length + ' options'); }
     else if (el.type === 'checkbox' || el.type === 'radio') s.push(el.checked ? 'checked' : 'unchecked');
     else if (!hide && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' && !/^(submit|reset|button|image|file)$/.test(el.type))) {
@@ -284,8 +284,8 @@ _SETUP_JS = r"""
     if (locked(el)) return {error: 'disabled'};
     if (select) {
       const v = value.trim().toLowerCase(), all = [...el.options];
-      const o = all.find(o => o.text.trim().toLowerCase() === v) || all.find(o => o.value.toLowerCase() === v);
-      if (!o) return {error: 'option', options: all.slice(0, 40).map(o => cut(o.text, 40))};
+      const o = all.find(o => o.label.trim().toLowerCase() === v) || all.find(o => o.value.toLowerCase() === v);
+      if (!o) return {error: 'option', options: all.slice(0, 40).map(o => cut(o.label, 40))};
       if (o.disabled || o.parentElement.disabled) return {error: 'disabled'};
       el.selectedIndex = o.index; fire(el); return {done: true};
     }
@@ -384,8 +384,7 @@ class _Page:
                                    "clicked; call page_list() to see the page now")
             if aim == seen:
                 break
-        self._input(self._h.click_at_xy, aim["x"], aim["y"])
-        return self._changes(f"clicked {ref}", before)
+        return self._act(f"clicked {ref}", before, self._h.click_at_xy, aim["x"], aim["y"])
 
     def fill_ref(self, ref: str, text: Any) -> str:
         """Replace a field's text, or choose a select's option by its label. Returns what changed."""
@@ -401,10 +400,10 @@ class _Page:
             self._checked(ref, self._call("ready", ref))
             # Over the selection, in one step: a page that moves the focus between two would get half of it elsewhere.
             if text:
-                self._input(self._h.type_text, text)
-            elif not target["empty"]:
-                self._input(self._h.press_key, "Backspace")
-        return self._changes(f"filled {ref}", before)
+                return self._act(f"filled {ref}", before, self._h.type_text, text)
+            if not target["empty"]:
+                return self._act(f"filled {ref}", before, self._h.press_key, "Backspace")
+        return self._act(f"filled {ref}", before)
 
     def _checked(self, ref: str, answer: dict) -> dict:
         """``answer``, or RuntimeError with the reason nothing was sent to ``ref``."""
@@ -423,13 +422,22 @@ class _Page:
                                + _FORMATS[answer["kind"]])
         raise RuntimeError(f"{ref} {_ACT_ERRORS[error]}")
 
-    def _input(self, send: Callable[..., Any], *args: Any) -> None:
-        """Send one input event. A dialog it opens holds the event until it is answered; _changes reports that."""
+    def _act(self, did: str, before: dict, send: Callable[..., Any] | None = None, *args: Any) -> str:
+        """Send one input event, if any is left to send, and report ``did`` with what changed. A dialog may hold the
+        event until it is answered, and the tab may close: neither must read as a failure to be tried again."""
         try:
-            send(*args)
-        except TimeoutError:
-            if not self._dialog():
+            if send:
+                try:
+                    send(*args)
+                except TimeoutError:
+                    if not self._dialog():
+                        raise
+            return self._changes(did, before)
+        except RuntimeError as exc:
+            # Told once: the next call would already be about another tab.
+            if not str(exc).startswith("tab-closed:"):
                 raise
+            return f"{did}\nthis tab closed: list_tabs() and switch_tab() to go on in another"
 
     def _start(self) -> dict:
         if dialog := self._dialog():

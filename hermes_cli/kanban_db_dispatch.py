@@ -1964,16 +1964,6 @@ def _dispatch_lane_task(
         claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
     try:
         pid = (spawn_fn if spawn_fn is not None else _default_spawn)(claimed, str(workspace), board=board)
-        if pid:
-            _set_worker_pid(conn, claimed.id, int(pid), run_id=claimed.current_run_id, claim_lock=claimed.claim_lock)
-        # Fires AFTER the PID (when reported) is durably persisted. Best-effort.
-        _kb._fire_worker_spawned_hook(conn, claimed, str(workspace), pid, board=board)
-        # consecutive_failures is deliberately NOT reset here: resetting on
-        # spawn would let a task that keeps timing out loop forever. Cleared
-        # only on successful completion (complete_task).
-        result.spawned.append((claimed.id, claimed.assignee or "", str(workspace)))
-        _count_spawn(claimed.assignee)
-        return True
     except Exception as exc:
         from hermes_cli.kanban_worker_preflight import ProfileConfigUnavailable
         from gateway.systemd_scope import RestartSafeScopeUnavailable
@@ -1990,6 +1980,33 @@ def _dispatch_lane_task(
         ):
             result.auto_blocked.append(claimed.id)
         return False
+    # The worker process is live from here on and it owns the card: no later
+    # bookkeeping failure can take it back, and the claim and the run stay open
+    # so a live worker is never joined by a second one for the same card.
+    # Report the spawn before that bookkeeping runs, so a tick that really
+    # started a worker never reports zero spawns because a board write failed
+    # afterwards.
+    # consecutive_failures is deliberately NOT reset here: resetting on
+    # spawn would let a task that keeps timing out loop forever. Cleared
+    # only on successful completion (complete_task).
+    result.spawned.append((claimed.id, claimed.assignee or "", str(workspace)))
+    _count_spawn(claimed.assignee)
+    try:
+        if pid:
+            _set_worker_pid(conn, claimed.id, int(pid), run_id=claimed.current_run_id, claim_lock=claimed.claim_lock)
+        # Fires AFTER the PID (when reported) is durably persisted. Best-effort.
+        _kb._fire_worker_spawned_hook(conn, claimed, str(workspace), pid, board=board)
+    except Exception as exc:
+        # The worker is running; only the board write failed. Leave the claim and
+        # the run open so the worker adopts its own pid (adopt_worker_pid) and no
+        # second worker spawns for the same card; the stale-claim reclaim still
+        # requeues the card if that adoption never happens. The card did not
+        # fail, so no failure is booked against it.
+        _kb._log.warning(
+            "kanban dispatcher: worker %s started (pid %s) but the board write failed: %s",
+            claimed.id, pid, exc,
+        )
+    return True
 
 
 def _run_reclaim_phase(

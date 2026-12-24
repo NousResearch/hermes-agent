@@ -238,7 +238,8 @@ class GatewayAgent:
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.
         self.viewer_turn_callback = None
-        # Set by the CLI: puts the reply so far on screen before a job card opens (``_reply_before_card``).
+        # Set by the CLI: puts the reply so far on screen before a job card opens, and when a streamed
+        # reply's ``message.complete`` arrives (``_reply_before_card``).
         self.reply_before_card_callback = None
         # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
         # input or its cache timer, so a frame landing between turns (a background compaction's new
@@ -1128,6 +1129,11 @@ class GatewayAgent:
                 self._generation = params["execution_generation"]
                 self._state().execution_generation = params["execution_generation"]
             if kind == "message.complete":
+                if not turn.gapped and self.stream_delta_callback is not None:
+                    # No delta follows the completion: the streamed reply's unfinished last line prints
+                    # now, not after the receipt read and this thread's teardown. A gapped turn still
+                    # owes text (``_paint_owed``), so its line waits for the CLI's settle flush.
+                    self._reply_before_card()
                 return payload
             if kind == "session.replay_gap":
                 outcome = self._recover(turn)

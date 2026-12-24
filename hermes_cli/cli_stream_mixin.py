@@ -647,9 +647,10 @@ class CLIStreamMixin:
         self._release_held_status_lines()
 
     def _reply_before_card(self, unstreamed: str) -> None:
-        """A job card is about to open under this turn's reply: print the streamed reply's unfinished last
-        line and close its box (the settlement's own flush then has nothing left to print), or print the
-        *unstreamed* text's reply box (``display.streaming: false``)."""
+        """A job card is about to open under this turn's reply, or a streamed reply's ``message.complete``
+        arrived: print the streamed reply's unfinished last line and close its box (the settlement's own
+        flush then has nothing left to print), or print the *unstreamed* text's reply box
+        (``display.streaming: false``, job card only)."""
         self._flush_stream()
         if unstreamed:
             from hermes_cli.cli_chat_turn_mixin import print_reply_box

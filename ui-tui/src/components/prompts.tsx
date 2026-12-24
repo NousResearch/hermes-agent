@@ -652,14 +652,19 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   )
 }
 
-export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProps) {
+export function ConfirmPrompt({ onCancel, onConfirm, onDismiss, req, t }: ConfirmPromptProps) {
   const T = useT()
-  const [sel, setSel] = useState(0)
+  // Opening a page decides nothing, so Enter does that; any other question starts on the safe row.
+  const [sel, setSel] = useState(req.link ? 1 : 0)
 
   useInput((ch, key) => {
     const lower = ch.toLowerCase()
 
-    if (key.escape || (key.ctrl && lower === 'c') || lower === 'n') {
+    if (key.escape || (key.ctrl && lower === 'c')) {
+      return onDismiss()
+    }
+
+    if (lower === 'n') {
       return onCancel()
     }
 
@@ -701,6 +706,14 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
         </Box>
       ) : null}
 
+      {req.link ? (
+        <Box paddingLeft={1}>
+          <Text color={t.color.text} wrap="wrap">
+            {req.link}
+          </Text>
+        </Box>
+      ) : null}
+
       <Text />
 
       {rows.map((row, i) => (
@@ -735,6 +748,7 @@ interface ClarifyPromptProps {
 interface ConfirmPromptProps {
   onCancel: () => void
   onConfirm: () => void
+  onDismiss: () => void
   req: ConfirmReq
   t: Theme
 }

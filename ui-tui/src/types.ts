@@ -127,8 +127,12 @@ export interface ConfirmReq {
   confirmLabel?: string
   danger?: boolean
   detail?: string
+  /** The page Confirm opens, where the person decides. Shown whole, so it can be copied over SSH. */
+  link?: string
   onCancel?: () => void
   onConfirm: () => void
+  /** Escape and Ctrl+C, where closing the prompt is not the same as the answer Cancel gives. */
+  onDismiss?: () => void
   /** The server request this answers, so its withdrawal closes the prompt. */
   requestId?: string
   title: string

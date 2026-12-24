@@ -50,6 +50,7 @@ export const enConnectorCard: Translations['connectors'] = {
     connectFirst: app => `Connect your ${app}? Then choose what this agent may use.`,
     asks: (agent, access) => `${agent} asks for ${access}`,
     answered: 'Already answered.',
+    waiting: 'Answer on the page that opened. If no page opened, allow pop-ups and press the button again.',
     failed: "Couldn't save the access"
   }
 }

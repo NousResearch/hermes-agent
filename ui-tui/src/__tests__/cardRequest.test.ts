@@ -53,6 +53,7 @@ describe('a card in the terminal', () => {
     show(card(3), 'srq-2')
     expect(lines).toHaveLength(1)
     expect(lines[0]).toContain('https://portal.test/grants/gr_1')
+    expect(getOverlayState().confirm?.link).toBe('https://portal.test/grants/gr_1')
 
     show(card(1), 'srq-1')
     getOverlayState().confirm?.onConfirm()
@@ -74,6 +75,12 @@ describe('a card in the terminal', () => {
     expect(getOverlayState().confirm).toBeNull()
     show({ ...card(1), card_id: 'card_2' }, 'srq-9')
     expect(getOverlayState().confirm).toBeNull()
+  })
+
+  it('is not declined by closing it: the link must keep working', () => {
+    show({ ...card(1), card_id: 'card_4' })
+    getOverlayState().confirm?.onDismiss?.()
+    expect(respond).toHaveBeenCalledWith({ action: null, rev: 1 })
   })
 
   it('declines with the card, and leaves a form to a client that can draw one', () => {

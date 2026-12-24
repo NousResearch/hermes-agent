@@ -46,6 +46,8 @@ export interface GrantCardTranslations {
   asks: (agent: string, access: string) => string
   /** The request was already answered in another window or on the web. */
   answered: string
+  /** After the Portal page was opened from the card. */
+  waiting: string
   failed: string
 }
 

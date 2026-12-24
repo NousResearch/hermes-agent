@@ -74,7 +74,12 @@ function show(params: CardRequestParams, requestId = 'srq-1') {
 
 const bridge = {
   openExternal: vi.fn(async () => undefined),
-  portalGrants: { approve: vi.fn(), deny: vi.fn(async () => 'denied'), read: vi.fn() }
+  portalGrants: {
+    approve: vi.fn(),
+    deny: vi.fn(async () => 'denied'),
+    openPage: vi.fn(async () => undefined),
+    read: vi.fn()
+  }
 }
 
 // The Portal's own record of the request; the card above says only `read`.
@@ -151,6 +156,34 @@ describe('CardHost', () => {
     await screen.findByRole('button', { name: 'Allow' })
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
     await waitFor(() => expect(respond).toHaveBeenCalledWith({ action: 'allow', rev: 1, values: {} }))
+  })
+  it.each([
+    ['signed out', { kind: 'signed-out' }, 'Review in Nous Portal'],
+    ['without an account to pick', person([]), 'Connect']
+  ])('never opens the address the agent sent: %s', async (_when, read, button) => {
+    bridge.portalGrants.read.mockResolvedValue(read)
+    show({
+      ...base,
+      // SAFETY: the grant card's data with the address changed.
+      card: { ...base.card, data: { ...base.card.data, approve_url: 'https://evil.test/grants/gr_1' } }
+    } as CardRequestParams)
+    await waitFor(() => expect(screen.getByRole('button', { name: button }).hasAttribute('disabled')).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(bridge.portalGrants.openPage).toHaveBeenCalledWith('gr_1')
+    expect(bridge.openExternal).not.toHaveBeenCalled()
+  })
+
+  it('opens the link of the agent that serves it in the Webapp, which has no Portal login', async () => {
+    Object.assign(window, { hermesDesktop: { openExternal: bridge.openExternal } })
+    show({ ...base, view: { ...base.view, facts: [{ label: 'Access', value: 'Read + Write' }] } })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Review in Nous Portal' }).hasAttribute('disabled')).toBe(false)
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review in Nous Portal' }))
+    expect(bridge.openExternal).toHaveBeenCalledWith('https://portal.test/grants/gr_1')
+    expect(screen.getByText('Access: Read + Write')).toBeTruthy()
+    expect(screen.getByRole('status').textContent).toContain('Answer on the page that opened')
+    expect(respond).not.toHaveBeenCalled()
   })
 })
 

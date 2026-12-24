@@ -182,6 +182,11 @@ class PortalConnectorClient:
         response, status, route = self._request("GET", f"/api/v1/grants/requests/{quote(request_id, safe='')}/status")
         return self._parse(GrantRequestStatus, response, status, route, PortalConnectorUnavailable, "portal grants unavailable")
 
+    def withdraw_grant(self, request_id: str) -> GrantRequestStatus:
+        """Close a request the person said not now to. An answer given before stands, and is what comes back."""
+        response, status, route = self._request("POST", f"/api/v1/grants/requests/{quote(request_id, safe='')}/withdraw")
+        return self._parse(GrantRequestStatus, response, status, route, PortalConnectorUnavailable, "portal grants unavailable")
+
     def _request(
         self,
         method: str,

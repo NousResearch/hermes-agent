@@ -24,9 +24,6 @@ function accessLabel({ delete: remove, read, watch, write }: PortalGrantPermissi
  * to look.
  */
 export function GrantBody({ card, data }: { card: ChatCard; data: GrantData }) {
-  const { t } = useI18n()
-  const copy = t.connectors.grantCard
-
   const { data: read, isPending } = useQuery({
     gcTime: 0,
     queryFn: () => window.hermesDesktop?.portalGrants?.read(data.request_id) ?? null,
@@ -42,19 +39,50 @@ export function GrantBody({ card, data }: { card: ChatCard; data: GrantData }) {
       {request ? (
         <GrantChoice card={card} data={data} request={request} />
       ) : (
-        <div className="flex gap-2">
-          <Button
-            disabled={isPending}
-            onClick={() => void window.hermesDesktop?.openExternal(data.approve_url)}
-            size="sm"
-          >
-            {copy.review}
-          </Button>
-          <NotNow card={card} onPress={() => answerCard(card, 'not_now')} />
-        </div>
+        <AnswerOnPortal card={card} data={data} disabled={isPending} />
       )}
     </CardShell>
   )
+}
+
+/** This app holds no login that may answer: the Portal's page is where the person does. */
+function AnswerOnPortal({ card, data, disabled }: { card: ChatCard; data: GrantData; disabled: boolean }) {
+  const { t } = useI18n()
+  const copy = t.connectors.grantCard
+  const [opened, setOpened] = useState(false)
+
+  const open = () => {
+    setOpened(true)
+    openRequestPage(data)
+  }
+
+  return (
+    <>
+      {card.view.facts?.map(fact => (
+        <p className="text-sm text-(--ui-text-secondary)" key={fact.label}>
+          {fact.label}: {fact.value}
+        </p>
+      ))}
+      {opened ? (
+        <p className="text-sm text-(--ui-text-secondary)" role="status">
+          {copy.waiting}
+        </p>
+      ) : null}
+      <div className="flex gap-2">
+        <Button disabled={disabled} onClick={open} size="sm">
+          {copy.review}
+        </Button>
+        <NotNow card={card} onPress={() => answerCard(card, 'not_now')} />
+      </div>
+    </>
+  )
+}
+
+/** The Webapp has no login of its own: it is served by the agent, whose link is all it has. */
+function openRequestPage({ approve_url, request_id }: GrantData): void {
+  const { openExternal, portalGrants } = window.hermesDesktop ?? {}
+
+  void (portalGrants ? portalGrants.openPage(request_id) : openExternal?.(approve_url))
 }
 
 interface GrantChoiceProps {
@@ -105,7 +133,7 @@ function GrantChoice({ card, data, request }: GrantChoiceProps) {
       <div className="grid gap-2">
         <p className="text-sm text-(--ui-text-secondary)">{copy.connectFirst(data.app)}</p>
         <div className="flex gap-2">
-          <Button onClick={() => void window.hermesDesktop?.openExternal(data.approve_url)} size="sm">
+          <Button onClick={() => openRequestPage(data)} size="sm">
             {t.connectors.connect}
           </Button>
           <NotNow card={card} onPress={() => void refuse()} saving={saving} />

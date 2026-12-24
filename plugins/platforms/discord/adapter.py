@@ -4962,7 +4962,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except Exception as e:
             if fail_log:
                 logger.warning("[%s] %s failed: %s", self.name, fail_log, e)
-            return SendResult(success=False, error=str(e))
+            return SendResult(success=False, error=str(e),
+                              error_kind="bad_format" if getattr(e, "status", None) == 400 else None)
+
+    async def _send_card_link_button(self, chat_id, text, label, url, metadata) -> SendResult:
+        def build(_channel):
+            ui, style = discord.ui, discord.ButtonStyle.link  # ty: ignore[missing-attribute]  # the checker has no discord.py
+            view = ui.View(timeout=None)
+            view.add_item(ui.Button(style=style, label=label[:_DISCORD_BUTTON_LABEL_LIMIT], url=url))
+            return {"content": self.format_message(text), "view": view}, None
+        return await self._send_prompt(chat_id, metadata, build, fail_log="send_card_link")
 
     # Payload lives in plain content (embeds can be invisible on web/mobile). Properties: wording is read per send.
     @property

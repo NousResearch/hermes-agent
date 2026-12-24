@@ -57,23 +57,23 @@ export function openCard(request: ServerRequest, sys?: (text: string) => void): 
 
   const details = [
     view.detail ? `“${view.detail}”` : '',
-    ...(view.facts ?? []).map(fact => `${fact.label}: ${fact.value}`),
-    link ? `${link.label}: ${link.url}` : ''
+    ...(view.facts ?? []).map(fact => `${fact.label}: ${fact.value}`)
   ].filter(Boolean)
 
   if (shown.cardId !== cardId) {
-    sys?.([view.title, ...details].join('\n'))
+    sys?.([view.title, ...details, ...(link ? [`${link.label}: ${link.url}`] : [])].join('\n'))
   }
 
   shown = { cardId, requestId: request.id, rev }
 
-  const answer = (action: string) => void respondToServerRequest(request.id, { action, rev })
+  const answer = (action: null | string) => void respondToServerRequest(request.id, { action, rev })
 
   patchOverlayState({
     confirm: {
       cancelLabel: decline.label,
       confirmLabel: link?.label ?? primary.label,
       detail: details.join(' · '),
+      link: link?.url,
       onCancel: () => answer(decline.id),
       onConfirm: () => {
         if (link) {
@@ -82,6 +82,7 @@ export function openCard(request: ServerRequest, sys?: (text: string) => void): 
 
         answer(primary.id)
       },
+      onDismiss: () => answer(null),
       requestId: request.id,
       title: view.title
     }

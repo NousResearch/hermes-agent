@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 
 class _PortalWire(BaseModel):
@@ -143,7 +143,7 @@ class GrantRequestResponse(_PortalWire):
 
     request_id: str
     approve_url: str
-    expires_at: str
+    expires_at: AwareDatetime = Field(strict=False)  # JSON has no dates, only their text
 
 
 class GrantRequestStatus(_PortalWire):

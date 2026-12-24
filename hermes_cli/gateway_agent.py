@@ -18,7 +18,6 @@ import re
 import threading
 import time
 import uuid
-import webbrowser
 from collections import deque
 from contextlib import suppress
 
@@ -26,6 +25,7 @@ from agent.notice_clear import deliver_notice_clear
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
+from hermes_cli.plugin_sdk.cli_input import open_browser
 
 logger = logging.getLogger(__name__)
 
@@ -1871,7 +1871,8 @@ class _NotDrawnHere(Exception):
 def card_reply(callback, params, say) -> dict:
     """A ``card`` request on the clarify panel: its words, its link and its buttons. Picking the main button of a
     card with a link opens that page, where the person answers; the card stays until the outcome is known there.
-    Typed words go to ``say``, and closing the panel is the card's decline. Raises when no panel answered."""
+    Typed words go to ``say``. Raises when no panel answered; one that Ctrl+C closed stopped the turn, which is
+    not the person saying no."""
     from tools.cards.model import CardView
     from tools.cards.text import card_text
     view = CardView.model_validate(params["view"])
@@ -1881,16 +1882,16 @@ def card_reply(callback, params, say) -> dict:
     timeout = max(0, int(params["deadline_at"] - time.time())) + _CARD_PANEL_GRACE_SECONDS
     reply = callback([{"qid": "card", "question": card_text(view) or view.title, "choices": list(actions),
                        "multi_select": False}], timeout=timeout) if callback is not None else {}
-    if reply.get("outcome") not in ("submitted", "cancelled"):
+    if reply.get("outcome") != "submitted":
         raise RuntimeError("no panel answered the card")
-    answer = (reply.get("answers") or {}).get("card")
+    answer = reply["answers"]["card"]
     # Typed words press nothing, even when they spell a button.
     if "card" in reply.get("typed", ()):
         say(answer)
         return {"rev": params["rev"], "action": None}
-    picked = actions.get(answer) or next(action for action in actions.values() if action.role == "decline")
+    picked = actions[answer]
     if picked.role == "primary" and view.link is not None:
-        webbrowser.open(view.link.url)
+        open_browser(view.link.url)  # with no browser here, the card comes back and shows its link
     return {"rev": params["rev"], "action": picked.id}
 
 

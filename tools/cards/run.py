@@ -91,18 +91,25 @@ def run_card(
     *,
     on_answer: Callable[[Card[D], CardAnswer], None],
     observe: Callable[[Card[D]], None] = lambda _card: None,
+    on_decline: Callable[[Card[D]], None] | None = None,
     tick_seconds: float = 5.0,
 ) -> Card[D]:
+    on_decline = on_decline or observe
     answers: queue.SimpleQueue[dict[str, Any] | None] = queue.SimpleQueue()
     withdraw: Callable[[str], None] | None = None
     shown_rev, next_look = 0, 0.0
     try:
         while not card.settled:
-            if is_interrupted():
-                card.change(state=CardState.withdrawn)
-                break
-            if time.time() >= card.deadline_at:
-                _end(card, CardState.expired, observe)
+            stopped = is_interrupted()
+            if stopped or time.time() >= card.deadline_at:
+                if not stopped:
+                    observe(card)
+                if withdraw is not None and not card.settled:
+                    # Closed before the last look at the answers, so one taken in time is among them.
+                    withdraw("interrupted" if stopped else "timeout")
+                    withdraw = None
+                _take_a_last_no(card, answers, on_decline)
+                card.change(state=CardState.withdrawn if stopped else CardState.expired)
                 break
             if withdraw is None:
                 shown_rev = card.rev
@@ -112,7 +119,7 @@ def run_card(
                 if withdraw is not None:
                     withdraw("resolved")
                 withdraw = None
-                _take(card, raw, on_answer, observe, channel)
+                _take(card, raw, on_answer, on_decline, observe, channel)
             if not card.settled and time.monotonic() >= next_look:
                 observe(card)
                 next_look = time.monotonic() + tick_seconds
@@ -146,23 +153,40 @@ def _end(card: Card[D], state: CardState, observe: Callable[[Card[D]], None]) ->
     card.change(state=state)
 
 
-def _take(card: Card[D], raw: dict[str, Any] | None, on_answer: Callable[[Card[D], CardAnswer], None],
-          observe: Callable[[Card[D]], None], channel: CardChannel) -> None:
-    if raw is None:
-        _end(card, CardState.withdrawn, observe)
-        return
-    view = card.view()
+def _take_a_last_no(card: Card[D], answers: queue.SimpleQueue[dict[str, Any] | None],
+                    on_decline: Callable[[Card[D]], None]) -> None:
+    while not card.settled and not answers.empty():
+        raw = answers.get()
+        if raw is not None and (answer := _checked(card, raw)) is not None and _declines(card, answer):
+            _end(card, CardState.declined, on_decline)
+
+
+def _checked(card: Card[D], raw: dict[str, Any]) -> CardAnswer | None:
     try:
         answer = CardAnswer.model_validate(raw)
-        check_answer(view, card.rev, answer)
+        check_answer(card.view(), card.rev, answer)
     except (ValidationError, InvalidAnswer) as exc:
         # The values may hold a secret, so only the kind of problem is logged.
         logger.info("card %s: answer refused (%s)", card.id, type(exc).__name__)
+        return None
+    return answer
+
+
+def _declines(card: Card[D], answer: CardAnswer) -> bool:
+    return any(a.id == answer.action and a.role == "decline" for a in card.definition.view(card.data).actions)
+
+
+def _take(card: Card[D], raw: dict[str, Any] | None, on_answer: Callable[[Card[D], CardAnswer], None],
+          on_decline: Callable[[Card[D]], None], observe: Callable[[Card[D]], None], channel: CardChannel) -> None:
+    if raw is None:
+        _end(card, CardState.withdrawn, observe)
+        return
+    if (answer := _checked(card, raw)) is None:
         return
     if answer.action is None:
         _end(card, CardState.dismissed, observe)
-    elif next(a for a in view.actions if a.id == answer.action).role == "decline":
-        _end(card, CardState.declined, observe)
+    elif _declines(card, answer):
+        _end(card, CardState.declined, on_decline)
     else:
         card.change(state=CardState.working)
         channel.send("card.update", card.wire())

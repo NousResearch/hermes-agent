@@ -182,9 +182,14 @@ export function PromptZone({
       req.onCancel?.()
     }
 
+    const onDismiss = () => {
+      patchOverlayState({ confirm: null })
+      ;(req.onDismiss ?? req.onCancel)?.()
+    }
+
     return (
       <PromptCell cols={cols} id="confirm">
-        <ConfirmPrompt onCancel={onCancel} onConfirm={onConfirm} req={req} t={theme} />
+        <ConfirmPrompt onCancel={onCancel} onConfirm={onConfirm} onDismiss={onDismiss} req={req} t={theme} />
       </PromptCell>
     )
   }

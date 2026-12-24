@@ -3800,12 +3800,19 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return SendResult(success=True, message_id=str(msg.message_id))
         except Exception as e:
             logger.warning("[%s] %s failed: %s", self.name, what, _redact_telegram_error_text(e))
-            return SendResult(success=False, error=_redact_telegram_error_text(e))
+            return SendResult(success=False, error=_redact_telegram_error_text(e),
+                              error_kind="bad_format" if self._is_bad_request_error(e) else None)
 
     @staticmethod
     def _rows_of_two(buttons: list) -> list:
         """2-per-row layout keeps labels readable on mobile (a 4-button row truncates)."""
         return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+    async def _send_card_link_button(self, chat_id, text, label, url, metadata) -> SendResult:
+        def build():
+            return self.format_message(text), InlineKeyboardMarkup([[InlineKeyboardButton(label, url=url)]]), None
+        return await self._send_prompt("send_card_link", chat_id, metadata, build,
+                                       thread_id=self._metadata_thread_id(metadata), reply_to_mode=self._reply_to_mode)
 
     async def send_update_prompt(
         self, chat_id: str, prompt: str, default: str = "", session_key: str = "", metadata: Optional[dict[str, Any]] = None) -> SendResult:

@@ -342,6 +342,7 @@ declare global {
         read: (requestId: string) => Promise<PortalGrantRead>
         approve: (approval: PortalGrantApproval) => Promise<PortalGrantStatus>
         deny: (requestId: string) => Promise<PortalGrantStatus>
+        openPage: (requestId: string) => Promise<void>
       }
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>

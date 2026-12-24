@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from tools.cards.model import CardView
-from tools.cards.text import card_text
+from tools.cards.text import chat_text
 from tui_gateway import server_requests
 
 
 def tell_clients_without_cards(clients, sid: str, view: dict) -> None:
     """A client that draws no cards gets the card's words and link as a line in the chat."""
-    text = card_text(CardView.model_validate(view))
+    text = chat_text(CardView.model_validate(view))
     if text is None:
         return
     for client in clients:

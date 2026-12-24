@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway import session_server_requests
+from gateway.platforms.card_links import CardLinksMixin
 from gateway.local_desktop_ui import _card_channel as viewer_channel
 from gateway.run_turn_cards import messaging_card_channel
 from tools.cards.model import CardAction, CardDefinition, CardLink, CardModel, CardState, CardView
@@ -204,17 +205,26 @@ def chat():
     """A messaging chat on a running loop; ``delivered`` is what the platform says about each message."""
     messages, delivered = [], [True]
 
-    async def send(*, chat_id, content, metadata):
-        messages.append((content, metadata))
-        return SimpleNamespace(success=delivered[0])
+    class Adapter(CardLinksMixin):
+        async def send_card_link(self, _chat_id, text, *, label, url, metadata=None):
+            assert (label, url) == ("Review", LINK.url)
+            messages.append((text, metadata))
+            return SimpleNamespace(success=delivered[0])
+
+        def pause_typing_for_chat(self, chat_id):
+            steps.append(("hold", chat_id))
 
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
+    adapter = Adapter()
+    steps = []
     turn = SimpleNamespace(
-        _ctx=SimpleNamespace(_status_adapter=SimpleNamespace(send=send), _status_chat_id="42", _status_thread_metadata=None,
-                             session_key="telegram:42"),
+        _ctx=SimpleNamespace(_status_adapter=adapter, _status_chat_id="42", _status_thread_metadata=None,
+                             session_key="telegram:42", source=SimpleNamespace(is_bot=False)),
+        make_way_for_prompt=lambda _reason: steps.append(("make way", len(messages))),
+        resume_after_prompt=lambda: steps.append(("resume", len(messages))),
         _schedule=lambda coroutine, _problem: asyncio.run_coroutine_threadsafe(coroutine, loop))
-    yield SimpleNamespace(channel=messaging_card_channel(turn), messages=messages, delivered=delivered)
+    yield SimpleNamespace(turn=turn, channel=messaging_card_channel(turn), messages=messages, delivered=delivered, steps=steps)
     loop.call_soon_threadsafe(loop.stop)
 
 
@@ -224,6 +234,47 @@ def test_a_messaging_chat_gets_the_link_once_and_the_tool_resumes(chat):
     ((text, metadata),) = chat.messages
     assert "Gmail" in text and LINK.url in text
     assert metadata["is_approval_prompt"] is True, "a muted chat must still ring for a question"
+    assert "reply here does not allow it" in text, "the natural answer to the question is a yes"
+    assert chat.steps == [("make way", 0), ("resume", 1)], "Slack locks its typing box while the agent types"
+
+
+@pytest.mark.parametrize("where", ["another program", "a bot"])
+def test_a_card_nobody_would_see_is_not_waited_for(chat, where):
+    chat.turn._ctx._status_adapter.reaches_person = where != "another program"
+    chat.turn._ctx.source.is_bot = where == "a bot"
+    assert messaging_card_channel(chat.turn) is None
+
+
+def test_a_card_in_another_thread_keeps_the_typing_box_free_when_one_ends(chat):
+    """Slack threads share one pause, kept by chat."""
+    other = SimpleNamespace(**{**vars(chat.turn), "_ctx": SimpleNamespace(**{**vars(chat.turn._ctx), "session_key": "telegram:42:2"})})
+    second = messaging_card_channel(other)
+
+    def second_ends(card):
+        if len(chat.messages) == 1:
+            _run(second, LINK, observe=lambda inner: inner.change(state=CardState.done))
+            assert chat.steps[-2:] == [("resume", 2), ("hold", "42")]
+            card.change(state=CardState.done)
+
+    _run(chat.channel, LINK, observe=second_ends)
+    assert chat.steps[-1] == ("resume", 2), "nothing waits any more"
+
+
+def test_an_adapter_a_plugin_built_on_its_own_gets_the_link_through_the_agent(chat):
+    chat.turn._ctx._status_adapter = SimpleNamespace(send=AsyncMock())
+    assert messaging_card_channel(chat.turn) is None
+
+
+def test_the_adapters_that_answer_a_program_say_so():
+    from gateway.platforms.api_server import APIServerAdapter
+    from gateway.platforms.msgraph_webhook import MSGraphWebhookAdapter
+    from gateway.platforms.webhook import WebhookAdapter
+    from plugins.platforms.a2a.adapter import A2AAdapter
+    from plugins.platforms.raft.adapter import RaftAdapter
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+
+    programs = (APIServerAdapter, WebhookAdapter, MSGraphWebhookAdapter, A2AAdapter, RaftAdapter)
+    assert [adapter.reaches_person for adapter in (*programs, TelegramAdapter)] == [False] * 5 + [True]
 
 
 @pytest.mark.parametrize("handler", ["_hm_busy_preempt", "_handle_active_session_busy_message"])

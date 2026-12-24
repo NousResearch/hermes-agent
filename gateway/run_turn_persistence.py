@@ -885,7 +885,9 @@ class GatewayTurnPersistenceMixin:
             # Streaming delivered the body, but the footer was held back (`not already_sent` gate).
             if _footer_line and adapter and not _intentional_silence and not _footer_captioned:
                 try:
-                    await adapter.send(source.chat_id, _footer_line, metadata=self._event_thread_metadata(event, source))
+                    from gateway.runtime_footer import trailing_footer_metadata
+                    await adapter.send(source.chat_id, _footer_line,
+                                       metadata=trailing_footer_metadata(self._event_thread_metadata(event, source)))
                 except Exception as _e:
                     logger.debug("trailing footer send failed: %s", _e)
             # Return None so the body isn't sent twice; stash the delivered text on the event for the

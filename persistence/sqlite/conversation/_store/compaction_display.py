@@ -19,22 +19,18 @@ def carried_text(conn, session_id: str, messages: list[dict[str, Any]]) -> dict[
     A restore strips outer whitespace for the model. That view must not replace the
     original bytes when a carried message is written back: content keys its display slot.
     Only active rows of this parent can donate, never a rewound or earlier generation.
-    Reactions live only in the stored row: they leave the original here and :func:`durable_copy`
-    puts them on the copy, so one row holds them and each is shown, cleared and announced once.
+    The stored row also holds the message's current reactions; :func:`durable_copy` puts them on the copy.
     """
     uids = [uid for msg in messages if msg.get("role") in ("user", "assistant")
             and not msg.get("_compressed_summary") and (uid := message_uid_or_none(msg))]
     if not uids:
         return {}
     rows = conn.execute(
-        "SELECT id, message_uid, role, timestamp, display_kind, content, tool_calls, "
+        "SELECT message_uid, role, timestamp, display_kind, content, tool_calls, "
         f"{_REACTIONS_SQL} AS reactions FROM messages "
         "WHERE session_id = ? AND active = 1 AND message_uid IN (SELECT value FROM json_each(?)) "
         "AND _compressed_summary = 0",
-        (session_id, json.dumps(uids))).fetchall()
-    conn.executemany(
-        "UPDATE messages SET display_metadata = NULLIF(json_remove(display_metadata, '$.reactions'), '{}') WHERE id = ?",
-        [(row["id"],) for row in rows if row["reactions"]])
+        (session_id, json.dumps(uids)))
     return {row["message_uid"]: row for row in rows}
 
 

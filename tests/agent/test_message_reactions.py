@@ -252,3 +252,28 @@ def test_compaction_keeps_one_copy_of_a_reaction(session, db, loaded):
              for m in db.messages.read_resume_conversations(key).display if m.content == "use flexbox"]
     assert shown == [["👍"]]
     assert [e.emoji for e in db.messages.take_unseen_reactions(key)] == ["👍"]
+
+
+@pytest.mark.parametrize("second", [False, True], ids=["compacted once", "compacted twice"])
+def test_a_reaction_follows_its_message_through_compactions(session, db, second):
+    """A compaction re-inserts a kept message under a new row id, and the next one may summarize that copy
+    away, which shows the original again. The reaction stays on screen, and Desktop, still holding the row
+    id it loaded, can take it back or replace it (#175651)."""
+    key, rows = session
+    held = conversation(db, key, _WITH_ROW_IDS)
+    db.messages.set_reaction(key, rows[1], "👍", author="user")
+    summary = {"role": "user", "content": "summary"}
+    db.messages.compact(key, [NewMessage.from_live(m) for m in (summary, *held)])
+    if second:
+        db.messages.compact(key, [NewMessage.from_live(summary)])
+
+    def shown():
+        return [[r["emoji"] for r in (m.display_metadata or {}).get("reactions", ())]
+                for m in db.messages.read_resume_conversations(key).display if m.content == "use flexbox"]
+
+    assert shown() == [["👍"]]
+    assert db.messages.set_reaction(key, rows[1], "👍", author="user") == ()
+    assert shown() == [[]]
+    db.messages.set_reaction(key, rows[1], "😂", author="user")
+    assert shown() == [["😂"]]
+    assert [e.emoji for e in db.messages.take_unseen_reactions(key)] == ["😂"]

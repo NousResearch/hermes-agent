@@ -60,6 +60,14 @@ export function svgImageSrc(svg: string): null | string {
     node.removeAttribute('xmlns')
   }
 
+  // XML rejects `--` inside a comment, so a `<!-- ---- chart ---- -->` divider
+  // would break the whole image.
+  const comments = el.ownerDocument.createNodeIterator(el, NodeFilter.SHOW_COMMENT)
+
+  for (let node = comments.nextNode(); node; node = comments.nextNode()) {
+    ;(node as Comment).remove()
+  }
+
   // No pixel size at all: an image would fall back to 300×150. Use the viewBox
   // so it keeps the size the author drew it at.
   const box = viewBoxSize(el)

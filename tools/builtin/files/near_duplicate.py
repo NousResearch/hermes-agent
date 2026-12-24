@@ -19,7 +19,7 @@ from collections import Counter
 
 from agent.file_safety import get_read_block_error
 from agent.redact import _is_secret_file_arg
-from terminal_backends.local import LocalEnvironment
+from terminal_backends.environment import env_uses_host_filesystem
 
 _MIN_CHARS = 200
 _MAX_CHARS = 200_000
@@ -38,7 +38,7 @@ _CREDENTIAL_NAME_PARTS = ("credential", "secret", "netrc", "id_rsa", "id_ed25519
 
 
 def _is_local_env(file_ops) -> bool:
-    return isinstance(getattr(file_ops, "env", None), LocalEnvironment)
+    return env_uses_host_filesystem(getattr(file_ops, "env", None))
 
 
 def _is_credential_path(path: str) -> bool:

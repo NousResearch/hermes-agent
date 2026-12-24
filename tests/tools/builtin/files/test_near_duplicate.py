@@ -54,7 +54,7 @@ def test_write_file_result_carries_hint_only_for_local_env(tmp_path):
     target = tmp_path / "handler_new.py"
 
     ops = MagicMock()
-    ops.env = MagicMock(spec=LocalEnvironment)
+    ops.env = MagicMock(spec=LocalEnvironment, uses_host_filesystem=True)
     ops.write_file.return_value.to_dict.side_effect = lambda: {"bytes_written": len(original)}
     ops.read_file_raw.return_value = MagicMock(error="not found", content=None)
     with patch("tools.builtin.files.tool._get_file_ops", return_value=ops), \
@@ -63,9 +63,11 @@ def test_write_file_result_carries_hint_only_for_local_env(tmp_path):
     assert "handler.py" in result["hint"] and "parallel copy" in result["hint"]
     ops.write_file.assert_called_once()  # advisory: the write still happened
 
-    # Remote/sandbox backends target a different filesystem: the host scan must not run.
-    ops.env = object()
-    with patch("tools.builtin.files.tool._get_file_ops", return_value=ops), \
-            patch("tools.builtin.files.tool._resolve_or_none", return_value=str(target)):
-        result = json.loads(write_file_tool(str(target), original))
-    assert "hint" not in result
+    # Remote/sandbox backends target a different filesystem: the host scan must not run. A plugin's
+    # sandboxed shell is a LocalEnvironment too, and says so only through uses_host_filesystem.
+    for env in (object(), MagicMock(spec=LocalEnvironment, uses_host_filesystem=False)):
+        ops.env = env
+        with patch("tools.builtin.files.tool._get_file_ops", return_value=ops), \
+                patch("tools.builtin.files.tool._resolve_or_none", return_value=str(target)):
+            result = json.loads(write_file_tool(str(target), original))
+        assert "hint" not in result

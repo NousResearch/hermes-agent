@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from hermes_cli import gateway as gw
 from hermes_cli import gateway_launchd as launchd
 from hermes_cli import gateway_service_owner
+from hermes_cli.gateway_launchd import LaunchdReload
 
 def _stale_plist(tmp_path, monkeypatch, *, registered: bool):
     plist_path = tmp_path / "com.hermes.plist"
@@ -23,13 +24,13 @@ def _stale_plist(tmp_path, monkeypatch, *, registered: bool):
 
 def test_refresh_reports_registration_outcome(tmp_path, monkeypatch, capsys):
     _stale_plist(tmp_path, monkeypatch, registered=False)
-    assert gw.refresh_launchd_plist_if_needed() is gw.LaunchdReload.FAILED
+    assert gw.refresh_launchd_plist_if_needed() is LaunchdReload.FAILED
     failed = capsys.readouterr().out
     assert "Updated gateway launchd service definition" not in failed
     assert "did not re-register" in failed
 
     _stale_plist(tmp_path, monkeypatch, registered=True)
-    assert gw.refresh_launchd_plist_if_needed() is gw.LaunchdReload.REGISTERED
+    assert gw.refresh_launchd_plist_if_needed() is LaunchdReload.REGISTERED
     assert "Updated gateway launchd service definition" in capsys.readouterr().out
 
 
@@ -115,7 +116,7 @@ def test_install_repair_warns_instead_of_claiming_success(tmp_path, monkeypatch,
     plist_path.write_text("<old/>", encoding="utf-8")
     monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: plist_path)
     monkeypatch.setattr(gw, "launchd_plist_is_current", lambda: False)
-    monkeypatch.setattr(gw, "refresh_launchd_plist_if_needed", lambda: gw.LaunchdReload.FAILED)
+    monkeypatch.setattr(gw, "refresh_launchd_plist_if_needed", lambda: LaunchdReload.FAILED)
     monkeypatch.setattr("hermes_constants.display_hermes_home", lambda: "~/.hermes-work")
 
     gw.launchd_install(force=False)
@@ -129,5 +130,5 @@ def test_only_a_done_or_handed_off_reload_lets_the_caller_skip_bootstrap(monkeyp
     """`hermes update` bootstraps the job itself unless the refresh already loaded it."""
     monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: tmp_path / "missing.plist")
     assert not gw.refresh_launchd_plist_if_needed()
-    assert not gw.LaunchdReload.FAILED
-    assert gw.LaunchdReload.DEFERRED and gw.LaunchdReload.REGISTERED
+    assert not LaunchdReload.FAILED
+    assert LaunchdReload.DEFERRED and LaunchdReload.REGISTERED

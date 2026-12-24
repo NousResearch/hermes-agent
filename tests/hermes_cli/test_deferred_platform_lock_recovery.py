@@ -1,0 +1,859 @@
+"""Behaviour contracts for deferred platform lock freedom and timeout recovery (#175013).
+
+Deferred platform loads must not hold ``PluginManager._discovery_lock`` across their
+load deadline, and a deferred platform that overran ``plugins.load_timeout_seconds``
+must recover automatically once its abandoned worker exits, without auto-retrying
+non-timeout failures or leaking across profile scopes.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+import pytest
+import hermes_yaml as yaml
+
+
+def _worker_name(platform: str) -> str:
+    return f"plugin-load:{platform}-platform"
+
+
+def _load_workers(platform: str) -> list[threading.Thread]:
+    name = _worker_name(platform)
+    return [
+        thread
+        for thread in threading.enumerate()
+        if thread is not threading.current_thread() and thread.name == name and thread.is_alive()
+    ]
+
+
+def _all_load_workers() -> list[threading.Thread]:
+    return [
+        thread
+        for thread in threading.enumerate()
+        if thread is not threading.current_thread()
+        and thread.name.startswith("plugin-load:")
+        and thread.is_alive()
+    ]
+
+
+def _join_threads(threads: list[threading.Thread], timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    for thread in threads:
+        remaining = deadline - time.monotonic()
+        if remaining > 0:
+            thread.join(remaining)
+
+
+def _wait_workers_exit(platform: str, timeout: float = 3.0) -> None:
+    _join_threads(_load_workers(platform), timeout)
+    assert not _load_workers(platform), f"plugin-load worker for {platform} is still alive"
+
+
+def _join_load_workers(timeout: float = 5.0) -> None:
+    _join_threads(_all_load_workers(), timeout)
+
+
+def _write_home(home: Path, timeout: float) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"load_timeout_seconds": timeout}}),
+        encoding="utf-8",
+    )
+
+
+def _write_platform_plugin(home: Path, platform: str, source: str) -> object:
+    from hermes_cli.plugins import PluginManifest
+
+    plugin_dir = home / "plugins" / f"{platform}-platform"
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "plugin.yaml").write_text(
+        yaml.safe_dump(
+            {"name": f"{platform}-platform", "version": "0.1.0", "kind": "platform"}
+        ),
+        encoding="utf-8",
+    )
+    (plugin_dir / "__init__.py").write_text(source, encoding="utf-8")
+    return PluginManifest(
+        name=f"{platform}-platform",
+        kind="platform",
+        source="bundled",
+        path=str(plugin_dir),
+        key=f"{platform}-platform",
+    )
+
+
+def _install_probe(monkeypatch, platform: str, **attrs) -> tuple[str, types.ModuleType]:
+    module_name = f"_lock_recovery_probe_{platform}"
+    module = types.ModuleType(module_name)
+    module.loads = 0
+    module.imports = 0
+    module.registers = 0
+    for key, value in attrs.items():
+        setattr(module, key, value)
+    monkeypatch.setitem(sys.modules, module_name, module)
+    return module_name, module
+
+
+def _make_manager(home: Path):
+    from hermes_cli.plugins import PluginManager
+
+    return PluginManager(scope_key=str(home.resolve()), owner_home=home)
+
+
+def _cleanup_manager(manager, *platforms: str) -> None:
+    from gateway.platform_registry import platform_registry
+
+    try:
+        _join_load_workers()
+    finally:
+        try:
+            manager.unload()
+        finally:
+            for platform in platforms:
+                platform_registry.unregister(platform, scope=manager.scope_key)
+            platform_registry.forget_failed_loads(manager.scope_key)
+
+
+def _blocking_then_register_source(probe_name: str, platform: str) -> str:
+    return (
+        f"import {probe_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    probe.loads += 1\n"
+        "    if probe.loads == 1:\n"
+        "        probe.started.set()\n"
+        "        probe.gate.wait(5)\n"
+        "        return\n"
+        "    ctx.register_platform(\n"
+        f"        {platform!r}, 'Recovered', lambda config: object(), lambda: True,\n"
+        "    )\n"
+    )
+
+
+def _always_blocking_source(probe_name: str) -> str:
+    return (
+        f"import {probe_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    probe.loads += 1\n"
+        "    gate = probe.gate\n"
+        "    probe.started.set()\n"
+        "    gate.wait(5)\n"
+    )
+
+
+def _blocking_then_late_register_source(probe_name: str, platform: str) -> str:
+    return (
+        f"import {probe_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    probe.loads += 1\n"
+        "    probe.started.set()\n"
+        "    probe.gate.wait(5)\n"
+        "    ctx.register_platform(\n"
+        f"        {platform!r}, 'Late', lambda config: object(), lambda: True,\n"
+        "    )\n"
+    )
+
+
+def _run_timeout_recovery_case(
+    tmp_path: Path, monkeypatch, platform: str, recover
+) -> None:
+    from gateway.platform_registry import PlatformEntry
+
+    home = tmp_path / f"home_{platform}"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    probe_name, probe = _install_probe(
+        monkeypatch,
+        platform,
+        started=threading.Event(),
+        gate=threading.Event(),
+    )
+    manifest = _write_platform_plugin(
+        home, platform, _blocking_then_register_source(probe_name, platform)
+    )
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+        initial_entry, initial_failed = recover(platform)
+        assert initial_entry is None
+        if initial_failed is not None:
+            assert initial_failed is True
+        assert probe.started.is_set()
+        assert _load_workers(platform), "expected the timed-out worker to still be blocked"
+
+        started_at = time.monotonic()
+        live_entry, live_failed = recover(platform)
+        elapsed = time.monotonic() - started_at
+        assert elapsed < 0.15, f"repeat lookup blocked for {elapsed:.3f}s while worker alive"
+        assert live_entry is None
+        if live_failed is not None:
+            assert live_failed is True
+        assert probe.loads == 1
+
+        probe.gate.set()
+        _wait_workers_exit(platform)
+        recovered, recovered_failed = recover(platform)
+        assert probe.loads == 2
+        assert isinstance(recovered, PlatformEntry) and recovered.name == platform
+        if recovered_failed is not None:
+            assert recovered_failed is False
+    finally:
+        probe.gate.set()
+        _cleanup_manager(manager, platform)
+
+
+def _recover_via_all_entries(platform: str):
+    from gateway.platform_registry import platform_registry
+
+    entries = platform_registry.all_entries()
+    entry = next((candidate for candidate in entries if candidate.name == platform), None)
+    return entry, None
+
+
+def _recover_via_configured_load(platform: str):
+    from gateway.platform_registry import platform_registry
+
+    entries, failed = platform_registry.configured_load(lambda name: name == platform)
+    entry = next((candidate for candidate in entries if candidate.name == platform), None)
+    return entry, failed
+
+
+def _recover_via_get(platform: str):
+    from gateway.platform_registry import platform_registry
+
+    return platform_registry.get(platform), None
+
+
+def test_timed_out_deferred_platform_recovers_across_all_entries_configured_load_and_get(
+    tmp_path, monkeypatch
+):
+    _run_timeout_recovery_case(tmp_path, monkeypatch, "entryslow", _recover_via_all_entries)
+    _run_timeout_recovery_case(tmp_path, monkeypatch, "configslow", _recover_via_configured_load)
+    _run_timeout_recovery_case(tmp_path, monkeypatch, "getslow", _recover_via_get)
+
+
+def test_slow_deferred_load_leaves_discovery_lock_free_for_unrelated_callers(
+    tmp_path, monkeypatch
+):
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_lockfree"
+    timeout = 0.5
+    _write_home(home, timeout=timeout)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    slow_platform = "gate_slow"
+    fast_platform = "gate_fast"
+    probe_name, probe = _install_probe(
+        monkeypatch,
+        slow_platform,
+        started=threading.Event(),
+        gate=threading.Event(),
+    )
+    slow_manifest = _write_platform_plugin(
+        home, slow_platform, _always_blocking_source(probe_name)
+    )
+    fast_manifest = _write_platform_plugin(
+        home,
+        fast_platform,
+        "def register(ctx):\n"
+        f"    ctx.register_platform({fast_platform!r}, 'Fast', lambda config: object(), lambda: True)\n",
+    )
+    manager = _make_manager(home)
+    slow_result: dict[str, object] = {}
+
+    def read_slow() -> None:
+        slow_result["entry"] = platform_registry.get(slow_platform)
+
+    slow_thread = threading.Thread(target=read_slow, daemon=True)
+    try:
+        manager._register_deferred_platform(slow_manifest)
+        manager._register_deferred_platform(fast_manifest)
+        slow_thread.start()
+        assert probe.started.wait(1.0), "slow deferred load never entered register()"
+
+        acquired = manager._discovery_lock.acquire(timeout=0.1)
+        if acquired:
+            manager._discovery_lock.release()
+
+        fast_started = time.monotonic()
+        fast_entry = platform_registry.get(fast_platform)
+        fast_elapsed = time.monotonic() - fast_started
+
+        rearm_started = time.monotonic()
+        rearmed = manager.rearm_failed_platform("nonexistent_platform")
+        rearm_elapsed = time.monotonic() - rearm_started
+
+        assert slow_thread.is_alive(), "probes did not run while slow load was still in flight"
+        assert acquired is True, "discovery lock was held across the slow deferred load"
+        assert fast_entry is not None and fast_entry.name == fast_platform
+        assert fast_elapsed < timeout * 0.6, f"unrelated platform get waited {fast_elapsed:.3f}s"
+        assert rearmed is False
+        assert rearm_elapsed < timeout * 0.6, f"rearm_failed_platform waited {rearm_elapsed:.3f}s"
+    finally:
+        probe.gate.set()
+        slow_thread.join(3.0)
+        _join_load_workers()
+        _cleanup_manager(manager, slow_platform, fast_platform)
+
+
+def test_discovery_lock_holder_calling_get_during_deferred_load_does_not_deadlock(
+    tmp_path, monkeypatch
+):
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    home = tmp_path / "home_holder"
+    _write_home(home, timeout=2.0)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "holderx"
+    probe_name, probe = _install_probe(
+        monkeypatch,
+        platform,
+        started=threading.Event(),
+        gate=threading.Event(),
+    )
+    manifest = _write_platform_plugin(
+        home,
+        platform,
+        f"import {probe_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    probe.started.set()\n"
+        "    probe.gate.wait(5)\n"
+        f"    ctx.register_platform({platform!r}, 'Holder X', lambda config: object(), lambda: True)\n",
+    )
+    manager = _make_manager(home)
+    results: dict[str, object] = {}
+    holding_lock = threading.Event()
+
+    def read_platform() -> None:
+        results["b"] = platform_registry.get(platform)
+
+    def hold_discovery_lock_and_read() -> None:
+        with manager._discovery_lock:
+            holding_lock.set()
+            results["a"] = platform_registry.get(platform)
+
+    thread_b = threading.Thread(target=read_platform, daemon=True)
+    thread_a = threading.Thread(target=hold_discovery_lock_and_read, daemon=True)
+    try:
+        manager._register_deferred_platform(manifest)
+        thread_b.start()
+        assert probe.started.wait(1.0), "deferred load never entered register()"
+        thread_a.start()
+        assert holding_lock.wait(1.0), "thread A never acquired the discovery lock"
+
+        probe.gate.set()
+        thread_a.join(3.0)
+        thread_b.join(3.0)
+
+        assert not thread_a.is_alive(), "discovery-lock holder deadlocked during deferred load"
+        assert not thread_b.is_alive(), "deferred load thread deadlocked behind discovery lock"
+        assert isinstance(results.get("b"), PlatformEntry)
+        assert isinstance(results.get("a"), PlatformEntry)
+        assert results["a"] is results["b"]
+        assert results["a"].name == platform
+    finally:
+        probe.gate.set()
+        thread_a.join(3.0)
+        thread_b.join(3.0)
+        _join_load_workers()
+        _cleanup_manager(manager, platform)
+
+
+def _trigger_get(platform: str):
+    from gateway.platform_registry import platform_registry
+
+    return platform_registry.get(platform)
+
+
+def _release_attempt(probe, platform: str) -> None:
+    assert probe.started.is_set(), "load attempt did not enter register()"
+    gate = probe.gate
+    probe.gate = threading.Event()
+    probe.started = threading.Event()
+    gate.set()
+    _wait_workers_exit(platform)
+
+
+def test_persistent_timeout_auto_rearm_is_rate_limited_and_capped(tmp_path, monkeypatch):
+    from hermes_cli import plugins_loader
+
+    home = tmp_path / "home_persistent"
+    _write_home(home, timeout=0.2)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(plugins_loader, "_AUTO_REARM_BACKOFF_SECS", (0.0, 5.0, 7.0))
+    clock = [100.0]
+    monkeypatch.setattr(
+        plugins_loader, "time", types.SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    platform = "persistent_rearm"
+    probe_name, probe = _install_probe(
+        monkeypatch,
+        platform,
+        started=threading.Event(),
+        gate=threading.Event(),
+    )
+    manifest = _write_platform_plugin(home, platform, _always_blocking_source(probe_name))
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+
+        assert _trigger_get(platform) is None
+        assert probe.loads == 1
+        _release_attempt(probe, platform)
+
+        # First auto-rearm has 0s cooldown and happens with the clock unchanged.
+        assert _trigger_get(platform) is None
+        assert probe.loads == 2
+        _release_attempt(probe, platform)
+
+        # Second retry is rate-limited until the first backoff elapses.
+        clock[0] += 4.0
+        assert _trigger_get(platform) is None
+        assert probe.loads == 2
+        clock[0] += 1.0
+        assert _trigger_get(platform) is None
+        assert probe.loads == 3
+        _release_attempt(probe, platform)
+
+        # Third retry waits out the second backoff.
+        clock[0] += 6.0
+        assert _trigger_get(platform) is None
+        assert probe.loads == 3
+        clock[0] += 1.0
+        assert _trigger_get(platform) is None
+        assert probe.loads == 4
+        _release_attempt(probe, platform)
+
+        # Cap reached: even a much later lookup never auto-rearms again.
+        clock[0] += 1000.0
+        assert _trigger_get(platform) is None
+        assert probe.loads == 4
+
+        # Explicit re-arm still works once the abandoned worker exits.
+        assert manager.rearm_failed_platform(platform) is True
+    finally:
+        probe.gate.set()
+        _cleanup_manager(manager, platform)
+
+
+def _non_timeout_plugin_never_rearms(
+    tmp_path: Path, monkeypatch, platform: str, source: str
+):
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / f"home_{platform}"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    _, probe = _install_probe(monkeypatch, platform)
+    manifest = _write_platform_plugin(home, platform, source)
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+        assert platform_registry.get(platform) is None
+        assert probe.imports == 1 and probe.registers <= 1
+        platform_registry.all_entries()
+        assert probe.imports == 1 and probe.registers <= 1
+        assert platform_registry.get(platform) is None
+        assert probe.imports == 1 and probe.registers <= 1
+        return probe
+    finally:
+        _cleanup_manager(manager, platform)
+
+
+def test_non_timeout_failure_and_disabled_after_timeout_are_not_auto_rearmed(
+    tmp_path, monkeypatch
+):
+    from hermes_cli import plugins_discovery
+
+    import_fail_platform = "import_fail_plat"
+    import_probe = _non_timeout_plugin_never_rearms(
+        tmp_path,
+        monkeypatch,
+        import_fail_platform,
+        f"import _lock_recovery_probe_{import_fail_platform} as probe\n"
+        "probe.imports += 1\n"
+        "raise ImportError('missing sdk')\n",
+    )
+
+    register_fail_platform = "register_fail_plat"
+    register_probe = _non_timeout_plugin_never_rearms(
+        tmp_path,
+        monkeypatch,
+        register_fail_platform,
+        f"import _lock_recovery_probe_{register_fail_platform} as probe\n"
+        "probe.imports += 1\n\n"
+        "def register(ctx):\n"
+        "    probe.registers += 1\n"
+        "    raise RuntimeError('register exploded')\n",
+    )
+    assert import_probe.imports == 1 and import_probe.registers == 0
+    assert register_probe.imports == 1 and register_probe.registers == 1
+
+    from gateway.platform_registry import platform_registry
+
+    disabled_platform = "disabled_after_timeout"
+    home = tmp_path / "home_disabled"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    probe_name, probe = _install_probe(
+        monkeypatch,
+        disabled_platform,
+        started=threading.Event(),
+        gate=threading.Event(),
+    )
+    manifest = _write_platform_plugin(home, disabled_platform, _always_blocking_source(probe_name))
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+        assert platform_registry.get(disabled_platform) is None
+        assert probe.loads == 1
+        monkeypatch.setattr(
+            plugins_discovery,
+            "_get_disabled_plugins",
+            lambda: {f"{disabled_platform}-platform"},
+        )
+        probe.gate.set()
+        _wait_workers_exit(disabled_platform)
+
+        platform_registry.all_entries()
+        assert platform_registry.get(disabled_platform) is None
+        assert probe.loads == 1
+    finally:
+        probe.gate.set()
+        _cleanup_manager(manager, disabled_platform)
+
+
+def _exercise_unload_race(
+    tmp_path: Path, monkeypatch, platform: str, *, unload_all: bool
+) -> None:
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / f"home_{platform}"
+    _write_home(home, timeout=0.5)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    probe_name, probe = _install_probe(
+        monkeypatch,
+        platform,
+        started=threading.Event(),
+        gate=threading.Event(),
+    )
+    manifest = _write_platform_plugin(
+        home, platform, _blocking_then_late_register_source(probe_name, platform)
+    )
+    manager = _make_manager(home)
+    lookup_result: dict[str, object] = {}
+
+    def lookup() -> None:
+        lookup_result["value"] = platform_registry.get(platform)
+
+    lookup_thread = threading.Thread(target=lookup, daemon=True)
+    try:
+        manager._register_deferred_platform(manifest)
+        lookup_thread.start()
+        assert probe.started.wait(1.0), "deferred load never entered register()"
+
+        unload_started = time.monotonic()
+        unloaded = manager.unload() if unload_all else manager.unload(manifest)
+        unload_elapsed = time.monotonic() - unload_started
+
+        probe.gate.set()
+        _wait_workers_exit(platform)
+        lookup_thread.join(3.0)
+
+        assert unload_elapsed < 0.15, f"unload blocked for {unload_elapsed:.3f}s on slow load"
+        assert unloaded is True
+        assert not lookup_thread.is_alive()
+        loaded_names = {entry.name for entry in platform_registry.loaded_entries()}
+        assert platform not in loaded_names
+        assert f"{platform}-platform" not in manager._plugins
+    finally:
+        probe.gate.set()
+        lookup_thread.join(3.0)
+        _cleanup_manager(manager, platform)
+
+
+def test_unload_during_inflight_deferred_load_does_not_block_and_fences_late_writes(
+    tmp_path, monkeypatch
+):
+    _exercise_unload_race(tmp_path, monkeypatch, "unload_target", unload_all=False)
+    _exercise_unload_race(tmp_path, monkeypatch, "unload_all", unload_all=True)
+
+
+def test_auto_rearm_respects_profile_scope_isolation(tmp_path, monkeypatch):
+    from gateway.platform_registry import platform_registry
+
+    platform = "isoplat"
+    home_a = tmp_path / "profile_a"
+    home_b = tmp_path / "profile_b"
+    _write_home(home_a, timeout=0.25)
+    _write_home(home_b, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    probe_name, probe = _install_probe(
+        monkeypatch,
+        platform,
+        started=threading.Event(),
+        gate=threading.Event(),
+    )
+    manifest = _write_platform_plugin(
+        home_a, platform, _blocking_then_register_source(probe_name, platform)
+    )
+    manager_a = _make_manager(home_a)
+    manager_b = _make_manager(home_b)
+    try:
+        manager_a._register_deferred_platform(manifest)
+        assert platform_registry.get(platform) is None
+        assert probe.started.is_set()
+        assert _load_workers(platform)
+        probe.gate.set()
+        _wait_workers_exit(platform)
+
+        monkeypatch.setenv("HERMES_HOME", str(home_b))
+        entries_b = platform_registry.all_entries()
+        assert all(entry.name != platform for entry in entries_b)
+        assert probe.loads == 1
+        assert f"{platform}-platform" not in manager_b._plugins
+
+        monkeypatch.setenv("HERMES_HOME", str(home_a))
+        entries_a = platform_registry.all_entries()
+        assert any(entry.name == platform for entry in entries_a)
+        assert probe.loads == 2
+    finally:
+        probe.gate.set()
+        _join_load_workers()
+        try:
+            manager_a.unload()
+        finally:
+            try:
+                manager_b.unload()
+            finally:
+                platform_registry.unregister(platform, scope=manager_a.scope_key)
+                platform_registry.unregister(platform, scope=manager_b.scope_key)
+                platform_registry.forget_failed_loads(manager_a.scope_key)
+                platform_registry.forget_failed_loads(manager_b.scope_key)
+
+
+def test_holder_first_discovery_lock_holder_and_concurrent_get_do_not_deadlock(
+    tmp_path, monkeypatch
+):
+    """Thread A holds _discovery_lock first, thread B starts loading x (marking it in flight),
+    then thread A resolves x inside the lock (run_platform_reconcile.py / run_plugin_platforms.py)."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    home = tmp_path / "home_holder_first"
+    _write_home(home, timeout=1.5)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "holder_first_x"
+    manifest = _write_platform_plugin(
+        home,
+        platform,
+        "def register(ctx):\n"
+        f"    ctx.register_platform({platform!r}, 'HolderFirst', lambda config: object(), lambda: True)\n",
+    )
+    manager = _make_manager(home)
+    scope = manager.scope_key
+    holding = threading.Event()
+    inflight_seen = threading.Event()
+    results: dict[str, object] = {}
+
+    def holder() -> None:
+        with manager._discovery_lock:
+            holding.set()
+            inflight_seen.wait(2.0)
+            results["a"] = platform_registry.get(platform)
+
+    def loader() -> None:
+        results["b"] = platform_registry.get(platform)
+
+    thread_a = threading.Thread(target=holder, daemon=True)
+    thread_b = threading.Thread(target=loader, daemon=True)
+    try:
+        manager._register_deferred_platform(manifest)
+        thread_a.start()
+        assert holding.wait(1.0)
+        thread_b.start()
+        deadline = time.monotonic() + 2.0
+        while (scope, platform) not in platform_registry._inflight and time.monotonic() < deadline:
+            time.sleep(0.005)
+        inflight_seen.set()
+        thread_a.join(3.0)
+        thread_b.join(3.0)
+        assert not thread_a.is_alive(), "holder-first discovery lock holder deadlocked"
+        assert not thread_b.is_alive(), "concurrent deferred loader deadlocked"
+        assert isinstance(results.get("a"), PlatformEntry) and results["a"].name == platform
+        assert results.get("b") is results["a"]
+    finally:
+        inflight_seen.set()
+        thread_a.join(3.0)
+        thread_b.join(3.0)
+        _cleanup_manager(manager, platform)
+
+
+def test_plugin_load_worker_calling_get_on_timed_out_platform_does_not_deadlock(
+    tmp_path, monkeypatch
+):
+    """An unrelated eager plugin whose register() calls platform_registry.get() on a previously
+    timed-out platform must not re-arm under _discovery_lock and kill itself at its own deadline."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import PluginManifest
+
+    home = tmp_path / "home_worker_rearm"
+    _write_home(home, timeout=0.4)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    slow_platform = "worker_slow"
+    probe_name, probe = _install_probe(
+        monkeypatch, slow_platform, started=threading.Event(), gate=threading.Event()
+    )
+    slow_manifest = _write_platform_plugin(home, slow_platform, _always_blocking_source(probe_name))
+    innocent_dir = home / "plugins" / "innocent-plugin"
+    innocent_dir.mkdir(parents=True, exist_ok=True)
+    (innocent_dir / "plugin.yaml").write_text(
+        yaml.safe_dump({"name": "innocent-plugin", "version": "0.1.0", "kind": "standalone"}),
+        encoding="utf-8",
+    )
+    (innocent_dir / "__init__.py").write_text(
+        "def register(ctx):\n"
+        "    from gateway.platform_registry import platform_registry as reg\n"
+        f"    reg.get({slow_platform!r})\n",
+        encoding="utf-8",
+    )
+    innocent_manifest = PluginManifest(
+        name="innocent-plugin", kind="standalone", source="bundled",
+        path=str(innocent_dir), key="innocent-plugin",
+    )
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(slow_manifest)
+        assert platform_registry.get(slow_platform) is None
+        probe.gate.set()
+        _wait_workers_exit(slow_platform)
+
+        started = time.monotonic()
+        manager._load_plugin(innocent_manifest)
+        elapsed = time.monotonic() - started
+        loaded = manager._plugins["innocent-plugin"]
+        assert loaded.enabled is True, f"innocent plugin failed: {loaded.error!r}"
+        assert loaded.error is None
+        assert elapsed < 0.25, f"innocent plugin waited {elapsed:.3f}s on worker re-arm"
+        assert probe.loads == 1
+    finally:
+        probe.gate.set()
+        _cleanup_manager(manager, slow_platform)
+
+
+def test_deferred_register_and_concurrent_lease_transaction_do_not_abba_deadlock(
+    tmp_path, monkeypatch
+):
+    """Forcing a concurrent _lease_deferred_platform (holding replacement_coordinator._lock) and
+    a deferred worker calling ctx.register_platform() must not ABBA deadlock."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    home = tmp_path / "home_abba"
+    _write_home(home, timeout=1.5)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    busy_platform = "abba_busy"
+    other_platform = "abba_other"
+    in_reg = threading.Event()
+    leasing = threading.Event()
+    release_lease = threading.Event()
+    probe_name, _ = _install_probe(monkeypatch, busy_platform, in_reg=in_reg, leasing=leasing)
+    busy_manifest = _write_platform_plugin(
+        home,
+        busy_platform,
+        f"import {probe_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    probe.in_reg.set()\n"
+        "    probe.leasing.wait(3.0)\n"
+        f"    ctx.register_platform({busy_platform!r}, 'Busy', lambda config: object(), lambda: True)\n",
+    )
+    other_manifest = _write_platform_plugin(
+        home,
+        other_platform,
+        "def register(ctx):\n"
+        f"    ctx.register_platform({other_platform!r}, 'Other', lambda config: object(), lambda: True)\n",
+    )
+    orig_note = platform_registry.note_activation_env
+
+    def paused_note(name: str, env_names) -> None:
+        if name == other_platform:
+            leasing.set()
+            # Hold replacement_coordinator._lock briefly while busy's worker enters ctx.register_platform.
+            release_lease.wait(0.2)
+        orig_note(name, env_names)
+
+    monkeypatch.setattr(platform_registry, "note_activation_env", paused_note)
+    manager = _make_manager(home)
+    results: dict[str, object] = {}
+
+    def load_busy() -> None:
+        results["busy"] = platform_registry.get(busy_platform)
+
+    def lease_other() -> None:
+        assert in_reg.wait(3.0)
+        with manager._discovery_lock:
+            manager._register_deferred_platform(other_manifest)
+        results["lease"] = True
+
+    t_load = threading.Thread(target=load_busy, daemon=True)
+    t_lease = threading.Thread(target=lease_other, daemon=True)
+    try:
+        manager._register_deferred_platform(busy_manifest)
+        t_load.start()
+        t_lease.start()
+        t_load.join(4.0)
+        t_lease.join(4.0)
+        assert not t_load.is_alive(), "deferred worker deadlocked on ABBA lock inversion"
+        assert not t_lease.is_alive(), "leasing thread deadlocked on ABBA lock inversion"
+        assert results.get("lease") is True
+        assert isinstance(results.get("busy"), PlatformEntry) and results["busy"].name == busy_platform
+    finally:
+        in_reg.set()
+        leasing.set()
+        release_lease.set()
+        t_load.join(3.0)
+        t_lease.join(3.0)
+        _cleanup_manager(manager, busy_platform, other_platform)
+
+
+def test_get_on_running_event_loop_skips_auto_rearm_while_all_entries_still_recovers(
+    tmp_path, monkeypatch
+):
+    """Gateway hot-path platform_registry.get() on a running asyncio event loop must not block the
+    loop to auto-rearm a timed-out platform, while explicit off-loop get() / all_entries() recovers."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    home = tmp_path / "home_evloop"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "loopplat"
+    probe_name, probe = _install_probe(
+        monkeypatch, platform, started=threading.Event(), gate=threading.Event()
+    )
+    manifest = _write_platform_plugin(
+        home, platform, _blocking_then_register_source(probe_name, platform)
+    )
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+        assert platform_registry.get(platform) is None
+        probe.gate.set()
+        _wait_workers_exit(platform)
+
+        async def _check_on_loop():
+            return platform_registry.get(platform)
+
+        assert asyncio.run(_check_on_loop()) is None
+        assert probe.loads == 1
+
+        entries = platform_registry.all_entries()
+        recovered = next((e for e in entries if e.name == platform), None)
+        assert isinstance(recovered, PlatformEntry) and recovered.name == platform
+        assert probe.loads == 2
+    finally:
+        probe.gate.set()
+        _cleanup_manager(manager, platform)
+

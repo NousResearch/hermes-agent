@@ -10,6 +10,7 @@ swept (#108139). ``hermes_cli.plugins`` applies :func:`ignore_registrars_after_a
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from functools import wraps
 
@@ -17,16 +18,18 @@ logger = logging.getLogger("hermes_cli.plugins")
 
 
 def _ignore_after_abandoned_load(method):
-    """Turn one registrar into a no-op once the context's load timed out."""
+    """Turn one registrar into a no-op once the context's load timed out or was unloaded."""
     @wraps(method)
     def wrapped(self, *args, **kwargs):
-        if getattr(self, "_load_abandoned", False):
-            logger.warning(
-                "Plugin '%s' called %s() after its load timed out; ignored", self.manifest.name,
-                method.__name__,
-            )
-            return None
-        return method(self, *args, **kwargs)
+        lock = getattr(self, "_abandon_lock", None)
+        with lock if lock is not None else contextlib.nullcontext():
+            if getattr(self, "_load_abandoned", False):
+                logger.warning(
+                    "Plugin '%s' called %s() after its load timed out; ignored", self.manifest.name,
+                    method.__name__,
+                )
+                return None
+            return method(self, *args, **kwargs)
 
     return wrapped
 

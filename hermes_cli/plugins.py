@@ -248,6 +248,7 @@ class LoadedPlugin:
     enabled: bool = False
     error: Optional[str] = None
     load_failed: bool = False  # its import or register() raised or overran its deadline
+    load_timed_out: bool = False  # specifically overran plugins.load_timeout_seconds (eligible for auto-rearm)
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
     # Declared requirements this process cannot import, as the turn-start notice last read them
@@ -285,6 +286,42 @@ def _resolve_hook_callback_timeout() -> float:
     return timeout
 
 
+class _TrackedRLock:
+    """Reentrant lock exposing ``owner`` (owning thread ident or None) so deferred platform loaders
+    can detect and break an ABBA cycle when the lock holder itself awaits that platform load (#175013)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._depth = 0
+        self.owner: Optional[int] = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        acquired = self._lock.acquire(blocking) if timeout == -1 else self._lock.acquire(blocking, timeout)
+        if acquired:
+            self._depth += 1
+            self.owner = threading.get_ident()
+        return acquired
+
+    def release(self) -> None:
+        if self.owner != threading.get_ident():
+            raise RuntimeError("cannot release un-acquired lock")
+        if self._depth <= 1:
+            self._depth = 0
+            self.owner = None
+        else:
+            self._depth -= 1
+        self._lock.release()
+
+    def __enter__(self) -> bool:
+        return self.acquire()
+
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None,
+        exc_tb: types.TracebackType | None,
+    ) -> None:
+        self.release()
+
+
 class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     """Central manager that discovers, loads, and invokes plugins."""
 
@@ -302,7 +339,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # first lookup (background discovery) is removed, not never created.
         self._saw_home = os.path.isdir(self.home_path)
         self.legacy_notices = _plugin_process.legacy_notices
-        self._discovery_lock = threading.RLock()
+        self._discovery_lock = _TrackedRLock()
+        # Pure leaf lock guarding fast in-memory plugin state & ledger containers (never held across
+        # load deadlines, replacement_coordinator transactions, platform_registry, or user callbacks).
+        self._registration_lock = threading.RLock()
+        self._inflight_loads: dict[str, set[PluginContext]] = {}
+        self._platform_auto_rearm: dict[str, tuple[int, float]] = {}
         self._discovered: bool = False
         # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
         self._sweep_finished: bool = False

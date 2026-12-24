@@ -7,6 +7,7 @@ registry first, then the legacy built-in path. Plugin side: ``platform_registry
 .register(PlatformEntry(...))``; gateway side: ``create_adapter("irc", platform_config)``.
 """
 
+import asyncio
 import contextlib
 import contextvars
 import logging
@@ -260,6 +261,9 @@ class PlatformRegistry:
         self._scoped_deferred: dict[str, dict[str, _Loader]] = {}
         self._inflight: dict[_LoadKey, threading.Event] = {}
         self._inflight_loaders: dict[_LoadKey, _Loader] = {}
+        # Thread ids currently waiting in event.wait() for an in-flight load, so the loader can
+        # detect when a _discovery_lock holder is awaiting this exact load (holder-first ABBA).
+        self._inflight_waiters: dict[_LoadKey, set[int]] = {}
         # Load keys whose loader is running in the current flow; copied into plugin deadline
         # workers, so a nested walk from register() sees its own parent's load as recursive.
         self._loading: contextvars.ContextVar[frozenset[_LoadKey]] = contextvars.ContextVar(
@@ -273,6 +277,9 @@ class PlatformRegistry:
         # disposes the registration (which cancels the load, so it is never "consumed"): the config
         # loader must not read that platform's absence as its YAML keys being deleted.
         self._failed_loads: set[_LoadKey] = set()
+        # Optional profile-scoped auto-rearm callbacks supplied by PluginManager for deferred
+        # platform plugins whose load overran plugins.load_timeout_seconds (#175013).
+        self._rearmers: dict[_LoadKey, Callable[[], bool]] = {}
         # Manifest-declared env names per deferred platform (``requires_env``), recorded without
         # importing the adapter so ``gateway.platform_activation`` can tell a configured platform
         # from an unconfigured one. A hint only: a stale entry costs one extra import, never a miss.
@@ -309,13 +316,20 @@ class PlatformRegistry:
 
     # -- deferred loading ----------------------------------------------------
 
-    def register_deferred(self, name: str, loader: _Loader, *, scope: Optional[str] = None) -> None:
+    def register_deferred(
+        self, name: str, loader: _Loader, *, scope: Optional[str] = None,
+        rearm: Optional[Callable[[], bool]] = None,
+    ) -> None:
         """Register a lazy loader (imports the plugin module, which must call :meth:`register`);
         runs at most once, on first lookup; a concrete registration drops it."""
         with self._lock:
             entries, deferred = self._scope_maps(scope, create=True)
             self._consumed_loaders.pop((scope, name), None)
             self._failed_loads.discard((scope, name))  # a new generation gets its own verdict
+            if rearm is not None:
+                self._rearmers[(scope, name)] = rearm
+            else:
+                self._rearmers.pop((scope, name), None)
             if name not in entries:
                 deferred[name] = loader
 
@@ -397,7 +411,18 @@ class PlatformRegistry:
                 logger.warning("Deferred platform '%s' recursively requested while loading", name)
                 return
         if not is_loader:
-            event.wait()
+            waiter_id = threading.get_ident()
+            with self._lock:
+                self._inflight_waiters.setdefault(load_key, set()).add(waiter_id)
+            try:
+                event.wait()
+            finally:
+                with self._lock:
+                    waiters = self._inflight_waiters.get(load_key)
+                    if waiters is not None:
+                        waiters.discard(waiter_id)
+                        if not waiters:
+                            self._inflight_waiters.pop(load_key, None)
             # Teardown may have restored an older deferred generation while cancelling the one
             # we waited for; resolve that predecessor instead of a one-shot false negative.
             self._resolve(name, active_scope)
@@ -413,7 +438,7 @@ class PlatformRegistry:
             with self._lock:
                 was_cancelled = load_key in self._cancelled_inflight
                 entries, deferred = self._scope_maps(load_key[0])
-                if name not in entries:
+                if name not in entries and name not in deferred:
                     self._failed_loads.add(load_key)
                 if not was_cancelled and loader is not None and name not in entries and name not in deferred:
                     self._consumed_loaders[load_key] = loader
@@ -429,6 +454,11 @@ class PlatformRegistry:
         with self._lock:
             return (scope, name) in self._cancelled_inflight
 
+    def is_inflight_waiter(self, name: str, thread_id: int, *, scope: Optional[str] = None) -> bool:
+        """Whether *thread_id* is blocked waiting on an in-flight deferred load for *name*."""
+        with self._lock:
+            return thread_id in self._inflight_waiters.get((scope, name), ())
+
     def _pending_names(self, active_scope: str) -> list[str]:
         """Deferred (or in-flight) names for *active_scope*, scoped first, without loading them."""
         with self._lock:
@@ -442,10 +472,56 @@ class PlatformRegistry:
                     global_names.add(name)
         return [*sorted(scoped_names), *sorted(global_names - scoped_names)]
 
+    def _rearm_failed(
+        self, active_scope: str, *, names: Optional[set[str]] = None,
+        wanted: Optional[Callable[[str], bool]] = None, skip_on_event_loop: bool = False,
+    ) -> None:
+        """Ask registered re-armers to restore timed-out deferred platforms for *active_scope*
+        outside ``self._lock`` so lock ordering (discovery -> registration -> registry) never inverts."""
+        from hermes_cli.plugins_loader import in_plugin_load_worker
+        if in_plugin_load_worker():
+            # Never re-arm from inside a plugin load deadline worker: its parent thread may hold
+            # _discovery_lock while joining this worker.
+            return
+        if skip_on_event_loop:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                # Gateway hot-path get() on an asyncio event loop must not block for a full load
+                # deadline; gateway recovery re-arms off-loop in run_adapters_recovery.py.
+                return
+        with self._lock:
+            scoped_entries, _scoped_deferred = self._scope_maps(active_scope)
+            candidates: list[Callable[[], bool]] = []
+            for key in tuple(self._failed_loads):
+                owner, name = key
+                if owner not in (active_scope, None):
+                    continue
+                if names is not None and name not in names:
+                    continue
+                if wanted is not None and not wanted(name):
+                    continue
+                if name in scoped_entries or name in self._entries or key in self._inflight:
+                    continue
+                owner_entries, owner_deferred = self._scope_maps(owner)
+                if name in owner_entries or name in owner_deferred:
+                    continue
+                rearm = self._rearmers.get(key)
+                if rearm is not None:
+                    candidates.append(rearm)
+        for rearm in candidates:
+            try:
+                rearm()
+            except Exception:  # health: allow BLE001 -- rearmer failure must not break platform lookups
+                logger.debug("Deferred platform auto-rearm raised", exc_info=True)
+
     def _resolve_all(self, wanted: Optional[Callable[[str], bool]] = None) -> None:
         """Run every pending deferred loader, or only those *wanted* accepts (``all_entries`` /
         ``plugin_entries`` / ``configured_entries``; CLI chat never iterates the full set)."""
         active_scope = self.current_scope_key()
+        self._rearm_failed(active_scope, wanted=wanted)
         # Load outside the registry lock; each name has an in-flight event so concurrent
         # readers wait for the same materialization.
         for name in self._pending_names(active_scope):
@@ -504,6 +580,7 @@ class PlatformRegistry:
             entries, deferred = self._scope_maps(scope, create=True)
             self._consumed_loaders.pop((scope, entry.name), None)
             self._failed_loads.discard((scope, entry.name))
+            self._rearmers.pop((scope, entry.name), None)
             deferred.pop(entry.name, None)
             prev = entries.get(entry.name)
             if prev is not None:
@@ -517,6 +594,7 @@ class PlatformRegistry:
         Other profiles' records stay: their plugins were not reloaded."""
         with self._lock:
             self._failed_loads = {key for key in self._failed_loads if key[0] != scope}
+            self._rearmers = {key: fn for key, fn in self._rearmers.items() if key[0] != scope}
 
     def unregister(self, name: str, *, scope: Optional[str] = None) -> bool:
         """Remove a platform entry. Returns True if it existed."""
@@ -526,10 +604,12 @@ class PlatformRegistry:
             entries, deferred = self._scope_maps(active_scope)
             if inferred_scope is not None or name in entries or name in deferred:
                 deferred.pop(name, None)
+                self._rearmers.pop((active_scope, name), None)
                 removed = entries.pop(name, None) is not None
                 self._prune_scope(active_scope)
                 return removed
             self._deferred.pop(name, None)
+            self._rearmers.pop((None, name), None)
             return self._entries.pop(name, None) is not None
 
     def _load_pending(self, scope: str, name: str) -> bool:
@@ -546,6 +626,15 @@ class PlatformRegistry:
         with self._lock:
             entries, _deferred = self._scope_maps(scope)
             needs_resolve = name not in entries and self._load_pending(scope, name)
+            needs_rearm = (
+                not needs_resolve and name not in entries and name not in self._entries
+                and ((scope, name) in self._failed_loads or (None, name) in self._failed_loads)
+            )
+        if needs_rearm:
+            self._rearm_failed(scope, names={name}, skip_on_event_loop=True)
+            with self._lock:
+                entries, _deferred = self._scope_maps(scope)
+                needs_resolve = name not in entries and self._load_pending(scope, name)
         if needs_resolve:
             self._resolve(name, scope)
         with self._lock:

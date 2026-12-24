@@ -86,15 +86,6 @@ export function svgImageSrc(svg: string, inherited?: { color: string; fontFamily
     ;(node as Comment).remove()
   }
 
-  // No pixel size at all: an image would fall back to 300×150. Use the viewBox
-  // so it keeps the size the author drew it at.
-  const box = viewBoxSize(el)
-
-  if (box && !parseSvgLength(el.getAttribute('width')) && !parseSvgLength(el.getAttribute('height'))) {
-    el.setAttribute('width', String(box.width))
-    el.setAttribute('height', String(box.height))
-  }
-
   // Presentation attributes rank below every author style rule.
   for (const [name, value] of [
     ['color', inherited?.color],

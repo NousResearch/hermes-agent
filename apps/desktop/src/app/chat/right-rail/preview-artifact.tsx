@@ -84,7 +84,7 @@ async function openHtmlInBrowser(content: string): Promise<void> {
 function ArtifactLiveView({ content, kind, title }: { content: string; kind: ArtifactKind; title: string }) {
   if (kind === 'svg') {
     return (
-      <div className="grid h-full place-items-center overflow-auto bg-background p-4">
+      <div className="grid h-full grid-rows-[minmax(0,1fr)] place-items-center overflow-auto bg-background p-4">
         <SvgImage alt={title} className="h-auto max-h-full w-auto max-w-full" svg={content} />
       </div>
     )

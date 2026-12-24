@@ -43,8 +43,6 @@ describe('svgImageSrc', () => {
     expect(out).toMatch(/<style>\.a\{fill:#10b981\}<\/style>/)
     expect(out).toContain('<use href="#c"')
     expect(out).toContain('<animate')
-    expect(out).toContain('width="160"')
-    expect(out).toContain('height="60"')
   })
 
   it('drops comments, whose `--` XML rejects, so a divider comment still renders', () => {

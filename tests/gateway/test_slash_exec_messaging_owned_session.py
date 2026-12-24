@@ -102,18 +102,32 @@ async def test_reviewed_reads_run_after_a_local_session_is_handed_to_messaging(o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('command', ['usage reset', 'goal pause', 'title stolen'])
-async def test_mutating_commands_on_a_messaging_session_name_the_owning_chat(owner, command):
+@pytest.mark.parametrize('command,shown', [
+    ('usage reset', '/usage reset'),
+    ('goal pause', '/goal pause'),
+    ('title stolen', '/title stolen'),
+])
+async def test_mutating_commands_on_a_messaging_session_name_the_owning_chat(owner, command, shown):
     ref = _telegram(owner, chat_id='write-chat')
     before = _route(owner, ref.session_id)
     reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
     error = reply.get('error') or {}
     assert error.get('message') == 'unsupported_command', reply
     detail = (error.get('data') or {}).get('detail') or ''
-    assert 'telegram' in detail and 'owns this session' in detail, reply
-    assert command.split()[0] in detail, reply
+    assert detail == f'{shown} runs in the telegram chat that owns this session, not from this viewer', reply
     assert _route(owner, ref.session_id) == before
     assert owner.adapter.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['restart', 'not-a-real-command', 'backup'])
+async def test_unknown_and_globally_refused_commands_keep_their_own_hints(owner, command):
+    ref = _telegram(owner, chat_id='refused-chat')
+    reply = await owner.dispatch('slash.exec', session_id=ref.session_id, command=command)
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    detail = (error.get('data') or {}).get('detail') or ''
+    assert 'runs in the telegram chat' not in detail, reply
 
 
 @pytest.mark.asyncio
@@ -130,21 +144,61 @@ async def test_a_wrong_profile_local_source_still_fails_closed(owner):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action,args', [
-    ('heartbeat.clear', None),
-    ('subgoal.clear', None),
-    ('goal.pause', None),
+@pytest.mark.parametrize('action,shown', [
+    ('heartbeat.clear', 'Clearing the heartbeat'),
+    ('subgoal.clear', 'Clearing subgoals'),
+    ('goal.pause', '/goal pause'),
 ])
-async def test_session_control_writes_on_a_messaging_session_name_the_owning_chat(owner, action, args):
+async def test_session_control_writes_on_a_messaging_session_name_the_owning_chat(owner, action, shown):
     ref = _telegram(owner, chat_id='card-chat')
-    params = {'session_id': ref.session_id, 'action': action}
-    if args is not None:
-        params['args'] = args
-    reply = await owner.dispatch('session.control', **params)
+    reply = await owner.dispatch('session.control', session_id=ref.session_id, action=action)
     error = reply.get('error') or {}
     assert error.get('message') == 'unsupported_command', reply
     detail = (error.get('data') or {}).get('detail') or ''
-    assert 'telegram' in detail and 'owns this session' in detail, reply
+    assert detail == f'{shown} runs in the telegram chat that owns this session, not from this viewer', reply
+    assert '/heartbeat.clear' not in detail and '/subgoal.clear' not in detail
+
+
+@pytest.mark.asyncio
+async def test_matrix_and_api_sessions_use_chat_or_session_wording(owner):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    matrix = owner.authority.register(SessionSource(
+        platform=Platform.MATRIX, chat_id='!room:example', chat_type='dm', user_id='human'))
+    reply = await owner.dispatch('slash.exec', session_id=matrix.session_id, command='goal pause')
+    detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
+    assert detail == '/goal pause runs in the matrix chat that owns this session, not from this viewer', reply
+
+    api = owner.authority.register(SessionSource(
+        platform=Platform.API_SERVER, chat_id='api-chat', chat_type='dm', user_id='human'))
+    reply = await owner.dispatch('slash.exec', session_id=api.session_id, command='goal pause')
+    detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
+    assert detail == '/goal pause runs in the api_server session, not from this viewer', reply
+    assert 'chat' not in detail
+
+
+@pytest.mark.asyncio
+async def test_missing_source_and_local_without_authorities_fail_closed_for_reads(owner):
+    from types import SimpleNamespace as NS
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession
+    from gateway.session_local import refuse_unless_local_command
+    from persistence.core.errors import AuthorityRefusal
+
+    owner.authority.sessions['sourceless'] = LiveSession(None, 'sourceless-route')
+    reply = await owner.dispatch('slash.exec', session_id='sourceless', command='status')
+    assert reply.get('error', {}).get('message') == 'permission_denied', reply
+
+    runner = NS(_adapters_for_profile=lambda _profile: {})
+    source = SessionSource(platform=Platform.LOCAL, chat_id='local-orphan', user_id='human')
+    try:
+        refuse_unless_local_command(runner, source, read=True, command='status')
+    except AuthorityRefusal as exc:
+        assert exc.reason == 'permission_denied' and not exc.detail
+    else:
+        raise AssertionError('LOCAL source with no authorities must fail closed')
 
 
 @pytest.mark.asyncio

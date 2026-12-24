@@ -22,6 +22,15 @@ _GOAL_MUTATIONS = frozenset({'goal.edit', 'subgoal.add', 'subgoal.remove', 'subg
 # act on that row directly (no typed command names it any more: /loop's controls answer the loop first).
 _HEARTBEAT_ACTIONS = {'heartbeat.pause': 'pause', 'heartbeat.resume': 'resume', 'heartbeat.clear': 'stop'}
 _ENVELOPE = ('type', 'output', 'notice', 'message', 'display')
+_CONTROL_LABELS = {
+    'heartbeat.pause': 'Pausing the heartbeat',
+    'heartbeat.resume': 'Resuming the heartbeat',
+    'heartbeat.clear': 'Clearing the heartbeat',
+    'goal.edit': 'Editing the goal',
+    'subgoal.add': 'Adding a subgoal',
+    'subgoal.remove': 'Removing a subgoal',
+    'subgoal.clear': 'Clearing subgoals',
+}
 
 
 def _created_at_ok(args):
@@ -64,7 +73,8 @@ async def _heartbeat(connection, ref, params, action):
     authority = connection.authority
     authorize(connection, ref, params, 'session:control')
     live = authority.sessions[ref.session_id]
-    refuse_unless_local_command(authority.runner, live.source, command=action)
+    refuse_unless_local_command(
+        authority.runner, live.source, label=_CONTROL_LABELS.get(action, 'This session control'))
     authority._require_admission_open()
     runner = authority.runner
     word = _HEARTBEAT_ACTIONS[action]
@@ -92,7 +102,8 @@ async def _goal_mutation(connection, ref, params, action, args):
     authority = connection.authority
     authorize(connection, ref, params, 'session:control')
     live = authority.sessions[ref.session_id]
-    refuse_unless_local_command(authority.runner, live.source, command=action)
+    refuse_unless_local_command(
+        authority.runner, live.source, label=_CONTROL_LABELS.get(action, 'This session control'))
     authority._require_admission_open()
     with _profile_runtime_scope(Path(authority.profile_id)):
         mgr, _entry = await authority.runner._get_goal_manager_for_event(

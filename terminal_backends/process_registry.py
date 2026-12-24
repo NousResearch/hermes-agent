@@ -198,6 +198,7 @@ class ProcessSession:
     _reader_thread: Optional[threading.Thread] = field(default=None, repr=False)
     _reader_finish_requested: threading.Event = field(default_factory=threading.Event, repr=False)
     _reader_selectable: bool = field(default=False, repr=False)
+    _pipe_drained: bool = field(default=False, repr=False)  # stdout belongs to the leftover drain thread
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (use_pty=True)
     _owned_pgid: Optional[int] = field(default=None, repr=False)  # see ProcessOwnershipMixin
     _retained_result: bool = field(default=False, repr=False)
@@ -946,6 +947,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             session._reader_selectable = _waiter is not None
             idle_after_exit = 0
             drained_after_request = 0
+            writer_remains = False  # stopped before EOF: a descendant still holds the write end
             while True:
                 if _waiter is not None:
                     # Once a finish is requested, read only what is already buffered: the exited
@@ -954,6 +956,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                     ready = _waiter.wait(wait_s)
                     if not ready:
                         if session._reader_finish_requested.is_set():
+                            writer_remains = True
                             break
                         # Direct child gone and pipe idle ~200ms: a few more cycles for a
                         # buffered tail, then stop rather than wait forever on an orphaned
@@ -962,6 +965,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                             # See #68915.
                             idle_after_exit += 1
                         if idle_after_exit >= 3:
+                            writer_remains = True
                             break
                         continue
                 chunk = _read_once()
@@ -974,8 +978,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                     # unread. The cap only stops a grandchild that never lets the pipe go empty.
                     drained_after_request += len(chunk)
                     if drained_after_request >= _FINAL_DRAIN_MAX_CHARS:
+                        writer_remains = True
                         break
                 idle_after_exit = 0
+            if writer_remains:
+                self._keep_pipe_drained(session, stdout)
         except Exception as e:
             logger.debug("Process stdout reader ended: %s", e)
         finally:
@@ -984,6 +991,29 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             self._finish_reader(
                 session, decoder, _append_chunk, "Process",
                 session.process.wait, lambda: session.process.returncode)
+
+    def _keep_pipe_drained(self, session: ProcessSession, stream) -> None:
+        """Read and discard until EOF what a leftover process (``server &``) still writes. Closing
+        the last read end would fail its next write with EPIPE/SIGPIPE, and not reading would block
+        it once the pipe filled. The thread owns the close (``_release_finished_handles``)."""
+
+        def _discard():
+            try:
+                fd = stream.fileno()
+                while os.read(fd, 65536):
+                    pass
+            except (OSError, ValueError) as e:  # ValueError: a kill already closed the stream
+                logger.debug("Leftover pipe drain ended: %s", e)
+            finally:
+                with suppress(OSError, ValueError):
+                    stream.close()
+
+        session._pipe_drained = True
+        try:
+            threading.Thread(target=_discard, daemon=True, name=f"proc-drain-{session.id}").start()
+        except RuntimeError as e:  # no thread available: release closes the pipe as usual
+            session._pipe_drained = False
+            logger.warning("Could not drain leftover pipe of %s: %s", session.id, e)
 
     def _finish_reader(self, session, decoder, append, label, wait, exit_code) -> None:
         """Reader-thread teardown: flush the decoder (a truncated multibyte tail becomes
@@ -1210,6 +1240,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             reader = session._reader_thread if _IS_WINDOWS else None
             owned = reader is not None and reader.is_alive() and reader is not threading.current_thread()
             for stream in (proc.stdout, proc.stderr, proc.stdin):
+                if session._pipe_drained and stream is proc.stdout:
+                    continue  # a leftover process still writes to it: _keep_pipe_drained closes it at EOF
                 if stream is not None and not (owned and stream is not proc.stdin):
                     with suppress(OSError, ValueError):  # a stdin flush can hit EPIPE
                         stream.close()

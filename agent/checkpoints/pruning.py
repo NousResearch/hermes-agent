@@ -139,9 +139,10 @@ class Pruner:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
         sizes = self._object_sizes()
-        # Same order and remeasure as before: twenty rounds bound the drops, twenty gc runs the
-        # time, and the store is judged on a measured size after every gc.
-        gc_runs = idle = 0
+        # Same order, bound and remeasure as before: twenty rounds bound the drops, a gc runs only
+        # when the estimate fits, so never more often than one per drop, and the store is judged
+        # on a measured size after every gc.
+        idle = 0
         dirty = False
         for step in range(20 * len(refs)):
             if idle >= len(refs):
@@ -159,12 +160,9 @@ class Pruner:
                 continue
             self.reclaim()
             dirty = False
-            gc_runs += 1
             estimate = self.dir_size(self.store)
             if estimate <= cap_bytes:
                 return True
-            if gc_runs >= 20:
-                return False
             sizes = self._object_sizes()
         if dirty or self.gc_pending():
             self.reclaim()
@@ -175,7 +173,7 @@ class Pruner:
         holds in the files a gc writes beside the pack: pack and reverse indexes per object, the
         commit-graph per commit. Left out, those made the estimate fall short, and a prune
         dropped more history than a gc per drop would have."""
-        # Git before 2.24 has no --no-object-names: fail here, before the first drop.
+        # Git before 2.23 has no --no-object-names: fail here, before the first drop.
         self._git(["rev-list", "--objects", "--no-object-names", "--max-count=1", "--all"])
         listing = self._git(["cat-file", "--batch-all-objects",
                              "--batch-check=%(objectname) %(objecttype) %(objectsize:disk)"],

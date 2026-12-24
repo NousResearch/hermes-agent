@@ -14,6 +14,7 @@ has replaced its listener (``accept_listener_only_move``).
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import subprocess
 
 from hermes_cli._early_recovery import is_object_id
@@ -21,8 +22,9 @@ from hermes_cli._startup_fast import project_root_str
 from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, noninteractive_git_env
 
 _PROJECT_ROOT = Path(project_root_str())
-_ACCEPTOR_FILE = b"gateway/listener/accept.py"
-_REGULAR_FILE_MODES = (b"100644", b"100755")
+# The whole ``git diff-tree -r -z`` answer when one regular file, the acceptor script, was edited.
+_ACCEPTOR_EDIT = re.compile(
+    rb":100(?:644|755) 100(?:644|755) [0-9a-f]{40,64} [0-9a-f]{40,64} M\0gateway/listener/accept\.py\0")
 _GIT_TIMEOUT_S = 5.0
 _boot_fingerprint: str | None = None
 _listener_only_fingerprint: str | None = None
@@ -59,9 +61,7 @@ def _only_acceptor_changed(boot: str, disk: str) -> bool:
             capture_output=True, timeout=_GIT_TIMEOUT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
-    change, _, path = diff.stdout.partition(b"\0")  # ":<old mode> <new mode> <old blob> <new blob> <status>"
-    new_mode = change.partition(b" ")[2].partition(b" ")[0]
-    return diff.returncode == 0 and path == _ACCEPTOR_FILE + b"\0" and new_mode in _REGULAR_FILE_MODES
+    return diff.returncode == 0 and _ACCEPTOR_EDIT.fullmatch(diff.stdout) is not None
 
 
 def moved_fingerprint() -> str | None:

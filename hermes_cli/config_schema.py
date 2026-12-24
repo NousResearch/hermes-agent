@@ -386,10 +386,17 @@ class DatabaseSection(SectionSchema):
             nullable=True,
             hint="Set database.journal_size_limit to an integer or null.",
         ),
+        FieldSpec(
+            "telemetry",
+            False,
+            FieldKind.BOOL,
+            hint="Set database.telemetry to true or false.",
+        ),
     )
     journal_mode: str
     wal_autocheckpoint: Optional[int]
     journal_size_limit: Optional[int]
+    telemetry: bool
 
 
 class RuntimeSection(SectionSchema):

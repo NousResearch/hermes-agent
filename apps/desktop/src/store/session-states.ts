@@ -107,6 +107,7 @@ import {
   deleteRuntimeSessionOwner,
   forgetProfileOnlyRuntimeOwners,
   getRuntimeSessionOwner,
+  liveSnapshotScope,
   recordRuntimeSessionEventScope,
   runtimeSessionOwner,
   sessionEventScopeFor
@@ -774,7 +775,7 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
     // reconcile lights immediately: the active profile's poll never lists that
     // socket's runtimes.
     if (deferringReconcileUnread && previous) {
-      unconfirmedReconnectSettles.set(storedId, { parked: previous, runtimeId })
+      unconfirmedReconnectSettles.set(storedId, { runtimeId, snapshotScope: liveSnapshotScope(previous) })
 
       return
     }
@@ -783,26 +784,26 @@ function handleTransition(previous: ClientSessionState | null, next: ClientSessi
   }
 }
 
-type ParkedOwner = (runtimeId: string, parked?: ClientSessionState) => boolean
-type ParkedReconnect = { parked: ClientSessionState; runtimeId: string }
+/** A PRIMARY reconnect settle awaiting a list, and which backend's list had reported the turn before it. */
+export type ParkedReconnect = { runtimeId: string; snapshotScope: string | undefined }
+type ParkedOwner = (parked: ParkedReconnect) => boolean
 
-/** Parked PRIMARY reconnect settles; keeps pre-reconcile state for provenance. */
 const unconfirmedReconnectSettles = new Map<string, ParkedReconnect>()
 export const parkedReconnects: ReadonlyMap<string, ParkedReconnect> = unconfirmedReconnectSettles
 let deferringReconcileUnread = false
 
 export function matchesParkedReconnect(runtimeId: string, storedId: string, owns: ParkedOwner): boolean {
   return [...unconfirmedReconnectSettles].every(
-    ([id, entry]) => (id !== storedId && entry.runtimeId !== runtimeId) || owns(entry.runtimeId, entry.parked)
+    ([id, entry]) => (id !== storedId && entry.runtimeId !== runtimeId) || owns(entry)
   )
 }
 
 /** Confirm the parked turns `owns` claims that are absent from `workingStoredIds`. */
 export function confirmReconnectSettlesExcept(workingStoredIds: ReadonlySet<string>, owns: ParkedOwner) {
-  for (const [storedId, { parked, runtimeId }] of unconfirmedReconnectSettles) {
-    if (!workingStoredIds.has(storedId) && owns(runtimeId, parked)) {
+  for (const [storedId, parked] of unconfirmedReconnectSettles) {
+    if (!workingStoredIds.has(storedId) && owns(parked)) {
       unconfirmedReconnectSettles.delete(storedId)
-      lightUnreadCompletion(storedId, runtimeSessionOwner(runtimeId))
+      lightUnreadCompletion(storedId, runtimeSessionOwner(parked.runtimeId))
     }
   }
 }

@@ -87,13 +87,23 @@ export function computeWorkerCount({
   return workers <= 1 ? 0 : workers
 }
 
-function findOwningManifest(entryFile, pkgName) {
+// A single generation must traverse and hash the same manifest bytes. Keep the
+// snapshot local to this resolution so reinstalls are visible on the next build.
+function readManifest(file, manifests) {
+  if (!manifests.has(file)) {
+    const bytes = fs.readFileSync(file)
+    manifests.set(file, { bytes, data: JSON.parse(bytes) })
+  }
+  return manifests.get(file)
+}
+
+function findOwningManifest(entryFile, pkgName, manifests) {
   let dir = path.dirname(entryFile)
   for (;;) {
     const candidate = path.join(dir, 'package.json')
     if (fs.existsSync(candidate)) {
       try {
-        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf8'))
+        const parsed = readManifest(candidate, manifests).data
         if (parsed?.name === pkgName) return candidate
       } catch {
         // Keep walking upward if an intermediate directory has an unrelated or invalid manifest.
@@ -105,13 +115,13 @@ function findOwningManifest(entryFile, pkgName) {
   }
 }
 
-function resolveOnePackage(req, pkgName) {
+function resolveOnePackage(req, pkgName, manifests) {
   let manifestPath = null
   let realEntry = null
   try {
     const entry = req.resolve(pkgName)
     realEntry = fs.realpathSync(entry)
-    manifestPath = findOwningManifest(realEntry, pkgName)
+    manifestPath = findOwningManifest(realEntry, pkgName, manifests)
   } catch {
     try {
       const directManifest = req.resolve(`${pkgName}/package.json`)
@@ -132,26 +142,17 @@ function resolveOnePackage(req, pkgName) {
  * `babel-plugin-react-compiler`'s `@babel/types@7.x` alongside `@babel/core`'s
  * `@babel/types@8.x`) are all hashed into the cache generation.
  */
-export function resolveToolchainPackages(cwd) {
+export function resolveToolchainPackages(cwd, manifests = new Map()) {
   const requireFromWorkspace = createRequire(path.join(cwd, 'package.json'))
-  const resolved = []
-  const visitedManifests = new Set()
-  const queue = []
+  const resolved = TOOLCHAIN_PACKAGES.map(name => resolveOnePackage(requireFromWorkspace, name, manifests))
+  const visitedManifests = new Set(resolved.map(pkg => pkg.manifestPath))
 
-  for (const pkgName of TOOLCHAIN_PACKAGES) {
-    const entry = resolveOnePackage(requireFromWorkspace, pkgName)
-    resolved.push(entry)
-    if (entry.manifestPath && !visitedManifests.has(entry.manifestPath)) {
-      visitedManifests.add(entry.manifestPath)
-      queue.push(entry)
-    }
-  }
-
-  while (queue.length > 0) {
-    const current = queue.shift()
+  // Appending newly discovered dependencies to this traversal also builds the result.
+  for (const current of resolved) {
+    if (!current.manifestPath) continue
     let manifest
     try {
-      manifest = JSON.parse(fs.readFileSync(current.manifestPath, 'utf8'))
+      manifest = readManifest(current.manifestPath, manifests).data
     } catch {
       continue
     }
@@ -159,11 +160,10 @@ export function resolveToolchainPackages(cwd) {
     if (deps.length === 0) continue
     const reqFromPkg = createRequire(current.manifestPath)
     for (const depName of deps) {
-      const dep = resolveOnePackage(reqFromPkg, depName)
+      const dep = resolveOnePackage(reqFromPkg, depName, manifests)
       if (!dep.manifestPath || visitedManifests.has(dep.manifestPath)) continue
       visitedManifests.add(dep.manifestPath)
       resolved.push(dep)
-      queue.push(dep)
     }
   }
 
@@ -180,7 +180,7 @@ function compareAscii(a, b) {
   return a < b ? -1 : a > b ? 1 : 0
 }
 
-function hashToolchainPackage(identity, pkg) {
+function hashToolchainPackage(identity, pkg, manifests) {
   identity.update(`pkg:${pkg.name}\0`)
   if (!pkg.manifestPath) {
     identity.update('missing\0')
@@ -189,12 +189,13 @@ function hashToolchainPackage(identity, pkg) {
   // Hash the pnpm virtual-store slot (which encodes peer sets and patches without leaking
   // checkout paths so Desktop and .build/webapp-workspace share one generation) + manifest.
   if (pkg.slot) identity.update(pkg.slot).update('\0')
-  identity.update(fs.readFileSync(pkg.manifestPath)).update('\0')
+  identity.update(manifests.get(pkg.manifestPath)?.bytes ?? fs.readFileSync(pkg.manifestPath)).update('\0')
 }
 
 function computeGeneration({ cwd, toolchain, env, sourceMap, compilerOptions }) {
   const identity = crypto.createHash('sha256')
-  const packages = resolveToolchainPackages(cwd).map(pkg => ({
+  const manifests = new Map()
+  const packages = resolveToolchainPackages(cwd, manifests).map(pkg => ({
     ...pkg,
     slot: pnpmVirtualStoreSlot(pkg.realEntry),
   }))
@@ -203,7 +204,7 @@ function computeGeneration({ cwd, toolchain, env, sourceMap, compilerOptions }) 
     || compareAscii(a.slot, b.slot)
     || compareAscii(a.manifestPath ?? '', b.manifestPath ?? ''),
   )
-  for (const pkg of packages) hashToolchainPackage(identity, pkg)
+  for (const pkg of packages) hashToolchainPackage(identity, pkg, manifests)
   for (const file of [...toolchain, THIS_FILE, WORKER_FILE]) {
     try {
       const slot = pnpmVirtualStoreSlot(fs.realpathSync(file))

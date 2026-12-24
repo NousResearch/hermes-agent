@@ -196,12 +196,76 @@ async def _target(authority, actor):
         ref = lane = handed_off_ref(authority, target.session_id)
         if ref is None:
             ref = resolve_local_target(authority, actor, target.session_id)
+    return _admission_target(authority, actor, ref, lane)
+
+
+def _admission_target(authority, actor, ref, lane=None):
+    """``(ref, live, entry)`` of a local session this delivery may submit into."""
     authority.authorize(actor, ref, 'session:submit')
     live = authority.sessions[ref.session_id]
     entry = authority.runner.session_store.lookup_by_session_key(live.route)
     if (live.source.platform != Platform.LOCAL and lane is None) or entry is None:
         raise AuthorityRefusal('admission_conflict')
     return ref, live, entry
+
+
+# A hand-off the sender asked to run in a fresh chat of the receiving bot instead of its Bot Chat
+# (``message_agent(new_session=...)``): the title the sender proposed, at most this long.
+NEW_SESSION_TITLE_MAX = 100
+
+
+def _new_session_title(value):
+    """The proposed title of a new-session hand-off, whitespace-collapsed; None when absent."""
+    if value is None:
+        return None
+    title = ' '.join(value.split()) if isinstance(value, str) else ''
+    if not title or len(title) > NEW_SESSION_TITLE_MAX or title.startswith('Bot Chat'):
+        raise AuthorityRefusal('invalid_params')
+    return title
+
+
+async def _new_session_target(authority, actor, key, title):
+    """A fresh chat of this bot for one hand-off. Its creation identity is derived from the
+    delivery id, so a same-id replay or a restart reaches the same session and never mints a
+    second one. Minted like the Bot Chat (Desktop surface, follows the profile), visible, under
+    *title*, numbered when another chat already holds it."""
+    if 'session:create' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    from gateway.session_local import (
+        commit_local_session, stage_local_session, staged_creation_follows, staged_creation_source)
+    from gateway.session_local_migration import resolve_local_target
+    from gateway.session_local_recovery import restore_local_session
+    from gateway.session_local_title import title_new_session
+    from gateway.session_runtime_workers import tracked_write
+    store = authority_persistence(authority)
+    request_id = 'bot-session:' + key
+    lock = getattr(authority, '_titled_create_lock', None)
+    if lock is None:
+        lock = authority._titled_create_lock = asyncio.Lock()
+    async with lock:
+        params = {'request_id': request_id, 'source': staged_creation_source(authority, actor, request_id, 'gui'),
+                  'cwd': str(Path.home()), 'follow_profile_config': True}
+        if not staged_creation_follows(authority, actor, request_id):
+            params.pop('follow_profile_config')
+        ref = stage_local_session(authority, actor, params)
+        if isinstance(ref, dict):
+            await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=ref))
+            ref = restore_local_session(authority, ref['session_id'])
+        else:
+            ref = resolve_local_target(authority, actor, ref.session_id)
+        row = store.sessions.get(ref.session_id)
+        if row is not None and not row.title:
+            await tracked_write(authority, partial(title_new_session, authority, ref,
+                                                   store.sessions.next_title_in_lineage(title)))
+    return _admission_target(authority, actor, ref)
+
+
+async def _recorded_target(authority, actor, record):
+    """The target a receipt pinned: the Bot Chat, or the hand-off's own new session."""
+    if not record.get('new_session'):
+        return await _target(authority, actor)
+    from gateway.session_local_migration import resolve_local_target
+    return _admission_target(authority, actor, resolve_local_target(authority, actor, record['session_id']))
 
 
 def displaceable_bot_chat(authority, row, subject=None):
@@ -612,7 +676,7 @@ async def _maybe_retry(authority, home, path, record):
                       frozenset({'session:submit', 'session:read'} | operator), 'bot-delivery-retry')
     try:
         authority._require_admission_open()
-        ref, live, entry = await _target(authority, actor)
+        ref, live, entry = await _recorded_target(authority, actor, record)
         if ref.session_id != record['session_id']:
             raise AuthorityRefusal('admission_conflict')
         if authority_persistence(authority).messages.latest_conversation_role(entry.session_id) == 'user':
@@ -811,24 +875,37 @@ async def deliver(connection, params):
     connection.authority._require_admission_open()
     answer = await asyncio.shield(track_mutation(connection.authority, _deliver(connection, params)))
     # Not part of the receipt (it is stale a second later): the sender's ack and its runner's replays.
-    return {**answer, 'target_state': bot_chat_state(connection.authority, answer['session_id'])}
+    extra = {'target_state': bot_chat_state(connection.authority, answer['session_id'])}
+    if params.get('new_session') is not None:
+        # The title the new session got (numbered when another chat held the proposed one), so the
+        # sender can tell its user where to find the hand-off.
+        row = authority_persistence(connection.authority).sessions.get(answer['session_id'])
+        if row is not None and row.title:
+            extra['session_title'] = row.title
+    return {**answer, **extra}
 
 
-def _require_same_delivery(record, actor, message, author, category):
-    """A delivery id names one delivery: the same message, principal, author and category (the
-    mailbox writer's identity), whether its receipt is admission-backed or refused."""
+def _require_same_delivery(record, actor, message, author, category, new_session=None):
+    """A delivery id names one delivery: the same message, principal, author, category and
+    destination (the mailbox writer's identity), whether its receipt is admission-backed or refused."""
     from gateway.owner_identity import same_owner
     if (record['message'] != message or not same_owner(record['principal_id'], actor.subject)
             or record.get('author') != author
-            or record.get('notification_category', 'result') != category):
+            or record.get('notification_category', 'result') != category
+            or record.get('new_session') != new_session):
         raise AuthorityRefusal('admission_conflict')
 
 
 def _delivery_params(authority, actor, params):
-    """``(home, key, message, author, category)`` of one ``deliver``/``settle`` request: the
-    delivery's full identity, validated the same way for both verbs."""
+    """``(home, key, message, author, category, new_session)`` of one ``deliver``/``settle``
+    request: the delivery's full identity, validated the same way for both verbs."""
     home = _home(authority, actor, params.get('profile'))
-    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category', 'presentation'}:
+    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category', 'presentation',
+                      'new_session'}:
+        raise AuthorityRefusal('invalid_params')
+    # A new-session hand-off names no existing chat to pin, and only a bot DM asks for one.
+    new_session = _new_session_title(params.get('new_session'))
+    if new_session is not None and ('session_id' in params or params.get('author') is None):
         raise AuthorityRefusal('invalid_params')
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata(params)
@@ -854,7 +931,7 @@ def _delivery_params(authority, actor, params):
     if notification.get('presentation') == 'notice' and (
             author is not None or 'session:operator' not in actor.capabilities):
         raise AuthorityRefusal('invalid_params')
-    return home, key, message, author, category
+    return home, key, message, author, category, new_session
 
 
 def _refused_answer(record):
@@ -897,8 +974,8 @@ def _pin_conflict(authority, ref, live, entry, pinned):
 
 async def _deliver(connection, params):
     authority, actor = connection.authority, connection.actor
-    home, key, message, author, category = _delivery_params(authority, actor, params)
-    identity = (message, author, category)
+    home, key, message, author, category, new_session = _delivery_params(authority, actor, params)
+    identity = (message, author, category, new_session)
     authority._require_admission_open()
     async with mailbox_lock(authority):
         root, record = await read_receipt(home, key)
@@ -914,6 +991,10 @@ async def _deliver(connection, params):
                 return answer
             if record is not None:
                 raise AuthorityRefusal('unknown_execution')
+            if new_session is not None:
+                ref, live, entry = await _new_session_target(authority, actor, key, new_session)
+                return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
+                                    notification_category=category, new_session=new_session)
             holder = authority_persistence(authority).sessions.get_by_title('Bot Chat')
             ref, live, entry = await _target(authority, actor)
             pinned = params.get('session_id', entry.session_id)
@@ -951,15 +1032,19 @@ async def _settle(connection, params):
     ``session:submit`` principal of the profile can settle an id it never delivered: the trust
     ``deliver`` already grants it over that id."""
     authority, actor = connection.authority, connection.actor
-    home, key, message, author, category = _delivery_params(authority, actor, params)
+    home, key, message, author, category, new_session = _delivery_params(authority, actor, params)
     async with mailbox_lock(authority):
         _, record = await read_receipt(home, key)
         if record is None:
+            if new_session is not None:
+                # A new session has no other writer to hold it, so its deliver is never refused that
+                # way: a settle for it proves nothing, and the outcome stays unknown.
+                raise AuthorityRefusal('unknown_execution')
             record = _not_sent_record(authority, actor, home, key, message, author, category)
             await write_receipt(home, record)
             logging.getLogger(__name__).info('Bot Chat delivery %s settled as not sent (%s)', key, record['reason'])
-        _require_same_delivery(record, actor, message, author, category)
-        answer = await _receipt_answer(authority, actor, home, record, (message, author, category))
+        _require_same_delivery(record, actor, message, author, category, new_session)
+        answer = await _receipt_answer(authority, actor, home, record, (message, author, category, new_session))
         if answer is None:
             raise AuthorityRefusal('unknown_execution')
         return answer
@@ -1008,7 +1093,7 @@ async def _held_by_another_writer(home, key, exc):
 
 
 async def _admit(authority, actor, home, root, key, message, ref, live, entry, author=None, legacy=None,
-                 notification_category='result', presentation=None):
+                 notification_category='result', presentation=None, new_session=None):
     from gateway.session_automation import automation_notification_metadata
     # ``presentation`` (cron's ``notice``) is display only: stored on the receipt for the retry, never
     # part of the delivery's identity (``_require_same_delivery``).
@@ -1030,6 +1115,8 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
         record['operator'] = True  # admitted on operator access: its one retry keeps it (``_maybe_retry``)
     if author is not None:
         record['author'] = dict(author)
+    if new_session is not None:
+        record['new_session'] = new_session  # identity, and the retry's target (``_recorded_target``)
     # Preserve a foreign cancellation or claim that won after our legacy scan.
     if not await write_receipt(home, record, expect=(legacy or {}).get('status')):
         if legacy is not None:

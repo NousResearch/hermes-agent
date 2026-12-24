@@ -384,7 +384,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "message_agent": _tool(
         "tools.message_agent_tool", "message_agent_tool", ("target", "target", ""), ("message", "message", ""),
         ("expects_reply", "expects_reply", True), ("cancel", "cancel", ""),
-        ("constraints", "constraints", ""), ("expecting", "expecting", ""),
+        ("constraints", "constraints", ""), ("expecting", "expecting", ""), ("new_session", "new_session", ""),
         task_id=lambda agent, ctx: ctx.effective_task_id, agent=lambda agent, ctx: agent,
     ),
     "session_search": _session_search,

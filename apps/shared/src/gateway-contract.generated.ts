@@ -2125,6 +2125,7 @@ export interface BotRelayDeliverResult {
   error?: string | null
   reason?: string | null
   target_state?: 'idle' | 'working' | 'waiting_approval' | 'waiting_clarify' | 'paused' | null
+  session_title?: string | null
 }
 export interface BotRelayReplyParams {
   profile?: string | null
@@ -6205,6 +6206,7 @@ export interface CanonicalBotDeliverParams {
   author?: Record<string, unknown> | null
   notification_category?: string | null
   presentation?: string | null
+  new_session?: string | null
 }
 export interface CanonicalBotCancelParams {
   profile?: string | null

@@ -29,6 +29,8 @@ MESSAGE_AGENT_TOOL_NAME = "message_agent"
 
 # Fan-out bound: one combined runner holds one sub-runner per target.
 FAN_OUT_MAX = 8
+# ``new_session`` title bound; the owner enforces the same (``gateway.session_bot.NEW_SESSION_TITLE_MAX``).
+NEW_SESSION_TITLE_MAX = 100
 
 
 def message_agent_tool_schema() -> dict:
@@ -47,7 +49,12 @@ def message_agent_tool_schema() -> dict:
                 "then follow its process(action=\"wait\") instruction first. COMPOSE the message yourself "
                 "(lead with the point and the concrete ask); never paste the user's words verbatim or share "
                 "private 1:1 content. Targets: a roster name ('researcher'), '<peer>/<agent>' or '<peer>' for "
-                "a peer gateway, '<handle>@<connection>' when a handle exists on several machines."
+                "a peer gateway, '<handle>@<connection>' when a handle exists on several machines. "
+                "DESTINATION: by default the message lands in the teammate's Bot Chat; set new_session to a "
+                "short title to have a teammate on this install handle it in a NEW session of its own (its "
+                "reply still comes back here). When the user hands work to a teammate and has not said which, "
+                "ASK them first (clarify, if you have it): the teammate's Bot Chat, or a new session (offer a "
+                "title). A quick question needs no asking: use the Bot Chat."
             ),
             "parameters": {
                 "type": "object",
@@ -80,6 +87,12 @@ def message_agent_tool_schema() -> dict:
                     "cancel": {
                         "type": "string",
                         "description": "A delivery_id from your own ack: withdraw that queued request or stop the turn it started.",
+                    },
+                    "new_session": {
+                        "type": "string",
+                        "description": (f"Title (max {NEW_SESSION_TITLE_MAX} chars) of a NEW session the teammate "
+                                        "handles this in, instead of its Bot Chat. Local teammates only. The ack "
+                                        "names the session; tell the user."),
                     },
                 },
                 "required": ["target"],
@@ -158,8 +171,10 @@ def _wants_reply(value: Any) -> bool:
 
 
 def message_agent_tool(target: str = "", message: str = "", task_id: Optional[str] = None, agent: Any = None,
-                       expects_reply: Any = True, cancel: str = "", constraints: str = "", expecting: str = "") -> str:
-    """Deliver ``message`` to ``target``'s Bot Chat (several comma-separated targets fan out),
+                       expects_reply: Any = True, cancel: str = "", constraints: str = "", expecting: str = "",
+                       new_session: Any = "") -> str:
+    """Deliver ``message`` to ``target``'s Bot Chat, or with ``new_session`` to a new session of
+    that teammate under that title (several comma-separated targets fan out),
     or withdraw the caller's own request ``cancel``. Returns a JSON ack/error.
     ``agent`` is the calling AIAgent — used for the Bot Chat gate and sender identity."""
     home = _agent_home(agent)
@@ -187,11 +202,17 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
     from hermes_cli.observability.shared_metrics_signals import record_feature_used
     record_feature_used("bot_mode", hermes_home=home)
 
+    session_title = " ".join(str(new_session or "").split())
+    if len(session_title) > NEW_SESSION_TITLE_MAX:
+        return _err(f"new_session title too long ({len(session_title)} chars > {NEW_SESSION_TITLE_MAX}).")
+    if session_title.startswith("Bot Chat"):
+        return _err("new_session names a new chat: pick another title, or omit it to use the Bot Chat.")
     root, me = _hermes_root(Path(home)), _self_profile_name(Path(home))
     roster_homes = dict(_roster(root))
     peers = _peers(root)
     sender = Sender(home=home, root=root, me=me, roster_homes=roster_homes, peers=peers,
-                    teammates=[_handle(n, list(roster_homes)) for n in roster_homes if n != me], task_id=task_id, agent=agent)
+                    teammates=[_handle(n, list(roster_homes)) for n in roster_homes if n != me], task_id=task_id, agent=agent,
+                    new_session=session_title)
     if str(cancel or "").strip():
         from bots.dm_coordination import cancel_own_delivery
 

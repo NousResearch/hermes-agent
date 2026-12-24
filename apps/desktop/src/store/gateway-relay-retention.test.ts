@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { registryBackendScopeKey } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { deferred } from '../test/deferred'
@@ -52,9 +53,11 @@ const {
   configureGatewayRegistry,
   disposeSecondariesForConnection,
   ensureActiveGatewayOpen,
+  openGatewayForAgent,
   pruneSecondaryGateways,
   reconnectSecondaryGateways,
   requestGatewayForAgent,
+  retainGatewayForAgent,
   retainGatewayForRelay,
   setPrimaryGateway
 } = await import('./gateway')
@@ -104,6 +107,83 @@ describe('background dials on a shared connection', () => {
 
     return gates
   }
+
+  it('limits redials after a connection edit until each sibling settles', async () => {
+    await Promise.all(Array.from({ length: 6 }, (_, i) => openGatewayForAgent('a', `edit${i}`)))
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(6)
+    gatewayMocks.connect.mockClear()
+    const gates = holdDials()
+    disposeSecondariesForConnection('a', { redial: true })
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.dynamicImportSettled()
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(4)
+    gates[0].resolve()
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.dynamicImportSettled()
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(5)
+    gates.forEach(gate => gate.resolve())
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.dynamicImportSettled()
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(6)
+  })
+
+  it('limits background retains but lets a user turn dial immediately', async () => {
+    const gates = holdDials()
+    const retains = gates.map((_, i) => retainGatewayForAgent('a', `p${i}`))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(4)
+    const turn = retainGatewayForAgent('a', 'active', { userTurn: true })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(5)
+    gates[4].resolve()
+    const release = await turn
+    release()
+    for (const i of [0, 1]) {
+      gates[i].resolve()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(gatewayMocks.connect).toHaveBeenCalledTimes(6 + i)
+    }
+    gates.forEach(gate => gate.resolve())
+    const releases = await Promise.all(retains)
+    releases.forEach(drop => drop())
+  })
+
+  it('releases a background retain when its connection is removed during a slot wait', async () => {
+    const gates = holdDials()
+    const polls = ['a', 'b', 'c', 'd'].map(profile => requestGatewayForAgent('a', profile, 'profiles.list'))
+    await vi.advanceTimersByTimeAsync(0)
+    const removed = retainGatewayForAgent('a', 'e')
+    await vi.advanceTimersByTimeAsync(0)
+    const entry = gatewayState().secondaries.get(registryBackendScopeKey('a', 'e'))!
+    expect(entry.activeRequests).toBe(1)
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(4)
+    disposeSecondariesForConnection('a')
+    gates.forEach(gate => gate.resolve())
+    await Promise.all(polls)
+    await expect(removed).rejects.toThrow(/parked/)
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(4)
+    expect(entry.activeRequests).toBe(0)
+  })
+
+  it('does not dial a request canceled as its slot wait completes', async () => {
+    const gates = holdDials()
+    const polls = ['a', 'b', 'c', 'd'].map(profile => requestGatewayForAgent('a', profile, 'profiles.list'))
+    const controller = new AbortController()
+    const canceled = requestGatewayForAgent('a', 'e', 'profiles.list', {}, undefined, controller.signal)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(4)
+    const sibling = gatewayState().secondaries.get(registryBackendScopeKey('a', 'a'))!.connectPromise
+    gates[0].resolve()
+    await sibling
+    // Exactly two ticks put the abort after the wait's listener detaches and before the waiter resumes.
+    await Promise.resolve()
+    await Promise.resolve()
+    controller.abort()
+    gates.forEach(gate => gate.resolve())
+    const results = await Promise.allSettled([...polls, canceled])
+    expect(gatewayMocks.connect).toHaveBeenCalledTimes(4)
+    expect(results[4]).toMatchObject({ status: 'rejected', reason: controller.signal.reason })
+  })
 
   it('opens one more profile per freed dial and serves the whole roster', async () => {
     const gates = holdDials()

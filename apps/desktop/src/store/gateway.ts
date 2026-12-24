@@ -33,6 +33,7 @@ import {
   forgetStallParks,
   isStalledDialError,
   noteSecondaryCloudOutcome,
+  openWithDialLimit,
   parkStalledSecondary,
   permanentDialLoss,
   recordDialFailure,
@@ -693,6 +694,7 @@ async function openSecondaryForRequest(entry: Secondary, priority: SpawnPriority
 
   if (wait) {
     await wait
+    signal?.throwIfAborted()
     rearmSecondary(entry, priority)
 
     return openSecondaryForRequest(entry, priority, signal)
@@ -1336,7 +1338,7 @@ export async function retainGatewayForAgent(
 
   try {
     if (!isOpen(entry.gateway)) {
-      await openSecondary(entry, userTurn || spawnPriority === 'foreground')
+      await openWithDialLimit(entry, userTurn || spawnPriority === 'foreground', rearmSecondary, openSecondary)
     }
   } catch (error) {
     release()
@@ -1542,7 +1544,7 @@ export async function openGatewayForAgent(
   }
 
   try {
-    await openSecondary(entry, spawnPriority === 'foreground')
+    await openWithDialLimit(entry, spawnPriority === 'foreground', rearmSecondary, openSecondary, activationLease)
   } catch (error) {
     if (activationLease) {
       entry.activationLeaseUntil = 0

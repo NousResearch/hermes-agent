@@ -180,6 +180,32 @@ export function connectionDialCoolingDown(entry: Pick<Secondary, 'connectionId' 
 // instead of asking the same host to start a whole roster in one tick.
 const CONNECTION_BACKGROUND_DIAL_LIMIT = 4
 
+// Retains and pre-warms share capacity with requests, but not their failure accounting.
+export async function openWithDialLimit(
+  entry: Secondary,
+  wake: boolean,
+  rearm: (entry: Secondary, priority: 'background') => void,
+  open: (entry: Secondary, wake: boolean) => Promise<void>,
+  activationLease = false
+): Promise<void> {
+  while (!wake && !activationLease) {
+    const wait = waitForSiblingDial(entry)
+
+    if (!wait) {
+      break
+    }
+
+    await wait
+    rearm(entry, 'background')
+
+    if (isOpen(entry.gateway)) {
+      return
+    }
+  }
+
+  return open(entry, wake)
+}
+
 // Check synchronously: openSecondary sets connectPromise before the next waiter checks the limit.
 export function waitForSiblingDial(entry: Secondary, signal?: AbortSignal): Promise<void> | null {
   // Joining this scope's dial doesn't start another one. Plain local profiles have no shared host.

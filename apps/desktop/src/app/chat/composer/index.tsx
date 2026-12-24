@@ -59,6 +59,7 @@ import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
+import { ComposerProjectDestination } from './composer-project-destination'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
@@ -249,6 +250,7 @@ function ComposerAboveStrip({
           reconnecting={connection.reconnecting}
         />
       )}
+      <ComposerProjectDestination />
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery

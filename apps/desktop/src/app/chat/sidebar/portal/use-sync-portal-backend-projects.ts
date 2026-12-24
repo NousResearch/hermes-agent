@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef } from 'react'
 
+import type { SessionInfo } from '@/hermes'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import { changeNoticeOwnerKey, normalizeChangeConnectionId } from '@/store/change-notice-keys'
 import {
@@ -134,7 +135,7 @@ export function selectPortalOwnersForSyncQueue(
 export function useSyncPortalBackendProjects(
   gatewayState: string,
   agents: readonly PortalSyncAgentRef[],
-  sessionsByAgent: ReadonlyMap<string, readonly { project_id?: null | string }[]>,
+  sessionsByAgent: ReadonlyMap<string, readonly Pick<SessionInfo, 'project_id' | 'provisional'>[]>,
   activeConnection: null | string,
   activeProfile: string
 ) {

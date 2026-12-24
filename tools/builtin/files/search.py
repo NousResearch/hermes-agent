@@ -434,8 +434,60 @@ def _windows_search_cwd(shell: "Shell") -> str | None:
     return cwd if cwd and os.path.isdir(cwd) else None
 
 
+_RG_IGNORE_ENV_VARS = (
+    "XDG_CONFIG_HOME",
+    "HOME",
+    "USERPROFILE",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_SYSTEM",
+    "GIT_CONFIG_NOSYSTEM",
+)
+_SNAPSHOT_EXPORT_RE = re.compile(
+    r"^(?:export|declare\s+-[a-zA-Z]*x[a-zA-Z]*)\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$",
+    re.MULTILINE,
+)
+
+
+_MSYS_DRIVE_RE = re.compile(r"^/([a-zA-Z])(?:/(.*))?$")
+
+
+def _norm_rg_env_value(value: str, cwd: str) -> str:
+    m = _MSYS_DRIVE_RE.match(value)
+    if m:
+        rest = (m.group(2) or "").replace("/", "\\")
+        value = f"{m.group(1).upper()}:\\{rest}"
+    if re.match(r"^[a-zA-Z]:[\\/]", value):
+        return ntpath.normcase(ntpath.normpath(value))
+    return value
+
+
+def _snapshot_exports_match_run_env(state: bytes, run_env: dict[str, str], cwd: str) -> bool:
+    """True when shell snapshot exports that govern ripgrep ignore/config resolution match *run_env*."""
+    text = state.decode("utf-8", errors="replace")
+    run_ci = {k.upper(): v for k, v in run_env.items()}
+    snap_vals: dict[str, str] = {}
+    for m in _SNAPSHOT_EXPORT_RE.finditer(text):
+        key = m.group(1).upper()
+        if key not in _RG_IGNORE_ENV_VARS:
+            continue
+        raw = m.group(2).strip()
+        try:
+            parts = shlex.split(raw, posix=True)
+            val = parts[0] if len(parts) == 1 else raw
+        except ValueError:
+            return False  # ambiguous shell quoting: fall back to Git Bash
+        snap_vals[key] = val
+    for key, snap_val in snap_vals.items():
+        proc_val = run_ci.get(key)
+        if proc_val is None and key == "HOME":
+            proc_val = run_ci.get("USERPROFILE")
+        if proc_val is None or _norm_rg_env_value(snap_val, cwd) != _norm_rg_env_value(proc_val, cwd):
+            return False
+    return True
+
+
 def _windows_rg_env(env: LocalEnvironment, cwd: str) -> dict[str, str] | None:
-    """A shell snapshot can set ripgrep options the Python process cannot see."""
+    """A shell snapshot can set ripgrep options or ignore-file env vars the Python process cannot see."""
     if not env._snapshot_ready or _shell_state_chain.get():
         return None
     snapshot = _windows_root(env._snapshot_path, cwd)
@@ -449,7 +501,9 @@ def _windows_rg_env(env: LocalEnvironment, cwd: str) -> dict[str, str] | None:
     if len(state) > 1024 * 1024 or b"ripgrep_config_path" in state.lower():
         return None
     run_env = _make_run_env(env.env)
-    return None if any(k.upper() == "RIPGREP_CONFIG_PATH" for k in run_env) else run_env
+    if any(k.upper() == "RIPGREP_CONFIG_PATH" for k in run_env):
+        return None
+    return run_env if _snapshot_exports_match_run_env(state, run_env, cwd) else None
 
 
 def _drain_rg_matches(pipe: BinaryIO, lines: list[bytes], fetch_limit: int, bounded: threading.Event,

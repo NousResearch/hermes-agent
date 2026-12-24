@@ -196,3 +196,31 @@ def test_silent_child_is_reaped_on_timeout_or_interrupt(
         )
     assert result.exit_code == (130 if interrupt else 124)
     assert len(children) == 1 and children[0].poll() is not None
+
+
+def test_windows_rg_env_checks_snapshot_ignore_exports(tmp_path, monkeypatch):
+    """P2: snapshot exports like XDG_CONFIG_HOME or mismatched HOME fall back to Git Bash,
+    while equivalent /c/... and C:\\... HOME spellings keep the direct path enabled."""
+    monkeypatch.delenv("HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    snap = tmp_path / "snap.sh"
+    home_win = str(tmp_path / "userhome")
+    drive = home_win[0].lower()
+    home_msys = f"/{drive}/{home_win[3:].replace(chr(92), '/')}"
+
+    class StubEnv:
+        _snapshot_ready = True
+        _snapshot_path = str(snap)
+        env = {"USERPROFILE": home_win}
+
+    # Matching MSYS HOME == Windows USERPROFILE keeps the direct fast path.
+    snap.write_text(f'declare -x HOME="{home_msys}"\n', encoding="utf-8")
+    assert search._windows_rg_env(StubEnv(), str(tmp_path)) is not None
+
+    # Divergent XDG_CONFIG_HOME in snapshot falls back to Git Bash.
+    snap.write_text(f'declare -x HOME="{home_msys}"\nexport XDG_CONFIG_HOME="{home_msys}/xdg"\n', encoding="utf-8")
+    assert search._windows_rg_env(StubEnv(), str(tmp_path)) is None
+
+    # Divergent HOME in snapshot falls back to Git Bash.
+    snap.write_text('declare -x HOME="/c/other/home"\n', encoding="utf-8")
+    assert search._windows_rg_env(StubEnv(), str(tmp_path)) is None

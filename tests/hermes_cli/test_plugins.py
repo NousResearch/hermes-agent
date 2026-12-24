@@ -671,6 +671,8 @@ class TestPluginLoading:
             "def register_provider(profile):\n"
             "    pass\n"
         )
+        from providers import ensure_providers_discovered, get_provider_profile
+        ensure_providers_discovered()  # reads entry points too, once: run it before the fake one exists
         monkeypatch.syspath_prepend(str(tmp_path))
 
         ep = EntryPoint(
@@ -706,8 +708,6 @@ class TestPluginLoading:
         # today, so a pip-only provider is not activatable via
         # get_provider_profile() — and it must not leak into sys.modules
         # through the providers path either (no double import).
-        from providers import get_provider_profile
-
         assert get_provider_profile("fakeprovider") is None
         assert "fakeprovider" not in sys.modules
 

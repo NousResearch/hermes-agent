@@ -80,7 +80,7 @@ def _snapshot(db):
                 conn.execute("ROLLBACK")
 
 
-def _display_rows_sql(conn, session_id, *, users_only=False):
+def _display_rows_sql(conn, session_id, *, users_only=False, after=False):
     """Return only representative ids and their stable first-row order, never bodies.
 
     Legacy stores cannot backfill on a GET. SQL groups their payload identities in
@@ -101,6 +101,8 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
     copies = legacy_copy_filter(conn, users_only=users_only)
     # The prompts are found through rare_rows: the session index would read every row of the chat for its role.
     of_session = f"m.id IN ({rare_ids_query(conn, ':sid', USER)[0]}) AND +m.session_id = :sid" if users_only else "m.session_id = :sid"
+    if after:  # a message's slot is never past any of its rows, so rows up to the cursor cannot be on the page
+        of_session += " AND m.id > :after"
     admit = partial(uid_admit_sql, conn, sid=":sid", users_only=users_only, indexed=indexed)
     if indexed and copies:
         return f"""WITH display_slots AS (
@@ -288,23 +290,24 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
     return rows, counts["offset"], counts["total"]
 
 
-def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
+def get_session_timeline(db, session_id, *, limit=500, after_row_id=0, count=True):
     """Chronological prompts across the compression lineage /messages shows. Cursor is the first physical
     row id of a logical turn."""
     found = _lineage_read(db, session_id, lambda lineage: [
-        {"row_id": row["id"], "sort_id": first_id, "timestamp": row["timestamp"], "preview": preview}
+        {"row_id": row["id"], "sort_id": first_id, "timestamp": row["timestamp"], "preview": preview,
+         "session_id": row["session_id"], "active": row["active"]}
         for row, first_id in _lineage_display_rows(db, lineage, users_only=True) if (preview := _row_preview(db, row))])
     if found is not None:
         (prompts,) = found  # one display-set read: a whole list
         total = len(prompts)
         rows = prompts[_lineage_resume_at(prompts, after_row_id):][:limit + 1]
     else:
-        rows, total = _segment_timeline(db, session_id, limit=limit, after_row_id=after_row_id)
+        rows, total = _segment_timeline(db, session_id, limit=limit, after_row_id=after_row_id, count=count)
     has_more = len(rows) > limit
     page = rows[:limit]
     return {
-        "entries": [{"row_id": row["row_id"], "preview": row["preview"], "timestamp": row["timestamp"]}
-                    for row in page],
+        "entries": [{"row_id": row["row_id"], "preview": row["preview"], "timestamp": row["timestamp"],
+                     "first_row_id": row["sort_id"], "session_id": row["session_id"], "active": row["active"]} for row in page],
         "pagination": {"limit": limit, "after_row_id": after_row_id, "returned": len(page),
                        "total": total, "has_more": has_more,
                        "next_cursor": page[-1]["sort_id"] if has_more else None},
@@ -321,22 +324,22 @@ def _lineage_resume_at(prompts, after_row_id):
     return next((i + 1 for i, prompt in enumerate(prompts) if prompt["sort_id"] == after_row_id), 0)
 
 
-def _segment_timeline(db, session_id, *, limit, after_row_id):
+def _segment_timeline(db, session_id, *, limit, after_row_id, count=True):
     with _snapshot(db) as conn:
         _register_functions(db, conn)
-        sql = _display_rows_sql(conn, session_id, users_only=True) + """,
+        sql = _display_rows_sql(conn, session_id, users_only=True, after=not count) + """,
             prompts AS MATERIALIZED (
-                SELECT row_id, sort_id, m.timestamp,
+                SELECT row_id, sort_id, m.timestamp, m.session_id, m.active,
                        timeline_preview(m.content, m.display_kind, m._compressed_summary, m.display_metadata) AS preview
                 FROM display_rows JOIN messages m ON m.id = row_id
             ), eligible AS MATERIALIZED (SELECT * FROM prompts WHERE preview <> '')
         """
         params = {"sid": session_id, "after": after_row_id, "limit": limit + 1}
         rows = conn.execute(sql + """
-            SELECT row_id, sort_id, timestamp, preview, (SELECT COUNT(*) FROM eligible) AS total
+            SELECT row_id, sort_id, timestamp, session_id, active, preview, (SELECT COUNT(*) FROM eligible) AS total
             FROM eligible WHERE sort_id > :after ORDER BY sort_id LIMIT :limit
         """, params).fetchall()
-        total = rows[0]["total"] if rows else conn.execute(
+        total = rows[0]["total"] if rows else 0 if not count else conn.execute(
             sql + "SELECT COUNT(*) FROM eligible", params).fetchone()[0]
         if legacy_copy_filter(conn, users_only=True):
             rows = _at_earliest_timestamps(conn, session_id, rows)

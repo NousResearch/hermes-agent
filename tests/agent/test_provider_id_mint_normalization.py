@@ -22,9 +22,10 @@ def _agent():
     # Real AIAgent methods (duplicate repair, assistant serialization), no init side effects.
     agent = AIAgent.__new__(AIAgent)
     agent.provider, agent.model, agent.session_id, agent.tools = "nous", "m", "s1", []
+    agent._base_url = ""
     agent.valid_tool_names = {"read_file"}
     agent.log_prefix = ""
-    agent._invalid_tool_retries = agent._invalid_json_retries = 0
+    agent._invalid_tool_retries = agent._invalid_json_retries = agent._malformed_args_recoveries = 0
     return agent
 
 
@@ -310,3 +311,80 @@ def test_unencodable_provider_ids_do_not_crash_and_stay_distinct():
 
     assert all(i.startswith("call_") for i in ids)
     assert len(set(ids)) == 2
+
+
+@pytest.mark.parametrize("blank_call_id", ["", "   "], ids=["empty_call_id", "whitespace_call_id"])
+def test_blank_id_unknown_tool_error_result_pairs_with_assistant_call_and_dedupes_retries(blank_call_id):
+    from agent.turn_tool_validation import validate_tool_calls
+
+    agent = _agent()
+    agent._repair_tool_call = lambda _name: None
+    agent._buffer_vprint = lambda *_a, **_k: None
+    agent._vprint = lambda *_a, **_k: None
+    messages: list[dict] = [{"role": "user", "content": "hi"}]
+
+    def _unknown_call():
+        return SimpleNamespace(
+            id="", call_id=blank_call_id, type="function",
+            function=SimpleNamespace(name="nonexistent_tool", arguments="{}"),
+        )
+
+    v1 = validate_tool_calls(
+        agent, SimpleNamespace(content="", tool_calls=[_unknown_call()]), "tool_calls",
+        messages=messages, conversation_history=[], api_call_count=1, effective_task_id="t1",
+    )
+    assert v1.action == "continue"
+    asst1, tool1 = messages[-2], messages[-1]
+    cid1 = asst1["tool_calls"][0]["id"]
+    assert cid1.startswith("call_")
+    assert tool1["tool_call_id"] == cid1
+
+    # Repeating the identical blank-ID call must not collide with the prior turn's id.
+    v2 = validate_tool_calls(
+        agent, SimpleNamespace(content="", tool_calls=[_unknown_call()]), "tool_calls",
+        messages=messages, conversation_history=[], api_call_count=2, effective_task_id="t1",
+    )
+    assert v2.action == "continue"
+    asst2, tool2 = messages[-2], messages[-1]
+    cid2 = asst2["tool_calls"][0]["id"]
+    assert cid2 == f"{cid1}_d2"
+    assert tool2["tool_call_id"] == cid2
+
+
+def test_blank_id_invalid_json_recovery_result_pairs_with_assistant_call():
+    from agent.turn_tool_validation import validate_tool_calls
+
+    agent = _agent()
+    agent._invalid_json_retries = 2  # 3rd attempt injects recovery tool results
+    agent._buffer_vprint = lambda *_a, **_k: None
+    agent._vprint = lambda *_a, **_k: None
+    messages: list[dict] = [{"role": "user", "content": "hi"}]
+
+    tc = SimpleNamespace(
+        id="", type="function",
+        function=SimpleNamespace(name="read_file", arguments="{bad: json}"),
+    )
+    verdict = validate_tool_calls(
+        agent, SimpleNamespace(content="", tool_calls=[tc]), "tool_calls",
+        messages=messages, conversation_history=[], api_call_count=3, effective_task_id="t1",
+    )
+    assert verdict.action == "continue"
+    asst, tool = messages[-2], messages[-1]
+    cid = asst["tool_calls"][0]["id"]
+    assert cid.startswith("call_")
+    assert tool["tool_call_id"] == cid
+
+
+@pytest.mark.parametrize("raw_args", ["", "  ", None, {"path": "a.txt"}], ids=["empty", "spaces", "none", "dict"])
+def test_blank_id_valid_call_preserves_deterministic_id_shape(raw_args):
+    from agent.message_sanitization import deterministic_call_id
+
+    tc = SimpleNamespace(
+        id="", type="function",
+        function=SimpleNamespace(name="read_file", arguments=raw_args),
+    )
+    stored = _mint([tc])
+    expected_args = '{"path": "a.txt"}' if isinstance(raw_args, dict) else "{}"
+    expected_id = deterministic_call_id("read_file", expected_args, 0)
+    assert stored[0]["id"] == expected_id
+    assert tc.id == expected_id

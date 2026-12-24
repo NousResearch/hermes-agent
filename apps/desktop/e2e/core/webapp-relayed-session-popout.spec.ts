@@ -22,7 +22,7 @@ import * as fs from 'node:fs'
 import { connect, createServer, type Server } from 'node:net'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 
 import {
   composer,
@@ -30,6 +30,7 @@ import {
   type CoreSandbox,
   createCoreSandbox,
   DESKTOP_ROOT,
+  launchCoreChromium,
   recordWebSockets,
   REPO_ROOT,
   sandboxProcesses,
@@ -166,7 +167,7 @@ test('popping out a relayed session in Webapp boots directly on the relayed gate
     const miniToken = fs.readFileSync(path.join(mini.sandbox.hermesHome, 'webapp', 'session-token'), 'utf8').trim()
     expect(miniToken.length).toBeGreaterThan(20)
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const context = await browser.newContext({ viewport: { width: 1280, height: 820 } })
     const page = await context.newPage()
     const hubWs = recordWebSockets(page)
@@ -186,9 +187,11 @@ test('popping out a relayed session in Webapp boots directly on the relayed gate
     // Open Hub in the opener tab and send a live turn on Mini via the Portal sidebar.
     await page.goto(`${hub.origin}/`)
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
-    const miniAgentGroup = page.getByRole('group', { name: 'Hermes · Mini' })
+    const miniAgentGroup = page
+      .getByRole('group', { name: 'Mini', exact: true })
+      .and(page.locator('[data-slot="agent-group"]'))
     await expect(miniAgentGroup).toBeVisible({ timeout: 60_000 })
-    await miniAgentGroup.getByRole('button', { name: 'New chat with this agent: Hermes' }).click()
+    await miniAgentGroup.getByRole('button', { name: 'New chat with this agent: Mini', exact: true }).click()
     mini.model.script(U(1), [{ text: [`${A(1)} `, 'answered ', 'on ', 'Mini'] }])
     await send(page, `${U(1)} start on mini`, 'Enter', hubWs)
     await expect(page.getByText(`${A(1)} answered on Mini`).first()).toBeVisible({ timeout: 120_000 })
@@ -322,7 +325,7 @@ test('remote chat URLs stay portable without stale ?profile= and remote Open in 
     const miniToken = fs.readFileSync(path.join(mini.sandbox.hermesHome, 'webapp', 'session-token'), 'utf8').trim()
     expect(miniToken.length).toBeGreaterThan(20)
 
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
     const context = await browser.newContext({ viewport: { width: 1280, height: 820 } })
     const page = await context.newPage()
     const hubWs = recordWebSockets(page)
@@ -342,9 +345,11 @@ test('remote chat URLs stay portable without stale ?profile= and remote Open in 
     await expect.poll(() => new URL(page.url()).searchParams.get('profile')).toBe('work')
 
     // Start a live chat on Mini from the Portal sidebar while ?profile=work is in the address bar.
-    const miniAgentGroup = page.getByRole('group', { name: 'Hermes · Mini' })
+    const miniAgentGroup = page
+      .getByRole('group', { name: 'Mini', exact: true })
+      .and(page.locator('[data-slot="agent-group"]'))
     await expect(miniAgentGroup).toBeVisible({ timeout: 60_000 })
-    await miniAgentGroup.getByRole('button', { name: 'New chat with this agent: Hermes' }).click()
+    await miniAgentGroup.getByRole('button', { name: 'New chat with this agent: Mini', exact: true }).click()
     mini.model.script(U(10), [{ text: [`${A(10)} `, 'remote ', 'url ', 'ok'] }])
     await send(page, `${U(10)} remote url check`, 'Enter', hubWs)
     await expect(page.getByText(`${A(10)} remote url ok`).first()).toBeVisible({ timeout: 120_000 })
@@ -384,10 +389,7 @@ test('remote chat URLs stay portable without stale ?profile= and remote Open in 
     await page.goto(`${hub.origin}/?profile=work#/`)
     await expect(composer(page)).toBeVisible({ timeout: 120_000 })
     await expect.poll(() => new URL(page.url()).searchParams.get('profile')).toBe('work')
-    const existingMiniRow = page
-      .getByRole('group', { name: 'Hermes · Mini' })
-      .getByRole('button', { name: new RegExp(U(10)) })
-      .first()
+    const existingMiniRow = miniAgentGroup.getByRole('button', { name: new RegExp(U(10)) }).first()
     await expect(existingMiniRow).toBeVisible({ timeout: 60_000 })
     await existingMiniRow.click()
     await expect(page.getByText(`${A(10)} remote url ok`).first()).toBeVisible({ timeout: 120_000 })
@@ -404,9 +406,8 @@ test('remote chat URLs stay portable without stale ?profile= and remote Open in 
       peerWs = recordWebSockets(opened)
       opened.on('websocket', sock => peerSocketUrls.push(sock.url()))
     })
-    const miniGroup = page.getByRole('group', { name: 'Hermes · Mini' })
-    await miniGroup.hover()
-    await miniGroup.getByRole('button', { name: /Hermes · Mini/ }).click()
+    await miniAgentGroup.hover()
+    await miniAgentGroup.getByRole('button', { name: 'Agent actions: Mini', exact: true }).click()
     await page.getByRole('menuitem', { name: 'New window' }).click()
 
     const peerPage = await peerPromise

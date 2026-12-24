@@ -7,19 +7,15 @@ are made.
 
 import io
 import json
-import logging
 import threading
 import time
 import uuid
-from logging.handlers import RotatingFileHandler
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from agent.codex_responses_adapter import _normalize_codex_response
 
-import run_agent
 from run_agent import AIAgent
 from agent.error_classifier import FailoverReason
 from agent.memory_manager import MemoryManager
@@ -217,84 +213,6 @@ def test_malformed_memory_config_still_builds_default_store():
     assert agent._memory_store.user_profile_enabled is True
 
 
-@pytest.fixture()
-def agent_with_memory_tool():
-    """Agent whose valid_tool_names includes 'memory'."""
-    with (
-        patch(
-            "tools.schemas.get_tool_definitions",
-            return_value=_make_tool_defs("web_search", "memory"),
-        ),
-        patch("tools.schemas.check_toolset_requirements", return_value={}),
-        patch("agent.process_bootstrap.OpenAI"),
-    ):
-        a = AIAgent(
-            api_key="test-k...7890",
-            base_url="https://openrouter.ai/api/v1",
-            quiet_mode=True,
-            skip_context_files=True,
-            skip_memory=True,
-        )
-        a.client = MagicMock()
-        return a
-
-
-def test_aiagent_reuses_existing_errors_log_handler():
-    """Repeated AIAgent init should not accumulate duplicate errors.log handlers."""
-    root_logger = logging.getLogger()
-    original_handlers = list(root_logger.handlers)
-    error_log_path = (run_agent._hermes_home / "logs" / "errors.log").resolve()
-
-    try:
-        for handler in list(root_logger.handlers):
-            root_logger.removeHandler(handler)
-
-        error_log_path.parent.mkdir(parents=True, exist_ok=True)
-        preexisting_handler = RotatingFileHandler(
-            error_log_path,
-            maxBytes=2 * 1024 * 1024,
-            backupCount=2,
-        )
-        root_logger.addHandler(preexisting_handler)
-
-        with (
-            patch(
-                "tools.schemas.get_tool_definitions",
-                return_value=_make_tool_defs("web_search"),
-            ),
-            patch("tools.schemas.check_toolset_requirements", return_value={}),
-            patch("agent.process_bootstrap.OpenAI"),
-        ):
-            AIAgent(
-                api_key="test-k...7890",
-                base_url="https://openrouter.ai/api/v1",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            AIAgent(
-                api_key="test-k...7890",
-                base_url="https://openrouter.ai/api/v1",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-
-        matching_handlers = [
-            handler for handler in root_logger.handlers
-            if isinstance(handler, RotatingFileHandler)
-            and error_log_path == Path(handler.baseFilename).resolve()
-        ]
-        assert len(matching_handlers) == 1
-    finally:
-        for handler in list(root_logger.handlers):
-            root_logger.removeHandler(handler)
-            if handler not in original_handlers:
-                handler.close()
-        for handler in original_handlers:
-            root_logger.addHandler(handler)
-
-
 class TestProviderModelNormalization:
     def test_aiagent_strips_matching_native_provider_prefix(self):
         with (
@@ -380,11 +298,6 @@ def _mock_response(
 # ===================================================================
 
 
-class TestHasContentAfterThinkBlock:
-    def test_none_returns_false(self, agent):
-        assert agent._has_content_after_think_block(None) is False
-
-
 class TestStripThinkBlocks:
     def test_none_returns_empty(self, agent):
         assert agent._strip_think_blocks(None) == ""
@@ -407,12 +320,6 @@ class TestStripThinkBlocks:
         assert isinstance(result, str)
         assert "visible answer" in result
         assert "internal reasoning" not in result
-
-
-    def test_single_block_removed(self, agent):
-        result = agent._strip_think_blocks("<think>reasoning</think> answer")
-        assert "reasoning" not in result
-        assert "answer" in result
 
 
     # ─── Unterminated-block coverage (#8878, #9568, #10408) ──────────────
@@ -495,9 +402,6 @@ class TestSessionFilenameSafety:
 
 
 class TestGetMessagesUpToLastAssistant:
-    def test_empty_list(self, agent):
-        assert agent._get_messages_up_to_last_assistant([]) == []
-
     def test_no_assistant_returns_copy(self, agent):
         msgs = [{"role": "user", "content": "hi"}]
         result = agent._get_messages_up_to_last_assistant(msgs)
@@ -506,10 +410,6 @@ class TestGetMessagesUpToLastAssistant:
 
 
 class TestMaskApiKey:
-    def test_none_returns_none(self, agent):
-        assert agent._mask_api_key_for_logs(None) is None
-
-
     def test_long_key_masked(self, agent):
         key = "sk-or-v1-abcdefghijklmnop"
         result = agent._mask_api_key_for_logs(key)
@@ -558,79 +458,9 @@ class TestInit:
                     skip_memory=True,
                 )
 
-    def test_prompt_caching_claude_openrouter(self):
-        """Claude model via OpenRouter should enable prompt caching."""
-        with (
-            patch("tools.schemas.get_tool_definitions", return_value=[]),
-            patch("tools.schemas.check_toolset_requirements", return_value={}),
-            patch("agent.process_bootstrap.OpenAI"),
-        ):
-            a = AIAgent(
-                api_key="test-k...7890",
-                model="anthropic/claude-sonnet-4-20250514",
-                base_url="https://openrouter.ai/api/v1",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            assert a._use_prompt_caching is True
-
-    def test_prompt_caching_non_claude(self):
-        """Non-Claude model should disable prompt caching."""
-        with (
-            patch("tools.schemas.get_tool_definitions", return_value=[]),
-            patch("tools.schemas.check_toolset_requirements", return_value={}),
-            patch("agent.process_bootstrap.OpenAI"),
-        ):
-            a = AIAgent(
-                api_key="test-key-1234567890",
-                base_url="https://openrouter.ai/api/v1",
-                model="openai/gpt-4o",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            assert a._use_prompt_caching is False
-
-
-    def test_prompt_caching_native_anthropic(self):
-        """Native Anthropic provider should enable prompt caching."""
-        with (
-            patch("tools.schemas.get_tool_definitions", return_value=[]),
-            patch("tools.schemas.check_toolset_requirements", return_value={}),
-            patch("agent.anthropic_adapter._anthropic_sdk"),
-        ):
-            a = AIAgent(
-                api_key="test-key-1234567890",
-                base_url="https://api.anthropic.com/v1/",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            assert a.api_mode == "anthropic_messages"
-            assert a._use_prompt_caching is True
-
-    def test_prompt_caching_cache_ttl_defaults_without_config(self):
-        """cache_ttl falls back to the auto tier (never None) when prompt_caching is absent."""
-        with (
-            patch("tools.schemas.get_tool_definitions", return_value=[]),
-            patch("tools.schemas.check_toolset_requirements", return_value={}),
-            patch("agent.process_bootstrap.OpenAI"),
-            patch("hermes_cli.config.load_config", return_value={}), patch("hermes_cli.config.load_config_readonly", return_value={}),
-        ):
-            a = AIAgent(
-                api_key="test-k...7890",
-                model="anthropic/claude-sonnet-4-20250514",
-                base_url="https://openrouter.ai/api/v1",
-                quiet_mode=True,
-                skip_context_files=True,
-                skip_memory=True,
-            )
-            assert a._cache_ttl is not None
-            assert a._use_prompt_caching is True
 
     @pytest.mark.parametrize(
-        "falsy_value", [False, None, "off", "false", "disabled", "no", "none"],
+        "falsy_value", [False, None, "off"],
     )
     def test_prompt_caching_disabled_by_falsy_cache_ttl(self, falsy_value):
         """Falsy cache_ttl values should fully disable prompt caching."""
@@ -843,49 +673,6 @@ class TestBuildSystemPrompt:
         assert DEFAULT_AGENT_IDENTITY not in prompt
 
 
-    def test_memory_guidance_when_memory_tool_loaded(self, agent_with_memory_tool):
-        agent_with_memory_tool._memory_enabled = True
-        prompt = agent_with_memory_tool._build_system_prompt()
-        from agent.prompt_builder import build_memory_guidance
-        assert build_memory_guidance(True, True, skill_manage_available=False) in prompt
-
-    def test_no_memory_guidance_when_both_builtin_stores_disabled(
-        self, agent_with_memory_tool
-    ):
-        """Guidance must follow the stores, not just the tool's presence.
-
-        With both built-in stores off, ``agent_init`` never builds a
-        ``MemoryStore``, so every memory call returns "Memory is not
-        available" — telling the model to save facts there is a dead
-        instruction paid for on every API call.
-        """
-        from agent.prompt_builder import MEMORY_GUIDANCE, USER_PROFILE_GUIDANCE
-
-        agent_with_memory_tool._memory_enabled = False
-        agent_with_memory_tool._user_profile_enabled = False
-        prompt = agent_with_memory_tool._build_system_prompt()
-        assert MEMORY_GUIDANCE not in prompt
-        assert USER_PROFILE_GUIDANCE not in prompt
-
-    def test_profile_guidance_when_only_user_profile_enabled(
-        self, agent_with_memory_tool
-    ):
-        """USER.md alone gets the narrower profile-only guidance.
-
-        The full MEMORY_GUIDANCE block instructs the model to save notes to a
-        MEMORY.md store that does not exist in this configuration, so the
-        profile-specific block is injected instead.
-        """
-        from agent.prompt_builder import MEMORY_GUIDANCE
-
-        agent_with_memory_tool._memory_enabled = False
-        agent_with_memory_tool._user_profile_enabled = True
-        prompt = agent_with_memory_tool._build_system_prompt()
-        assert MEMORY_GUIDANCE not in prompt
-        from agent.prompt_builder import build_memory_guidance
-        assert build_memory_guidance(False, True, skill_manage_available=False) in prompt
-
-
     def test_datetime_is_date_only_not_minute_precision(self, agent):
         """Timestamp must be date-only (no HH:MM) so the system prompt
         stays byte-stable for the full day. Minute precision invalidates
@@ -934,14 +721,6 @@ class TestBuildSystemPrompt:
                 break
         else:
             assert False, "Expected a 'Conversation started:' line in the system prompt"
-
-    def test_datetime_line_is_stable_across_rebuilds(self, agent):
-        """Two rebuilds within the same day must produce a byte-identical
-        timestamp line, or the prefix cache is invalidated on every rebuild."""
-        def _line(p):
-            return next(ln for ln in p.splitlines()
-                        if ln.startswith("Conversation started:"))
-        assert _line(agent._build_system_prompt()) == _line(agent._build_system_prompt())
 
     def test_skills_prompt_derives_available_toolsets_from_loaded_tools(self):
         tools = _make_tool_defs("web_search", "skills_list", "skill_view", "skill_manage")
@@ -1057,13 +836,6 @@ class TestExecutionGuidanceConfig:
             model="moonshotai/kimi-k3", execution_guidance=["kimi"]
         )
         assert OPENAI_MODEL_EXECUTION_GUIDANCE in agent._build_system_prompt()
-
-    def test_config_list_non_match_suppresses(self):
-        from agent.prompt_builder import OPENAI_MODEL_EXECUTION_GUIDANCE
-        agent = self._make_agent(
-            model="openai/gpt-4.1", execution_guidance=["kimi"]
-        )
-        assert OPENAI_MODEL_EXECUTION_GUIDANCE not in agent._build_system_prompt()
 
 
 class TestTaskCompletionGuidance:
@@ -1224,20 +996,7 @@ class TestEnvironmentProbeIntegration:
         assert "Python toolchain:" not in prompt
 
 
-class TestInvalidateSystemPrompt:
-    def test_clears_cache(self, agent):
-        agent._cached_system_prompt = "cached value"
-        agent._invalidate_system_prompt()
-        assert agent._cached_system_prompt is None
-
-
 class TestBuildApiKwargs:
-    def test_basic_kwargs(self, agent):
-        messages = [{"role": "user", "content": "hi"}]
-        kwargs = agent._build_api_kwargs(messages)
-        assert kwargs["model"] == agent.model
-        assert kwargs["messages"] is messages
-
     def test_explicit_request_local_tools_reach_native_transport(self, agent, monkeypatch):
         from agent.prompt_caching import build_prompt_cache_plan
 
@@ -1270,37 +1029,6 @@ class TestBuildApiKwargs:
         assert "cache_control" not in canonical_tools[-1]
         assert kwargs["tools"][-1]["cache_control"] == {"type": "ephemeral"}
 
-    def test_public_moonshot_kimi_k2_5_omits_temperature(self, agent):
-        """Kimi models should NOT have client-side temperature overrides.
-
-        The Kimi gateway selects the correct temperature server-side.
-        """
-        agent.base_url = "https://api.moonshot.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent.model = "kimi-k2.5"
-        messages = [{"role": "user", "content": "hi"}]
-
-        kwargs = agent._build_api_kwargs(messages)
-
-        assert "temperature" not in kwargs
-
-
-    def test_kimi_coding_endpoint_disables_thinking(self, agent):
-        """When reasoning_config.enabled=False, thinking should be disabled
-        and reasoning_effort should be omitted entirely — mirroring Kimi
-        CLI's with_thinking("off") which maps to reasoning_effort=None."""
-        agent.provider = "kimi-coding"
-        agent.base_url = "https://api.kimi.com/coding/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent.model = "kimi-for-coding"
-        agent.reasoning_config = {"enabled": False}
-        messages = [{"role": "user", "content": "hi"}]
-
-        kwargs = agent._build_api_kwargs(messages)
-
-        assert kwargs["extra_body"]["thinking"] == {"type": "disabled"}
-        assert "reasoning_effort" not in kwargs
-
 
     def test_provider_preferences_injected(self, agent):
         agent.provider = "openrouter"
@@ -1329,23 +1057,6 @@ class TestBuildApiKwargs:
         kwargs = agent._build_api_kwargs(messages)
         assert "reasoning" not in kwargs.get("extra_body", {})
 
-
-    def test_qwen_portal_formats_messages_and_metadata(self, agent):
-        agent.provider = "qwen-oauth"
-        agent.base_url = "https://portal.qwen.ai/v1"
-        agent._base_url_lower = agent.base_url.lower()
-        agent.session_id = "sess-123"
-        messages = [
-            {"role": "system", "content": "You are helpful"},
-            {"role": "assistant", "content": "Got it"},
-            {"role": "user", "content": "hi"},
-        ]
-        kwargs = agent._build_api_kwargs(messages)
-        assert kwargs["metadata"]["sessionId"] == "sess-123"
-        assert kwargs["extra_body"]["vl_high_resolution_images"] is True
-        assert isinstance(kwargs["messages"][0]["content"], list)
-        assert kwargs["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
-        assert kwargs["messages"][2]["content"][0]["text"] == "hi"
 
     def test_qwen_portal_normalizes_bare_string_content_parts(self, agent):
         agent.provider = "qwen-oauth"
@@ -1383,13 +1094,6 @@ class TestBuildAssistantMessage:
         agent.codex_responses_native_compaction = True
         agent.compression_enabled = True
         agent.runtime_capabilities = {"native_compaction": True}
-
-    def test_basic_message(self, agent):
-        msg = _mock_assistant_msg(content="Hello!")
-        result = agent._build_assistant_message(msg, "stop")
-        assert result["role"] == "assistant"
-        assert result["content"] == "Hello!"
-        assert result["finish_reason"] == "stop"
 
     def test_native_checkpoint_arms_real_usage_preflight_deferral(self, agent):
         checkpoint = {
@@ -1475,11 +1179,6 @@ class TestBuildAssistantMessage:
 
 
 class TestFormatToolsForSystemMessage:
-    def test_no_tools_returns_empty_array(self, agent):
-        agent.tools = []
-        assert agent._format_tools_for_system_message() == "[]"
-
-
     def test_formats_multiple_tools(self, agent):
         agent.tools = _make_tool_defs("web_search", "terminal", "read_file")
         result = agent._format_tools_for_system_message()

@@ -8,6 +8,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import {
   bumpModelPickEpoch,
   currentModelPickEpoch,
+  modelPickFamilyId,
   modelPickKey,
   readReconciledPickRoute
 } from '@/app/session/hooks/model-pick-ledger'
@@ -143,7 +144,7 @@ export function useModelMenuController({
   const matchesSurface = (route: { model: string; provider: string }) =>
     latestHostScope.current === hostScope &&
     view.$runtimeId.get() === activeSessionId &&
-    (!view.$model.get() || view.$model.get().replace(/-fast$/, '') === route.model.replace(/-fast$/, '')) &&
+    (!view.$model.get() || modelPickFamilyId(view.$model.get()) === modelPickFamilyId(route.model)) &&
     (!view.$provider.get() || view.$provider.get() === route.provider)
 
   const resolvedSurfaceRoute = (row: { model: string; provider: string }) =>

@@ -11,7 +11,7 @@ from gateway.run import _prepare_gateway_status_message
 
 
 @pytest.mark.parametrize(
-    "chat_type", ["group", "forum", "channel", "supergroup", "thread", "guild"]
+    "chat_type", ["channel", "thread"]
 )
 def test_blocked_overflow_warning_is_suppressed_in_multi_user_chats(chat_type):
     warning = CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE.format(

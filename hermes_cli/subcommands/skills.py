@@ -11,9 +11,10 @@ def _flag(parser, *names, help, **kw):
     parser.add_argument(*names, action="store_true", help=help, **kw)
 
 
-# Registry sources, then provider filters (GitHub taps stored under source="github").
+# Registry sources, then provider filters (GitHub taps stored under source="github"). skills-sh
+# (skills.sh) and clawhub are no longer searched; they stay so a script gets that answer, not a usage error.
 _SOURCE_CHOICES = [
-    "all", "official", "skills-sh", "well-known", "github", "clawhub", "lobehub", "browse-sh",
+    "all", "official", "skills-sh", "skills.sh", "well-known", "github", "clawhub", "lobehub", "browse-sh",
     "nvidia", "openai", "anthropic", "huggingface", "voltagent", "gstack", "minimax"]
 
 
@@ -21,7 +22,8 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     """Attach the ``skills`` subcommand to ``subparsers``."""
     skills_parser = subparsers.add_parser(
         "skills", help="Search, install, configure, and manage skills",
-        description="Search, install, inspect, audit, configure, and manage skills from skills.sh, well-known agent skill endpoints, GitHub, ClawHub, and other registries.",
+        description="Search, install, inspect, audit, configure, and manage skills from the Hermes index, well-known agent skill endpoints, GitHub, and other registries. "
+            "Hermes no longer sources skills from skills.sh or ClawHub.",
     )
     skills_subparsers = skills_parser.add_subparsers(dest="skills_action")
 
@@ -41,12 +43,13 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_browse.add_argument(
         "--size", type=int, default=20, help="Results per page (default: 20)")
     skills_browse.add_argument("--source", default="all", choices=_SOURCE_CHOICES,
-        help="Filter by source or provider (e.g. nvidia, openai) (default: all)")
+        help="Filter by source or provider (e.g. nvidia, openai) (default: all). "
+            "skills-sh and clawhub are no longer searched")
 
     skills_search = skills_subparsers.add_parser("search", help="Search skill registries")
     skills_search.add_argument("query", help="Search query")
     skills_search.add_argument("--source", default="all", choices=_SOURCE_CHOICES,
-        help="Filter by source or provider (e.g. nvidia, openai)")
+        help="Filter by source or provider (e.g. nvidia, openai). skills-sh and clawhub are no longer searched")
     skills_search.add_argument("--limit", type=int, default=25, help="Max results")
     add_json_flag(
         skills_search, "Output JSON instead of a table (full identifiers, scripting-friendly)")
@@ -59,7 +62,9 @@ def build_skills_parser(subparsers, *, cmd_skills: Callable) -> None:
     skills_install.add_argument("--name", default="",
         help="Override the skill name (useful when installing from a URL whose SKILL.md has no `name:` frontmatter)",
     )
-    _flag(skills_install, "--force", help="Replace an existing skill and override non-dangerous scan blocks")
+    _flag(skills_install, "--force",
+        help="Reinstall an existing skill, or install despite a caution scan verdict (a dangerous verdict "
+        "on a community or trusted source still blocks)")
     add_yes_flag(skills_install, "Skip confirmation prompt (needed in TUI mode)")
 
     skills_inspect = skills_subparsers.add_parser(

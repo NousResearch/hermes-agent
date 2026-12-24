@@ -22,6 +22,17 @@ def _row(request_id: str, text: str, **display):
     return {'request_id': request_id, 'payload': payload, 'principal_id': 'human', 'status': 'queued'}
 
 
+def test_a_batched_process_exit_is_not_part_of_a_goal_reply():
+    from gateway.session_queue_batch import compile_claim
+
+    user = dict(_row('human', 'not yet'), seq=1)
+    notice = dict(_row('process', 'approved'), admission_id='process-exit')
+    notice['payload']['local_automation_v1'] = {'identity': 'process-exit'}
+    claim = compile_claim(user, [user, notice])
+    assert 'approved' in claim['payload']['text']
+    assert claim['goal_reply'] == ((1, 'not yet'),)
+
+
 def _live():
     return SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), held_requests=set(),
                            hold_successors={}, subscribers={})
@@ -58,6 +69,17 @@ async def test_two_quoted_prompts_never_share_a_batch():
 async def test_a_plain_follower_never_rides_a_quoted_head():
     """``[quoted(R1), plain]``: the head's reply_to must not be stamped onto the plain prompt."""
     pending = [_row('quoted', 'why?', reply_to=REPLY), _row('plain', 'and then?')]
+
+    assert await ready_batch(None, None, _live(), pending) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("observing", [0, 1])
+async def test_an_opening_observation_never_shares_a_batch_as_head_or_follower(observing):
+    """The one opening observation belongs to its own admission: joined to another prompt it would
+    either open that prompt's turn too or be dropped with the follower's flags."""
+    pending = [_row('a', 'first'), _row('b', 'second')]
+    pending[observing]['payload']['cli_turn_v1'] = {'observe_computer': True}
 
     assert await ready_batch(None, None, _live(), pending) == []
 

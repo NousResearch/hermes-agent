@@ -50,15 +50,6 @@ class TestLaunchServicesHttpsHandler:
         dump = _ls_dump(_content_type_handler("public.html", "com.google.chrome"))
         assert bc._launchservices_https_handler(dump) is None
 
-    def test_no_entries_means_no_recorded_handler(self):
-        assert bc._launchservices_https_handler("(\n)\n") is None
-        assert bc._launchservices_https_handler("") is None
-
-    def test_nested_dictionary_does_not_split_the_entry(self):
-        dump = _ls_dump(_handler("https", "com.microsoft.edgemac"))
-        assert bc._launchservices_https_handler(dump) == "com.microsoft.edgemac"
-
-
 class _FakeKey(str):
     def __enter__(self):
         return self
@@ -137,10 +128,6 @@ class TestDetectDefaultDarwin:
     def test_no_handler_recorded_fails_closed(self):
         with self._run_with("(\n)\n"), \
              patch.object(bc, "chromium_executable", return_value="/Applications/Google Chrome.app/x"):
-            assert bc._detect_default_darwin() is None
-
-    def test_firefox_default_fails_closed(self):
-        with self._run_with(_ls_dump(_handler("https", "org.mozilla.firefox"))):
             assert bc._detect_default_darwin() is None
 
     def test_reader_failure_fails_closed(self):

@@ -1,6 +1,7 @@
 export { sameAttachmentTurn } from './attachment-turn'
 export { retireSupersededErrorCards } from './error-cards'
-export { toChatMessages } from './hydration'
+export { hiddenTurnMark, opensHiddenTurn } from './hidden-turn'
+export { toChatMessages, userTurnAttachmentRefs } from './hydration'
 export {
   appendAssistantTextPart,
   appendReasoningPart,
@@ -39,6 +40,7 @@ export {
   concatPartsByToolCall,
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
+  isTurnPrompt,
   keepWaitingToolCallsRunning,
   markQueuedPromptStarted,
   parseStoredToolResult,

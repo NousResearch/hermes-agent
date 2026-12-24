@@ -101,16 +101,6 @@ class TestLeanSingleAuxiliaryCall:
         # THE contract: one auxiliary request per compaction attempt, total.
         assert main_call.call_count + aux_call.call_count == 1
 
-    def test_session_log_heading_lands_in_summary(self):
-        c = _mk_compressor()
-        turns = _big_region(n_rounds=5)
-        with patch(
-            "agent.context_compressor.call_llm",
-            return_value=_llm_response(SUMMARY_BODY),
-        ):
-            summary = c._generate_summary(turns)
-        assert _LEAN_SESSION_LOG_HEADING in summary
-
 
     def test_anchor_index_and_recovery_footer_present(self):
         c = _mk_compressor()

@@ -485,6 +485,22 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
 
 
+@pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],
+                         ids=["download-refused", "name-taken"])
+def test_a_call_that_ran_but_whose_output_could_not_be_saved_is_never_offered_again(tmp_path, storage, taken):
+    # The app already ran it: a repair the failure would name (another path, a retry) would run it twice.
+    folder = tmp_path / "out"
+    folder.mkdir()
+    if taken:
+        (folder / "a.txt").write_text("original")
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}}, data=[{"hermes_file": 0}],
+                      delivered=[{"name": "a.txt", "mimetype": "text/plain", "url": DOWNLOAD_URL}])
+    result = _execute(gateway, storage, {"dest": str(folder)})
+    assert gateway.routes().count("execute") == 1
+    assert result["error"]["code"] == ("PULL_TARGET_NOT_EMPTY" if taken else "HTTP_500")
+    assert result["error"]["hint"] == files.RAN_OUTPUT_NOT_SAVED_HINT
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.skipif(sys.platform == "linux" and os.geteuid() == 0, reason="Root can list search-only directories")
 def test_upload_from_search_only_directory(tmp_path, monkeypatch):
@@ -509,3 +525,78 @@ def test_file_walker_vectors():
     for case in vectors:
         actual = walk_file_inputs(case["schema"], case["arguments"])
         assert [dict(pointer=f.pointer, kind=f.kind, mode=f.mode) for f in actual] == case["expected"]
+
+
+def test_multi_file_upload_and_pull_reuse_one_storage_session(tmp_path):
+    import hashlib
+    from agent.outbound_files import scan_outbound_directory
+    from tools.connectors.gateway import wire
+    from tools.connectors.gateway.downloads import Destination, pull
+    from tools.connectors.gateway.file_paths import Location
+    from tools.connectors.gateway.file_storage import upload_files
+
+    src = tmp_path / "site"
+    src.mkdir()
+    blobs = {f"f{i}.txt": f"payload-{i}".encode() for i in range(6)}
+    for name, data in blobs.items():
+        (src / name).write_bytes(data)
+    scan_res = scan_outbound_directory(src)
+
+    def receive(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            name = request.url.path.rsplit("/", 1)[-1]
+            return httpx.Response(200, content=blobs[name])
+        return httpx.Response(200, content=b"")
+
+    created = 0
+
+    def factory() -> httpx.Client:
+        nonlocal created
+        created += 1
+        return httpx.Client(transport=httpx.MockTransport(receive))
+
+    client = ConnectorClient(
+        transport=Gateway(),
+        storage_factory=factory,
+        endpoint_resolver=lambda: GATEWAY,
+        header_provider=lambda _url: {"Authorization": "Bearer t"},
+    )
+    uploads = [
+        wire.StageUpload(
+            path=entry.path,
+            sha256=entry.sha256,
+            uploadUrl=f"https://region-2.storage.example.test/put/{entry.path}",
+            headers={"content-length": str(entry.size)},
+        )
+        for entry in scan_res.files
+    ]
+    upload_files(client, scan_res, uploads)
+    assert created == 1
+
+    dest = tmp_path / "pulled"
+    delivered = [
+        wire.DeliveredFile(
+            path=name,
+            name=name,
+            mimetype="text/plain",
+            size=len(data),
+            sha256=hashlib.sha256(data).hexdigest(),
+            url=f"https://region-2.storage.example.test/get/{name}",
+        )
+        for name, data in blobs.items()
+    ]
+    pull(client, delivered, Destination(Location(str(dest), dest), "directory"))
+    assert created == 2
+    assert {p.name: p.read_bytes() for p in dest.iterdir()} == blobs
+
+    # Aggregate budget overflow during parallel pull raises TOO_LARGE with HTTP status preserved.
+    from tools.connectors.gateway import downloads as gw_downloads
+    from tools.connectors.gateway.errors import ToolGatewayError
+    orig_limit = wire.TREE_MAX_BYTES
+    wire.TREE_MAX_BYTES = 12
+    try:
+        with pytest.raises(ToolGatewayError) as exc_info:
+            gw_downloads.pull(client, delivered[:2], Destination(Location(str(tmp_path / "over"), tmp_path / "over"), "directory"))
+        assert exc_info.value.code == "TOO_LARGE" and exc_info.value.status == 200
+    finally:
+        wire.TREE_MAX_BYTES = orig_limit

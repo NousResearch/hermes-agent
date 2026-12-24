@@ -61,14 +61,26 @@ def _reply(text=None, tool=None):
         finish_reason="tool_calls" if calls else "stop")], model="test/model", usage=None)
 
 
+_STOP = object()
+
+
 def _run_turns(monkeypatch, scripts, *, skip_background_review=False):
     """Run one turn per entry of ``scripts`` (a list of replies each); return the
-    ``_spawn_background_review`` calls, one entry (or None) per turn."""
+    ``_spawn_background_review`` calls, one entry (or None) per turn. The user stops the turn
+    while the model is sending a ``_STOP`` reply."""
     from run_agent import AIAgent
 
     replies = [reply for turn in scripts for reply in turn]
     client = MagicMock()
-    client.chat.completions.create.side_effect = lambda **kw: replies.pop(0)
+
+    def _create(**kw):
+        reply = replies.pop(0)
+        if reply is _STOP:
+            agent.interrupt()
+            return _reply(tool="noop")
+        return reply
+
+    client.chat.completions.create.side_effect = _create
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **k: None)
     spawns: list = []
     with (
@@ -98,6 +110,12 @@ def _run_turns(monkeypatch, scripts, *, skip_background_review=False):
 
 def _rows(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def test_reviews_due_on_an_interrupted_turn_run_once_after_the_next_completed_turn(monkeypatch):
+    spawns = _run_turns(monkeypatch, [[_reply("a")], [_STOP], [_reply("b")], [_reply("c")]])
+    assert [spawn is not None for spawn in spawns] == [False, False, True, False]
+    assert spawns[2]["review_memory"] and spawns[2]["review_skills"]
 
 
 def test_review_signals_track_the_review_decision_across_turns(monkeypatch):

@@ -35,7 +35,7 @@ from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
-from hermes_cli.cli_loops_mixin import CLILoopsMixin
+from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
@@ -739,6 +739,7 @@ def _session_skill_commands(cli) -> dict:
 
 
 build_skill_invocation_message = _lazy_shim("agent.skill_commands", "build_skill_invocation_message")
+revoked_command_notice = _lazy_shim("agent.skill_commands", "revoked_command_notice")
 build_preloaded_skills_prompt = _lazy_shim("agent.skill_commands", "build_preloaded_skills_prompt")
 
 
@@ -1179,7 +1180,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     # Shared-metrics surface for user-typed commands; None where another process owns the count
     # (the TUI slash worker: tui_gateway records the command it forwards).
     _slash_metrics_surface: str | None = "cli"
-
+    @preserve_slash_origin
     def process_command(self, command: str, *, redispatch: bool = False) -> bool:
         """Dispatch a slash command; returns False to exit the REPL. ``redispatch`` marks an internal
         re-entry (quick-command alias, prefix expansion) so the user's command is counted once."""
@@ -1379,7 +1380,9 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         if msg:
             self._queue_loaded_skills(msg, _t("cli.skills.loading_skill", name=skill_info['name']), None)
         else:
-            ChatConsole().print(f"[bold red]{_t('cli.skills.skill_load_failed', command=base_cmd)}[/]")
+            from rich.markup import escape
+            reason = revoked_command_notice(base_cmd) or _t('cli.skills.skill_load_failed', command=base_cmd)
+            ChatConsole().print(f"[bold red]{escape(reason)}[/]")
 
     def _expand_slash_prefix(self, cmd_original: str, cmd_lower: str, skill_commands, skill_bundles) -> bool:
         """Unique-prefix expansion against built-in COMMANDS + skill commands/bundles (agrees with tab-completion)."""
@@ -1392,6 +1395,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             return True
         all_known = set(COMMANDS) | set(skill_commands) | set(skill_bundles)
         matches = [c for c in all_known if c.startswith(typed_base)]
+        if typed_base not in all_known and revoked_command_notice(typed_base):
+            matches = []  # the notice below, not a longer command that starts the same way
         if len(matches) > 1:
             if typed_base in matches:
                 matches = [typed_base]
@@ -1500,11 +1505,14 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         # Wake word listener off-thread so a first-run engine install never blocks the prompt.
         threading.Thread(target=self._tui_wake_startup, daemon=True, name="wake-startup").start()
 
-        atexit.register(_run_cleanup)
+        # The gateway finalizes a session it owns, with its real id; this process must not do it as well.
+        from hermes_cli.cli_shutdown import _is_gateway_viewer
+        finalize_here = not _is_gateway_viewer(self)
+        atexit.register(_run_cleanup, notify_session_finalize=finalize_here)
         self._tui_install_signal_handlers()
 
         if not self._tui_stdin_usable():
-            _run_cleanup()
+            _run_cleanup(notify_session_finalize=finalize_here)
             self._print_exit_summary()
             return
 
@@ -1531,7 +1539,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 if self._tui_multiline_shortcuts:
                     _enable_extended_enter_keys(app.output)
                 self._pet_start_anim()
-                app.run()
+                from hermes_cli.cli_typeahead import replay_on_start
+                app.run(pre_run=lambda: replay_on_start(app))
         except (EOFError, KeyboardInterrupt, BrokenPipeError):
             pass
         except (KeyError, OSError) as _stdin_err:

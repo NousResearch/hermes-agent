@@ -101,8 +101,14 @@ def wrap_prose(row: str, width: int) -> list[str]:
     if _cells(row) <= width:
         return [row]
     marker = _LIST_MARKER_RE.match(body)
-    hang = prefix + " " * marker.end() if marker else prefix
-    first_budget, cont_budget = width - _cells(prefix), width - _cells(hang)
+    first_prefix = prefix
+    hang = prefix
+    if marker:
+        # Treat the marker as framing, not a word it can break away from.
+        first_prefix += marker.group(0)
+        hang += " " * marker.end()
+        body = body[marker.end():]
+    first_budget, cont_budget = width - _cells(first_prefix), width - _cells(hang)
     if first_budget <= 0 or cont_budget <= 0:
         return [row]
     # Keep the original separators (a run of spaces inside inline code is content, not noise).
@@ -120,7 +126,7 @@ def wrap_prose(row: str, width: int) -> list[str]:
             rows.append(current)
             current, on_first_row = word, False
     rows.append(current)
-    return [prefix + rows[0]] + [hang + cont for cont in rows[1:]]
+    return [first_prefix + rows[0]] + [hang + cont for cont in rows[1:]]
 
 
 def _fence_marker(row: str) -> tuple[str, int] | None:

@@ -1,7 +1,7 @@
 name: ateve-search
 repo: https://github.com/zoe-ateve/hermes-ateve-search
 sha: 6c619fd5b53d84e44dd56995aaec285bab8356ac
-description: Ateve web search provider for Hermes (1,000 free requests/day, search only)
+description: Ateve web search provider for Hermes
 maintainer: zoe-ateve
 tier: community
 category: web

@@ -184,8 +184,8 @@ def offer(agent: Any, result: Any, show_reply: Any) -> None:
     messages = result.get("messages") or []
     names = _called_tools(messages)
     used = _toolsets(names)
-    if "cronjob_manage" in names or not used - _BOOKKEEPING:
-        return  # the turn already dealt with jobs, or the reply came from the model alone
+    if {"cronjob_manage", "delegate_task"} & set(names) or not used - _BOOKKEEPING:
+        return  # the turn already dealt with jobs, its work goes on in a subagent, or the model answered alone
     key = task_key(_text(agent._turn_user_request))
     seen, declined = _declined_before(key)
     if seen:

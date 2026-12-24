@@ -385,3 +385,57 @@ def test_only_the_users_own_words_this_turn_cost_an_asked_for_job_its_quick_save
             agent.interrupt(tool_reason="terminal batch timeout")
     _asked_reminder_turn(agent, monkeypatch, on_review=on_review)
     assert cards == [] and [job["name"] for job in jobs.load_jobs()] == ["Call the bank"]
+
+
+_REPEAT = json.dumps({"name": "Inbox digest", "schedule": "every weekday at 8am",
+                      "prompt": "Read the inbox and list what needs a reply."})
+_TASK = "Go through ./inbox.txt and tell me what needs a reply."
+
+
+def _finished_task(agent, monkeypatch, tmp_path, answer, task=_TASK):
+    """A turn that reads a file and replies, then *answer* to Hermes' own "is this worth repeating?" question.
+    Returns those questions."""
+    questions = []
+    (tmp_path / "inbox.txt").write_text("Sam: sign-off by 5pm?", encoding="utf-8")
+    monkeypatch.setattr("agent.prompt_suggestion._on_local_server", lambda _agent: False)  # the provider is loopback
+    monkeypatch.setattr("agent.side_question_request.ask_text_only",
+                        lambda _capture, question, **_: questions.append(question) or answer)
+    agent.valid_tool_names = {"cronjob_manage", "read_file"}
+    _Provider.replies[:] = [_tc_resp("read_file", json.dumps({"path": str(tmp_path / "inbox.txt")})),
+                            _text_resp("Sam needs your sign-off.")]
+    result = agent.run_conversation(task, conversation_history=[], task_id="t")
+    assert result["final_response"] == "Sam needs your sign-off."
+    return questions
+
+
+@pytest.mark.parametrize("answer, saved", [("once", ["every weekday at 8am"]), ("deny", [])])
+def test_a_finished_task_worth_repeating_is_offered_once_and_saved_only_when_allowed(
+        chat, monkeypatch, tmp_path, answer, saved):
+    from cron.routine_offer import _STATE_ATTR
+    from tools import terminal_tool
+    agent, _cards, jobs = chat
+    shown = []
+    terminal_tool.set_approval_callback(lambda command, description, **_: shown.append(description) or answer)
+    assert len(_finished_task(agent, monkeypatch, tmp_path, _REPEAT)) == 1
+    assert len(shown) == 1 and "Inbox digest" in shown[0] and "it can use file" in shown[0]
+    assert [job["schedule_display"] for job in jobs.load_jobs()] == saved
+    delattr(agent, _STATE_ATTR)  # as in a new chat: the answer outlives the session
+    assert _finished_task(agent, monkeypatch, tmp_path, _REPEAT, task=_TASK.upper()) == []
+    assert len(shown) == 1
+
+
+@pytest.mark.parametrize("target, value, answer, asked", [
+    (None, None, "NONE", 1),  # one-off work: the model says so
+    ("tools.cronjob_consent.suggestion_policy", lambda: "off", _REPEAT, 0),
+    ("cron.routine_offer.routine_offer_enabled", lambda: False, _REPEAT, 0),
+    ("platform", "cron", _REPEAT, 0),
+    ("_delegate_depth", 1, _REPEAT, 0),
+], ids=["one-off", "proactive off", "group off", "scheduled run", "subagent"])
+def test_no_offer_for_one_off_work_or_where_nobody_wants_or_can_answer_one(
+        chat, monkeypatch, tmp_path, target, value, answer, asked):
+    import cron.routine_offer
+    agent, cards, jobs = chat
+    if target:
+        monkeypatch.setattr(*((target, value) if "." in target else (agent, target, value)), raising=False)
+    assert len(_finished_task(agent, monkeypatch, tmp_path, answer)) == asked
+    assert cards == [] and jobs.load_jobs() == []

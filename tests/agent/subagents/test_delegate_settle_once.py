@@ -246,9 +246,15 @@ def test_a_stopped_queued_leader_still_opens_its_cohort(monkeypatch):
     # the leader's slot is refused: its waved start returns a not-started entry without running
     assert gate.run(leader, lambda: {"status": "cancelled", "not_started": True}) == {
         "status": "cancelled", "not_started": True}
-    t = time.monotonic()
+    # the refused leader opened its cohort, so the follower never waits on it (no clock: a wait would call done.wait)
+    done = gate._done[id(leader)]
+    assert done.is_set()
+
+    def waited(*_a, **_k):
+        raise AssertionError("the follower waited for a leader whose cohort is already open")
+
+    monkeypatch.setattr(done, "wait", waited)
     assert gate.run(follower, lambda: "ran") == "ran"
-    assert time.monotonic() - t < 1.0
 
 
 # ── a launch that raises leaves no queued rows ───────────────────────────────────────────────────────────────

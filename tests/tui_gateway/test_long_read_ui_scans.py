@@ -76,7 +76,8 @@ def test_resume_transcript_reads_while_the_writer_mutex_is_held(store, monkeypat
     assert store.sessions.retire_undrained_queue_rows("r1") == 1
 
     raw, display, prefix = while_writer_mutex_held(
-        store, monkeypatch, lambda: _load_resume_transcript(store, "r1", model_history_only=model_history_only))
+        store, monkeypatch, lambda: _load_resume_transcript(
+            store, "r1", max_resume_messages=20_000, model_history_only=model_history_only))
 
     assert [m["content"] for m in raw] == ["asked", "answer"]
     assert [m["content"] for m in display] == ([] if model_history_only else ["asked", "answer"])

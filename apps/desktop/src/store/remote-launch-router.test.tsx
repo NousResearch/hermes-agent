@@ -9,7 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 
 import { $routeRequest } from './recovery-requests'
-import { _resetRemoteLaunchForTests, installRemoteLaunchBoot, type RemoteLaunchTarget } from './remote-launch'
+import { _resetRemoteLaunchForTests, installRemoteLaunchBoot, onRemoteLaunchLiveSessions, type RemoteLaunchTarget } from './remote-launch'
+import { $gatewayState, $sessionResumeRequest, setSessions } from './session'
 
 const KEY = 'hermes-desktop-remote-launch-picture-v1'
 const target: RemoteLaunchTarget = {
@@ -25,7 +26,7 @@ function seedAndSetup() {
   localStorage.setItem(KEY, JSON.stringify({
     baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
     lastMessages: [], lastSessionId: 'one', profile: 'default', remoteHost: '', remoteKind: 'url',
-    remoteProfile: '', sessions: [{ id: 'one', connection_id: 'conn-a', profile: 'default' }], sshPort: 22, version: 1
+    remoteProfile: '', sessions: [{ id: 'one', connection_id: 'conn-a', profile: 'default' }, { id: 'B', connection_id: 'conn-a', profile: 'default' }], sshPort: 22, version: 1
   }))
   ;(window as unknown as Record<string, unknown>).hermesDesktop = {
     assumeFreshInstall: false, connections: { onChanged: () => () => {} }, launchId: 'l1',
@@ -110,4 +111,41 @@ describe('remote-launch abort updates HashRouter and stops useRouteResume (Ied9y
       expect(resumeSession).not.toHaveBeenCalled()
     })
   }
+
+  it('resets clicked provisional row B with query params and retry-after-live-list through HashRouter (Iewb7)', async () => {
+    seedAndSetup()
+    $gatewayState.set('connecting')
+    window.history.replaceState(null, '', '/#/B?connection=conn-a&profile=default')
+    const boot = atom({ error: null as null | string, phase: 'init' })
+    expect(installRemoteLaunchBoot(boot)).toBe(true)
+    $sessionResumeRequest.set({ sessionId: 'B', seq: 9 } as never)
+    setSessions([{ id: 'live' }] as never)
+    onRemoteLaunchLiveSessions()
+    const resumeSession = vi.fn()
+
+    const { getByTestId, rerender } = render(
+      <HashRouter>
+        <Harness gatewayState="connecting" resumeSession={resumeSession} withRouteRequest />
+      </HashRouter>
+    )
+    expect(getByTestId('path').textContent).toBe('/B')
+
+    await act(async () => {
+      boot.set({ error: null, phase: 'renderer.boot.retry' })
+      await Promise.resolve()
+    })
+    expect(window.location.hash).toBe('#/')
+    expect(getByTestId('path').textContent).toBe('/')
+    expect($sessionResumeRequest.get()).toBeNull()
+
+    await act(async () => {
+      $gatewayState.set('open')
+      rerender(
+        <HashRouter>
+          <Harness gatewayState="open" resumeSession={resumeSession} withRouteRequest />
+        </HashRouter>
+      )
+    })
+    expect(resumeSession).not.toHaveBeenCalled()
+  })
 })

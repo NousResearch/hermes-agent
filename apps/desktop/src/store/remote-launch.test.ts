@@ -13,7 +13,7 @@ import {
   onRemoteLaunchLiveSessions,
   type RemoteLaunchTarget
 } from './remote-launch'
-import { $connection, $gatewayState, $sessions, _resetSessionOwnerHintsForTests, requestSessionResume, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessionResumeRequest, $sessions, _resetSessionOwnerHintsForTests, requestSessionResume, setMessages, setSelectedStoredSessionId, setSessions } from './session'
 import { isSidebarSnapshotRow } from './sidebar-snapshot'
 
 const KEY = 'hermes-desktop-remote-launch-picture-v1'
@@ -179,6 +179,7 @@ describe('remote-launch single picture', () => {
 
     // Exact match hydrates and adopts profile before render.
     _resetRemoteLaunchForTests()
+    $gatewayState.set('idle')
     setSessions([])
     $activeGatewayProfile.set('default')
     setupDesktop(target)
@@ -220,11 +221,13 @@ describe('remote-launch single picture', () => {
     expect(localStorage.getItem(KEY)).not.toBeNull()
 
     _resetRemoteLaunchForTests()
+    $gatewayState.set('idle')
     setupDesktop(null)
     expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(false)
     expect(localStorage.getItem(KEY)).toBeNull()
 
     _resetRemoteLaunchForTests()
+    $gatewayState.set('idle')
     setupDesktop(target)
     installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
     saveLive(target, [{ id: 'e2' }], 'e2', [])
@@ -273,6 +276,7 @@ describe('remote-launch single picture', () => {
     saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
 
     _resetRemoteLaunchForTests()
+    $gatewayState.set('idle')
     setSessions([])
     setupDesktop(target)
     const boot = atom({ error: null as null | string, phase: 'init' })
@@ -328,6 +332,7 @@ describe('remote-launch single picture', () => {
     saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
 
     _resetRemoteLaunchForTests()
+    $gatewayState.set('idle')
     setSessions([])
     setupDesktop(target)
     installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
@@ -393,5 +398,94 @@ describe('remote-launch single picture', () => {
     onRemoteLaunchLiveSessions()
     clearRemoteLaunchPicture(true)
     expect($sessions.get().map(s => s.id)).toEqual(['live-1'])
+  })
+
+  it('ends provisional state forever on socket open even after a failed first list; unrelated events only delete storage (Iewb9)', () => {
+    const target = mkTarget()
+    const seed = JSON.stringify({
+      baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
+      lastMessages: [], lastSessionId: 'abc', profile: 'default', remoteHost: '', remoteKind: 'url',
+      remoteProfile: '', sessions: [{ id: 'abc', connection_id: 'conn-a', profile: 'default' }], sshPort: 22, version: 1
+    })
+    for (const trigger of ['logout', 'rename', 'applied', 'bootError', 'draftSignInOrFailedSignOut'] as const) {
+      localStorage.setItem(KEY, seed)
+      _resetRemoteLaunchForTests()
+      $gatewayState.set('connecting')
+      const listeners = setupDesktop(target)
+      const boot = atom({ error: null as null | string, phase: 'init' })
+      expect(installRemoteLaunchBoot(boot)).toBe(true)
+
+      // Socket opens while the first session list failed (onRemoteLaunchLiveSessions never called).
+      window.history.replaceState(null, '', '/#/abc')
+      setSelectedStoredSessionId('abc')
+      setMessages([{ id: 'm-live', role: 'user', parts: [{ type: 'text', text: 'live' }] }] as never)
+      $sessionResumeRequest.set({ sessionId: 'abc', seq: 1 } as never)
+      $gatewayState.set('open')
+      expect($remoteLaunchActive.get()).toBe(false)
+      expect($remoteLaunchPicture.get()).toBeNull()
+
+      if (trigger === 'logout') { listeners.logout.forEach(fn => fn()) }
+      else if (trigger === 'rename') { listeners.changed.forEach(fn => fn()) }
+      else if (trigger === 'applied') { listeners.applied.forEach(fn => fn()) }
+      else if (trigger === 'bootError') { boot.set({ error: 'later sign-in failed', phase: 'renderer.boot.error' }) }
+      else { clearRemoteLaunchPicture(true) }
+
+      expect(localStorage.getItem(KEY)).toBeNull()
+      expect(window.location.hash).toBe('#/abc')
+      expect($selectedStoredSessionId.get()).toBe('abc')
+      expect($messages.get()).toHaveLength(1)
+      expect($sessions.get()).toHaveLength(1)
+      expect($sessionResumeRequest.get()?.sessionId).toBe('abc')
+    }
+  })
+
+  it('while provisional, abort resets any chat route incl. clicked row with query params and clears provisional resume request, keeping non-chat routes and live rows (Iewb7)', () => {
+    const target = mkTarget()
+    const seed = JSON.stringify({
+      baseUrl: target.baseUrl, connectionId: target.connectionId, identity: target.identityFingerprint,
+      lastMessages: [], lastSessionId: 'old', profile: 'default', remoteHost: '', remoteKind: 'url',
+      remoteProfile: '', sessions: [
+        { id: 'old', connection_id: 'conn-a', profile: 'default' },
+        { id: 'B', connection_id: 'conn-a', profile: 'default' }
+      ], sshPort: 22, version: 1
+    })
+    // Clicked row B with query params before live list arrived
+    localStorage.setItem(KEY, seed)
+    _resetRemoteLaunchForTests()
+    $gatewayState.set('connecting')
+    setupDesktop(target)
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+    window.history.replaceState(null, '', '/#/B?connection=conn-a&profile=default')
+    $sessionResumeRequest.set({ sessionId: 'B', seq: 2 } as never)
+    clearRemoteLaunchPicture(true)
+    expect(window.location.hash).toBe('#/')
+    expect($sessionResumeRequest.get()).toBeNull()
+    expect($sessions.get()).toEqual([])
+
+    // Live list arrived before WS open, then retry -> route resets, live row stays, provisional request cleared
+    localStorage.setItem(KEY, seed)
+    _resetRemoteLaunchForTests()
+    $gatewayState.set('connecting')
+    setupDesktop(target)
+    const boot = atom({ error: null as null | string, phase: 'init' })
+    expect(installRemoteLaunchBoot(boot)).toBe(true)
+    window.history.replaceState(null, '', '/#/old')
+    $sessionResumeRequest.set({ sessionId: 'old', seq: 3 } as never)
+    setSessions([{ id: 'live' }] as never)
+    onRemoteLaunchLiveSessions()
+    boot.set({ error: null, phase: 'renderer.boot.retry' })
+    expect(window.location.hash).toBe('#/')
+    expect($sessionResumeRequest.get()).toBeNull()
+    expect($sessions.get().map(s => s.id)).toEqual(['live'])
+
+    // Non-chat route (#/settings) is preserved on abort
+    localStorage.setItem(KEY, seed)
+    _resetRemoteLaunchForTests()
+    $gatewayState.set('connecting')
+    setupDesktop(target)
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+    window.history.replaceState(null, '', '/#/settings?tab=gateway')
+    clearRemoteLaunchPicture(true)
+    expect(window.location.hash).toBe('#/settings?tab=gateway')
   })
 })

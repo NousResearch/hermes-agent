@@ -2570,31 +2570,31 @@ gateway:
     subscribed_suffix: (abone olundu — {task_id} tamamlandığında veya engellendiğinde bildirim alacaksınız)
     truncated_suffix: … (kısaltıldı; tam çıktı için terminalinizde `hermes kanban …` komutunu kullanın)
     wake:
-      block_loop_detected: routed to triage after repeated blocks; orchestration attention needed
-      blocked: blocked; needs attention
-      changes_requested: review requested changes (BLOCK); implementation is not approved
-      completed: completed
-      crashed: crashed (worker exited); dispatcher will retry
-      gave_up: gave up (retries exhausted)
-      guidance: This is an automatic task-status notification, not a request to decompose the task again. Inspect the current board before creating follow-up tasks; do not recreate tasks or graphs that already exist.
-      handoff: 'Result: {summary}'
-      message: '[kanban] Task {task_id} {status}.
+      block_loop_detected: yinelenen engellerden sonra triaja yönlendirildi; orkestrasyonun ilgisi gerekiyor
+      blocked: engellendi; ilgilenilmesi gerekiyor
+      changes_requested: inceleme değişiklik istedi (ENGEL); uygulama onaylanmadı
+      completed: tamamlandı
+      crashed: çöktü (işçi süreci sonlandı); görevlendirici yeniden deneyecek
+      gave_up: vazgeçildi (yeniden deneme hakkı tükendi)
+      guidance: Bu, otomatik bir görev durum bildirimidir; görevi yeniden bölme isteği değildir. İzleme görevleri oluşturmadan önce güncel panoyu denetleyin; zaten var olan görevleri ya da grafikleri yeniden oluşturmayın.
+      handoff: 'Sonuç: {summary}'
+      message: '[kanban] Görev {task_id} {status}.
 
-        Title: {title}
+        Başlık: {title}
 
-        Assignee: @{assignee}
+        Atanan: @{assignee}
 
-        Board: {board}
+        Pano: {board}
 
 
-        Check the result or decide the next step.'
-      review_detail: 'Review feedback: {reason}
+        Sonucu denetleyin veya sonraki adıma karar verin.'
+      review_detail: 'İnceleme geri bildirimi: {reason}
 
-        Inspect the existing card and its current review run; return work to the same implementation task. Do not treat this BLOCK as approval and do not create a duplicate task.'
-      review_requested: handed off for review; the implementation is done
-      status_default: status changed
+        Var olan kartı ve güncel inceleme çalışmasını denetleyin; işi aynı uygulama görevine geri verin. Bu ENGELİ onay olarak değerlendirmeyin ve yinelenen görev oluşturmayın.'
+      review_requested: incelemeye devredildi; uygulama tamamlandı
+      status_default: durum değişti
       status_joiner: ", "
-      timed_out: timed out; dispatcher will retry
+      timed_out: zaman aşımına uğradı; görevlendirici yeniden deneyecek
   learn:
     ack_conversation: Bu konuşmadan bir skill öğreniliyor…
     ack_described: Açıkladığınız şeyden bir skill öğreniliyor…
@@ -2616,7 +2616,7 @@ gateway:
     current_label: 'Geçerli: `{model}` ({provider})'
     current_tag: " (geçerli)"
     err_config_not_updated: config.yaml güncellenmedi ({error})
-    err_once_local: '`--once` is not available in this session; use `/model <name>` and switch back after the turn.'
+    err_once_local: '`--once` bu oturumda kullanılamıyor; `/model <ad>` komutunu kullanın ve turdan sonra geri dönün.'
     err_skew: 'Bu gateway {boot_rev} sürümünün kodunu çalıştırıyor ancak diskteki checkout artık {disk_rev}. Model değiştirmek eski modül çökmesi riski taşır — yeni kodu yüklemek için gateway''i yeniden başlatın: hermes gateway restart'
     err_stale_override: config.yaml'a kaydedildi, ancak eski oturum geçersiz kılması temizlenemedi ({error})
     err_switch_failed: '{model} modeline geçiş başarısız oldu ({error}); {current} modelinde kalınıyor.'
@@ -2628,7 +2628,7 @@ gateway:
 
 
       _Metin alternatifi: geçmek için `{prefix}approve`, geçerli modeli korumak için `{prefix}cancel` yazın._'
-    local_next_turn: Applies from your next message.
+    local_next_turn: Sonraki iletinizden itibaren geçerlidir.
     max_output_label: 'Maks. çıktı: {tokens} token'
     more_models_suffix: " (+{count} tane daha)"
     next_turn_only: "    (yalnızca sonraki tur — bir yanıttan sonra geri döner)"
@@ -2917,8 +2917,8 @@ gateway:
     list_preview_suffix: " — _{preview}_"
     matrix_blocked_no_origin: '⚠️ Matrix /resume engellendi: bu adlandırılmış oturumun kayıtlı bir oda kökeni yok, bu yüzden Hermes onu varsayılan olarak mevcut odada sürdürmez. Oda sınırlarını bilerek aşmak istiyorsanız `/resume --cross-room {name}` kullanın.'
     matrix_blocked_other_room: '⚠️ Matrix /resume engellendi: bu oturum farklı bir Matrix odasına ({room}) ait. Onu bilerek burada sürdürmek istiyorsanız `/resume --cross-room {name}` kullanın.'
-    matrix_cross_room_success: '⚠️ Cross-room resume: resumed **{title}** inside Matrix room **{room}**. Future messages in this room will use that transcript until `/reset` or another `/resume`.{msg_part}'
-    matrix_no_named_sessions: No named sessions found for this Matrix room. Use `/title My Session` to name the current room session, `/resume --all` to list all Matrix sessions, or `/resume --cross-room <session name>` to explicitly cross room boundaries.
+    matrix_cross_room_success: '⚠️ Oda arası sürdürme: **{title}** oturumu **{room}** Matrix odasında sürdürüldü. Bu odadaki sonraki iletiler `/reset` veya başka bir `/resume` komutuna kadar bu dökümü kullanacak.{msg_part}'
+    matrix_no_named_sessions: Bu Matrix odası için adlandırılmış oturum bulunamadı. Güncel oda oturumunu adlandırmak için `/title My Session`, tüm Matrix oturumlarını listelemek için `/resume --all`, oda sınırlarını açıkça aşmak için ise `/resume --cross-room <oturum adı>` komutunu kullanın.
     msg_count_one: " ({count} mesaj)"
     msg_count_other: " ({count} mesaj)"
     no_named_sessions: 'Adlandırılmış oturum bulunamadı.

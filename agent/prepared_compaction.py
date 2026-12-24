@@ -52,6 +52,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
+import math
 import sqlite3
 import threading
 import time
@@ -158,6 +159,7 @@ class _PendingPass:
         # Set once nothing can use the pass any more; its summary stream is closed (the aux hard-cancel path).
         self.cancelled = threading.Event()
         self.cancel_reason = "superseded"  # set by whoever cancels first; the pass records it
+        self.published: Optional[PreparedSummary] = None  # the summary this pass put in the slot, if it did
         self.on_progress: Optional[Callable[[], None]] = None
         self.on_reading: Optional[Callable[[float], None]] = None
 
@@ -378,8 +380,16 @@ def _from_saved_row(row: Any) -> Optional[PreparedSummary]:
 
 
 def _seconds(value: Any) -> Optional[float]:
-    """A saved duration or timestamp; rows saved by earlier builds have none."""
-    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    """A saved duration or timestamp, or None when absent (rows saved by earlier builds) or unusable: a JSON
+    integer too large for a float, a non-finite or a negative number. Each field is read on its own, so a bad
+    optional timing never costs the summary it describes."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except OverflowError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
 def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: int) -> Optional[_Miss]:
@@ -612,14 +622,16 @@ class PreparedCompaction:
         )
         if reason is None and entry is not None:
             reason = _mismatch(entry, messages, session_id, start)
-        waited = None
+        waited = dropped = None
         try:
             if eligible and (entry is None or reason is not None):
                 if pending is not None and _mismatch(pending.window, messages, session_id, start) is None:
-                    wait_started = time.monotonic()
+                    # Awake time, like the pass's own cost it is compared with: a host asleep mid-join made
+                    # nobody wait. The deadline, cancel and progress clocks in _await are unchanged.
+                    wait_started = sleep_clock.awake_seconds()
                     with pending.clock.share_with_waiter():
                         entry, reason = self._await(pending)
-                    waited = time.monotonic() - wait_started
+                    waited = sleep_clock.awake_seconds() - wait_started
                     if entry is None and self._boundaries != boundaries:
                         # The pass published, then a boundary dropped it before this wait read it: a discard,
                         # already counted by the boundary, not a failed pass.
@@ -634,7 +646,10 @@ class PreparedCompaction:
             with self._lock:
                 if self._pending is pending:
                     self._pending = None
-                # A pass that published after the snapshot above planned on the pre-compaction transcript.
+                # A pass that published after the snapshot above planned on the pre-compaction transcript. When it
+                # is this compaction's own pass, its discard below carries the facts of the summary dropped here.
+                if pending is not None and self._entry is not None and self._entry is pending.published:
+                    dropped = self._entry
                 self._entry = None
                 if pending is not None:
                     # Done already, or superseded: stop paying for it.
@@ -644,7 +659,7 @@ class PreparedCompaction:
             if entry is not None or pending is not None:
                 logger.info("prepared compaction: splice miss session=%s reason=%s", session_id, reason)
                 if reason.code != "discarded_while_waiting":  # the discard() that woke the wait counted it
-                    _record("discarded", reason=reason.code, wait_seconds=waited, **_outcome(entry))
+                    _record("discarded", reason=reason.code, wait_seconds=waited, **_outcome(entry or dropped))
             return None
         logger.info(
             "prepared compaction: splice hit session=%s window=%d-%d", session_id, entry.compress_start,
@@ -845,7 +860,7 @@ class PreparedCompaction:
                 if self._pending is token:
                     self._pending = None
                     if entry is not None:
-                        self._entry = entry
+                        self._entry = token.published = entry
                     else:
                         self._retry_after = max(
                             worker._summary_failure_cooldown_until, time.monotonic() + _FAILED_PASS_BACKOFF_SECONDS,

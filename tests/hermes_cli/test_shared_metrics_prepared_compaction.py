@@ -331,14 +331,18 @@ def _clock_on(agent, tier, confidence):
     assert pc._cache_tier(agent) == (tier if confidence in ("proven", "declared") else "unknown")
 
 
-@pytest.mark.parametrize("saved_by", ["this_build", "older_build", "tampered"])
+@pytest.mark.parametrize("saved_by", [
+    "this_build", "older_build", "tampered", "overflowed", "nonfinite", "overflowed_metrics_off",
+])
 def test_a_saved_summary_keeps_its_tier_pause_and_awake_cost_through_a_real_restore_and_splice(
     tmp_path, monkeypatch, marks, saved_by,
 ):
     """A real agent prepares a summary on a proven 1h cache while the host sleeps an hour mid-pass, closes
     (saved on the session row), and a NEW agent of the session on another tier splices it two hours later.
     The saved and used rows carry the pass's own tier, its awake cost (not the sleep) and the real pause; a
-    row an older build saved reads unknown/none, and a tampered row never leaks its text or numbers."""
+    row an older build saved reads unknown/none, and a tampered row never leaks its text or numbers. A saved
+    timing JSON cannot hold as a usable number (an integer too large for a float, a non-finite value) reads as
+    absent field by field, metrics on or off: the summary is still restored and spliced, never rewritten."""
     jsonschema = pytest.importorskip("jsonschema")
     from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
     from tests.agent.test_prepared_compaction import _grow
@@ -367,7 +371,18 @@ def test_a_saved_summary_keeps_its_tier_pause_and_awake_cost_through_a_real_rest
     first.close()
     saved_row = db.sessions.get_model_config_value("S-SAVED", pc.SAVED_SUMMARY_KEY)
     assert saved_row["cache_tier"] == "1h" and saved_row["summary_seconds"] < 60, saved_row
-    if saved_by != "this_build":
+    if saved_by.startswith(("overflowed", "nonfinite")):
+        huge = int("1" + "0" * 309)  # a JSON integer: json.loads returns it as an int no float can hold
+        bad = (huge, huge) if saved_by.startswith("overflowed") else (float("inf"), float("nan"))
+        row = {**saved_row, "summary_seconds": bad[0], "ready_at": bad[1]}
+        first.context_compressor._durable_write(
+            "patch_session_model_config", "prepared summary", {pc.SAVED_SUMMARY_KEY: row})
+        if saved_by.endswith("_metrics_off"):
+            from hermes_cli.observability import relay_shared_metrics
+
+            monkeypatch.setattr(relay_shared_metrics, "enabled", lambda: False)
+            marks.clear()
+    elif saved_by != "this_build":
         row = {k: v for k, v in saved_row.items() if k not in {"cache_tier", "summary_seconds", "ready_at"}}
         if saved_by == "tampered":
             row.update(cache_tier=["S-SAVED secret"], summary_seconds="12.5s", ready_at=True)
@@ -381,6 +396,9 @@ def test_a_saved_summary_keeps_its_tier_pause_and_awake_cost_through_a_real_rest
     compressed, _ = second._compress_context(_grow(msgs, 6), "sys", approx_tokens=21_000, task_id="S-SAVED")
     assert ["PREPARED" in m["content"] for m in compressed if m.get(COMPRESSED_SUMMARY_METADATA_KEY)] == [True]
     assert calls == [], "the restored summary was spliced, not rewritten"
+    if saved_by.endswith("_metrics_off"):
+        assert marks == [], "measurement off records nothing"
+        return
 
     rows = [d for m, d, _h, _t in marks if m == contract.PREPARED_COMPACTION_METRIC]
     outcome = {d["event"]: d for d in rows if d["event"] in {"saved", "used", "discarded"}}
@@ -391,6 +409,8 @@ def test_a_saved_summary_keeps_its_tier_pause_and_awake_cost_through_a_real_rest
         "this_build": ("1h", "1h_to_24h", "lt_1s", "restored"),
         "older_build": ("unknown", "none", "none", "restored"),
         "tampered": ("unknown", "none", "none", "restored"),
+        "overflowed": ("1h", "none", "none", "restored"),
+        "nonfinite": ("1h", "none", "none", "restored"),
     }[saved_by]
 
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
@@ -402,3 +422,58 @@ def test_a_saved_summary_keeps_its_tier_pause_and_awake_cost_through_a_real_rest
     text = package_path.read_text(encoding="utf-8")
     jsonschema.Draft202012Validator(json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))).validate(json.loads(text))
     assert "S-SAVED" not in text and "secret" not in text and "12.5" not in text, "no session text or raw seconds"
+
+
+@pytest.mark.parametrize("schedule", ["publish_during_scan", "cancel_before_publish", "alternate_occupant"])
+def test_a_pass_that_publishes_while_a_compaction_rejects_it_keeps_its_facts(monkeypatch, marks, schedule):
+    """A 1h pass runs; a compaction whose covered prefix changed late (another durable message) snapshots the
+    empty slot and the running pass, then checks the pass's window outside the lock. A barrier in that check lets
+    the pass publish first: the compaction still rejects it (running_not_fit), and its one discard carries the
+    completed summary's tier, pause and cost. Cancelled before publishing it carries none; a different summary
+    in the slot is never attributed to this pass."""
+    from dataclasses import replace
+
+    cc = _compressor()
+    msgs = _messages(30)
+    for i, msg in enumerate(msgs):
+        msg["message_uid"] = f"uid-{i}"
+    monkeypatch.setattr(pc, "_cache_tier", lambda _agent: "1h")
+    cc.gate = threading.Event()
+    running = pc.maybe_prepare(_agent(cc), msgs, origin="tool-batch")
+    state, pending = cc.prepared_compaction, cc.prepared_compaction._pending
+    live = [dict(m) for m in msgs]
+    live[pending.window.compress_end - 1]["message_uid"] = "uid-branched"
+    real, scans = pc._mismatch, []
+
+    def check(window, messages, session_id, start):
+        verdict = real(window, messages, session_id, start)
+        if window is pending.window and not scans:
+            scans.append(verdict.code)
+            if schedule != "cancel_before_publish":
+                cc.gate.set()
+                running.join(5.0)
+                assert state._entry is pending.published is not None, "published during the check"
+                if schedule == "alternate_occupant":
+                    with state._lock:
+                        state._entry = replace(state._entry, cache_tier="5m", summary_seconds=600.0)
+        return verdict
+
+    monkeypatch.setattr(pc, "_mismatch", check)
+    cc.compress(live, current_tokens=cc.threshold_tokens + 1)
+    cc.gate.set()
+    running.join(5.0)
+
+    rows = [d for _m, d, _h, _t in marks]
+    events = [d["event"] for d in rows]
+    [discard] = [d for d in rows if d["event"] == "discarded"]
+    facts = (discard["reason"], discard["cache_tier"], discard["ready_age_bucket"], discard["summary_bucket"])
+    assert scans == ["rewound"]
+    assert facts == {
+        "publish_during_scan": ("running_not_fit", "1h", "lt_1m", "lt_1s"),
+        "cancel_before_publish": ("running_not_fit", "none", "none", "none"),
+        "alternate_occupant": ("running_not_fit", "none", "none", "none"),
+    }[schedule]
+    assert ("pass_completed" in events) is (schedule != "cancel_before_publish")
+    assert ("pass_cancelled" in events) is (schedule == "cancel_before_publish")
+    assert state._entry is None and state._pending is None
+    assert [c["worker"] for c in cc.calls].count(False) == 1, "the rejection still summarised inline"

@@ -1,9 +1,15 @@
 """Coverage for the cron guard additions: monitor output fencing, interpreter checks,
 pipe-to-interpreter wrappers and per-script relative resolution."""
 
+import time
+
 import pytest
 
-from cron.lifecycle_guard import GatewayLifecycleBlocked, check_gateway_lifecycle
+from cron.lifecycle_guard import (
+    GatewayLifecycleBlocked,
+    _mask_data_sink_arguments,
+    check_gateway_lifecycle,
+)
 from cron.monitor import _untrusted_fence
 from cron.scheduler_script import _interpreter_rejects_foreign_shebang
 
@@ -90,3 +96,38 @@ def test_psql_copy_program_argument_is_not_masked_as_data():
     line = "psql -c \"COPY t TO PROGRAM 'systemctl --user restart hermes-gateway'\""
     with pytest.raises(GatewayLifecycleBlocked):
         check_gateway_lifecycle(line)
+
+
+def test_py_job_with_python_interpreter_may_open_data_files(tmp_path):
+    # The shell reference walk reads open("/path") as an executed script; .py must keep the Python
+    # scan when the interpreter is a Python, or ordinary file reads refuse the job.
+    interp = tmp_path / "python3"
+    interp.write_text("#!/usr/bin/env python3\nprint(1)\n", encoding="utf-8")
+    interp.chmod(0o755)
+    big = tmp_path / "big.csv"
+    big.write_text("x" * 1_600_000, encoding="utf-8")
+    log = tmp_path / "ops.log"
+    log.write_text("hermes gateway restart happened\n", encoding="utf-8")
+    job = tmp_path / "job.py"
+    job.write_text(
+        f'open("{big}").read()\nopen("{log}").read()\nopen("/dev/null").read()\n',
+        encoding="utf-8",
+    )
+    check_gateway_lifecycle(None, str(job), interpreter=str(interp))
+
+
+def test_shell_shim_interpreter_refused_at_creation(tmp_path):
+    shim = tmp_path / "python3"
+    shim.write_text('#!/usr/bin/env bash\nexec /usr/bin/python3 "$@"\n', encoding="utf-8")
+    shim.chmod(0o755)
+    job = tmp_path / "job.py"
+    job.write_text("print(1)\n", encoding="utf-8")
+    with pytest.raises(GatewayLifecycleBlocked, match="pyenv shims"):
+        check_gateway_lifecycle(None, str(job), interpreter=str(shim))
+
+
+def test_pipe_wrapper_chain_is_not_exponential():
+    line = "grep x file | " + "env " * 40 + "zz"
+    start = time.monotonic()
+    _mask_data_sink_arguments(line)
+    assert time.monotonic() - start < 1.0

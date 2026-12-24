@@ -726,7 +726,7 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         _build_anthropic_client_from_runtime(agent, rt)
     else:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, old_client, getattr(agent, "client", None))
 
 
@@ -1039,15 +1039,8 @@ def extract_reasoning(agent, assistant_message) -> Optional[str]:
     # Fall back to reasoning embedded in content only when no structured field was found.
     content = getattr(assistant_message, "content", None)
     if not parts and isinstance(content, list):
-        # DeepSeek V4 Pro returns typed content blocks ({"type": "thinking", ...}); dropping them
-        # makes the next turn fail with HTTP 400 "thinking must be passed back".
-        # Refs #21944.
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "thinking":
-                # Non-strict OpenAI-compatible backends (Mistral via custom provider)
-                # deliver the thinking value as a JSON array, not a string (#106006);
-                # flatten first so .strip() never sees a list.
-                _add(flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip())
+        from agent.reasoning_carriers import typed_block_reasoning
+        return typed_block_reasoning(content, include_signed=True) or None
     if not parts and isinstance(content, str) and content:
         for pattern in _INLINE_REASONING_PATTERNS:
             for block in pattern.findall(content):
@@ -1929,7 +1922,7 @@ def switch_model(
     if hasattr(agent, "context_compressor") and agent.context_compressor:
         _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
     # Switch is now committed (past all rollback points): retire any outgoing MoA facade once.
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, snapshot.get("client"), getattr(agent, "client", None), model=old_model)
     # Re-read the per-model reasoning_effort override so it applies immediately (per-model > global;
     # YAML False = disabled).
@@ -1984,18 +1977,22 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     no display logic. Used by the concurrent path; the sequential path keeps its own inline
     invocation for display."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call,
+        InlineToolContext, apply_transform_tool_result, block_tool_call, emit_on_tool_start, emit_terminal_post_tool_call,
         resolve_invoke_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
     hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
     _tool_middleware_trace = list(tool_request_middleware_trace or [])
+    from hermes_cli.middleware import SdkMiddlewareError, apply_tool_request_middleware
     try:
-        from hermes_cli.middleware import apply_tool_request_middleware
         if not skip_tool_request_middleware:
             _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
             function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
+    except SdkMiddlewareError as refusal:
+        return block_tool_call(
+            agent, str(refusal), "invalid_arguments", details={"error_type": "invalid_arguments"}, function_name=function_name,
+            function_args=function_args, effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
@@ -2006,13 +2003,9 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
         approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
     if block_message is not None:
-        result = json.dumps({"error": block_message}, ensure_ascii=False)
-        emit_terminal_post_tool_call(
-            agent, function_name=function_name, function_args=function_args, result=result,
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",
-            error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
-        )
-        return result
+        return block_tool_call(
+            agent, block_message, "plugin_block", function_name=function_name, function_args=function_args,
+            effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:
@@ -2046,15 +2039,15 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
-            if skip_tool_execution_middleware:
-                dispatch_kwargs["skip_tool_execution_middleware"] = True
+            # This path is already inside the execution wrapper or its caller explicitly skipped it.
+            dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path
             return call_path.handle_function_call(function_name, next_args, effective_task_id, **dispatch_kwargs)
-    from hermes_cli.middleware import run_tool_execution_middleware
+    from hermes_cli.middleware import run_checked_tool_execution
     with enforcing(approved):
         if skip_tool_execution_middleware:
             return _execute(function_args)
-        return run_tool_execution_middleware(function_name, function_args, lambda next_args: _execute(
+        return run_checked_tool_execution(function_name, function_args, lambda next_args: _execute(
             next_args if isinstance(next_args, dict) else function_args), original_args=function_args, **hook_ids)
 
 
@@ -3122,9 +3115,7 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
     tail = range(len(messages) - 1, max(len(messages) - num_tool_msgs - 1, -1), -1)
     target = next((messages[j] for j in tail if isinstance(messages[j], dict) and messages[j].get("role") == "tool"), None)
     if target is None:
-        # No tool result in this batch (e.g. all skipped by interrupt);
-        # requeue so the fallback path delivers it as a normal next-turn
-        # user message (which persists like any other user turn).
+        # Without a tool result, the next turn must still deliver the steer.
         _requeue_pending_steer(agent, steer_text)
         return
     messages.append(spoken_steer_row(agent, steer_text))
@@ -3132,6 +3123,8 @@ def apply_pending_steer_to_tool_results(agent, messages: list, num_tool_msgs: in
         "Delivered /steer to agent after tool batch (%d chars) as new user message: %s", len(steer_text),
         steer_text[:120] + ("..." if len(steer_text) > 120 else ""),
     )
+    from agent.interrupt_control import notify_steer_drained
+    notify_steer_drained(agent, steer_text, "after_tools")
 
 
 def _shutdown_socket(sock: Any) -> None:

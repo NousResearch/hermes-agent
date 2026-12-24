@@ -36,6 +36,7 @@ from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
+    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
@@ -373,7 +374,7 @@ def _archive_watermark_for(session_db: Any, session_id: str, held: list[dict[str
             return None
         if start_watermark is None:
             start_watermark = watermark_of(session_id)
-    from agent.conversation_compression import held_archive_watermark
+    from agent.conversation_compression_watermark import held_archive_watermark
     return held_archive_watermark(session_db, session_id, start_watermark, held, stale_raises=True,
                                   persistence=persistence)
 
@@ -803,7 +804,9 @@ def _synthetic_user_row(content: str) -> bool:
     """True for scaffolding user rows that carry no real user words."""
     if not isinstance(content, str) or not content.strip():
         return True
-    return content.lstrip().startswith(_SYNTHETIC_USER_ROW_PREFIXES)
+    if _turns.is_runtime_user_text(content):
+        return True
+    return _turns.strip_leading_timestamp_prefixes(content.lstrip()).lstrip().startswith(_SYNTHETIC_USER_ROW_PREFIXES)
 
 
 def _typed_user_text(content: str) -> str:
@@ -818,15 +821,21 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
     collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
-        if msg.get("role") != "user" or is_compression_continuation_marker(msg):
+        if msg.get("role") != "user":
             continue
-        content = _typed_user_text(_content_text_for_contains(msg.get("content")))
-        if _synthetic_user_row(content):
+        row = _turns._strip_context_summary_handoff_message(msg) if _turns._is_context_summary_message(msg) else msg
+        if row is None:
+            continue
+        verdict = _turns.user_row_provenance(row)
+        if verdict.is_synthetic:
+            continue
+        content = _typed_user_text(verdict.human_text)
+        if not verdict.explicit_user and _synthetic_user_row(content):
             continue
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
-        text = _voice_transcripts.user_row_content(msg, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
+        text = _voice_transcripts.user_row_content(row, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
@@ -854,7 +863,7 @@ def _build_recovery_footer(session_id: str, region_len: int) -> str:
         "\n\n" + _LEAN_RECOVERY_HEADING + "\n"
         f"The {region_len} compacted message(s) remain fully preserved in "
         "session history. If you need any detail this summary does not carry "
-        "(exact command output, file contents, error text, earlier reasoning), recover it with: "
+        "(exact command output, file contents, error text, earlier visible messages), recover it with: "
         f"session_search(query='<keywords>', session_id='{session_id}', "
         "role_filter='user,assistant,tool', detail='full') — "
         "do not guess at lost specifics when you can look them up."
@@ -1017,17 +1026,17 @@ def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int =
 
 
 def _collect_paths_from_jsonish(obj: Any, relevant_files: list[str]) -> None:
-    """Harvest path-like values (known keys + inline mentions) from parsed tool arguments."""
-    if isinstance(obj, dict):
-        for key, val in obj.items():
-            if key in {"path", "workdir", "file_path", "output_path"} and isinstance(val, str):
+    stack: list[tuple[Any, Any]] = [(None, obj)]  # Iterative DFS: decoded arguments can exceed the recursion limit.
+    while stack and len(relevant_files) < 12:
+        key, val = stack.pop()
+        if isinstance(val, dict):
+            stack.extend(reversed(val.items()))
+        elif isinstance(val, list):
+            stack.extend((None, item) for item in reversed(val))
+        elif isinstance(val, str):
+            if key in {"path", "workdir", "file_path", "output_path"}:
                 _dedupe_append(relevant_files, val, limit=12)
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, list):
-        for val in obj:
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, str):
-        _collect_path_mentions(obj, relevant_files)
+            _collect_path_mentions(val, relevant_files)
 
 
 def _compact_fallback_turn(value: Any) -> str:
@@ -1654,28 +1663,6 @@ def _sum_skills_list(name, args, content, content_len, line_count):
     return f"[skills_list]{scope}{listed}{_result_failure_suffix(content)} ({content_len:,} chars)"
 
 
-def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
-    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
-    preview = " ".join(str(reason).split())[:80] if reason else ""
-    return f" {label}: {preview}" if preview else f" {label}"
-
-
-def _result_failure_suffix(content: str) -> str:
-    """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
-    Without the outcome in the stub a failed call compresses into the same line as a success and the
-    post-compaction agent reports the success or chases the stub text as the error (#112710,
-    #131244). Bounded to one line so the stub stays a stub."""
-    return _payload_failure_suffix(_json_dict(content))
-
-
-def _payload_failure_suffix(payload: dict) -> str:
-    """``_result_failure_suffix`` for an already-parsed payload."""
-    error = payload.get("error")
-    if not error and payload.get("success") is not False:
-        return ""
-    return _failure_suffix(error)
-
-
 def _sum_cronjob_manage(name, args, content, content_len, line_count):
     """``[cronjob] <action>``, plus the outcome of the run it triggered.
 
@@ -1768,22 +1755,13 @@ _TOOL_RESULT_SUMMARIZERS = {
 }
 
 
-def _json_dict(text: Any) -> dict:
-    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
-    try:
-        parsed = json.loads(text) if text else {}
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
     """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
     ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
     ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
     drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
     so later prune passes keep it."""
-    payload = _json_dict(content)
+    payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
     if not error and content.lstrip().startswith("BLOCKED"):
@@ -3161,10 +3139,14 @@ class ContextCompressor(
                     _collect_paths_from_jsonish(parsed, relevant_files)
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
+            source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
+            synthetic_user = source is not None and source.is_synthetic
             content = msg.get("content")
-            text = _compact_fallback_turn(_voice_transcripts.user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
+            if source is not None and not synthetic_user:
+                content = _voice_transcripts.user_row_content(msg, _typed_user_text(source.human_text))
+            # Keep results as internal evidence, but do not recursively embed old summaries.
+            text = "" if source and source.is_summary else _compact_fallback_turn(content)
             _collect_path_mentions(text, relevant_files)
-            synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []
             turn_text = text
             if tool_names:
@@ -3781,28 +3763,8 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     @classmethod
     def _is_synthetic_compression_user_turn(cls, message: Any) -> bool:
-        """Recognize internal user-role rows by content marker (SessionDB drops metadata)."""
-        if not isinstance(message, dict) or message.get("role") != "user":
-            return False
-        if cls._is_context_summary_message(message):
-            return True
-        text = _content_text_for_contains(message.get("content")).strip()
-        # Recovery nudges are scaffolding, not human turns; lazy import avoids an import cycle.
-        from agent.conversation_loop import (
-            _CODEX_ACK_CONTINUATION_NUDGE, _CODEX_INCOMPLETE_NUDGE, _DEGENERATE_FINAL_NUDGE,
-            _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE, _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
-            _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB, _LENGTH_CONTINUATION_NETWORK_STUB,
-            _LENGTH_CONTINUATION_OUTPUT_LIMIT,
-        )
-        return text in {
-            COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
-            MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
-            _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
-            _LENGTH_CONTINUATION_NETWORK_STUB, _LEGACY_LENGTH_CONTINUATION_NETWORK_STUB,
-            _LENGTH_CONTINUATION_OUTPUT_LIMIT,
-        } or text.startswith((
-            _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n", _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
-        ))
+        """Recognize internal user-role rows via the single authoritative session_rules.turns owner."""
+        return _turns.is_synthetic_compression_user_turn(message)
 
     @staticmethod
     def _validate_summary_user_provenance(summary: str, has_user_turn: bool) -> None:
@@ -3853,7 +3815,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             # display_kind notices are operational traffic, not user intent.
             if msg.get("role") != "user" or cls._is_synthetic_compression_user_turn(msg) or msg.get("display_kind"):
                 continue
-            text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
+            text = _redact_compaction_text(_typed_user_text(_turns.extract_human_user_text(msg)).strip())
             if not text:
                 continue
             text = " ".join(text.split())
@@ -3880,13 +3842,14 @@ Write only the summary body. Do not include any preamble or prefix."""
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
-            text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
+            human_text = _turns.user_row_provenance(msg, for_task=True).human_text
+            text = _redact_compaction_text(_typed_user_text(human_text).strip())
             if not text:
                 continue
             if len(text) > _ACTIVE_TASK_MAX_CHARS:
                 # Past the cap, drop a gateway reply quote first so elision cannot keep the quote
                 # and cut the request.
-                text = _redact_compaction_text(_authored_request_text(msg.get("content"))) or text
+                text = _redact_compaction_text(_authored_request_text(human_text)) or text
             text = re.sub(r"\s+", " ", text)
             # Elide AFTER repr: repr would escape the marker's "Hermes's" and hide a copy from the
             # guard. Authored text within the cap stays whole; a longer request split out of an
@@ -4258,17 +4221,17 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         last_visible_role = _last_template_visible_role(compressed)
         from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
-        from session_rules.turns import message_uid_or_none, record_absorbed_message
+        from session_rules.turns import message_uid_or_none, record_absorbed_message, submission_fields
         if self._has_merged_inflight_replay(inflight):
-            # Never copy a summary carrier (its metadata marks it synthetic): a plain user row, keeping only the ask stamp.
-            replay = {"role": "user", "content": task_text, "display_metadata": typed_ask_fields(inflight)}
+            # Never copy a summary carrier (its metadata marks it synthetic): a user row with its ask stamp and send ids.
+            replay = {"role": "user", "content": task_text, "display_metadata": {
+                **(typed_ask_fields(inflight) or {}), **submission_fields(inflight)} or None}
         else:
             replay = _fresh_compaction_message_copy(inflight)
         replay.pop(_COMPACTION_TAIL_MARKER, None)
-        # A restated row is NEW at the compaction boundary: never persist the
-        # in-flight turn's original timestamp, or timestamp-ordered views show
-        # the question after its own answer (#121064). Dropping it lets the
-        # store stamp compaction time (its monotonic now_ts orders it last).
+        # A restated row is NEW at the compaction boundary: never persist the in-flight turn's original
+        # timestamp, or timestamp-ordered views show the question after its own answer (#121064). Dropping
+        # it lets the store stamp compaction time (its monotonic now_ts orders it last).
         replay.pop("timestamp", None)
         if isinstance(replay.get("content"), str):
             # Plain text: rebuild from the header-stripped task text so a

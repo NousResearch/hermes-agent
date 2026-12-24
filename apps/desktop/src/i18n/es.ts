@@ -497,6 +497,7 @@ export const esOverrides = {
       methodNotAllowed:
         'El servicio en segundo plano de Hermes no está sincronizado con la app, probablemente tras una actualización. Reinícialo para solucionarlo.',
       microphonePermission: 'Se denegó el permiso del micrófono.',
+      tooLarge: 'El mensaje de error era demasiado grande para mostrarlo.',
       errorPage: (status: null | number) =>
         status === null
           ? 'El servidor devolvió un error. Inténtalo de nuevo.'
@@ -589,6 +590,10 @@ export const esOverrides = {
       accessReadWriteBody: folder => `Lectura y escritura: ${folder}`,
       networkTitle: 'Se necesita acceso a un sitio web',
       networkTitleNamed: session => `Se necesita acceso a un sitio web — ${session}`,
+      scheduleTitle: 'Hermes quiere programar una tarea',
+      scheduleTitleNamed: session => `Hermes quiere programar una tarea — ${session}`,
+      scheduleEditTitle: 'Hermes quiere cambiar una tarea programada',
+      scheduleEditTitleNamed: session => `Hermes quiere cambiar una tarea programada — ${session}`,
       allowAction: 'Permitir',
       denyAction: 'Denegar',
       inputTitle: 'Se necesita información',
@@ -2630,26 +2635,45 @@ export const esOverrides = {
           'Aún no disponible: el navegador predeterminado de la máquina que ejecuta Hermes nunca se ha abierto, así que no tiene ningún perfil que copiar. Ábrelo una vez para crearlo y vuelve.',
         label: 'Usar mi perfil real del navegador',
         description:
-          'Copia los inicios de sesión y las cookies de tu navegador predeterminado en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a las sesiones nuevas.',
+          'Copia los inicios de sesión y las cookies de tu navegador en una instantánea administrada con la que navega el agente, y también inicia sesión con ellos en el navegador integrado. Tu perfil en uso nunca se abre directamente. Se aplica a las sesiones nuevas.',
         enabledTitle: 'Navegación con perfil real activada',
-        enabledMessage: 'Las sesiones nuevas navegarán con una instantánea de tu perfil predeterminado del navegador.',
+        enabledMessage: 'Las sesiones nuevas navegarán con una instantánea de tu perfil del navegador.',
         disabledTitle: 'Navegación con perfil real desactivada',
         disabledMessage:
           'Se eliminará la instantánea del perfil y se cerrará su sesión en el navegador integrado; las sesiones nuevas usan un navegador limpio.',
         failedSave: 'No se pudo guardar el ajuste del perfil real',
         reimportSignins: 'Volver a importar inicios de sesión',
+        importingSignins: 'Importando inicios de sesión…',
         signinsImportedTitle: 'Inicios de sesión del navegador integrado',
         signinsImported: count =>
           `Se inició sesión en el navegador integrado con ${count} cookie${count === 1 ? '' : 's'} de tu perfil del navegador.`,
         signinsRemote:
           'Este backend se ejecuta en otro equipo, así que su perfil del navegador no se importa al navegador integrado.',
         signinsFailed: 'No se pudieron importar los inicios de sesión al navegador integrado',
+        picker: {
+          browserLabel: 'Navegador',
+          browserDescription: 'El navegador instalado cuyos inicios de sesión usa el agente.',
+          profileLabel: 'Perfil del navegador',
+          profileDescription: 'El perfil de ese navegador. Sus cookies determinan con qué cuentas navega el agente.',
+          systemDefault: 'Predeterminado del sistema',
+          systemDefaultNamed: (browser: string) => `Predeterminado del sistema (${browser})`,
+          lastUsed: 'Último usado',
+          lastUsedNamed: (profile: string) => `Último usado (${profile})`,
+          notInstalled: 'No instalado',
+          noProfile: 'Nunca abierto',
+          noAccess: 'Sin acceso',
+          noAccessHelp: (browser: string) =>
+            `Hermes no puede leer los archivos de ${browser}. Corrige sus permisos o elige otro navegador.`,
+          failedLoad: 'No se pudieron mostrar los navegadores de este equipo',
+          browsingAs: (target: string) => `Navega como ${target}`
+        },
         prompt: {
           title: 'Mantén la sesión iniciada en tus sitios',
-          body: 'Deja que Hermes navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.',
+          body: 'Deja que Hermes navegue con una instantánea de tu perfil del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.',
           bulletSnapshot: 'Las cookies y los inicios de sesión se copian en una instantánea administrada.',
           bulletLiveProfile: 'Tu perfil del navegador en uso nunca se abre directamente.',
           bulletLocal: 'Nada sale de este equipo.',
+          bulletTarget: (target: string) => `Usa ${target}. Puedes cambiarlo en Ajustes cuando quieras.`,
           dontShowAgain: 'No volver a mostrar',
           notNow: 'Ahora no',
           enable: 'Usar mi perfil'
@@ -4306,6 +4330,8 @@ export const esOverrides = {
     attach: 'Adjuntar',
     queued: count => `${count} en cola`,
     queuedPaused: count => `${count} en cola — en pausa`,
+    queuedAutomatic: count => `${count} ${count === 1 ? 'automático' : 'automáticos'}`,
+    queueAutomaticNote: 'Automático, no es tuyo',
     attachmentOnly: 'Turno solo con adjunto',
     emptyTurn: 'Turno vacío',
     hiddenQueued: 'Nota de configuración',
@@ -4757,6 +4783,11 @@ export const esOverrides = {
     viewDocs: 'Ver docs de instalación',
     installTo: 'Se instalará en',
     retryAfterRun: 'Ya lo ejecuté -- reintentar',
+    chooseCloudAgents: 'Elige los agentes que quieres conectar. Se abrirá el primero que selecciones.',
+    runLocally: 'Ejecutar Hermes en este equipo',
+    fullDesktopDownload: 'Abrir la página de descarga de la aplicación de escritorio completa.',
+    remoteAccessOff: 'Los agentes remotos no tienen acceso a este equipo de forma predeterminada.',
+    changeCloudAccount: 'Usar otra cuenta o equipo',
     setupChoiceTitle: 'Configurar Hermes Desktop',
     setupChoiceDesc:
       'Conecta esta app con un gateway de Hermes que ya esté en ejecución o instala Hermes localmente en este equipo.',
@@ -5801,6 +5832,28 @@ export const esOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Ejecutando ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Ejecutando ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Se guardó, pero no se programó',
+        running: 'Programando una tarea',
+        leftOut: name => `Excluida «${name}»`,
+        leftOutUnnamed: 'Tarea excluida',
+        proposed: name => `Propuesta «${name}»`,
+        proposedUnnamed: 'Tarea propuesta',
+        done: {
+          create: name => `Programada «${name}»`,
+          update: name => `Actualizada «${name}»`,
+          remove: name => `Eliminada «${name}»`,
+          pause: name => `Pausada «${name}»`,
+          resume: name => `Reanudada «${name}»`
+        },
+        unnamed: {
+          create: 'Tarea programada',
+          update: 'Tarea actualizada',
+          remove: 'Tarea eliminada',
+          pause: 'Tarea pausada',
+          resume: 'Tarea reanudada'
+        }
       },
       titles: {
         browser_click: {

@@ -494,6 +494,7 @@ export const deOverrides = {
       methodNotAllowed:
         'Das Desktop-Backend hat diese Anfrage abgelehnt (405 Method Not Allowed). Starten Sie Hermes Desktop neu.',
       microphonePermission: 'Die Mikrofonberechtigung wurde verweigert.',
+      tooLarge: 'Die Fehlermeldung war zu groß, um sie anzuzeigen.',
       errorPage: (status: null | number) =>
         status === null
           ? 'Der Server hat einen Fehler zurückgegeben. Versuchen Sie es erneut.'
@@ -586,6 +587,10 @@ export const deOverrides = {
       accessReadWriteBody: folder => `Lesen und schreiben: ${folder}`,
       networkTitle: 'Website-Zugriff erforderlich',
       networkTitleNamed: session => `Website-Zugriff erforderlich — ${session}`,
+      scheduleTitle: 'Hermes möchte einen Job planen',
+      scheduleTitleNamed: session => `Hermes möchte einen Job planen — ${session}`,
+      scheduleEditTitle: 'Hermes möchte einen geplanten Job ändern',
+      scheduleEditTitleNamed: session => `Hermes möchte einen geplanten Job ändern — ${session}`,
       allowAction: 'Erlauben',
       denyAction: 'Ablehnen',
       inputTitle: 'Eingabe erforderlich',
@@ -2640,26 +2645,45 @@ export const deOverrides = {
           'Noch nicht verfügbar: Der Standardbrowser auf dem Rechner, auf dem Hermes läuft, wurde noch nie geöffnet und hat daher kein Profil zum Kopieren. Öffnen Sie ihn einmal, um eines anzulegen, und kommen Sie dann zurück.',
         label: 'Mein echtes Browser-Profil verwenden',
         description:
-          'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Sessions.',
+          'Kopiert die Anmeldungen und Cookies Ihres Browsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Sessions.',
         enabledTitle: 'Echtes Profil-Browsen aktiv',
-        enabledMessage: 'Neue Sessions browsen mit einem Schnappschuss Ihres Standard-Browserprofils.',
+        enabledMessage: 'Neue Sessions browsen mit einem Schnappschuss Ihres Browserprofils.',
         disabledTitle: 'Echtes Profil-Browsen deaktiviert',
         disabledMessage:
           'Der Profil-Schnappschuss wird gelöscht und der In-App-Browser davon abgemeldet; neue Sessions verwenden einen sauberen Browser.',
         failedSave: 'Die Echtes-Profil-Einstellung konnte nicht gespeichert werden',
         reimportSignins: 'Anmeldungen erneut importieren',
+        importingSignins: 'Anmeldungen werden importiert…',
         signinsImportedTitle: 'Anmeldungen im In-App-Browser',
         signinsImported: count =>
           `In-App-Browser mit ${count} Cookie${count === 1 ? '' : 's'} aus Ihrem Browserprofil angemeldet.`,
         signinsRemote:
           'Dieses Backend läuft auf einem anderen Rechner, daher wird sein Browserprofil nicht in den In-App-Browser importiert.',
         signinsFailed: 'Anmeldungen konnten nicht in den In-App-Browser importiert werden',
+        picker: {
+          browserLabel: 'Browser',
+          browserDescription: 'Der installierte Browser, dessen Anmeldungen der Agent verwendet.',
+          profileLabel: 'Browserprofil',
+          profileDescription: 'Das Profil in diesem Browser. Seine Cookies bestimmen, als wer der Agent angemeldet ist.',
+          systemDefault: 'Systemstandard',
+          systemDefaultNamed: (browser: string) => `Systemstandard (${browser})`,
+          lastUsed: 'Zuletzt verwendet',
+          lastUsedNamed: (profile: string) => `Zuletzt verwendet (${profile})`,
+          notInstalled: 'Nicht installiert',
+          noProfile: 'Nie geöffnet',
+          noAccess: 'Kein Zugriff',
+          noAccessHelp: (browser: string) =>
+            `Hermes kann die Dateien von ${browser} nicht lesen. Korrigieren Sie die Berechtigungen oder wählen Sie einen anderen Browser.`,
+          failedLoad: 'Die Browser auf diesem Rechner konnten nicht aufgelistet werden',
+          browsingAs: (target: string) => `Browst als ${target}`
+        },
         prompt: {
           title: 'Auf Ihren Websites angemeldet bleiben',
-          body: 'Lassen Sie Hermes mit einem Schnappschuss Ihres Standard-Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.',
+          body: 'Lassen Sie Hermes mit einem Schnappschuss Ihres Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.',
           bulletSnapshot: 'Cookies und Anmeldungen werden in einen verwalteten Schnappschuss kopiert.',
           bulletLiveProfile: 'Ihr Live-Browserprofil wird nie direkt geöffnet.',
           bulletLocal: 'Nichts verlässt diesen Computer.',
+          bulletTarget: (target: string) => `Verwendet ${target}. Jederzeit in den Einstellungen änderbar.`,
           dontShowAgain: 'Nicht mehr anzeigen',
           notNow: 'Jetzt nicht',
           enable: 'Mein Profil verwenden'
@@ -4314,6 +4338,8 @@ export const deOverrides = {
     attach: 'Anhängen',
     queued: count => `${count} eingereiht`,
     queuedPaused: count => `${count} eingereiht — pausiert`,
+    queuedAutomatic: count => `${count} automatisch`,
+    queueAutomaticNote: 'Automatisch, nicht von dir',
     attachmentOnly: 'Nur-Anhang-Turn',
     emptyTurn: 'Leerer Turn',
     hiddenQueued: 'Einrichtungshinweis',
@@ -4764,6 +4790,11 @@ export const deOverrides = {
     viewDocs: 'Installations-Doku ansehen',
     installTo: 'Wird installiert nach',
     retryAfterRun: "Ich hab's ausgeführt – erneut versuchen",
+    chooseCloudAgents: 'Wähle die zu verbindenden Agenten aus. Der erste wird jetzt geöffnet.',
+    runLocally: 'Hermes lokal ausführen',
+    fullDesktopDownload: 'Downloadseite für die vollständige Desktop-App öffnen.',
+    remoteAccessOff: 'Der Zugriff auf diesen Computer ist für entfernte Agenten anfangs deaktiviert.',
+    changeCloudAccount: 'Anderes Konto oder Team verwenden',
     setupChoiceTitle: 'Hermes Desktop einrichten',
     setupChoiceDesc:
       'Verbinden Sie diese App mit einem Hermes Gateway, das Sie bereits betreiben, oder installieren Sie Hermes lokal auf diesem Computer.',
@@ -5818,6 +5849,28 @@ export const deOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix} ${action.toLowerCase()} wird ausgeführt`,
         runningTool: action => `${action} wird ausgeführt`
+      },
+      cronRow: {
+        savedNotScheduled: 'Gespeichert, aber nicht eingeplant',
+        running: 'Aufgabe wird geplant',
+        leftOut: name => `„${name}“ ausgelassen`,
+        leftOutUnnamed: 'Aufgabe ausgelassen',
+        proposed: name => `„${name}“ vorgeschlagen`,
+        proposedUnnamed: 'Aufgabe vorgeschlagen',
+        done: {
+          create: name => `„${name}“ geplant`,
+          update: name => `„${name}“ aktualisiert`,
+          remove: name => `„${name}“ entfernt`,
+          pause: name => `„${name}“ pausiert`,
+          resume: name => `„${name}“ fortgesetzt`
+        },
+        unnamed: {
+          create: 'Aufgabe geplant',
+          update: 'Aufgabe aktualisiert',
+          remove: 'Aufgabe entfernt',
+          pause: 'Aufgabe pausiert',
+          resume: 'Aufgabe fortgesetzt'
+        }
       },
       titles: {
         browser_click: {

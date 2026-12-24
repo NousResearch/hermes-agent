@@ -1129,13 +1129,14 @@ class GatewayInboundMixin(
     @staticmethod
     def _hm_unknown_slash_reply(command: str, source: SessionSource) -> Optional[str]:
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
+        from agent.skill_commands import revoked_command_notice
         from gateway.run import _check_unavailable_skill
         from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
         # Known: no unavailable-skill hint (a cold scan). Re-normalized: an alias target can leave the def stale.
         if command.replace("_", "-") in GATEWAY_KNOWN_COMMANDS:
             return None
         # Known-but-disabled or uninstalled skill → actionable guidance.
-        _unavail_msg = _check_unavailable_skill(command)
+        _unavail_msg = revoked_command_notice(command) or _check_unavailable_skill(command)
         if _unavail_msg:
             return _unavail_msg
         # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents tool calls).
@@ -1450,6 +1451,8 @@ class GatewayInboundMixin(
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
         stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        from agent.compression_lock_attestation import deferred_session
+        deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
@@ -1477,6 +1480,7 @@ class GatewayInboundMixin(
                 logger.debug("post-turn hook failed: %s", _goal_exc)
             return _agent_result
         finally:
+            deferred_session.reset(deferred_token)
             # One-shot restore (/moa, /model --once) must run on EVERY exit path (success,
             # exception, interrupt); the generation guard makes a displaced turn's finalizer a no-op.
             self._restore_pending_one_turn_model_override(_quick_key, _run_generation)

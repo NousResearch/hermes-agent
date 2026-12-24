@@ -5,7 +5,6 @@ import {
   FALLBACK_BRANCH,
   FALLBACK_COMMIT,
   fromCI,
-  fromFallback,
   fromLocalGit,
   isFallbackCommit,
   resolveStamp
@@ -38,13 +37,7 @@ test('fromLocalGit reads HEAD + branch + dirty status', () => {
   assert.ok(calls.includes('git rev-parse HEAD'))
 })
 
-test('fromFallback uses the all-zero placeholder commit', () => {
-  assert.deepEqual(fromFallback(), {
-    commit: FALLBACK_COMMIT,
-    branch: FALLBACK_BRANCH,
-    dirty: false,
-    source: 'fallback'
-  })
+test('isFallbackCommit recognises the all-zero placeholder commit', () => {
   assert.equal(isFallbackCommit(FALLBACK_COMMIT), true)
   assert.equal(isFallbackCommit('a'.repeat(40)), false)
 })

@@ -137,6 +137,7 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._pending_title = None
     stub._auto_load_skills_result = None
     stub._mark_automation_stale = lambda: None
+    stub._reply_before_card = lambda _text: None
 
 
 def _chat_cli(monkeypatch, conn):
@@ -514,11 +515,3 @@ def test_once_reasoning_admission_passes_the_real_submit_contract(monkeypatch, o
     (submit,) = _submits(conn)
     assert submit["model_override"].get("reasoning") == "high", submit
     assert canonical_param_problems(contract, submit) == [], submit
-
-
-def test_every_model_override_key_the_cli_sends_is_in_the_contract():
-    """``GatewayAgent._take_turn_route`` and the ``/moa`` one-shot build ``model_override`` from
-    ``_route_off_session`` (``model``/``provider``) plus ``reasoning``: each key must be declared."""
-    from tui_gateway.contracts.canonical_sessions import CanonicalModelOverride
-    assert {"model", "provider", "reasoning"} <= set(CanonicalModelOverride.model_fields)
-

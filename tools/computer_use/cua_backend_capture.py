@@ -431,6 +431,8 @@ class _CaptureMixin:
         if not png_b64:
             # "Unknown tool: screenshot" or an empty image part -> get_window_state. The title is cheap
             # and useful; `elements` stays empty by contract. Keep the compact default on both transports.
+            if self._session.supports_input_value("get_window_state", "include_screenshot", True):
+                args["include_screenshot"] = True
             gws_out = self._call_capture_tool("get_window_state", args)
             (png_b64, image_mime_type), (_, window_title) = _image_from_tool_result(gws_out), _tree_and_title(gws_out)
         if not png_b64:
@@ -493,10 +495,16 @@ class _CaptureMixin:
         png_b64, image_mime_type, elements, window_title = (
             self._capture_vision() if mode == "vision" else self._capture_window_state())
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
+        note = ""
+        if not (png_b64 or elements) and self._local_mac():
+            note = MAC_EMPTY_CAPTURE_HINT
+        elif mode == "som" and elements and not png_b64 and self._session._has_tool("screenshot"):
+            note = ("Window controls returned without pixels. If an image is needed, "
+                    "capture the same window with mode='vision'.")
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,
                              ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0),
-                             note=MAC_EMPTY_CAPTURE_HINT if not (png_b64 or elements) and self._local_mac() else "")
+                             note=note)
 
     def _capture_full_screen(self, mode: str) -> CaptureResult:
         """Composited PrtScn-style grab via `get_desktop_state` (the shell window would only show wallpaper + icons).

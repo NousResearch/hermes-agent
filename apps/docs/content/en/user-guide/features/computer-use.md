@@ -528,6 +528,13 @@ retires them or compresses the conversation.
 
 ## Limitations
 
+- **Background windows on macOS.** A locked session can still expose an
+  app window to an already authorized driver even when a whole-display
+  screenshot is unavailable. If `som` returns controls but no image, try
+  `mode="vision"` on the same app window (prefer its exact PID and window ID).
+  Check a fresh capture after input: a successful click alone does not prove
+  the app changed. If the window is unavailable, stop and ask the user.
+  This does not unlock the Mac or guarantee access to every app.
 - **Performance.** Background mode is slower than foreground —
   accessibility-routed events take ~5–20 ms on macOS, ~3–10 ms on
   Windows UIA, ~5–15 ms on Linux AT-SPI vs direct HID posting. Not

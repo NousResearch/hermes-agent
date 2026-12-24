@@ -36,6 +36,38 @@ def _elements_result():
                                   "elements": [_WINDOW, _BUTTON]}, "images": ["cG5n"]}
 
 
+def test_vision_requests_pixels_when_window_state_defaults_to_ax(monkeypatch):
+    backend = _backend(monkeypatch)
+    props = backend._session._tool_schemas["get_window_state"]["properties"]
+    props["include_screenshot"] = {"type": "boolean", "default": False}
+
+    def window_state(name, args):
+        assert name == "get_window_state"
+        assert (args["pid"], args["window_id"]) == (101, 202)
+        return {"images": ["cG5n"] if args.get("include_screenshot") else []}
+
+    monkeypatch.setattr(backend._session, "call_tool", window_state)
+    monkeypatch.setattr(backend, "_cli_refetch", lambda *args: None)
+    cap = backend.capture("vision", pid=101, window_id=202)
+    assert cap.png_b64 == "cG5n"
+    assert not cap.elements
+
+
+def test_tree_only_som_suggests_vision_without_automatic_recapture(monkeypatch):
+    backend = _backend(monkeypatch)
+    backend._session._capabilities["screenshot"] = set()
+    response = {**_elements_result(), "images": []}
+
+    def window_state(name, args):
+        assert name == "get_window_state"
+        return response
+
+    monkeypatch.setattr(backend._session, "call_tool", window_state)
+    cap = backend.capture("som", pid=101, window_id=202)
+    assert cap.elements and not cap.png_b64 and "vision" in cap.note
+    assert not backend.capture("ax", pid=101, window_id=202).note
+
+
 @pytest.mark.parametrize(("schema", "supported"), [
     (None, False),
     ({}, False),

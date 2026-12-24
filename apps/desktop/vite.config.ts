@@ -2,6 +2,8 @@ import babel from '@rolldown/plugin-babel'
 import react, { reactCompilerPreset } from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+import { rewriteNotProseSelector } from './scripts/rewrite-not-prose'
+
 /** React Compiler preset scoped to modules that can actually contain
  *  components/hooks (JSX syntax or a react-ish import). The preset's default
  *  code filter matches any PascalCase/use* declaration — effectively every TS
@@ -131,34 +133,6 @@ const emojibaseAssets = () => ({
         fileName: `emojibase/${rel}`,
         source: fs.readFileSync(path.join(emojibaseDir, rel))
       })
-    }
-  }
-})
-
-// `@tailwindcss/typography` emits `:not(:where([class~=not-prose],[class~=not-prose] *))`
-// on every prose rule. In Blink, a `[class~=...] *` selector puts the `class`
-// attribute into the whole-subtree invalidation set, so mutating even an unused
-// class on an ancestor (e.g. `body` or a layout wrapper) restyles every descendant
-// (~3,405 -> ~1,140 elements in isolation before removing the remaining [class~=]).
-// `.not-prose` has identical HTML matching semantics without poisoning `[class]`.
-const rewriteNotProseSelector = () => ({
-  name: 'hermes:rewrite-not-prose-selector',
-  enforce: 'post' as const,
-  generateBundle(
-    _options: unknown,
-    bundle: Record<string, { fileName: string; source?: string | Uint8Array; type: string }>
-  ) {
-    for (const asset of Object.values(bundle)) {
-      if (asset.type !== 'asset' || !asset.fileName.endsWith('.css') || typeof asset.source !== 'string') {
-        continue
-      }
-
-      if (asset.source.includes('not-prose')) {
-        asset.source = asset.source
-          .replaceAll('[class~=not-prose]', '.not-prose')
-          .replaceAll('[class~="not-prose"]', '.not-prose')
-          .replaceAll("[class~='not-prose']", '.not-prose')
-      }
     }
   }
 })

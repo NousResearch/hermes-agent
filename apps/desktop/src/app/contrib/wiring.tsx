@@ -166,7 +166,6 @@ import {
   titlebarControlsPosition,
   titlebarControlsYNudge,
   titlebarToolsRightCss,
-  TitlebarToolsWidthContext,
   titlebarToolsWidthCss,
   TOUCH_TITLEBAR_HEIGHT
 } from '../shell/titlebar'
@@ -196,6 +195,7 @@ import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
 import { MainWindowOverlays } from './main-window-overlays'
 import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
+import { ScopedTitlebarBody } from './scoped-titlebar-body'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
 import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
@@ -444,49 +444,6 @@ function openStoredSessionFromWiring(
     navigate,
     intent,
     ownerRoute ? { ownerRoute, workspaceMode: 'sessions' } : { workspaceMode: 'sessions' }
-  )
-}
-
-/** Scope dynamic titlebar tool-width CSS vars to the tiny siblings that read
- *  them so toggling the sidebar or right panel does not invalidate inherited
- *  custom properties across all of `children`. */
-function ScopedTitlebarBody({
-  children,
-  controls,
-  leftToolsWidth,
-  showChrome,
-  systemToolsWidth,
-  titlebarToolsWidth
-}: {
-  children: ReactNode
-  controls: ReactNode
-  leftToolsWidth: string
-  showChrome: boolean
-  systemToolsWidth: string
-  titlebarToolsWidth: string
-}) {
-  return (
-    <>
-      {showChrome && (
-        <div className="contents" style={{ '--shell-preview-toolbar-gap': systemToolsWidth } as CSSProperties}>
-          {controls}
-        </div>
-      )}
-      <TitlebarToolsWidthContext.Provider value={titlebarToolsWidth}>{children}</TitlebarToolsWidthContext.Provider>
-      {showChrome && (
-        <div
-          className="contents"
-          style={
-            {
-              '--titlebar-controls-width': leftToolsWidth,
-              '--titlebar-tools-width': titlebarToolsWidth
-            } as CSSProperties
-          }
-        >
-          <TitlebarSessionTab />
-        </div>
-      )}
-    </>
   )
 }
 
@@ -1318,8 +1275,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const titlebarToolsWidth =
     paneToolCount > 0 ? `calc(${systemToolsWidth} + ${titlebarToolsWidthCss(paneToolCount)})` : systemToolsWidth
 
-  const leftToolsWidth = titlebarToolsWidthCss(clusters.left)
-
   // Native caption reservations can translate chrome without resizing it.
   useEffect(() => {
     window.dispatchEvent(new CustomEvent(TITLEBAR_CHROME_CHANGED_EVENT))
@@ -1347,7 +1302,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
                 tools={rightTitlebarTools}
               />
             }
-            leftToolsWidth={leftToolsWidth}
+            sessionTab={<TitlebarSessionTab />}
             showChrome={!isHudWindow() && !isBrowserWindow()}
             systemToolsWidth={systemToolsWidth}
             titlebarToolsWidth={titlebarToolsWidth}

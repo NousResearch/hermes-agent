@@ -1,0 +1,18 @@
+name: gpt-status
+repo: https://github.com/kalmak07/hermes-gpt-status
+sha: c4919aca1a2001b8b985cd40471ac321c7bf4722
+title: GPT Status
+description: "Shows selected provider quotas, reset countdowns, DeepSeek API balance, and active chat context in Hermes Desktop. Disclosure — Shows provider quota and chat context via Hermes and locally caches counts for up to 200 chats. Selecting DeepSeek polls api.deepseek.com/user/balance with the active profile’s DEEPSEEK_API_KEY every two minutes. Translation prompt copies UI strings only on request."
+maintainer: kalmak07
+tier: community
+category: desktop
+version: '1.1.1'
+requires_hermes: '>=0.23.0'
+docs_url: https://github.com/kalmak07/hermes-gpt-status
+screenshots:
+  - https://raw.githubusercontent.com/kalmak07/hermes-gpt-status/c4919aca1a2001b8b985cd40471ac321c7bf4722/docs/status-bar.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,8 +1,9 @@
 """Static asset lookups the SPA catch-all must not answer with ``index.html``.
 
-The sign-in page (``dashboard_auth/login_page.py``) loads its brand fonts from ``/fonts/``. Those
-files ship in the dashboard's ``web/public`` tree, which the dashboard build copies into its own
-dist, but the Webapp serves ``apps/desktop/dist-webapp`` and has no ``fonts/`` dir. A font missing
+The dashboard loads its bundled fonts (the terminal face) from ``/fonts/`` and
+``/fonts-terminal/``. Those files ship in the dashboard's ``web/public`` tree, which the dashboard
+build copies into its own dist, but the Webapp serves ``apps/desktop/dist-webapp`` and has no
+``fonts/`` dir. A font missing
 from the served dist is read from the packaged dashboard dist (``HERMES_WEB_DIST`` / ``web_dist``,
 which is all a Nix or wheel install ships, since those exclude ``web/``), then from a source
 checkout's ``web/public``.
@@ -15,9 +16,12 @@ from hermes_cli._startup_fast import project_root_str
 # Requests under these prefixes are files, never client-side routes, so a miss is a 404 rather
 # than the SPA shell (a font answered with HTML renders in a fallback face, silently).
 STATIC_ASSET_PREFIXES: tuple[str, ...] = ("assets/", "ds-assets/", "fonts/", "fonts-terminal/")
-# Root page icons answer without sign-in, so a missing (or out-of-dist) icon must be a 404, not
-# the SPA shell served anonymously.
-STATIC_ASSET_FILES: frozenset[str] = frozenset({"apple-touch-icon.png", "favicon.ico"})
+# Root files that answer without sign-in (the page icons and the Webapp's notification worker), so
+# a missing (or out-of-dist) one must be a 404, not the SPA shell served anonymously.
+STATIC_ASSET_FILES: frozenset[str] = frozenset({"apple-touch-icon.png", "favicon.ico", "notification-worker.js"})
+# Root files that must never sit behind a proxy/HTTP cache across updates (e.g. the notification
+# service worker, which the browser refetches on update checks without cookies).
+NO_STORE_STATIC_FILES: frozenset[str] = frozenset({"notification-worker.js"})
 _PUBLIC_FONT_DIRS: tuple[str, ...] = ("fonts", "fonts-terminal")
 _WEB_PUBLIC = Path(project_root_str()) / "web" / "public"
 

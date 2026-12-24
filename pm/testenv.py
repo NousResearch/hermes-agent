@@ -5,13 +5,22 @@ same way. It carries the locked project dependencies plus the ``dev`` and
 ``test`` groups. It is a side environment
 (``ensure_project_environment``), never the selected application generation:
 test-only dependencies must not enter PM facts or anything that ships.
+
+The project itself is never installed into it: the suite imports the checkout
+it runs from (its working directory leads ``sys.path``). So every checkout of a
+data root whose lock, manifest, extras and interpreter match shares ONE
+generation in ``installs/test-environments/gen-<identity>``, built once under a
+per-identity lock and never written again; each checkout's own state folder
+keeps only its selection. Ten worktrees on one lockfile build it once. Where
+that sharing is not provably isolated (``pm.operations._poolable``) the checkout
+keeps a private environment instead.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from pm.environments import install_state_dir
+from pm.environments import install_state_dir, installs_root
 
 NAME = "test-environment"
 # The default developer environment includes the app's normal features.
@@ -31,13 +40,21 @@ def testenv_root(project_root: Path) -> Path:
     return install_state_dir(project_root) / NAME
 
 
-def ensure_testenv(project_root: Path, extras: Sequence[str] | None = None) -> Path:
-    """Build the test environment unless its locked inputs are unchanged; return its python."""
+def testenv_pool() -> Path:
+    """Where the data root's shared test generations live, beside its checkouts' state folders."""
+    return installs_root() / "test-environments"
+
+
+def ensure_testenv(
+    project_root: Path, extras: Sequence[str] | None = None, *, env: Mapping[str, str] | None = None,
+) -> Path:
+    """Select the shared test environment for these locked inputs, building it only if none exists."""
     from pm import ensure_project_environment
 
     chosen = sorted(set(DEFAULT_TEST_EXTRAS if extras is None else extras))
     return ensure_project_environment(NAME, project_root, extras=chosen, groups=GROUPS,
-                                      root=testenv_root(project_root), explicit=True)
+                                      root=testenv_root(project_root), env=env, explicit=True,
+                                      pool=testenv_pool())
 
 
 def testenv_python(project_root: Path) -> Path | None:

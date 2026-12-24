@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
+from persistence_assembly import store_location
+from tests.fixtures.storage_seed import seed_messages
 
 
 @pytest_asyncio.fixture
@@ -28,7 +30,7 @@ async def owner(tmp_path, monkeypatch):
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setattr(run, '_hermes_home', home)
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
-    runner = SimpleNamespace(session_store=store, _session_db=store._db, adapters={}, _draining=False,
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
                              _cached_agent_for=lambda route: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
     runner._adapters_for_profile = lambda profile: runner.adapters
@@ -89,7 +91,7 @@ async def test_tui_context_with_a_live_agent_renders_the_category_table(owner, m
     from agent import context_breakdown
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', lambda a, m: {
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
         'categories': [{'id': 'system', 'label': 'System prompt', 'tokens': 3000, 'color': '#fff'}],
         'context_max': 128000, 'context_used': 120, 'context_percent': 0, 'estimated_total': 3000,
         'context_estimated': False, 'context_source': 'provider_usage', 'model': 'fake-model'})
@@ -148,19 +150,21 @@ async def test_cron_writes_stay_refused_on_a_viewer_connection_and_reads_list_al
     """A connection attached to the session (Ink, Desktop and ACP send /cron on their main connection, which
     answers one request at a time with a deadline) keeps main's refusal for /cron writes, whichever surface
     created the session, a classic CLI session included. Its reads still list, ``-a`` included (main's TUI
-    alias)."""
-    from cron.jobs import create_job, pause_job
+    alias): a paused job is listed either way, a finished one only with ``-a``."""
+    from cron.jobs import create_job, load_jobs, pause_job, save_jobs
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     token = set_hermes_home_override(str(owner.home))
     try:
         pause_job(create_job('ping', 'every 2h', name='parked')['id'])
+        create_job('pong', 'every 2h', name='finished')
+        save_jobs([{**j, 'enabled': False, 'state': 'completed'} if j['name'] == 'finished' else j for j in load_jobs()])
     finally:
         reset_hermes_home_override(token)
     for source in ('cli', 'tui', 'gui', 'acp'):
         sid = (await owner.call('session.create', request_id=source, source=source,
                                 cwd=str(owner.workdir)))['session_id']
-        assert 'parked' in await _exec(owner, sid, 'cron list -a'), source
-        assert 'parked' not in await _exec(owner, sid, 'cron list'), source
+        assert 'finished' in await _exec(owner, sid, 'cron list -a'), source
+        assert 'finished' not in (listed := await _exec(owner, sid, 'cron list')) and 'parked' in listed, source
         reply = await owner.connection.dispatch({'id': 9, 'method': 'slash.exec',
                                                  'params': {'session_id': sid, 'command': 'cron resume parked'}})
         assert reply.get('error', {}).get('message') == 'unsupported_command', (source, reply)
@@ -175,7 +179,6 @@ async def test_concurrent_cron_runs_never_wait_on_the_pool_their_jobs_need(owner
     unverified. The wait holds a thread of the runner's own unbounded pool instead."""
     import asyncio
     import concurrent.futures
-    from pathlib import Path
     from types import MethodType
     import cron.scheduler
     from cron.jobs import create_job, get_job
@@ -191,7 +194,7 @@ async def test_concurrent_cron_runs_never_wait_on_the_pool_their_jobs_need(owner
         return submit(job, **kwargs) if current_execution() is None else (True, '# out', 'ran', None)
     monkeypatch.setattr(cron.scheduler, 'run_job', run_job)
     # The fire is submitted to the owner bound to the home of the authority's store (bind_owner).
-    home = Path(owner.authority.db.db_path).resolve().parent
+    home = store_location(owner.authority.persistence.scope).resolve().parent
     (home / 'config.yaml').write_text((owner.home / 'config.yaml').read_text())
     monkeypatch.setenv('HERMES_HOME', str(home))
     ids = [create_job('ping', 'every 2h', name=name)['id'] for name in ('one', 'two')]
@@ -232,7 +235,7 @@ async def test_context_breakdown_verb_serves_the_owner_agents_categories(owner, 
     from agent import context_breakdown, context_file_sources
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', lambda a, m: {
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', lambda a, m, *, replay: {
         'categories': [{'id': 'system', 'label': 'System prompt', 'tokens': 3000, 'color': '#fff'}],
         'context_max': 128000, 'context_used': 120, 'context_percent': 0, 'estimated_total': 3000,
         'context_estimated': False, 'context_source': 'provider_usage', 'model': 'fake-model'} if a is agent else {})
@@ -253,20 +256,20 @@ async def test_context_breakdown_is_reused_until_the_transcript_moves(owner, mon
     owner.authority.runner._cached_agent_for = lambda route: agent
     computed = []
 
-    def compute(a, messages):
+    def compute(a, messages, *, replay):
         computed.append(len(messages))
         return {'categories': [{'id': 'conversation', 'label': 'Conversation', 'tokens': len(messages),
                                 'color': '#fff'}], 'context_max': 128000, 'context_used': 1,
                 'context_percent': 0, 'estimated_total': len(messages), 'context_estimated': True,
                 'context_source': 'local_estimate', 'model': 'fake-model'}
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', compute)
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', compute)
     monkeypatch.setattr(context_file_sources, 'context_file_sources_for_agent', lambda a: [])
     first = await owner.call('session.context_breakdown', session_id=sid)
     again = await owner.call('session.context_breakdown', session_id=sid)
     assert computed == [0] and again == first
     from gateway.session_tui_reads import _stored_id
     stored = _stored_id(owner.authority, SimpleNamespace(session_id=sid))
-    owner.authority.db.append_message(stored, 'user', 'hello')
+    seed_messages(owner.authority.persistence, stored, {'role': 'user', 'content': 'hello'})
     moved = await owner.call('session.context_breakdown', session_id=sid)
     assert computed == [0, 1] and moved['estimated_total'] == 1
     await owner.call('session.context_breakdown', session_id=sid)
@@ -283,19 +286,19 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
     agent = SimpleNamespace(model='fake-model', provider='custom')
     owner.authority.runner._cached_agent_for = lambda route: agent
 
-    def compute(a, messages):
+    def compute(a, messages, *, replay):
         chars = sum(len(str(m.get('content') or '')) for m in messages)
         return {'categories': [], 'context_max': 128000, 'context_used': chars, 'context_percent': 0,
                 'estimated_total': chars, 'context_estimated': True, 'context_source': 'local_estimate',
                 'model': 'fake-model'}
-    monkeypatch.setattr(context_breakdown, 'compute_session_context_breakdown', compute)
+    monkeypatch.setattr(context_breakdown, 'live_context_breakdown', compute)
     monkeypatch.setattr(context_file_sources, 'context_file_sources_for_agent', lambda a: [])
     from gateway.session_tui_reads import _stored_id
     stored = _stored_id(owner.authority, SimpleNamespace(session_id=sid))
-    db = owner.authority.db
-    row_id = db.append_message(stored, 'user', 'explain @file:big.py')
+    db = owner.authority.persistence
+    [row_id] = seed_messages(db, stored, {'role': 'user', 'content': 'explain @file:big.py'})
     before = await owner.call('session.context_breakdown', session_id=sid)
     expanded = 'explain @file:big.py\n' + 'x' * 20000
-    assert db.set_user_message_content(stored, row_id, expanded) == 1
+    assert db.messages.set_user_message_content(stored, row_id, expanded) is True
     after = await owner.call('session.context_breakdown', session_id=sid)
     assert after['estimated_total'] == len(expanded) > before['estimated_total']

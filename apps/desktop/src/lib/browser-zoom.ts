@@ -2,6 +2,139 @@ import { readKey, writeKey } from './storage'
 
 type ZoomState = { level: number; percent: number }
 
+const storedUiScale = () => Number(document.documentElement.style.getPropertyValue('--browser-ui-scale')) || 1
+
+/** The zoom the element's measured box carries, or 0 when it has no layout box to compare. The
+ *  layout box (offsetWidth/Height) is whole pixels, so the ratio is only exact to within a pixel
+ *  of it: when the stored scale explains the box that closely, the stored scale is the answer. */
+function measuredZoom(element: Element, box?: DOMRectReadOnly): number {
+  if (!(element instanceof HTMLElement)) {
+    return 0
+  }
+
+  const { height, width } = box ?? element.getBoundingClientRect()
+  const wide = element.offsetWidth >= element.offsetHeight
+  const [measured, layout] = wide ? [width, element.offsetWidth] : [height, element.offsetHeight]
+
+  if (!layout || !Number.isFinite(measured)) {
+    return 0
+  }
+
+  const stored = storedUiScale()
+
+  return Math.abs(measured / stored - layout) < 1 ? stored : measured / layout
+}
+
+/**
+ * The web app's own UI scale as a factor (1 when there is none: 100%, or a native window, whose
+ * zoom is the browser's). Under it a measured box is in screen pixels and a CSS length is not, so
+ * a length written from a measurement is divided by this first.
+ *
+ * An element's own `currentCSSZoom` answers first. Without it (WebKit), the factor is checked
+ * against the element: WebKit can still hand back the previous zoom's box in the same task that
+ * set the new one, and only a factor taken from that same box converts it. A caller converting a
+ * box it already measured passes it as `box`.
+ */
+export const browserUiScale = (element?: Element | null, box?: DOMRectReadOnly): number => {
+  const zoom = element && 'currentCSSZoom' in element ? (element as { currentCSSZoom?: number }).currentCSSZoom : 0
+
+  if (Number.isFinite(zoom) && zoom && zoom > 0) {
+    return zoom
+  }
+
+  const measured = element ? measuredZoom(element, box) : 0
+
+  return measured > 0 ? measured : storedUiScale()
+}
+
+export interface LayoutRect {
+  bottom: number
+  height: number
+  left: number
+  right: number
+  top: number
+  width: number
+}
+
+/** Convert a measured `DOMRectReadOnly` (screen pixels) into layout CSS pixels under `scale`. */
+export function toLayoutRect(rect: DOMRectReadOnly, scale: number): LayoutRect {
+  if (scale === 1) {
+    return {
+      bottom: rect.bottom,
+      height: rect.height,
+      left: rect.left,
+      right: rect.right,
+      top: rect.top,
+      width: rect.width
+    }
+  }
+
+  return {
+    bottom: rect.bottom / scale,
+    height: rect.height / scale,
+    left: rect.left / scale,
+    right: rect.right / scale,
+    top: rect.top / scale,
+    width: rect.width / scale
+  }
+}
+
+/** `element.getBoundingClientRect()` converted to layout CSS pixels for `position: fixed` styling. */
+export function layoutRect(element: Element): LayoutRect {
+  const box = element.getBoundingClientRect()
+
+  return toLayoutRect(box, browserUiScale(element, box))
+}
+
+/** Visual viewport dimensions (`window.innerWidth/Height` or `documentElement.clientWidth/Height`)
+ *  converted into layout CSS pixels for fixed-position clamping under Webapp CSS zoom. */
+export function layoutViewport(
+  viewport: { height: number; width: number } = { height: window.innerHeight, width: window.innerWidth },
+  element?: Element | null
+): { height: number; width: number } {
+  const scale = browserUiScale(element)
+
+  return scale === 1 ? viewport : { height: viewport.height / scale, width: viewport.width / scale }
+}
+
+/** Subscribe to live Webapp UI-scale changes. Runs `callback` immediately and again across two
+ *  animation frames because Blink can lag `getBoundingClientRect()` inside CSS `container`
+ *  subtrees for up to two frames after `documentElement.style.zoom` changes. */
+export function onBrowserZoomSettled(callback: () => void): () => void {
+  let raf1 = 0
+  let raf2 = 0
+
+  const cancel = () => {
+    if (raf1) {
+      window.cancelAnimationFrame(raf1)
+      raf1 = 0
+    }
+
+    if (raf2) {
+      window.cancelAnimationFrame(raf2)
+      raf2 = 0
+    }
+  }
+
+  const unsubscribe = window.hermesDesktop?.zoom?.onChanged?.(() => {
+    cancel()
+    callback()
+    raf1 = window.requestAnimationFrame(() => {
+      raf1 = 0
+      callback()
+      raf2 = window.requestAnimationFrame(() => {
+        raf2 = 0
+        callback()
+      })
+    })
+  })
+
+  return () => {
+    cancel()
+    unsubscribe?.()
+  }
+}
+
 /** App scale is independent of browser zoom and monitor pixel density. */
 export function createBrowserZoom(basePath: string): NonNullable<Window['hermesDesktop']['zoom']> {
   const storageKey = `hermes:browser:ui-scale:${basePath || '/'}`
@@ -16,6 +149,7 @@ export function createBrowserZoom(basePath: string): NonNullable<Window['hermesD
   const apply = (value: number) => {
     percent = normalize(value)
     document.documentElement.style.zoom = String(percent / 100)
+    document.documentElement.style.setProperty('--browser-ui-scale', String(percent / 100))
   }
 
   // Private browsing can deny storage; the current tab can still scale.

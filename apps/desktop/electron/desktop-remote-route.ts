@@ -6,8 +6,82 @@ import {
   profileRemoteOverride,
   profileSshOverride
 } from './connection-config'
-import type { ConnectionRegistry } from './connection-registry'
+import { backendScopeKey, type ConnectionKind, type ConnectionRegistry, LOCAL_CONNECTION_ID } from './connection-registry'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import { assertLocalBackendAllowed, isLightVariant } from './install-stamp'
+
+/** Light's primary for this run, when the shared list has none that Light can use. */
+let standIn = ''
+
+// The shared store always contains This device. It is not a dialable source
+// on Light. Leave an unregistered primary (e.g. an env URL) unqualified;
+// inventing a local id for it would route requests to the wrong machine.
+export function availableConnections(registry: ConnectionRegistry): ConnectionRegistry {
+  if (!isLightVariant()) {
+    return registry
+  }
+
+  const connections = registry.connections.filter(connection => connection.kind !== 'local')
+  const lastUsed = registry.lastUsed === LOCAL_CONNECTION_ID ? '' : registry.lastUsed
+  const primary = registry.primary === LOCAL_CONNECTION_ID ? '' : registry.primary
+
+  const kept = connections.some(connection => connection.id === standIn) ? standIn : ''
+
+  // A saved last-used remote must not sit behind a first-run setup waiter.
+  return {
+    ...registry,
+    connections,
+    primary: primary || (registry.launchMode === 'last-used' ? lastUsed : '') || kept,
+    lastUsed
+  }
+}
+
+/** A gateway was removed, or full Desktop made its own agent primary, while Light runs. That is no fresh
+ *  install: until Light restarts, stay with its primary while that is saved, else with another saved gateway.
+ *  True when Light's primary is gone, so what was dialed for it is of no use. */
+export function keepLightPrimary(before: ConnectionRegistry, after: ConnectionRegistry): boolean {
+  const was = availableConnections(before).primary
+
+  if (!isLightVariant() || !was) {
+    return false
+  }
+
+  standIn = ''
+  const { connections, primary } = availableConnections(after)
+  const kept = connections.find(connection => connection.id === was)
+
+  if (!primary) {
+    standIn = (kept ?? connections[0])?.id ?? ''
+  }
+
+  return !kept
+}
+
+export function assertConnectionAllowed(connectionId: unknown): void {
+  if (String(connectionId ?? '').trim() === LOCAL_CONNECTION_ID) {
+    assertLocalBackendAllowed()
+  }
+}
+
+// Test, Save and Apply share the same fallback for unrecognized modes. Enforce
+// the artifact policy before a local fallback can overwrite a working remote.
+export function requestedConnectionMode(mode: unknown): ConnectionKind {
+  if (mode === 'ssh' || mode === 'cloud' || mode === 'remote') {
+    return mode
+  }
+
+  assertLocalBackendAllowed()
+
+  return 'local'
+}
+
+// A bare profile and This device share a legacy pool key. Reject the latter
+// BEFORE joining a pending dial: the former can resolve to a remote.
+export function backendDialKey(connectionId: null | string | undefined, profile: null | string | undefined): string {
+  assertConnectionAllowed(connectionId)
+
+  return backendScopeKey(connectionId, profile)
+}
 
 type RouteSource = 'env' | 'profile' | 'registry' | 'settings'
 
@@ -27,6 +101,8 @@ export type DesktopRemoteRoute =
       connectionId?: string
       headers?: Record<string, unknown>
       kind: 'cloud' | 'remote'
+      /** A desktop plugin's launcher on this computer serves this profile route. */
+      launcher?: { plugin: string }
       org?: string
       source: RouteSource
       token?: unknown
@@ -35,6 +111,8 @@ export type DesktopRemoteRoute =
   | {
       connectionId?: string
       kind: 'ssh'
+      /** Registry routes: per-owner reuse tokens (see RegistryConnection). */
+      ownerTokens?: Record<string, unknown>
       source: Exclude<RouteSource, 'env'>
       ssh: SshRouteConfig
       token?: unknown
@@ -66,6 +144,33 @@ export function v1SshTerminalPoolKey(route: { source: string }, profile?: null |
 
   return ''
 }
+
+/** The route of a per-profile URL or cloud entry. A plugin's launcher route is never a registered source. */
+function profileOverrideRoute(
+  registry: ConnectionRegistry,
+  profileConfig: null | Record<string, any>,
+  override: NonNullable<ReturnType<typeof profileRemoteOverride>>
+): DesktopRemoteRoute {
+  const kind = profileConfig?.mode === 'cloud' ? 'cloud' : 'remote'
+  const authMode = override.authMode === 'oauth' ? 'oauth' : 'token'
+  const route = { ...profileConfig, kind } as StoredRoute
+
+  return withConnectionId(
+    {
+      authMode,
+      headers: override.headers,
+      kind,
+      ...(override.launcher ? { launcher: override.launcher } : {}),
+      org: kind === 'cloud' ? String(profileConfig?.org || '').trim() || undefined : undefined,
+      source: 'profile' as const,
+      token: override.token,
+      url: override.url
+    },
+    override.launcher ? undefined : matchingConnectionId(registry, route, 'unique')
+  )
+}
+
+export class IncompleteRemoteOverrideError extends Error {}
 
 /**
  * Select one remote route with the existing precedence and freeze any exact
@@ -100,22 +205,7 @@ export function resolveDesktopRemoteRoute({
   const override = profileRemoteOverride(config, profile)
 
   if (override) {
-    const kind = profileConfig?.mode === 'cloud' ? 'cloud' : 'remote'
-    const authMode = override.authMode === 'oauth' ? 'oauth' : 'token'
-    const route = { ...profileConfig, kind } as StoredRoute
-
-    return withConnectionId(
-      {
-        authMode,
-        headers: override.headers,
-        kind,
-        org: kind === 'cloud' ? String(profileConfig?.org || '').trim() || undefined : undefined,
-        source: 'profile' as const,
-        token: override.token,
-        url: override.url
-      },
-      matchingConnectionId(registry, route, 'unique')
-    )
+    return profileOverrideRoute(registry, profileConfig, override)
   }
 
   const envUrl = String(env.url || '').trim()
@@ -124,7 +214,7 @@ export function resolveDesktopRemoteRoute({
     const envToken = String(env.token || '').trim()
 
     if (!envToken) {
-      throw new Error(
+      throw new IncompleteRemoteOverrideError(
         'HERMES_DESKTOP_REMOTE_URL is set but HERMES_DESKTOP_REMOTE_TOKEN is not. ' +
           'Both must be provided to connect to a remote Hermes backend.'
       )
@@ -159,7 +249,7 @@ export function resolveDesktopRemoteRoute({
     return resolveRegistryPrimaryRoute(registry)
   }
 
-  const kind = config.mode === 'cloud' ? 'cloud' : 'remote'
+  const kind: 'cloud' | 'remote' = config.mode === 'cloud' ? 'cloud' : 'remote'
   const authMode = normAuthMode(config.remote?.authMode)
   const route = { ...config.remote, kind } as StoredRoute
 
@@ -202,7 +292,14 @@ function resolveRegistryPrimaryRoute(registry: ConnectionRegistry): DesktopRemot
       return null
     }
 
-    return { connectionId: entry.id, kind: 'ssh', source: 'registry', ssh, token: entry.token }
+    return {
+      connectionId: entry.id,
+      kind: 'ssh',
+      ownerTokens: entry.ownerTokens,
+      source: 'registry',
+      ssh,
+      token: entry.token
+    }
   }
 
   if (entry.kind !== 'remote' && entry.kind !== 'cloud') {

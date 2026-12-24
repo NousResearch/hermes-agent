@@ -38,7 +38,7 @@ from tools.context import propagate_context_to_thread
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
-from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, stalled_error_text
 from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
@@ -845,26 +845,26 @@ def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]
     for entry in tasks:
         if waiting_on_resume(entry):
             continue
-        raw_index = entry.get("task_index")
-        index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
-        settled.append((index, str(entry.get("status") or row.state or "").lower(), entry, result))
+        index = _task_index(entry)
+        status = str(entry.get("status") or row.state or "").lower()
+        settled.append((0 if index is None else index, status, entry, result))
     return settled
 
 
-def _valid_index(entry: Any) -> bool:
+def _task_index(entry: Any) -> Optional[int]:
+    """*entry*'s ``task_index`` when it is a real index (an int, not a bool), else None."""
     index = entry.get("task_index") if isinstance(entry, dict) else None
-    return isinstance(index, int) and not isinstance(index, bool)
+    return index if isinstance(index, int) and not isinstance(index, bool) else None
 
 
 def _indexed_entries(task: dict[str, Any], entries: list) -> list:
     """A batch row's entries, an entry that lost its ``task_index`` (corrupt or foreign row) dropped and every task
     no readable entry covers then reported ``unknown`` (as ``_recovered_results`` does), never as task 0's."""
-    if all(_valid_index(e) for e in entries):
+    readable = [e for e in entries if _task_index(e) is not None]
+    if len(readable) == len(entries):
         return entries
-    readable = [e for e in entries if _valid_index(e)]
-    covered = {e["task_index"] for e in readable}
     lost = [_unfinished_entry(task, i, "unknown", "its result entry was unreadable (no valid task_index)")
-            for i in sorted(_task_indexes(task, "task_indexes") - covered)]
+            for i in sorted(_task_indexes(task, "task_indexes") - {e["task_index"] for e in readable})]
     return sorted([*readable, *lost], key=lambda e: e["task_index"])
 
 
@@ -1790,18 +1790,6 @@ def _stale_monitor_loop() -> None:
             return
 
 
-def _stalled_error_text(event_record: dict[str, Any]) -> str:
-    """Human wording for a force-finalized stall. This string reaches the user (CLI timeline, Desktop
-    async-result card), so it names the task, how long it was silent, and what to do — no issue
-    numbers or worker internals (those stay in the log line and the stall_* metadata)."""
-    goal = " ".join(str(event_record.get("goal") or "").split())
-    label = f'Background task "{goal[:120]}"' if goal else "The background task"
-    quiet = float(event_record.get("_stall_quiet_seconds") or 0)
-    silence = f" after {round(quiet / 60)} min of no progress" if quiet >= 60 else ""
-    return (f"{label} stopped responding{silence} and was cancelled. Nothing else was affected; "
-            "ask me to run it again if you still need it.")
-
-
 def _stall_meta(event_record: dict[str, Any]) -> dict[str, Any]:
     """Structured stall context: lets parents/UIs tell a stall-monitor stop from other outcomes
     without parsing the error string."""
@@ -1817,7 +1805,7 @@ def _stalled_result(delegation_id: str, event_record: dict[str, Any]) -> dict[st
     """Synthetic terminal result for a stalling delegation whose runner never returned."""
     completed_at = event_record.get("completed_at") or time.time()
     duration = round(completed_at - (event_record.get("dispatched_at") or completed_at), 2)
-    error = _stalled_error_text(event_record)
+    error = stalled_error_text(event_record)
     logger.error("Async delegation %s force-finalized as stalled after %.0fs", delegation_id, duration)
     stall_meta = _stall_meta(event_record)
     if event_record.get("is_batch"):

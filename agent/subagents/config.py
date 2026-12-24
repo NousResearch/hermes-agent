@@ -8,6 +8,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
 from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
+from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
 from hermes_cli.fallback_config import scoped_fallback_chain
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -603,7 +604,6 @@ def _load_config() -> dict:
     every get_definitions() rebuild)."""
     try:
         from hermes_cli.config import load_config_readonly
-        from hermes_cli.config_read_errors import FailedConfigRead
         full = load_config_readonly()
         cfg = full.get("delegation") or {}
     except Exception as exc:
@@ -620,7 +620,6 @@ def limits_unavailable(cfg: dict) -> Optional[str]:
     missing config.yaml is not this: its defaults are the user's choice."""
     if not isinstance(cfg, UnreadableDelegationConfig):
         return None
-    from hermes_cli.config_read_errors import _backups_dir_display
     return (
         f"delegate_task refused: config.yaml could not be read ({cfg.reason}) and no last-known-good copy "
         "exists, so delegation.max_concurrent_children, max_tasks_per_call and max_cost_usd_per_call are "

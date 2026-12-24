@@ -8,7 +8,7 @@ import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-vi
 import { $terminals } from '@/app/right-sidebar/terminal/terminals'
 import { MarkdownText, MessageTextContent } from '@/components/assistant-ui/markdown-text'
 import { $connectionsRegistry } from '@/store/connections'
-import { $currentCwd } from '@/store/session'
+import { $connection, $currentCwd } from '@/store/session'
 
 const FENCE = '```bash\npwd\n```'
 
@@ -19,6 +19,7 @@ afterEach(() => {
   $terminals.set([])
   $connectionsRegistry.set(null)
   $currentCwd.set('')
+  $connection.set(null)
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: originalDesktop })
 })
 
@@ -53,6 +54,23 @@ it("Run opens in the folder and on the machine of the reply's own chat, and text
   fireEvent.click(await screen.findByRole('button', { name: 'Run' }))
   await waitFor(() => expect($terminals.get()).toHaveLength(1))
   expect($terminals.get()[0]).toMatchObject({ connectionId: 'nas', cwd: '/tile' })
+  cleanup()
+
+  // Owner known by profile alone: the scope's connection is only the primary shown for it, so the tab opens
+  // on the machine in front, like a new terminal, and never on that stand-in.
+  $terminals.set([])
+  $connection.set({ connectionId: 'nas' } as never)
+  render(
+    <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'local', profile: 'work', profileOnly: true }}>
+      <TextMessagePartProvider text={FENCE}>
+        <MarkdownText />
+      </TextMessagePartProvider>
+    </ComposerScopeProvider>
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'Run in terminal' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Run' }))
+  await waitFor(() => expect($terminals.get()).toHaveLength(1))
+  expect($terminals.get()[0]).toMatchObject({ connectionId: 'nas', cwd: '/primary' })
   cleanup()
 
   // Bot rooms, Kanban tasks, and foreign previews: no chat owns the text.

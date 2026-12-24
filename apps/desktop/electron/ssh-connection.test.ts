@@ -1683,6 +1683,66 @@ test('#103288: every spawn uses the injected sshBinary; the default stays bare s
   assert.deepEqual([...new Set(commands)], ['ssh'])
 })
 
+test('every ssh spawn hides its console window on Windows', async () => {
+  const net = await import('node:net')
+  const srv = net.createServer()
+  await new Promise<void>(r => srv.listen(0, '127.0.0.1', () => r()))
+  const localPort = (srv.address() as any).port
+  const spawns: { opts: any; path: 'lines' | 'oneShot' | 'tunnel' }[] = []
+  let lineChild: any = null
+
+  const spawnFn: any = (_cmd: string, args: string[], opts: any) => {
+    if (args.includes('-N')) {
+      spawns.push({ path: 'tunnel', opts })
+      const child: any = new EventEmitter()
+      child.stderr = new EventEmitter()
+      child.exitCode = null
+
+      child.kill = () => {
+        child.exitCode = 0
+        process.nextTick(() => child.emit('exit', 0))
+
+        return true
+      }
+
+      process.nextTick(() =>
+        child.stderr.emit('data', Buffer.from(`Local forwarding listening on 127.0.0.1 port ${localPort}.`))
+      )
+
+      return child
+    }
+
+    if (String(args.at(-1)).includes('tickets --serve')) {
+      spawns.push({ path: 'lines', opts })
+      lineChild = fakeChild({ hang: true })
+
+      return lineChild
+    }
+
+    spawns.push({ path: 'oneShot', opts })
+
+    return fakeChild({ code: 0 })
+  }
+
+  const conn = new SshConnection({ host: 'box', user: 'me' }, { spawnFn, mux: false })
+  await conn.open()
+  await conn.exec('true')
+  await conn.forward(localPort, 9119)
+  await conn.cancelForward(localPort, 9119)
+  conn.openLines('hermes gateway tickets --serve --json')
+  lineChild.emit('close', 0)
+  srv.close()
+
+  const count = (path: string) => spawns.filter(s => s.path === path).length
+  assert.ok(count('oneShot') > 0, 'one-shot runSsh path was spawned')
+  assert.equal(count('lines'), 1, 'persistent line-stream path was spawned')
+  assert.equal(count('tunnel'), 1, 'no-mux tunnel child path was spawned')
+
+  for (const { path, opts } of spawns) {
+    assert.equal(opts?.windowsHide, true, `${path} spawn must set windowsHide`)
+  }
+})
+
 test('#132508: resolveSshBudgetMs takes whole seconds, caps at 120s and rejects everything else', () => {
   assert.equal(resolveSshBudgetMs('45'), 45_000)
   assert.equal(resolveSshBudgetMs(' 60 '), 60_000)

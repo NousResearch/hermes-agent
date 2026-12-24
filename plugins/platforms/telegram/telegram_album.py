@@ -2,8 +2,9 @@
 standalone sender.
 
 Telegram's own 5xx JSON answer (Bad Gateway) resends the SAME ``sendMediaGroup`` with the text
-lane's budget, never photo by photo. A chunk that may already be in the chat (a timeout, a 504, a
-reset after the write, an HTML 5xx page, or a 5xx JSON answer once that budget is spent:
+lane's budget, never photo by photo; if that budget is spent, the chunk's photos are recorded in
+``failed`` so the caller reports them as unsent rather than ambiguous. A chunk that may already be
+in the chat (a timeout, a 504, a reset after the write, or an HTML 5xx page:
 ``telegram_send_errors``) is reported ambiguous and never resent. Any other failure (a Bot API
 refusal, a flood wait, a connect/pool failure whose request never left, a local error) falls back
 photo by photo. A stale forum topic ("thread not found") retries once without the topic.
@@ -226,6 +227,14 @@ async def send_photo_album(
                 delivered = True
                 continue
             except Exception as err:
+                from plugins.platforms.telegram import telegram_send_errors as kinds
+                if kinds.send_error_kind(err) == kinds.SERVER_ERROR:
+                    logger.warning(
+                        "[%s] send_media_group failed with Telegram 5xx after %d attempts (chunk %d/%d): %s",
+                        adapter.name, kinds.SAME_REQUEST_ATTEMPTS, chunk_idx + 1, len(chunks), redact(err),
+                        exc_info=True)
+                    failed += [(_local_path(url) or url, redact(err)) for url, _ in sent]
+                    continue
                 if reply_lost(err):
                     logger.warning(
                         "[%s] send_media_group reply lost (chunk %d/%d); not resending, it may have been posted: %s",

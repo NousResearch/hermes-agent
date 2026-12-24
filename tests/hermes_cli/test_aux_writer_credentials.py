@@ -271,17 +271,32 @@ def _main_model_form(home, credential: dict) -> dict:
 
 @pytest.mark.parametrize("credential", [
     {"api_key": "${MAIN_API_KEY}"}, {"key_env": "MAIN_API_KEY"},
-    {"provider": "${MAIN_PROVIDER}", "base_url": "", "api_key": "${MAIN_API_KEY}"}])
+    {"provider": "${MAIN_PROVIDER}", "base_url": "", "api_key": "${MAIN_API_KEY}"},
+    {"base_url": "", "api_base": "${MAIN_BASE_URL}", "key_env": "MAIN_API_KEY"},
+    {"provider": "openrouter", "base_url": "https://a.example/v1//", "key_env": "MAIN_API_KEY"}])
 def test_dashboard_config_form_unrelated_save_keeps_key_of_referenced_route(home, credential):
-    """Only the personality changes; the main model's ``${VAR}`` route is still the same endpoint."""
-    from hermes_cli.config import read_raw_config
+    """Only the personality changes; the main model's route is still the same endpoint, however it is written."""
+    from hermes_cli.config import _normalize_root_model_keys, read_raw_config
     form = _main_model_form(home, credential)
-    before = read_raw_config()["model"]
+    before = _normalize_root_model_keys(read_raw_config())["model"]
     form["display"]["personality"] = "catgirl"
 
     _put_config(form)
 
     assert read_raw_config()["model"] == before
+
+
+def test_dashboard_config_form_switch_to_named_owner_of_referenced_url_keeps_key(home):
+    """The named entry holds the same ``${VAR}`` as the block: the switch does not move the endpoint."""
+    from hermes_cli.config import read_raw_config
+    (home / ".env").write_text("PROXY_URL=https://a.example/v1\n")
+    block = {"provider": "custom", "model": "m", "base_url": "${PROXY_URL}", "key_env": "OLD_ENDPOINT_KEY"}
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "custom_providers": [{"name": "proxy", "base_url": "${PROXY_URL}"}], "auxiliary": {"vision": block}}))
+
+    _put_config({"auxiliary": {"vision": {"provider": "custom:proxy"}}})
+
+    assert read_raw_config()["auxiliary"]["vision"] == {**block, "provider": "custom:proxy"}
 
 
 def test_dashboard_config_form_provider_change_drops_referenced_url(home):

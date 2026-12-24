@@ -228,9 +228,10 @@ def test_real_agent_matching_turn_bypasses_and_next_turn_adopts(tmp_path, monkey
     assert summaries == [True], "exactly one background summary pass (no inline fallback or duplicate billing)"
 
 
-def test_real_agent_wire_unfit_extra_body_refused_before_send_effects(tmp_path, monkeypatch):
+def test_real_agent_wire_unfit_extra_body_refused_before_send_effects(tmp_path, monkeypatch, caplog):
     """Real AIAgent + real PreparedCompaction worker: middleware extra_body.max_tokens pushing
     assembled request over window raises RequestDeferred before any send side effect."""
+    caplog.set_level("INFO")
     base_msgs = _messages(24)
     threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
     context_length = threshold * 3
@@ -267,6 +268,8 @@ def test_real_agent_wire_unfit_extra_body_refused_before_send_effects(tmp_path, 
 
     assert res1["compression_deferred"] and not res1["failed"]
     assert res1["api_calls"] == 0
+    assert "prepared compression" in res1["final_response"]
+    assert "compression lock held" not in caplog.text
     assert "pre_api_request" not in hooks
     recorded.assert_not_called()
     warming.assert_not_called()

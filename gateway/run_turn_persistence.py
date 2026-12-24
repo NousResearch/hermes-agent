@@ -430,9 +430,7 @@ class GatewayTurnPersistenceMixin:
         # from #49874).
         if agent_result.get("compression_deferred"):
             logger.info(
-                "Compression deferred for session %s — the compression "
-                "lock is held by a concurrent compressor. Keeping the "
-                "session intact; the next message retries normally.",
+                "Compression deferred for session %s. Keeping the session intact; the next message retries normally.",
                 session_entry.session_id if session_entry else "?",
             )
         elif agent_result.get("compression_exhausted") and (

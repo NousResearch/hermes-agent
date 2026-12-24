@@ -1730,19 +1730,13 @@ export function useGatewayBoot({
         // resumed session's own cwd still supersedes this once its runtime
         // arrives. Non-fatal: the remembered cwd is a fine fallback and the
         // post-connect pass retries the sync.
-        try {
-          await ensureDefaultWorkspaceCwd()
-        } catch (err) {
-          console.warn('Failed to seed default workspace cwd pre-connect', err)
-        }
-
-        // Mint a fresh WS URL right before connecting. For OAuth gateways the
-        // ticket is single-use with a short TTL, so the ticket baked into
-        // conn.wsUrl is stale; resolveGatewayWsUrl() re-mints it rather than
-        // connecting with a dead ticket. Auth rejection asks for sign-in. This
-        // await is bounded like the reconnect path (#93454) so a wedged mint
-        // reaches the recovery affordance instead of hanging "Starting Hermes…".
-        const wsUrl = await mintBootGatewayWsUrl(desktop, conn, bootAbort.signal)
+        // Overlap workspace cwd seeding with WS URL minting; both finish before gateway.connect.
+        const [, wsUrl] = await Promise.all([
+          ensureDefaultWorkspaceCwd().catch(err => {
+            console.warn('Failed to seed default workspace cwd pre-connect', err)
+          }),
+          mintBootGatewayWsUrl(desktop, conn, bootAbort.signal)
+        ])
 
         if (!attemptLive()) {
           return

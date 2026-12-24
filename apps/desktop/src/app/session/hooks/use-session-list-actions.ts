@@ -25,7 +25,7 @@ import {
 } from '@/store/layout'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { messagingTotalsKey, normalizeProfileKey, sidebarProfileForScope } from '@/store/profile'
-import { $remoteLaunchActive, onRemoteLaunchLiveSessions } from '@/store/remote-launch'
+import { $remoteLaunchPicture, onRemoteLaunchLiveSessions } from '@/store/remote-launch'
 import {
   $messagingSessions,
   $selectedStoredSessionId,
@@ -196,13 +196,13 @@ interface RefreshSnapshot {
 function openRefreshSnapshot(sessionProfile: string): RefreshSnapshot {
   const scope = sidebarSnapshotScopeForProfile(sessionProfile)
 
-  if (scope && !$remoteLaunchActive.get()) {
+  if (scope && !$remoteLaunchPicture.get()) {
     ensureSidebarSnapshotForScope(scope)
   }
 
   return {
     live: scope !== null && isSidebarSnapshotLive(scope),
-    painted: (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchActive.get(),
+    painted: (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchPicture.get() !== null,
     scope
   }
 }
@@ -219,12 +219,12 @@ function retargetRefreshSnapshot(snapshot: RefreshSnapshot, sessionProfile: stri
 
   snapshot.scope = scope
 
-  if (scope && !$remoteLaunchActive.get()) {
+  if (scope && !$remoteLaunchPicture.get()) {
     ensureSidebarSnapshotForScope(scope)
   }
 
   snapshot.live = scope !== null && isSidebarSnapshotLive(scope)
-  snapshot.painted = (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchActive.get()
+  snapshot.painted = (scope !== null && isSidebarSnapshotPainted(scope)) || $remoteLaunchPicture.get() !== null
 }
 
 /** Whether a refresh should arm the sidebar's loading flag: initial empty loads

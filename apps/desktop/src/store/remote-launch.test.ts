@@ -271,4 +271,26 @@ describe('remote-launch single picture', () => {
     expect($remoteLaunchPicture.get()).toBeNull()
     expect(localStorage.getItem(KEY)).toBeNull()
   })
+
+  it('keeps $remoteLaunchActive true between live HTTP sessions and WS open so overlay does not flash back', () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
+
+    _resetRemoteLaunchForTests()
+    $connection.set(null)
+    $gatewayState.set('connecting')
+    setSessions([])
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    expect($remoteLaunchActive.get()).toBe(true)
+
+    onRemoteLaunchLiveSessions()
+    expect($remoteLaunchPicture.get()).toBeNull()
+    expect($remoteLaunchActive.get()).toBe(true)
+
+    $gatewayState.set('open')
+    expect($remoteLaunchActive.get()).toBe(false)
+  })
 })

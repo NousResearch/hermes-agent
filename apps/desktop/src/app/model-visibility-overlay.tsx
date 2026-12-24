@@ -2,8 +2,14 @@ import { useStore } from '@nanostores/react'
 
 import { ModelVisibilityDialog } from '@/components/model-visibility-dialog'
 import type { HermesGateway } from '@/hermes'
+import { modelSetupOwner } from '@/lib/model-options'
+import { resolveModelPickerOwner } from '@/lib/model-picker-owner'
 import { $modelVisibilityOpen, setModelVisibilityOpen } from '@/store/model-visibility'
-import { $activeSessionId, $gatewayState } from '@/store/session'
+import { startManualOnboarding } from '@/store/onboarding'
+import { $activeSessionId, $gatewayState, $selectedStoredSessionId } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $sessionTiles } from '@/store/session-states'
+import { isAuxiliaryWindow } from '@/store/windows'
 
 interface ModelVisibilityOverlayProps {
   gateway?: HermesGateway
@@ -26,11 +32,34 @@ export function ModelVisibilityOverlay({
     return null
   }
 
+  // "Add provider" must configure the gateway and profile of the chat the user
+  // is in, not whatever the Settings scope currently points at.
+  const openProviderSetup = () => {
+    // Auxiliary windows mount no onboarding overlay; they keep the Settings route.
+    if (isAuxiliaryWindow()) {
+      onOpenProviders()
+
+      return
+    }
+
+    const owner = resolveModelPickerOwner({
+      ambientConnectionId: ownerConnectionId,
+      ambientProfile: profile,
+      focusedStoredSessionId: $focusedStoredSessionId.get(),
+      selectedStoredSessionId: $selectedStoredSessionId.get(),
+      sessionTiles: $sessionTiles.get()
+    })
+
+    const target = modelSetupOwner(owner.connectionId, owner.profile, owner.route?.profile)
+
+    startManualOnboarding(undefined, owner.connectionId === undefined ? target.profile : target)
+  }
+
   return (
     <ModelVisibilityDialog
       gw={gateway}
       onOpenChange={setModelVisibilityOpen}
-      onOpenProviders={onOpenProviders}
+      onOpenProviders={openProviderSetup}
       open={open}
       ownerConnectionId={ownerConnectionId}
       profile={profile}

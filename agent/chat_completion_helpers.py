@@ -3029,6 +3029,10 @@ class _StreamingCall(StreamingWaitMonitor):
                     self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
 
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
+            # Some OpenAI-compatible relays emit ``data: null`` SSE keepalives.
+            # The SDK exposes those frames as None rather than a chunk object.
+            if chunk is None:
+                continue
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
             active = self._stream_attempt_is_active(stream_attempt_id)  # hold final receipts first: the next read can fail
             held_usage = self._refresh_held_receipt(stream_attempt_id, chunk, active=active, progress=is_progress)

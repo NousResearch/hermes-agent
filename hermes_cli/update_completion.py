@@ -469,7 +469,7 @@ def _complete_selected(request: dict) -> bool:
         record_stage("restart", "skipped")
         print("→ Fleet restart deferred (--no-gateway-restart).")
         if (request.get("windows_resume") or {}).get("resume_needed"):
-            print("  Hermes will still try to resume gateways paused for this update.")
+            print("  Windows gateway recovery can still resume paused gateways or start ones that were already stopped.")
             print("  Restart any remaining gateways separately.")
         else:
             print("  Restart gateways separately.")

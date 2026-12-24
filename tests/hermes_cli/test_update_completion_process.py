@@ -210,7 +210,7 @@ def transition(tmp_path):
         "sibling_snapshots": {"work": "work-before"},
         "plan": {"runtimes": [{"kind": "gateway", "profile": "work"}]},
         "receipt": {"update_id": "b" * 32, "outcome": "running", "steps": []},
-        "windows_resume": {"resume_needed": True, "profiles": {"work": [123]}},
+        "windows_resume": {"resume_needed": True, "profiles": {"work": 123}},
     }
     return root, git, old, new, request
 
@@ -280,6 +280,13 @@ def _run_cmd_update(monkeypatch, request, capsys):
     monkeypatch.setattr(main, "_install_hangup_protection", lambda **kw: None)
     monkeypatch.setattr(main, "_finalize_update_output", lambda state: None)
 
+    # A missing completion child hands recovery back to the parent. The profile is synthetic.
+    def resume(token):
+        assert token["profiles"] == {"work": 123}
+        token["resume_needed"] = False
+
+    monkeypatch.setattr(main, "_resume_windows_gateways_after_update", resume)
+
     def complete(args, gateway_mode):
         update_receipt.begin_update_receipt()
         request["receipt"] = update_receipt._current.get().data
@@ -324,12 +331,14 @@ def test_missing_child_result_is_an_owed_completion_and_releases_lock(transition
     lock.release()
 
 
-def test_completion_spawn_failure_after_commit_is_owed(transition, monkeypatch, capsys):
+@pytest.mark.parametrize("defer_restart", [False, True])
+def test_completion_spawn_failure_after_commit_is_owed(transition, monkeypatch, capsys, defer_restart):
     """Review P2: an OSError while starting the completion (temporary directory, request file,
     Popen) after the commit point is the same owed ``completion`` follow-up and exit 0."""
     import tempfile
 
     _root, _git, _old, _new, request = transition
+    request["no_gateway_restart"] = defer_restart
 
     def no_temporary_directory(*args, **kwargs):
         raise FileNotFoundError(2, "No usable temporary directory found")
@@ -340,6 +349,7 @@ def test_completion_spawn_failure_after_commit_is_owed(transition, monkeypatch, 
     assert receipt["outcome"] == "success"
     assert [row["step"] for row in receipt["followups"]] == ["completion"]
     assert "No usable temporary directory" in receipt["followups"][0]["reason"]
+    assert request["windows_resume"]["resume_needed"] is False
     assert (Path(request["home"]) / ".update_exit_code").read_text(encoding="utf-8-sig").strip() == "0"
 
 

@@ -10,11 +10,19 @@ from hermes_cli.subcommands.update import build_update_parser
 from tests.hermes_cli.test_update_completion_process import transition
 
 
-@pytest.mark.parametrize("paused", [True, False])
-def test_restart_deferral_crosses_real_completion_process(transition, capsys, paused):  # health: allow F811 -- pytest injects the imported transition fixture by name
+@pytest.mark.parametrize(("resume", "parked"), [
+    pytest.param({"resume_needed": True, "profiles": {"work": 123}}, False, id="paused"),
+    pytest.param({"resume_needed": True, "profiles": {"work": 123}}, True, id="parked"),
+    pytest.param({"resume_needed": True, "cold_start_if_installed": True}, False, id="cold"),
+    pytest.param({"resume_needed": False}, False, id="settled"),
+    pytest.param(None, False, id="none"),
+])
+def test_restart_deferral_crosses_real_completion_process(transition, capsys, resume, parked):  # health: allow F811 -- pytest injects the imported transition fixture by name
     root, _git, _old, _new, request = transition
-    if not paused:
-        request["windows_resume"] = None
+    request["windows_resume"] = resume
+    recovery = bool(resume and resume["resume_needed"])
+    if parked:
+        request["completion_message"] = "Local changes left in the stash."
     parser = argparse.ArgumentParser()
     build_update_parser(parser.add_subparsers(), cmd_update=lambda args: None)
     request["no_gateway_restart"] = parser.parse_args(["update", "--no-gateway-restart"]).no_gateway_restart
@@ -27,15 +35,19 @@ def test_restart_deferral_crosses_real_completion_process(transition, capsys, pa
 
     result = update_completion.run_completion(request)
 
-    assert result["exit_code"] == 0
-    assert result["receipt"]["outcome"] == "success"
+    assert result["exit_code"] == (1 if parked else 0)
+    if not parked:
+        assert result["receipt"]["outcome"] == "success"
     output = capsys.readouterr().out
     assert "Fleet restart deferred" in output
-    assert ("resume gateways paused for this update" in output) is paused
-    if paused:
+    assert ("Windows gateway recovery" in output) is recovery
+    if recovery:
+        assert "already stopped" in output
         assert result["windows_resume"]["resume_needed"] is False
-    events = [json.loads(line)["name"] for line in (root / "events.jsonl").read_text().splitlines()]
+    records = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+    events = [row["name"] for row in records]
     assert {"prepare", "build", "maintenance", "deferred"} <= set(events)
-    assert ("emergency_resume" in events) is paused
+    assert events.count("emergency_resume") == int(recovery)
+    assert {row["ok"] for row in records if row["name"] == "exit_marker"} == {not parked}
     assert "restart" not in events and "verify" not in events
     assert marker.read_text() == "pending"

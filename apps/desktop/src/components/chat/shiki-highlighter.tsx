@@ -47,6 +47,8 @@ export { SHIKI_THEME } from '@/components/chat/shiki-config'
  */
 interface HermesSyntaxHighlighterProps extends SyntaxHighlighterProps {
   defer?: boolean
+  /** The fence is an agent's reply in a chat, so a shell one can run in that chat's folder. */
+  inChatReply?: boolean
 }
 
 const MAX_HIGHLIGHT_CHARS = 150_000
@@ -223,7 +225,8 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   components: { Pre },
   language,
   code,
-  defer = false
+  defer = false,
+  inChatReply = false
 }) => {
   const { t } = useI18n()
   // Preserve the parser payload for both display and copy, including whitespace.
@@ -240,13 +243,15 @@ export const SyntaxHighlighter: FC<HermesSyntaxHighlighterProps> = ({
   }
 
   const plain = defer || exceedsHighlightBudget(content)
-  // A fence still streaming is not the command yet; a host without a terminal has nowhere to run it.
-  const runnable = !defer && Boolean(window.hermesDesktop?.terminal) && isRunnableShellFence(language, content)
+  // A fence still streaming is not the command yet; text outside a chat, or a host without a terminal,
+  // has nowhere to run it.
+  const runnable =
+    inChatReply && !defer && Boolean(window.hermesDesktop?.terminal) && isRunnableShellFence(language, content)
 
   return (
     <CodeCard data-streaming={defer ? 'true' : undefined}>
       <div className="absolute right-4 top-1.5 z-10 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/code:opacity-100 focus-within:opacity-100">
-        {runnable && <RunFenceButton className="h-5 rounded-md px-1" code={content} />}
+        {runnable && <RunFenceButton className="h-5 rounded-md px-1" code={copyableCodeText(content)} />}
         <CopyButton
           appearance="inline"
           className="h-5 gap-0 rounded-md px-1"

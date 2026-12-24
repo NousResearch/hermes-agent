@@ -1,6 +1,9 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import type { DesktopConnectionsRegistry } from '@/global'
 import { hostHas } from '@/lib/host-capabilities'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $activeConnectionId } from '@/store/connections'
 
 import { $terminalInjection, setTerminalTakeover } from '../store'
 
@@ -86,18 +89,39 @@ export function sendWhenPasteReady(
   const timer = window.setTimeout(finish, PASTE_MODE_WAIT_MS)
 }
 
-/** Open a new terminal tab where a new tab opens today (the machine picked in Sessions, the chat's
- *  folder) and run `command` there. Used by Run on a chat's shell code fence: a fresh tab, so the
- *  command never lands in a shell that is busy with something else. False when this host has no
- *  terminal. */
-export function runInNewTerminal(command: string): boolean {
+/** The chat a command came from: its folder, and the machine that owns it (none known: the one
+ *  picked in Sessions). */
+interface CommandChat {
+  connectionId?: null | string
+  cwd: string
+  profile?: null | string
+}
+
+/** Open a new terminal tab in `chat`'s folder on `chat`'s machine and run `command` there. Used by
+ *  Run on a chat's shell code fence: a fresh tab, so the command never lands in a shell that is busy
+ *  with something else. False when no shell on that machine is reachable from here. */
+export function runInNewTerminal(command: string, chat: CommandChat): boolean {
   const trimmed = command.trim()
 
   if (!trimmed || !window.hermesDesktop?.terminal) {
     return false
   }
 
-  const terminalId = createTerminal()
+  let gateway: TerminalGateway | undefined
+
+  if (chat.connectionId) {
+    gateway = machineGateway(chat.connectionId, chat.profile, $connectionsRegistry.get())
+
+    // The Webapp starts every new shell on the machine picked in Sessions, whatever the tab records.
+    const elsewhere =
+      !hostHas('remoteHostTerminals') && chat.connectionId !== ($activeConnectionId.get() ?? LOCAL_CONNECTION_ID)
+
+    if (!gateway || elsewhere) {
+      return false
+    }
+  }
+
+  const terminalId = createTerminal(chat.cwd, gateway)
 
   selectTerminal(terminalId)
   setTerminalTakeover(true)

@@ -86,7 +86,7 @@ it('Run on a chat shell fence opens its own tab, and a multi-line script reaches
   $terminals.set([{ auto: true, cwd: '', id: 'busy-tab', kind: 'user', title: 'vim' }])
   $activeTerminalId.set('busy-tab')
 
-  expect(runInNewTerminal('cd app\nnpm install\n')).toBe(true)
+  expect(runInNewTerminal('cd app\nnpm install\n', { cwd: '/work' })).toBe(true)
   const queued = $terminalInjection.get()
   // A new tab is in front and the command is queued for it, never for the tab that was busy.
   expect(queued?.terminalId).toBe($activeTerminalId.get())

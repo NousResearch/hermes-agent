@@ -486,7 +486,9 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
             authority.runner._evict_cached_agent(live.route)
             # The removed turn may hold the result an "unchanged" stub points at.
             from agent.conversation_compression import _reset_read_dedup_caches
-            _reset_read_dedup_caches(ref.session_id, session_id=ref.session_id)
+            from gateway.session_ancillary import physical_target
+            target = physical_target(authority, ref)
+            _reset_read_dedup_caches(target, session_id=target)
         if applied:
             live.event_stream.publish(ref.session_id, result, event_type='session.updated')
             from gateway.session_local_mcp import announce_tools_changed

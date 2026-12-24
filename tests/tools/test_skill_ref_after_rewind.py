@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.fixtures.storage_read import conversation, transcript_rows
+from tests.fixtures.storage_read import conversation, session_row, transcript_rows
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tools.skills_tool import _skill_view_with_bump
 from tools.skills_tool_dedup import reset_skill_view_dedup
@@ -111,6 +111,34 @@ def test_messaging_store(skill):
         assert "GUIDE TEXT" in _view("s").get("content", "")
     finally:
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_gateway_rewind_after_compression(skill, monkeypatch):
+    from gateway.session_controls import AuthorityConnection
+    from tests.gateway.test_local_resume_compression_child import _compressed
+
+    compressed = await _compressed(skill, monkeypatch)
+    authority, sid = compressed.warm, compressed.owner
+    authority.runner._evict_cached_agent = lambda *a, **kw: None
+    store = authority.persistence
+    child = store.bindings.receipt(sid).current_target
+    assert child != sid
+    seed_messages(store, child, *TURNS[2:])
+    target = next(m["id"] for m in transcript_rows(store, child) if m["content"] == "read guide")
+    row = session_row(store, sid)
+    owner = AuthorityConnection(authority, object(), {
+        "provider": "local", "user_id": "owner", "profile_id": "fixture", "instance_id": authority.instance_id,
+        "capabilities": ["session:create", "session:read", "session:submit", "session:control"]})
+    _viewed(child)
+    try:
+        reply = await owner.dispatch({"id": 1, "method": "session.mutate", "params": {
+            "session_id": sid, "request_id": "rewind", "expected_revision": row["runtime_revision"],
+            "expected_generation": row["runtime_generation"], "operation": "rewind", "payload": {"target_message_id": target}}})
+    finally:
+        await owner.close()
+    assert reply["result"]["rewound_count"] == 2
+    assert "GUIDE TEXT" in _view(child).get("content", "")
 
 
 @pytest.mark.asyncio

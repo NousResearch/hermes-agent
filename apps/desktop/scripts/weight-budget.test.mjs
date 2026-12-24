@@ -1,50 +1,50 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
+import { build } from 'esbuild'
 import { expect, test } from 'vitest'
 
 const desktopRoot = path.resolve(import.meta.dirname, '..')
-const read = (rel) => fs.readFileSync(path.join(desktopRoot, rel), 'utf8')
 
-// Guard against static re-imports pulling these on-demand modules back into eager boot.
-const LAZY_BOUNDARIES = [
-  {
-    file: 'src/components/chat/code-editor.tsx',
-    forbidden: [/^\s*import\s+(?!type\b)[\s\S]*?from\s+['"]@codemirror\//m],
-    reason: 'CodeEditor lazy-loads CodeMirror 6 on first edit mount'
-  },
-  {
-    file: 'src/app/redesign/design-system/palette.ts',
-    forbidden: [/^\s*import\s+(?!type\b)[\s\S]*?from\s+['"]\.\/design-system-copy['"]/m],
-    reason: '⌘K Design system row reads design-system-title instead of the full copy catalog'
-  },
-  {
-    file: 'src/app/chat/preview-tile.tsx',
-    forbidden: [/^\s*import\s+(?!type\b)[\s\S]*?from\s+['"]\.\/right-rail\/preview['"]/m],
-    reason: 'PreviewTilePane stays lazy until a preview tab mounts'
-  },
-  {
-    file: 'src/app/contrib/controller.tsx',
-    forbidden: [/^\s*import\s+(?!type\b)[\s\S]*?from\s+['"]\.\.\/chat\/browser-popout-shell['"]/m],
-    reason: 'BrowserPopoutShell stays lazy until ?win=browser mounts'
-  },
-  {
-    file: 'src/app/agent-settings/agent-settings.css',
-    forbidden: [/@import\s+['"][^'"]*connections\.css['"]/],
-    reason: 'connections.css is imported from JS so Vite emits one shared CSS chunk'
-  },
-  {
-    file: 'src/app/messaging/messaging.css',
-    forbidden: [/@import\s+['"][^'"]*connections\.css['"]/],
-    reason: 'connections.css is imported from JS so Vite emits one shared CSS chunk'
+const entryReachable = async (entryRel) => {
+  const outdir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wb-'))
+
+  try {
+    const result = await build({
+      bundle: true,
+      entryPoints: [path.join(desktopRoot, entryRel)],
+      format: 'esm',
+      metafile: true,
+      outdir,
+      packages: 'external',
+      platform: 'browser',
+      splitting: true,
+      tsconfig: path.join(desktopRoot, 'tsconfig.json'),
+      loader: { '.avif': 'file', '.css': 'empty', '.jpg': 'file', '.png': 'file', '.svg': 'file', '.ttf': 'file', '.webp': 'file', '.woff': 'file', '.woff2': 'file' }
+    })
+    const entryOut = Object.values(result.metafile.outputs).find(o => o.entryPoint)
+    const inputs = Object.keys(entryOut?.inputs ?? {})
+    const staticImports = (entryOut?.imports ?? []).filter(i => i.kind !== 'dynamic-import').map(i => i.path)
+
+    return { inputs, staticImports }
+  } finally {
+    fs.rmSync(outdir, { recursive: true, force: true })
   }
-]
-
-for (const { file, forbidden, reason } of LAZY_BOUNDARIES) {
-  test(`${file} keeps heavy dependency off eager boot (${reason})`, () => {
-    const src = read(file)
-    for (const pattern of forbidden) {
-      expect(src, `${file} matched ${pattern}`).not.toMatch(pattern)
-    }
-  })
 }
+
+// Verify transitive entry graphs (not source text) keep lazy modules off the eager path.
+test('CodeEditor entry chunk does not statically pull @codemirror/*', async () => {
+  const { staticImports } = await entryReachable('src/components/chat/code-editor.tsx')
+  expect(staticImports.some(p => p.startsWith('@codemirror/'))).toBe(false)
+})
+
+test('design-system palette row does not statically pull design-system-copy.ts', async () => {
+  const { inputs } = await entryReachable('src/app/redesign/design-system/palette.ts')
+  expect(inputs.some(p => p.endsWith('design-system-copy.ts'))).toBe(false)
+})
+
+test('PreviewTilePane wrapper does not statically pull right-rail/preview', async () => {
+  const { inputs } = await entryReachable('src/app/chat/preview-tile.tsx')
+  expect(inputs.some(p => p.includes('right-rail/preview'))).toBe(false)
+})

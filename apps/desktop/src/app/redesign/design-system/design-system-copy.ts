@@ -2,6 +2,7 @@ import { useI18n } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
+import { DESIGN_SYSTEM_TITLE } from './design-system-title'
 import type { GalleryGroup } from './registry/types'
 
 /** The design system page's chrome. What it documents (token names, values, the source comments, the
@@ -35,7 +36,7 @@ export interface DesignSystemCopy {
 }
 
 const en: DesignSystemCopy = {
-  title: 'Design system',
+  title: DESIGN_SYSTEM_TITLE.en,
   description:
     'The tokens and primitives the redesign is built from, drawn from the code that ships them. Figma sets the direction; this page, the tokens and DESIGN.md are the reference.',
   contents: 'Contents',
@@ -84,7 +85,7 @@ const en: DesignSystemCopy = {
 }
 
 const fr: DesignSystemCopy = {
-  title: 'Système de design',
+  title: DESIGN_SYSTEM_TITLE.fr,
   description:
     'Les jetons et primitives qui composent la refonte, tirés du code qui les livre. Figma donne la direction ; cette page, les jetons et DESIGN.md font référence.',
   contents: 'Sommaire',
@@ -133,7 +134,7 @@ const fr: DesignSystemCopy = {
 }
 
 const de: DesignSystemCopy = {
-  title: 'Designsystem',
+  title: DESIGN_SYSTEM_TITLE.de,
   description:
     'Die Tokens und Grundbausteine des Redesigns, direkt aus dem Code, der sie ausliefert. Figma gibt die Richtung vor; diese Seite, die Tokens und DESIGN.md sind die Referenz.',
   contents: 'Inhalt',
@@ -182,7 +183,7 @@ const de: DesignSystemCopy = {
 }
 
 const es: DesignSystemCopy = {
-  title: 'Sistema de diseño',
+  title: DESIGN_SYSTEM_TITLE.es,
   description:
     'Los tokens y primitivas con los que se construye el rediseño, tomados del código que los publica. Figma marca la dirección; esta página, los tokens y DESIGN.md son la referencia.',
   contents: 'Contenido',
@@ -231,7 +232,7 @@ const es: DesignSystemCopy = {
 }
 
 const ja: DesignSystemCopy = {
-  title: 'デザインシステム',
+  title: DESIGN_SYSTEM_TITLE.ja,
   description:
     'リデザインを構成するトークンとプリミティブを、それを出荷するコードから描画しています。Figma は方向性を示し、このページ・トークン・DESIGN.md が基準です。',
   contents: '目次',
@@ -279,7 +280,7 @@ const ja: DesignSystemCopy = {
 }
 
 const zh: DesignSystemCopy = {
-  title: '设计系统',
+  title: DESIGN_SYSTEM_TITLE.zh,
   description:
     '重新设计所用的令牌和基础组件，直接取自发布它们的代码。Figma 指明方向；本页、令牌和 DESIGN.md 是参考标准。',
   contents: '目录',
@@ -325,7 +326,7 @@ const zh: DesignSystemCopy = {
 }
 
 const zhHant: DesignSystemCopy = {
-  title: '設計系統',
+  title: DESIGN_SYSTEM_TITLE['zh-hant'],
   description:
     '重新設計所用的權杖與基礎元件，直接取自發佈它們的程式碼。Figma 指出方向；本頁、權杖與 DESIGN.md 是參考標準。',
   contents: '目錄',
@@ -371,7 +372,7 @@ const zhHant: DesignSystemCopy = {
 }
 
 const ru: DesignSystemCopy = {
-  title: 'Дизайн-система',
+  title: DESIGN_SYSTEM_TITLE.ru,
   description:
     'Токены и примитивы, из которых собран редизайн, взятые из кода, который их поставляет. Figma задаёт направление; эталон — эта страница, токены и DESIGN.md.',
   contents: 'Содержание',
@@ -419,7 +420,7 @@ const ru: DesignSystemCopy = {
 }
 
 const ar: DesignSystemCopy = {
-  title: 'نظام التصميم',
+  title: DESIGN_SYSTEM_TITLE.ar,
   description:
     'الرموز والعناصر الأساسية التي بُني منها التصميم الجديد، مأخوذة من الشيفرة التي تشحنها. يحدّد Figma الاتجاه؛ وهذه الصفحة والرموز وDESIGN.md هي المرجع.',
   contents: 'المحتويات',

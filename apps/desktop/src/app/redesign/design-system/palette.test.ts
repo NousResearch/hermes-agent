@@ -2,15 +2,12 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/contrib'
 import { registry } from '@/contrib/registry'
-import { BUNDLED_LOCALES } from '@/i18n'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $routeRequest } from '@/store/recovery-requests'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { $workspaceIsPage, appViewForPath, DESIGN_SYSTEM_ROUTE } from '../../routes'
 
-import { designSystemCopy } from './design-system-copy'
-import { DESIGN_SYSTEM_TITLE } from './design-system-title'
 import { installDesignSystemPaletteRow } from './palette'
 
 const row = () =>
@@ -55,11 +52,5 @@ describe('the ⌘K "Design system" row', () => {
     expect($routeRequest.get()?.path).toBe(DESIGN_SYSTEM_ROUTE)
     expect($workspaceIsPage.get()).toBe(true)
     expect(appViewForPath(DESIGN_SYSTEM_ROUTE)).toBe('design-system')
-  })
-
-  it('keeps DESIGN_SYSTEM_TITLE in sync with designSystemCopy across all bundled locales', () => {
-    for (const locale of BUNDLED_LOCALES) {
-      expect(DESIGN_SYSTEM_TITLE[locale], locale).toBe(designSystemCopy(locale).title)
-    }
   })
 })

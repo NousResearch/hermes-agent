@@ -175,6 +175,27 @@ class TestEnsureClosedCodeFences:
         assert ensure_closed_code_fences(t) == t
 
 
+    # ── longer fence runs (```` wraps content containing ```) ───────
+
+
+    def test_noop_balanced_four_backtick(self):
+        """A closed ```` fence is unchanged."""
+        t = "````\nblock\n````\ncontent"
+        assert ensure_closed_code_fences(t) == t
+
+
+    def test_noop_four_backtick_wrapping_triple(self):
+        """A ```` fence around ``` lines is unchanged."""
+        t = "````markdown\n```\ninner\n```\n````\nafter"
+        assert ensure_closed_code_fences(t) == t
+
+
+    def test_four_backtick_closed_then_orphan_inline_gets_closer(self):
+        """Orphan inline backtick after a closed ```` fence gets its closer."""
+        t = "````\ncode\n````\ntext `x"
+        assert ensure_closed_code_fences(t) == t + "`"
+
+
     def test_closes_unclosed_mid_message(self):
         """``` in the middle (not at end) still gets closed when odd."""
         t = "before\n```\nunclosed block\nmore text here"

@@ -10,12 +10,56 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import threading
 from typing import Any, Optional
 
 BRIDGED_ENV_MARKER_PREFIX = "HERMES_BRIDGED_"
 # Held for a whole bridging load (``gateway.platforms._shared.yaml_env_refresh``): its writes publish all-or-nothing.
+#
+# Lock order: a load may wait for plugin discovery while it holds this (it discovers plugins and imports their
+# adapters), so code that runs under the discovery lock must never wait here for a load. The two deadlocked
+# the gateway otherwise (#168172). Readers take it with :func:`acquire_unless_loading`.
 YAML_ENV_LOCK = threading.RLock()
+# ``(os.environ, bridged allow-all grant)`` as they were before the load in progress wrote anything; None
+# between loads. Set and cleared by ``yaml_env_transaction`` while it holds the lock.
+_pre_load_env: Optional[tuple[dict[str, str], Optional[str]]] = None
+# How long a reader waits for a load's result before it settles for the state before the load. An ordinary load
+# takes ~20 ms. Under the discovery lock a longer one is probably waiting for this very thread; elsewhere it is
+# importing adapters, and the reader's scope should get its edited lists.
+_WAIT_UNDER_DISCOVERY_S, _WAIT_S = 0.25, 5.0
+
+
+def set_pre_load_env(state: Optional[tuple[dict[str, str], Optional[str]]]) -> None:
+    global _pre_load_env
+    _pre_load_env = state
+
+
+def pre_load_env() -> Optional[tuple[dict[str, str], Optional[str]]]:
+    """The state from before another thread's load in progress, None without one."""
+    before = _pre_load_env
+    return None if before is None or YAML_ENV_LOCK._is_owned() else before  # ty: ignore[missing-attribute] -- RLock has it since 3.2
+
+
+def under_plugin_discovery() -> bool:
+    """True when this thread holds a plugin discovery lock, or is a plugin-load worker whose parent holds one
+    while it waits for the worker."""
+    plugins: Any = sys.modules.get("hermes_cli.plugins")
+    # Not imported, or another thread is still importing it: there is no manager yet, so no discovery to be under.
+    managers = getattr(plugins, "_plugin_managers_by_home", None)
+    return managers is not None and (plugins.in_plugin_load_worker() or any(
+        manager._discovery_lock._is_owned() for manager in list(managers.values())))
+
+
+def acquire_unless_loading() -> Optional[tuple[dict[str, str], Optional[str]]]:
+    """Take ``YAML_ENV_LOCK`` and return None, or, when another thread's load keeps it, return the state
+    from before that load without taking the lock. Every other hold is a few env reads or writes."""
+    wait = _WAIT_UNDER_DISCOVERY_S if under_plugin_discovery() else _WAIT_S
+    while not YAML_ENV_LOCK.acquire(timeout=wait):
+        before = _pre_load_env
+        if before is not None:
+            return before
+    return None
 
 
 def bridged_env_digest(value: Optional[str]) -> Optional[str]:
@@ -78,9 +122,17 @@ def follow_bridged_env(scope: dict) -> None:
     (``hermes_cli.secret_snapshot``)."""
     from gateway.config_loader import bridged_allow_all_users
 
-    with YAML_ENV_LOCK:  # a load in progress is published all-or-nothing: never read its partial writes
-        live = dict(os.environ)
-        grant = bridged_allow_all_users()
+    # A load in progress is published all-or-nothing: never read its partial writes. Never wait for it without a
+    # limit either: a caller may hold the discovery lock (a plugin host starting, a sweep's secret refresh).
+    before = acquire_unless_loading()
+    if before is not None:
+        live, grant = before
+    else:
+        try:
+            live = dict(os.environ)
+            grant = bridged_allow_all_users()
+        finally:
+            YAML_ENV_LOCK.release()
     # Revoke the grant BEFORE touching the lists: another thread of this body may read the mapping
     # mid-update, and "no list, grant still on" would admit any sender for that one lookup.
     if grant is None and "GATEWAY_ALLOW_ALL_USERS" not in live:

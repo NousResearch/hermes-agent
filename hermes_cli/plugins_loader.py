@@ -611,6 +611,7 @@ class PluginLoaderMixin:
                         return
                     self._load_plugin_scoped(_manifest)
 
+            _loader.runs_under = self._discovery_lock  # ty: ignore[missing-attribute] -- the PluginManager host owns it
             previous = platform_registry.snapshot_registration(platform_name, scope=scope)
             platform_registry.register_deferred(platform_name, _loader, scope=scope)
             # Lets the gateway config pass recognise an env-only setup (sms: TWILIO_*) without

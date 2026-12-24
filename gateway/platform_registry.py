@@ -364,8 +364,12 @@ class PlatformRegistry:
             self._prune_scope(scope)
             return True
 
-    def _resolve(self, name: str, scope: Optional[str] = None) -> None:
-        """Run the deferred loader for *name* if one is pending."""
+    def _resolve(self, name: str, scope: Optional[str] = None, *, held: Any = None) -> None:
+        """Run the deferred loader for *name* if one is pending.
+
+        A loader that ``runs_under`` a lock (its plugin manager's discovery lock) is in flight only while this
+        thread holds that lock (*held*): another holder may look the same platform up, and would wait for a
+        load that waits for it (#168172)."""
         loader: Optional[_Loader] = None
         is_loader = False
         with self._lock:
@@ -380,22 +384,28 @@ class PlatformRegistry:
                 if in_plugin_load_worker():
                     return  # on a deadline worker: never block on a sibling load the parent may hold the lock for; caller sees it unloaded
             if event is None and name not in entries:
-                loader = deferred.pop(name, None)
+                loader = deferred.get(name)
             if event is None and loader is None and name not in entries:
-                load_key = global_key
+                load_key, deferred = global_key, self._deferred
                 event = self._inflight.get(global_key)
                 if event is None:
-                    loader = self._deferred.pop(name, None)
-            if event is None and loader is not None:
+                    loader = deferred.get(name)
+            runs_under: Any = getattr(loader, "runs_under", None)
+            if event is None and loader is not None and runs_under in (None, held):
+                del deferred[name]
                 event = threading.Event()
                 self._inflight[load_key] = event
                 self._inflight_loaders[load_key] = loader
                 is_loader = True
-            if event is None:
+            if event is None and loader is None:
                 return
-            if not is_loader and load_key in self._loading.get():
+            if event is not None and not is_loader and load_key in self._loading.get():
                 logger.warning("Deferred platform '%s' recursively requested while loading", name)
                 return
+        if event is None:
+            with runs_under:
+                self._resolve(name, active_scope, held=runs_under)
+            return
         if not is_loader:
             event.wait()
             # Teardown may have restored an older deferred generation while cancelling the one

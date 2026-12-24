@@ -24,6 +24,7 @@ from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
+from gateway.bridged_env import acquire_unless_loading, set_pre_load_env, under_plugin_discovery
 
 logger = logging.getLogger(__name__)
 
@@ -228,6 +229,8 @@ def bridge_env_skipped() -> bool:
     multiplex still bridge, as on main, and so does the live allowlist reload of the launch profile's
     own config under its bound scope (``_LAUNCH_GATE_RELOAD``).
     """
+    if getattr(_YAML_ENV_LOAD, "unbridged", False):
+        return True
     if _LAUNCH_GATE_RELOAD.get():
         return _foreign_home_load()
     return profile_scoped() or _foreign_home_load()
@@ -323,13 +326,14 @@ def cancel_yaml_env_refresh() -> None:
 def abort_yaml_env_refresh() -> None:
     """Undo this load's bridged writes now: its caller caught a failure and continues on a fallback
     config, so neither the writes nor a retraction of missing settings may be published."""
+    load = getattr(_YAML_ENV_LOAD, "current", None)
+    if load is None:  # nothing bridged by this thread: do not wait for another thread's load
+        return
     with _YAML_ENV_LOCK:
-        load = getattr(_YAML_ENV_LOAD, "current", None)
-        if load is not None:
-            load.restore()
-            load.prior.clear()
-            load.undo.clear()
-            load.failed = True
+        load.restore()
+        load.prior.clear()
+        load.undo.clear()
+        load.failed = True
 
 
 @contextlib.contextmanager
@@ -338,18 +342,34 @@ def yaml_env_transaction():
 
     ``load_gateway_config`` holds it across typed construction and env overrides, so a load that fails
     after the YAML layer publishes nothing; the retraction itself happens at the YAML layer's end
-    (:func:`yaml_env_refresh`), before anything reads the env it cleans."""
+    (:func:`yaml_env_refresh`), before anything reads the env it cleans.
+
+    A load inside a plugin's ``register()`` runs under the discovery lock, which the load in progress may be
+    waiting for: it reads the config without bridging rather than wait for that load."""
     if bridge_env_skipped():
         yield
         return
-    with _YAML_ENV_LOCK:
+    if not under_plugin_discovery():
+        _YAML_ENV_LOCK.acquire()
+    elif acquire_unless_loading() is not None:
+        _YAML_ENV_LOAD.unbridged = True  # the load in progress publishes the same config.yaml
+        try:
+            yield
+        finally:
+            _YAML_ENV_LOAD.unbridged = False
+        return
+    try:
         if getattr(_YAML_ENV_LOAD, "current", None) is not None:
             yield  # A nested load participates in the outer load, never clears its partial writes.
             return
+        from gateway.config_loader import bridged_allow_all_users
+        before = dict(os.environ)  # can raise while another thread edits the env: nothing is set yet
+        pre_load = (before, bridged_allow_all_users())
         load = _YamlEnvLoad(before={
-            key[len(BRIDGED_ENV_MARKER_PREFIX):]: value for key, value in os.environ.items()
+            key[len(BRIDGED_ENV_MARKER_PREFIX):]: value for key, value in before.items()
             if key.startswith(BRIDGED_ENV_MARKER_PREFIX) and key != BRIDGED_ENV_MARKER_PREFIX})
         _YAML_ENV_LOAD.current = load
+        set_pre_load_env(pre_load)
         try:
             try:
                 yield
@@ -359,7 +379,10 @@ def yaml_env_transaction():
             if not load.committed:
                 load.retract_leftovers()
         finally:
+            set_pre_load_env(None)
             del _YAML_ENV_LOAD.current
+    finally:
+        _YAML_ENV_LOCK.release()
 
 
 @contextlib.contextmanager

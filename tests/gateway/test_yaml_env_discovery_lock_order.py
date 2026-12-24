@@ -1,0 +1,489 @@
+"""Plugin discovery and a gateway config load never wait for each other.
+
+``load_gateway_config`` holds ``YAML_ENV_LOCK`` for the whole load and discovers plugins inside it, so it can
+wait for the plugin discovery lock. Code that runs under the discovery lock (a plugin or memory provider that
+starts a plugin host, a sweep's secret refresh, a deferred adapter's import) reads the bridged env. When it
+waited for the load, the two deadlocked and took the gateway with them (#168172).
+
+Each deadlock test lines both threads up first: the load owns ``YAML_ENV_LOCK`` and the other thread owns the
+discovery lock before either asks for its second lock.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+_JOIN_SECONDS = 10.0
+_VARS = ("TELEGRAM_ALLOWED_USERS", "TELEGRAM_REQUIRE_MENTION", "GATEWAY_ALLOW_ALL_USERS", "GATEWAY_ALLOWED_USERS",
+         "VAULT_ONLY_KEY")
+
+_REGISTER_PLUGIN = (
+    "import sys\n\n"
+    "def register(ctx):\n"
+    "    sys.modules['_lock_order_gate'].on_register(ctx)\n"
+)
+_VAULT_PLUGIN = (
+    "from agent.secret_sources.base import SECRET_SOURCE_API_VERSION, FetchResult, SecretSource\n\n"
+    "class FixtureVault(SecretSource):\n"
+    "    name = 'fixturevault'\n"
+    "    label = 'Fixture vault'\n"
+    "    api_version = SECRET_SOURCE_API_VERSION\n"
+    "    shape = 'bulk'\n\n"
+    "    def fetch(self, cfg, home_path):\n"
+    "        return FetchResult(secrets={'VAULT_ONLY_KEY': 'from-plugin'})\n\n"
+    "def register(ctx):\n"
+    "    ctx.register_secret_source(FixtureVault())\n"
+)
+
+
+class _Gate(types.ModuleType):
+    """Where the two threads meet, reachable from plugin code as ``sys.modules['_lock_order_gate']``."""
+
+    def __init__(self):
+        super().__init__("_lock_order_gate")
+        self.yaml_held, self.discovery_held = threading.Event(), threading.Event()
+        self.on_register = lambda ctx: None
+
+    def under_discovery(self):
+        """Called with the discovery lock held: go on once the load owns ``YAML_ENV_LOCK``."""
+        self.discovery_held.set()
+        assert self.yaml_held.wait(_JOIN_SECONDS), "the config load never started"
+
+
+def _write_config(home, users="'111'"):
+    (home / "config.yaml").write_text(
+        f"telegram:\n  allow_from: [{users}]\n  require_mention: true\n"
+        # Longer than the join below: a load the deadline abandons must not pass for one that finished.
+        "plugins:\n  enabled: [fixture-plugin, fixture-vault]\n  load_timeout_seconds: 60\n"
+        "secrets:\n  fixturevault:\n    enabled: true\n",
+        encoding="utf-8")
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    gate = _Gate()
+    monkeypatch.setitem(sys.modules, "_lock_order_gate", gate)
+    return gate
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch, gate):
+    """A home with one plugin whose ``register()`` the test supplies and one plugin secret source."""
+    import agent.secret_sources.registry as sources
+    import gateway.platforms._shared as shared
+    from gateway import bridged_env, config_loader
+    from hermes_cli import env_loader
+
+    home = tmp_path / "default"
+    for name, body in (("fixture-plugin", _REGISTER_PLUGIN), ("fixture-vault", _VAULT_PLUGIN)):
+        plugin = home / "plugins" / name
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 0.1.0\n", encoding="utf-8")
+        (plugin / "__init__.py").write_text(body, encoding="utf-8")
+    _write_config(home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for var in _VARS:  # setenv first so teardown also removes what the loader bridges in
+        for name in (var, f"HERMES_BRIDGED_{var}"):
+            monkeypatch.setenv(name, "")
+            monkeypatch.delenv(name)
+    monkeypatch.setattr(config_loader, "_BRIDGED_ALLOW_ALL_USERS", False)
+    # A regression leaves its threads deadlocked: they must not keep the lock from the next test.
+    lock = threading.RLock()
+    monkeypatch.setattr(bridged_env, "YAML_ENV_LOCK", lock)
+    monkeypatch.setattr(shared, "_YAML_ENV_LOCK", lock)
+    sources._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+    yield home
+    sources._reset_registry_for_tests()
+    env_loader.reset_secret_source_cache()
+
+
+class _Threads:
+    """Named daemon threads (a regression deadlocks them: never block exit) and what each returned."""
+
+    def __init__(self):
+        self.results, self.threads = {}, []
+
+    def start(self, name, target):
+        def run():
+            try:
+                self.results[name] = target()
+            except BaseException as exc:
+                self.results[name] = exc
+        self.threads.append(threading.Thread(target=run, name=name, daemon=True))
+        self.threads[-1].start()
+
+    def join(self):
+        for thread in self.threads:
+            thread.join(_JOIN_SECONDS)
+        stuck = [t.name for t in self.threads if t.is_alive()]
+        assert not stuck, f"deadlocked: {stuck}"
+        failed = {name: r for name, r in self.results.items() if isinstance(r, BaseException)}
+        assert not failed
+        return self.results
+
+
+@pytest.fixture
+def threads():
+    from hermes_cli import plugins
+    threads = _Threads()
+    yield threads
+    if any(thread.is_alive() for thread in threads.threads):
+        # Deadlocked for good, with a manager's discovery lock: resetting that manager would hang the next test.
+        plugins._plugin_managers_by_home.clear()
+        plugins._plugin_manager = None
+
+
+@pytest.fixture
+def config_load(gate, threads, monkeypatch):
+    """Start a real ``load_gateway_config`` that owns ``YAML_ENV_LOCK`` and then waits for the other thread to
+    own the discovery lock, before it goes on to discover plugins or, ``at_adapters``, to import the deferred
+    adapters it needs."""
+    from gateway import config_loader
+    from gateway.config import load_gateway_config
+    from gateway.platform_registry import platform_registry
+
+    def start(at_adapters=False):
+        owner, name = (platform_registry, "configured_load") if at_adapters else (config_loader, "read_yaml_layers")
+        step = getattr(owner, name)
+
+        def gated(*args, **kwargs):
+            if threading.current_thread().name == "config load" and not gate.yaml_held.is_set():
+                gate.yaml_held.set()
+                assert gate.discovery_held.wait(_JOIN_SECONDS), "nothing took the discovery lock"
+            return step(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, gated)
+        threads.start("config load", load_gateway_config)
+
+    return start
+
+
+def _allowed(config):
+    from gateway.config import Platform
+    return config.platforms[Platform.TELEGRAM].extra.get("allow_from")
+
+
+def _start_host(home):
+    """What a plugin host's launcher does before it starts the child (``PluginHost._launcher``)."""
+    from tui_gateway.launch_profile_policy import launch_secret_scope
+    return launch_secret_scope(home)
+
+
+def _manager():
+    from hermes_cli.plugins import get_plugin_manager
+    return get_plugin_manager()
+
+
+def test_a_memory_provider_starting_a_host_does_not_wait_for_a_config_load(home, gate, threads, config_load):
+    """The incident: a turn builds its agent while a cron job loads the gateway config."""
+    from plugins.memory import _ProviderCollector
+    _manager().discover_and_load()  # boot
+
+    def register(_ctx):
+        gate.under_discovery()
+        _start_host(home)
+
+    threads.start("memory provider", lambda: _ProviderCollector("isolated-memory").collect(register))
+    config_load()
+    assert _allowed(threads.join()["config load"]) == ["111"]
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_a_plugin_starting_a_host_during_the_boot_sweep_does_not_wait_for_a_config_load(
+        home, gate, threads, config_load):
+    """Startup: the first sweep's plugin load worker starts a host while its parent holds the discovery lock."""
+    def on_register(_ctx):
+        gate.under_discovery()
+        _start_host(home)
+
+    gate.on_register = on_register
+    threads.start("boot sweep", lambda: _manager().discover_and_load())
+    config_load()
+    assert _allowed(threads.join()["config load"]) == ["111"]
+    plugin = _manager()._plugins["fixture-plugin"]
+    assert (plugin.enabled, plugin.error) == (True, None)
+
+
+@pytest.mark.parametrize("sweep", ["boot", "forced reload", "plugin install"])
+def test_a_sweeps_secret_refresh_does_not_wait_for_a_config_load(home, gate, threads, config_load, monkeypatch, sweep):
+    """A cron fire's discovery re-applies plugin secret sources and rebuilds the fire's secret scope. An install
+    holds the discovery lock around the whole forced sweep, so releasing it inside the sweep is not enough."""
+    from cron.scheduler import _fire_secret_scope
+    from hermes_cli.plugins import discover_plugins
+    from hermes_cli.plugins_activation import load_and_go_live
+    manager = _manager()
+    if sweep != "boot":
+        manager.discover_and_load()
+    refresh = manager._refresh_secret_sources_after_discovery
+
+    def gated_refresh():
+        gate.under_discovery()
+        refresh()
+
+    monkeypatch.setattr(manager, "_refresh_secret_sources_after_discovery", gated_refresh)
+    run = {"boot": discover_plugins, "forced reload": lambda: discover_plugins(force=True),
+           "plugin install": lambda: load_and_go_live("fixture-plugin")}[sweep]
+
+    def fire():
+        from agent.secret_scope import current_secret_scope
+        with _fire_secret_scope():
+            run()
+            return dict(current_secret_scope())
+
+    threads.start("cron fire", fire)
+    config_load()
+    results = threads.join()
+    assert _allowed(results["config load"]) == ["111"]
+    assert results["cron fire"]["VAULT_ONLY_KEY"] == "from-plugin"
+
+
+def test_a_deferred_adapter_starting_a_host_does_not_wait_for_the_config_load_that_wants_it(
+        home, gate, threads, config_load):
+    """The load waits for another thread's import of a platform it configures. That thread holds the discovery
+    lock, and its adapter reads the bridged env."""
+    from gateway.platform_registry import platform_registry
+    manager = _manager()
+    manager.discover_and_load()
+    name = "telegram"
+    scope = manager.scope_key
+    entry, loader = platform_registry.snapshot_registration(name, scope=scope)
+    assert entry is None and loader is not None, "telegram is expected to be deferred at boot"
+
+    def gated_loader():
+        with manager._discovery_lock:
+            gate.under_discovery()
+            _start_host(home)
+            loader()
+
+    platform_registry.register_deferred(name, gated_loader, scope=scope)
+    config_load(at_adapters=True)
+    assert gate.yaml_held.wait(_JOIN_SECONDS)
+    threads.start("adapter import", lambda: platform_registry.get(name))
+    results = threads.join()
+    assert results["adapter import"].name == name
+    assert _allowed(results["config load"]) == ["111"]
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_a_config_load_inside_register_does_not_wait_for_another_load(home, gate, threads, config_load):
+    """A provider that loads the gateway config itself gets the same settings and leaves the env to the load in
+    progress."""
+    from gateway.config import load_gateway_config
+    from plugins.memory import _ProviderCollector
+    _manager().discover_and_load()
+    seen = {}
+
+    def register(_ctx):
+        gate.under_discovery()
+        seen["config"] = load_gateway_config()
+        seen["bridged"] = "TELEGRAM_ALLOWED_USERS" in os.environ
+
+    threads.start("memory provider", lambda: _ProviderCollector("isolated-memory").collect(register))
+    config_load()
+    assert _allowed(threads.join()["config load"]) == ["111"]
+    assert _allowed(seen["config"]) == ["111"]
+    assert seen["bridged"] is False
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_a_config_load_inside_register_does_not_wait_for_an_adapter_another_load_wants(
+        home, gate, threads, config_load):
+    """The other load is past discovery and needs a deferred adapter, whose import needs the discovery lock."""
+    from gateway.config import load_gateway_config
+    from gateway.platform_registry import platform_registry
+    from plugins.memory import _ProviderCollector
+    _manager().discover_and_load()
+    seen = {}
+
+    def register(_ctx):
+        gate.under_discovery()
+        deadline = time.monotonic() + 1  # let the other load announce its import, if it does so without the lock
+        while not platform_registry._inflight and time.monotonic() < deadline:
+            time.sleep(0.01)
+        seen["config"] = load_gateway_config()
+
+    config_load(at_adapters=True)
+    assert gate.yaml_held.wait(_JOIN_SECONDS)
+    threads.start("memory provider", lambda: _ProviderCollector("isolated-memory").collect(register))
+    assert _allowed(threads.join()["config load"]) == ["111"]
+    assert _allowed(seen["config"]) == ["111"]
+    assert platform_registry.get("telegram").name == "telegram"
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_a_config_load_inside_register_bridges_when_no_other_load_runs(home):
+    from gateway.config import load_gateway_config
+    from plugins.memory import _ProviderCollector
+    _manager().discover_and_load()
+    _ProviderCollector("isolated-memory").collect(lambda _ctx: load_gateway_config())
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def _follow_during_a_load(threads, monkeypatch, *, hold, under=contextlib.nullcontext()):
+    """``follow_bridged_env`` from another thread, which holds *under*, while a load has written one of its two
+    bridged values; the load goes on after *hold* seconds. Returns the reader's (allowed users, require mention)."""
+    from gateway import config_loader
+    from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, follow_bridged_env
+    from gateway.config import load_gateway_config
+    from gateway.platforms._shared import yaml_env_setter
+    bridge = config_loader.apply_plugin_yaml_hooks
+    half_written, scope = threading.Event(), {}
+    for name in ("TELEGRAM_ALLOWED_USERS", "TELEGRAM_REQUIRE_MENTION"):
+        for key in (name, BRIDGED_ENV_MARKER_PREFIX + name):
+            scope[key] = os.environ[key]
+
+    def gated_bridge(*args, **kwargs):
+        yaml_env_setter()("TELEGRAM_ALLOWED_USERS", ["222"])
+        half_written.set()
+        threading.Event().wait(hold)  # health: allow HX013 -- the delay IS the behaviour under test (a slow load)
+        return bridge(*args, **kwargs)
+
+    monkeypatch.setattr(config_loader, "apply_plugin_yaml_hooks", gated_bridge)
+    threads.start("config load", load_gateway_config)
+    assert half_written.wait(_JOIN_SECONDS)
+
+    def read():
+        with under:
+            follow_bridged_env(scope)
+
+    threads.start("reader", read)
+    threads.join()
+    return scope["TELEGRAM_ALLOWED_USERS"], scope["TELEGRAM_REQUIRE_MENTION"]
+
+
+@pytest.fixture
+def edited(home):
+    """The lists are bridged, then config.yaml changes both."""
+    from gateway.config import load_gateway_config
+    load_gateway_config()
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+    config = home / "config.yaml"
+    text = config.read_text(encoding="utf-8").replace("'111'", "'222'").replace(
+        "require_mention: true", "require_mention: false")
+    config.write_text(text, encoding="utf-8")
+
+
+def test_a_reader_under_discovery_never_sees_half_of_a_load(edited, threads, monkeypatch):
+    seen = _follow_during_a_load(threads, monkeypatch, hold=1.5, under=_manager()._discovery_lock)
+    assert seen in {("111", "true"), ("222", "false")}
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "222"
+
+
+def test_any_other_reader_waits_out_a_slow_load(edited, threads, monkeypatch):
+    """A user removed from config.yaml is gone from the next scope."""
+    assert _follow_during_a_load(threads, monkeypatch, hold=1.0) == ("222", "false")
+
+
+def test_a_scope_built_during_a_load_that_fails_does_not_keep_its_allow_all_grant(edited, home, threads, monkeypatch):
+    from gateway import config
+    with (home / "config.yaml").open("a", encoding="utf-8") as f:
+        f.write("allow_all_users: true\n")
+    granted = threading.Event()
+
+    def fail_later(_config):
+        assert os.environ["GATEWAY_ALLOW_ALL_USERS"] == "true"
+        granted.set()
+        threading.Event().wait(1.5)  # health: allow HX013 -- the delay IS the behaviour under test (a slow load)
+        raise ZeroDivisionError
+
+    def load():
+        with contextlib.suppress(ZeroDivisionError):
+            config.load_gateway_config()
+
+    def read():
+        with _manager()._discovery_lock:
+            return _start_host(home)
+
+    monkeypatch.setattr(config, "_validate_gateway_config", fail_later)
+    threads.start("config load", load)
+    assert granted.wait(_JOIN_SECONDS)
+    threads.start("reader", read)
+    scope = threads.join()["reader"]
+    assert "GATEWAY_ALLOW_ALL_USERS" not in scope and "GATEWAY_ALLOW_ALL_USERS" not in os.environ
+    assert scope["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_a_failed_load_leaves_no_trace_for_later_readers(edited, monkeypatch):
+    from gateway import bridged_env, config
+    monkeypatch.setattr(config, "_validate_gateway_config", lambda _config: 1 / 0)
+    with contextlib.suppress(ZeroDivisionError):
+        config.load_gateway_config()
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+    assert getattr(bridged_env, "_pre_load_env", None) is None  # or readers would go on using it
+
+
+def test_a_load_that_cannot_start_leaves_no_trace_on_its_thread(home, monkeypatch):
+    """Its thread's next load would pass for a nested one and publish nothing for readers to fall back on."""
+    from gateway import config_loader
+    from gateway.config import load_gateway_config
+    from gateway.platforms import _shared
+    with monkeypatch.context() as patch, contextlib.suppress(ZeroDivisionError):
+        patch.setattr(config_loader, "bridged_allow_all_users", lambda: 1 / 0)
+        load_gateway_config()
+    assert getattr(_shared._YAML_ENV_LOAD, "current", None) is None
+    load_gateway_config()
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_a_reader_works_while_the_plugins_module_is_still_being_imported(home, monkeypatch):
+    """Another thread's first import has put the module in ``sys.modules`` but has not defined its managers yet."""
+    from gateway.config import load_gateway_config
+    from tui_gateway.launch_profile_policy import launch_secret_scope
+    load_gateway_config()
+    monkeypatch.setitem(sys.modules, "hermes_cli.plugins", types.ModuleType("hermes_cli.plugins"))
+    assert launch_secret_scope(home)["TELEGRAM_ALLOWED_USERS"] == "111"
+
+
+def test_a_broken_config_read_inside_register_does_not_wait_for_another_load(home, gate, threads, config_load):
+    """The nested read fails and aborts its refresh; it has none of its own, so it must not wait to abort it."""
+    from gateway.config import load_gateway_config
+    from plugins.memory import _ProviderCollector
+    _manager().discover_and_load()
+    load_gateway_config()
+
+    def register(_ctx):
+        gate.under_discovery()
+        (home / "config.yaml").write_text("telegram: [unclosed\n", encoding="utf-8")
+        load_gateway_config()
+
+    threads.start("memory provider", lambda: _ProviderCollector("isolated-memory").collect(register))
+    config_load()
+    threads.join()
+    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"  # a broken file retracts nothing
+
+
+def test_a_child_env_never_carries_an_allow_all_grant_from_a_load_in_progress(home, threads, monkeypatch):
+    from gateway import config
+    from gateway.config_loader import drop_bridged_env
+    config.load_gateway_config()
+    with (home / "config.yaml").open("a", encoding="utf-8") as f:
+        f.write("allow_all_users: true\n")
+    granted, done = threading.Event(), threading.Event()
+
+    def fail_later(_config):
+        granted.set()
+        done.wait(_JOIN_SECONDS)
+        raise ZeroDivisionError
+
+    def load():
+        with contextlib.suppress(ZeroDivisionError):
+            config.load_gateway_config()
+
+    monkeypatch.setattr(config, "_validate_gateway_config", fail_later)
+    threads.start("config load", load)
+    assert granted.wait(_JOIN_SECONDS)
+    try:
+        assert os.environ["GATEWAY_ALLOW_ALL_USERS"] == "true"
+        child = drop_bridged_env(dict(os.environ))
+    finally:
+        done.set()
+    threads.join()
+    assert "GATEWAY_ALLOW_ALL_USERS" not in child

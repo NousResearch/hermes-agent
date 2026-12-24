@@ -1,11 +1,13 @@
 """Compression's reads and writes of the session store outside the compaction commit, for
 ``agent.conversation_compression``: the durable cooldown snapshot and its rollback, the rotated-parent and
-deliberate-end checks, the orphaned-parent reopen, the active watermark and transcript reads, each through the store's
-interface handle when it has one. ``conversation_compression`` imports every name it calls.
+deliberate-end checks, the orphaned-parent reopen, the active watermark and transcript reads, a child session's
+source label, each through the store's interface handle when it has one. ``conversation_compression`` imports
+every name it calls.
 """
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import logging
@@ -447,3 +449,22 @@ def _parent_deliberately_ended(session_db: Any, session_id: str, store: Any = No
         return ended_at is not None and not is_automatic_end_reason(end_reason)
     except Exception:  # health: allow BLE001 -- the guard fails open: an unreadable row never blocks compression
         return False
+
+
+def _compression_child_source(agent: Any, parent_session_id: str) -> str:
+    """The parent row's persisted source: a compression child is the same conversation, so a ``--source tool``,
+    ``oneshot`` or inherited ``kanban`` label must not degrade to the bare ``agent.platform`` (#112550)."""
+    from agent.agent_init_session import agent_interface
+    store = agent_interface(agent)
+    source = None
+    with contextlib.suppress(Exception):
+        if store is not None:
+            record = store.sessions.get(parent_session_id)
+            source = record.source if record is not None else None
+        else:
+            parent = agent._session_db.get_session(parent_session_id)
+            source = parent.get("source") if parent else None
+    if source:
+        return source
+    from agent.session_source import session_source_for
+    return session_source_for(getattr(agent, "platform", None))

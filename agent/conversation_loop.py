@@ -22,6 +22,7 @@ from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
+from agent.native_memory_refresh import restore_native_memory_baseline
 from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_builder import RUNTIME_ENVIRONMENT_END, RUNTIME_ENVIRONMENT_HEADING
 from agent.prompt_refresh import rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch
@@ -879,18 +880,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # Continuing session — reuse the exact system prompt from the
         # previous turn so the Anthropic cache prefix matches.
         agent._cached_system_prompt = stored_prompt
-        # A fresh agent loaded current MEMORY.md / USER.md before this older
-        # prompt was restored. Rebase freshness tracking on what the restored
-        # prompt and replayable sidecars actually delivered, so changes made
-        # while Hermes was closed ride this turn without mutating the prefix.
-        _restore_memory_baseline = getattr(
-            getattr(agent, "_memory_store", None), "restore_delivery_baseline", None
-        )
-        if callable(_restore_memory_baseline):
-            try:
-                _restore_memory_baseline(stored_prompt, conversation_history)
-            except Exception as exc:
-                logger.warning("Native memory restore reconciliation failed: %s", exc)
+        restore_native_memory_baseline(agent, stored_prompt, conversation_history)
         # The reused bytes may describe the surface this conversation STARTED on; correct that
         # at the tail of the request instead of rebuilding the prompt in front of it (#104414).
         announced_switch = stage_surface_switch_note(agent, stored_prompt, conversation_history)
@@ -1641,6 +1631,8 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     user_input = s.user_message
     if isinstance(user_input, str) and s._spoken_reply_note:
         user_input = f"{user_input}\n\n{s._spoken_reply_note}"
+    elif isinstance(user_input, list) and (note := getattr(agent, "_native_memory_note", "")):
+        user_input = [*user_input, {"type": "text", "text": note}]  # image turns keep memory in the sidecar
     codex_result = agent._run_codex_app_server_turn(
         user_message=user_input, original_user_message=s.original_user_message,
         messages=s.messages, effective_task_id=s.effective_task_id,

@@ -22,9 +22,12 @@ from agent.iteration_budget import IterationBudget
 from agent.wire_projection import project_tool_calls
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
+from agent.native_memory_refresh import (
+    _without_superseded_memory_note, consume_native_memory_freshness_context, rebase_native_memory_freshness,
+)
 from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
-    stamp_message_uid,
+    stamp_message_uid, wire_content,
 )
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
@@ -159,7 +162,7 @@ def substitute_api_content(api_msg: dict[str, Any]) -> Optional[str]:
     prompt-cache prefix byte-stable). Returns the popped sidecar, or ``None``."""
     sidecar = api_msg.pop("api_content", None)
     if isinstance(sidecar, str) and sidecar and api_msg.get("role") in ("user", "assistant"):
-        api_msg["content"] = sidecar
+        api_msg["content"] = wire_content(api_msg.get("content"), sidecar)
     return sidecar
 
 
@@ -258,20 +261,6 @@ def _stamp_typed_ask_once(agent: Any, turn_user_msg: dict) -> None:
     persisted, _ = durable_user_row_content(agent, turn_user_msg, content, None)
     if (view := user_originated_turn_view({**turn_user_msg, "content": persisted})) is not None:
         stamp_typed_ask(turn_user_msg, _memory_query_text(_strip_stale_todo_snapshot(view.get("content"))))
-
-
-def consume_native_memory_freshness_context(agent: Any) -> str:
-    """Read changed native memory for this turn without rebuilding the system prompt."""
-    store = getattr(agent, "_memory_store", None)
-    consume = getattr(store, "consume_freshness_context", None)
-    if not callable(consume):
-        return ""
-    try:
-        note = consume()
-        return note if isinstance(note, str) else ""
-    except Exception as exc:
-        logger.warning("Native memory freshness check failed: %s", exc)
-        return ""
 
 
 def append_notes_to_multimodal_content(content: Any, notes: Optional[str]) -> bool:
@@ -1186,24 +1175,28 @@ def _merge_gateway_notes(
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
     ephemeral system prompt stays byte-stable: the spoken-turn note, changed native memory, the gateway's staged notes, plugin go-live notices no
-    tool result carried, then the surface-switch correction. Multimodal (list) content can't take the
-    string sidecar — append a durable text part instead."""
+    tool result carried, then the surface-switch correction. Multimodal (list) content takes them as a
+    durable text part, except changed memory: a whole file must not become editable user text, so
+    ``_stamp_multimodal_memory`` puts it in the sidecar."""
     forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
-    _turn_notes = "\n\n".join(
-        part for part in (spoken_note, consume_native_memory_freshness_context(agent),
-                          consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
-                          consume_surface_switch_note(agent), consume_skills_index_note(agent),
-                          consume_cron_session_notes(agent, turn_start_session_id)) if part
-    )
-    if not _turn_notes:
-        return plugin_user_context
+    memory_note = agent._native_memory_note = consume_native_memory_freshness_context(agent)
+    agent._native_memory_note_superseded = False
     _gw_turn_content = (
         messages[current_turn_user_idx].get("content")
         if 0 <= current_turn_user_idx < len(messages)
         and isinstance(messages[current_turn_user_idx], dict)
         else None
     )
-    if isinstance(_gw_turn_content, list):
+    _multimodal = isinstance(_gw_turn_content, list)
+    _turn_notes = "\n\n".join(
+        part for part in (spoken_note, "" if _multimodal else memory_note,
+                          consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
+                          consume_surface_switch_note(agent), consume_skills_index_note(agent),
+                          consume_cron_session_notes(agent, turn_start_session_id)) if part
+    )
+    if not _turn_notes:
+        return plugin_user_context
+    if _multimodal:
         _stamp_typed_ask_once(agent, messages[current_turn_user_idx])
         append_notes_to_multimodal_content(_gw_turn_content, _turn_notes)
         return plugin_user_context
@@ -1344,6 +1337,7 @@ def _stamp_turn_user_row(
     if isinstance(messages[idx].get("content"), list):
         _append_multimodal_context(agent, messages[idx], ext_prefetch_cache, plugin_user_context,
                                    preflight_compressed=preflight_compressed)
+        _stamp_multimodal_memory(agent, messages[idx])
     elif getattr(agent, "api_mode", None) != "codex_app_server":
         _stamp_api_content_sidecar(agent, messages, idx, ext_prefetch_cache, plugin_user_context,
                                    preflight_compressed=preflight_compressed)
@@ -1398,6 +1392,37 @@ def _stamp_api_content_sidecar(
                 _db.set_latest_user_api_content(agent.session_id, durable_content, _api_content)
         except Exception:
             logger.warning("api_content backfill failed for session=%s", agent.session_id or "none", exc_info=True)
+
+
+def _stamp_multimodal_memory(agent: Any, turn_user_msg: dict[str, Any]) -> None:
+    """Changed memory on a multimodal turn: the sidecar is the parts' text projection plus the note
+    (``wire_content`` puts the parts back). Runs after ``_append_multimodal_context``, whose row rewrite
+    clears the sidecar. Same ``_row_id``-under-lock backfill as the string sidecar."""
+    note = getattr(agent, "_native_memory_note", "")
+    if not note:
+        return
+    from agent.session_persistence import _persist_lock, durable_user_row_content
+    from session_rules.turns import _durable_content
+
+    content = turn_user_msg["content"]
+    shown = _durable_content(content) or ""
+    sidecar = turn_user_msg["api_content"] = f"{shown}\n{note}"
+    with _persist_lock(agent):
+        _row_id, _db = turn_user_msg.get("_row_id"), _turn_session_db(agent)
+        if _db is None or not isinstance(_row_id, int):
+            return
+        from agent.agent_init_session import agent_interface
+        _store = agent_interface(agent)
+        _db = _store.messages if _store is not None else _db
+        clean, _ = durable_user_row_content(agent, turn_user_msg, content, None)
+        try:
+            # The row holds its writer's shape: a flush's projection (of the persist override, if any) or the
+            # parts a compaction inserted. The store writes only where the content matches.
+            if not any(_db.set_message_api_content(agent.session_id, _row_id, stored, sidecar)
+                       for stored in (shown, _durable_content(clean), content)):
+                logger.warning("multimodal memory backfill matched no row for session=%s", agent.session_id or "none")
+        except Exception:
+            logger.warning("multimodal memory backfill failed for session=%s", agent.session_id or "none", exc_info=True)
 
 
 def _append_multimodal_context(
@@ -1729,6 +1754,7 @@ def build_turn_context(
     # seen during restore, or retained it across a rotation that reset the flush history.
     stage_turn_reply_surface(agent, active_system_prompt, messages)
     stage_skills_index_note(agent, active_system_prompt, messages)
+    rebase_native_memory_freshness(agent, active_system_prompt, messages)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(
@@ -1840,6 +1866,7 @@ def build_api_messages(
     from agent.conversation_loop import _clone_message_for_send
     from agent.replay_cleanup import canonicalize_replay_history
 
+    plugin_user_context = _without_superseded_memory_note(agent, plugin_user_context)
     has_current = isinstance(current_turn_user_idx, int) and 0 <= current_turn_user_idx < len(messages)
     current_turn_message = messages[current_turn_user_idx] if has_current else None
     overlay = None if has_current else _request_context_row(agent, messages, plugin_user_context or ext_prefetch_cache)
@@ -1887,7 +1914,7 @@ def build_api_messages(
             if isinstance(_api_content, str) and _api_content:
                 # Reuse the prologue's stamp so sidecar and wire cannot drift
                 # and every pass this turn sends identical bytes.
-                api_msg["content"] = _api_content
+                api_msg["content"] = wire_content(api_msg.get("content"), _api_content)
             else:
                 # Callers that bypass the prologue stamping: compose live.
                 _composed = compose_user_api_content(
@@ -1906,7 +1933,7 @@ def build_api_messages(
             # Historical row: replay the exact bytes sent live so the prompt-cache
             # prefix stays byte-stable. User rows carry the injection sidecar; user
             # and assistant rows may carry a sanitize-divergence sidecar.
-            api_msg["content"] = _api_content
+            api_msg["content"] = wire_content(api_msg.get("content"), _api_content)
 
         # Replay stored reasoning on every carrier the active route reads (and strip the
         # rest): message_sanitization.reasoning_replay_route owns the decision.

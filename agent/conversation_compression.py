@@ -53,6 +53,7 @@ from agent.manual_compression_feedback import CompressionOutcome, compression_ab
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.native_memory_refresh import correct_kept_memory_refreshes, settle_memory_note
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
@@ -61,7 +62,8 @@ from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_history_predates_commit, held_watermark
 from agent.conversation_compression_store import (
     UNREAD_ROWS_BLOCK, RetainedTail, _adopted_head,
-    _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
+    _active_watermark, _capture_authoritative_cooldown_under_lease, _compression_child_source,
+    _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
 )
 
@@ -3089,25 +3091,6 @@ def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: An
              else agent._session_db.set_session_title_source)(agent.session_id, _src)
 
 
-def _compression_child_source(agent: Any, parent_session_id: str) -> str:
-    """The parent row's persisted source: a compression child is the same conversation, so a ``--source tool``,
-    ``oneshot`` or inherited ``kanban`` label must not degrade to the bare ``agent.platform`` (#112550)."""
-    from agent.agent_init_session import agent_interface
-    store = agent_interface(agent)
-    source = None
-    with contextlib.suppress(Exception):
-        if store is not None:
-            record = store.sessions.get(parent_session_id)
-            source = record.source if record is not None else None
-        else:
-            parent = agent._session_db.get_session(parent_session_id)
-            source = parent.get("source") if parent else None
-    if source:
-        return source
-    from agent.session_source import session_source_for
-    return session_source_for(getattr(agent, "platform", None))
-
-
 def _publish_rotated_compaction(
     agent: Any, messages: list, compressed: list, *, new_system_prompt: str, lease: _CompressionLease,
     old_session_id: str, compressed_user_turn_outcome: str,
@@ -4052,6 +4035,7 @@ def compress_context(
             return messages, _existing_system_prompt(agent, system_message)
         request_state = RequestState(agent)
         new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message, request_state.tool_refresh)
+        memory_in_prompt = correct_kept_memory_refreshes(agent, new_system_prompt, compressed)
         commit = _commit_compaction(
             agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,
             tail_tagged_ids=tail_tagged_ids, compressed_user_turn_outcome=compressed_user_turn_outcome,
@@ -4063,6 +4047,7 @@ def compress_context(
             # todo fold / user-anchor rows above keep their own class and are not carried.
             carried_messages=reinserted_reply,
         )
+        settle_memory_note(agent, memory_in_prompt, commit.rolled_back)
         new_system_prompt = request_state.settle(commit.rolled_back, new_system_prompt, system_message)
         compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status

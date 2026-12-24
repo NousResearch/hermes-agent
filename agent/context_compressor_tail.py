@@ -3,6 +3,7 @@ the Skill Safety Rule the compaction handoff carries whenever its transcript hol
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -126,6 +127,16 @@ SKILL_SAFETY_RULE = (
     "reload it with skill_view(name='...') before acting on anything that depends on it. After reloading, ignore any "
     "remaining `[SKILL_PRUNED]` markers for that same skill; they are historical artifacts of earlier compactions."
 )
+
+
+def _serialized_length_for_budget(value: Any) -> int:
+    """Return a stable char-length for non-content replay/metadata fields."""
+    if isinstance(value, str) or value is None:
+        return len(value or "")
+    try:
+        return len(json.dumps(value, ensure_ascii=False, sort_keys=True, default=str))
+    except (TypeError, ValueError):
+        return len(str(value))
 
 
 def native_anthropic_tail_prices(compressor: Any):

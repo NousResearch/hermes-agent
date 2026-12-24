@@ -1377,6 +1377,18 @@ def _durable_content(content: Any) -> Any:
     return "\n".join(txt) if txt else None
 
 
+def wire_content(content: Any, sidecar: str) -> Any:
+    """What the provider receives for a user/assistant row whose ``api_content`` is ``sidecar``. A sidecar is text,
+    so a row still holding its parts keeps them and takes only the text the sidecar adds after their projection."""
+    if not isinstance(content, list):
+        return sidecar
+    shown = _durable_content(content) or ""
+    if sidecar.startswith(shown + "\n"):
+        return [*content, {"type": "text", "text": sidecar[len(shown) + 1:]}]
+    # The parts were rewritten after the send (a clean persist override): the sent text wins, media stays.
+    return [{"type": "text", "text": sidecar}, *(p for p in content if not _is_text_part(p))]
+
+
 def _image_marker(part: dict) -> str:
     """``[screenshot]`` at the image's position; a caller-chosen ``detail`` rides along so a replay
     (``agent.image_replay``) rebuilds the part the live turn sent."""

@@ -600,7 +600,7 @@ def _remember_duration(part: dict[str, Any], seconds: Optional[float]) -> None:
 _BUILT_VIDEOS: OrderedDict[str, tuple[str, ...]] = OrderedDict()
 
 
-def _frames_digest(parts: Iterable[Any]) -> str:
+def frames_digest(parts: Iterable[Any]) -> str:
     """Digest of the run of image parts opening *parts* ("" when there is none)."""
     digest = hashlib.sha256()
     count = 0
@@ -614,7 +614,7 @@ def _frames_digest(parts: Iterable[Any]) -> str:
 
 
 def remember_video_frames(path: str | Path, frames: Iterable[Any]) -> None:
-    key = _frames_digest(frames)
+    key = frames_digest(frames)
     _BUILT_VIDEOS[key] = tuple(dict.fromkeys((*_BUILT_VIDEOS.pop(key, ()), str(path))))[-_CACHE_SIZE:]
     while len(_BUILT_VIDEOS) > _CACHE_SIZE:
         _BUILT_VIDEOS.popitem(last=False)
@@ -622,7 +622,7 @@ def remember_video_frames(path: str | Path, frames: Iterable[Any]) -> None:
 
 def frames_came_from(path: str, parts: Iterable[Any]) -> bool:
     """Whether the frames opening *parts* were sampled here from *path* (or a hard link to it)."""
-    built = _BUILT_VIDEOS.get(_frames_digest(parts), ())
+    built = _BUILT_VIDEOS.get(frames_digest(parts), ())
     if path in built:
         return True
     for known in built:
@@ -714,6 +714,7 @@ __all__ = [
     "decide_media_input_mode",
     "frame_sampling_runs",
     "frames_came_from",
+    "frames_digest",
     "known_audio_part_seconds",
     "lookup_supports_audio",
     "lookup_supports_video",

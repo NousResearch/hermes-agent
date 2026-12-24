@@ -6,44 +6,44 @@ the one shape every route accepts. For each request to a route that lists ``vide
 fallback or a refusal needs nothing undone. GPT-6.3 Astra is not such a route: it reads video through its
 ``video_read`` tool (``agent.transports.video_read``).
 
+What a clip was first sent as on a route (these exact bytes, or frames) is kept for the conversation, so later
+requests repeat the same history and the provider's prompt cache holds. It changes once at most: when a new
+clip needs the room and earlier ones hold over a quarter of it, those go back to frames together.
+
 Request bodies are capped (Nous Portal: 10 MB), so a clip over its share, or not an MP4, is re-encoded once to
-fit. A clip that cannot fit at a watchable bitrate stays as frames, and so does an older clip once newer ones
-have used up the request's share.
+fit. A clip that cannot fit at a watchable bitrate stays as frames.
 """
 
 from __future__ import annotations
 
 import base64
+import contextlib
+import itertools
+import json
 import logging
+import re
 import subprocess
 import tempfile
-import threading
-from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from utils import base_url_host_matches
 
 logger = logging.getLogger(__name__)
 
-# Raw video bytes one request may carry: base64 adds a third, and text, tools and images need the rest.
-_REQUEST_VIDEO_BYTES = 10 * 1024 * 1024
-_NOUS_REQUEST_VIDEO_BYTES = 5 * 1024 * 1024  # the Portal answers 413 past a 10 MB body
+# (video bytes one request may carry, whole request body) with room left for tools and the chat to grow.
+_LIMITS = (10 * 1024 * 1024, 18_000_000)
+_NOUS_LIMITS = (5 * 1024 * 1024, 9_500_000)  # the Portal answers 413 past a 10 MB body
 _AUDIO_KBPS = 48
 _MIN_VIDEO_KBPS = 60  # below this the picture is worse than the sampled frames
 _MAX_VIDEO_KBPS = 2500
 _ENCODE_TIMEOUT = 180.0
-# HTTP statuses a route answers when it will not take the video part (or a body this large).
-_REFUSAL_STATUSES = frozenset({400, 404, 413, 415, 422})
-
-# (path, mtime_ns, size, cap) -> MP4 bytes, or None when the clip cannot fit; bounded by total bytes.
-_ENCODED: OrderedDict[tuple, Optional[bytes]] = OrderedDict()
-_ENCODED_MAX_BYTES = 48 * 1024 * 1024
-_ENCODED_LOCK = threading.Lock()
+# A 400/422 has many causes; it is about the video only when it talks about the message's parts.
+_ABOUT_MEDIA_RE = re.compile(r"video|content.?(?:part|type|block)|modalit|multimodal|media", re.IGNORECASE)
 
 
-def _route_key(agent: Any) -> tuple[str, str]:
-    return (str(getattr(agent, "provider", "") or "").strip(), str(getattr(agent, "model", "") or "").strip())
+def _route_key(agent: Any) -> tuple[str, str, str]:
+    return tuple(str(getattr(agent, a, "") or "").strip() for a in ("provider", "model", "base_url"))  # ty: ignore[invalid-return-type]
 
 
 def route_takes_video(agent: Any, cfg: Any) -> bool:
@@ -52,46 +52,91 @@ def route_takes_video(agent: Any, cfg: Any) -> bool:
 
     if getattr(agent, "api_mode", "") != "chat_completions" or _route_key(agent) in (getattr(agent, "_video_refused_by", None) or ()):
         return False
-    provider, model = _route_key(agent)
+    provider, model, _ = _route_key(agent)
     return lookup_supports_video(provider, model, cfg, requested_provider=getattr(agent, "requested_provider", "") or "") is True
 
 
-def attach_native_videos(agent: Any, api_messages: list, cfg: Any) -> list:
-    """*api_messages* with video groups replaced by the file itself, newest message first until the
-    request's share is spent. Input never mutated; returned unchanged on any other route."""
+class _Group(NamedTuple):
+    message: int
+    part: int
+    path: str
+    key: str  # path + the frames themselves: one clip, whatever position it moves to
+    frames_size: int
+
+
+def _video_groups(messages: list) -> list[_Group]:
+    from agent.media_input import frames_digest
     from agent.transports.video_read import _real_group_path
 
-    agent._native_video_sent = False
+    found = []
+    for i, msg in enumerate(messages):
+        content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "user" else None
+        for j in range(len(content)) if isinstance(content, list) else ():
+            if path := _real_group_path(content, j):
+                rest = itertools.takewhile(lambda p: isinstance(p, dict) and p.get("type") != "text", content[j + 1:])
+                size = len(json.dumps(list(rest), default=str))
+                found.append(_Group(i, j, path, f"{path}|{frames_digest(content[j + 1:])}", size))
+    return found
+
+
+def attach_native_videos(agent: Any, api_messages: list, cfg: Any) -> list:
+    """*api_messages* with video groups replaced by the file itself, as first decided for each clip on this
+    route. Input never mutated; returned unchanged on any other route."""
     if not route_takes_video(agent, cfg):
         return api_messages
-    # By host, not provider name: the Portal is also reached as a custom endpoint.
-    nous = base_url_host_matches(str(getattr(agent, "base_url", "") or ""), "nousresearch.com")
-    left = _NOUS_REQUEST_VIDEO_BYTES if nous else _REQUEST_VIDEO_BYTES
+    if not isinstance(getattr(agent, "_videos_sent", None), dict):
+        agent._videos_sent = {}
+    groups = _video_groups(api_messages)
+    held = agent._videos_sent.get(_route_key(agent), {})
+    sent: dict[str, Optional[bytes]] = {g.key: held[g.key] for g in groups if g.key in held}
+    agent._videos_sent[_route_key(agent)] = sent
+    if any(g.key not in sent for g in groups):
+        # By host, not provider name: the Portal is also reached as a custom endpoint.
+        nous = base_url_host_matches(_route_key(agent)[2], "nousresearch.com")
+        _place_new(groups, sent, len(json.dumps(api_messages, default=str)), _NOUS_LIMITS if nous else _LIMITS)
     out = list(api_messages)
-    for i in range(len(out) - 1, -1, -1):
-        content = out[i].get("content") if isinstance(out[i], dict) and out[i].get("role") == "user" else None
-        if not isinstance(content, list):
-            continue
-        groups = {j: path for j in range(len(content)) if (path := _real_group_path(content, j))}
-        files: dict[int, bytes] = {}
-        for n, j in enumerate(groups):
-            data = _mp4_within(groups[j], left // (len(groups) - n))
-            if data:
-                files[j] = data
-                left -= len(data)
-        if files:
-            out[i] = {**out[i], "content": _swap(content, groups, files)}
-            agent._native_video_sent = True
+    for i in {g.message for g in groups if sent[g.key]}:
+        files = {g.part: g for g in groups if g.message == i and sent[g.key]}
+        out[i] = {**out[i], "content": _swap(out[i]["content"], files, sent)}
+        agent._native_video_sent = True
     return out
 
 
-def _swap(content: list, groups: dict[int, str], files: dict[int, bytes]) -> list:
+def _place_new(groups: list[_Group], sent: dict[str, Optional[bytes]], body: int, limits: tuple[int, int]) -> None:
+    """Decide what each clip not yet in *sent* goes out as, newest first. *body* is the request's size with
+    every group as frames."""
+    new = list({g.key: g for g in reversed(groups) if g.key not in sent}.values())
+
+    def room() -> int:
+        files = [(len(data), g.frames_size) for g in groups if (data := sent.get(g.key))]
+        swapped = body + sum(size * 4 // 3 - frames for size, frames in files) - sum(g.frames_size for g in groups if g.key not in sent)
+        return max(0, min(limits[0] - sum(size for size, _ in files), (limits[1] - swapped) * 3 // 4))
+
+    earlier = sum(len(data or b"") for data in sent.values())
+    if earlier * 4 > limits[0] and sum(_size_wanted(g.path) for g in new) > room():
+        sent.update(dict.fromkeys(sent))  # the newest clips matter most: earlier ones that crowd them make way, once
+    for n, g in enumerate(new):
+        sent[g.key] = _mp4_within(g.path, room() // (len(new) - n))
+
+
+def _size_wanted(path: str) -> float:
+    """Bytes the clip takes at full quality: untouched, or re-encoded at the best bitrate."""
+    from agent.media_input import _probe
+
+    encoded = (_probe(Path(path)).duration or float("inf")) * (_MAX_VIDEO_KBPS + _AUDIO_KBPS) * 125
+    with contextlib.suppress(OSError):
+        if path.lower().endswith(".mp4"):
+            return min(encoded, Path(path).stat().st_size)
+    return encoded
+
+
+def _swap(content: list, files: dict[int, _Group], sent: dict[str, Optional[bytes]]) -> list:
     parts: list = []
     skipping = False
     for j, part in enumerate(content):
         if j in files:
-            url = "data:video/mp4;base64," + base64.b64encode(files[j]).decode("ascii")
-            parts += [{"type": "text", "text": f"[Video file with its soundtrack: {groups[j]}]"}, {"type": "video_url", "video_url": {"url": url}}]
+            url = "data:video/mp4;base64," + base64.b64encode(sent[files[j].key] or b"").decode("ascii")
+            parts += [{"type": "text", "text": f"[Video file with its soundtrack: {files[j].path}]"}, {"type": "video_url", "video_url": {"url": url}}]
             skipping = True
         elif isinstance(part, dict) and part.get("type") == "text":
             skipping = False
@@ -109,27 +154,15 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
     p = Path(path)
     try:
         _check_readable(p)
-        stat = p.stat()
-        key = (str(p), stat.st_mtime_ns, stat.st_size, cap)
-        with _ENCODED_LOCK:
-            if key in _ENCODED:
-                _ENCODED.move_to_end(key)
-                return _ENCODED[key]
         probe = _probe(p)
         if not probe.has_video:
-            data = None
-        elif p.suffix.lower() == ".mp4" and stat.st_size <= cap:
-            data = p.read_bytes()
-        else:
-            data = _shrink(p, cap, probe.duration, probe.has_audio)
+            return None
+        if p.suffix.lower() == ".mp4" and p.stat().st_size <= cap:
+            return p.read_bytes()
+        return _shrink(p, cap, probe.duration, probe.has_audio)
     except (MediaUnavailable, OSError, subprocess.SubprocessError) as exc:
         logger.info("video kept as frames: %s", type(exc).__name__)
         return None
-    with _ENCODED_LOCK:
-        _ENCODED[key] = data
-        while len(_ENCODED) > 1 and sum(len(v or b"") for v in _ENCODED.values()) > _ENCODED_MAX_BYTES:
-            _ENCODED.popitem(last=False)
-    return data
 
 
 def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Optional[bytes]:
@@ -159,13 +192,26 @@ def _shrink(p: Path, cap: int, duration: Optional[float], has_audio: bool) -> Op
 
 
 def recover_video_refused(agent: Any, api_error: Any) -> bool:
-    """The route refused a request that carried a video file: send this model frames for the rest of the
-    session and retry. Fires at most once per route, since the next request carries no video file."""
-    if getattr(agent, "_native_video_sent", False) is not True or getattr(api_error, "status_code", None) not in _REFUSAL_STATUSES:
+    """The route refused a request because of the video file it carried: retry with frames. Too large (413)
+    retires only the clips sent so far; a route that takes no video at all is remembered for the session."""
+    status = getattr(api_error, "status_code", None)
+    if getattr(agent, "_native_video_sent", False) is not True:
         return False
-    agent._video_refused_by = {*(getattr(agent, "_video_refused_by", None) or ()), _route_key(agent)}
+    if status == 413:
+        sent = agent._videos_sent[_route_key(agent)]
+        sent.update(dict.fromkeys(sent))
+    elif status in (404, 415) or (status in (400, 422) and _ABOUT_MEDIA_RE.search(str(api_error))):
+        agent._video_refused_by = {*(getattr(agent, "_video_refused_by", None) or ()), _route_key(agent)}
+    else:
+        return False
     agent._native_video_sent = False
     return True
 
 
-__all__ = ["attach_native_videos", "recover_video_refused", "route_takes_video"]
+def inherit_videos(fork: Any, parent: Any) -> None:
+    """A fork replaying *parent*'s history sends the same clips the same way (same prompt-cache prefix)."""
+    fork._videos_sent = {route: dict(sent) for route, sent in (getattr(parent, "_videos_sent", None) or {}).items()}
+    fork._video_refused_by = set(getattr(parent, "_video_refused_by", None) or ())
+
+
+__all__ = ["attach_native_videos", "inherit_videos", "recover_video_refused", "route_takes_video"]

@@ -1817,7 +1817,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       handleSkinCommand,
       handoffSession,
       openMemoryGraph,
-      refreshSessions,
       ambientRequestGateway,
       resumeStoredSession,
       selectedStoredSessionIdRef,

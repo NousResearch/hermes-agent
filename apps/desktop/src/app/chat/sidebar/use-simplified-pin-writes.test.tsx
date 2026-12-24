@@ -438,7 +438,9 @@ it('patches a loaded sidebar row in place on pin/unpin without reloading the ful
   expect($sessions.get()[1]).toBe(sibling)
 
   // Stays pinned after the 10 s write-guard window expires without a sessions.changed reload.
-  act(() => vi.advanceTimersByTime(10_000))
+  await act(async () => {
+    vi.advanceTimersByTime(10_000)
+  })
   expect($sessions.get()[0]?.pinned).toBe(true)
   expect($simplifiedPinnedRows.get().size).toBe(1)
 

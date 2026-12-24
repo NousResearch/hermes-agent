@@ -298,9 +298,18 @@ _UNSAFE_DATA_ARG_MARKERS = ("`", "$(", "<(", ">(", "\\!")
 # character so relative paths (`.`, `./x`) stay paths.
 _DOT_COMMAND_ARGUMENT = re.compile(r"^\.[A-Za-z]")
 # A data sink piped into a shell/interpreter can feed matched lines to execution; never mask it.
+# Interpreters are reached through absolute paths (`| /bin/sh`, `| /usr/bin/env sh`) and transparent
+# wrappers (`| timeout 5 bash`, `| sudo -u root sh`), so both are peeled before the interpreter name.
 _PIPE_TO_INTERPRETER = re.compile(
-    r"\|\s*&?\s*(?:sudo\s+)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
+    r"\|\s*&?\s*"
+    r"(?:(?:/\S*/)?(?:sudo|doas|env|command|exec|nohup|setsid|nice|ionice|stdbuf|timeout)"
+    r"(?:\s+(?:--?[\w-]+(?:=\S+)?|[A-Za-z_][A-Za-z_0-9]*=\S+|"
+    r"[A-Za-z_][A-Za-z_0-9.-]*|\d+(?:\.\d+)?[smhd]?))*\s+)*"
+    r"(?:/\S*/)?(?:sh|bash|dash|ksh|zsh|xargs|eval|source)\b"
 )
+# psql arguments are SQL data, but COPY ... TO/FROM PROGRAM runs a shell command on the server.
+# An argument carrying that shape must never be masked away.
+_PSQL_PROGRAM_ARGUMENT = re.compile(r"\bCOPY\b[\s\S]*\b(?:TO|FROM)\s+PROGRAM\b", re.IGNORECASE)
 
 # How long one referenced-script read may take. A read the reader process cannot complete (it times
 # out, crashes or does not start) refuses the command, whether the command runs the file or only
@@ -773,6 +782,12 @@ def _mask_data_sink_arguments(text: str) -> str:
             index = _command_token_index(segment)
             if index is not None and Path(segment[index]).name in _DATA_SINK_EXECUTABLES:
                 arguments = segment[index + 1 :]
+                if Path(segment[index]).name == "psql" and any(
+                    _PSQL_PROGRAM_ARGUMENT.search(argument) for argument in arguments
+                ):
+                    # COPY ... TO/FROM PROGRAM hands text to the server's shell: never treat as data.
+                    rebuilt.extend(segment)
+                    continue
                 if not any(
                     _DOT_COMMAND_ARGUMENT.match(argument)
                     or any(marker in argument for marker in _UNSAFE_DATA_ARG_MARKERS)
@@ -1725,16 +1740,26 @@ def contains_gateway_lifecycle_command_or_referenced_script(
     return scan_gateway_lifecycle(command, cwd=cwd, read_remote_script=read_remote_script)[0]
 
 
-def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None) -> None:
-    """Raise ``GatewayLifecycleBlocked`` if *prompt* or *script* contains a gateway-lifecycle
-    command. The script is read from disk and concatenated with the prompt so a command cannot slip
-    through by being split across the two. Callers let the ``ValueError``-shaped exception
-    propagate."""
-    combined = prompt or ""
-    python_script = False
+def check_gateway_lifecycle(
+    prompt: Optional[str],
+    script: Optional[str] = None,
+    monitor_script: Optional[str] = None,
+    *,
+    interpreter: Optional[str] = None,
+) -> None:
+    """Raise ``GatewayLifecycleBlocked`` if *prompt*, *script* or *monitor_script* contains a
+    gateway-lifecycle command. Every script is read from disk and concatenated with the prompt so a
+    command cannot slip through by being split across fields. A job with a caller-chosen
+    *interpreter* never takes the ``.py`` fast path: a file merely named ``python3`` can be a shell
+    wrapper, and then the shell reference walk is what catches helpers the .py body sources.
+    Callers let the ``ValueError``-shaped exception propagate."""
+    combined = str(prompt) if prompt is not None else ""
+    scripts = [s for s in (script, monitor_script) if s]
+    resolved_scripts: list[Optional[Path]] = []
     refusal: Optional[str] = None
-    if script:
-        resolved_script = _resolve_script_path(script)
+    for candidate in scripts:
+        resolved_script = _resolve_script_path(candidate)
+        resolved_scripts.append(resolved_script)
         # Attribute the refusal correctly: not a lifecycle command, but a cloud path never opened.
         if resolved_script is not None and _on_cloud_path(resolved_script):
             raise GatewayLifecycleBlocked(
@@ -1750,11 +1775,17 @@ def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None)
                 "being read. Move the script to a local, non-cloud path "
                 "(e.g. ~/.hermes/scripts/) and recreate the job."
             )
-        python_script = resolved_script is not None and resolved_script.suffix == ".py"
-        script_text, refusal = _read_script_for_scanning(script)
+        script_text, script_refusal = _read_script_for_scanning(candidate)
+        if script_refusal and not refusal:
+            refusal = script_refusal
         if script_text:
             combined = f"{combined}\n{script_text}"
 
+    python_script = (
+        bool(scripts)
+        and not interpreter
+        and all(r is not None and r.suffix == ".py" for r in resolved_scripts)
+    )
     if refusal:
         unsafe = True
     elif python_script:
@@ -1772,7 +1803,8 @@ def check_gateway_lifecycle(prompt: Optional[str], script: Optional[str] = None)
             unsafe = _lifecycle_command_scan_with_data_exemption(combined)
     else:
         unsafe, refusal = scan_gateway_lifecycle(
-            combined, cwd=_resolve_script_directory(script) if script else None
+            combined,
+            cwd=_resolve_script_directory(scripts[0]) if scripts else None,
         )
     if unsafe and refusal:
         raise GatewayLifecycleBlocked(

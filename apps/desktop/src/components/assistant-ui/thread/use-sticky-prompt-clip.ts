@@ -195,7 +195,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   // Whether anything changed since the last measure. `reconcile` measures before
   // paint and clears it, so the queued frame cannot re-measure the same commit.
   let stale = true
-  let reconcileFrame = 0
+  let needsReconcile = false
 
   /** Read every box this frame clips, converting screen pixels to CSS lengths. */
   const readClipPlan = (viewportRect: DOMRect): ClipPlan => {
@@ -261,62 +261,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
   }
 
-  // Read then write, before paint, in the same frame as the transcript's other
-  // box readers: the mask this writes can never force a second layout there.
-  const unsubscribeFrame = subscribeScrollFrame(viewport, {
-    read: geometry => {
-      if (stale) {
-        pending = readClipPlan(geometry.rect)
-      }
-    },
-    write: () => {
-      const measured = pending
-      pending = null
-      stale = false
-
-      if (measured) {
-        writeClipPlan(measured)
-      }
-    }
-  })
-
-  const measure = () => {
-    stale = false
-    pending = null
-    writeClipPlan(readClipPlan(viewport.getBoundingClientRect()))
-  }
-
-  const schedule = () => {
-    stale = true
-    requestScrollFrame(viewport)
-  }
-
-  const sizes = new ResizeObserver(schedule)
-
-  const intersections = new IntersectionObserver(
-    entries => {
-      for (const entry of entries) {
-        const group = entry.target as HTMLElement
-
-        if (entry.isIntersecting) {
-          visible.add(group)
-          sizes.observe(group)
-        } else {
-          visible.delete(group)
-          sizes.unobserve(group)
-        }
-      }
-
-      schedule()
-    },
-    { root: viewport }
-  )
-
-  const reconcile = () => {
-    cancelAnimationFrame(reconcileFrame)
-    reconcileFrame = 0
+  const syncGroups = (viewportRect: DOMRect) => {
     const groups = new Set(content.querySelectorAll<HTMLElement>(GROUP))
-    const viewportRect = viewport.getBoundingClientRect()
 
     for (const group of observed) {
       if (!groups.has(group)) {
@@ -345,15 +291,75 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
         sizes.unobserve(group)
       }
     }
+  }
 
+  // Read then write, before paint, in the same frame as the transcript's other
+  // box readers: the mask this writes can never force a second layout there.
+  const unsubscribeFrame = subscribeScrollFrame(viewport, {
+    read: geometry => {
+      if (needsReconcile) {
+        needsReconcile = false
+        syncGroups(geometry.rect)
+        stale = true
+      }
+
+      if (stale) {
+        pending = readClipPlan(geometry.rect)
+      }
+    },
+    write: () => {
+      const measured = pending
+      pending = null
+      stale = false
+
+      if (measured) {
+        writeClipPlan(measured)
+      }
+    }
+  })
+
+  const measure = () => {
+    stale = false
+    pending = null
+    writeClipPlan(readClipPlan(viewport.getBoundingClientRect()))
+  }
+
+  const schedule = () => {
+    stale = true
+    requestScrollFrame(viewport)
+  }
+
+  const reconcile = () => {
+    needsReconcile = false
+    syncGroups(viewport.getBoundingClientRect())
     measure()
   }
 
   const scheduleReconcile = () => {
-    if (!reconcileFrame) {
-      reconcileFrame = requestAnimationFrame(reconcile)
-    }
+    needsReconcile = true
+    requestScrollFrame(viewport)
   }
+
+  const sizes = new ResizeObserver(schedule)
+
+  const intersections = new IntersectionObserver(
+    entries => {
+      for (const entry of entries) {
+        const group = entry.target as HTMLElement
+
+        if (entry.isIntersecting) {
+          visible.add(group)
+          sizes.observe(group)
+        } else {
+          visible.delete(group)
+          sizes.unobserve(group)
+        }
+      }
+
+      schedule()
+    },
+    { root: viewport }
+  )
 
   sizes.observe(viewport)
   sizes.observe(content)
@@ -366,7 +372,6 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     viewport.removeEventListener('scroll', schedule)
     unsubscribeZoom?.()
     unsubscribeFrame()
-    cancelAnimationFrame(reconcileFrame)
 
     for (const element of clipped) {
       element.style.removeProperty(CLIP)

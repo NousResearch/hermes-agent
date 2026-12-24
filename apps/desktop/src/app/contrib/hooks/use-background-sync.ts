@@ -1066,6 +1066,8 @@ export function rehydrateLiveSessionStatuses(
     const storedSessionId = session.session_key?.trim()
     const needsInput = session.status === 'waiting'
     const working = session.status === 'working' || needsInput
+    // A queued turn shows no spinner yet, but it has not finished either.
+    const unfinished = working || session.status === 'starting'
 
     if (!runtimeSessionId || !storedSessionId || !ownsSnapshot(runtimeSessionId, storedSessionId)) {
       continue
@@ -1078,7 +1080,7 @@ export function rehydrateLiveSessionStatuses(
     const prevStoredId = previouslyLive?.get(runtimeSessionId)
     noteLiveSessionSource(storedSessionId, session.source, profileKey)
 
-    if (working) {
+    if (unfinished) {
       workingStoredIds.add(storedSessionId)
     }
 
@@ -1107,7 +1109,7 @@ export function rehydrateLiveSessionStatuses(
 
     seen.set(runtimeSessionId, storedSessionId)
 
-    if (working || session.status === 'starting') {
+    if (unfinished) {
       // A poll that still lists the turn is an event: reset the silence
       // clock so a quiet tool call is not checked early. 'starting' is the
       // agent build for a turn the backend accepted (a cold local model); it

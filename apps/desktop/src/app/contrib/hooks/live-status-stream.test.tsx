@@ -533,10 +533,14 @@ it.each(['submitted', 'polled'])(
   }
 )
 
-it('asks the profile that owns a submitted turn, not the active one', async () => {
+it.each([
+  { next: 'working', row: 'working' },
+  { next: 'idle', row: 'unread' }
+] as const)('keeps asking the profile that owns a queued turn until it is $next', async ({ next, row }) => {
   const { cache, check } = setup('work')
+  let status: 'idle' | 'starting' | 'working' = 'starting'
   const lists = vi.fn(async (_connectionId: unknown, profile: unknown, method: unknown) => ({
-    sessions: profile === 'work' && method === 'session.active_list' ? [{ id, session_key: id, status: 'working' }] : []
+    sessions: profile === 'work' && method === 'session.active_list' ? [{ id, session_key: id, status }] : []
   }))
   testOverrides.requestGatewayForAgent = lists
   act(() => {
@@ -551,8 +555,11 @@ it('asks the profile that owns a submitted turn, not the active one', async () =
   act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
 
   await mountBackgroundSync(cache, { activeConnectionId: 'local', focused: foreground })
-  check('own profile answered', 'working')
+  check('still queued', 'idle')
   expect(lists).toHaveBeenCalledWith('local', 'work', 'session.active_list', {})
+  status = next
+  await pollAgain()
+  check('own profile answered', row)
 })
 
 it.each([

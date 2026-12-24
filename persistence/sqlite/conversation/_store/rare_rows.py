@@ -8,7 +8,7 @@ Partial indexes would be the plain answer, but ``CREATE INDEX`` holds the write 
 
 This side table lists those rows as ``(session_id, kind, id)``. Two triggers keep it current for every writer, and
 :func:`backfill_rare_rows` walks existing history newest first in short steps on the housekeeping tick: the scan
-holds no lock, only the ids found are written. The entry with the empty session id holds the first row id the walk
+holds no lock, only the ids found are written. The entry with the empty session id holds the first rowid the walk
 has covered. A read takes the listed rows and looks at the chat's uncovered rows itself (:func:`rare_ids_sql`), so
 it is complete at any point. Entries only say where to look: a reader repeats its own predicate on the row, so an
 entry whose row changed or went away is harmless.
@@ -46,7 +46,7 @@ _CREATE_SQL = (
     "(session_id TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (session_id, kind, id)) WITHOUT ROWID",
     _trigger_sql("messages_rare_rows_insert", "INSERT"),
     _trigger_sql("messages_rare_rows_update", "UPDATE OF session_id, role, tool_name, absorbed_message_uids"),
-    f"INSERT INTO {RARE_ROWS_TABLE}(session_id, kind, id) SELECT '', '', (SELECT COALESCE(MAX(id) + 1, 0) FROM messages) "
+    f"INSERT INTO {RARE_ROWS_TABLE}(session_id, kind, id) SELECT '', '', (SELECT COALESCE(MAX(rowid) + 1, 0) FROM messages) "
     f"WHERE NOT EXISTS (SELECT 1 FROM {RARE_ROWS_TABLE} WHERE session_id = '')",
 )
 
@@ -61,7 +61,7 @@ def create_rare_rows(conn) -> None:
 
 
 def covered_from(conn, table: str = RARE_ROWS_TABLE) -> int:
-    """The first row id *table* covers: 0 once the walk is done, past every id before it starts."""
+    """The first rowid *table* covers: 0 once the walk is done, past every rowid before it starts."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone() is None:
         return _MAX_ID
     row = conn.execute(f"SELECT id FROM {table} WHERE session_id = ''").fetchone()
@@ -80,8 +80,9 @@ def rare_ids_query(conn, sessions: str, *kinds: str) -> tuple[str, int]:
     listed = f"SELECT id FROM {RARE_ROWS_TABLE} WHERE session_id IN ({sessions}) AND kind IN ({names})"
     if not covered:
         return listed, 1
-    uncovered = (f"SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id IN ({sessions}) "
-                 f"AND id < {covered} AND {_is_rare_sql(kinds=kinds)}")
+    # A converted store's text ids: the union must not mix them with the listed integers, or one half matches nothing.
+    uncovered = (f"SELECT {'id' if covered == _MAX_ID else 'CAST(id AS INTEGER)'} FROM messages INDEXED BY idx_messages_session_id WHERE session_id IN ({sessions}) "
+                 f"AND rowid < {covered} AND {_is_rare_sql(kinds=kinds)}")
     return (uncovered, 1) if covered == _MAX_ID else (f"{listed} UNION {uncovered}", 2)
 
 
@@ -89,7 +90,7 @@ def backfill_rare_rows(holder: Any, *, budget_s: float = _BACKFILL_STEP_S) -> No
     """One step of the walk over existing history (a no-op once done)."""
     flags = ", ".join(sql.format("") for sql in _KIND_SQL.values())
     walk_history(holder, RARE_ROWS_TABLE, covered_from, create_rare_rows,
-                 f"SELECT session_id, id, {flags} FROM messages WHERE id >= ? AND id < ? AND {_is_rare_sql()}",
+                 f"SELECT session_id, id, {flags} FROM messages WHERE rowid >= ? AND rowid < ? AND {_is_rare_sql()}",
                  lambda found: [(sid, kind, row_id) for sid, row_id, *is_kind in found
                                 for kind, flag in zip(_KIND_SQL, is_kind) if flag], budget_s=budget_s)
 
@@ -97,7 +98,10 @@ def backfill_rare_rows(holder: Any, *, budget_s: float = _BACKFILL_STEP_S) -> No
 def walk_history(holder: Any, table: str, covered_by: Callable[[Any], int], create: Callable[[Any], None],
                  scan_sql: str, entries: Callable[[list[Any]], list[tuple]], *, budget_s: float = _BACKFILL_STEP_S) -> None:
     """One step of side table *table*'s walk, newest rows first. The scan reads message bodies and holds no lock;
-    each chunk's *entries* are a short write of their own. A busy store is retried on the next tick."""
+    each chunk's *entries* are a short write of their own. A busy store is retried on the next tick.
+
+    Keyed on ``rowid``, which ``id`` is an alias of, except in a store converted from JSONL: its ``id TEXT`` compares
+    as text, so a walk by ``id`` skipped rows (#141467)."""
     if getattr(holder, "read_only", False):
         return
     try:

@@ -75,11 +75,11 @@ export function useFocusGuards() {
 
     const state = ensureGuards(document)
 
-    // Append the trailing guard at the end of `body` after any newly mounted
-    // portal when detached (`beforeend` only costs ~3 elements). Avoid moving
-    // an already-connected mid-body guard: detaching a non-last child of `body`
-    // triggers a full-document `BODY subtree=true` style recalc (~3,428 elements).
-    if (!state.end.isConnected) {
+    // Append (or move) the trailing guard to the end of `body` after any newly
+    // mounted or persistent portal (toast, FindBar, popover). No-op when it is
+    // already `lastElementChild`; only pays a move when a persistent node
+    // remained after it from a prior cycle.
+    if (document.body.lastElementChild !== state.end) {
       document.body.insertAdjacentElement('beforeend', state.end)
     }
 

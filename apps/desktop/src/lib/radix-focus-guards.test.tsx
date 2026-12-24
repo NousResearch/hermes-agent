@@ -55,4 +55,31 @@ describe('radix-focus-guards', () => {
     second.unmount()
     expect(start.tabIndex).toBe(-1)
   })
+
+  it('moves a stranded trailing focus guard back to body.lastElementChild on the next mount', () => {
+    const first = render(<FocusGuards />)
+    const end = globalThis.document.body.lastElementChild as HTMLSpanElement
+    expect(end.hasAttribute('data-radix-focus-guard')).toBe(true)
+
+    const toast = globalThis.document.createElement('div')
+    toast.id = 'persistent-toast'
+    globalThis.document.body.append(toast)
+
+    // Unmount leaves the guard connected before the persistent toast.
+    first.unmount()
+    expect(globalThis.document.body.lastElementChild).toBe(toast)
+    expect(end.isConnected).toBe(true)
+
+    // Next mount appends a popover and re-activates guards: trailing guard must move to end of body.
+    const popover = globalThis.document.createElement('div')
+    popover.id = 'next-popover'
+    globalThis.document.body.append(popover)
+    const second = render(<FocusGuards />)
+    expect(globalThis.document.body.lastElementChild).toBe(end)
+
+    second.unmount()
+    expect(end.isConnected).toBe(false)
+    toast.remove()
+    popover.remove()
+  })
 })

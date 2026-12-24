@@ -410,7 +410,9 @@ class CanonicalEventsParams(CanonicalSessionParams):
     replay_epoch: str | None = None
     #: Answer at most about this many bytes of events and say ``more`` when some are left, so a large
     #: replay does not hold every other frame of the socket behind it. Only for a connection whose
-    #: ``gateway.ready`` advertised ``replay_paging``; an older owner refuses the key.
+    #: ``gateway.ready`` advertised ``replay_paging``; an older owner refuses the key. A window past 256 KiB
+    #: answers ``snapshot_required`` instead (whether or not ``max_bytes`` is set): the transcript is smaller
+    #: than the replay would be.
     max_bytes: int | None = Field(default=None, ge=0)
 
 

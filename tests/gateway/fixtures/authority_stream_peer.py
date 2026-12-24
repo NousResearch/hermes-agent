@@ -259,7 +259,11 @@ async def probe(peer, target):
         agent.step_callback(999, [{'name': 'PRIVATE_PREVIOUS_TOOL', 'result': 'SECRET'}])
         replay = await b.rpc('session.events.since', replay_epoch=snapshot['replay_epoch'], last_sequence=0)
         assert replay['last_sequence'] == last, 'settled worker published late callbacks'
-        assert not replay['snapshot_required'] and replay['events'] == _coalesce_deltas(events)
+        if peer.blocked:
+            # 330 × ~4 KiB chunks (~1.35 MiB) exceed REPLAY_MAX_BYTES (256 KiB), so the owner asks to reload.
+            assert replay['snapshot_required'] and replay['truncated'] and replay['events'] == []
+        else:
+            assert not replay['snapshot_required'] and replay['events'] == _coalesce_deltas(events)
         cursor = events[-2]['seq']
         await a.close()
         observers.remove(a)

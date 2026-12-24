@@ -134,6 +134,29 @@ def test_a_resume_that_overtakes_the_next_page_neither_loses_nor_repeats():
     assert client.log == _uninterrupted(frames)
 
 
+def test_a_window_larger_than_the_transcript_is_a_reload_for_old_and_new_clients(monkeypatch):
+    """24 file reads are over a megabyte here and a few KB in the transcript (its previews are cut)."""
+    stream = SessionEvents()
+    for index in range(24):
+        stream.publish(SID, {"tool_id": str(index), "result": "x" * 50_000}, event_type="tool.complete")
+    epoch, latest = stream.watermark()
+    assert len(stream.since(epoch, latest - 2, max_bytes=200_000)["events"]) == 2, "only what is unseen counts"
+    assert len(stream.since(epoch, latest - 2)["events"]) == 2, "only what is unseen counts for non-paging"
+
+    monkeypatch.setattr(event_replay, "read_since", lambda *_a: pytest.fail("decoded an oversized replay"))
+    paged = stream.since(epoch, 0, max_bytes=64_000)
+    assert paged["snapshot_required"] and paged["truncated"] and paged["events"] == [] and paged["more"] is False
+    unpaged = stream.since(epoch, 0)
+    assert unpaged["snapshot_required"] and unpaged["truncated"] and unpaged["events"] == []
+    assert "more" not in unpaged
+
+    connection, answer = _hello(monkeypatch, {SID: stream}, watermarks={SID: 0}, session_epochs={SID: epoch})
+    [window] = answer["per_session_replay"]
+    assert window["snapshot_required"] and window["events"] == [] and "more" not in window
+    assert SID not in connection.replay_cursors
+    assert [req["id"] for req in answer["open_requests"]] == [f"ask-{SID}"]
+
+
 def test_another_epoch_is_answered_without_reading_the_ring(monkeypatch):
     stream = SessionEvents()
     _publish(stream, _turn())

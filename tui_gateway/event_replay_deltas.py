@@ -82,6 +82,11 @@ class DeltaRun:
     def start(cls, key: str) -> DeltaRun:
         return cls(key=key, size=_utf8_len(key))
 
+    @property
+    def wire_bytes(self) -> int:
+        """Approximate UTF-8 bytes of the coalesced replay frame (excludes per-chunk ring overhead)."""
+        return self.size - CHUNK_OVERHEAD_BYTES * len(self.chunks)
+
     def continues(self, params: dict) -> bool:
         """Whether this chunk starts where the run ends. One that does not (a superseded attempt that
         streams its segment again) must stay its own frame: joined, a client could not drop the copy."""

@@ -242,6 +242,10 @@ def events_since(sid: str, last_seen: int) -> list[dict]:
     return read_since(sid, last_seen)[0]
 
 
+def _wire_size(entry: bytes | DeltaRun, size: int) -> int:
+    return entry.wire_bytes if isinstance(entry, DeltaRun) else size
+
+
 def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[list[dict], bool]:
     """``events_since`` up to about *max_bytes*, and whether newer events were left for the next read.
 
@@ -256,10 +260,11 @@ def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[
         for seq, entry, size in buf or ():
             if seq <= last_seen:
                 continue
-            if max_bytes is not None and (max_bytes <= 0 or (snapshots and taken + size > max_bytes)):
+            entry_bytes = _wire_size(entry, size)
+            if max_bytes is not None and (max_bytes <= 0 or (snapshots and taken + entry_bytes > max_bytes)):
                 more = True
                 break
-            taken += size
+            taken += entry_bytes
             # A run is still growing: take its unseen chunks now, join them after releasing the lock.
             snapshots.append((seq, entry.unseen(last_seen) if isinstance(entry, DeltaRun) else entry))
     events = []
@@ -269,6 +274,13 @@ def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[
         elif (built := catch_up(*entry)) is not None:
             events.append({**built[1], "seq": built[0]})
     return events, more
+
+
+def unseen_bytes(sid: str, last_seen: int) -> int:
+    """Approximate wire bytes of retained entries newer than *last_seen* (a half-seen run counts whole)."""
+    with _replay_lock:
+        return sum(_wire_size(entry, size) for seq, entry, size in _replay_buffers.get(sid or "") or ()
+                   if seq > last_seen)
 
 
 def is_truncated(sid: str, last_seen: int) -> bool:

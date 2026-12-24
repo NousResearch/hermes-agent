@@ -474,24 +474,24 @@ class PlatformRegistry:
 
     def _rearm_failed(
         self, active_scope: str, *, names: Optional[set[str]] = None,
-        wanted: Optional[Callable[[str], bool]] = None, skip_on_event_loop: bool = False,
+        wanted: Optional[Callable[[str], bool]] = None,
     ) -> None:
         """Ask registered re-armers to restore timed-out deferred platforms for *active_scope*
-        outside ``self._lock`` so lock ordering (discovery -> registration -> registry) never inverts."""
+        outside ``self._lock`` so lock ordering (discovery -> coordinator -> registry -> leaf) never inverts."""
         from hermes_cli.plugins_loader import in_plugin_load_worker
         if in_plugin_load_worker():
             # Never re-arm from inside a plugin load deadline worker: its parent thread may hold
             # _discovery_lock while joining this worker.
             return
-        if skip_on_event_loop:
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                pass
-            else:
-                # Gateway hot-path get() on an asyncio event loop must not block for a full load
-                # deadline; gateway recovery re-arms off-loop in run_adapters_recovery.py.
-                return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            # Never auto-rearm on a running asyncio event loop (gateway hot-path get() and
+            # _start_primary_platform_watch -> plugin_entries() must not block the loop for a full
+            # load deadline); off-loop callers (WebUI worker threads, CLI, gateway executors) recover.
+            return
         with self._lock:
             scoped_entries, _scoped_deferred = self._scope_maps(active_scope)
             candidates: list[Callable[[], bool]] = []
@@ -631,7 +631,7 @@ class PlatformRegistry:
                 and ((scope, name) in self._failed_loads or (None, name) in self._failed_loads)
             )
         if needs_rearm:
-            self._rearm_failed(scope, names={name}, skip_on_event_loop=True)
+            self._rearm_failed(scope, names={name})
             with self._lock:
                 entries, _deferred = self._scope_maps(scope)
                 needs_resolve = name not in entries and self._load_pending(scope, name)

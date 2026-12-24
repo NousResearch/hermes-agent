@@ -604,21 +604,23 @@ class PluginLoaderMixin:
     def _eligible_failed_platform_manifest(
         self, platform_name: str, *, timed_out_only: bool,
     ) -> Optional[PluginManifest]:
-        """Return the failed platform manifest eligible to re-arm, or None. Caller holds discovery +
-        registration locks and the manager's home scope."""
+        """Return the failed platform manifest eligible to re-arm, or None. Caller holds discovery
+        lock and the manager's home scope (takes leaf _registration_lock only to snapshot _plugins)."""
         from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest
-        failed = next(
-            (p.manifest for p in self._plugins.values()
-             if p.error and not p.enabled and p.manifest.kind == "platform"
-             and (not timed_out_only or (p.load_failed and p.load_timed_out))
-             and self._platform_name_from_manifest(p.manifest) == platform_name),
-            None,
-        )
+        with self._registration_lock:
+            plugin_keys = frozenset(self._plugins)
+            failed = next(
+                (p.manifest for p in self._plugins.values()
+                 if p.error and not p.enabled and p.manifest.kind == "platform"
+                 and (not timed_out_only or (p.load_failed and p.load_timed_out))
+                 and self._platform_name_from_manifest(p.manifest) == platform_name),
+                None,
+            )
         # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
         # carries the same error-set shape as a failed load but must never be imported.
         if failed is None or hermes_fit_error(failed) or gate_manifest(
                 failed, _get_disabled_plugins(), _get_enabled_plugins(),
-                frozenset(self._plugins)).action not in ("defer", "load"):  # ty: ignore[missing-attribute] -- the PluginManager host owns _plugins
+                plugin_keys).action not in ("defer", "load"):
             return None
         if _has_live_abandoned_loader(manifest_key(failed)):
             return None  # its hung import is still running: another retry only leaks a thread
@@ -630,10 +632,10 @@ class PluginLoaderMixin:
         this a load that raised or overran its deadline at startup stays down until a forced re-discovery
         (#126356). True when a loader was re-armed."""
         with self._discovery_lock, _plugin_home_scope(self.owner_home):
+            failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=False)
+            if failed is None:
+                return False
             with self._registration_lock:
-                failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=False)
-                if failed is None:
-                    return False
                 self._platform_auto_rearm.pop(manifest_key(failed), None)
             logger.info("Re-arming failed platform plugin load: %s", platform_name)
             self._register_deferred_platform(failed)
@@ -651,11 +653,11 @@ class PluginLoaderMixin:
         except PluginHomeMoved:
             return False
         with self._discovery_lock, _plugin_home_scope(home):
+            failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=True)
+            if failed is None:
+                return False
+            key = manifest_key(failed)
             with self._registration_lock:
-                failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=True)
-                if failed is None:
-                    return False
-                key = manifest_key(failed)
                 attempts, last_rearm = self._platform_auto_rearm.get(key, (0, 0.0))
                 if attempts >= len(_AUTO_REARM_BACKOFF_SECS):
                     return False
@@ -913,15 +915,16 @@ class PluginLoaderMixin:
             from hermes_cli.plugins_overrides import warn_if_override
 
             warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
-            with self._registration_lock:
-                if cancel_check is None or not cancel_check():
+            if cancel_check is None or not cancel_check():
+                with self._registration_lock:
                     self._plugins[plugin_key] = loaded
+            return
+        if cancel_check is not None and cancel_check():
             return
         module_name = self._policy_module_name(manifest)
         with self._registration_lock:
-            if cancel_check is not None and cancel_check():
-                return
-            prior_reg_ids = frozenset(id(r) for r in self._ownership_ledger.get(plugin_key, ()))
+            # Keep strong references to prior handles so GC cannot reuse an id() mid-load.
+            prior_regs = tuple(self._ownership_ledger.get(plugin_key, ()))
             unload_gen = self._unload_generation
             predeclared_module = self._predeclared_modules.pop(plugin_key, None)
             ctx = PluginContext(manifest, self)
@@ -980,16 +983,17 @@ class PluginLoaderMixin:
             # by ``ctx``, and whatever it registered before hanging is disposed below.
             caught = exc
         except BaseException:
-            self._finish_cancelled_load(plugin_key, ctx, prior_reg_ids)
+            self._finish_cancelled_load(plugin_key, ctx, prior_regs)
             raise
         self._finish_plugin_load(
-            manifest, loaded, plugin_key, ctx, prior_reg_ids, unload_gen, cancel_check, registered, caught,
+            manifest, loaded, plugin_key, ctx, prior_regs, unload_gen, cancel_check, registered, caught,
         )
 
     def _finish_cancelled_load(
-        self, plugin_key: str, ctx: Any, prior_reg_ids: frozenset[int],
+        self, plugin_key: str, ctx: Any, prior_regs: tuple[Any, ...],
     ) -> None:
         """Unregister an in-flight load context and dispose only handles created during this attempt."""
+        prior_reg_ids = frozenset(id(r) for r in prior_regs)
         with self._registration_lock:
             active = self._inflight_loads.get(plugin_key)
             if active is not None:
@@ -1006,12 +1010,14 @@ class PluginLoaderMixin:
 
     def _finish_plugin_load(
         self, manifest: PluginManifest, loaded: LoadedPlugin, plugin_key: str, ctx: Any,
-        prior_reg_ids: frozenset[int], unload_gen: int, cancel_check: Optional[Callable[[], bool]],
+        prior_regs: tuple[Any, ...], unload_gen: int, cancel_check: Optional[Callable[[], bool]],
         registered: bool, caught: Optional[BaseException],
     ) -> None:
         """Phase 3 commit/failure under leaf _registration_lock (never _discovery_lock, never holding
-        _registration_lock across external disposals or callbacks)."""
+        _registration_lock across external locks, disposals, or callbacks)."""
         from hermes_cli.plugins import _PLUGINS_DEBUG
+        prior_reg_ids = frozenset(id(r) for r in prior_regs)
+        deferred_cancelled = cancel_check is not None and cancel_check()
         dispose_handles: list[Any] = []
         publish_success = False
         remove_subscriptions = False
@@ -1024,7 +1030,7 @@ class PluginLoaderMixin:
             cancelled = (
                 ctx._cancelled_by_unload
                 or self._unload_generation != unload_gen
-                or (cancel_check is not None and cancel_check())
+                or deferred_cancelled
             )
             if cancelled:
                 ctx._staged.clear()

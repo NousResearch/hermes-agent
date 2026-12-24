@@ -819,11 +819,11 @@ def test_deferred_register_and_concurrent_lease_transaction_do_not_abba_deadlock
         _cleanup_manager(manager, busy_platform, other_platform)
 
 
-def test_get_on_running_event_loop_skips_auto_rearm_while_all_entries_still_recovers(
+def test_running_event_loop_skips_auto_rearm_for_get_and_all_entries_while_off_loop_recovers(
     tmp_path, monkeypatch
 ):
-    """Gateway hot-path platform_registry.get() on a running asyncio event loop must not block the
-    loop to auto-rearm a timed-out platform, while explicit off-loop get() / all_entries() recovers."""
+    """Neither platform_registry.get() nor all_entries()/configured_load() may block a running
+    asyncio event loop to auto-rearm a timed-out platform; off-loop callers recover it cleanly."""
     from gateway.platform_registry import PlatformEntry, platform_registry
 
     home = tmp_path / "home_evloop"
@@ -844,9 +844,16 @@ def test_get_on_running_event_loop_skips_auto_rearm_while_all_entries_still_reco
         _wait_workers_exit(platform)
 
         async def _check_on_loop():
-            return platform_registry.get(platform)
+            got = platform_registry.get(platform)
+            all_list = platform_registry.all_entries()
+            cfg_list, cfg_failed = platform_registry.configured_load(lambda name: name == platform)
+            return got, all_list, cfg_list, cfg_failed
 
-        assert asyncio.run(_check_on_loop()) is None
+        got, all_list, cfg_list, cfg_failed = asyncio.run(_check_on_loop())
+        assert got is None
+        assert all(e.name != platform for e in all_list)
+        assert all(e.name != platform for e in cfg_list)
+        assert cfg_failed is True
         assert probe.loads == 1
 
         entries = platform_registry.all_entries()
@@ -855,5 +862,121 @@ def test_get_on_running_event_loop_skips_auto_rearm_while_all_entries_still_reco
         assert probe.loads == 2
     finally:
         probe.gate.set()
+        _cleanup_manager(manager, platform)
+
+
+def test_plugin_hung_inside_registrar_still_honors_load_deadline_and_unwinds_late_handles(
+    tmp_path, monkeypatch
+):
+    """A plugin stuck inside a PluginContext registrar (e.g. a blocking property read) must not
+    block _abandon_load() or defeat plugins.load_timeout_seconds, and late handles unwind on return."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_hung_registrar"
+    timeout = 0.25
+    _write_home(home, timeout=timeout)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "hungreg"
+    gate = threading.Event()
+    entered = threading.Event()
+    probe_name, _ = _install_probe(monkeypatch, platform, gate=gate, entered=entered)
+    manifest = _write_platform_plugin(
+        home,
+        platform,
+        f"import {probe_name} as probe\n"
+        "from agent.context_references import ContextReferenceProvider\n\n"
+        "class BlockingProvider(ContextReferenceProvider):\n"
+        "    @property\n"
+        "    def prefix(self):\n"
+        "        probe.entered.set()\n"
+        "        probe.gate.wait(5.0)\n"
+        "        return 'hungreg_ref'\n"
+        "    name = prefix\n"
+        "    async def autocomplete(self, q, *, limit=10):\n"
+        "        return []\n"
+        "    async def expand(self, t):\n"
+        "        return None\n\n"
+        "def register(ctx):\n"
+        "    ctx.register_context_reference(BlockingProvider())\n",
+    )
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+        started = time.monotonic()
+        assert platform_registry.get(platform) is None
+        elapsed = time.monotonic() - started
+        assert entered.is_set()
+        assert elapsed < timeout + 0.5, f"load deadline defeated: took {elapsed:.2f}s (timeout={timeout}s)"
+        loaded = manager._plugins[f"{platform}-platform"]
+        assert loaded.load_failed is True and loaded.load_timed_out is True
+
+        gate.set()
+        _wait_workers_exit(platform)
+        assert not manager._ownership_ledger.get(f"{platform}-platform")
+    finally:
+        gate.set()
+        _cleanup_manager(manager, platform)
+
+
+def test_reload_midload_fences_first_generation_and_keeps_second_generation_consistent(
+    tmp_path, monkeypatch
+):
+    """Unloading and re-registering while generation 1 is mid-import must not block unload and
+    must leave generation 2's entry and module live after generation 1 finishes."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    home = tmp_path / "home_reload_mid"
+    _write_home(home, timeout=1.5)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "reloadmid"
+    gen1_entered = threading.Event()
+    gen1_gate = threading.Event()
+    probe_name, _ = _install_probe(
+        monkeypatch, platform, gen1_entered=gen1_entered, gen1_gate=gen1_gate
+    )
+    manifest = _write_platform_plugin(
+        home,
+        platform,
+        f"import {probe_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    probe.loads += 1\n"
+        "    if probe.loads == 1:\n"
+        "        probe.gen1_entered.set()\n"
+        "        probe.gen1_gate.wait(5.0)\n"
+        f"    ctx.register_platform({platform!r}, 'Gen', lambda config: object(), lambda: True)\n",
+    )
+    manager = _make_manager(home)
+    first_result: dict[str, object] = {}
+
+    def run_first() -> None:
+        first_result["entry"] = platform_registry.get(platform)
+
+    t1 = threading.Thread(target=run_first, daemon=True)
+    try:
+        manager._register_deferred_platform(manifest)
+        t1.start()
+        assert gen1_entered.wait(1.0)
+
+        t_unload = time.monotonic()
+        assert manager.unload(manifest) is True
+        assert (time.monotonic() - t_unload) < 0.2
+
+        manager._register_deferred_platform(manifest)
+        gen1_gate.set()
+        entry_after_reload = platform_registry.get(platform)
+        t1.join(3.0)
+        _wait_workers_exit(platform)
+
+        assert not t1.is_alive()
+        assert isinstance(entry_after_reload, PlatformEntry)
+        stable = platform_registry.get(platform)
+        assert stable is entry_after_reload
+        loaded = manager._plugins.get(f"{platform}-platform")
+        assert loaded is not None and loaded.enabled is True
+        assert loaded.module is not None
+        assert entry_after_reload.adapter_factory.__globals__ is loaded.module.__dict__
+    finally:
+        gen1_gate.set()
+        t1.join(3.0)
         _cleanup_manager(manager, platform)
 

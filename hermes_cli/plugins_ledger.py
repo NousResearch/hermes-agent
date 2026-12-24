@@ -291,16 +291,15 @@ class PluginLedgerMixin:
             inflight_ctxs = [
                 ctx for key in target_keys for ctx in list(self._inflight_loads.get(key, ()))
             ]
-        # Fence any in-flight deferred load for target_keys outside _registration_lock (lock order:
-        # _discovery_lock -> ctx._abandon_lock -> replacement_coordinator -> registry -> _registration_lock)
-        # so its worker cannot publish late registrations after unload begins sweeping (#175013).
+        # Fence any in-flight deferred load for target_keys without waiting on a potentially hung
+        # registrar body: flipping _load_abandoned/_cancelled_by_unload immediately causes late
+        # registrars to skip or unwind on return (#175013).
         on_abandons: list[Callable[[], None]] = []
         for inflight_ctx in inflight_ctxs:
-            with inflight_ctx._abandon_lock:
-                inflight_ctx._cancelled_by_unload = True
-                inflight_ctx._load_abandoned = True
-                if inflight_ctx._on_abandon is not None:
-                    on_abandons.append(inflight_ctx._on_abandon)
+            inflight_ctx._cancelled_by_unload = True
+            inflight_ctx._load_abandoned = True
+            if inflight_ctx._on_abandon is not None:
+                on_abandons.append(inflight_ctx._on_abandon)
         with self._registration_lock:
             if unload_all:
                 registrations = list(self._registration_order)

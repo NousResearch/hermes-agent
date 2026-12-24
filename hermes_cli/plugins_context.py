@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
-import threading
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping, Optional, Sequence
@@ -82,16 +81,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         # still be running register(), and nothing it registers from then on may reach a registry.
         self._load_abandoned = False
         self._cancelled_by_unload = False
-        # Per-context lock serializing registrar execution against _abandon_load / unload without
-        # contending with other plugins or inverting replacement_coordinator._lock (#175013).
-        self._abandon_lock = threading.RLock()
         self._on_abandon: Callable[[], None] | None = None  # tells the plugin host, which runs a hosted load
         self._staged: list[PluginRegistration] = []  # this load's staged registrations, published if it succeeds
 
     def _abandon_load(self) -> None:
-        """Mark this load as timed out; every later ``register_*``/``subscribe``/``on_unload`` is ignored."""
-        with self._abandon_lock:
-            self._load_abandoned = True
+        """Mark this load as timed out; every later ``register_*``/``subscribe``/``on_unload`` is ignored.
+        Never blocks on a registrar currently executing plugin code (a hung property must not defeat the deadline)."""
+        self._load_abandoned = True
         if self._on_abandon is not None:
             self._on_abandon()
 
@@ -1056,6 +1052,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             install_hint=install_hint, source="plugin", **entry_kwargs,
         )
         scope = self._manager.scope_key
+        if self._load_abandoned:
+            return None
         previous = platform_registry.snapshot_registration(name, scope=scope)
         platform_registry.register(entry, scope=scope)
         current = platform_registry.snapshot_registration(name, scope=scope)

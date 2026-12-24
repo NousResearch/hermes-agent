@@ -494,6 +494,11 @@ mechanism instead:
   events). Set `hermes` to let Hermes' compression threshold initiate
   app-server compaction, or `off` to disable Hermes-initiated automatic
   compaction entirely (codex may still compact natively).
+- After a Hermes-initiated compaction (manual or automatic), Hermes waits for
+  the thread's next real turn to report usage before its threshold can start
+  another one; the compaction turn's own usage report describes the old
+  history or an estimate, not the compacted thread. Gateway hygiene's hard
+  message-count limit still applies.
 
 Hermes' local transcript is never rewritten on this runtime — state.db records
 the compaction boundary while the visible transcript stays intact. Codex OAuth

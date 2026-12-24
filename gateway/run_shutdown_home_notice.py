@@ -9,7 +9,6 @@ a "Gateway online" on the next boot once it was delivered.
 from __future__ import annotations
 
 import logging
-from contextlib import nullcontext
 from typing import Optional
 
 logger = logging.getLogger("gateway.run")
@@ -84,14 +83,14 @@ class GatewayHomeShutdownNoticeMixin:
         return None
 
     def _home_got_active_session_notice(self, delivered: set) -> bool:
-        """True when the active-session pass already told a home chat (a task was running there)."""
+        """True when an active-session pass already told the launch profile's home chat."""
         from gateway.run_shutdown import _delivery_target_key
-        return any(
-            _delivery_target_key(platform.value, cfg.home_channel.chat_id, cfg.home_channel.thread_id,
-                                 profile=profile) in delivered
-            for profile, platform, cfg in self._served_home_channel_configs()
-            if cfg.home_channel and cfg.home_channel.chat_id
-        )
+        for platform, _cfg, home, _transport in self._home_channel_transports():
+            if home and home.chat_id:
+                key = _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=None)
+                if key in delivered:
+                    return True
+        return False
 
     async def _notify_home_channels_of_shutdown(
         self, msg: str, notified: set, delivered: set, *, skip_reason: Optional[str]
@@ -104,7 +103,6 @@ class GatewayHomeShutdownNoticeMixin:
         silent (#118233). ``list(...)`` snapshots the adapter maps: adapter.send() can hit a fatal path
         (_handle_fatal) that pops the adapter -> "dictionary changed size during iteration".
         """
-        from gateway.run import _async_profile_runtime_scope
         from gateway.run_shutdown import _delivery_target_key
         from gateway.warning_notifications import present_notification
 
@@ -113,34 +111,62 @@ class GatewayHomeShutdownNoticeMixin:
         if skip_reason is not None:
             logger.info("Home-channel shutdown broadcast suppressed: %s", skip_reason)
             return
-        profile_adapters = getattr(self, "_profile_adapters", None) or {}
-        for profile, platform, platform_cfg in list(self._served_home_channel_configs()):
-            home = platform_cfg.home_channel
+
+        # Lifecycle shutdown follows startup: notify the launch profile's home channel(s) only.
+        # Secondary profile homes are not operator-wide broadcasts; an active turn in a secondary
+        # profile is handled by the active-session pass above and keeps its own bot routing.
+        for platform, platform_cfg, home, transport in list(self._home_channel_transports()):
             if not home or not home.chat_id:
                 continue
-            adapter = (self.adapters if profile is None else profile_adapters.get(profile) or {}).get(platform)
-            if adapter is None or not self._notice_allowed(platform, "home channel", platform_cfg):
+            if not self._notice_allowed(platform, "home channel", platform_cfg):
                 continue
-            dedup_key = _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=profile)
+            dedup_key = _delivery_target_key(platform.value, home.chat_id, home.thread_id, profile=None)
             if dedup_key in notified:
                 continue
             try:
-                metadata = self._thread_metadata_for_target(platform, home.chat_id, home.thread_id, adapter=adapter)
-            except Exception as e:  # health: allow BLE001 -- moved verbatim from run_shutdown.py: one bad home channel never blocks the rest of shutdown
+                adapter = transport.adapter
+                metadata = self._thread_metadata_for_target(
+                    platform, home.chat_id, home.thread_id, adapter=adapter,
+                )
+                if transport.is_relay:
+                    metadata = dict(metadata or {})
+                    if home.user_id:
+                        metadata["user_id"] = str(home.user_id)
+                    if home.scope_id:
+                        metadata["scope_id"] = str(home.scope_id)
+            except Exception as e:
                 logger.debug(
                     "Failed to send shutdown notification to home channel %s:%s: %s", platform.value, home.chat_id, e,
                 )
                 continue
 
             async def _send_home(adapter=adapter, home=home, platform=platform, metadata=metadata,
-                                 dedup_key=dedup_key):
-                if await self._send_shutdown_notice(
+                                 dedup_key=dedup_key, transport=transport):
+                if transport.is_relay:
+                    from gateway.run import _interim_metadata
+                    from gateway.run_shutdown import _send_error, _send_failed
+                    try:
+                        result = await transport.send(
+                            platform, str(home.chat_id), msg,
+                            metadata=_interim_metadata(metadata),
+                        )
+                        if _send_failed(result):
+                            logger.debug(
+                                "Failed to send shutdown notification to home channel %s:%s: %s",
+                                platform.value, home.chat_id, _send_error(result),
+                            )
+                            return
+                    except Exception as e:
+                        logger.debug(
+                            "Failed to send shutdown notification to home channel %s:%s: %s",
+                            platform.value, home.chat_id, e,
+                        )
+                        return
+                elif not await self._send_shutdown_notice(
                     adapter, str(home.chat_id), msg, "home channel", platform.value, metadata=metadata,
                 ):
-                    notified.add(dedup_key)
-                    self._home_shutdown_notice = HOME_NOTICE_SENT
+                    return
+                notified.add(dedup_key)
+                self._home_shutdown_notice = HOME_NOTICE_SENT
 
-            # present_notification reads the ACTIVE profile's display settings: bind the served one's.
-            profile_home = (getattr(self, "_served_profile_homes", None) or {}).get(profile) if profile else None
-            async with _async_profile_runtime_scope(profile_home) if profile_home else nullcontext():
-                await present_notification(_send_home, platform=platform)
+            await present_notification(_send_home, platform=platform)

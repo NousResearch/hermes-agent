@@ -177,13 +177,13 @@ def _home_config(platform: Platform, chat_id: str, *, notify: bool = True) -> Ga
 
 
 @pytest.mark.asyncio
-async def test_shutdown_notice_reaches_every_served_profiles_home_channel(monkeypatch):
-    """The home-channel shutdown broadcast covers EVERY served profile, through its own bot.
+async def test_shutdown_notice_reaches_only_launch_profiles_home_channel(monkeypatch):
+    """Lifecycle shutdown follows startup: only the launch profile's home is notified.
 
-    ``self.adapters``/``self.config`` are the launch profile's alone, so a served profile's home
-    channel never heard the gateway was going down (#118233). Two bots with the same positive
-    Telegram id are two private conversations: both are owed a notice. A served profile's own
-    ``gateway_restart_notification=false`` opt-out is honoured from ITS config.
+    A multiplexed gateway has many per-profile Discord channels, but an unsolicited lifecycle
+    shutdown should not fan out to those secondary homes. The launch profile's own home remains
+    the operator-notification channel; secondary profiles keep their own active-session notices
+    only (if a turn is actually live there).
     """
     monkeypatch.setattr("gateway.drain_control.drain_notification_suppressed", lambda: False)
     r = _runner()
@@ -199,5 +199,5 @@ async def test_shutdown_notice_reaches_every_served_profiles_home_channel(monkey
     await r._notify_active_sessions_of_shutdown()
 
     assert r.adapters[Platform.TELEGRAM].sent == ["8776018003"]
-    assert r._profile_adapters["sec"][Platform.TELEGRAM].sent == ["8776018003"], "own bot, own conversation"
-    assert r._profile_adapters["quiet"][Platform.DISCORD].sent == [], "served profile's opt-out is its own"
+    assert r._profile_adapters["sec"][Platform.TELEGRAM].sent == [], "no secondary-profile home broadcast"
+    assert r._profile_adapters["quiet"][Platform.DISCORD].sent == []

@@ -17,7 +17,7 @@ from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
 from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
-from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
+from approval.detection.git_options import _GIT, _GIT_CHECKOUT_ARGS, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
 from approval.detection.fetch_exec import (
@@ -856,6 +856,14 @@ DANGEROUS_PATTERNS = [
     # Unambiguous abbreviations count (`--mirr`, `--pru`); `git fetch --prune` only drops tracking refs.
     (rf'{_GIT_PUSH}{_GIT_PUSH_ARGS}{_GIT_PUSH_ARG_START}--(?:m(?:i(?:r(?:r(?:or?)?)?)?)?|pru(?:ne?)?)(?![\w=-])',
      "git push --mirror/--prune (deletes remote branches missing locally)"),
+    # Forced checkout/switch throws away uncommitted edits like `reset --hard`; without the flag git
+    # refuses instead, so a plain branch change stays ungated. A short cluster is read up to `b`/`c`,
+    # whose value is the rest of the word (`-bf` creates branch "f"); `--force-create` still refuses.
+    # `git checkout-index -f` is another command.
+    (rf'{_GIT}checkout(?=\s){_GIT_CHECKOUT_ARGS}{_GIT_PUSH_ARG_START}(?:-[ad-z0-9]*f|--f(?:o(?:r(?:ce?)?)?)?(?![\w=-]))',
+     "git checkout --force (discards uncommitted changes)"),
+    (rf'{_GIT}switch(?=\s){_GIT_CHECKOUT_ARGS}{_GIT_PUSH_ARG_START}(?:-[abd-z0-9]*f|--(?:force|di[a-z-]*)(?![\w=-]))',
+     "git switch --discard-changes (discards uncommitted changes)"),
     # `hermes config set` can rewrite the agent's own approval policy (approvals.mode, approvals.deny,
     # command_allowlist) — gate it like the file-tool path so a default empty deny list is not an open door.
     # Anchored to a real INVOCATION: the command must BE `hermes config set <policy key>`. The

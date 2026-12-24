@@ -42,7 +42,7 @@ def _git_option(word: str) -> str:
     # Case-insensitive matching folds `-C` into `-c`.
     valued = "|".join(o for o in GIT_GLOBAL_OPTIONS_WITH_VALUE if o != "-C")
     return (rf'\s+(?:(?:{valued})\s+{word}|(?!{_GIT_NO_VALUE}\s)(?:--[^\s=;|&"\'`$]++|-[^\s;|&"\'`$-])\s+'
-            rf'(?!-|(?:push|reset|clean|branch)\s){word}(?=\s+-)|-(?:{word}|(?=\s)))')
+            rf'(?!-|(?:push|reset|clean|branch|checkout|switch)\s){word}(?=\s+-)|-(?:{word}|(?=\s)))')
 
 
 def _git_with_tail(tail_words: int) -> str:
@@ -58,7 +58,7 @@ _GIT_PUSH = rf'{_GIT}push\b'
 # reads past the cap for it; it starts only at a command position, so a higher cap costs a few words
 # per start (`git -C a/git -C b/git -C c/git push origin main`).
 _GIT_ANCHORED_PUSH = rf'{_git_with_tail(32)}push\b'
-# The push's own arguments, bounded to ONE command segment: a later command's flag is never the
+# A subcommand's own arguments, bounded to ONE command segment: a later command's flag is never the
 # push's (`git push -q origin main && grep -f patterns.txt log` is not a force push). A quoted
 # string is one atom, so a quoted `;`/`&`/`|` (`-o 'ci;skip'`) does not end the segment, and a
 # flag inside quotes is not seen; a redirection's `&`/`|` (`2>&1`, `&>`, `>|`) stays inside too.
@@ -69,9 +69,15 @@ _GIT_ANCHORED_PUSH = rf'{_git_with_tail(32)}push\b'
 # own arguments (`git push x.git --force -o y.git ... push`) is no push git would run, and stopping
 # there would hide the force flag after it. The last such word of any tail start is itself a plain
 # start before its `push`, so the scan still stops within the same run and stays linear.
-_GIT_PUSH_STOP = rf'\bgit(?>{_GIT_OPTION})*\s+push\b'
-_GIT_PUSH_ARGS = (r'''(?:(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]*")'''
-                  r'''|\\[\s\S]|(?!''' + _GIT_PUSH_STOP + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
+def _git_args(verbs: str) -> str:
+    """The arguments of a `git <verbs>` command (an alternation such as ``checkout|switch``)."""
+    stop = rf'\bgit(?>{_GIT_OPTION})*\s+(?:{verbs})\b'
+    return (r'''(?:(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]*")'''
+            r'''|\\[\s\S]|(?!''' + stop + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
+
+
+_GIT_PUSH_ARGS = _git_args('push')
+_GIT_CHECKOUT_ARGS = _git_args('checkout|switch')
 
 
 def _join_escaped_word_chars(command: str) -> str:

@@ -2,7 +2,7 @@ import '../redesign/portal-stylesheets'
 
 import { useStore } from '@nanostores/react'
 import { atom, computed } from 'nanostores'
-import { type CSSProperties, lazy, type ReactElement, type PointerEvent as ReactPointerEvent, Suspense } from 'react'
+import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } from 'react'
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
@@ -102,6 +102,7 @@ import { $portalShell } from '@/store/shell-variant'
 import { $statusbarShown, $statusbarVisible } from '@/store/statusbar-prefs'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow, isMainWindow } from '@/store/windows'
 
+import { BrowserPopoutShell } from '../chat/browser-popout-shell'
 import type { SessionDragPayload } from '../chat/composer/inline-refs'
 import { watchPreviewTiles } from '../chat/preview-tile'
 import { watchRouteTiles } from '../chat/route-tile'
@@ -135,10 +136,6 @@ import { ContribShellFrame } from './shell-frame'
 import { ContribWiring, WiredPane } from './wiring'
 import { WorkspaceFrame } from './workspace-frame'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
-
-const BrowserPopoutShell = lazy(async () => ({
-  default: (await import('../chat/browser-popout-shell')).BrowserPopoutShell
-}))
 
 /**
  * Stripped-down app root (bb/contrib-areas) on the layout TREE model, mounting
@@ -912,9 +909,7 @@ export function ContribController() {
   if (isBrowserWindow()) {
     return (
       <ContribWiring>
-        <Suspense fallback={null}>
-          <BrowserPopoutShell />
-        </Suspense>
+        <BrowserPopoutShell />
         <PluginPreviewConsentDialog />
         <AppPromptOverlays />
       </ContribWiring>

@@ -224,16 +224,7 @@ describe('Save in a session sandbox', () => {
       )
 
       fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-      const cm = await waitFor(() => {
-        const el = rendered.container.querySelector<HTMLElement>('.cm-content')
-
-        if (!el) {
-          throw new Error('waiting for lazy CodeEditor')
-        }
-
-        return el
-      })
-      const editor = EditorView.findFromDOM(cm)!
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
       act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'edited' } }))
       fireEvent.click(screen.getByRole('button', { name: /Save/ }))
 

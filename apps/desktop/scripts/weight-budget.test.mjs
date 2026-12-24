@@ -33,18 +33,8 @@ const entryReachable = async (entryRel) => {
   }
 }
 
-// Verify transitive entry graphs (not source text) keep lazy modules off the eager path.
-test('CodeEditor entry chunk does not statically pull @codemirror/*', async () => {
-  const { staticImports } = await entryReachable('src/components/chat/code-editor.tsx')
-  expect(staticImports.some(p => p.startsWith('@codemirror/'))).toBe(false)
-})
-
+// Verify transitive entry graphs (not source text) keep split modules off the eager path.
 test('design-system palette row does not statically pull design-system-copy.ts', async () => {
   const { inputs } = await entryReachable('src/app/redesign/design-system/palette.ts')
   expect(inputs.some(p => p.endsWith('design-system-copy.ts'))).toBe(false)
-})
-
-test('PreviewTilePane wrapper does not statically pull right-rail/preview', async () => {
-  const { inputs } = await entryReachable('src/app/chat/preview-tile.tsx')
-  expect(inputs.some(p => p.includes('right-rail/preview'))).toBe(false)
 })

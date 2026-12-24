@@ -1892,16 +1892,7 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
       await waitFor(() => expect(watchPreviewFile).toHaveBeenCalledWith('file:///srv/draft.md'))
 
       fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-      const cm = await waitFor(() => {
-        const el = rendered.container.querySelector<HTMLElement>('.cm-content')
-
-        if (!el) {
-          throw new Error('waiting for lazy CodeEditor')
-        }
-
-        return el
-      })
-      const editor = EditorView.findFromDOM(cm)!
+      const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
       act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'My unsaved user draft' } }))
       expect(editor.state.doc.toString()).toBe('My unsaved user draft')
 

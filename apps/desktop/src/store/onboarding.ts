@@ -52,6 +52,8 @@ import { setModelPickerOpen } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
 
+import { clearOnboardingReadCaches, onboardingCacheKey, resolveOnboardingRefreshMaxAge } from './onboarding-read-cache'
+
 type PkceStart = Extract<OAuthStartResponse, { flow: 'pkce' }>
 type DeviceStart = Extract<OAuthStartResponse, { flow: 'device_code' }>
 
@@ -274,12 +276,8 @@ function schedulePollExpiry(start: OAuthStartResponse, onExpire: () => void) {
   }, ttlMs)
 }
 
-async function checkRuntime(ctx: OnboardingContext, requestedProvider?: string): Promise<RuntimeReadinessResult> {
-  return evaluateRuntimeReadiness(ctx.requestGateway, {
-    defaultReason: DEFAULT_ONBOARDING_REASON,
-    requestedProvider,
-    unknownReady: false
-  })
+async function checkRuntime(ctx: OnboardingContext, requestedProvider?: string, maxAgeMs = 0): Promise<RuntimeReadinessResult> {
+  return evaluateRuntimeReadiness(ctx.requestGateway, { cacheKey: onboardingCacheKey(ctx.scope), defaultReason: DEFAULT_ONBOARDING_REASON, maxAgeMs, requestedProvider, unknownReady: false })
 }
 
 function shouldPreserveConfiguredOnFallback(runtime: RuntimeReadinessResult, state: DesktopOnboardingState): boolean {
@@ -955,6 +953,7 @@ export function completeDesktopOnboarding(connected = false) {
 
   if (connected) {
     writeCachedSkipped(false)
+    clearOnboardingReadCaches()
   }
 
   $desktopOnboarding.set({
@@ -1000,7 +999,7 @@ export function setOnboardingMode(mode: OnboardingMode) {
  * during the round — opening the API-key form, picking a provider — is never
  * dismissed by a late "ready".
  */
-export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: () => boolean) {
+export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: () => boolean, options?: { force?: boolean }) {
   // Manual mode (user opened the selector from a working app): never
   // auto-dismiss on runtime-ready — the whole point is to let them add /
   // switch a provider while already configured. Just ensure the provider
@@ -1011,10 +1010,12 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
     return false
   }
 
+  const maxAgeMs = resolveOnboardingRefreshMaxAge(ctx.scope, options?.force)
+
   // A boot-race round (see shouldPreserveConfiguredOnBootRace) is recognized
   // from the module-level boot-generation clock, so there is nothing to
   // seed here — the round below just reads it.
-  const runtime = await checkRuntime(ctx)
+  const runtime = await checkRuntime(ctx, undefined, maxAgeMs)
 
   if (stillWanted && !stillWanted()) {
     return false
@@ -1023,7 +1024,7 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
   if (runtime.ready) {
     const wasConfigured = $desktopOnboarding.get().configured === true
     completeDesktopOnboarding()
-    await applyFreeTierIntro(ctx, runtime)
+    await applyFreeTierIntro(ctx, runtime, maxAgeMs)
     if (!wasConfigured) {
       ctx.onCompleted?.()
     }
@@ -1094,9 +1095,10 @@ export async function refreshOnboarding(ctx: OnboardingContext, stillWanted?: ()
  * carries inference, the overlay is not warranted: the composer strip (keyed on
  * the same notice flag) offers the free models without interrupting.
  */
-async function applyFreeTierIntro(ctx: OnboardingContext, runtime: RuntimeReadinessResult) {
+async function applyFreeTierIntro(ctx: OnboardingContext, runtime: RuntimeReadinessResult, maxAgeMs = 0) {
   setFreeTierRoute(runtime.freeTier)
-  await refreshFreeTierStatus(ctx.requestGateway)
+  const cacheKey = onboardingCacheKey(ctx.scope)
+  await refreshFreeTierStatus(ctx.requestGateway, undefined, undefined, cacheKey ? { cacheKey, maxAgeMs } : undefined)
 
   // Setup itself introduces the model. Completed/skipped guides must not reopen a second welcome overlay.
   afterOnboardingSurfaceClear(() => {

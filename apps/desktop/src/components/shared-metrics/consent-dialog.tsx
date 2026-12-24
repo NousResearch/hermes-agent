@@ -107,15 +107,16 @@ function SharedMetricsConsentDialogForOwner({ connectionId, enabled, profile }: 
     }
 
     let cancelled = false
+    const cacheKey = `${connectionId ?? ''}|${normalizeProfileKey(profile)}`
 
-    void readSharedMetricsConsent(scopedRequest).then(next => {
+    void readSharedMetricsConsent(scopedRequest, { cacheKey, maxAgeMs: 30_000 }).then(next => {
       if (!cancelled) {
         $sharedMetricsConsent.set(next)
       }
     })
 
     return () => void (cancelled = true)
-  }, [ready, profile, scopedRequest])
+  }, [connectionId, ready, profile, scopedRequest])
 
   if (!ready || !detailsOpen || !sharedMetricsOfferPending(consent)) {
     return null

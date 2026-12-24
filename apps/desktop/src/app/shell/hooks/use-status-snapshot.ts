@@ -1,9 +1,18 @@
 import { useEffect, useState } from 'react'
 
 import { getStatus } from '@/hermes'
-import { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
+import {
+  evaluateRuntimeReadiness,
+  invalidateRuntimeReadinessCache,
+  type RuntimeReadinessResult
+} from '@/lib/runtime-readiness'
 import { isSignedOutStatus } from '@/lib/signed-out-status'
-import { refreshFreeTierStatus, resetFreeTierStatus, setFreeTierRoute } from '@/store/free-tier'
+import {
+  invalidateFreeTierCache,
+  refreshFreeTierStatus,
+  resetFreeTierStatus,
+  setFreeTierRoute
+} from '@/store/free-tier'
 import { $setupReadyTick } from '@/store/live-sync'
 import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
 import { $currentModel } from '@/store/session'
@@ -95,10 +104,20 @@ export function useStatusSnapshot(
 
     freeTierScope = gatewayScope
 
+    const scopeCacheKey = gatewayScope.includes('\0')
+      ? (() => {
+          const [conn, prof] = gatewayScope.split('\0')
+
+          return `${conn.trim()}\0${(prof ?? '').trim() || 'default'}`
+        })()
+      : gatewayScope.trim() || undefined
+
     // A closed/connecting gateway cannot have an authoritative live-runtime
     // result. Clear readiness before starting the REST status leg so a hung
     // getStatus() cannot leave a stale "ready" state visible after disconnect.
     if (gatewayState !== 'open') {
+      invalidateRuntimeReadinessCache()
+      invalidateFreeTierCache()
       publishInferenceStatus(null)
     }
 
@@ -139,20 +158,26 @@ export function useStatusSnapshot(
         return readinessReading
       }
 
-      readinessReading = readReadiness().finally(() => {
+      if (change && scopeCacheKey) {
+        invalidateRuntimeReadinessCache(`${scopeCacheKey}\0`)
+        invalidateFreeTierCache(scopeCacheKey)
+      }
+
+      readinessReading = readReadiness(change).finally(() => {
         readinessReading = null
 
         if (readinessRerun && !cancelled) {
           readinessRerun = false
 
-          return refreshReadiness()
+          return refreshReadiness(true)
         }
       })
 
       return readinessReading
     }
 
-    const readReadiness = async () => {
+    const readReadiness = async (bypassCache = false) => {
+      const cacheOptions = scopeCacheKey ? { cacheKey: scopeCacheKey, maxAgeMs: bypassCache ? 0 : 30_000 } : undefined
       // The free-tier verdict is a local, zero-network read that writes
       // straight to its own store and swallows its failures — nothing here
       // waits on it or reads the result. Unlike the readiness publish below,
@@ -160,8 +185,8 @@ export function useStatusSnapshot(
       // reply that lands after a source/profile switch must not repaint the
       // shared atom the new run already answered.
       const [inferenceResult] = await Promise.allSettled([
-        evaluateRuntimeReadiness(requestGateway),
-        refreshFreeTierStatus(requestGateway, () => !cancelled)
+        evaluateRuntimeReadiness(requestGateway, cacheOptions),
+        refreshFreeTierStatus(requestGateway, () => !cancelled, undefined, cacheOptions)
       ])
 
       if (cancelled || inferenceResult.status !== 'fulfilled') {
@@ -233,7 +258,7 @@ export function useStatusSnapshot(
       const now = Date.now()
 
       if (readinessDue() || now - readinessReadAt >= RETURN_FRESH_MS) {
-        void refreshReadiness()
+        void refreshReadiness(true)
       }
 
       if (statusReading || now - statusReadAt < RETURN_FRESH_MS) {

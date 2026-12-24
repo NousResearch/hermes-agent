@@ -38,7 +38,11 @@ export interface RuntimeReadinessSignals {
 }
 
 export interface RuntimeReadinessOptions {
+  /** Scope key for in-flight coalescing and bounded passive caching (e.g. `${connectionId}\0${profile}`). */
+  cacheKey?: string
   defaultReason?: string
+  /** Reuse a cached authoritative readiness read for `cacheKey` younger than this many ms (0 bypasses cache). */
+  maxAgeMs?: number
   requestedProvider?: string
   unknownReady?: boolean
 }
@@ -99,23 +103,104 @@ async function requestWithFallback<T>(
   }
 }
 
+const MAX_READINESS_CACHE_ENTRIES = 64
+const readinessCache = new Map<string, { at: number; signals: RuntimeReadinessSignals }>()
+const readinessInFlight = new Map<string, Promise<RuntimeReadinessSignals>>()
+let readinessEpoch = 0
+
+/** Drop cached readiness signals (called on disconnect, `setup.ready`, or explicit credential change). */
+export function invalidateRuntimeReadinessCache(cacheKeyPrefix?: string): void {
+  readinessEpoch += 1
+  if (!cacheKeyPrefix) {
+    readinessCache.clear()
+    readinessInFlight.clear()
+
+    return
+  }
+
+  for (const key of readinessCache.keys()) {
+    if (key.startsWith(cacheKeyPrefix)) {
+      readinessCache.delete(key)
+    }
+  }
+
+  for (const key of readinessInFlight.keys()) {
+    if (key.startsWith(cacheKeyPrefix)) {
+      readinessInFlight.delete(key)
+    }
+  }
+}
+
 export async function fetchRuntimeReadinessSignals(
   requestGateway: RuntimeReadinessRequester,
-  requestedProvider?: string
+  requestedProvider?: string,
+  cacheOptions?: { cacheKey?: string; maxAgeMs?: number }
 ): Promise<RuntimeReadinessSignals> {
-  const runtimeParams = requestedProvider?.trim() ? { provider: requestedProvider.trim() } : undefined
+  const provider = requestedProvider?.trim() ?? ''
+  const cacheKey = cacheOptions?.cacheKey ? `${cacheOptions.cacheKey}\0${provider}` : ''
+  const maxAgeMs = cacheOptions?.maxAgeMs ?? 0
 
-  const [setup, runtime] = await Promise.all([
+  if (cacheKey) {
+    if (maxAgeMs > 0) {
+      const hit = readinessCache.get(cacheKey)
+
+      if (hit && Date.now() - hit.at < maxAgeMs) {
+        return hit.signals
+      }
+    }
+
+    if (maxAgeMs !== 0) {
+      const pending = readinessInFlight.get(cacheKey)
+
+      if (pending) {
+        return pending
+      }
+    }
+  }
+
+  const runtimeParams = provider ? { provider } : undefined
+  const epoch = readinessEpoch
+
+  const run = Promise.all([
     requestWithFallback<SetupStatusSnapshot>(requestGateway, 'setup.status'),
     requestWithFallback<RuntimeCheckSnapshot>(requestGateway, 'setup.runtime_check', runtimeParams)
-  ])
+  ]).then(([setup, runtime]) => {
+    const signals: RuntimeReadinessSignals = {
+      setup: setup.value,
+      setupError: setup.error,
+      runtime: runtime.value,
+      runtimeError: runtime.error
+    }
 
-  return {
-    setup: setup.value,
-    setupError: setup.error,
-    runtime: runtime.value,
-    runtimeError: runtime.error
+    // Never cache a pure transport fallback (neither probe answered) or a read
+    // stranded by an invalidation (disconnect / setup.ready).
+    if (cacheKey && epoch === readinessEpoch && (signals.setup !== null || signals.runtime !== null)) {
+      readinessCache.delete(cacheKey)
+      readinessCache.set(cacheKey, { at: Date.now(), signals })
+
+      if (readinessCache.size > MAX_READINESS_CACHE_ENTRIES) {
+        const oldest = readinessCache.keys().next().value
+
+        if (oldest !== undefined) {
+          readinessCache.delete(oldest)
+        }
+      }
+    }
+
+    return signals
+  })
+
+  if (!cacheKey) {
+    return run
   }
+
+  readinessInFlight.set(cacheKey, run)
+
+  return run.finally(() => {
+    if (readinessInFlight.get(cacheKey) === run) {
+      readinessInFlight.delete(cacheKey)
+    }
+  })
 }
 
 // The checks' own failure sentences. With nothing set up they only restate that in CLI terms
@@ -226,7 +311,10 @@ export async function evaluateRuntimeReadiness(
   requestGateway: RuntimeReadinessRequester,
   options: RuntimeReadinessOptions = {}
 ): Promise<RuntimeReadinessResult> {
-  const signals = await fetchRuntimeReadinessSignals(requestGateway, options.requestedProvider)
+  const signals = await fetchRuntimeReadinessSignals(requestGateway, options.requestedProvider, {
+    cacheKey: options.cacheKey,
+    maxAgeMs: options.maxAgeMs
+  })
 
   return interpretRuntimeReadiness(signals, options)
 }

@@ -332,7 +332,7 @@ export function DesktopOnboardingOverlay({
         }
 
         if (untouched()) {
-          void refreshOnboarding(ctx, untouched)
+          void refreshOnboarding(ctx, untouched, { force: true })
         }
       }),
     [ctx]

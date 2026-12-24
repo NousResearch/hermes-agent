@@ -36,6 +36,25 @@ function isConsent(value: unknown): value is SharedMetricsConsent {
   return typeof value === 'object' && value !== null && typeof (value as SharedMetricsConsent).decided === 'boolean'
 }
 
+const MAX_CONSENT_CACHE_ENTRIES = 64
+const consentCache = new Map<string, { at: number; consent: SharedMetricsConsent }>()
+const consentInFlight = new Map<string, Promise<SharedMetricsConsent | null>>()
+let consentCacheEpoch = 0
+
+/** Drop in-memory shared-metrics consent reads (disconnect, save, or explicit invalidation). */
+export function invalidateSharedMetricsCache(cacheKey?: string): void {
+  consentCacheEpoch += 1
+  if (!cacheKey) {
+    consentCache.clear()
+    consentInFlight.clear()
+
+    return
+  }
+
+  consentCache.delete(cacheKey)
+  consentInFlight.delete(cacheKey)
+}
+
 /**
  * The profile's opt-ins, straight from its config.yaml (the backend is the
  * only authority; nothing is latched in the renderer, so an answer given in
@@ -43,14 +62,70 @@ function isConsent(value: unknown): value is SharedMetricsConsent {
  * backend could not say — an older backend without the method, or a flap —
  * which every caller treats as "don't ask".
  */
-export async function readSharedMetricsConsent(request: SharedMetricsRequester): Promise<SharedMetricsConsent | null> {
-  try {
-    const consent = await request<SharedMetricsConsent>('shared_metrics.status')
+export async function readSharedMetricsConsent(
+  request: SharedMetricsRequester,
+  options?: { cacheKey?: string; maxAgeMs?: number }
+): Promise<SharedMetricsConsent | null> {
+  const cacheKey = options?.cacheKey ?? ''
+  const maxAgeMs = options?.maxAgeMs ?? 0
 
-    return isConsent(consent) ? consent : null
-  } catch {
-    return null
+  if (cacheKey) {
+    if (maxAgeMs > 0) {
+      const hit = consentCache.get(cacheKey)
+
+      if (hit && Date.now() - hit.at < maxAgeMs) {
+        return hit.consent
+      }
+    }
+
+    if (maxAgeMs !== 0) {
+      const pending = consentInFlight.get(cacheKey)
+
+      if (pending) {
+        return pending
+      }
+    }
   }
+
+  const epoch = consentCacheEpoch
+  const run = (async (): Promise<SharedMetricsConsent | null> => {
+    try {
+      const consent = await request<SharedMetricsConsent>('shared_metrics.status')
+
+      if (!isConsent(consent)) {
+        return null
+      }
+
+      if (cacheKey && epoch === consentCacheEpoch) {
+        consentCache.delete(cacheKey)
+        consentCache.set(cacheKey, { at: Date.now(), consent })
+
+        if (consentCache.size > MAX_CONSENT_CACHE_ENTRIES) {
+          const oldest = consentCache.keys().next().value
+
+          if (oldest !== undefined) {
+            consentCache.delete(oldest)
+          }
+        }
+      }
+
+      return consent
+    } catch {
+      return null
+    }
+  })()
+
+  if (!cacheKey) {
+    return run
+  }
+
+  consentInFlight.set(cacheKey, run)
+
+  return run.finally(() => {
+    if (consentInFlight.get(cacheKey) === run) {
+      consentInFlight.delete(cacheKey)
+    }
+  })
 }
 
 /** Write both opt-ins; the backend forces `send` off without `enabled` and reconciles consent. */
@@ -64,6 +139,8 @@ export async function saveSharedMetricsConsent(
   if (!isConsent(consent)) {
     throw new Error('Unexpected shared_metrics.set response')
   }
+
+  invalidateSharedMetricsCache()
 
   return consent
 }

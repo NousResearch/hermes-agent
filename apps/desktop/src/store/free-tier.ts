@@ -43,6 +43,27 @@ $freeTierSignInOpen.subscribe(open => setModeContext({ freeTierSignInOpen: open 
 /** Only the newest `refreshFreeTierStatus` may publish status/notices; older overlapping replies are dropped. */
 let freeTierRefreshSequence = 0
 
+// In-memory-only per-scope cache and single-flight map (never persisted to
+// localStorage — the backend stays authoritative). Cleared on disconnect,
+// `setup.ready`, provision, ack, or explicit invalidation.
+const MAX_FREE_TIER_CACHE_ENTRIES = 64
+const freeTierCache = new Map<string, { at: number; ownerConnectionId: null | string; status: FreeTierStatus }>()
+const freeTierInFlight = new Map<string, Promise<FreeTierStatus | null>>()
+let freeTierCacheEpoch = 0
+
+export function invalidateFreeTierCache(cacheKey?: string) {
+  freeTierCacheEpoch += 1
+  if (!cacheKey) {
+    freeTierCache.clear()
+    freeTierInFlight.clear()
+
+    return
+  }
+
+  freeTierCache.delete(cacheKey)
+  freeTierInFlight.delete(cacheKey)
+}
+
 $freeTierStatus.listen(status => {
   if (status === null) {
     freeTierRefreshSequence += 1
@@ -91,14 +112,15 @@ function activeFreeTierConnectionId(): null | string {
 export async function refreshFreeTierStatus(
   requestGateway: FreeTierRequester,
   isCurrent?: () => boolean,
-  ownerConnectionId: null | string = activeFreeTierConnectionId()
+  ownerConnectionId: null | string = activeFreeTierConnectionId(),
+  options?: { cacheKey?: string; maxAgeMs?: number }
 ): Promise<FreeTierStatus | null> {
   const sequence = ++freeTierRefreshSequence
+  const cacheKey = options?.cacheKey?.trim() ? options.cacheKey : ''
+  const maxAgeMs = options?.maxAgeMs ?? 0
 
-  try {
-    const status = await requestGateway<FreeTierStatus>('free_tier.status')
-
-    if (!isFreeTierStatus(status) || sequence !== freeTierRefreshSequence || (isCurrent && !isCurrent())) {
+  const publish = (status: FreeTierStatus, noticeOwner: null | string): FreeTierStatus | null => {
+    if (sequence !== freeTierRefreshSequence || (isCurrent && !isCurrent())) {
       return $freeTierStatus.get()
     }
 
@@ -108,15 +130,70 @@ export async function refreshFreeTierStatus(
     // copy behind. `setFreeTierNotices` validates every entry and every link;
     // gated notices are evaluated lazily by the surface that displays them so
     // startup reads never start a conversion window before exposure.
-    setFreeTierNotices(noticesFromWire(status.notices), ownerConnectionId)
+    setFreeTierNotices(noticesFromWire(status.notices), noticeOwner)
     // A client that connected after the `free_tier.challenge` event still has
     // a window to open; the run is de-duplicated per URL.
     void runFreeTierChallenge(status.challenge, requestGateway)
 
     return status
-  } catch {
+  }
+
+  if (cacheKey && maxAgeMs > 0) {
+    const hit = freeTierCache.get(cacheKey)
+
+    if (hit && Date.now() - hit.at < maxAgeMs) {
+      return publish(hit.status, hit.ownerConnectionId ?? ownerConnectionId)
+    }
+  }
+
+  const existing = cacheKey && maxAgeMs !== 0 ? freeTierInFlight.get(cacheKey) : undefined
+  const epoch = freeTierCacheEpoch
+
+  const fetchPromise =
+    existing ??
+    (async (): Promise<FreeTierStatus | null> => {
+      try {
+        const status = await requestGateway<FreeTierStatus>('free_tier.status')
+
+        if (!isFreeTierStatus(status)) {
+          return null
+        }
+
+        if (cacheKey && epoch === freeTierCacheEpoch) {
+          freeTierCache.delete(cacheKey)
+          freeTierCache.set(cacheKey, { at: Date.now(), ownerConnectionId, status })
+
+          if (freeTierCache.size > MAX_FREE_TIER_CACHE_ENTRIES) {
+            const oldest = freeTierCache.keys().next().value
+
+            if (oldest !== undefined) {
+              freeTierCache.delete(oldest)
+            }
+          }
+        }
+
+        return status
+      } catch {
+        return null
+      }
+    })()
+
+  if (cacheKey && !existing) {
+    freeTierInFlight.set(cacheKey, fetchPromise)
+    void fetchPromise.finally(() => {
+      if (freeTierInFlight.get(cacheKey) === fetchPromise) {
+        freeTierInFlight.delete(cacheKey)
+      }
+    })
+  }
+
+  const status = await fetchPromise
+
+  if (!status) {
     return $freeTierStatus.get()
   }
+
+  return publish(status, ownerConnectionId)
 }
 
 /**
@@ -198,6 +275,8 @@ export async function provisionFreeTier(requestGateway: FreeTierRequester): Prom
     // The status read below still reports what the backend knows.
   }
 
+  invalidateFreeTierCache()
+
   return refreshFreeTierStatus(requestGateway)
 }
 
@@ -215,6 +294,7 @@ export async function ackFreeTierNotice(requestGateway: FreeTierRequester): Prom
     return false
   }
 
+  invalidateFreeTierCache()
   await refreshFreeTierStatus(requestGateway)
 
   return true

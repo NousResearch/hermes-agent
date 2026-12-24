@@ -47,6 +47,7 @@ import { $modelPickerOpen, $sessionPickerOpen } from '@/store/session'
 import { $sessionListDensity } from '@/store/session-list-density'
 import { $switcherOpen } from '@/store/session-switcher'
 import {
+  invalidateSharedMetricsCache,
   readSharedMetricsConsent,
   type SharedMetricsConsent,
   sharedMetricsProfileRequester
@@ -207,6 +208,10 @@ export function useDesktopMetrics({
   // rebind even when the derived key is unchanged (the launch profile becoming named, say).
   useEffect(() => {
     if (!enabled || !gatewayOpen) {
+      if (!gatewayOpen) {
+        invalidateSharedMetricsCache()
+      }
+
       bindDesktopMetrics(null)
 
       return
@@ -215,9 +220,12 @@ export function useDesktopMetrics({
     let cancelled = false
     const profileScope = `${connectionId ?? ''}|${profileKey}`
 
-    const refresh = () => {
+    const refresh = (force = false) => {
       void captureDesktopMetricsGate(profileScope).then(async applyGate => {
-        const consent = await readSharedMetricsConsent(request)
+        const consent = await readSharedMetricsConsent(request, {
+          cacheKey: profileScope,
+          maxAgeMs: force ? 0 : 30_000
+        })
 
         // A delayed withdrawal still revokes its original cohort after a switch or rename.
         if (consent && (!cancelled || !consent.enabled)) {
@@ -228,13 +236,15 @@ export function useDesktopMetrics({
       })
     }
 
+    const onFocus = () => refresh(true)
+
     bindDesktopMetrics(request, profileScope)
-    refresh()
-    window.addEventListener('focus', refresh)
+    refresh(false)
+    window.addEventListener('focus', onFocus)
 
     return () => {
       cancelled = true
-      window.removeEventListener('focus', refresh)
+      window.removeEventListener('focus', onFocus)
     }
   }, [connectionId, enabled, gatewayOpen, profileKey, request, scope])
 

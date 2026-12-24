@@ -72,6 +72,8 @@ describe('F1: idle subagent.list polling in Advanced mode', () => {
       })
     } as never)
     $gatewayState.set('open')
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
     setSessionOwnerHint(SID, { connectionId: 'local', profile: 'default' })
     $backgroundStatusBySession.set({})
     $liveWorkRoster.set({})
@@ -245,5 +247,75 @@ describe('F1: idle subagent.list polling in Advanced mode', () => {
 
     expect(calls).toBeGreaterThan(2)
     expect($subagentsBySession.get()[key]?.some(item => item.id === 'sub-2')).toBe(true)
+  })
+
+  it('relaxes subagent.list to 30s while live subagent events flow and resumes 5s polling when events stop', async () => {
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
+    renderStack()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+
+    // Start a subagent so poll flips true.
+    activeSnapshot = [{ goal: 'Work', status: 'running', subagent_id: 'sub-stream' }]
+    act(() => {
+      upsertSubagent(SID, { goal: 'Work', status: 'running', subagent_id: 'sub-stream' })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    const baseline = subagentListCalls()
+
+    // Stream live progress events every 2s for 60s -> backstop runs at most ~2 times (was 12).
+    for (let i = 1; i <= 30; i++) {
+      act(() => {
+        upsertSubagent(SID, { current_tool: `tool-${i}`, goal: 'Work', status: 'running', subagent_id: 'sub-stream' })
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+    }
+    expect(subagentListCalls() - baseline).toBeLessThanOrEqual(3)
+
+    // Events go silent -> after the 10s freshness window, 5s polling resumes.
+    const beforeSilence = subagentListCalls()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_100)
+    })
+    expect(subagentListCalls() - beforeSilence).toBeGreaterThanOrEqual(2)
+  })
+
+  it('refreshes subagent.list immediately on power resume and when visibility returns', async () => {
+    let wake: (() => void) | undefined
+    const prevDesktop = window.hermesDesktop
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { onPowerResume: (cb: () => void) => ((wake = cb), () => (wake = undefined)) }
+    })
+    try {
+      renderStack()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      const baseCalls = subagentListCalls()
+
+      act(() => wake?.())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(subagentListCalls()).toBe(baseCalls + 1)
+
+      vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
+      act(() => {
+        window.document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(subagentListCalls()).toBe(baseCalls + 2)
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: prevDesktop })
+    }
   })
 })

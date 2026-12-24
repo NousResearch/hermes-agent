@@ -15,18 +15,8 @@ import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot } from './mention-match'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
-import {
-  aliasIdentityFor,
-  beginAliasRouteIndex,
-  botConnectionRoute,
-  botRosterMeta,
-  botRouteKey,
-  botWorkspaceOwnerKey,
-  indexAliasRoutes,
-  requestForBot,
-  resolveBotConnectionRoute,
-  setBotsWorkspaceOwner
-} from './routing'
+import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
+import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
 import { rpcMethodMissing } from './rpc-errors'
 import { getPluginCtx, ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type {
@@ -40,10 +30,11 @@ import type {
   SessionPreview
 } from './types'
 
+export { ROSTER_ERROR_BACKOFF_MAX_MS, ROSTER_FOCUS_MIN_GAP_MS, ROSTER_POLL_BACKSTOP_MS, ROSTER_POLL_VISIBLE_MS, ROSTER_SESSION_CHANGE_DEBOUNCE_MS, ROSTER_SESSION_CHANGE_GAP_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterWindowIsViewed } from './roster-poll-config'
 export const ROSTER_KEY = [ID, 'roster']
 // Bounded retries. `retry: true` keeps React Query in isLoading until the
 // first success, so a stalled profiles.list (live state.db write lock, SSH
-// flap) leaves the Bots sidebar on a spinner with no error card. The 5s
+// flap) leaves the Bots sidebar on a spinner with no error card. The
 // refetchInterval and the gateway-open effect already recover drops.
 const ROSTER_QUERY_RETRY = 2
 
@@ -1123,9 +1114,10 @@ async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number, checkOwner
   )
 }
 
-/** The live roster query for one connection: the Bots pane's `useRoster` and the headless
- *  publisher (`roster-publisher.ts`) observe the same cache entry with the same polling. */
-export function rosterQueryOptions(activeConnectionId: null | string | undefined) {
+/** The live roster query for one connection with caller-scoped polling and error backoff. */
+export function rosterQueryOptions(activeConnectionId: null | string | undefined, options?: RosterQueryOptions) {
+  const basePollMs = options?.pollMs === undefined ? ROSTER_POLL_VISIBLE_MS : options.pollMs
+
   return {
     queryKey: [...ROSTER_KEY, activeConnectionId],
     queryFn: ({ client, queryKey, signal }: QueryFunctionContext) =>
@@ -1143,15 +1135,16 @@ export function rosterQueryOptions(activeConnectionId: null | string | undefined
         },
         signal
       ),
-    refetchInterval: 5000,
-    staleTime: 5000,
+    refetchInterval: rosterRefetchInterval(basePollMs),
+    refetchOnWindowFocus: true,
+    staleTime: ROSTER_STALE_MS,
     retry: ROSTER_QUERY_RETRY,
     retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)
   }
 }
 
-export function useRoster() {
-  return useQuery(rosterQueryOptions(useValue(host.state.connectionId)))
+export function useRoster(options?: RosterQueryOptions) {
+  return useQuery(rosterQueryOptions(useValue(host.state.connectionId), options))
 }
 
 /** Fill the live connection's roster cache entry without mounting the Bots

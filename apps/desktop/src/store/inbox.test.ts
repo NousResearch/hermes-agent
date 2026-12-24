@@ -11,13 +11,20 @@ vi.mock('@/app/routes', () => ({ INBOX_ROUTE: '/inbox' }))
 vi.mock('@/store/connections', () => ({ $activeConnectionId: atom<null | string>('local') }))
 vi.mock('@/store/gateway', () => ({ requestGatewayForAgent }))
 vi.mock('@/store/profile', () => ({ $activeGatewayProfile: atom('default') }))
-vi.mock('@/store/session', () => ({ $gatewayState: atom('open') }))
+vi.mock('@/store/session', () => ({
+  $gatewayState: atom('open'),
+  $messagingSessions: atom<Array<{ _lineage_ids?: string[]; id: string; source?: string }>>([]),
+  $sessions: atom<Array<{ _lineage_ids?: string[]; id: string; source?: string }>>([]),
+  sessionMatchesStoredId: (row: { _lineage_ids?: string[]; id: string }, id: string) =>
+    row.id === id || Boolean(row._lineage_ids?.includes(id))
+}))
 vi.mock('@/store/native-notifications', () => ({ dispatchNativeNotification }))
 vi.mock('@/store/notifications', () => ({ notify }))
 
 import { $activeConnectionId as activeConnectionId } from '@/store/connections'
+import { $changeEventsAvailable, notifySessionsChanged, resetLiveSync } from '@/store/live-sync'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $gatewayState } from '@/store/session'
+import { $gatewayState, $sessions } from '@/store/session'
 
 import {
   $inboxAvailable,
@@ -210,5 +217,122 @@ describe('inbox store', () => {
     await refreshInbox()
     expect($inboxLoadError.get()).toBe(false)
     expect($inboxItems.get()).toHaveLength(1)
+  })
+
+  it('skips inbox.list for known non-cron sessions, still refreshes for cron/inbox/unknown ids, and caps bursts', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(100_000)
+    resetLiveSync()
+    $changeEventsAvailable.set(true)
+    const sessionsAtom = $sessions as WritableAtom<Array<{ id: string; source?: string }>>
+    sessionsAtom.set([
+      { id: 'chat-1', source: 'cli' },
+      { id: 'cron-1', source: 'cron' }
+    ])
+    serveList([item('inbox-1')])
+    const stop = watchInbox()
+    await vi.advanceTimersByTimeAsync(0)
+    requestGatewayForAgent.mockClear()
+
+    try {
+      // 30 2s ticks for known non-cron chat-1 -> 0 inbox.list calls (was 30).
+      for (let i = 1; i <= 30; i++) {
+        notifySessionsChanged(
+          { broadcast_id: `nc-${i}`, changes: [{ profile: 'default', seq: i, session_ids: ['chat-1'], tree_changed: false }], profiles: ['default'] },
+          { connectionId: 'local', replayEpoch: 'ep-1' }
+        )
+        await vi.advanceTimersByTimeAsync(2_000)
+      }
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+
+      // Known cron session -> refreshes after 1.5s coalesce.
+      serveList([item('inbox-1')])
+      notifySessionsChanged(
+        { broadcast_id: 'cr-1', changes: [{ profile: 'default', seq: 31, session_ids: ['cron-1'], tree_changed: false }], profiles: ['default'] },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await vi.advanceTimersByTimeAsync(1_600)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+
+      // Existing inbox item updated on another device (even if also in $sessions as cli) -> refreshes.
+      requestGatewayForAgent.mockClear()
+      sessionsAtom.set([...sessionsAtom.get(), { id: 'inbox-1', source: 'cli' }])
+      serveList([item('inbox-1', { unread: false })])
+      notifySessionsChanged(
+        { broadcast_id: 'ib-1', changes: [{ profile: 'default', seq: 32, session_ids: ['inbox-1'], tree_changed: false }], profiles: ['default'] },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await vi.advanceTimersByTimeAsync(5_100)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+
+      // Unknown id (brand-new cron run not yet in $sessions) -> refreshes.
+      requestGatewayForAgent.mockClear()
+      serveList([item('inbox-1'), item('new-cron')])
+      notifySessionsChanged(
+        { broadcast_id: 'uk-1', changes: [{ profile: 'default', seq: 33, session_ids: ['new-cron'], tree_changed: false }], profiles: ['default'] },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await vi.advanceTimersByTimeAsync(5_100)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      sessionsAtom.set([])
+      resetLiveSync()
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes inbox on focus (past 5 s cooldown) and immediately on power resume', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(100_000)
+    const winListeners = new Map<string, Set<() => void>>()
+    const docListeners = new Map<string, Set<() => void>>()
+    let wake: (() => void) | undefined
+    vi.stubGlobal('window', {
+      addEventListener: (t: string, fn: () => void) => winListeners.set(t, (winListeners.get(t) ?? new Set()).add(fn)),
+      removeEventListener: (t: string, fn: () => void) => winListeners.get(t)?.delete(fn),
+      hermesDesktop: { onPowerResume: (cb: () => void) => ((wake = cb), () => (wake = undefined)) }
+    })
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: (t: string, fn: () => void) => docListeners.set(t, (docListeners.get(t) ?? new Set()).add(fn)),
+      removeEventListener: (t: string, fn: () => void) => docListeners.get(t)?.delete(fn)
+    })
+
+    serveList([item('inbox-1')])
+    $gatewayState.set('open')
+    const stop = watchInbox({ announce: false })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+
+      // Inside 5 s cooldown: focus is ignored.
+      await vi.advanceTimersByTimeAsync(2_000)
+      for (const fn of winListeners.get('focus') ?? []) {
+        fn()
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+
+      // Past 5 s cooldown: focus refreshes.
+      serveList([item('inbox-1')])
+      await vi.advanceTimersByTimeAsync(4_000)
+      for (const fn of winListeners.get('focus') ?? []) {
+        fn()
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+
+      // Power resume refreshes immediately inside cooldown.
+      serveList([item('inbox-1')])
+      await vi.advanceTimersByTimeAsync(500)
+      wake?.()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
   })
 })

@@ -1087,6 +1087,14 @@
   position: relative;
 }
 
+/* Stop Blink's 500 ms caret blink timer after idle (matching GTK's 10 s
+   gtk-cursor-blink-timeout) so an auto-focused composer does not wake the
+   compositor and GPU threads twice a second. Focus and the visible solid
+   caret both stay intact; any input or focus event clears the attribute. */
+[data-slot='composer-rich-input'][data-caret-idle] {
+  caret-animation: manual;
+}
+
 [data-slot='composer-rich-input']:is(:empty, [data-empty])::before {
   content: attr(data-placeholder);
   position: absolute;

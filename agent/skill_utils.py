@@ -770,17 +770,24 @@ def _resolve_for_skill_ownership(path) -> Path:
         return path_obj.expanduser().absolute()
 
 
-def is_external_skill_path(path) -> bool:
-    """True when ``path`` lives under an external or trusted project skills dir.
-    Those are externally owned: autonomous lifecycle maintenance treats them as
-    read-only (user-directed tool calls may still edit them)."""
-    candidate = _resolve_for_skill_ownership(path)
+def external_skill_roots() -> list[Path]:
+    """Resolved external and trusted project skills dirs. Reads config and probes the project root,
+    so a scan over many skills takes this once and passes it to :func:`is_external_skill_path`."""
     roots: list[Path] = list(get_external_skills_dirs())
     try:
         roots.extend(get_project_skills_dirs())
     except Exception:
-        pass
-    return any(candidate.is_relative_to(_resolve_for_skill_ownership(root)) for root in roots)
+        logger.debug("Could not resolve project skill directories", exc_info=True)
+    return [_resolve_for_skill_ownership(root) for root in roots]
+
+
+def is_external_skill_path(path, roots: Optional[list[Path]] = None) -> bool:
+    """True when ``path`` lives under an external or trusted project skills dir.
+    Those are externally owned: autonomous lifecycle maintenance treats them as
+    read-only (user-directed tool calls may still edit them). *roots* is
+    :func:`external_skill_roots`, looked up here when omitted."""
+    candidate = _resolve_for_skill_ownership(path)
+    return any(candidate.is_relative_to(root) for root in (external_skill_roots() if roots is None else roots))
 
 
 def _hermes_metadata(frontmatter: dict[str, Any]) -> dict[str, Any]:

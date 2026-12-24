@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
-from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
+from agent import skill_utils
+from agent.skill_utils import external_skill_roots, is_excluded_skill_path, is_external_skill_path
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -221,8 +222,9 @@ def _toggle_suppressed_name(skill_name: str, *, add: bool) -> None:
 def _iter_skill_mds(base: Path, *, local_only: bool) -> Iterator[tuple[str, Path]]:
     """``(frontmatter name, SKILL.md)`` under *base* minus metadata/VCS/venv/cache dirs; *local_only* also skips
     external skill dirs mounted below the tree (curation must not touch them)."""
+    roots = external_skill_roots() if local_only else []
     for skill_md in base.rglob("SKILL.md"):
-        if not (is_excluded_skill_path(skill_md) or (local_only and is_external_skill_path(skill_md))):
+        if not (is_excluded_skill_path(skill_md) or (local_only and is_external_skill_path(skill_md, roots))):
             yield read_skill_name(skill_md, fallback=skill_md.parent.name), skill_md
 
 
@@ -319,9 +321,11 @@ def list_unmanaged_skill_names() -> list[str]:
     """Curation-ELIGIBLE skills without a provenance marker (pre-``created_by`` records, or foreground creates that
     belong to the user). Invisible to ``curated_report()`` and auto transitions; only ``curator adopt`` hands
     them over — provenance is declared, never inferred from activity."""
+    index = _provenance_index()
+    # The scan already left out externally owned files, so eligibility needs the name alone.
     return _scan_local_skills(
-        lambda name, md, bundled, usage: name not in bundled and not _is_curator_managed_record(usage.get(name))
-        and is_curation_eligible(name, md))
+        lambda name, _md, bundled, usage: name not in bundled and not _is_curator_managed_record(usage.get(name))
+        and is_curation_eligible(name, index=index))
 
 
 def unmanaged_report() -> list[dict[str, Any]]:
@@ -732,8 +736,11 @@ def _find_skill_dir(skill_name: str) -> Optional[Path]:
     """Skill dir by frontmatter ``name`` (flat or nested)."""
     from agent.skill_utils import iter_skill_index_files
     base = _skills_dir()
-    return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p)),
-                            skill_name) if base.exists() else None
+    if not base.exists():
+        return None
+    roots = external_skill_roots()
+    return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md")
+                             if not is_external_skill_path(p, roots)), skill_name)
 
 
 def _find_external_skill_dir(skill_name: str) -> Optional[Path]:
@@ -763,12 +770,12 @@ class _ProvenanceIndex(NamedTuple):
 
 def _local_skill_names() -> frozenset:
     """Frontmatter names of every local skill — one tree walk, the set form of ``_find_skill_dir``."""
-    from agent.skill_utils import iter_skill_index_files
     base = _skills_dir()
     if not base.exists():
         return frozenset()
+    roots = external_skill_roots()
     return frozenset(read_skill_name(p, fallback=p.parent.name)
-                     for p in iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p))
+                     for p in skill_utils.iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p, roots))
 
 
 def _provenance_index() -> _ProvenanceIndex:

@@ -703,3 +703,62 @@ def test_curation_eligible_index_matches_the_scalar_lookup(skills_home, probe):
 
     index = mod._provenance_index()
     assert mod.is_curation_eligible(probe, index=index) == mod.is_curation_eligible(probe)
+
+
+def test_usage_report_keeps_external_skills_distinct_from_local_copies(skills_home, monkeypatch):
+    from agent import skill_utils
+    from tools import skill_usage as mod
+
+    local = skills_home / "skills"
+    external = local / "mounted"
+    monkeypatch.setattr(skill_utils, "get_external_skills_dirs", lambda: [external])
+    monkeypatch.setattr(skill_utils, "get_all_skills_dirs", lambda: [local, external])
+    _write_skill(external, "remote-only")
+    _write_skill(external, "both")
+    _write_skill(local, "both")
+    owners = {r["name"]: r["provenance"] for r in mod.usage_report()}
+    assert owners["remote-only"] == "external"
+    assert owners["both"] == "agent"
+    assert mod.list_unmanaged_skill_names() == ["both"]
+
+
+def test_library_scans_look_up_external_roots_once_and_walk_once(skills_home, monkeypatch):
+    """Unmanaged list, curator scan and learning graph cost the same lookups for 3 skills as for 12."""
+    from agent import learning_graph, skill_utils
+    from tools import skill_usage as mod
+
+    counts = {"walks": 0, "roots": 0}
+    walk, roots = skill_utils.iter_skill_index_files, skill_utils.get_project_skills_dirs
+
+    def counted_walk(*args, **kwargs):
+        counts["walks"] += 1
+        return walk(*args, **kwargs)
+
+    def counted_roots():
+        counts["roots"] += 1
+        return roots()
+
+    monkeypatch.setattr(skill_utils, "iter_skill_index_files", counted_walk)
+    monkeypatch.setattr(skill_utils, "get_project_skills_dirs", counted_roots)
+    library = skills_home / "skills"
+    scans = {"unmanaged": lambda: len(mod.list_unmanaged_skill_names()),
+             "managed": lambda: len(mod.list_agent_created_skill_names()),
+             "graph": lambda: len(learning_graph.build_skill_nodes([("profile", library)]))}
+
+    def measure():
+        seen = {}
+        for label, scan in scans.items():
+            counts.update(walks=0, roots=0)
+            seen[label] = (scan(), dict(counts))
+        return seen
+
+    for i in range(3):
+        _write_skill(library, f"skill-{i}")
+    small = measure()
+    for i in range(3, 12):
+        _write_skill(library, f"skill-{i}")
+    large = measure()
+
+    assert (small["unmanaged"][0], large["unmanaged"][0]) == (3, 12)
+    assert (small["graph"][0], large["graph"][0]) == (3, 12)
+    assert {k: v[1] for k, v in small.items()} == {k: v[1] for k, v in large.items()}

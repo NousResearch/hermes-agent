@@ -207,3 +207,83 @@ def test_the_budget_goes_to_the_first_chat_and_no_waiting_question_is_held_back(
     _connection, unlimited = _hello(monkeypatch, streams, watermarks=marks, session_epochs=epochs)
     assert [len(entry["events"]) for entry in unlimited["per_session_replay"]] == [3, 3, 3]
     assert all("more" not in entry for entry in unlimited["per_session_replay"])
+
+
+def test_hello_budget_counts_compact_utf8_bytes_for_multibyte_text(monkeypatch):
+    streams = {sid: SessionEvents() for sid in ("on-screen", "second", "third")}
+    for sid, stream in streams.items():
+        for index in range(3):
+            # 1,333 CJK chars = 3,999 UTF-8 bytes (same wire cost as 3,999 ASCII bytes).
+            stream.publish(sid, {"tool_id": str(index), "result": "\u6f22" * 1333}, event_type="tool.complete")
+    epochs = {sid: stream.watermark()[0] for sid, stream in streams.items()}
+    marks = dict.fromkeys(streams, 0)
+
+    _conn, answer = _hello(monkeypatch, streams, watermarks=marks, session_epochs=epochs,
+                           replay_budget_bytes=13_000)
+    windows = {entry["session_id"]: entry for entry in answer["per_session_replay"]}
+    assert [len(windows[sid]["events"]) for sid in streams] == [3, 1, 0]
+
+
+@pytest.mark.parametrize("delta_type", ["message.delta", "reasoning.delta"])
+def test_open_reply_or_reasoning_after_large_tools_is_not_dropped_by_reload_cap(delta_type):
+    stream = SessionEvents()
+    for index in range(5):
+        stream.publish(SID, {"tool_id": str(index), "result": "x" * 55_000}, event_type="tool.complete")
+    stream.publish(SID, {"text": "still streaming", "turn_id": "t1", "segment": 0, "offset": 0}, event_type=delta_type)
+    epoch, _latest = stream.watermark()
+
+    for max_bytes in (None, 1_000_000):
+        window = stream.since(epoch, 0, max_bytes=max_bytes)
+        assert not window["snapshot_required"] and not window["truncated"]
+        assert window["events"][-1]["type"] == delta_type
+        assert window["events"][-1]["payload"]["text"] == "still streaming"
+
+    # Once message.complete closes the turn, the transcript can restore everything so reload fires again.
+    stream.publish(SID, {"text": "still streaming"}, event_type="message.complete")
+    closed_window = stream.since(epoch, 0)
+    assert closed_window["snapshot_required"] and closed_window["events"] == []
+
+
+def test_large_terminal_output_burst_replays_intact_past_reload_cap():
+    stream = SessionEvents()
+    expected = ""
+    for index in range(64):
+        chunk = f"{index:02d}:" + ("t" * 4090) + "\n"
+        expected += chunk
+        stream.publish(SID, {"process_id": "p1", "chunk": chunk}, event_type="agent.terminal.output")
+    epoch, _latest = stream.watermark()
+
+    window = stream.since(epoch, 0)
+    assert not window["snapshot_required"] and not window["truncated"]
+    assert "".join(ev["payload"]["chunk"] for ev in window["events"]) == expected
+
+
+def test_short_unseen_suffix_of_large_run_and_escaped_closed_turn_reload_threshold():
+    # A 100-byte unseen suffix after >300 KB already seen must not trigger a reload.
+    stream = SessionEvents()
+    offset = 0
+    for _ in range(300):
+        stream.publish(SID, {"text": "x" * 1024, "turn_id": "t1", "segment": 0, "offset": offset},
+                       event_type="message.delta")
+        offset += 1024
+    epoch, seen = stream.watermark()
+    stream.publish(SID, {"text": "tail", "turn_id": "t1", "segment": 0, "offset": offset},
+                   event_type="message.delta")
+    stream.publish(SID, {"text": "done"}, event_type="message.complete")
+    tail_window = stream.since(epoch, seen)
+    assert not tail_window["snapshot_required"] and not tail_window["truncated"]
+    assert [ev["type"] for ev in tail_window["events"]] == ["message.delta", "message.complete"]
+
+    # Escaped backslashes double in compact JSON, crossing 256 KiB once closed while plain 'x' stays under.
+    esc, plain = SessionEvents(), SessionEvents()
+    offset = 0
+    for _ in range(160):
+        esc.publish(SID, {"text": "\\" * 1024, "turn_id": "t1", "segment": 0, "offset": offset},
+                    event_type="message.delta")
+        plain.publish(SID, {"text": "x" * 1024, "turn_id": "t1", "segment": 0, "offset": offset},
+                      event_type="message.delta")
+        offset += 1024
+    esc.publish(SID, {"text": "ok"}, event_type="message.complete")
+    plain.publish(SID, {"text": "ok"}, event_type="message.complete")
+    assert esc.since(esc.watermark()[0], 0)["snapshot_required"] is True
+    assert plain.since(plain.watermark()[0], 0)["snapshot_required"] is False

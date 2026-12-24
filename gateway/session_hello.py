@@ -110,14 +110,14 @@ async def hello(connection, ref, params):
     watermarks = _validated_map(params.get("watermarks"), "watermarks", MAX_HELLO_SESSIONS)
     epochs = _validated_map(params.get("session_epochs"), "session_epochs", MAX_HELLO_SESSIONS)
     profiles = _validated_map(params.get("session_profiles"), "session_profiles", MAX_HELLO_SESSIONS)
+    budget = params.get("replay_budget_bytes")
+    if budget is not None and (type(budget) is not int or budget < 0):
+        raise AuthorityRefusal("invalid_params", field="replay_budget_bytes")
     try:
         capabilities = await _apply_capabilities_async(connection.transport, raw_caps or {})
     except ClientCapabilitiesRefused as exc:
         # Refused before anything else in the declaration took effect, as ``client.capabilities`` does.
         raise AuthorityRefusal("invalid_params", field="capabilities.client", detail=exc.problem) from exc
-    budget = params.get("replay_budget_bytes")
-    if budget is not None and (type(budget) is not int or budget < 0):
-        raise AuthorityRefusal("invalid_params", field="replay_budget_bytes")
     replay, open_requests, seen = [], [], set()
     # Insertion order of ``watermarks`` is the client's own cursor order; nothing here re-sorts it.
     for session_id, last_seen in watermarks.items():
@@ -125,8 +125,10 @@ async def hello(connection, ref, params):
             connection, session_id, last_seen, epochs.get(session_id), profiles.get(session_id), budget
         )
         replay.append(entry)
-        if budget:
-            budget = max(0, budget - len(json.dumps(entry["events"], ensure_ascii=False)))
+        if budget and entry["events"]:
+            spent = len(json.dumps(entry["events"], ensure_ascii=False, separators=(",", ":")).encode(
+                "utf-8", errors="surrogatepass"))
+            budget = max(0, budget - spent)
         for request in waiting:
             key = str(request.get("id"))
             if key in seen:

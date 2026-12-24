@@ -276,9 +276,11 @@ class SessionEvents:
         it pages: whole tool results are far larger here than in the transcript, whose previews are cut."""
         with self.lock:
             current_epoch, latest = self.watermark()
-            missing = (epoch != current_epoch or sequence > latest
-                       or (reload_over is not None
-                           and event_replay.unseen_bytes(self._key, sequence) > reload_over))
+            over_reload_cap = False
+            if epoch == current_epoch and sequence <= latest and reload_over is not None:
+                pending_bytes, has_unrestorable = event_replay.reload_state(self._key, sequence)
+                over_reload_cap = pending_bytes > reload_over and not has_unrestorable
+            missing = epoch != current_epoch or sequence > latest or over_reload_cap
             frames, more = [], False
             if not missing:
                 # Read first, judge after: the shared ring can evict this session in between.

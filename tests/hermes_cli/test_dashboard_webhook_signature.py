@@ -77,6 +77,7 @@ def test_custom_hmac_dashboard_create_edit_and_validation(client):
         "signature": "hmac-sha256",
         "signature_header": "Plain-Request-Signature",
         "signature_encoding": "hex",
+        "signature_key": "v1",
         "event_type_path": "eventType",
     })
     assert r_ok.status_code == 200
@@ -90,4 +91,5 @@ def test_custom_hmac_dashboard_create_edit_and_validation(client):
     stored = _stored("plain")
     assert stored["signature"] == "hmac-sha256"
     assert stored["signature_header"] == "Plain-Request-Signature"
+    assert stored["signature_key"] == "v1"
     assert stored["event_type_path"] == "eventType"

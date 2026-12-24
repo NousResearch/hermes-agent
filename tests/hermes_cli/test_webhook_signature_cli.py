@@ -139,6 +139,7 @@ async def test_webhook_test_default_body_is_distinct_across_runs_and_route_edits
     {"signature_header": "Plain-Request-Signature"},
     {"signature_header": "X-Shopify-Hmac-Sha256", "signature_encoding": "base64", "event_type_header": "X-Shopify-Topic"},
     {"signature_header": "X-Notion-Signature", "signature_prefix": "sha256=", "event_type_path": "event.type"},
+    {"signature_header": "Stripe-Signature", "signature_key": "v1", "signature_timestamp_key": "t"},
 ])
 def test_custom_hmac_subscribe_update_and_test_signing(monkeypatch, extra_args):
     assert webhook_command(_args(signature="hmac-sha256", **extra_args)) is None

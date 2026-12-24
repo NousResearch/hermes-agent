@@ -13,14 +13,9 @@ export interface WebhookRoute {
   secret_set: boolean;
   enabled: boolean;
   signature: WebhookSignature | null;
-  signature_header?: string;
-  signature_encoding?: "hex" | "base64";
-  signature_prefix?: string;
-  event_type_header?: string;
-  event_type_path?: string;
 }
 
-export type WebhookSignature = "generic" | "github" | "gitlab" | "linear" | "hmac-sha256";
+export type WebhookSignature = "generic" | "github" | "gitlab" | "linear";
 
 export interface WebhooksResponse {
   enabled: boolean;
@@ -49,9 +44,4 @@ export interface WebhookCreate {
   deliver_only?: boolean;
   deliver_chat_id?: string;
   signature?: WebhookSignature;
-  signature_header?: string;
-  signature_encoding?: "hex" | "base64";
-  signature_prefix?: string;
-  event_type_header?: string;
-  event_type_path?: string;
 }

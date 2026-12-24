@@ -477,6 +477,8 @@ class WebhookCreate(BaseModel):
     signature_header: Optional[str] = None
     signature_encoding: Optional[Literal["hex", "base64"]] = None
     signature_prefix: Optional[str] = None
+    signature_key: Optional[str] = None
+    signature_timestamp_key: Optional[str] = None
     event_type_header: Optional[str] = None
     event_type_path: Optional[str] = None
 

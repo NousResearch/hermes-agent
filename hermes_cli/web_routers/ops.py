@@ -158,6 +158,7 @@ def _webhook_route_summary(name: str, route: dict[str, Any], base_url: str) -> d
         "enabled": route.get("enabled", True) is not False,
     }
     for opt_key in ("signature_header", "signature_encoding", "signature_prefix",
+                    "signature_key", "signature_timestamp_key",
                     "event_type_header", "event_type_path"):
         if opt_key in route and route[opt_key] not in (None, ""):
             summary[opt_key] = route[opt_key]
@@ -206,6 +207,7 @@ def _dashboard_route_signature(body: WebhookCreate, expected: object) -> dict[st
     route accepts every built-in scheme, so body-only GitHub/Linear MACs replay a captured V1 request;
     new routes are pinned to generic. A re-POST replaces the record, so an omitted field keeps the
     stored pin verbatim (even one the gateway refuses, like ``False``); an explicit pick replaces it."""
+    import hermes_cli.webhook as wh  # health: allow PLC0415 -- same lazy import as every route here
     existing = expected if isinstance(expected, dict) else {}
     if body.signature is not None:
         sig_block: dict[str, Any] = {"signature": body.signature}
@@ -226,13 +228,8 @@ def _dashboard_route_signature(body: WebhookCreate, expected: object) -> dict[st
                       else existing.get("signature_prefix", ""))
         if isinstance(sig_prefix, str) and sig_prefix:
             sig_block["signature_prefix"] = sig_prefix
-
-    for key in ("event_type_header", "event_type_path"):
-        val = getattr(body, key, None)
-        if val is None:
-            val = existing.get(key)
-        if isinstance(val, str) and val.strip():
-            sig_block[key] = val.strip()
+        sig_block.update(wh._kept_text_options(body, existing, ("signature_key", "signature_timestamp_key")))
+    sig_block.update(wh._kept_text_options(body, existing, ("event_type_header", "event_type_path")))
     return sig_block
 
 

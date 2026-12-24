@@ -88,6 +88,7 @@ _UNPINNED_SIGNATURE_FAMILIES = frozenset({"v2", "standard", "github", "gitlab", 
 _HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
 _EVENT_TYPE_PATH_RE = re.compile(r"^[A-Za-z0-9_.]+$")
 _HMAC_ENCODINGS = frozenset({"hex", "base64"})
+_HEADER_LABEL_RE = re.compile(r"[A-Za-z0-9_-]+")
 # Legacy body-only V1 header stays permanently banned even under custom HMAC pins.
 _DISALLOWED_CUSTOM_HMAC_HEADERS = frozenset({"x-webhook-signature"})
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -135,7 +136,7 @@ def _delivery_id(family: Optional[str], headers, body: bytes) -> str:
 # Families whose identity in this build is a ``sha256:`` digest, never the raw header an earlier build
 # keyed them by: the ones a pre-upgrade lookup serves. Standard Webhooks / Svix kept their signed message
 # id as the key; only a row an overriding id header keyed differs, and it is not looked up.
-_PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab", "hmac-sha256"})
+_PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab"})
 
 
 def _pre_upgrade_delivery_id(family: Optional[str], headers) -> Optional[str]:
@@ -232,7 +233,39 @@ def _custom_hmac_config_error(name: str, route: dict) -> Optional[str]:
     prefix = route.get("signature_prefix", "")
     if prefix is not None and (not isinstance(prefix, str) or "\r" in prefix or "\n" in prefix):
         return f"[webhook] Route '{name}' has invalid signature_prefix {prefix!r}; expected a single-line string."
+    for key in ("signature_key", "signature_timestamp_key"):
+        label = route.get(key)
+        if label is not None and not (isinstance(label, str) and _HEADER_LABEL_RE.fullmatch(label)):
+            return (f"[webhook] Route '{name}' has invalid {key} {label!r}; expected the label before '=' in the "
+                    f"signature header (letters, digits, '_' and '-').")
+    # A timestamp nobody signs protects nothing, so it is only read next to a labelled signature.
+    if route.get("signature_timestamp_key") and route.get("signature_key") in (None, route["signature_timestamp_key"]):
+        return f"[webhook] Route '{name}' sets signature_timestamp_key and needs a different signature_key beside it."
     return None
+
+
+def _custom_hmac_valid(route: dict, route_name: str, raw: str, body: bytes, secret: str) -> bool:
+    """Check a pinned ``hmac-sha256`` header. The header is the bare digest, or with ``signature_key`` a
+    ``label=value,label=value`` list (several signatures while a secret rotates: any may match). With
+    ``signature_timestamp_key`` the signed content is ``<timestamp>.<body>`` and the timestamp must be fresh."""
+    digests, signed = [raw], body
+    if label := route.get("signature_key"):
+        parts = [(k.strip(), v.strip()) for k, _, v in (chunk.partition("=") for chunk in raw.split(","))]
+        digests = [v for k, v in parts if k == label]
+        if timestamp_label := route.get("signature_timestamp_key"):
+            timestamps = {v for k, v in parts if k == timestamp_label}
+            if len(timestamps) != 1:
+                return False
+            timestamp = timestamps.pop()
+            if not _timestamp_fresh(
+                    timestamp, "[webhook] Route '%s' signature timestamp outside replay window", route_name):
+                return False
+            signed = timestamp.encode() + b"." + body
+    if prefix := route.get("signature_prefix") or "":
+        digests = [d[len(prefix):].strip() for d in digests if d[:len(prefix)].lower() == prefix.lower()]
+    if route.get("signature_encoding", "hex") == "base64":
+        return any(secrets_match(d, _base64_hmac(secret, signed)) for d in digests)
+    return any(secrets_match(d.lower(), _hex_hmac(secret, signed)) for d in digests)
 
 
 def _event_type_config_error(name: str, route: dict) -> Optional[str]:
@@ -248,7 +281,7 @@ def _event_type_config_error(name: str, route: dict) -> Optional[str]:
     return None
 
 
-def _extract_event_type(headers, payload: Any, route_config: Optional[dict]) -> str:
+def _extract_event_type(headers, payload: Any, route_config: Optional[dict]) -> Any:
     """Resolve the webhook event type using explicit per-route extractors first, then common defaults."""
     cfg = route_config if isinstance(route_config, dict) else {}
     ev_header = (cfg.get("event_type_header") or "").strip() if isinstance(
@@ -268,15 +301,10 @@ def _extract_event_type(headers, payload: Any, route_config: Optional[dict]) -> 
             cur = cur[part]
         if isinstance(cur, str) and cur.strip():
             return cur.strip()
-    payload_type = ""
-    if isinstance(payload, dict):
-        for key in ("event_type", "type", "eventType"):
-            raw = payload.get(key)
-            if isinstance(raw, str) and raw.strip():
-                payload_type = raw.strip()
-                break
-    return (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-            or payload_type or "unknown")
+    # Verbatim, never coerced: a route may list a provider's numeric event codes in ``events``.
+    body = payload if isinstance(payload, dict) else {}
+    return (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "") or body.get("event_type")
+            or body.get("type") or body.get("eventType") or "unknown")
 
 
 def _signature_pin_error(name: str, route: dict) -> Optional[str]:
@@ -1133,15 +1161,7 @@ class WebhookAdapter(BasePlatformAdapter):
             if not raw_sig:
                 logger.debug("[webhook] Route '%s' missing pinned signature header '%s'", route_name, header_name)
                 return None
-            prefix = route_config.get("signature_prefix") or ""
-            if prefix:
-                if not raw_sig[:len(prefix)].lower() == prefix.lower():
-                    return None
-                raw_sig = raw_sig[len(prefix):].strip()
-            encoding = route_config.get("signature_encoding", "hex")
-            if encoding == "base64":
-                return "hmac-sha256" if secrets_match(raw_sig, _base64_hmac(secret, body)) else None
-            return "hmac-sha256" if secrets_match(raw_sig.lower(), _hex_hmac(secret, body).lower()) else None
+            return "hmac-sha256" if _custom_hmac_valid(route_config, route_name, raw_sig, body, secret) else None
 
         # Svix / AgentMail: signed content is "{id}.{timestamp}.{raw_body}". Standard Webhooks
         # (webhook-*; GitLab signing tokens) is the same scheme under other header names, but GitLab

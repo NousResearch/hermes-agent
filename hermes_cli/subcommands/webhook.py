@@ -45,6 +45,14 @@ def build_webhook_parser(subparsers, *, cmd_webhook: Callable) -> None:
         "--signature-prefix", dest="signature_prefix", default=None, metavar="PREFIX",
         help="With --signature hmac-sha256: required literal prefix before the digest (e.g. 'sha256=').")
     wh_sub.add_argument(
+        "--signature-key", dest="signature_key", default=None, metavar="LABEL",
+        help="With --signature hmac-sha256: the header is a 'label=value,label=value' list and this label "
+        "carries the digest (Buildkite: signature; Stripe: v1).")
+    wh_sub.add_argument(
+        "--signature-timestamp-key", dest="signature_timestamp_key", default=None, metavar="LABEL",
+        help="With --signature-key: label of the timestamp signed as '<timestamp>.<body>'; deliveries more "
+        "than 5 minutes off are refused (Buildkite: timestamp; Stripe: t).")
+    wh_sub.add_argument(
         "--event-type-header", dest="event_type_header", default=None, metavar="HEADER",
         help="Optional HTTP header carrying the event type for --events matching (e.g. X-Shopify-Topic).")
     wh_sub.add_argument(

@@ -395,7 +395,11 @@ def save_usage(data: dict[str, dict[str, Any]]) -> bool:
     """Write the usage map atomically; True when it committed."""
     path = _usage_file()
     try:
-        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False), tmp_prefix=".usage_")
+        # Keep the sidecar readable beyond its writer: shared skills dirs with agents
+        # running as different uids need every agent to read .usage.json - a 0600
+        # recreate locks the others out and skill_lock then fails closed (#14181).
+        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False),
+                          tmp_prefix=".usage_", preserve_mode=True, create_mode=0o644)
         return True
     except Exception as e:
         logger.debug("Failed to write %s: %s", path, e, exc_info=True)

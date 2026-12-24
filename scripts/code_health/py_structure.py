@@ -12,7 +12,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 
 from scripts.code_health.model import MODULE_SCOPE, FileMeasure, Unit
-from scripts.code_health.py_ast import _node_fields, _push_children
+from scripts.code_health.py_ast import _push_children
 
 _AST = ast.AST
 _LOAD = ast.Load
@@ -191,7 +191,7 @@ def _serialize_unit(
     out.append(cls.__name__)
     out.append("(")
     data = node.__dict__
-    for field in _node_fields(cls):
+    for field in cls._fields:
         if is_root and field == "name":
             out.append("'',")
             continue
@@ -315,7 +315,7 @@ class _UnitCollector:
 
     def _visit_children(self, node: ast.AST, cls: type[ast.AST]) -> None:
         data = node.__dict__
-        for field in _node_fields(cls):
+        for field in cls._fields:
             value = data.get(field)
             if type(value) is list:
                 for item in value:

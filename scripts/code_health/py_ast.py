@@ -13,22 +13,13 @@ from typing import Any
 
 _AST = ast.AST
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
-_FIELDS_CACHE: dict[type[ast.AST], tuple[str, ...]] = {}
 _PROCESS_TYPE_NAMES = frozenset({"subprocess.Popen", "asyncio.subprocess.Process"})
-
-
-def _node_fields(cls: type[ast.AST]) -> tuple[str, ...]:
-    fields = _FIELDS_CACHE.get(cls)
-    if fields is None:
-        fields = cls._fields
-        _FIELDS_CACHE[cls] = fields
-    return fields
 
 
 def _push_children(node: ast.AST, stack: list[ast.AST]) -> None:
     """Push direct AST children of ``node`` onto ``stack`` without ``ast.iter_fields`` overhead."""
     data = node.__dict__
-    for name in _node_fields(type(node)):
+    for name in type(node)._fields:
         value = data.get(name)
         if type(value) is list:
             for item in value:

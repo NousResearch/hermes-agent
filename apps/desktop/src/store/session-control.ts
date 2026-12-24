@@ -5,11 +5,9 @@ import { gatewayRefusalDetail } from '@/lib/gateway-rpc'
 
 import { $gateway } from './gateway'
 import { refreshSessionGoal } from './goals'
-import { $activeGatewayProfile } from './profile'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
-import { $connection, $gatewayState } from './session'
 import { ambientRequestFor } from './session-gone-latch'
-import { knownOwnerForSession, requestForOwnedSession } from './session-states'
+import { requestForOwnedSession } from './session-states'
 
 export type SessionControlGoalStatus = 'active' | 'done' | 'paused'
 export type SessionControlLoopMode = 'interval' | 'self_paced'
@@ -149,72 +147,6 @@ const DISPATCH_TYPES = new Set<SessionControlDispatch['type']>(['exec', 'send'])
 const ERROR_LIMIT = 240
 
 const versions = new Map<string, number>()
-// Tracks sessions hydrated on the current primary gateway open epoch. Both
-// canonical and legacy gateways push `session.control.update` to every attached
-// viewer while the socket stays open, so returning to an already-hydrated chat
-// on the same socket needs no repeat `session.control.read`. Reconnects bump
-// `gatewayOpenEpoch`; secondary/pooled owners bypass the shortcut because
-// `$gatewayState` tracks only the primary socket.
-const hydratedBySession = new Map<string, { epoch: number; gateway: object }>()
-let gatewayOpenEpoch = 0
-
-$gatewayState.listen((state, oldState) => {
-  if (state === 'open' && oldState !== 'open') {
-    gatewayOpenEpoch += 1
-  }
-})
-
-function isPrimaryOwnedSession(sessionId: string): boolean {
-  const owner = knownOwnerForSession(sessionId)
-
-  if (!owner) {
-    return true
-  }
-
-  const activeProfile = $activeGatewayProfile.get()
-
-  if (typeof owner === 'string') {
-    return !activeProfile || owner === activeProfile
-  }
-
-  const activeConnectionId = $connection.get()?.connectionId ?? null
-
-  return (
-    (!activeConnectionId || owner.connectionId === activeConnectionId) &&
-    (!activeProfile || owner.profile === activeProfile)
-  )
-}
-
-function markHydrated(sessionId: string, gateway: object | null = $gateway.get(), epoch = gatewayOpenEpoch): void {
-  if (gateway && gateway === $gateway.get() && epoch === gatewayOpenEpoch && isPrimaryOwnedSession(sessionId)) {
-    hydratedBySession.set(sessionId, { epoch, gateway })
-  }
-}
-
-/** True when `sessionId` already holds a supported, error-free snapshot from
- *  the current primary gateway open epoch (kept current by `session.control.update`). */
-export function hasFreshSessionControl(sessionId: string): boolean {
-  if (!sessionId) {
-    return false
-  }
-
-  const gateway = $gateway.get()
-  const hydrated = hydratedBySession.get(sessionId)
-
-  if (
-    !gateway ||
-    !hydrated ||
-    hydrated.gateway !== gateway ||
-    hydrated.epoch !== gatewayOpenEpoch ||
-    !isPrimaryOwnedSession(sessionId)
-  ) {
-    return false
-  }
-
-  const entry = $sessionControlBySession.get()[sessionId]
-
-  return Boolean(entry && entry.capability === 'supported' && entry.snapshot !== null && !entry.error)
-}
 const eventVersions = new Map<string, number>()
 
 export const $sessionControlBySession = atom<Record<string, SessionControlEntry>>({})
@@ -663,7 +595,6 @@ export function applySessionControlUpdate(sessionId: string, rawSnapshot: unknow
   }
 
   const nextSnapshot = current.snapshot?.revision === snapshot.revision ? current.snapshot : snapshot
-  markHydrated(sessionId)
 
   return publishEntry(sessionId, {
     ...current,
@@ -682,7 +613,6 @@ export function clearSessionControl(sessionId: string): void {
   }
 
   advanceVersion(sessionId)
-  hydratedBySession.delete(sessionId)
   const entries = $sessionControlBySession.get()
 
   if (!(sessionId in entries)) {
@@ -707,7 +637,6 @@ export function clearAllSessionControl(): void {
   $sessionControlBySession.set({})
   versions.clear()
   eventVersions.clear()
-  hydratedBySession.clear()
 }
 
 function beginRead(sessionId: string, background: boolean): number {
@@ -755,7 +684,6 @@ function publishFailure(sessionId: string, token: number, error: unknown, clearP
   }
 
   const current = $sessionControlBySession.get()[sessionId] ?? emptyEntry()
-  hydratedBySession.delete(sessionId)
   publishEntry(sessionId, {
     ...current,
     error: boundedError(error),
@@ -770,7 +698,6 @@ function finishGoneRequest(sessionId: string, token: number, clearPendingAction:
   }
 
   markSessionGone(sessionId)
-  hydratedBySession.delete(sessionId)
   const current = $sessionControlBySession.get()[sessionId] ?? emptyEntry()
   publishEntry(sessionId, {
     ...current,
@@ -836,7 +763,6 @@ export async function refreshSessionControl(
     return existing
   }
 
-  const epoch = gatewayOpenEpoch
   const token = beginRead(sessionId, Boolean(options.background))
 
   const read = () =>
@@ -865,10 +791,7 @@ export async function refreshSessionControl(
       return $sessionControlBySession.get()[sessionId]
     }
 
-    const entry = applyParsedSnapshot(sessionId, snapshot)
-    markHydrated(sessionId, gateway, epoch)
-
-    return entry
+    return applyParsedSnapshot(sessionId, snapshot)
   } catch (error) {
     if (!isCurrent(sessionId, token)) {
       return $sessionControlBySession.get()[sessionId]

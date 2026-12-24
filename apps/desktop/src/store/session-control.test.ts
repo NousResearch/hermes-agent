@@ -13,14 +13,12 @@ import { goalDisplayState } from '@/app/chat/composer/status-stack/goal-display-
 
 import { $gateway } from './gateway'
 import { markSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
-import { $gatewayState } from './session'
 import {
   $sessionControlBySession,
   applySessionControlSnapshot,
   applySessionControlUpdate,
   clearAllSessionControl,
   clearSessionControl,
-  hasFreshSessionControl,
   parseSessionControlSnapshot,
   refreshSessionControl,
   refreshSupportedSessionControlAfterTurn,
@@ -511,33 +509,5 @@ describe('session-control store', () => {
       pendingAction: null,
       snapshot: { revision: 'action-stale' }
     })
-  })
-
-  it('tracks freshness on the current primary gateway open epoch and invalidates on reconnect, swap, or clear', async () => {
-    $gatewayState.set('open')
-    useGateway(vi.fn(async () => ({ control: FULL_SNAPSHOT })))
-    expect(hasFreshSessionControl('s1')).toBe(false)
-
-    await refreshSessionControl('s1')
-    expect(hasFreshSessionControl('s1')).toBe(true)
-
-    // Reconnect bumps the open epoch so returning chats re-sync once.
-    $gatewayState.set('closed')
-    $gatewayState.set('open')
-    expect(hasFreshSessionControl('s1')).toBe(false)
-
-    // Live session.control.update restores freshness for the current epoch.
-    applySessionControlUpdate('s1', { ...FULL_SNAPSHOT, revision: 'rev-2' })
-    expect(hasFreshSessionControl('s1')).toBe(true)
-
-    // Gateway swap invalidates freshness.
-    useGateway(vi.fn(async () => ({ control: FULL_SNAPSHOT })))
-    expect(hasFreshSessionControl('s1')).toBe(false)
-
-    await refreshSessionControl('s1')
-    expect(hasFreshSessionControl('s1')).toBe(true)
-
-    clearSessionControl('s1')
-    expect(hasFreshSessionControl('s1')).toBe(false)
   })
 })

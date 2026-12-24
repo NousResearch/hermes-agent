@@ -233,6 +233,14 @@ def freeze_boot_heap(*, reason: str) -> int:
     return frozen
 
 
+def freeze_late_boot_heap(*, reason: str) -> int:
+    """:func:`freeze_boot_heap` again for what a gateway loads after it: the dashboard's routes and models are
+    ~270,000 objects, so a full collection still stopped every thread for 100-190 ms, often between a user's
+    message and the model request. Skipped once a turn ran: a closed agent's cycles must stay collectable."""
+    from agent.review_idle_queue import QUEUE
+    return freeze_boot_heap(reason=reason) if QUEUE.no_turn_yet() else 0
+
+
 def note_agent_closed() -> None:
     """A closed agent may leave reference cycles: re-arm the idle collection even within one quiet period."""
     global _agent_closed_since_idle_collect

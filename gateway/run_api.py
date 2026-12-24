@@ -416,6 +416,12 @@ def warm_gateway_dashboard(runner) -> None:
         except Exception:
             if not mount._closed:
                 logger.warning("Gateway dashboard API warm-up failed; it loads on first request", exc_info=True)
+            return
+        sdk_warmup = getattr(runner, "_sdk_warmup_task", None)
+        if sdk_warmup is not None:
+            await asyncio.wait({sdk_warmup})  # its modules belong to the boot heap too
+        from hermes_cli.mem_trim import freeze_late_boot_heap
+        freeze_late_boot_heap(reason="dashboard mounted")
 
     runner._gateway_dashboard_warmup = asyncio.get_running_loop().create_task(
         _warm(), name="gateway-dashboard-warmup")

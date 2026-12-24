@@ -247,6 +247,14 @@ function whenCallCannotSpeak(call: { current: Conversation | null }): void {
     .catch(() => undefined)
 }
 
+/** Whether the ack gate should stay silent for this turn: a call that cannot
+ *  speak never speaks, not even the ack, and neither does a user who turned
+ *  spoken acknowledgements off. Kept out of the turn handlers so they do not
+ *  grow a branch for the preference. */
+function ackGateSilent(conversation: Conversation | null): boolean {
+  return conversation?.speaks === false || $spokenAcknowledgementMode.get() === 'off'
+}
+
 export function useVoiceConversation({
   activeToolLabel,
   asideRows,
@@ -664,7 +672,7 @@ export function useVoiceConversation({
           if (live()) {
             setStatus('thinking')
             // A call that cannot speak, or acknowledgements turned off, never speaks them.
-            ackGate.arm(conversationRef.current?.speaks === false || $spokenAcknowledgementMode.get() === 'off')
+            ackGate.arm(ackGateSilent(conversationRef.current))
           }
         } catch (error) {
           if (!live()) {
@@ -1051,7 +1059,7 @@ export function useVoiceConversation({
         if (live()) {
           setStatus('thinking')
           // A call that cannot speak, or acknowledgements turned off, never speaks them.
-          ackGate.arm(conversationRef.current?.speaks === false || $spokenAcknowledgementMode.get() === 'off')
+          ackGate.arm(ackGateSilent(conversationRef.current))
         }
       } catch (error) {
         if (live()) {

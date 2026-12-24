@@ -1,4 +1,4 @@
-"""Screenshot and tab helpers that browser_exec installs over browser-harness's own.
+"""Browser helpers that browser_exec installs over browser-harness's own.
 
 Chrome draws no compositor frame for a hidden tab, and some remotes (Browser Use cloud) never answer
 ``Page.captureScreenshot`` with ``format: "png"`` for one, so the harness's ``capture_screenshot()`` hangs
@@ -107,6 +107,21 @@ def make_new_tab(new_tab: Callable[..., Any], cdp: Callable[..., Any],
                 _log.warning("new_tab: Target.activateTarget failed, tab left in background: %s", e)
         return tid
     return new_tab_in_front
+
+
+def make_page_info(helpers: Any) -> Callable[[], dict]:
+    """Keep the dialog fast path, but tolerate a document between roots during navigation."""
+    def page_info():
+        """Viewport, scroll, page size and readyState; pw/ph are null without a document root.
+        Returns {dialog: {...}} instead when a native dialog is open."""
+        dialog = helpers._send({"meta": "pending_dialog"}).get("dialog")
+        if dialog:
+            return {"dialog": dialog}
+        return json.loads(helpers._runtime_evaluate(
+            "(()=>{const d=document.documentElement;return JSON.stringify({url:location.href,"
+            "title:document.title,w:innerWidth,h:innerHeight,sx:scrollX,sy:scrollY,"
+            "pw:d?d.scrollWidth:null,ph:d?d.scrollHeight:null,readyState:document.readyState});})()"))
+    return page_info
 
 
 def _is_harness_helper(fn: Any) -> bool:
@@ -249,6 +264,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
         if callable(getattr(helpers, "_send", None)):
             helpers._send = _track_new_tabs(helpers, log_path)
     check = _activation_check(activate)
+    if _is_harness_helper(getattr(helpers, "page_info", None)):
+        helpers.page_info = make_page_info(helpers)
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,
                                                              activate_hidden=check)

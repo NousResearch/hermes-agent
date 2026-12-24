@@ -10,6 +10,31 @@ interface NotificationHost {
   getMainWindow: () => BrowserWindow | null
   focusWindow: (window: BrowserWindow) => void
   platform?: NodeJS.Platform
+  windowsStore?: boolean
+}
+
+// XML 1.0 forbids most control characters outright, so they are dropped before escaping.
+const xmlText = (value: string): string =>
+  value
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+
+// An MSIX toast click activates the app instead of emitting `click`, so the toast
+// itself has to name the chat to open: a `hermes://open/<id>` protocol launch.
+function sessionToastXml(title: string, body: string, sessionId: string, silent: boolean): string {
+  const launch = `hermes://open/${encodeURIComponent(sessionId)}`
+  const audio = silent ? '<audio silent="true"/>' : ''
+
+  return (
+    `<toast activationType="protocol" launch="${xmlText(launch)}">` +
+    '<visual><binding template="ToastGeneric">' +
+    `<text>${xmlText(title)}</text><text>${xmlText(body)}</text>` +
+    `</binding></visual>${audio}</toast>`
+  )
 }
 
 const flashingWindows = new WeakSet<BrowserWindow>()
@@ -33,7 +58,8 @@ export function requestAttention(window: BrowserWindow | null | undefined): void
 export function registerNativeNotifications({
   getMainWindow,
   focusWindow,
-  platform = process.platform
+  platform = process.platform,
+  windowsStore = Boolean(process.windowsStore)
 }: NotificationHost): { dispose: () => void } {
   const dedupeIntervalMs = 1000
   const isDuplicateNotification = createEventDeduper(dedupeIntervalMs)
@@ -101,10 +127,25 @@ export function registerNativeNotifications({
       actions: actions.map(action => ({ type: 'button' as const, text: String(action?.text || '') }))
     }
 
+    // Only a plain "open this chat" toast: buttons, icons and plugin callbacks
+    // cannot be expressed by the launch URL and keep the options-built toast.
+    const toastXml =
+      platform === 'win32' &&
+      windowsStore &&
+      payload?.focusSessionId &&
+      !actions.length &&
+      !icon &&
+      !payload.activate &&
+      !payload.notifyId
+        ? sessionToastXml(options.title, options.body, payload.focusSessionId, options.silent)
+        : undefined
+
     // Register the shared delivery promise synchronously before any async import so
     // concurrent peer renderers on the first Linux toast await the same outcome.
     const delivery = (async () => {
-      const notification = isLinux ? (await getLinuxNotifications()).create(options) : new Notification(options)
+      const notification = isLinux
+        ? (await getLinuxNotifications()).create(options)
+        : new Notification(toastXml ? { ...options, toastXml } : options)
 
       notification.on('click', () => {
         const window = targetWindow()

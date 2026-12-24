@@ -46,7 +46,19 @@
  * Windowed views (SourceView, the line-numbered diff) mount only nearby rows;
  * they register their full backing rows (find-virtual-source.ts), and the
  * walker counts matches on that text and reveals a match's row before
- * highlighting it, so a match on line 2000 is reachable from the top.
+ * highlighting it, so a match on line 2000 is reachable from the top. An
+ * active ordinal belongs to the backing `rows` it was set on: after a reload,
+ * view or tab switch hands over new rows, the next step starts at the first
+ * (or last) match instead of carrying a position from another file.
+ *
+ * Live refresh. While the bar is open, a second, document-level watcher
+ * (separate from the in-scope re-render watcher) notices the scope's root
+ * being replaced or hidden (file reload, preview tab switch, Rendered/Source/
+ * Diff switch, keep-alive flip) and new windowed rows registering. It
+ * re-targets and re-paints passively — no scroll — and publishes the new
+ * count/ordinal through the `FindScopeListener` the store passes to
+ * `captureFindScope`. A query with zero results stays live, so a view that
+ * later contains the text lights up without another keystroke.
  *
  * Implementation notes:
  * - We wrap each match in `<mark class="find-hit">` pieces (one per text node
@@ -91,7 +103,7 @@ import {
   markGroups,
   type MatchGroup
 } from './find-text-match'
-import { findVirtualSourceIn, type FoundVirtualSource } from './find-virtual-source'
+import { findVirtualSourceIn, type FoundVirtualSource, onFindVirtualSourceChange } from './find-virtual-source'
 
 const SCOPE_SELECTOR = '[data-chat-surface]'
 const PREVIEW_SCOPE_SELECTOR = '[data-find-scope="preview"]'
@@ -112,9 +124,17 @@ const ROW_CONTAINER_SELECTOR = `[${FIND_ROW_ATTR}], [${FIND_ROW_START_ATTR}]`
 // observer work is coalesced to a single microtask so a burst of mutations
 // (one streaming delta) lands as one re-apply.
 let observer: MutationObserver | null = null
+/** The root `observer` watches (may lag `scopeRoot` across a re-target). */
+let observedRoot: Element | null = null
 let scopeRoot: HTMLElement | null = null
 let activeQuery = ''
 let lastActiveOrdinal = 0
+/** The windowed view's backing rows `lastActiveOrdinal` was set on (null for
+ *  a DOM search). A different `rows` reference means another file / view. */
+let ordinalRows: null | readonly string[] = null
+/** Match count of the last search / repaint, so a render that only DROPPED
+ *  matches is still noticed and re-published. */
+let lastCount = 0
 let applying = false
 let pending = false
 let scheduled = false
@@ -124,6 +144,19 @@ let scheduled = false
 type ScopeAnchor = { kind: 'chat' } | { groupId: null | string; kind: 'preview' }
 
 let scopeAnchor: null | ScopeAnchor = null
+
+/** How the open bar hears about changes it did not ask for. Kept as a
+ *  callback so this module stays store-free. */
+export interface FindScopeListener {
+  /** A passive refresh (reload, view / tab switch, re-render) changed what
+   *  the bar should show. */
+  onResult: (result: ScopedFindResult) => void
+  /** The scope moved to another root without a new ⌘F (preview tab switch,
+   *  reload, keep-alive flip). */
+  onRetarget?: (root: HTMLElement) => void
+}
+
+let listener: FindScopeListener | null = null
 
 /** Where the user is focused when the bar opens. `activeGroupId` is the
  *  layout zone last clicked / focused (`$activeTreeGroup`), which still names
@@ -183,10 +216,20 @@ export function resolveCurrentFindScope(hint: FindScopeHint = {}): HTMLElement |
   return resolveFocusedPreviewScope(hint) ?? queryVisible<HTMLElement>(SCOPE_SELECTOR)
 }
 
-/** Capture the current view as the find scope. Called when the bar opens. */
-export function captureFindScope(hint: FindScopeHint = {}): HTMLElement | null {
+/** Capture the current view as the find scope. Called when the bar opens;
+ *  `scopeListener` receives passive refreshes until `releaseFindScope`. */
+export function captureFindScope(
+  hint: FindScopeHint = {},
+  scopeListener: FindScopeListener | null = null
+): HTMLElement | null {
   const root = resolveCurrentFindScope(hint)
 
+  adoptScope(root, scopeListener)
+
+  return root
+}
+
+function adoptScope(root: HTMLElement | null, scopeListener: FindScopeListener | null): void {
   if (root) {
     root.setAttribute(ROOT_ATTR, '')
   }
@@ -194,19 +237,54 @@ export function captureFindScope(hint: FindScopeHint = {}): HTMLElement | null {
   resetScopeState()
   scopeRoot = root
   scopeAnchor = root?.matches(PREVIEW_SCOPE_SELECTOR) ? { groupId: zoneOf(root), kind: 'preview' } : { kind: 'chat' }
+  listener = scopeListener
+  startStructureWatch()
+}
 
-  return root
+/** A repeat ⌘F moved the search: the new root (null when nothing is on
+ *  screen there) and the existing query's result in it. */
+export interface RecapturedFindScope {
+  result: ScopedFindResult
+  root: HTMLElement | null
+}
+
+/**
+ * Repeat ⌘F while the bar is open: re-resolve the scope from the user's
+ * current focus. Unchanged → null, leaving query, highlights and watchers
+ * alone. Changed → clear the old root (marks + marker), detach its watchers,
+ * capture the new one and re-run `query` there.
+ */
+export function recaptureFindScope(hint: FindScopeHint, query: string): null | RecapturedFindScope {
+  if (!scopeAnchor) {
+    return null
+  }
+
+  const next = resolveCurrentFindScope(hint)
+
+  if (next === currentFindScope()) {
+    return null
+  }
+
+  const keepListener = listener
+
+  releaseFindScope()
+  adoptScope(next, keepListener)
+
+  return { result: findInCurrentScope(query, { findNext: false, forward: true }), root: next }
 }
 
 /** Forget a past scope: stop watching it and drop any queued re-apply. Called
  *  whenever the bar re-opens or closes so state never leaks across searches. */
 function resetScopeState(): void {
-  observer?.disconnect()
-  observer = null
+  stopObserver()
+  stopStructureWatch()
   scopeRoot = null
   scopeAnchor = null
+  listener = null
   activeQuery = ''
   lastActiveOrdinal = 0
+  ordinalRows = null
+  lastCount = 0
   applying = false
   pending = false
   scheduled = false
@@ -274,6 +352,8 @@ function retargetFindScope(roots: readonly HTMLElement[]): HTMLElement | null {
   stopObserver()
   scopeRoot = foreground
   foreground.setAttribute(ROOT_ATTR, '')
+  // The store moves its Escape focus target with the scope.
+  listener?.onRetarget?.(foreground)
 
   return foreground
 }
@@ -375,12 +455,17 @@ function paintRows(element: Element, query: string, active: null | RowMatch, scr
   setActiveGroup(activeHit?.marks ?? null, scroll)
 }
 
-function hasUnmarkedMatchInScope(root: Element, query: string): boolean {
+/** Whether a render inside the scope left something to repair: an unwrapped
+ *  occurrence, or (DOM scope) a changed number of hits — matches that only
+ *  disappeared still change the count the bar shows. A windowed view's count
+ *  comes from its backing rows, which change only by re-registering (the
+ *  structure watch handles that). */
+function needsRepair(root: Element, query: string): boolean {
   const virtual = findVirtualSourceIn(root)
 
   return virtual
     ? rowContainers(virtual.element).some(container => hasUnmarkedMatch(container, query))
-    : hasUnmarkedMatch(root, query)
+    : hasUnmarkedMatch(root, query) || markGroups(root).length !== lastCount
 }
 
 /** Result of a find / step — the same shape the bar already shows. */
@@ -396,12 +481,43 @@ export interface ScopedFindOptions {
 
 const DEFAULT_RESULT: ScopedFindResult = { count: 0, activeOrdinal: 0 }
 
-/** A query with nothing to show: drop the active mark and stop maintaining. */
-function noMatches(): ScopedFindResult {
+/** A query with nothing to show: drop the active mark. A non-empty query
+ *  stays live (watched) so matching content that appears later — a streamed
+ *  answer, a switch to a view that has the text — lights up passively; an
+ *  empty one stops all maintenance. */
+function noMatches(root: Element, query: string): ScopedFindResult {
   setActiveGroup(null)
-  activeQuery = ''
+  activeQuery = query
   lastActiveOrdinal = 0
-  stopObserver()
+  ordinalRows = null
+  lastCount = 0
+
+  if (query) {
+    ensureObserver(root)
+  } else {
+    stopObserver()
+  }
+
+  return DEFAULT_RESULT
+}
+
+/**
+ * Search the open bar's scope (`currentFindScope`, re-targeting if its root
+ * was replaced or hidden). With nothing on screen — a preview mid-reload, no
+ * chat surface — the query is still remembered so the structure watch can
+ * search the view once it mounts; the result is 0/0 until then.
+ */
+export function findInCurrentScope(query: string, options: ScopedFindOptions): ScopedFindResult {
+  const root = currentFindScope()
+
+  if (root) {
+    return performScopedFind(root, query, options)
+  }
+
+  activeQuery = query
+  lastActiveOrdinal = 0
+  ordinalRows = null
+  lastCount = 0
 
   return DEFAULT_RESULT
 }
@@ -419,7 +535,7 @@ export function performScopedFind(root: Element, query: string, options: ScopedF
   if (!query) {
     clearHighlights(root)
 
-    return noMatches()
+    return noMatches(root, '')
   }
 
   const virtual = findVirtualSourceIn(root)
@@ -459,7 +575,7 @@ function performDomFind(root: Element, query: string, options: ScopedFindOptions
   }
 
   if (groups.length === 0) {
-    return noMatches()
+    return noMatches(root, query)
   }
 
   const previousActive = root.querySelector<HTMLElement>(`mark[${ACTIVE_ATTR}]`)
@@ -488,6 +604,8 @@ function performDomFind(root: Element, query: string, options: ScopedFindOptions
   // streamed token.
   activeQuery = query
   lastActiveOrdinal = nextIndex + 1
+  ordinalRows = null
+  lastCount = groups.length
   ensureObserver(root)
 
   return { count: groups.length, activeOrdinal: nextIndex + 1 }
@@ -502,7 +620,8 @@ function performRowFind(
   query: string,
   options: ScopedFindOptions
 ): ScopedFindResult {
-  const matches = rowMatches(virtual.source.rows, query)
+  const { rows } = virtual.source
+  const matches = rowMatches(rows, query)
 
   if (matches.length === 0) {
     applying = true
@@ -513,10 +632,14 @@ function performRowFind(
       applying = false
     }
 
-    return noMatches()
+    return noMatches(root, query)
   }
 
-  const stepping = options.findNext && lastActiveOrdinal > 0 && foldCase(activeQuery) === foldCase(query)
+  // Step from the remembered ordinal only on the rows it was set on: another
+  // file / view (a new `rows` reference) starts at the first (or last) match.
+  // Scrolling one file keeps the same reference, so its position survives.
+  const stepping =
+    options.findNext && lastActiveOrdinal > 0 && ordinalRows === rows && foldCase(activeQuery) === foldCase(query)
   const current = Math.min(lastActiveOrdinal, matches.length) - 1
 
   const nextIndex = stepping
@@ -540,6 +663,8 @@ function performRowFind(
 
   activeQuery = query
   lastActiveOrdinal = nextIndex + 1
+  ordinalRows = rows
+  lastCount = matches.length
   ensureObserver(root)
 
   return { count: matches.length, activeOrdinal: nextIndex + 1 }
@@ -551,18 +676,20 @@ function performRowFind(
  * current scope; a fresh `captureFindScope` (or close) detaches it.
  */
 function ensureObserver(root: Element): void {
-  if (observer && scopeRoot === root) {
+  if (observer && observedRoot === root) {
     return
   }
 
   stopObserver()
   observer = new MutationObserver(() => scheduleReapply())
   observer.observe(root, { childList: true, subtree: true })
+  observedRoot = root
 }
 
 function stopObserver(): void {
   observer?.disconnect()
   observer = null
+  observedRoot = null
 }
 
 /**
@@ -589,13 +716,13 @@ function scheduleReapply(): void {
   queueMicrotask(() => {
     scheduled = false
 
-    if (applying || !scopeRoot || !activeQuery) {
+    if (applying || !scopeRoot?.isConnected || !activeQuery) {
       return
     }
 
-    // Nothing to repair: every occurrence is still wrapped (React only
-    // touched a region that doesn't match the query).
-    if (!hasUnmarkedMatchInScope(scopeRoot, activeQuery)) {
+    // Nothing to repair: every occurrence is still wrapped and the count is
+    // unchanged (React only touched a region that doesn't match the query).
+    if (!needsRepair(scopeRoot, activeQuery)) {
       return
     }
 
@@ -605,46 +732,158 @@ function scheduleReapply(): void {
 
 /**
  * Re-wrap every occurrence in the scope after React detached our previous
- * marks, re-activating the position the user was on. Runs with `applying` set
- * so the observer ignores the mutations WE make, then drains any `pending`
+ * marks (or the view changed under the open bar), re-activating the position
+ * the user was on, and publish the new count / ordinal. Passive: never
+ * scrolls — the reader is driving the viewport. Runs with `applying` set so
+ * the observer ignores the mutations WE make, then drains any `pending`
  * mutation that arrived during the apply.
  */
 function reapplying(root: HTMLElement): void {
-  const restoreOrdinal = lastActiveOrdinal
   const virtual = findVirtualSourceIn(root)
+  let result: ScopedFindResult
 
   applying = true
 
   try {
     if (virtual) {
       // The window moved (user scroll) or a chunk re-highlighted: re-wrap the
-      // mounted rows WITHOUT scrolling — the reader is driving the viewport.
-      const matches = rowMatches(virtual.source.rows, activeQuery)
-      const index = Math.min(restoreOrdinal, matches.length) - 1
+      // mounted rows. New backing rows (reload, view / tab switch) carry no
+      // position over — nothing is active until the next step.
+      const { rows } = virtual.source
+      const matches = rowMatches(rows, activeQuery)
+      const ordinal = ordinalRows === rows ? Math.min(lastActiveOrdinal, matches.length) : 0
 
-      paintRows(virtual.element, activeQuery, matches[index] ?? null, false)
-      lastActiveOrdinal = index + 1
+      paintRows(virtual.element, activeQuery, matches[ordinal - 1] ?? null, false)
+      ordinalRows = rows
+      result = { count: matches.length, activeOrdinal: ordinal }
     } else {
       clearHighlights(root)
       const groups = highlightMatches(root, activeQuery)
+      // Re-activate the same ordinal the user last stood on, clamped to the
+      // re-wrapped set, so a mid-stream re-render doesn't bounce their place
+      // back to match #1.
+      const ordinal = Math.min(lastActiveOrdinal, groups.length)
 
-      if (groups.length > 0) {
-        // Re-activate the same ordinal the user last stood on, clamped to the
-        // re-wrapped set, so a mid-stream re-render doesn't bounce their
-        // place back to match #1.
-        const nextIndex = Math.min(restoreOrdinal - 1, groups.length - 1)
-
-        setActiveGroup(groups[nextIndex]?.marks ?? null)
-        lastActiveOrdinal = nextIndex + 1
-      }
+      setActiveGroup(groups[ordinal - 1]?.marks ?? null, false)
+      ordinalRows = null
+      result = { count: groups.length, activeOrdinal: ordinal }
     }
   } finally {
     applying = false
   }
 
+  lastActiveOrdinal = result.activeOrdinal
+  lastCount = result.count
+  ensureObserver(root)
+  listener?.onResult(result)
+
   if (pending) {
     pending = false
     scheduleReapply()
+  }
+}
+
+// ── Structure watch (open bar only) ────────────────────────────────────────
+// The in-scope observer cannot see its own root being replaced (a reload shows
+// the loader, a view switch mounts a new root) or hidden (tab switch). This
+// document-level watcher picks those up — plus new windowed rows registering —
+// and re-targets / re-paints passively. Mutations INSIDE the scope are the
+// re-render watcher's job and are skipped cheaply here.
+const PANE_HIDDEN_ATTR = 'data-pane-hidden'
+const ANY_SCOPE_SELECTOR = `${SCOPE_SELECTOR}, ${PREVIEW_SCOPE_SELECTOR}`
+
+let structureObserver: MutationObserver | null = null
+let stopSourceWatch: (() => void) | null = null
+let structureScheduled = false
+
+function startStructureWatch(): void {
+  stopStructureWatch()
+
+  if (typeof MutationObserver === 'undefined' || !document.body) {
+    return
+  }
+
+  structureObserver = new MutationObserver(records => {
+    if (records.some(isStructuralChange)) {
+      scheduleStructureRefresh()
+    }
+  })
+  structureObserver.observe(document.body, {
+    attributeFilter: [PANE_HIDDEN_ATTR],
+    attributes: true,
+    childList: true,
+    subtree: true
+  })
+  stopSourceWatch = onFindVirtualSourceChange(scheduleStructureRefresh)
+}
+
+function stopStructureWatch(): void {
+  structureObserver?.disconnect()
+  structureObserver = null
+  stopSourceWatch?.()
+  stopSourceWatch = null
+  structureScheduled = false
+}
+
+const holdsScope = (node: Node): boolean =>
+  node instanceof Element && (node.matches(ANY_SCOPE_SELECTOR) || node.querySelector(ANY_SCOPE_SELECTOR) !== null)
+
+function isStructuralChange(record: MutationRecord): boolean {
+  if (record.type === 'attributes') {
+    return true
+  }
+
+  if (!scopeRoot) {
+    // Nothing was captured, so there is nothing to re-target.
+    return false
+  }
+
+  if (!scopeRoot.isConnected) {
+    return true
+  }
+
+  if (scopeRoot.contains(record.target)) {
+    return false
+  }
+
+  return [...record.addedNodes].some(holdsScope) || [...record.removedNodes].some(holdsScope)
+}
+
+function scheduleStructureRefresh(): void {
+  if (structureScheduled || !scopeAnchor) {
+    return
+  }
+
+  structureScheduled = true
+
+  queueMicrotask(() => {
+    structureScheduled = false
+    refreshPassively()
+  })
+}
+
+/** Re-resolve the scope and, while a query is live, re-paint and publish. */
+function refreshPassively(): void {
+  if (applying || !scopeAnchor) {
+    return
+  }
+
+  const root = currentFindScope()
+
+  if (!root) {
+    // The view is gone (a preview showing its loader): 0/0 until it mounts.
+    stopObserver()
+
+    if (activeQuery && lastCount > 0) {
+      lastCount = 0
+      listener?.onResult(DEFAULT_RESULT)
+    }
+
+    return
+  }
+
+  if (activeQuery) {
+    reapplying(root)
   }
 }
 

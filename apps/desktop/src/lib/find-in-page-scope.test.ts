@@ -13,6 +13,7 @@ import {
   captureFindScope,
   currentFindScope,
   performScopedFind,
+  recaptureFindScope,
   releaseFindScope,
   resolveCurrentFindScope
 } from './find-in-page-scope'
@@ -35,6 +36,8 @@ function plantSurface(id: string, html: string, hidden = false): HTMLElement {
 }
 
 afterEach(() => {
+  // Detach every watcher a case left open so it cannot repaint the next one.
+  releaseFindScope()
   document.body.innerHTML = ''
 })
 
@@ -422,6 +425,25 @@ describe('performScopedFind — matches across highlighted tokens', () => {
     })
   })
 
+  it('ends a text block at block / flex / grid utility elements (code chunks), not at inline tokens', () => {
+    // PlainCode renders 200-line chunks as adjacent <code class="block"> with no
+    // newline between them: line 200 "…foo" + line 201 "bar…" is not "foobar".
+    const surface = plantSurface(
+      'surface',
+      '<pre><code class="block whitespace-pre">a foo</code><code class="block whitespace-pre">bar b</code></pre>' +
+        '<span class="block">foo</span><span class="block">bar</span>' +
+        '<span class="flex">foo</span><span class="flex">bar</span>' +
+        '<span class="grid">foo</span><span class="grid">bar</span>'
+    )
+
+    expect(performScopedFind(surface, 'foobar', { forward: true, findNext: false }).count).toBe(0)
+
+    // Ordinary inline syntax tokens still join into one hit.
+    const tokens = plantSurface('tokens', '<code><span class="text-a">foo</span><span class="text-b">bar</span></code>')
+
+    expect(performScopedFind(tokens, 'foobar', { forward: true, findNext: false }).count).toBe(1)
+  })
+
   it('never joins text across blocks or diff rows', () => {
     const surface = plantSurface(
       'surface',
@@ -542,6 +564,255 @@ describe('performScopedFind — windowed views', () => {
       activeOrdinal: 2
     })
     expect(scroller.querySelector('mark[data-find-active]')!.closest('.line')!.textContent).toBe('needle delta')
+  })
+
+  it('starts at the first (or last) match after the backing rows change, keeping position on the same rows', async () => {
+    const scope = document.createElement('div')
+    scope.setAttribute('data-find-scope', 'preview')
+    const scroller = document.createElement('div')
+    scope.appendChild(scroller)
+    document.body.appendChild(scope)
+
+    const mount = (rows: readonly string[]) => {
+      scroller.innerHTML = rows.map((row, index) => `<span data-find-row="${index}">${row}</span>`).join('')
+    }
+
+    const fileA = ['needle a', 'x', 'needle b']
+    mount(fileA)
+    let unregister = registerFindVirtualSource(scroller, { revealRow: () => {}, rows: fileA })
+    const onResult = vi.fn()
+    scope.tabIndex = -1
+    scope.focus()
+    expect(captureFindScope({}, { onResult })).toBe(scope)
+
+    performScopedFind(scope, 'needle', { forward: true, findNext: false })
+    expect(performScopedFind(scope, 'needle', { forward: true, findNext: true })).toEqual({
+      count: 2,
+      activeOrdinal: 2
+    })
+
+    // Scrolling the same file (same rows reference) keeps the position.
+    mount(fileA)
+    await flushMicrotasks()
+    expect(onResult).toHaveBeenLastCalledWith({ count: 2, activeOrdinal: 2 })
+
+    // Switch to another file / view with four matches: a new rows reference.
+    const fileB = ['needle', 'needle', 'needle', 'needle']
+    unregister()
+    mount(fileB)
+    unregister = registerFindVirtualSource(scroller, { revealRow: () => {}, rows: fileB })
+    await flushMicrotasks()
+
+    // The passive repaint carries no position over from file A…
+    expect(onResult).toHaveBeenLastCalledWith({ count: 4, activeOrdinal: 0 })
+    expect(scroller.querySelector('mark[data-find-active]')).toBeNull()
+    // …so Next lands on the first match, not on #3.
+    expect(performScopedFind(scope, 'needle', { forward: true, findNext: true })).toEqual({
+      count: 4,
+      activeOrdinal: 1
+    })
+
+    // Same again stepping backwards: a fresh rows reference starts at the last.
+    const fileC = [...fileB]
+    unregister()
+    mount(fileC)
+    registerFindVirtualSource(scroller, { revealRow: () => {}, rows: fileC })
+    expect(performScopedFind(scope, 'needle', { forward: false, findNext: true })).toEqual({
+      count: 4,
+      activeOrdinal: 4
+    })
+  })
+})
+
+async function flushMicrotasks(): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, 0))
+}
+
+describe('repeat ⌘F re-resolves the scope (recaptureFindScope)', () => {
+  function plantPreviewZone(html: string): HTMLElement {
+    const zone = document.createElement('div')
+    zone.setAttribute('data-tree-group', 'preview-zone')
+    zone.innerHTML = `<div data-find-scope="preview" tabindex="-1">${html}</div>`
+    document.body.appendChild(zone)
+
+    return zone.querySelector<HTMLElement>('[data-find-scope="preview"]')!
+  }
+
+  it('moves highlights, marker and watcher to the newly focused pane and re-runs the query', async () => {
+    const chat = plantSurface('chat', '<p>needle</p><textarea></textarea>')
+    const preview = plantPreviewZone('<p>needle one</p><p>needle two</p>')
+
+    chat.querySelector('textarea')!.focus()
+    captureFindScope({}, { onResult: vi.fn() })
+    performScopedFind(chat, 'needle', { forward: true, findNext: false })
+
+    preview.focus()
+    const moved = recaptureFindScope({}, 'needle')
+
+    expect(moved?.root).toBe(preview)
+    expect(moved?.result).toEqual({ count: 2, activeOrdinal: 1 })
+    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect(chat.hasAttribute('data-find-root')).toBe(false)
+    expect(preview.hasAttribute('data-find-root')).toBe(true)
+    expect(currentFindScope()).toBe(preview)
+
+    // The old pane's watcher is detached: a chat re-render repaints nothing.
+    chat.querySelector('p')!.innerHTML = 'needle again'
+    await flushMicrotasks()
+    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(0)
+  })
+
+  it('leaves the query, highlights and watcher alone when the scope did not change', () => {
+    const chat = plantSurface('chat', '<p>needle needle</p><textarea></textarea>')
+
+    chat.querySelector('textarea')!.focus()
+    captureFindScope()
+    performScopedFind(chat, 'needle', { forward: true, findNext: false })
+    performScopedFind(chat, 'needle', { forward: true, findNext: true })
+    const marks = [...chat.querySelectorAll('mark.find-hit')]
+
+    expect(recaptureFindScope({}, 'needle')).toBeNull()
+    expect([...chat.querySelectorAll('mark.find-hit')]).toEqual(marks)
+    expect(marks[1]!.hasAttribute('data-find-active')).toBe(true)
+  })
+})
+
+describe('open bar refreshes passively when the view changes', () => {
+  function plantZone(groupId = 'preview-zone'): HTMLElement {
+    const zone = document.createElement('div')
+    zone.setAttribute('data-tree-group', groupId)
+    document.body.appendChild(zone)
+
+    return zone
+  }
+
+  function previewRoot(html: string): HTMLElement {
+    const root = document.createElement('div')
+    root.setAttribute('data-find-scope', 'preview')
+    root.tabIndex = -1
+    root.innerHTML = html
+
+    return root
+  }
+
+  it('reload: shows 0/0 while loading, then repaints and publishes the new root without input', async () => {
+    const zone = plantZone()
+    const first = previewRoot('<p>needle</p>')
+    zone.appendChild(first)
+    first.focus()
+    const onResult = vi.fn()
+    const onRetarget = vi.fn()
+    captureFindScope({}, { onResult, onRetarget })
+    expect(performScopedFind(first, 'needle', { forward: true, findNext: false })).toEqual({
+      count: 1,
+      activeOrdinal: 1
+    })
+
+    // Watched reload: the root is replaced by a loader…
+    zone.innerHTML = '<div class="loader">Loading…</div>'
+    await flushMicrotasks()
+    expect(onResult).toHaveBeenLastCalledWith({ count: 0, activeOrdinal: 0 })
+
+    // …then a new root mounts with two matches.
+    const second = previewRoot('<p>needle</p><p>needle</p>')
+    zone.replaceChildren(second)
+    await flushMicrotasks()
+
+    expect(onResult).toHaveBeenLastCalledWith({ count: 2, activeOrdinal: 1 })
+    expect(onRetarget).toHaveBeenLastCalledWith(second)
+    expect(second.querySelectorAll('mark.find-hit')).toHaveLength(2)
+    expect(second.querySelector('mark[data-find-active]')).not.toBeNull()
+
+    // Close disconnects everything: later swaps repaint nothing.
+    releaseFindScope()
+    onResult.mockClear()
+    zone.replaceChildren(previewRoot('<p>needle</p>'))
+    await flushMicrotasks()
+    expect(zone.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect(onResult).not.toHaveBeenCalled()
+  })
+
+  it('tab switch: follows the kept-alive preview that becomes visible in the zone', async () => {
+    const zone = plantZone()
+    const tabA = previewRoot('<p>needle</p>')
+    const tabB = previewRoot('<p>needle</p><p>needle</p><p>needle</p>')
+    tabB.setAttribute('data-pane-hidden', '')
+    zone.append(tabA, tabB)
+    tabA.focus()
+    const onResult = vi.fn()
+    const onRetarget = vi.fn()
+    captureFindScope({}, { onResult, onRetarget })
+    performScopedFind(tabA, 'needle', { forward: true, findNext: false })
+
+    tabA.setAttribute('data-pane-hidden', '')
+    tabB.removeAttribute('data-pane-hidden')
+    await flushMicrotasks()
+
+    expect(onRetarget).toHaveBeenLastCalledWith(tabB)
+    expect(onResult).toHaveBeenLastCalledWith({ count: 3, activeOrdinal: 1 })
+    expect(tabA.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect(tabB.querySelectorAll('mark.find-hit')).toHaveLength(3)
+  })
+
+  it('keeps a zero-result query live: a view that has the text lights up passively', async () => {
+    const zone = plantZone()
+    const rendered = previewRoot('<p>nothing here</p>')
+    zone.appendChild(rendered)
+    rendered.focus()
+    const onResult = vi.fn()
+    captureFindScope({}, { onResult })
+    expect(performScopedFind(rendered, 'needle', { forward: true, findNext: false }).count).toBe(0)
+
+    // Rendered → Source mounts a new root that contains the text.
+    const source = previewRoot('<pre>a needle</pre>')
+    zone.replaceChildren(source)
+    await flushMicrotasks()
+
+    expect(onResult).toHaveBeenLastCalledWith({ count: 1, activeOrdinal: 0 })
+    expect(source.querySelectorAll('mark.find-hit')).toHaveLength(1)
+
+    // Content that streams in later inside the scope is picked up too.
+    source.insertAdjacentHTML('beforeend', '<p>needle</p>')
+    await flushMicrotasks()
+    expect(onResult).toHaveBeenLastCalledWith({ count: 2, activeOrdinal: 0 })
+  })
+
+  it('re-publishes the count when a render only removes matches', async () => {
+    const surface = plantSurface('surface', '<p>needle</p><p id="gone">needle</p>')
+    const onResult = vi.fn()
+    captureFindScope({}, { onResult })
+    performScopedFind(surface, 'needle', { forward: true, findNext: false })
+
+    surface.querySelector('#gone')!.remove()
+    await flushMicrotasks()
+
+    expect(onResult).toHaveBeenLastCalledWith({ count: 1, activeOrdinal: 1 })
+  })
+
+  it('new windowed rows registering in the same root refresh the count without scrolling', async () => {
+    const zone = plantZone()
+    const root = previewRoot('')
+    const scroller = document.createElement('div')
+    root.appendChild(scroller)
+    zone.appendChild(root)
+    root.focus()
+
+    const rowsA = ['needle']
+    scroller.innerHTML = '<span data-find-row="0">needle</span>'
+    const unregister = registerFindVirtualSource(scroller, { revealRow: () => {}, rows: rowsA })
+    const onResult = vi.fn()
+    captureFindScope({}, { onResult })
+    performScopedFind(root, 'needle', { forward: true, findNext: false })
+
+    // The agent saved the file: same scroller, new rows (needle now off-window).
+    const reveal = vi.fn()
+    const rowsB = ['needle', ...Array.from({ length: 50 }, () => 'x'), 'needle']
+    unregister()
+    registerFindVirtualSource(scroller, { revealRow: reveal, rows: rowsB })
+    await flushMicrotasks()
+
+    expect(onResult).toHaveBeenLastCalledWith({ count: 2, activeOrdinal: 0 })
+    expect(reveal).not.toHaveBeenCalled()
   })
 })
 

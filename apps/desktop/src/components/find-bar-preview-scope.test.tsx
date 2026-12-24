@@ -16,7 +16,7 @@ import { FindBar } from '@/components/find-bar'
 import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
 import { I18nProvider } from '@/i18n'
 import { isMacPlatform } from '@/lib/platform'
-import { $findInPage, closeFindBar } from '@/store/find-in-page'
+import { $findInPage, closeFindBar, openFindBar } from '@/store/find-in-page'
 import { resetBinding, setBinding } from '@/store/keybinds'
 
 vi.mock('@/themes/context', () => ({
@@ -178,5 +178,108 @@ describe('⌘F in the chat', () => {
 
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(window.document.activeElement).toBe(composer)
+  })
+})
+
+describe('repeat ⌘F while the bar is open moves the search with focus', () => {
+  it('chat → preview: searches the preview and Escape returns to it', async () => {
+    const { chat, composer, preview } = plantPanes()
+    renderShell()
+
+    composer.focus()
+    pressFind(composer)
+    await typeQuery('needle')
+    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(1)
+
+    // The user clicks into the preview and presses ⌘F again.
+    preview.focus()
+    pressFind(preview)
+
+    expect($findInPage.get().query).toBe('needle')
+    expect($findInPage.get().matchCount).toBe(2)
+    expect($findInPage.get().matchOrdinal).toBe(1)
+    expect(preview.querySelectorAll('mark.find-hit')).toHaveLength(2)
+    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect(chat.hasAttribute('data-find-root')).toBe(false)
+
+    const input = await screen.findByRole('searchbox')
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(window.document.activeElement).toBe(preview)
+  })
+
+  it('preview → chat: searches the chat and Escape returns to the composer', async () => {
+    const { chat, composer, preview } = plantPanes()
+    renderShell()
+
+    preview.focus()
+    pressFind(preview)
+    await typeQuery('needle')
+    expect(preview.querySelectorAll('mark.find-hit')).toHaveLength(2)
+
+    composer.focus()
+    pressFind(composer)
+
+    expect($findInPage.get().matchCount).toBe(1)
+    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(1)
+    expect(preview.querySelectorAll('mark.find-hit')).toHaveLength(0)
+
+    const input = await screen.findByRole('searchbox')
+    await waitFor(() => expect(window.document.activeElement).toBe(input))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(window.document.activeElement).toBe(composer)
+  })
+
+  it('keeps the scope when ⌘F repeats from inside the bar, even with a stale active zone', async () => {
+    const { chat, composer, preview } = plantPanes()
+    renderShell()
+
+    composer.focus()
+    pressFind(composer)
+    const input = await typeQuery('needle')
+
+    // Focus is in the bar's own input; the active zone names the preview.
+    $activeTreeGroup.set('preview-zone')
+    expect(window.document.activeElement).toBe(input)
+    openFindBar()
+
+    expect(chat.querySelectorAll('mark.find-hit')).toHaveLength(1)
+    expect(preview.querySelectorAll('mark.find-hit')).toHaveLength(0)
+    expect($findInPage.get().matchCount).toBe(1)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(window.document.activeElement).toBe(composer)
+  })
+
+  it('Escape follows the search to the preview tab it re-targeted to', async () => {
+    const previewZone = window.document.createElement('div')
+    previewZone.setAttribute('data-tree-group', 'preview-zone')
+    previewZone.innerHTML =
+      '<div role="tablist"><button>Tab A</button><button>Tab B</button></div>' +
+      '<div id="a" data-find-scope="preview" tabindex="-1"><p>needle in A</p></div>' +
+      '<div id="b" data-find-scope="preview" tabindex="-1" data-pane-hidden=""><p>needle in B</p><p>needle</p></div>'
+    window.document.body.append(previewZone)
+    const [tabA] = previewZone.querySelectorAll('button')
+    const a = previewZone.querySelector<HTMLElement>('#a')!
+    const b = previewZone.querySelector<HTMLElement>('#b')!
+    renderShell()
+
+    // ⌘F from tab A's header: the active zone scopes the search to A.
+    $activeTreeGroup.set('preview-zone')
+    tabA!.focus()
+    pressFind(tabA!)
+    const input = await typeQuery('needle')
+    expect(a.querySelectorAll('mark.find-hit')).toHaveLength(1)
+
+    // Switch to tab B (kept alive): the open search follows it on its own.
+    a.setAttribute('data-pane-hidden', '')
+    b.removeAttribute('data-pane-hidden')
+    await waitFor(() => expect($findInPage.get().matchCount).toBe(2))
+    expect(b.querySelectorAll('mark.find-hit')).toHaveLength(2)
+    expect(a.querySelectorAll('mark.find-hit')).toHaveLength(0)
+
+    input.focus()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(window.document.activeElement).toBe(b)
   })
 })

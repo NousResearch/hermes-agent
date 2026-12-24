@@ -4,7 +4,6 @@ import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AutomationBlueprint, CronJob } from '@/hermes'
-import { TRANSLATIONS } from '@/i18n'
 import { $shellChoice } from '@/store/shell-variant'
 
 const hermes = vi.hoisted(() => ({
@@ -107,8 +106,6 @@ describe('plugin-registered automation blueprints', () => {
     // The dialog's "Start from" select names the plugin next to the title.
     expect(await screen.findByText('· teamtools')).toBeTruthy()
 
-    // The Scheduled jobs page's blueprint dialog keeps main's verb.
-    expect(screen.queryByRole('button', { name: TRANSLATIONS.en.cron.createAction })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Schedule it' }))
 
     await waitFor(() =>

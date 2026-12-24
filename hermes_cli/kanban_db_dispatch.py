@@ -2613,10 +2613,10 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     # `No module named 'hermes_cli'` (#112729). Pinned last, after every other env decision.
     from cron.scheduler_worker_env import anchor_pythonpath, pin_hermes_tree_on_pythonpath
     env = anchor_pythonpath(pin_hermes_tree_on_pythonpath(env, Path(project_root_str())))
-    # A worker spawned by a managed systemd gateway must leave the gateway's
-    # cgroup before startup; otherwise restarting the service kills the worker
-    # that is performing the handoff.
-    cmd = _restart_safe_worker_argv(task, cmd)
+    # A worker spawned by a managed systemd gateway must leave the gateway's cgroup before startup, or
+    # restarting the service kills it mid-handoff. Assignee's scope: its .env may lower the memory limit.
+    with (_worker_profile_scope(profile_home) if profile_home else contextlib.nullcontext()):
+        cmd = _restart_safe_worker_argv(task, cmd)
     from gateway.systemd_scope import systemd_user_bus_env
     env = systemd_user_bus_env(env)
     log_f = _open_worker_log(task, board)

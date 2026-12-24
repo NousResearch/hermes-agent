@@ -51,12 +51,17 @@ it('forwards kickoff identity to queue admission and leaves idle targets alone',
   expect(enqueue).toHaveBeenCalledTimes(1)
 })
 
-it('parks the slash invocation attachments on the queued kickoff entry', () => {
-  const enqueue = vi.spyOn(queue, 'enqueueQueuedPrompt')
-  const image = { id: 'img-1', kind: 'image', label: 'shot.png', path: '/tmp/shot.png' } as never
+it('keeps the resume reference with its own files until drain but drops it on a user rewrite', () => {
+  const file = { id: 'note', kind: 'file' as const, label: 'note', refText: '@file:note' }
+  const input = { id: 'resume', sessionId: 'runtime-a', text: 'expanded', goalResume: 'round', attachments: [file] }
 
-  expect(queueKickoffIfSessionBusy({ attachments: [image], sessionId: 'runtime-a', text: 'expanded' })).toBe('queued')
-  expect(enqueue).toHaveBeenCalledWith('stored-a', expect.objectContaining({ attachments: [image] }))
+  expect(queueKickoffIfSessionBusy(input)).toBe('queued')
+  queue.enqueueQueuedPrompt('stored-a', { text: input.text, attachments: [] })
+  const drain = () => queue.compileQueuedDrainBatch(queue.getQueuedPrompts('stored-a'), input.id)
+  expect(drain()).toMatchObject({ attachments: [file], goalResume: 'round', transportText: input.text })
+  queue.updateQueuedPromptText('stored-a', input.id, 'my words')
+  expect(drain()?.goalResume).toBeUndefined()
+  expect(drain()?.transportText).toBe('my words\n\nexpanded')
 })
 
 it('keeps caller-provided and generated slash IDs when a busy target queues the expanded skill', async () => {

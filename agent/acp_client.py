@@ -61,7 +61,7 @@ _INITIALIZE_PARAMS = {
     "clientCapabilities": {"fs": {"readTextFile": True, "writeTextFile": True}},
     "clientInfo": {"name": "hermes-agent", "title": "Hermes Agent", "version": "0.0.0"},
 }
-def _acp_supported(command: str, args: list[str]) -> bool | None:
+def _acp_supported(command: str, args: list[str], *, env: dict[str, str] | None = None) -> bool | None:
     """Tri-state ``--acp`` probe (a CLI without the flag exits 1 and the parent would wait the
     full child timeout for stdout that never arrives). True = help advertises --acp; False =
     help ran cleanly without it (caller fast-fails); None = inconclusive (binary missing /
@@ -78,7 +78,7 @@ def _acp_supported(command: str, args: list[str]) -> bool | None:
             # GBK/CP932 locales.
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=5,
-            stdin=subprocess.DEVNULL, env=_build_subprocess_env(),  # the env the ACP child gets
+            stdin=subprocess.DEVNULL, env=_build_subprocess_env() if env is None else env,
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
@@ -342,10 +342,14 @@ class ACPClient:
     def __init__(
         self, *, api_key: str | None = None, base_url: str | None = None, default_headers: dict[str, str] | None = None,
         acp_command: str | None = None, acp_args: list[str] | None = None, acp_cwd: str | None = None, command: str | None = None,
-        args: list[str] | None = None, **_: Any,
+        args: list[str] | None = None, process_env: Callable[[], dict[str, str]] | None = None,
+        select_model: bool = True, timeout_cap: float | None = None, **_: Any,
     ):
         self.api_key, self.base_url = api_key or self.placeholder_model, base_url or self.marker_base_url
         self._default_headers = dict(default_headers or {})
+        self._process_env = process_env or _build_subprocess_env
+        self._select_model = select_model
+        self._timeout_cap = timeout_cap
         self._acp_command = acp_command or command or self._resolve_command()
         self._acp_args = list(acp_args or args or self._resolve_args())
         # The session's workspace, not the process cwd: under the gateway every turn runs in
@@ -391,7 +395,10 @@ class ACPClient:
         tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
     ) -> Any:
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
-        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        seconds = _effective_timeout(timeout)
+        if self._timeout_cap is not None:
+            seconds = min(seconds, self._timeout_cap)
+        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=seconds, model=model)
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
@@ -407,7 +414,8 @@ class ACPClient:
     def _spawn(self) -> subprocess.Popen[str]:
         # Fast-fail when the CLI rejects --acp (else the parent waits the full child timeout for stdout that
         # never arrives). ``None`` falls through to the spawn's established start error.
-        if _acp_supported(self._acp_command, self._acp_args) is False:
+        env = self._process_env()
+        if _acp_supported(self._acp_command, self._acp_args, env=env) is False:
             preview = " ".join(self._acp_args[:3]) if self._acp_args else "(none)"
             raise RuntimeError(
                 f"ACP transport not supported by '{self._acp_command}': `{preview}` is rejected as an unknown option. This "
@@ -421,7 +429,7 @@ class ACPClient:
             # pipes stay intact for the ACP wire.
             proc = subprocess.Popen(
                 [self._acp_command] + self._acp_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding='utf-8', errors='replace', bufsize=1, cwd=self._acp_cwd, env=_build_subprocess_env(),
+                text=True, encoding='utf-8', errors='replace', bufsize=1, cwd=self._acp_cwd, env=env,
                 creationflags=windows_hide_flags(),
             )
         except FileNotFoundError as exc:
@@ -523,7 +531,7 @@ class ACPClient:
         requested_model = str(model or "").strip()
         with self._session(timeout_seconds) as (session, _request):
             session_id = str(session.get("sessionId") or "").strip()
-            if requested_model and requested_model != self.placeholder_model:
+            if self._select_model and requested_model and requested_model != self.placeholder_model:
                 try:
                     selection = _model_selection_request(
                         session, requested_model, placeholder=self.placeholder_model, disabled=self.model_entry_disabled)

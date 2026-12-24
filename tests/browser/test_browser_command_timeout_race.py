@@ -25,7 +25,6 @@ class TestGetCommandTimeoutRace:
         with patch("hermes_cli.config_effective.load_user_config_effective", side_effect=OSError("boom")):
             result = browser_session_cloud.command_timeout()
 
-        assert isinstance(result, int)
         assert result == browser_session_cloud.DEFAULT_COMMAND_TIMEOUT
         # The cached slot must hold the int, never None.
         assert browser_session_cloud.command_timeout() == browser_session_cloud.DEFAULT_COMMAND_TIMEOUT

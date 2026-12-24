@@ -49,6 +49,14 @@ function makeStableStamp(tag = 'v0.25.0'): InstallStamp {
   }
 }
 
+const compatOk: LinuxAppImageGuardDeps['checkStateCompat'] = async () => ({
+  ok: true,
+  status: 'compatible',
+  targetVersion: '0.25.0',
+  profilesChecked: 1,
+  reason: 'compatible'
+})
+
 function makeDeps(overrides: Partial<LinuxAppImageGuardDeps> = {}) {
   const homeDir = makeTempDir()
   const appImagePath = path.join(homeDir, 'Downloads', 'HermesBundled-0.25.0-linux-x86_64.AppImage')
@@ -69,6 +77,13 @@ function makeDeps(overrides: Partial<LinuxAppImageGuardDeps> = {}) {
     env: { APPDIR: appDir, APPIMAGE: appImagePath },
     argv: ['hermes-desktop'],
     runningBuildKey: '0.25.0-newbuild',
+    checkStateCompat: vi.fn(async () => ({
+      ok: true as const,
+      status: 'compatible' as const,
+      targetVersion: '0.25.0',
+      profilesChecked: 1,
+      reason: 'compatible'
+    })),
     log: line => logs.push(line),
     ...overrides
   }
@@ -375,6 +390,7 @@ describe('guardLinuxAppImageLaunch', () => {
       replaceAppImageFile: replaceSpy,
       refreshCliLinks: refreshLinksSpy,
       relaunchTarget: relaunchSpy,
+      checkStateCompat: compatOk,
       log: () => undefined
     })
 
@@ -423,6 +439,7 @@ describe('guardLinuxAppImageLaunch', () => {
       replaceAppImageFile: () => ({ activeAppImage: '/home/u/Apps/Hermes.AppImage', replaced: true }),
       refreshGatewayService: gatewaySpy,
       relaunchTarget: () => undefined,
+      checkStateCompat: compatOk,
       log: () => undefined
     })
 
@@ -461,6 +478,7 @@ describe('guardLinuxAppImageLaunch', () => {
         appImagePath: sharedPath,
         source: 'cli-link'
       }),
+      checkStateCompat: compatOk,
       log: () => undefined
     })
 
@@ -502,6 +520,7 @@ describe('guardLinuxAppImageLaunch', () => {
       env: { APPDIR: '/tmp/.mount_HermesOld', APPIMAGE: sharedPath },
       argv: ['hermes-desktop'],
       runningBuildKey: '0.23.0-old',
+      checkStateCompat: compatOk,
       log: () => undefined
     })
 
@@ -637,6 +656,7 @@ describe('guardLinuxAppImageLaunch', () => {
         env: { APPDIR: '/tmp/.mount_HermesOlder', APPIMAGE: olderAppImage },
         argv: ['hermes-desktop'],
         runningBuildKey: '0.23.0-older',
+        checkStateCompat: compatOk,
         log: () => undefined
       })
 
@@ -728,5 +748,182 @@ describe('guardLinuxAppImageLaunch', () => {
 
     expect(resultNewerOrphan).toEqual({ action: 'continue', reason: 'already-active' })
     expect(showMessageBox).not.toHaveBeenCalled()
+  })
+
+  it('blocks Linux AppImage upgrade, post-staging swap, downgrade, and omitted checkStateCompat', async () => {
+    const blocked = {
+      ok: false as const,
+      stopClass: 'incompatible_saved_state' as const,
+      status: 'incompatible_downgrade',
+      reason: 'default (incompatible_downgrade: future_linux)',
+      explanation: {
+        message: 'Hermes kept your install: the target release cannot read saved state',
+        detail: 'Remedy.'
+      },
+      blockedProfiles: []
+    }
+    const existingNewer: ExistingLinuxBundleInfo = {
+      version: '0.26.0',
+      buildKey: '0.26.0-old',
+      payloadDir: '/home/u/.local/share/hermes/bundles/0.26.0-old/agent-payload',
+      appImagePath: '/home/u/Apps/Hermes-0.26.0.AppImage',
+      source: 'bundle-store'
+    }
+    const downgrade = makeDeps({
+      detectInstalledBundle: async () => existingNewer,
+      checkStateCompat: vi.fn(async () => blocked)
+    })
+    const dgRes = await guardLinuxAppImageLaunch(downgrade.deps)
+    expect(dgRes).toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(downgrade.dialog.showMessageBox).toHaveBeenCalledWith(expect.objectContaining({ buttons: ['Quit'] }))
+
+    const existingOlder: ExistingLinuxBundleInfo = { ...existingNewer, version: '0.24.0', buildKey: '0.24.0-old' }
+    const stopInstalledApp = vi.fn()
+    const replaceAppImageFile = vi.fn()
+    const prepareNewPayload = vi.fn()
+
+    // Upgrade blocked BEFORE prompt or staging.
+    const preUpgrade = makeDeps({
+      detectInstalledBundle: async () => existingOlder,
+      prepareNewPayload,
+      stopInstalledApp,
+      replaceAppImageFile,
+      checkStateCompat: vi.fn(async () => blocked)
+    })
+    await expect(guardLinuxAppImageLaunch(preUpgrade.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+    expect(prepareNewPayload).not.toHaveBeenCalled()
+    expect(stopInstalledApp).not.toHaveBeenCalled()
+    expect(replaceAppImageFile).not.toHaveBeenCalled()
+
+    // Upgrade blocked AFTER staging, BEFORE stopping installed app or swapping AppImage (and receives staged payloadRoot).
+    const seenRoots: Array<string | null | undefined> = []
+    const postStage = makeDeps({
+      detectInstalledBundle: async () => existingOlder,
+      prepareNewPayload: async () => ({ payloadRoot: '/staged/build/agent-payload', buildDir: '' }),
+      stopInstalledApp,
+      replaceAppImageFile,
+      checkStateCompat: vi.fn(async root => {
+        seenRoots.push(root)
+        return root
+          ? { ...blocked, stopClass: 'state_compat_unverified' as const, status: 'unverified' }
+          : {
+              ok: true as const,
+              status: 'compatible' as const,
+              targetVersion: '0.25.0',
+              profilesChecked: 1,
+              reason: 'ok'
+            }
+      })
+    })
+    await expect(guardLinuxAppImageLaunch(postStage.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(seenRoots).toEqual([undefined, '/staged/build/agent-payload'])
+    expect(stopInstalledApp).not.toHaveBeenCalled()
+    expect(replaceAppImageFile).not.toHaveBeenCalled()
+
+    // Omitted checkStateCompat fails closed on upgrade.
+    const omitted = makeDeps({ detectInstalledBundle: async () => existingOlder, checkStateCompat: undefined })
+    await expect(guardLinuxAppImageLaunch(omitted.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+
+    // A rejected refusal dialog must not flip a block into action:continue.
+    const rejectedDialog = makeDeps({
+      detectInstalledBundle: async () => existingNewer,
+      checkStateCompat: vi.fn(async () => blocked)
+    })
+    rejectedDialog.dialog.showMessageBox.mockRejectedValueOnce(new Error('dialog unavailable'))
+    await expect(guardLinuxAppImageLaunch(rejectedDialog.deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'incompatible_saved_state'
+    })
+  })
+
+  it('checks state-compat before already-active repair for same-version same-path when buildKey differs or is unset', async () => {
+    const blocked = {
+      ok: false as const,
+      stopClass: 'incompatible_saved_state' as const,
+      status: 'incompatible_upgrade',
+      reason: 'default (incompatible_upgrade: rebuild_feat)',
+      explanation: { message: 'Hermes kept your install', detail: 'Remedy.' },
+      blockedProfiles: []
+    }
+
+    for (const runningBuildKey of ['0.25.0-rebuild', null] as const) {
+      const repairGatewayService = vi.fn(async () => true)
+      const checkStateCompat = vi.fn(async () => blocked)
+      const { deps, appImagePath } = makeDeps({
+        runningBuildKey,
+        repairGatewayService,
+        checkStateCompat,
+        detectInstalledBundle: async () => ({
+          version: '0.25.0',
+          buildKey: '0.25.0-original',
+          payloadDir: '/home/u/.local/share/hermes/bundles/0.25.0-original/agent-payload',
+          appImagePath,
+          source: 'bundle-store'
+        })
+      })
+
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({
+        action: 'exit',
+        reason: 'state-compat-blocked',
+        stopClass: 'incompatible_saved_state'
+      })
+      expect(checkStateCompat).toHaveBeenCalledTimes(1)
+      expect(repairGatewayService).not.toHaveBeenCalled()
+    }
+
+    // Compatible same-version rebuild at the same path proceeds to repair and already-active.
+    const repairOk = vi.fn(async () => true)
+    const allowed = makeDeps({ runningBuildKey: '0.25.0-rebuild', repairGatewayService: repairOk })
+    allowed.deps.detectInstalledBundle = async () => ({
+      version: '0.25.0',
+      buildKey: '0.25.0-original',
+      payloadDir: '/home/u/.local/share/hermes/bundles/0.25.0-original/agent-payload',
+      appImagePath: allowed.appImagePath,
+      source: 'bundle-store'
+    })
+    await expect(guardLinuxAppImageLaunch(allowed.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'already-active'
+    })
+    expect(repairOk).toHaveBeenCalledTimes(1)
+
+    // Matching build key skips checkStateCompat and proceeds directly to repair.
+    const checkMatching = vi.fn(compatOk)
+    const repairMatching = vi.fn(async () => true)
+    const matching = makeDeps({
+      runningBuildKey: '0.25.0-same',
+      checkStateCompat: checkMatching,
+      repairGatewayService: repairMatching
+    })
+    matching.deps.detectInstalledBundle = async () => ({
+      version: '0.25.0',
+      buildKey: '0.25.0-same',
+      payloadDir: '/home/u/.local/share/hermes/bundles/0.25.0-same/agent-payload',
+      appImagePath: matching.appImagePath,
+      source: 'bundle-store'
+    })
+    await expect(guardLinuxAppImageLaunch(matching.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'already-active'
+    })
+    expect(checkMatching).not.toHaveBeenCalled()
+    expect(repairMatching).toHaveBeenCalledTimes(1)
   })
 })

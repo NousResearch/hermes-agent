@@ -199,6 +199,20 @@ class InMemoryLineageRepository:
             row = parent
         return SessionId(row["session_id"]) if row is not None else session_id
 
+    def rotation_lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        table = _sessions_table(self._backend, self._backend.scope)
+        session = table.get(str(session_id))
+        if session is None or session["source"] != "tool":
+            return self.lineage(session_id)
+        current: Optional[dict[str, Any]] = table.get(str(self.tool_rotation_root(session_id)))
+        walked: list[str] = []
+        while current is not None and current["session_id"] not in walked:
+            walked.append(current["session_id"])
+            children = sorted((row for row in table.values() if row["parent_session_id"] == walked[-1] and row["source"] == "tool"),
+                              key=lambda row: row["started_at"])
+            current = next((row for row in children if _compression_child(table, {**row, "source": None})), None)
+        return tuple(SessionId(sid) for sid in walked) if session_id in walked else (session_id,)
+
     def is_fork_child(self, session_id: SessionId) -> bool:
         scope = self._backend.scope
         row = _sessions_table(self._backend, scope).get(str(session_id))
@@ -322,7 +336,9 @@ class InMemoryLineageRepository:
     def publish_compression_child(self, parent_session_id: SessionId, child: CompressionChild, handoff: Sequence[NewMessage], *,
                                   compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True, require_lease_refresh: bool = False,
                                   lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None,
-                                  watermark_ceiling: Optional[MessageId] = None) -> tuple[RowStamp, ...]:
+                                  watermark_ceiling: Optional[MessageId] = None,
+                                  excluded_tail_ids: Optional[Sequence[MessageId]] = None,
+                                  excluded_tail_uids: Optional[Sequence[str]] = None) -> tuple[RowStamp, ...]:
         scope = self._backend.scope
         parent_id = str(parent_session_id)
         leases = self._leases(scope)
@@ -350,8 +366,13 @@ class InMemoryLineageRepository:
         published = insert_rows(namespace, staged, _carry_parent_timestamps(parent_rows, handoff))
         if watermark is not None and parent_rows is not None:
             # The parent's concurrent tail is cloned after the handoff; the originals stay in the closed parent.
+            excluded = frozenset(int(i) for i in excluded_tail_ids) if excluded_tail_ids else frozenset()
+            excl_uids = frozenset(str(u) for u in excluded_tail_uids if u) if excluded_tail_uids else frozenset()
             clone_rows(namespace, staged, [row for row in parent_rows.active()
-                                           if row.id > int(watermark) and (watermark_ceiling is None or row.id <= int(watermark_ceiling))])
+                                           if row.id > int(watermark)
+                                           and (watermark_ceiling is None or row.id <= int(watermark_ceiling))
+                                           and row.id not in excluded
+                                           and (not row.message.message_uid or row.message.message_uid not in excl_uids)])
         stamps = tuple(row_stamp(row) for row in published)
         if refresh and compression_lock_holder:
             leases[parent_id] = (compression_lock_holder, expires)

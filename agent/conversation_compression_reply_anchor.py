@@ -15,6 +15,7 @@ from session_rules.turns import (
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
     is_compaction_summary_message,
+    message_uid_or_none,
     tool_call_id_variants,
     tool_result_id_variants,
 )
@@ -449,13 +450,15 @@ def _reply_insertion_index(
                 isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed[min_pos:]
             )
             continue
-        if follower_rid is not None:
+        follower_uid = message_uid_or_none(follower)  # an adopted parent has no row ids; its uids still name each row
+        if follower_rid is not None or follower_uid is not None:
             for pos in range(len(compressed) - 1, min_pos - 1, -1):
                 message = compressed[pos]
                 if (
                     isinstance(message, dict)
                     and message.get("role") == follower_role
-                    and _durable_row_id(message) == follower_rid
+                    and (_durable_row_id(message) == follower_rid if follower_rid is not None
+                         else message_uid_or_none(message) == follower_uid)
                     and (is_compaction_summary_message(follower) or _strip_context_summary_handoff_message(message) is not None)
                 ):
                     return pos

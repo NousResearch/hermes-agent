@@ -5,7 +5,7 @@
 import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $tabFlashText, flagTabAttention } from './browser-tab-attention'
+import { $tabFlashText, flagTabAttention, setTabIcon } from './browser-tab-attention'
 import { installBrowserTabTitle } from './browser-tab-title'
 
 vi.mock('@/lib/host-capabilities', () => ({ hostHas: (name: string) => name === 'tabTitleStatus' }))
@@ -116,6 +116,23 @@ describe('flagTabAttention', () => {
 
     images[0].onload?.()
     expectFullyReset()
+  })
+
+  it('moves the badge onto an icon that changes mid-flash, and returns to that icon', () => {
+    const next = 'http://localhost/next.png'
+
+    flagTabAttention('Approval needed')
+    setTabIcon(next)
+    expect(images.map(image => image.src)).toEqual([ICON, next])
+
+    // The replaced icon's load must not badge the tab with the old artwork.
+    images[0].onload?.()
+    expect(link.href).toBe(next)
+    images[1].onload?.()
+    expect(link.href).toBe(BADGED)
+
+    comeBack('focus')
+    expect(link.href).toBe(next)
   })
 
   it('does nothing while the user is looking at the tab', () => {

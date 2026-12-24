@@ -126,6 +126,11 @@ class WorkerOwnerUnreachable(WorkerOwnerUnavailable):
 # store must refuse to continue instead.
 _CAPACITY_RELEASABLE = frozenset({'compression.archive'})
 
+# Released only when this process refuses the entry before journaling or sending it: the owner never saw a
+# rotation it could have half-applied, and the rotation's caller rolls back to the live parent session. An owner
+# answer to a sent publish, and any unknown outcome, stays sticky.
+_UNSENT_RELEASABLE = _CAPACITY_RELEASABLE | {'compression.publish'}
+
 
 def _caller_summary(limit=8):
     """module:function:line of the frames above this store (its own frames skipped), never
@@ -335,6 +340,12 @@ def _advertises_dispatch_receipts(adopted):
     return isinstance(adopted, dict) and adopted.get('dispatch_receipts') is True
 
 
+def _advertises_compaction_prompt(adopted):
+    """Whether the owner's ``worker.adopt`` answer says ``compression.archive`` accepts ``system_prompt``. A
+    gateway still running older code refuses that field, and the refused entry would block every later write."""
+    return isinstance(adopted, dict) and adopted.get('compaction_prompt') is True
+
+
 class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycleMixin):
     """Synchronous durable results with a private byte-bounded retry journal.
 
@@ -354,7 +365,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=None):
         self.rpc = rpc
-        self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
+        self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
+        self.compaction_prompt = _advertises_compaction_prompt(adopted)
         self.scope = dict(scope)
         # Room for a receipt the owner accepts at its largest (#150588). The journal escapes non-ASCII
         # (an emoji is 4 bytes to the owner, 12 here), so it allows 3x that plus its own framing.
@@ -469,8 +481,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.retry_pending()
 
     def _unsupported_dispatch(self, operation, payload):
-        return (operation == 'delegation.dispatch' and not self.dispatch_receipts
-                and ('refusal_receipt' in payload or 'siblings' in payload))
+        return ((operation == 'delegation.dispatch' and not self.dispatch_receipts and ('refusal_receipt' in payload or 'siblings' in payload))
+                or (operation == 'compression.publish' and not self.publish_excluded_tail_ids and ('excluded_tail_ids' in payload or 'excluded_tail_uids' in payload)))
 
     def _apply(self, operation, payload):
         with self.lock:
@@ -500,7 +512,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             except WorkerRPCRefused:
                 raise
             except WorkerPersistenceError as exc:
-                if str(exc) == 'outbox_full' and operation in _CAPACITY_RELEASABLE:
+                if str(exc) == 'outbox_full' and operation in _UNSENT_RELEASABLE:
                     # _save refused the candidate before writing it, so self.journal,
                     # next_sequence and pending are all untouched, the owner never saw
                     # this sequence, and the gate above proved failure was None. Restore
@@ -668,7 +680,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self._save(candidate)
             self.scope = candidate['scope']
             self.journal = candidate
-            self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
+            self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
+            self.compaction_prompt = _advertises_compaction_prompt(adopted)
             self.failure = None
             self._failure_retryable = False
 

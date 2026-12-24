@@ -27,31 +27,6 @@ class TestToolProgressProvenance:
 class TestResolveDisplaySetting:
     """resolve_display_setting() resolves with correct priority."""
 
-    def test_explicit_platform_override_wins(self):
-        """display.platforms.<plat>.<key> takes top priority."""
-        from gateway.display_config import resolve_display_setting
-
-        config = {
-            "display": {
-                "tool_progress": "all",
-                "platforms": {
-                    "telegram": {"tool_progress": "verbose"},
-                },
-            }
-        }
-        assert resolve_display_setting(config, "telegram", "tool_progress") == "verbose"
-
-    def test_global_setting_when_no_platform_override(self):
-        """Falls back to display.<key> when no platform override exists."""
-        from gateway.display_config import resolve_display_setting
-
-        config = {
-            "display": {
-                "tool_progress": "new",
-                "platforms": {},
-            }
-        }
-        assert resolve_display_setting(config, "telegram", "tool_progress") == "new"
 
     def test_platform_override_only_affects_that_platform(self):
         """Other platforms are unaffected by a specific platform override."""

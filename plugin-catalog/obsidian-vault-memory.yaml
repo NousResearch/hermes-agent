@@ -1,0 +1,42 @@
+name: obsidian-vault-memory
+title: Obsidian Vault Memory
+repo: https://github.com/Rizkijack/hermes-obsidian-vault-memory
+sha: 51d36604daf693cd49fe124bb5bfd5134df9bf93
+description: >-
+  Memory provider that serves MEMORY.md/USER.md and AGENTS contexts from an
+  Obsidian vault folder (plain Markdown notes, multi-part §-delimited chains),
+  injecting a budget-capped snapshot of them into the system prompt, with a vault_memory read/write tool,
+  per-turn keyword recall (prefetch), and automatic session logs under
+  Sessions/auto/. Writes are locked, atomic, and drift-backed-up under
+  Memory/.drift-backups/. Naming note — "Obsidian" here means a vault folder as used
+  by the Obsidian note-taking app (obsidian.md, by Dynalist); this plugin is
+  not affiliated with Obsidian or Dynalist, and the Obsidian desktop app is
+  not required or bundled. Not to be confused with the separate
+  obsidian-memory dashboard plugin (different author and purpose) or the
+  mdvault marketplace plugin (a different memory provider). Disclosure —
+  reads and writes only inside the configured vault folder (default
+  ~/Documents/Obsidian Vault, override with OBSIDIAN_VAULT_PATH); no network
+  calls, no credentials, and no shell commands; completed turns are captured via the post_llm_call hook (deduplicated
+  against sync_turn) and appended to vault session-log files (truncated:
+  600 user / 1000 assistant chars per turn).
+maintainer: Justshrimp
+tier: community
+category: memory
+docs_url: https://github.com/Rizkijack/hermes-obsidian-vault-memory#readme
+version: "1.3.3"
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_llm_call]
+  provides_middleware: []
+  requires_env:
+    - OBSIDIAN_VAULT_PATH
+known_issues:
+  - "Vault path defaults to ~/Documents/Obsidian Vault (override OBSIDIAN_VAULT_PATH); the folder must contain a .obsidian directory to be treated as available."
+  - "Automatic session logging rides the Hermes post_llm_call plugin hook, deduplicated against sync_turn/on_session_end provider hooks; in one-shot CLI sessions provider hooks may not fire (caller-scope gating) — long-running gateway sessions are the intended environment."
+  - "The vault_memory tool is provided by the memory provider (get_tool_schemas), so catalog capabilities list no ctx-registered tools."
+  - "The system-prompt snapshot is capped at 8000 chars total (per-section floors: memory 5500 / user 2500, unused memory budget rolls over to user); overflow is noted in the snapshot and full chains remain available via vault_memory read and prefetch. Turn-log dedupe keys on the first 200 chars of a turn, so genuinely identical consecutive turns collapse into one log entry."
+requires_hermes: ">=0.22"

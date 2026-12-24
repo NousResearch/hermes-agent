@@ -1301,7 +1301,8 @@ def anthropic_prompt_cache_policy(
     """
     if getattr(agent, "_cache_disabled", False):
         return (False, False)
-    eff_provider = (provider if provider is not None else agent.provider) or ""
+    from agent.prompt_caching import cache_provider_name, learned_or_catalog_markers
+    eff_provider = cache_provider_name(provider if provider is not None else agent.provider)
     eff_base_url = base_url if base_url is not None else (agent.base_url or "")
     eff_api_mode = api_mode if api_mode is not None else (agent.api_mode or "")
     eff_model = (model if model is not None else agent.model) or ""
@@ -1361,7 +1362,6 @@ def anthropic_prompt_cache_policy(
             return False, False
     if is_native_anthropic:
         return True, True
-    from agent.prompt_caching import learned_or_catalog_markers  # learned use, then a catalog route's rates
     if eff_api_mode == "chat_completions" and (catalog := learned_or_catalog_markers(
             eff_provider, eff_base_url, eff_model, getattr(agent, "api_key", "") or "")) is not None:
         return catalog, False

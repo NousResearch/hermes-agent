@@ -14,6 +14,13 @@ from typing import Any, Dict, List
 from agent.prompt_cache_boundary import find_stable_prefix
 
 
+def cache_provider_name(provider: Any) -> str:
+    """Accept either a provider name or a structured route."""
+    if isinstance(provider, dict):
+        provider = provider.get("provider")
+    return str(provider or "")
+
+
 @dataclass(frozen=True)
 class PromptCachePlan:
     """Request-local message and tool sections with their cache markers."""

@@ -370,3 +370,44 @@ it('accounts for scrollMargin on the first scrollTo when revealing a chat in a l
   expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 9020 }))
   expect(scrollTo).not.toHaveBeenCalledWith(expect.objectContaining({ top: 7820 }))
 })
+
+it('keeps its rows when the scroller is hidden at 0×0 and shown again', () => {
+  // The sidebar is display:none while a full-page route is open: its scroller reports 0×0.
+  const callbacks: { target: Element; fire: (height: number) => void }[] = []
+
+  class RecordingResizeObserver {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+
+    observe = (target: Element) => {
+      callbacks.push({
+        target,
+        fire: height =>
+          this.callback(
+            [{ target, borderBoxSize: [{ inlineSize: 240, blockSize: height }] } as unknown as ResizeObserverEntry],
+            this as unknown as ResizeObserver
+          )
+      })
+    }
+
+    unobserve = noop
+    disconnect = noop
+  }
+
+  vi.stubGlobal('ResizeObserver', RecordingResizeObserver)
+
+  const { host, scroller } = layOut()
+  const sessions = longList()
+  const { container } = mount(sessions, { container: host })
+  const mounted = rowKeys(container)
+
+  expect(mounted.length).toBeGreaterThan(0)
+
+  const observer = callbacks.find(entry => entry.target === scroller)
+  expect(observer).toBeDefined()
+
+  act(() => observer!.fire(0))
+  expect(rowKeys(container)).toEqual(mounted)
+
+  act(() => observer!.fire(400))
+  expect(rowKeys(container)).toEqual(mounted)
+})

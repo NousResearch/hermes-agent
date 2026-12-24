@@ -186,6 +186,62 @@ describe('guardLinuxAppImageLaunch', () => {
     expect(relaunched).toEqual([installedAppImage])
   })
 
+  describe('after an in-app update', () => {
+    function updated(installed: string, running: string, overrides: Partial<LinuxAppImageGuardDeps> = {}) {
+      const homeDir = makeTempDir()
+      const at = (name: string) => path.join(homeDir, name)
+      fs.writeFileSync(at(running), 'new-binary-0.25.0')
+
+      const made = makeDeps({
+        env: { APPDIR: '/tmp/.mount_HermesNew', APPIMAGE: at(running), APPIMAGE_SILENT_INSTALL: 'true' },
+        detectInstalledBundle: async () => ({
+          version: '0.24.0',
+          buildKey: '0.24.0-oldbuild',
+          payloadDir: null,
+          appImagePath: at(installed),
+          source: 'bundle-store'
+        }),
+        prepareNewPayload: async () => ({ payloadRoot: '/store/new/agent-payload', buildDir: '/store/new' }),
+        setCompletedBuildStaged: async () => true,
+        updateCompletedAppImagePath: async () => true,
+        ...overrides
+      })
+
+      return { ...made, at }
+    }
+
+    it.each([
+      ['in place', 'Hermes.AppImage', 'Hermes.AppImage'],
+      ['under the new versioned name', 'Hermes-0.24.0.AppImage', 'Hermes-0.25.0.AppImage']
+    ])('finishes the update without asking when the file was replaced %s', async (_case, installed, running) => {
+      const { deps, dialog } = updated(installed, running)
+
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toEqual({ action: 'continue', reason: 'upgraded' })
+      expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    })
+
+    it('still asks before replacing a different installed file, whatever flag the launch inherited', async () => {
+      const { deps, dialog, at } = updated('Hermes.AppImage', 'Hermes-0.25.0.AppImage')
+      fs.writeFileSync(at('Hermes.AppImage'), 'old-binary-0.24.0')
+      dialog.showMessageBox.mockResolvedValue({ response: 1, checkboxChecked: false })
+
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({ reason: 'user-declined' })
+      expect(dialog.showMessageBox).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Update installed Hermes Agent from 0.24.0 to 0.25.0?' })
+      )
+      expect(fs.readFileSync(at('Hermes.AppImage'), 'utf8')).toBe('old-binary-0.24.0')
+    })
+
+    it('still asks when the user replaced the file by hand', async () => {
+      const { deps, dialog } = updated('Hermes.AppImage', 'Hermes.AppImage')
+      delete deps.env!.APPIMAGE_SILENT_INSTALL
+
+      await guardLinuxAppImageLaunch(deps)
+
+      expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    })
+  })
+
   it('removes a superseded versioned AppImage file after verifying the new payload without relaunching primary launch', async () => {
     const { deps, homeDir, appImagePath } = makeDeps()
     const oldVersioned = path.join(homeDir, 'Downloads', 'HermesBundled-0.24.0-linux-x86_64.AppImage')

@@ -14,6 +14,7 @@ import logging
 from typing import Any
 
 from agent.delegation_context import is_delegated_child_context
+from agent.image_replay import shorten_attachment_notes
 from agent.message_sanitization import _sanitize_messages_surrogates
 from agent.usage_anchor import anchored_context_tokens
 from agent.prompt_caching import build_prompt_cache_plan, effective_cache_ttl
@@ -162,6 +163,9 @@ def assemble_api_request(
             agent._emit_warning(_heal_notice)
     except Exception:
         logger.debug("sanitizer heal notice delivery failed", exc_info=True)
+
+    # Pair each turn's own hints and media before merging destroys its part boundaries.
+    shorten_attachment_notes(api_messages)
 
     # Drop thinking-only assistant turns + merge adjacent users, API copy only:
     # Anthropic-style backends 400 on a trailing `thinking` block; history keeps it.

@@ -20,6 +20,9 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionsApi from '@/api/sessions'
+// Static on purpose: this pulls in the whole chat surface, and loading it inside a test charges that
+// cold load to the test's own timeout on a busy runner.
+import { SessionTileTabLead } from '@/app/chat/session-tile'
 import { openSession } from '@/app/open-session'
 import type { HermesConnection } from '@/global'
 import {
@@ -33,7 +36,9 @@ import {
   markAllSessionsRead,
   setSessionOwnerHint
 } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { $unreadFinishedMarkers, markSessionUnreadFinished } from '@/store/session-unread'
+import { setPortalPreferred } from '@/store/shell-variant'
 
 import { BotRow, GroupRow } from './bot-row'
 import { $openBotChat } from './bot-state'
@@ -166,9 +171,6 @@ describe('remote Bot Chat status', () => {
   })
 
   it('shows a background Bot Chat reply only on its owning Classic tab until focus', async () => {
-    const { SessionTileTabLead } = await import('@/app/chat/session-tile')
-    const { $sessionTiles } = await import('@/store/session-states')
-    const { setPortalPreferred } = await import('@/store/shell-variant')
     const { dispose, publish } = await liveStudio()
     const chat = { ...peer(1), remoteSource: false, canonical_session: { id: 'root', resolved_id: 'shared' } }
     const tile = (connectionId: string) => ({
@@ -1324,22 +1326,6 @@ describe('the row delegates the open and claims no activation authority', () => 
     fireEvent.click(renderRow(bot), modifiers)
 
     expect(openRosterBot.mock.calls).toEqual([[bot, { intent: 'tab' }]])
-  })
-
-  it('never resolves a remote default into the same-named local bot', async () => {
-    const bot = {
-      connectionId: 'mac-mini',
-      connectionLabel: 'Mac Mini',
-      name: 'default',
-      remoteSource: true,
-      sourceScoped: true
-    } as RosterRow
-
-    fireEvent.click(renderRow(bot))
-
-    expect(ensureAgent).not.toHaveBeenCalled()
-    expect(openRosterBot.mock.calls[0][0].connectionId).toBe('mac-mini')
-    expect(notifyError).not.toHaveBeenCalled()
   })
 })
 

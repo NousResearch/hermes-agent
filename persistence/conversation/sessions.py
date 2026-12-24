@@ -611,13 +611,15 @@ class SessionListEntry:
 
 @dataclass(frozen=True, slots=True)
 class SessionListRow:
-    """The picker columns of one row."""
+    """The picker and identity columns of one row, read without waiting for queued usage (no token column)."""
 
     session_id: SessionId
     source: str
     title: Optional[str]
     started_at: float
     ended_at: Optional[float]
+    end_reason: Optional[str]
+    parent_session_id: Optional[SessionId]
     message_count: int
     model: Optional[str]
     hidden: bool
@@ -1144,10 +1146,6 @@ class SessionRepository(Protocol):
         """Stamp an owner on rows whose owner is unset or blank; returns how many. ``stamp`` is the owner to write (stripped; blank stamps nothing); ``None`` stamps the store's own profile, so a store with no owner stamps nothing."""
         ...
 
-    def backfill_acp_session_cwds(self) -> int:
-        """Copy ``model_config.cwd`` into the cwd of ``acp`` rows that lack one; returns how many."""
-        ...
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         """Retag ``cli`` rows at or under the root as ``kanban`` once per root (state-meta gate); returns how many."""
         ...
@@ -1287,7 +1285,7 @@ class SessionRepository(Protocol):
         ...
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
-        """The picker columns of one row."""
+        """The picker and identity columns of one row; never waits on the usage writer, so a turn reads it on its critical path."""
         ...
 
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:

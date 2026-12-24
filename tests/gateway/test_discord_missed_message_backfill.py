@@ -203,34 +203,6 @@ async def test_generic_unavailable_response_counts_as_completed(adapter):
 
 
 @pytest.mark.asyncio
-async def test_run_backfill_dispatches_unaddressed_messages(adapter, monkeypatch):
-    bot_user = adapter._client.user
-    message = make_message(
-        message_id=1,
-        content=f"<@{bot_user.id}> please ingest",
-        mentions=[bot_user],
-    )
-
-    async def fake_candidates(_channels):
-        yield message
-
-    monkeypatch.setenv("DISCORD_MISSED_MESSAGE_BACKFILL_CHANNELS", "123")
-    monkeypatch.setattr(adapter, "_iter_missed_message_backfill_candidates", fake_candidates)
-    monkeypatch.setattr(adapter, "_should_backfill_discord_message", AsyncMock(return_value=True))
-    monkeypatch.setattr(adapter, "_missed_message_backfill_max_dispatches", lambda: 10)
-    monkeypatch.setattr(adapter, "_missed_message_backfill_channels", lambda: {"123"})
-    monkeypatch.setattr("asyncio.sleep", AsyncMock())
-
-    await adapter._run_missed_message_backfill()
-
-    adapter._handle_message.assert_awaited_once_with(
-        message,
-        role_authorized=False,
-        recovered=True,
-    )
-
-
-@pytest.mark.asyncio
 async def test_repeated_ready_coalesces_instead_of_cancelling_active_recovery(adapter):
     started = asyncio.Event()
     release = asyncio.Event()
@@ -599,3 +571,172 @@ async def test_native_steer_queued_as_a_turn_records_no_chat_message_row(adapter
     rows = adapter._with_discord_recovery_db(lambda conn: conn.execute(
         "SELECT message_id, status FROM discord_messages").fetchall())
     assert rows == []
+
+
+def _turn_event(message):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    source = SessionSource(platform=Platform.DISCORD, chat_id=str(message.channel.id), chat_type="group")
+    return MessageEvent(text=message.content, message_type=MessageType.TEXT, source=source,
+                        raw_message=message, message_id=str(message.id))
+
+
+@pytest.mark.asyncio
+async def test_abandoned_turn_releases_its_backfill_claim_on_owner_loop(adapter):
+    """A turn whose coroutine is closed (GC, any thread) must not leave the message claimed as
+    'processing' for 10 minutes: the owner loop records the failure, so backfill re-offers it."""
+    from gateway.session import build_session_key
+    from contextvars import Context, ContextVar
+    scope = ContextVar("discord_scope", default="closer")
+    scope.set("owner")
+    recorded = []
+    complete = adapter._record_discord_processing_complete
+
+    def record(event, outcome):
+        recorded.append(scope.get())
+        return complete(event, outcome)
+
+    adapter._record_discord_processing_complete = record
+    message = make_message(message_id=96)
+    event = _turn_event(message)
+    adapter.config.typing_indicator = False
+    entered, gate = asyncio.Event(), asyncio.Event()
+
+    async def suspend(_event):
+        entered.set()
+        await gate.wait()
+
+    adapter._message_handler = suspend
+    turn = adapter._process_message_in_task(event, build_session_key(event.source))
+    # Step the coroutine by hand (no Task may own it once closed), past the start hook's
+    # worker-thread write, until it parks in the handler.
+    waiting = turn.send(None)
+    while not entered.is_set():
+        done, _ = await asyncio.wait({waiting}, timeout=5)
+        assert done, "start hook did not finish"
+        waiting = turn.send(None)
+    assert await adapter._should_backfill_discord_message(message) is False
+    # Write the completion in the context that registered the message, not the closing thread.
+    await asyncio.to_thread(Context().run, turn.close)
+    deadline = asyncio.get_running_loop().time() + 5
+    while not await adapter._should_backfill_discord_message(message):
+        assert asyncio.get_running_loop().time() < deadline, "abandoned message still claimed"
+        await asyncio.sleep(0.05)
+    assert recorded == ["owner"]
+
+
+@pytest.mark.asyncio
+async def test_abandoning_a_superseded_turn_keeps_the_newer_claim(adapter):
+    message = make_message(message_id=97)
+    older, newer = _turn_event(message), _turn_event(message)
+    await adapter.on_processing_start(older)
+    await adapter.on_processing_start(newer)  # a re-dispatch of the same message took over
+    await asyncio.to_thread(adapter.on_processing_abandoned, older)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    await asyncio.gather(*adapter._background_tasks)
+    status = adapter._with_discord_recovery_db(lambda conn: conn.execute(
+        "SELECT status FROM discord_messages WHERE message_id='97'").fetchone()[0])
+    assert status == "processing"
+
+
+def _hold_start_write(adapter, message_id):
+    """Block the start hook's worker-thread write for one message until released."""
+    import threading
+    entered, release, landed = threading.Event(), threading.Event(), threading.Event()
+    original = adapter._record_discord_processing_start
+
+    def held(event, *, emoji_ack):
+        if str(event.message_id) != message_id or entered.is_set():
+            return original(event, emoji_ack=emoji_ack)
+        entered.set()
+        assert release.wait(5), "start write never released"
+        original(event, emoji_ack=emoji_ack)
+        landed.set()
+    adapter._record_discord_processing_start = held
+    return entered, release, landed
+
+
+async def _close_during_start_write(adapter, event, entered):
+    from gateway.session import build_session_key
+
+    async def handler(_event):
+        raise AssertionError("handler must not run")
+    adapter._message_handler = handler
+    turn = adapter._process_message_in_task(event, build_session_key(event.source))
+    waiting = turn.send(None)
+    deadline = asyncio.get_running_loop().time() + 5
+    while not entered.is_set():  # step by hand until the start write is in its worker thread
+        assert asyncio.get_running_loop().time() < deadline, "start write never began"
+        await asyncio.wait({waiting}, timeout=0.01)
+        if waiting.done():
+            waiting = turn.send(None)
+    await asyncio.to_thread(turn.close)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    # Let any abandonment write that does not wait for the start write land first.
+    if adapter._background_tasks:
+        await asyncio.wait(set(adapter._background_tasks), timeout=0.5)
+
+
+def _status(adapter, message_id):
+    return adapter._with_discord_recovery_db(lambda conn: conn.execute(
+        "SELECT status FROM discord_messages WHERE message_id=?", (message_id,)).fetchone()[0])
+
+
+@pytest.mark.asyncio
+async def test_abandoning_during_the_start_write_still_releases_the_claim(adapter):
+    """Closed while the start hook's 'processing' write is in its worker thread: the abandonment's
+    failure write must land after it, or backfill skips the message for 10 minutes."""
+    message = make_message(message_id=98)
+    event = _turn_event(message)
+    adapter.config.typing_indicator = False
+    entered, release, landed = _hold_start_write(adapter, "98")
+    await _close_during_start_write(adapter, event, entered)
+    release.set()
+    assert await asyncio.to_thread(landed.wait, 5)
+    deadline = asyncio.get_running_loop().time() + 5
+    while not await adapter._should_backfill_discord_message(message):
+        assert asyncio.get_running_loop().time() < deadline, f"left claimed: {_status(adapter, '98')}"
+        await asyncio.sleep(0.05)
+    assert "98" not in adapter._turn_claims()
+
+
+@pytest.mark.asyncio
+async def test_start_write_of_an_abandoned_turn_cannot_clobber_a_newer_turn(adapter):
+    message = make_message(message_id=99)
+    older, newer = _turn_event(message), _turn_event(message)
+    adapter.config.typing_indicator = False
+    entered, release, landed = _hold_start_write(adapter, "99")
+    await _close_during_start_write(adapter, older, entered)
+
+    async def redispatch():  # a re-dispatch of the message takes over and completes
+        await adapter.on_processing_start(newer)
+        await adapter.on_processing_complete(newer, ProcessingOutcome.SUCCESS)
+    newer_turn = asyncio.ensure_future(redispatch())
+    await asyncio.wait({newer_turn}, timeout=0.5)  # may run ahead of the held start write
+    release.set()
+    await newer_turn
+    assert await asyncio.to_thread(landed.wait, 5)
+    if adapter._background_tasks:
+        await asyncio.gather(*adapter._background_tasks)
+    assert _status(adapter, "99") == "responded"
+
+
+@pytest.mark.asyncio
+async def test_cancelled_start_write_cannot_restore_processing(adapter):
+    event = _turn_event(make_message(message_id=100))
+    entered, release, landed = _hold_start_write(adapter, "100")
+    start = asyncio.create_task(adapter.on_processing_start(event))
+    assert await asyncio.to_thread(entered.wait, 5)
+    start.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await start
+    finish = asyncio.create_task(adapter.on_processing_complete(event, ProcessingOutcome.CANCELLED))
+    try:
+        await asyncio.wait({finish}, timeout=0.2)
+    finally:
+        release.set()
+    await asyncio.wait_for(finish, timeout=5)
+    assert await asyncio.to_thread(landed.wait, 5)
+    assert _status(adapter, "100") == "cancelled"

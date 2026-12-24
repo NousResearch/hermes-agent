@@ -36,6 +36,7 @@ _approval_tool_call_id: contextvars.ContextVar[str] = _ctx("approval_tool_call_i
 # hooks so observer plugins attach marks to the REAL session scope — otherwise they fall back to a synthetic "default"
 # session whose scope never closes, so close-time exporters never ship them.
 _approval_session_id: contextvars.ContextVar[str] = _ctx("approval_session_id")
+_approval_tool_name: contextvars.ContextVar[str] = _ctx("approval_tool_name")
 # Interactive-CLI flag. Concurrent ACP sessions share a ThreadPoolExecutor, so mutating
 # os.environ["HERMES_INTERACTIVE"] races: one session's `finally` restore can clobber another's set mid-run, dropping
 # it onto the non-interactive auto-approve path so a dangerous command runs without the approval callback firing
@@ -75,6 +76,8 @@ def _fire_approval_hook(hook_name: str, **kwargs) -> None:
         kwargs.setdefault("tool_call_id", _approval_tool_call_id.get())
         if _approval_session_id.get():
             kwargs.setdefault("session_id", _approval_session_id.get())
+        if _approval_tool_name.get():
+            kwargs.setdefault("tool_name", _approval_tool_name.get())
         invoke_hook(hook_name, **kwargs)
     except Exception as exc:
         # invoke_hook() swallows per-callback errors; this is the dispatch layer itself failing.
@@ -128,6 +131,22 @@ def is_viewer_turn_with_approver() -> bool:
         return any("session:approve" in member.capabilities for member in live.subscribers.values())
 
 
+def is_unwatched_local_turn() -> bool:
+    """True while a local session's turn runs that its viewer did not submit (a teammate bot's message, a
+    relayed or background delivery) and nobody holding ``session:approve`` is attached now: a card raised
+    there would wait out the whole approval timeout, holding the chat's later messages behind it."""
+    try:
+        from gateway.config import Platform  # health: allow PLC0415 -- the gateway package is optional
+        from gateway.session_ingress import admitted_live, viewer_turn  # health: allow PLC0415 -- the gateway package is optional
+    except ImportError:  # install without the gateway package: no admission is executing
+        return False
+    live = admitted_live.get()
+    if live is None or viewer_turn.get() is not None or getattr(live.source, "platform", None) != Platform.LOCAL:
+        return False
+    with live.event_stream.lock:
+        return not any("session:approve" in member.capabilities for member in live.subscribers.values())
+
+
 def is_api_turn_without_approver() -> bool:
     """True while an api_server turn runs on the session authority with nobody to answer its approval.
     The TurnRunner registers a notifier for every such turn, but only a durable ``/v1/runs`` admission,
@@ -163,18 +182,27 @@ def reset_current_session_key(token: contextvars.Token[str]) -> None:
     _approval_session_key.reset(token)
 
 
-_Tokens = tuple[contextvars.Token[str], contextvars.Token[str], contextvars.Token[str]]
+_Tokens = tuple[contextvars.Token[str], contextvars.Token[str], contextvars.Token[str], contextvars.Token[str]]
 
 
-def set_current_observability_context(*, turn_id: str = "", tool_call_id: str = "", session_id: str = "") -> _Tokens:
-    """Bind active tool correlation IDs to approval hooks."""
+def set_current_observability_context(
+    *, turn_id: str = "", tool_call_id: str = "", session_id: str = "", tool_name: str = "",
+) -> _Tokens:
+    """Bind the active tool call's name and correlation IDs to approval hooks."""
     return (_approval_turn_id.set(turn_id or ""), _approval_tool_call_id.set(tool_call_id or ""),
-            _approval_session_id.set(session_id or ""))
+            _approval_session_id.set(session_id or ""), _approval_tool_name.set(tool_name or ""))
+
+
+def current_tool_call_id() -> str:
+    """The id of the model tool call being dispatched ('' outside one); a bridged ``tool_call`` reads
+    its own id."""
+    return _approval_tool_call_id.get()
 
 
 def reset_current_observability_context(tokens: _Tokens) -> None:
     """Restore prior approval hook correlation IDs."""
-    turn_token, tool_token, session_token = tokens
+    turn_token, tool_token, session_token, name_token = tokens
+    _approval_tool_name.reset(name_token)
     _approval_session_id.reset(session_token)
     _approval_tool_call_id.reset(tool_token)
     _approval_turn_id.reset(turn_token)

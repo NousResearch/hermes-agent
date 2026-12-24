@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useLocation } from 'react-router'
 
 import { ESCAPE_PRIORITY, isTopEscapeLayer, pushEscapeLayer } from '@/lib/escape-layers'
@@ -80,30 +80,76 @@ export function ShellSheetController() {
   const sheet = useStore($openSheet)
   const shellSheet = useStore($shellSheet)
   const route = `${pathname}${search}`
+  // Esc closes a sheet; a pick or a scrim tap does not return focus to the opener.
+  const escapeDismissed = useRef(false)
 
   // Any navigation is a pick (mounting with nothing open is a no-op).
   useEffect(() => closeOpenSheet(), [route])
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- this sheet's Esc marker and opener, not atom mirrors
   useEffect(() => {
     if (!sheet) {
       return
     }
 
+    escapeDismissed.current = false
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
     // The sheet paints in this commit; focus once it has laid out.
     const frame = requestAnimationFrame(() => sheetFocusTarget(sheet)?.focus({ preventScroll: true }))
 
+    let clearEscapeTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearEscape = () => {
+      escapeDismissed.current = false
+      clearTimeout(clearEscapeTimer)
+      clearEscapeTimer = undefined
+    }
+
+    // The chat sidebar's pane overlay owns its own Esc (narrow-overlays.tsx, bubble phase with
+    // preventDefault). Mark Escape in capture phase and clear on a macrotask or the next key/pointer
+    // input — never a microtask, which browsers flush between capture and bubble listeners.
+    const noteEscape = (event: KeyboardEvent) => {
+      if (shellSheet) {
+        return
+      }
+
+      if (event.key !== 'Escape') {
+        clearEscape()
+
+        return
+      }
+
+      if (event.defaultPrevented) {
+        return
+      }
+
+      escapeDismissed.current = true
+      clearTimeout(clearEscapeTimer)
+      clearEscapeTimer = setTimeout(() => {
+        clearEscapeTimer = undefined
+        escapeDismissed.current = false
+      }, 0)
+    }
+
+    window.addEventListener('keydown', noteEscape, true)
+    window.addEventListener('pointerdown', clearEscape, true)
+
     return () => {
       cancelAnimationFrame(frame)
+      clearTimeout(clearEscapeTimer)
+      window.removeEventListener('keydown', noteEscape, true)
+      window.removeEventListener('pointerdown', clearEscape, true)
 
-      // Only when focus would otherwise be lost (it was in the sheet, now gone): a pick that
-      // navigated has already put focus where the new page wants it.
-      if (opener?.isConnected && (document.activeElement === document.body || !document.activeElement)) {
+      // An Esc dismissal always returns keyboard focus to what opened the sheet, even when the
+      // browser left activeElement on a node that is now hidden (a folded rail or sessions sheet
+      // persisted with display:none). A navigation pick leaves focus to the new page.
+      if (escapeDismissed.current && opener?.isConnected && !opener.closest('[hidden], [inert]')) {
         opener.focus({ preventScroll: true })
       }
     }
-  }, [sheet])
+  }, [sheet, shellSheet])
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- this sheet's Esc marker, not an atom mirror
   useEffect(() => {
     if (!shellSheet) {
       return
@@ -122,6 +168,7 @@ export function ShellSheetController() {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented && isTopEscapeLayer(ESCAPE_PRIORITY.sheet)) {
         event.preventDefault()
+        escapeDismissed.current = true
         closeOpenSheet()
       } else if (event.key === 'Tab' && surface) {
         trapSheetTabKey(event, surface)

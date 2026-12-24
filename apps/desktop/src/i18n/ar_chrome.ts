@@ -362,8 +362,6 @@ export const arChrome = {
       statusNeedsInput: 'يتطلب إدخالاً',
       statusDelegatingSimple: count => `${count} قيد التشغيل`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'}`,
-      statusBackgroundSimple: 'قيد التشغيل',
-      statusBackgroundAdvanced: 'مهمة خلفية',
       popoverWorkingSimple: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'مهمة' : 'مهام'} قيد التشغيل`,
       popoverWorkingAdvanced: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
       popoverDelegatingSimple: count => `قيد الإنهاء · متبقي ${count}`,

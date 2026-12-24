@@ -1,5 +1,7 @@
 import { ambientOwnerConnectionId, type ProfileScope } from '@/api/client'
 
+import { captureSettleWatermark } from '../use-session-actions/settled-turns'
+
 /**
  * Single-flight guard for `session.resume`, keyed by backend connection + STORED id.
  *
@@ -31,20 +33,134 @@ function flightConnectionId(scope?: ProfileScope): string {
 interface SessionResumeFlight {
   includesMessages: boolean
   promise: Promise<unknown>
+  /** A pending lightweight answer remains eligible for retries, never for history. */
+  predecessor?: SessionResumeFlight
+  /** Monotonic settle watermark captured when this flight started. */
+  settleWatermark: number
+  /** False while a queued follow-up still waits for the flight before it. */
+  started: boolean
+}
+
+/** A flight's promise carries the watermark every caller sharing its answer must use. */
+export type ResumeFlightPromise<T> = Promise<T> & { readonly settleWatermark: number }
+
+function withSettleWatermark<T>(promise: Promise<T>, settleWatermark: number): ResumeFlightPromise<T> {
+  return Object.assign(promise, { settleWatermark })
 }
 
 const _inFlightResumeByStoredSessionId = new Map<string, SessionResumeFlight>()
 
+// Resolved when a `fresh` caller supersedes whatever is in flight for a key.
+// Callers queued behind a flight (message-bearing follow-ups) race it against
+// that flight settling, so a replaced request that never answers cannot hold
+// them for its whole timeout.
+const _supersededByKey = new Map<string, { promise: Promise<void>; resolve: () => void }>()
+
+function supersededSignal(flightKey: string): Promise<void> {
+  let signal = _supersededByKey.get(flightKey)
+
+  if (!signal) {
+    let resolve: () => void = () => undefined
+    const promise = new Promise<void>(done => {
+      resolve = done
+    })
+    signal = { promise, resolve }
+    _supersededByKey.set(flightKey, signal)
+  }
+
+  return signal.promise
+}
+
+/** The first of two requests to resolve; rejects only when both reject (with
+ *  the newer error), so a slow valid answer is never thrown away. */
+function firstAnswer<T>(older: Promise<T>, newer: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let failures = 0
+
+    const fail = (error: unknown, isNewer: boolean) => {
+      failures += 1
+
+      if (failures === 2) {
+        reject(isNewer ? error : newerError)
+      }
+    }
+
+    let newerError: unknown
+
+    older.then(resolve, error => fail(error, false))
+    newer.then(resolve, error => {
+      newerError = error
+      fail(error, true)
+    })
+  })
+}
+
+function supersedeFlights(flightKey: string): void {
+  _supersededByKey.get(flightKey)?.resolve()
+  _supersededByKey.delete(flightKey)
+}
+
+/** Test seam: how many sessions still hold a supersede signal. */
+export function _supersedeSignalCountForTests(): number {
+  return _supersededByKey.size
+}
+
+function retryAnswer<T>(
+  flight: SessionResumeFlight | undefined,
+  needsHistory = false
+): { promise: Promise<T>; settleWatermark: number } | undefined {
+  if (!flight || (needsHistory && !flight.includesMessages)) {
+    return undefined
+  }
+
+  const answer = flight.promise as Promise<T>
+
+  if (flight.predecessor && !needsHistory) {
+    return {
+      promise: firstAnswer(flight.predecessor.promise as Promise<T>, answer),
+      settleWatermark: Math.min(flight.predecessor.settleWatermark, flight.settleWatermark)
+    }
+  }
+
+  return { promise: answer, settleWatermark: flight.settleWatermark }
+}
+
 export function singleFlightSessionResume<T>(
   storedSessionId: string,
   run: () => Promise<T>,
-  options?: { requiresMessages?: boolean; scope?: ProfileScope }
-): Promise<T> {
+  options?: { fresh?: boolean; requiresMessages?: boolean; scope?: ProfileScope }
+): ResumeFlightPromise<T> {
   const flightKey = JSON.stringify([flightConnectionId(options?.scope), storedSessionId])
-  const existing = _inFlightResumeByStoredSessionId.get(flightKey)
+  const settleWatermark = captureSettleWatermark()
+  // A `fresh` caller (stall re-attach or a manual Retry) must not wait out a
+  // request that may have stopped answering, but on a slow-but-working
+  // gateway that request is still the best bet: discarding its valid answer
+  // to wait for a newer one is a self-inflicted timeout that compounds under
+  // load. So a fresh caller races its own request against the one in flight
+  // and takes whichever answers first; it also releases anyone queued behind
+  // the old flight.
+  const replaced = options?.fresh ? _inFlightResumeByStoredSessionId.get(flightKey) : undefined
+
+  if (options?.fresh) {
+    supersedeFlights(flightKey)
+  }
+
+  // A message-bearing follow-up was queued behind the stalled request and has
+  // not been sent: the release above sends it now, and its snapshot is a
+  // superset of what this caller needs, so join it instead of sending a
+  // second request. The request it was queued behind is still in flight and
+  // may yet answer validly: take whichever of the two succeeds first, so a
+  // failing follow-up cannot cost this caller the original answer.
+  const prior = retryAnswer<T>(replaced, options?.requiresMessages)
+
+  if (prior && !replaced?.started) {
+    return withSettleWatermark(prior.promise, prior.settleWatermark)
+  }
+
+  const existing = options?.fresh ? undefined : _inFlightResumeByStoredSessionId.get(flightKey)
 
   if (existing && (!options?.requiresMessages || existing.includesMessages)) {
-    return existing.promise as Promise<T>
+    return withSettleWatermark(existing.promise as Promise<T>, existing.settleWatermark)
   }
 
   // Promise.resolve().then(run) tolerates run() being synchronous, returning a
@@ -53,24 +169,56 @@ export function singleFlightSessionResume<T>(
   // A message-bearing caller cannot join an omitted-message flight. Queue one
   // follow-up behind it instead: this preserves same-session ordering while
   // still letting all later callers join the stronger queued snapshot.
-  const ready = existing ? existing.promise.then(() => undefined, () => undefined) : Promise.resolve()
+  const ready = existing
+    ? Promise.race([
+        existing.promise.then(
+          () => undefined,
+          () => undefined
+        ),
+        supersededSignal(flightKey)
+      ])
+    : Promise.resolve()
 
-  const promise = ready
-    .then(run)
+  const attempt = ready.then(() => {
+    flight.started = true
+
+    return run()
+  })
+  const answered = prior ? firstAnswer(prior.promise, attempt) : attempt
+  const flightWatermark = prior ? Math.min(prior.settleWatermark, settleWatermark) : settleWatermark
+
+  const promise = answered
+    .catch(error => {
+      // A failed history read does not retire a still-pending lightweight request.
+      if (flight.predecessor && _inFlightResumeByStoredSessionId.get(flightKey) === flight) {
+        _inFlightResumeByStoredSessionId.set(flightKey, flight.predecessor)
+      }
+      throw error
+    })
     .finally(() => {
-      if (_inFlightResumeByStoredSessionId.get(flightKey) === flight) {
+      const current = _inFlightResumeByStoredSessionId.get(flightKey)
+      if (current?.predecessor === flight) {
+        current.predecessor = undefined
+      }
+      if (current === flight) {
         _inFlightResumeByStoredSessionId.delete(flightKey)
+        // Nothing is queued behind a settled current flight: drop its signal
+        // so per-session entries do not accumulate.
+        _supersededByKey.delete(flightKey)
       }
     })
 
   const flight: SessionResumeFlight = {
     includesMessages: options?.requiresMessages === true,
-    promise
+    predecessor: existing,
+    promise,
+    settleWatermark: flightWatermark,
+    started: !existing
   }
 
   _inFlightResumeByStoredSessionId.set(flightKey, flight)
 
-  return promise
+  return withSettleWatermark(promise, flightWatermark)
 }
 
 /**
@@ -112,6 +260,7 @@ export function takeRecoveredRuntime(storedSessionId: string, deadRuntimeId?: nu
 
 /** Test seam: reset all module-level single-flight/recovery state. */
 export function clearSingleFlightSessionResumeState(): void {
+  _supersededByKey.clear()
   _inFlightResumeByStoredSessionId.clear()
   _recoveredRuntimeByStoredSessionId.clear()
 }

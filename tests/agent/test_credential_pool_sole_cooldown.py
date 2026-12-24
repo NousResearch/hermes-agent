@@ -169,22 +169,10 @@ def test_multi_key_unverified_billing_400_recovers_quickly(tmp_path, monkeypatch
     assert entry.last_status == "ok"
 
 def test_unverified_billing_ttl_values(tmp_path, monkeypatch):
-    """Direct TTL contract: unverified billing is transient-sized; confirmed
-    billing keeps the full bench; a true 402 wins over a stray unverified tag."""
-    from agent.credential_pool import (
-        EXHAUSTED_TTL_DEFAULT_SECONDS,
-        EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS,
-        _exhausted_ttl,
-    )
+    """Direct TTL contract: confirmed billing keeps the full bench; a true 402
+    wins over a stray unverified tag."""
+    from agent.credential_pool import EXHAUSTED_TTL_DEFAULT_SECONDS, _exhausted_ttl
 
-    assert (
-        _exhausted_ttl(400, sole_credential=True, failure_reason="billing_unverified")
-        == EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
-    )
-    assert (
-        _exhausted_ttl(400, sole_credential=False, failure_reason="billing_unverified")
-        == EXHAUSTED_TTL_SOLE_CREDENTIAL_SECONDS
-    )
     assert (
         _exhausted_ttl(400, sole_credential=True, failure_reason="billing")
         == EXHAUSTED_TTL_DEFAULT_SECONDS

@@ -23,7 +23,7 @@ from agent.message_metadata import (
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
-from session_rules.turn_spans import splice_turn_constituent
+from session_rules.turn_spans import holds_only_durable_turns, splice_turn_constituent
 from session_rules.turns import (
     MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
 )
@@ -167,6 +167,34 @@ def adopt_unanswered_turn(
     tail[_DB_PERSISTED_MARKER] = True
     agent._pending_cli_user_message = tail
     return True
+
+
+def resume_unanswered_history(history: list[dict], user_message: Any, agent: Any) -> list[dict]:
+    """Adopt a bare or prunable-read-only-scaffolding user suffix on retry (#115325), then repair.
+
+    Shared by direct API-server retries and ``TurnRunner``: a surviving tool suffix is completed or
+    uncertain work the re-run must keep visible rather than popping, while prunable read-only
+    scaffolding behind the DM collapses back to a bare user tail and is adopted from the raw
+    history first so lease UID validation matches the stored durable suffix.
+    """
+    if isinstance(history, list) and history:
+        from session_rules.turns import repair_message_sequence
+        last_user = next(
+            (i for i in range(len(history) - 1, -1, -1)
+             if isinstance(history[i], dict) and history[i].get("role") == "user"),
+            None,
+        )
+        if last_user is not None:
+            if last_user == len(history) - 1:
+                adopt_unanswered_turn(history, user_message, agent)
+            else:
+                from copy import deepcopy
+                suffix = deepcopy(history[last_user:])
+                repair_message_sequence(None, suffix, store_read=True)
+                if len(suffix) == 1 and isinstance(suffix[0], dict) and suffix[0].get("role") == "user":
+                    adopt_unanswered_turn(history, user_message, agent)
+        repair_message_sequence(None, history, store_read=True)
+    return history
 
 
 # --- flush phases (module-level so the flush also works bound onto duck-typed agents) ---
@@ -339,6 +367,10 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             if uid is not None:
                 store_uids.add(uid)
             continue
+        # The alternation repair folded turns that each have their own row. Writing the fold over the first one's row
+        # would store the others twice. Left unmarked: its ``_row_id`` does not name every row it stands for.
+        if not replay_history and holds_only_durable_turns(msg):
+            continue
         if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
                 and msg.get("role") == "assistant" and msg.get("display_kind") is None):
             # Own blank tool tails too: their later content-only CAS repair cannot
@@ -390,7 +422,9 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
     tool_batch = any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows)
     staged_user = getattr(agent, "_issued_turn_user_uid", None)
     # Turn start can flush accepted input alone, before the first tool request. Only reserve
-    # those user rows we own: a caller-supplied uid alone does not establish a retry.
+    # those user rows we own (a minted uid or a supplied one the turn adopted from
+    # ``persist_user_message_uid``): a row carrying some other caller-supplied uid alone does
+    # not establish a retry.
     for row, msg in zip(rows, messages):
         uid = row.get(MESSAGE_UID)
         owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)
@@ -458,6 +492,34 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         # the live transcript so forks/compaction built from memory carry one checkpoint too. Markers stay:
         # the rows are durable exactly as the dicts now read.
         drop_shadowed_checkpoints(messages)
+
+
+def _settle_unacknowledged_input(agent) -> bool:
+    """Learn what became of an early input write that raised (``save_input_before_compaction``) before anything
+    is written over it. The row may be there without its acknowledgement, and by now the live dict may carry
+    injected context, so a plain retry would no longer match it and would add a second row. Reads only: a row
+    under the input's uid is adopted by address, so the flush that follows rewrites it in place; no such row
+    means the flush inserts it. False while the store cannot answer: the outcome is unknown, write nothing."""
+    pending = getattr(agent, "_unsettled_input", None)
+    if pending is None:
+        return True
+    from agent.agent_init_session import agent_interface
+    (session_id, msg), store = pending, agent_interface(agent)
+    if store is not None and session_id == agent.session_id and not msg.get(_DB_PERSISTED_MARKER):
+        uid = message_uid_or_none(msg)
+        try:
+            row_id = next((int(r.id) for r in store.messages.read_transcript(session_id)
+                           if r.role == "user" and r.message_uid == uid), None)
+            if row_id is not None:
+                msg["_row_id"] = row_id
+                # Addressed but without a version: the store hands back the row's snapshot and writes nothing.
+                _db_flush_write(agent, [_db_flush_row(agent, msg, True)], [msg], [msg])
+                msg.pop(_DB_PERSISTED_MARKER, None)  # the flush compares it with the row and carries what changed
+        except Exception as exc:  # health: allow BLE001 -- unknown stays unknown; the next flush asks again
+            logger.warning("outcome of the input write is still unknown for session=%s: %s", session_id, exc)
+            return False
+    agent._unsettled_input = None
+    return True
 
 
 def _db_flush_adopt_compression_tip(agent) -> bool:
@@ -665,6 +727,8 @@ class SessionPersistenceMixin:
         try:
             if not self._session_db_created:  # retry row creation if the earlier attempt failed transiently
                 self._ensure_db_session()
+            if not _settle_unacknowledged_input(self):
+                return False
             # getattr: object.__new__ test agents flush without running AIAgent init.
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)

@@ -985,6 +985,29 @@ def test_a_result_the_gateway_marked_untrusted_is_wrapped_as_that_connector_call
 
 
 @pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
+def test_a_connector_call_that_may_have_run_is_saved_with_an_unknown_effect(executor_mode):
+    from session_rules.tool_outcomes import is_unfinished_tool_result
+    from tools.connectors.dispatch_facts import record_effect_unknown
+
+    agent = _make_agent()
+    messages = [{"role": "user", "content": "update the page"},
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "edit-call", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]}]
+
+    def _dispatch(name, args, task_id, **kwargs):
+        record_effect_unknown("connectors__notion__UPDATE_PAGE")
+        return '{"error": {"code": "OUTCOME_UNKNOWN", "message": "STOPPED: this call was sent"}}'
+
+    with (patch("tools.calls.handle_function_call", side_effect=_dispatch),
+          patch("agent.tool_executor.maybe_persist_tool_result", side_effect=lambda **kw: kw["content"])):
+        getattr(agent, f"_execute_tool_calls_{executor_mode}")(
+            SimpleNamespace(content="", tool_calls=[_mock_tool_call(call_id="edit-call")]), messages, "task-1")
+
+    assert messages[-1]["effect_disposition"] == "unknown"
+    assert is_unfinished_tool_result(messages[-1])
+
+
+@pytest.mark.parametrize("executor_mode", ["sequential", "concurrent"])
 def test_failed_tool_result_persist_blocks_completion_projection(executor_mode):
     agent = _make_agent()
     tool_call = _mock_tool_call(call_id="failed-persist")
@@ -1483,6 +1506,34 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
     rows = [row for row in transcript_rows(db, sid) if row["role"] == "tool"]
     assert [row["content"] for row in rows] == ["same bytes", "same bytes"]
     assert rows[0]["message_uid"] != rows[1]["message_uid"]
+
+
+def test_lost_ack_on_a_supplied_turn_uid_still_owns_the_prompt(tmp_path, monkeypatch):
+    """A turn-start flush that adopts the wire turn id (``persist_user_message_uid``) still owns its
+    prompt row: a lost acknowledgement must not insert the prompt a second time on the retry."""
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    sid = "supplied-uid-retry"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None, "wire-turn-1")
+    assert user["message_uid"] == "wire-turn-1"
+    assert agent._issued_turn_user_uid == (sid, "wire-turn-1")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db([user]) is False
+    # The retry reuses the reserved id instead of inserting a second prompt row.
+    assert agent._flush_messages_to_session_db([user])
+    rows = transcript_rows(db, sid)
+    assert [row["role"] for row in rows] == ["user"]
+    assert rows[0]["message_uid"] == "wire-turn-1"
 
 
 @pytest.mark.parametrize("extend_retry", [False, True])

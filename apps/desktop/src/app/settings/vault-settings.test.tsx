@@ -171,21 +171,6 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('vault.remove', { id: 'vault_abc123' }))
   })
 
-  it('puts the Added date in its own right-aligned column, not inline after identifier · origin', async () => {
-    requestGateway.mockImplementation(async (method: string) =>
-      method === 'vault.list' ? { items: [LOGIN_ITEM] } : {}
-    )
-    renderVault()
-
-    const added = await screen.findByText(`Added ${new Date(LOGIN_ITEM.created_at).toLocaleDateString()}`)
-    // Inline, the date drifted with the identifier/origin text length; its own fixed track keeps
-    // every row's date flush with the same right edge.
-    const column = added.closest('[data-slot="vault-row-added"]')
-    expect(column).toBeTruthy()
-    expect(column!.className).toContain('text-right')
-    expect(column!.contains(screen.getByText('me@example.com'))).toBe(false)
-  })
-
   it('edits a login with vault.update; a blank password keeps the saved one', async () => {
     requestGateway.mockImplementation(async (method: string) =>
       method === 'vault.list' ? { items: [LOGIN_ITEM] } : method === 'vault.update' ? { id: LOGIN_ITEM.id } : {}

@@ -94,6 +94,14 @@ def emit_terminal_post_tool_call(
         pass
 
 
+def block_tool_call(agent, message: str, error_type: str, *, details: Optional[dict] = None, **call: Any) -> str:
+    """The result of a call refused before dispatch, reported to ``post_tool_call`` as blocked."""
+    result = json.dumps({"error": message, **(details or {})}, ensure_ascii=False)
+    emit_terminal_post_tool_call(
+        agent, result=result, status="blocked", error_type=error_type, error_message=message, **call)
+    return result
+
+
 def apply_transform_tool_result(
     agent,
     *,
@@ -264,7 +272,7 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # the same session/turn identity the registry path in tools.calls._execute_tool binds. No
     # turn_origin: a plugin fork never holds an inline tool (plugin_session_fork.fork_tool_allowlist).
     ids = CallIds(**tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id))
-    with _approval_observability(ids):
+    with _approval_observability(ids, "browser_vault"):
         return dispatch_registry("browser_vault", args, ids, {
             "task_id": ctx.effective_task_id, "session_id": ids.session_id, "conversation_id": ids.conversation_id,
             "preview_callback": getattr(agent, "drive_preview_callback", None),
@@ -417,7 +425,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "manage_connections": _manage_connections,
     "manage_catalog": _manage_catalog,
     "setup_mcp": _setup_mcp_shim,
-    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args),
+    "delegate_task": lambda agent, args, ctx: agent._dispatch_delegate_task(args, request_id=ctx.tool_call_id),
     # Reserved: only GPT-6.3 Astra's client video_read items produce this call (agent/transports/video_read.py).
     "video_read": _serve_video_read,
 }
@@ -464,7 +472,12 @@ def resolve_invoke_tool_executor(agent, function_name: str) -> Optional[InlineTo
 def is_memory_provider_tool(agent, function_name: str) -> bool:
     """``function_name`` is served by the agent's memory provider (both paths, before the registry)."""
     memory_manager = getattr(agent, "_memory_manager", None)
-    return bool(memory_manager) and memory_manager.has_tool(function_name)
+    if not memory_manager:
+        return False
+    claimed = getattr(agent, "_memory_provider_tool_names", None)
+    if isinstance(claimed, (set, frozenset)):
+        return function_name in claimed and memory_manager.has_tool(function_name)
+    return memory_manager.has_tool(function_name)
 
 
 def is_context_engine_tool(agent, function_name: str) -> bool:

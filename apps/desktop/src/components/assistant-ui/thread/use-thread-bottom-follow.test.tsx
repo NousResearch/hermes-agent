@@ -7,7 +7,6 @@ import {
   COMPOSER_UNDIM_AFTER_STALL_MS,
   JUMP_BUTTON_HIDE_THRESHOLD_PX,
   JUMP_BUTTON_SHOW_THRESHOLD_PX,
-  resolveThreadJumpButtonVisibility,
   threadScrollDistanceFromElement,
   useThreadBottomFollow
 } from './use-thread-bottom-follow'
@@ -94,39 +93,6 @@ afterEach(() => {
   resetThreadScroll(SESSION)
   vi.unstubAllGlobals()
   vi.useRealTimers()
-})
-
-describe('resolveThreadJumpButtonVisibility', () => {
-  it('uses 48px to appear, keeps the latch between 17 and 48px, and hides at 16px', () => {
-    const at = (distanceFromBottom: number, visible = false) =>
-      resolveThreadJumpButtonVisibility({ distanceFromBottom, isAtBottom: false, isHistorical: false, visible })
-
-    expect(at(JUMP_BUTTON_SHOW_THRESHOLD_PX)).toBe(false)
-    expect(at(JUMP_BUTTON_SHOW_THRESHOLD_PX + 1)).toBe(true)
-    expect(at(JUMP_BUTTON_HIDE_THRESHOLD_PX + 1, true)).toBe(true)
-    expect(at(JUMP_BUTTON_HIDE_THRESHOLD_PX + 1)).toBe(false)
-    expect(at(JUMP_BUTTON_HIDE_THRESHOLD_PX, true)).toBe(false)
-  })
-
-  it('always shows while viewing a historical window and always hides at the live bottom', () => {
-    expect(
-      resolveThreadJumpButtonVisibility({
-        distanceFromBottom: 0,
-        isAtBottom: true,
-        isHistorical: true,
-        visible: false
-      })
-    ).toBe(true)
-
-    expect(
-      resolveThreadJumpButtonVisibility({
-        distanceFromBottom: 10_000,
-        isAtBottom: true,
-        isHistorical: false,
-        visible: true
-      })
-    ).toBe(false)
-  })
 })
 
 describe('threadScrollDistanceFromElement', () => {

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import copy
 import importlib
 import json
 from pathlib import Path
@@ -19,17 +20,17 @@ import random
 import threading
 import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any, Callable, Optional
 
+from agent.subagents.effect_fence import has_fence as has_effect_fence, refusal as fenced_refusal
+from agent.subagents.progress import delegate_spinner_label
+
 from agent.display import (
-    KawaiiSpinner,
-    build_tool_preview as _build_tool_preview,
-    build_tool_label as _build_tool_label,
-    get_cute_tool_message as _get_cute_tool_message_impl,
-    get_tool_emoji as _get_tool_emoji,
+    KawaiiSpinner, _detect_tool_failure, build_tool_label as _build_tool_label,
+    build_tool_preview as _build_tool_preview, get_cute_tool_message as _get_cute_tool_message_impl,
+    get_tool_emoji as _get_tool_emoji, redact_tool_args_for_display as _redact_tool_args_for_display,
     tool_row_emoji as _tool_row_emoji,
-    redact_tool_args_for_display as _redact_tool_args_for_display,
-    _detect_tool_failure,
 )
 from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
@@ -50,7 +51,7 @@ from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
-    _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
+    _refused_request_result, _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
     make_tool_result_message, untrusted_bridge_entry,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
@@ -58,7 +59,7 @@ from terminal_backends.lifecycle import get_active_env
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
-from tools.context import bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
+from tools.context import bound_call_abandoned, bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
 from tools.results import (
     result_environment,
     maybe_persist_tool_result,
@@ -661,6 +662,7 @@ def _dispatch_authorized_once(
     agent, state: _ManagedToolResult, ref: _ToolCallRef, *,
     execute, scope_block: str | None, display_index: int | None, begin_execution,
     authorization_gate: _ConcurrentToolAuthorizationGate | None, emit_tool_start: bool = True,
+    sdk_wrappers: list[Callable] | None = None, original_args: dict[str, Any] | None = None,
 ) -> Any:
     """Hermes policy (scope → plugin pre-hooks → pruned-arg check → guardrails) then the one real dispatch.
 
@@ -685,22 +687,24 @@ def _dispatch_authorized_once(
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
+    _sid = getattr(agent, "session_id", None)
+    raw_args = copy.deepcopy(ref.args) if (has_effect_fence(_sid) and isinstance(ref.args, dict)) else ref.args
     with approvals_checked() as approved_effects:
         if block_message is None:
             block_error_type = "plugin_block"
             resolve = lambda: _pre_tool_block(agent, ref)
             block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
             state.args = ref.args
-    # Frozen now: on_tool_start hooks and guardrails below see the same dict and could edit it in place.
     approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
     block_body = None if block_message is None else {"error": block_message}
+    if block_body is None and (receipt := (fenced_refusal(_sid, ref.name, original_args) if original_args is not None else None) or fenced_refusal(_sid, ref.name, raw_args) or fenced_refusal(_sid, ref.name, ref.args)):
+        block_body, block_error_type = json.loads(receipt), "effect_fence"
     if block_body is None:
-        # The user's approvals.tools rule, on the FINAL args (after plugin modify hooks), under the
-        # same serialization as plugin prompts so concurrent asks never interleave on screen.
         from approval.tool_policy import tool_policy_block
         ref.args = state.args = coerce_tool_args(ref.name, ref.args)  # judge exactly what the handler receives
-        check = lambda: tool_policy_block(ref.name, ref.args)
-        if policy_block := (check() if authorization_gate is None else authorization_gate.run(check)):
+        if receipt := fenced_refusal(_sid, ref.name, ref.args):
+            block_body, block_error_type = json.loads(receipt), "effect_fence"
+        elif policy_block := (tool_policy_block(ref.name, ref.args) if authorization_gate is None else authorization_gate.run(lambda: tool_policy_block(ref.name, ref.args))):
             block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
@@ -718,28 +722,45 @@ def _dispatch_authorized_once(
     if block_body is not None or guardrail_decision is not None:
         return _blocked(block_body, block_error_type, guardrail_decision)
 
-    from agent.terminal_approval_batch import prepare_current_terminal
-    prepare_current_terminal(ref)
-    # Before the start is announced: a call refused here never ran, so it must not show as started.
-    if (dispatch_refusal := refuse_unrecorded_dispatch(agent, ref)) is not None:
-        return _blocked(dispatch_refusal, dispatch_refusal["error"])
-    if not _release_post_claim():
-        return _blocked({"error": DISPATCH_INTERRUPTED}, DISPATCH_INTERRUPTED)
-    if ref.name == "memory":
-        agent._turns_since_memory = 0
-    elif ref.name == "skill_manage":
-        agent._iters_since_skill = 0
-    _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
-    if emit_tool_start and ref.name != "tool_call":
-        emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
-    from tools.mcp.elicitation import bound_form_asker
-    with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
-            bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \
-            enforcing(approved):
-        try:
-            return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
-        finally:
-            state.facts = facts()
+    def dispatch(args: dict[str, Any]) -> Any:
+        state.dispatched = True
+        ref.args = args
+        from agent.terminal_approval_batch import prepare_current_terminal
+        prepare_current_terminal(ref)
+        # Before the start is announced: a call refused here never ran, so it must not show as started.
+        if (dispatch_refusal := refuse_unrecorded_dispatch(agent, ref)) is not None:
+            return _blocked(dispatch_refusal, dispatch_refusal["error"])
+        if not _release_post_claim():
+            return _blocked({"error": DISPATCH_INTERRUPTED}, DISPATCH_INTERRUPTED)
+        if ref.name == "memory":
+            agent._turns_since_memory = 0
+        elif ref.name == "skill_manage":
+            agent._iters_since_skill = 0
+        _advance_start_order(lambda: _begin_tool_execution(agent, ref, display_index))
+        if emit_tool_start and ref.name != "tool_call":
+            emit_on_tool_start(agent, function_name=ref.name, function_args=ref.args, effective_task_id=ref.task_id, tool_call_id=ref.call_id, middleware_trace=ref.trace)
+        from tools.mcp.elicitation import bound_form_asker
+        with bound_tool_progress(agent.tool_progress_callback, ref.name, ref.call_id), collect_dispatch_facts() as facts, \
+                bound_form_asker(getattr(agent, "clarify_callback", None)), session_worktrees.recording_nested_calls(agent), \
+                enforcing(approved):
+            try:
+                if receipt := fenced_refusal(_sid, ref.name, ref.args):
+                    return _blocked(json.loads(receipt), "effect_fence")
+                return _run_with_activity_heartbeat(agent, ref.name, lambda: execute(ref.args))
+            finally:
+                state.facts = facts()
+
+    if not sdk_wrappers:
+        return dispatch(ref.args)
+    from hermes_cli.middleware import run_checked_tool_execution
+
+    result = run_checked_tool_execution(
+        ref.name, ref.args, dispatch, wrappers=sdk_wrappers, original_args=original_args,
+        **tool_hook_ids(agent, ref.task_id, ref.call_id),
+    )
+    if not state.dispatched:
+        _advance_start_order()
+    return result
 
 
 @turn_tool_tally.track_attempt
@@ -760,60 +781,53 @@ def _run_agent_tool_execution_middleware(
 ) -> _ManagedToolResult:
     """Run Relay rewrites before Hermes policy and dispatch exactly once."""
     from agent import relay_tools
-    from hermes_cli.middleware import (
-        apply_tool_request_middleware,
-        run_tool_execution_middleware,
-    )
+    from hermes_cli import middleware
 
     trace = middleware_trace if middleware_trace is not None else []
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
-    if hosted_tool_refusal(function_name) is not None:
-        # Refused in a hosted scope before Relay and every request/execution middleware: no
-        # host-side callback sees, rewrites or acts on a call that will not run.
-        state.dispatched = True
-        state.result = _dispatch_authorized_once(
-            agent, state, _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, trace),
-            execute=execute, scope_block=scope_block, display_index=display_index,
-            begin_execution=begin_execution, authorization_gate=authorization_gate,
-            emit_tool_start=emit_tool_start)
-        return state
-    dispatch_lock = threading.Lock()
+    dispatch_lock, orig_args = threading.Lock(), (copy.deepcopy(function_args) if (has_effect_fence(getattr(agent, "session_id", None)) and isinstance(function_args, dict)) else function_args)
+    claimed = False
+    sdk = None
 
     def _authorized_dispatch(final_args: dict[str, Any]) -> Any:
+        nonlocal claimed
         with dispatch_lock:
-            if state.dispatched:
+            if claimed:
                 raise RuntimeError("Hermes tool execution callback invoked more than once")
-            state.dispatched = True
-            state.blocked = False
+            claimed = True
             state.args = final_args
         return _dispatch_authorized_once(
             agent, state, _ToolCallRef(function_name, final_args, effective_task_id, tool_call_id, trace),
             execute=execute, scope_block=scope_block, display_index=display_index,
             begin_execution=begin_execution, authorization_gate=authorization_gate,
-            emit_tool_start=emit_tool_start,
+            emit_tool_start=emit_tool_start, sdk_wrappers=sdk, original_args=orig_args,
         )
 
+    if hosted_tool_refusal(function_name) is not None:
+        state.result = _authorized_dispatch(function_args)
+        return state
+    native, sdk = middleware.agent_tool_wrappers()
     from agent.terminal_approval_batch import bind_prepared_dispatch
     from agent.tool_attempts import bind_attempt_recorder
     _authorized_dispatch = bind_prepared_dispatch(bind_attempt_recorder(_authorized_dispatch))
 
     def _hermes_pipeline(relay_args: dict[str, Any]) -> Any:
-        request_result = apply_tool_request_middleware(
-            function_name,
-            relay_args,
-            original_args=function_args,
-            skip_relay=True,
-            **tool_hook_ids(agent, effective_task_id, tool_call_id),
-        )
+        ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
+        try:
+            request_result = middleware.apply_tool_request_middleware(
+                function_name, relay_args, original_args=function_args, skip_relay=True, **ids,
+            )
+        except middleware.SdkMiddlewareError as refusal:
+            state.blocked = True
+            ref = _ToolCallRef(function_name, relay_args, effective_task_id, tool_call_id, trace)
+            return _refused_request_result(agent, ref, refusal, begin_execution)
         request_args = request_result.payload if isinstance(request_result.payload, dict) else relay_args
         trace.clear()
         trace.extend(request_result.trace)
-        return run_tool_execution_middleware(
-            function_name,
-            request_args,
+        return middleware.run_tool_execution_middleware(
+            function_name, request_args,
             lambda next_args: _authorized_dispatch(next_args if isinstance(next_args, dict) else request_args),
-            original_args=function_args,
-            **tool_hook_ids(agent, effective_task_id, tool_call_id),
+            wrappers=native, original_args=function_args, **ids,
         )
 
     state.result, _relay_args = relay_tools.execute(
@@ -1193,8 +1207,8 @@ def _tool_result_row(agent, ref: _ToolCallRef, spilled, subdir_hints: str, facts
     elif subdir_hints:
         spilled += subdir_hints
     content = agent._tool_result_content_for_active_model(ref.name, spilled)
-    return spilled, make_tool_result_message(
-        ref.name, content, ref.call_id, effect_disposition=effect_disposition,
+    return spilled, make_tool_result_message(  # the executor's own disposition outranks what dispatch recorded
+        ref.name, content, ref.call_id, effect_disposition=effect_disposition or facts.effect_disposition,
         untrusted_source=facts.untrusted_source or untrusted_bridge_entry(ref.name, ref.args),
     )
 
@@ -1441,7 +1455,7 @@ class _ConcurrentBatch:
     def run_worker(self, index: int, start_order: int) -> None:
         """Worker function executed in a thread."""
         agent, pc = self.agent, self.parsed_calls[index]
-        with _registered_tool_worker(agent) as _worker_tid:
+        with _registered_tool_worker(agent) as _worker_tid, bound_call_abandoned(self.gate.abandoned):
             # An interrupt may have fanned out before our registration; apply it to our tid.
             if agent._interrupt_requested:
                 _interrupt_worker_tids(agent, [_worker_tid], reason=getattr(agent, "_tool_interrupt_reason", None))
@@ -1671,17 +1685,6 @@ def _finish_quiet_tool_spinner(agent, spinner, function_name: str, function_args
         spinner.stop(cute) if spinner else agent._vprint(f"  {cute}")
 
 
-def _delegate_spinner_label(function_args: dict) -> str:
-    action = str(function_args.get("action") or "").strip().lower()
-    tasks = function_args.get("tasks")
-    if action in ("list", "steer", "stop"):
-        return f"🔀 subagent {action}"
-    if tasks and isinstance(tasks, list):
-        return f"🔀 delegating {len(tasks)} tasks · (/agents to monitor)"
-    goal_preview = (function_args.get("goal") or "")[:30]
-    return f"🔀 {goal_preview} · (/agents to monitor)" if goal_preview else "🔀 delegating · (/agents to monitor)"
-
-
 @dataclass
 class _SequentialDispatch:
     """How one sequential call executes: the callable plus its spinner/error policy."""
@@ -1712,13 +1715,14 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
         return _SequentialDispatch(lambda next_args: inline_executor(agent, next_args, inline_ctx), finish_in_finally=False)
     if function_name == "delegate_task":
-        spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=_delegate_spinner_label(function_args))
+        spinner = _start_quiet_tool_spinner(agent, function_name, function_args, label=delegate_spinner_label(function_args))
         agent._delegate_spinner = spinner
         from tools.arg_validation import call_with_arg_checks
         from tools.registry import registry
         return _SequentialDispatch(
             lambda next_args: call_with_arg_checks(
-                registry.get_entry(function_name), next_args, agent._dispatch_delegate_task),
+                registry.get_entry(function_name), next_args,
+                lambda a: agent._dispatch_delegate_task(a, request_id=tool_call_id)),
             spinner=spinner, is_delegate=True)
     if is_context_engine_tool(agent, function_name):
         return _SequentialDispatch(
@@ -1786,7 +1790,7 @@ def _skip_remaining_sequential(agent, messages: list, remaining, effective_task_
 def _append_invalid_arguments_result(agent, messages: list, ref: _ToolCallRef, parse_error: str) -> bool:
     """Emit + append the parse-error result for a call whose arguments were not a JSON object."""
     ref.emit_invalid_arguments(agent, parse_error)
-    messages.append(tag_turn_row(make_tool_result_message(ref.name, parse_error, ref.call_id)))
+    messages.append(tag_turn_row(make_tool_result_message(ref.name, parse_error, ref.call_id, effect_disposition="none")))
     return _flush_session_db_after_tool_progress(agent, messages, stage=f"invalid tool arguments {ref.name}")
 
 
@@ -1893,7 +1897,6 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
 
 
 def execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True) -> None:
-    from types import SimpleNamespace
     from agent.terminal_approval_batch import terminal_approval_batch, terminal_approval_runs
     for calls in terminal_approval_runs(agent, assistant_message.tool_calls):
         with terminal_approval_batch(agent, calls, messages, effective_task_id):
@@ -1965,7 +1968,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
 def plan_tool_execution(agent, tool_calls, effective_task_id: str) -> list[tuple]:
     active_env = get_active_env(effective_task_id)
     cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd)
+    return _plan_tool_batch_segments(tool_calls, agent=agent, execution_cwd=cwd, log_trace=True)
 
 
 def execute_tool_calls_segmented(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, segments=None) -> None:
@@ -1974,8 +1977,6 @@ def execute_tool_calls_segmented(agent, assistant_message, messages: list, effec
     boundaries exactly as fully-sequential execution. Turn-end work (budget + /steer) runs
     once here (segments run with ``finalize=False``); each segment executor checks the
     interrupt flag up front, so an interrupt drains later segments with one result per call."""
-    from types import SimpleNamespace
-
     if segments is None:
         segments = plan_tool_execution(agent, assistant_message.tool_calls, effective_task_id)
 
@@ -1993,8 +1994,4 @@ def execute_tool_calls_segmented(agent, assistant_message, messages: list, effec
         _finalize_tool_batch(agent, messages, effective_task_id, total_tools, _budget_for_agent(agent))
 
 
-__all__ = [
-    "execute_tool_calls_concurrent",
-    "execute_tool_calls_segmented",
-    "execute_tool_calls_sequential",
-]
+__all__ = ["execute_tool_calls_concurrent", "execute_tool_calls_segmented", "execute_tool_calls_sequential"]

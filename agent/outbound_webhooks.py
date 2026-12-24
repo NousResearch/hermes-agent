@@ -294,6 +294,7 @@ def _worker_loop() -> None:
             logger.warning("outbound webhook delivery crashed (target=%s)", label, exc_info=True)
         finally:
             _delivery_queue.task_done()
+        del delivery  # a worker waiting for the next delivery must not pin the last payload
 
 
 class _NoRedirectHandler(urlrequest.HTTPRedirectHandler):

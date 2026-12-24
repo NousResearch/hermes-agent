@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import random
 
 import pytest
 
-from agent.repetition_guard import MIN_FRAGMENT_LENGTH, is_repetition_dominated
+from agent.repetition_guard import (
+    MIN_FRAGMENT_LENGTH,
+    RunawayStreamWatch,
+    is_repetition_dominated,
+    is_runaway_repetition,
+)
 
 # The exact sentence from the #86581 incident (echoed hundreds of times by
 # the model before the provider cut it off at finish_reason=length).
@@ -86,3 +92,29 @@ class TestRepetitionGuard:
         assert is_repetition_dominated("") is False
         assert is_repetition_dominated(None) is False
         assert is_repetition_dominated(12345) is False
+
+    @pytest.mark.parametrize("separators", [(",", ":"), (", ", ":"), (",\n", ":")], ids=["compact", "spaced", "lines"])
+    @pytest.mark.parametrize("chunk_size", [1, 64], ids=["char", "chunk64"])
+    def test_distinct_json_records_allowed_across_serializations(self, separators, chunk_size):
+        prefix = "/api/v1/catalog/collections/synthetic-example/items/records/"
+        rows = [{"path": prefix + str(i)} for i in range(1000, 1211)]
+        text = json.dumps(rows, separators=separators)
+
+        watch = RunawayStreamWatch()
+        cut = any(watch.feed(text[i : i + chunk_size]) for i in range(0, len(text), chunk_size))
+        assert cut is False
+        assert is_runaway_repetition(text) is False
+
+    @pytest.mark.parametrize("chunk_size", [1, 64], ids=["char", "chunk64"])
+    def test_repeated_json_record_loop_still_flagged(self, chunk_size):
+        prefix = "/api/v1/catalog/collections/synthetic-example/items/records/"
+        rows = [{"path": prefix + "1000"}] * 211
+        text = json.dumps(rows, separators=(",", ":"))
+
+        watch = RunawayStreamWatch()
+        cut_at = next(
+            (min(i + chunk_size, len(text)) for i in range(0, len(text), chunk_size) if watch.feed(text[i : i + chunk_size])),
+            None,
+        )
+        assert cut_at is not None and cut_at < len(text)
+        assert is_runaway_repetition(text) is True

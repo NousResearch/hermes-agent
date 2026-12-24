@@ -680,8 +680,7 @@ def remote_profile_missing_error(output: str) -> SshReachError | None:
                                 f"Select an existing remote profile{hint}")
 
 
-def scrape_ready_port(ssh: SshConnection, log_path: str, *, timeout_s: float = DEFAULT_READY_TIMEOUT_S,
-                      is_alive: Callable[[], bool] | None = None) -> int:
+def scrape_ready_port(ssh: SshConnection, log_path: str, *, timeout_s: float = DEFAULT_READY_TIMEOUT_S) -> int:
     deadline = time.monotonic() + timeout_s
     remote_log = expand_remote_path(log_path)
     while time.monotonic() < deadline:
@@ -689,12 +688,16 @@ def scrape_ready_port(ssh: SshConnection, log_path: str, *, timeout_s: float = D
             tail = ssh.exec(f"cat {remote_log} 2>/dev/null || true")
         except SshReachError:
             tail = ""
-        if is_alive is not None and not is_alive():
-            raise remote_profile_missing_error(tail) or _err(
-                "spawn-failed", "Remote Hermes serve exited before announcing its port.")
         match = READY_RE.search(tail)
         if match:
             return int(match.group(1))
+        # Without a READY line, the serve's own startup error is the exit signal: the
+        # spawn pid can be a wrapper that exits while a healthy serve is still booting
+        # (#127913). READY goes first because a running serve can later log a profile
+        # lookup traceback that this unanchored match would take for a startup error.
+        startup_error = remote_profile_missing_error(tail)
+        if startup_error:
+            raise startup_error
         time.sleep(READY_POLL_INTERVAL_S)
     raise _err("ready-timeout", f"Timed out waiting for the remote Hermes serve to announce its port ({timeout_s:.0f}s).")
 

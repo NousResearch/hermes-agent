@@ -1,0 +1,39 @@
+name: creative-memory
+title: Creative Memory
+repo: https://github.com/elfvvv10/creative-memory-mcp
+sha: 7aca815b58151623081f214369fbc51b5ee04b69
+version: "0.3.4"
+description: >-
+  A working memory for music producers. Gives your AI agent a long-term memory over a folder of
+  markdown notes — track dashboards, session capture and wrap-ups, cross-track patterns,
+  references and next-session prompts — read or written through one MCP server. Local-first and
+  read-only by default; bundles the creative-session skill. Disclosure — reads and writes only
+  the markdown vault folder you point it at (CREATIVE_MEMORY_VAULT_PATH); no telemetry, no
+  network calls in the server, no credentials, no shell commands. `uv run` fetches the declared
+  Python dependency mcp>=1.0.0,<2 from PyPI on first launch if it is not cached. Note writes stay
+  off until you set CREATIVE_MEMORY_READ_ONLY=false; each note write saves a .md.bak copy first,
+  and the three session-bookkeeping tools still write small state files under meta/ in read-only
+  mode (documented in the README).
+maintainer: "Andrew Haynes <elfvvv10@protonmail.com>"
+tier: community
+category: memory
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/elfvvv10/creative-memory-mcp/blob/7aca815b58151623081f214369fbc51b5ee04b69/README.md
+readme: true
+platforms:
+  - linux
+  - macos
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - CREATIVE_MEMORY_VAULT_PATH
+    - CREATIVE_MEMORY_READ_ONLY
+    - CREATIVE_MEMORY_BACKUP_ON_WRITE
+    - CREATIVE_MEMORY_ATTRIBUTION
+    - CREATIVE_MEMORY_AUTHOR_DEFAULT
+known_issues:
+  - Create the vault first with `uv run server.py --init-vault <path>`, then set the Vault folder path in plugin settings.
+  - Note writes are off by default; set Read-only mode to false (or CREATIVE_MEMORY_READ_ONLY=false) to enable session capture, intentions and constraints.
+  - The bundled creative-session skill is recommended; without it the agent still has every MCP tool and the conventions in AGENT-README.md.

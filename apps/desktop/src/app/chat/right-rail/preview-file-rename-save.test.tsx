@@ -135,7 +135,12 @@ async function renderEditorForTab(tabIndex = 0, sessionId?: string) {
   const tab = $previewTabs.get()[tabIndex]!
   const rendered = render(<LocalFilePreview reloadKey={0} sessionId={sessionId} target={tab.target} />)
   fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
-  const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+  const cm = await vi.waitFor(() => {
+    const el = rendered.container.querySelector<HTMLElement>('.cm-content')
+    if (!el) { throw new Error('waiting for lazy CodeEditor') }
+    return el
+  })
+  const editor = EditorView.findFromDOM(cm)!
 
   return { editor, rendered, tab }
 }

@@ -1344,6 +1344,7 @@ export const host = {
       min_messages: '0',
       archived: 'exclude',
       order: 'created',
+      include_internal: '1',
       profile
     })
 

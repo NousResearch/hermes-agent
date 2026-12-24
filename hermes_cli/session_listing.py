@@ -49,18 +49,17 @@ def subagent_listing_scope(
     return True, [s for s in excluded if s != SUBAGENT_SOURCE] or None
 
 
-def hide_internal_sources(exclude_sources: list[str] | None) -> list[str]:
-    """``exclude_sources`` plus every internal source (``INTERNAL_LISTING_SOURCES``) it lacks.
+def hide_internal_sources(exclude_sources: list[str] | None, *, chosen: bool) -> list[str]:
+    """``exclude_sources`` plus the ``INTERNAL_LISTING_SOURCES`` a conversation list leaves out (#172287).
 
-    One-shot, kanban and tool runs are executions, not conversations: every picker hides them,
-    and one-shots carry no title (#151820). A conversation list that does not name a source keeps
-    them out whatever else it excludes, so a client sending ``exclude_sources=cron`` still gets a
-    list of conversations.
+    ``chosen``: the request sent its own exclusions. Kanban workers are then its call, because the
+    mobile apps list them behind their "Kanban workers" filter; one-shot and tool runs stay out.
     """
     from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
 
-    merged = list(exclude_sources or [])
-    return merged + [s for s in INTERNAL_LISTING_SOURCES if s not in merged]
+    excluded = list(exclude_sources or [])
+    return excluded + [s for s in INTERNAL_LISTING_SOURCES
+                       if s not in excluded and not (chosen and s == "kanban")]
 
 
 def parse_session_listing_parts(parts: list[str]) -> tuple[bool, bool, str, str | None]:

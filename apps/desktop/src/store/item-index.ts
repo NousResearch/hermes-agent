@@ -585,7 +585,7 @@ async function runRefresh(owner: string): Promise<void> {
   setOwner(owner, { refreshing: true })
 
   try {
-    const list = await listAllProfileSessions(INDEXED_CHAT_WINDOW, 1)
+    const list = await listAllProfileSessions(INDEXED_CHAT_WINDOW, 1, 'exclude', 'recent', 'all', { includeInternal: true })
 
     if (!stillOwner()) {
       return

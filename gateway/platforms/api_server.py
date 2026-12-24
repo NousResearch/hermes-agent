@@ -2457,16 +2457,16 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # Exact-title lookup (`hermes peer dm` -> canonical "Bot Chat"). include_hidden is honored
         # ONLY with a title filter: a blanket hidden listing stays off this client surface.
         title_filter = (request.query.get("title") or "").strip() or None
-        include_hidden = bool(title_filter) and _coerce_request_bool(
-            request.query.get("include_hidden"), default=False)
+        include_hidden = bool(title_filter) and _coerce_request_bool(request.query.get("include_hidden"), default=False)
+        include_internal = _coerce_request_bool(request.query.get("include_internal"), default=False)
 
         async def _list() -> list:
             # include_pinned back-fills pins past the recency window; search_query pushes the
             # title needle into SQL (substring) so a hidden/old row is found, exact match below.
             entries = await store.aio.sessions.list_sessions(SessionQuery(
                 sources=(source,) if source else None, include_children=include_children, order=SessionOrder.LAST_ACTIVE,
-                exclude_sources=() if source or title_filter else INTERNAL_LISTING_SOURCES, include_pinned=True,
-                search_text=title_filter, include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
+                exclude_sources=() if source or title_filter or include_internal else INTERNAL_LISTING_SOURCES,
+                include_pinned=True, search_text=title_filter, include_hidden=include_hidden), SessionWindow(limit=limit, offset=offset))
             if title_filter:
                 entries = [e for e in entries if (e.session.title or "").strip() == title_filter]
             return [_session_row(e.session, e) for e in entries]

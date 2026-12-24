@@ -24,7 +24,7 @@ export interface SessionQueryOptions {
   source?: string | null;
   sources?: string[];
   excludeSources?: string[];
-  /** One-shot, kanban and tool runs are left out of the list unless asked for. */
+  /** List one-shot, kanban and tool runs too; the server leaves them out by default. */
   includeInternal?: boolean;
 }
 

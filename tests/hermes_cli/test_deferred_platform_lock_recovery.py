@@ -360,8 +360,9 @@ def test_discovery_lock_holder_calling_get_during_deferred_load_does_not_deadloc
         probe.gate.set()
         thread_a.join(3.0)
         thread_b.join(3.0)
-        _join_load_workers()
-        _cleanup_manager(manager, platform)
+        if not thread_a.is_alive() and not thread_b.is_alive():
+            _join_load_workers()
+            _cleanup_manager(manager, platform)
 
 
 def _trigger_get(platform: str):
@@ -688,9 +689,10 @@ def test_holder_first_discovery_lock_holder_and_concurrent_get_do_not_deadlock(
         assert results.get("b") is results["a"]
     finally:
         inflight_seen.set()
-        thread_a.join(3.0)
-        thread_b.join(3.0)
-        _cleanup_manager(manager, platform)
+        thread_a.join(1.0)
+        thread_b.join(1.0)
+        if not thread_a.is_alive() and not thread_b.is_alive():
+            _cleanup_manager(manager, platform)
 
 
 def test_plugin_load_worker_calling_get_on_timed_out_platform_does_not_deadlock(
@@ -814,9 +816,10 @@ def test_deferred_register_and_concurrent_lease_transaction_do_not_abba_deadlock
         in_reg.set()
         leasing.set()
         release_lease.set()
-        t_load.join(3.0)
-        t_lease.join(3.0)
-        _cleanup_manager(manager, busy_platform, other_platform)
+        t_load.join(1.0)
+        t_lease.join(1.0)
+        if not t_load.is_alive() and not t_lease.is_alive():
+            _cleanup_manager(manager, busy_platform, other_platform)
 
 
 def test_running_event_loop_skips_auto_rearm_for_get_and_all_entries_while_off_loop_recovers(
@@ -979,4 +982,86 @@ def test_reload_midload_fences_first_generation_and_keeps_second_generation_cons
         gen1_gate.set()
         t1.join(3.0)
         _cleanup_manager(manager, platform)
+
+
+@pytest.mark.parametrize("after_timeout", [False, True])
+def test_stale_abandoned_registrar_returning_after_reload_keeps_new_generation(
+    tmp_path, monkeypatch, after_timeout
+):
+    """When generation 1 is stuck inside a registrar (mid-load or after load timeout), and the
+    plugin is unloaded and reloaded into generation 2, generation 1 unwinding on return must only
+    dispose its own ctx handles and leave generation 2's platform and subscriptions intact."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    home = tmp_path / f"home_stale_unwind_{after_timeout}"
+    timeout = 0.25 if after_timeout else 2.0
+    _write_home(home, timeout=timeout)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = f"staleunwind_{int(after_timeout)}"
+    gen1_entered = threading.Event()
+    gen1_gate = threading.Event()
+    gen1_done = threading.Event()
+    probe_name, _ = _install_probe(
+        monkeypatch,
+        platform,
+        gen1_entered=gen1_entered,
+        gen1_gate=gen1_gate,
+        gen1_done=gen1_done,
+        gen2_events=[],
+    )
+    manifest = _write_platform_plugin(
+        home,
+        platform,
+        f"import {probe_name} as probe\n"
+        "from agent.context_references import ContextReferenceProvider\n\n"
+        "class SlowProvider(ContextReferenceProvider):\n"
+        f"    name = '{platform}_ref'\n"
+        "    @property\n"
+        "    def prefix(self):\n"
+        "        probe.gen1_entered.set()\n"
+        "        probe.gen1_gate.wait(5.0)\n"
+        f"        return '{platform}_ref'\n"
+        "    async def autocomplete(self, q, *, limit=10):\n"
+        "        return []\n"
+        "    async def expand(self, t):\n"
+        "        return None\n\n"
+        "def register(ctx):\n"
+        "    probe.loads += 1\n"
+        "    if probe.loads == 1:\n"
+        "        ctx.register_context_reference(SlowProvider())\n"
+        "        probe.gen1_done.set()\n"
+        "        return\n"
+        f"    ctx.register_platform({platform!r}, 'Gen2', lambda config: object(), lambda: True)\n"
+        f"    ctx.subscribe('{platform}-platform:ping', lambda payload: probe.gen2_events.append(payload))\n",
+    )
+    manager = _make_manager(home)
+    gen1_thread = threading.Thread(target=lambda: platform_registry.get(platform), daemon=True)
+    try:
+        manager._register_deferred_platform(manifest)
+        gen1_thread.start()
+        assert gen1_entered.wait(1.0), "gen1 never entered SlowProvider.prefix"
+        if after_timeout:
+            gen1_thread.join(2.0)
+            assert not gen1_thread.is_alive(), "gen1 did not time out at deadline"
+
+        manager.unload(manifest)
+        manager._register_deferred_platform(manifest)
+        gen2_before = platform_registry.get(platform)
+        assert isinstance(gen2_before, PlatformEntry) and gen2_before.name == platform
+
+        gen1_gate.set()
+        assert gen1_done.wait(3.0), "gen1 registrar never finished after release"
+        gen1_thread.join(3.0)
+        _wait_workers_exit(platform)
+
+        gen2_after = platform_registry.get(platform)
+        assert gen2_after is gen2_before, "stale generation 1 unwind deleted generation 2's platform"
+        assert manager._subscriptions.get(f"{platform}-platform:ping"), (
+            "stale generation 1 unwind cleared generation 2's subscription"
+        )
+    finally:
+        gen1_gate.set()
+        gen1_thread.join(2.0)
+        if not gen1_thread.is_alive():
+            _cleanup_manager(manager, platform)
 

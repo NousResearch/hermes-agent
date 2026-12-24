@@ -83,6 +83,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self._cancelled_by_unload = False
         self._on_abandon: Callable[[], None] | None = None  # tells the plugin host, which runs a hosted load
         self._staged: list[PluginRegistration] = []  # this load's staged registrations, published if it succeeds
+        # Every PluginRegistration created by THIS load context (keyed per-load, not per-plugin, so
+        # unwinding an abandoned generation can never dispose a reloaded generation's handles).
+        self._owned_handles: list[PluginRegistration] = []
 
     def _abandon_load(self) -> None:
         """Mark this load as timed out; every later ``register_*``/``subscribe``/``on_unload`` is ignored.
@@ -1301,6 +1304,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if not event or not isinstance(event, str):
             raise ValueError(f"Plugin '{self.manifest.name}' subscribe() requires a non-empty event name")
         self._manager._subscribe_event(self.plugin_id, event, callback)
+        if self._load_abandoned:
+            self._manager._remove_event_subscription(self.plugin_id, event, callback)
+            return
         _facade().logger.debug("Plugin %s subscribed to event: %s", self.manifest.name, event)
 
     from hermes_cli.plugins_content import register_automation_blueprint, register_skill

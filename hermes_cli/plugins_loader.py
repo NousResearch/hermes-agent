@@ -923,14 +923,20 @@ class PluginLoaderMixin:
             return
         module_name = self._policy_module_name(manifest)
         with self._registration_lock:
-            # Keep strong references to prior handles so GC cannot reuse an id() mid-load.
+            # Handles belonging to this plugin before this attempt (deferred lease, predeclared tools);
+            # disposed on failure (not on unload cancellation, where unload already swept them).
             prior_regs = tuple(self._ownership_ledger.get(plugin_key, ()))
             unload_gen = self._unload_generation
             predeclared_module = self._predeclared_modules.pop(plugin_key, None)
             ctx = PluginContext(manifest, self)
             self._inflight_loads.setdefault(plugin_key, set()).add(ctx)
         # Outside _registration_lock: acquires replacement_coordinator._lock (strictly outer to leaf lock).
-        self._track_tool_override_policy(manifest, module_name)
+        from hermes_cli.plugins_ledger import _ACTIVE_LOAD_CTX
+        policy_token = _ACTIVE_LOAD_CTX.set(ctx)
+        try:
+            self._track_tool_override_policy(manifest, module_name)
+        finally:
+            _ACTIVE_LOAD_CTX.reset(policy_token)
         in_host = self._runs_in_plugin_host(manifest)
 
         def _import_and_register() -> bool:
@@ -983,17 +989,14 @@ class PluginLoaderMixin:
             # by ``ctx``, and whatever it registered before hanging is disposed below.
             caught = exc
         except BaseException:
-            self._finish_cancelled_load(plugin_key, ctx, prior_regs)
+            self._finish_cancelled_load(plugin_key, ctx)
             raise
         self._finish_plugin_load(
             manifest, loaded, plugin_key, ctx, prior_regs, unload_gen, cancel_check, registered, caught,
         )
 
-    def _finish_cancelled_load(
-        self, plugin_key: str, ctx: Any, prior_regs: tuple[Any, ...],
-    ) -> None:
-        """Unregister an in-flight load context and dispose only handles created during this attempt."""
-        prior_reg_ids = frozenset(id(r) for r in prior_regs)
+    def _finish_cancelled_load(self, plugin_key: str, ctx: Any) -> None:
+        """Unregister an in-flight load context and dispose only handles created by *ctx*."""
         with self._registration_lock:
             active = self._inflight_loads.get(plugin_key)
             if active is not None:
@@ -1001,10 +1004,7 @@ class PluginLoaderMixin:
                 if not active:
                     self._inflight_loads.pop(plugin_key, None)
             ctx._staged.clear()
-            stray = [
-                r for r in self._ownership_ledger.get(plugin_key, ())
-                if id(r) not in prior_reg_ids and r.active
-            ]
+            stray = [r for r in ctx._owned_handles if r.active]
             self._forget_registrations(stray)
         self._dispose_registrations(stray)
 
@@ -1016,7 +1016,6 @@ class PluginLoaderMixin:
         """Phase 3 commit/failure under leaf _registration_lock (never _discovery_lock, never holding
         _registration_lock across external locks, disposals, or callbacks)."""
         from hermes_cli.plugins import _PLUGINS_DEBUG
-        prior_reg_ids = frozenset(id(r) for r in prior_regs)
         deferred_cancelled = cancel_check is not None and cancel_check()
         dispose_handles: list[Any] = []
         publish_success = False
@@ -1034,13 +1033,15 @@ class PluginLoaderMixin:
             )
             if cancelled:
                 ctx._staged.clear()
-                dispose_handles = [
-                    r for r in self._ownership_ledger.get(plugin_key, ())
-                    if id(r) not in prior_reg_ids and r.active
-                ]
+                # Dispose only handles created by THIS ctx — never a newer generation's handles.
+                dispose_handles = [r for r in ctx._owned_handles if r.active]
                 self._forget_registrations(dispose_handles)
             elif caught is not None:
-                dispose_handles = [r for r in self._registration_order if r.plugin_key == plugin_key]
+                seen_ids: set[int] = set()
+                for r in (*prior_regs, *ctx._owned_handles):
+                    if not r.persistent and r.active and id(r) not in seen_ids:
+                        seen_ids.add(id(r))
+                        dispose_handles.append(r)
                 self._forget_registrations(dispose_handles)
                 loaded.error = _load_error_text(caught)
                 loaded.load_failed = True
@@ -1051,7 +1052,7 @@ class PluginLoaderMixin:
                 self._predeclared_tools.pop(plugin_key, None)
                 self._plugins[plugin_key] = loaded
             elif registered:
-                self._attribute_registrations(loaded, plugin_key, prior_reg_ids)
+                self._attribute_registrations(loaded, plugin_key, ctx._owned_handles)
                 loaded.enabled = True
                 self._platform_auto_rearm.pop(plugin_key, None)
                 self._plugins[plugin_key] = loaded
@@ -1141,13 +1142,10 @@ class PluginLoaderMixin:
             self._track_registration(manifest, "tool_override_policy", module_name, policy_lease.dispose)
 
     def _attribute_registrations(
-        self, loaded: LoadedPlugin, plugin_key: str, prior_reg_ids: frozenset[int],
+        self, loaded: LoadedPlugin, plugin_key: str, owned_handles: list[Any],
     ) -> None:
-        """Fill ``loaded.*_registered`` from the ledger entries this plugin's register() produced."""
-        registrations = [
-            r for r in self._ownership_ledger.get(plugin_key, ())
-            if id(r) not in prior_reg_ids and r.active
-        ]
+        """Fill ``loaded.*_registered`` from the ledger handles this load's ctx produced."""
+        registrations = [r for r in owned_handles if r.plugin_key == plugin_key and r.active]
 
         def _keys(kind: str) -> list[str]:
             return [r.key for r in registrations if r.kind == kind]

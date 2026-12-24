@@ -4,6 +4,7 @@ reload / targeted unload unwind registries in reverse order. Mixed into :class:`
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import threading
 import weakref
@@ -19,6 +20,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from hermes_cli.plugins import LoadedPlugin
 
 logger = logging.getLogger("hermes_cli.plugins")
+# Active PluginContext during registrar/policy tracking so each handle is tied to the exact load
+# attempt that created it (not just plugin_key).
+_ACTIVE_LOAD_CTX: contextvars.ContextVar[Any] = contextvars.ContextVar("hermes_active_load_ctx", default=None)
 
 
 def _hook_source_of(name: str, module: Any) -> Optional[tuple]:
@@ -99,6 +103,11 @@ class PluginLedgerMixin:
             self._ownership_ledger.setdefault(registration.plugin_key, []).append(registration)
             if not persistent:
                 self._registration_order.append(registration)
+            active_ctx = _ACTIVE_LOAD_CTX.get()
+            if active_ctx is not None:
+                owned = getattr(active_ctx, "_owned_handles", None)
+                if isinstance(owned, list):
+                    owned.append(registration)
         return registration
 
     def _track_scoped_registration(

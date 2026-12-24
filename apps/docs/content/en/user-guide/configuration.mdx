@@ -3459,7 +3459,7 @@ delegation:
   #       sort: throughput
   max_iterations: null                      # Tool-calling turns per child; null = unlimited (default), same values as agent.max_turns, a positive int caps.
   max_concurrent_children: 10               # Parallel children per batch and concurrent background units (floor 1, no ceiling).
-  # max_concurrent_children_by_model:       # Per-route override keyed "provider:model" (bare model also matches;
+  # max_concurrent_children_by_model:       # delegation.max_concurrent_children_by_model: per-route override keyed "provider:model" (bare model also matches;
   #                                          # custom: prefix normalized, case-insensitive, floor 1).
   #   "openrouter:google/gemini-3-flash-preview": 20
   prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when their cache group's first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.

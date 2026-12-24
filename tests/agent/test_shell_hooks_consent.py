@@ -377,6 +377,8 @@ def test_approval_from_before_pinning_is_pinned_while_unchanged(tmp_path):
     _fire(script)
     pinned = shell_hooks.allowlist_entry_for("pre_tool_call", str(script))
     assert pinned["script_hash_at_approval"] == shell_hooks.consent.script_content_hash(str(script))
+    with patch.dict(os.environ, {"PATH": str(tmp_path)}):  # a bare name hashes the file PATH finds
+        assert shell_hooks.consent.script_content_hash(script.name) == pinned["script_hash_at_approval"]
     _marker_script(tmp_path, "v2")
     _fire(script)
     assert (tmp_path / "ran.log").read_text().split() == ["v1"]

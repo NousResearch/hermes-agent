@@ -182,3 +182,111 @@ test('an archived chat is resumed again before its next request', async () => {
     await shut(client, server)
   }
 })
+
+// Right-clicking a sidebar row ("Fork this session" / "Move to project") or branching a segment id
+// resumes the parent first. The authority returns the logical owner id and caches revision/generation
+// under that owner, so the follow-up canonical mutation must address the owner id — not the segment.
+const parentMutations = [
+  {
+    method: 'session.branch_stored',
+    params: { cols: 96, source: 'desktop', parent_session_id: 'segment-2' },
+    operation: 'branch',
+    payload: {},
+    replyBody: { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 4 }
+  },
+  {
+    method: 'session.branch_whole',
+    params: { session_id: 'segment-2' },
+    operation: 'branch',
+    payload: {},
+    replyBody: { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 4 }
+  },
+  {
+    method: 'session.branch',
+    params: { session_id: 'segment-2', through_message_id: 41 },
+    operation: 'branch',
+    payload: { through_message_id: 41 },
+    replyBody: { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 2 }
+  },
+  {
+    method: 'session.workspace.move',
+    params: { session_key: 'segment-2', cwd: '/work' },
+    operation: 'workspace',
+    payload: { cwd: '/work' },
+    replyBody: { session_id: 'local-owner', revision: 3, operation: 'workspace', cwd: '/work' }
+  }
+] as const
+
+test.each(parentMutations)(
+  '$method rewrites a resumed segment id to its logical owner before preparing the mutation',
+  async ({ method, params, operation, payload, replyBody }) => {
+    const { server, frames, sent } = await fakeOwner('session.mutate', replyBody, 'local-owner')
+    const client = new HermesGateway()
+    const url = publicUrl(server)
+    const send = () => client.request(method, { profile: 'alpha', ...params })
+
+    try {
+      await client.connect(url)
+      await expect(send()).resolves.toMatchObject(operation === 'branch' ? { session_id: 'child-1' } : { ok: true })
+      expect(sent().map(frame => [frame.method, frame.params.session_id])).toEqual([
+        ['session.resume', 'segment-2'],
+        ['session.mutate', 'local-owner']
+      ])
+      expect(sent()[1].params).toMatchObject({
+        session_id: 'local-owner',
+        profile: 'alpha',
+        operation,
+        payload,
+        expected_revision: 2,
+        expected_generation: 7
+      })
+
+      // Already attached on this socket: a second call skips session.resume and still addresses the owner.
+      frames.length = 0
+      await expect(send()).resolves.toMatchObject(operation === 'branch' ? { session_id: 'child-1' } : { ok: true })
+      expect(sent().map(frame => [frame.method, frame.params.session_id])).toEqual([
+        ['session.mutate', 'local-owner']
+      ])
+
+      // Redial clears socket attachments: resumes the segment again and rewrites to the owner.
+      client.close()
+      await client.connect(url)
+      frames.length = 0
+      await expect(send()).resolves.toMatchObject(operation === 'branch' ? { session_id: 'child-1' } : { ok: true })
+      expect(sent().map(frame => [frame.method, frame.params.session_id])).toEqual([
+        ['session.resume', 'segment-2'],
+        ['session.mutate', 'local-owner']
+      ])
+    } finally {
+      await shut(client, server)
+    }
+  }
+)
+
+test('session.branch_stored on a segment id resolves an implicit named launch profile and caches both routes', async () => {
+  const replyBody = { session_id: 'local-owner', revision: 3, operation: 'branch', branched_session_id: 'child-1', copied_messages: 4 }
+  const { server, frames, sent } = await fakeOwner('session.mutate', replyBody, 'local-owner')
+  const client = new HermesGateway()
+
+  try {
+    await client.connect(publicUrl(server))
+    await expect(
+      client.request('session.branch_stored', { cols: 96, source: 'desktop', parent_session_id: 'segment-2' })
+    ).resolves.toMatchObject({ session_id: 'child-1', stored_session_id: 'child-1' })
+    expect(sent().map(frame => [frame.method, frame.params.session_id, frame.params.profile])).toEqual([
+      ['session.resume', 'segment-2', undefined],
+      ['session.mutate', 'local-owner', 'alpha']
+    ])
+
+    // Follow-up naming the resolved profile directly reuses the owner mapping without re-resuming.
+    frames.length = 0
+    await expect(
+      client.request('session.branch_stored', { cols: 96, source: 'desktop', parent_session_id: 'segment-2', profile: 'alpha' })
+    ).resolves.toMatchObject({ session_id: 'child-1' })
+    expect(sent().map(frame => [frame.method, frame.params.session_id, frame.params.profile])).toEqual([
+      ['session.mutate', 'local-owner', 'alpha']
+    ])
+  } finally {
+    await shut(client, server)
+  }
+})

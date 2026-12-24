@@ -106,7 +106,12 @@ const ATTACH_REQUIRED = new Set([
 // A branch is a CAS mutation on the PARENT: an un-attached parent (right-click on a sidebar row
 // that was never opened) has no cached revision, so attach it first to learn one. Move to project
 // (`session_key`) is the same CAS mutation on a sidebar row.
-const PARENT_ATTACH_REQUIRED = new Set(['session.branch_stored', 'session.branch_whole', 'session.workspace.move'])
+const PARENT_ATTACH_REQUIRED = new Set([
+  'session.branch',
+  'session.branch_stored',
+  'session.branch_whole',
+  'session.workspace.move'
+])
 
 // Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
 // (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
@@ -947,7 +952,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.requireConnectionGeneration(generation)
 
       if (method === 'session.resume') {
-        this.rememberResumedOwner(params, settled as { session_id?: unknown })
+        this.rememberResumedOwner(params, prepared.profile, settled as { session_id?: unknown })
       }
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
@@ -1151,12 +1156,20 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  private rememberResumedOwner(params: Record<string, unknown>, settled: { session_id?: unknown }): void {
+  private rememberResumedOwner(
+    params: Record<string, unknown>,
+    resolvedProfile: unknown,
+    settled: { session_id?: unknown }
+  ): void {
     const requested = params.session_id
     const owner = settled.session_id
 
     if (typeof requested === 'string' && typeof owner === 'string' && owner && owner !== requested) {
       this.resumedAs.set(canonicalSessionKey(requested, params.profile), owner)
+
+      if (canonicalProfile(resolvedProfile) !== canonicalProfile(params.profile)) {
+        this.resumedAs.set(canonicalSessionKey(requested, resolvedProfile), owner)
+      }
     }
   }
 
@@ -1178,8 +1191,27 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Resume the session (and, for branch-like methods, its parent) on THIS socket before a
   // method that needs an authority subscription here. Returns the params to send: a session
   // named by a transcript segment is addressed by the owner id its resume returned.
-  private attachParent(method: string, params: Record<string, unknown>): unknown {
-    return PARENT_ATTACH_REQUIRED.has(method) ? (params.parent_session_id ?? params.session_id ?? params.session_key) : null
+  private attachParentKey(
+    method: string,
+    params: Record<string, unknown>
+  ): 'parent_session_id' | 'session_id' | 'session_key' | null {
+    if (!PARENT_ATTACH_REQUIRED.has(method)) {
+      return null
+    }
+
+    for (const key of ['parent_session_id', 'session_id', 'session_key'] as const) {
+      if (typeof params[key] === 'string' && params[key]) {
+        return key
+      }
+    }
+
+    return null
+  }
+
+  private attachParent(method: string, params: Record<string, unknown>): string | null {
+    const key = this.attachParentKey(method, params)
+
+    return key ? (params[key] as string) : null
   }
 
   private needsAttach(method: string, params: Record<string, unknown>): boolean {
@@ -1188,18 +1220,35 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     return Boolean(
       (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
-        (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
+        (parent && !this.isAttached(parent, params.profile))
     )
   }
 
   // A session named by a transcript segment is addressed by the owner id its resume returned.
   private attachedParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    let next = params
     const sid = typeof params.session_id === 'string' ? params.session_id : null
 
-    const owner =
-      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
+    if (sid && ATTACH_REQUIRED.has(method)) {
+      const owner = this.resumedAs.get(canonicalSessionKey(sid, params.profile))
 
-    return owner ? { ...params, session_id: owner } : params
+      if (owner) {
+        next = { ...next, session_id: owner }
+      }
+    }
+
+    const parentKey = this.attachParentKey(method, next)
+
+    if (parentKey) {
+      const parent = next[parentKey] as string
+      const owner = this.resumedAs.get(canonicalSessionKey(parent, params.profile))
+
+      if (owner) {
+        next = { ...next, [parentKey]: owner }
+      }
+    }
+
+    return next
   }
 
   private async attachForRequest(

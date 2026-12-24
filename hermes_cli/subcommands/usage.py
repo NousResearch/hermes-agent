@@ -49,15 +49,23 @@ def _usage_failure(provider: str, failures: list[BaseException]) -> str:
     return "no credential is configured for it"
 
 
-def _codex_login_document(login_id: str, token: object) -> dict:
+def _codex_login_document(login_id: str, row: dict) -> dict:
     from agent.account_usage import _fetch_codex_account_usage_read_only
+    from hermes_cli.auth_codex import DEFAULT_CODEX_BASE_URL, _codex_pool_route_base_url
 
+    token = row.get("access_token")
     unavailable = {"id": login_id, "status": "unavailable", "windows": [], "fetched_at": None}
     # An empty key would trigger normal credential resolution and could select a different login.
     if not isinstance(token, str) or not token.strip():
         return unavailable
+    # A gateway credential belongs to its own host, never to the default Codex endpoint.
+    base = row.get("base_url") or DEFAULT_CODEX_BASE_URL
+    if not isinstance(base, str) or base.strip().rstrip("/") != DEFAULT_CODEX_BASE_URL:
+        return unavailable
     try:
-        snapshot = _fetch_codex_account_usage_read_only(api_key=token.strip())
+        if _codex_pool_route_base_url(base) != DEFAULT_CODEX_BASE_URL:
+            return unavailable
+        snapshot = _fetch_codex_account_usage_read_only(base_url=DEFAULT_CODEX_BASE_URL, api_key=token.strip())
     except Exception:  # health: allow BLE001 -- isolate failures; never expose transport details
         return unavailable
     if not snapshot:
@@ -94,7 +102,7 @@ def _cmd_all_logins(args: argparse.Namespace) -> int:
     for row in rows if isinstance(rows, list) else ():
         login_id = row.get("id") if isinstance(row, dict) else None
         if isinstance(login_id, str) and login_id.strip():
-            accounts.append(_codex_login_document(login_id, row.get("access_token")))
+            accounts.append(_codex_login_document(login_id, row))
     print(json.dumps({"provider": args.provider, "accounts": accounts}, indent=2))
     return 0 if any(row["status"] == "ok" for row in accounts) else 1
 

@@ -79,7 +79,7 @@ def test_unknown_is_not_zero(monkeypatch, capsys, window):
 
 
 def test_empty_profile_does_not_inherit(monkeypatch, capsys):
-    monkeypatch.setattr(auth, "_load_auth_store", lambda: {})
+    monkeypatch.setattr(auth, "_load_auth_store", dict)
     monkeypatch.setattr(auth, "_load_global_auth_store", lambda: pytest.fail("global fallback"))
     assert invoke(*FLAGS) == 1
     assert json.loads(capsys.readouterr().out) == {"provider": "openai-codex", "accounts": []}
@@ -94,3 +94,15 @@ def test_single_login_json_unchanged(monkeypatch, capsys):
     assert invoke(*FLAGS[:-1]) == 0
     assert set(json.loads(capsys.readouterr().out)) == {
         "provider", "source", "title", "plan", "fetched_at", "windows", "details", "unavailable_reason"}
+
+@pytest.mark.parametrize("stored", [None, "https://proxy.example.test/backend-api/codex"])
+def test_custom_route_is_not_probed(monkeypatch, capsys, stored):
+    from hermes_cli import auth_codex
+
+    row = {"id": "123abc", "access_token": "synthetic", "base_url": stored}
+    monkeypatch.setattr(auth, "_load_auth_store", lambda: {"credential_pool": {"openai-codex": [row]}})
+    monkeypatch.setattr(auth_codex, "_codex_pool_route_base_url",
+                        lambda base: auth_codex.DEFAULT_CODEX_BASE_URL if stored else "https://override.example.test")
+    monkeypatch.setattr(usage, "_get_json", lambda *a, **kw: pytest.fail("wrong host"))
+    assert invoke(*FLAGS) == 1
+    assert json.loads(capsys.readouterr().out)["accounts"][0]["status"] == "unavailable"

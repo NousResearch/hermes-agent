@@ -763,7 +763,8 @@ Match by opaque pool entry `id`, never by order or display name. Each entry has 
 `used_percent` (0–100) and `resets_at` (ISO 8601 or null). An unavailable entry has no windows and
 null `fetched_at`. The batch exits 0 if any entry succeeded, otherwise 1 with the report (an empty
 pool gives `accounts: []`). Invalid flag combinations exit 2. Only persisted profile rows with IDs
-are queried; no global fallback, credential selection, refresh or rotation occurs.
+are considered. Custom routes are marked unavailable without a request. There is no global fallback,
+credential selection, refresh or rotation.
 
 Without `--all-logins`, credentials resolve exactly as they do for `/usage` in a session with no live agent (the auth store, then
 the credential pool); the command never adds or refreshes a credential it would not use for chat. Exit code

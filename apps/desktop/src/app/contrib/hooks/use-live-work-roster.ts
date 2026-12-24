@@ -5,7 +5,12 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $backgroundRunningSessionIds } from '@/store/composer-status'
 import { $gateway, activeGatewayProfileKey, gatewayRouteState, isActivePrimary } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $changeEventsAvailable, $sessionsChangeTick, sessionsChangeNoticeForTick, sessionsNoticeMatchesOwner } from '@/store/live-sync'
+import {
+  $sessionsChangeTick,
+  changeEventsAvailableForConnection,
+  sessionsChangeNoticeForTick,
+  sessionsNoticeMatchesOwner
+} from '@/store/live-sync'
 import {
   $liveWorkRoster,
   $liveWorkRosterRoutes,
@@ -196,6 +201,7 @@ export function useLiveWorkRoster() {
     const sentAt = new Map<string, number>()
     const backoff = new Map<string, { failures: number; until: number }>()
     const sessionTimers = new Map<string, number>()
+    const dirty = new Set<string>()
 
     const ownerIdentity = (owner: SessionOwnerScope): { connectionId: null | string; profile: string } => {
       if (isSessionOwnerRoute(owner)) {
@@ -216,6 +222,7 @@ export function useLiveWorkRoster() {
     ) => {
       const at = Date.now()
       sentAt.set(key, at)
+      dirty.delete(key)
       inFlight.add(key)
 
       try {
@@ -267,7 +274,6 @@ export function useLiveWorkRoster() {
         }
       }
 
-      const changeEvents = $changeEventsAvailable.get()
       const onBattery = $onBattery.get()
       const idleCadenceMs = batteryPollInterval(ROSTER_IDLE_BACKSTOP_MS, onBattery)
       const coldBusyCadenceMs = batteryPollInterval(COLD_BUSY_MS, onBattery)
@@ -275,9 +281,10 @@ export function useLiveWorkRoster() {
       for (const [key, source] of sources) {
         const last = sentAt.get(key)
         const due = !inFlight.has(key) && !unsupported.has(key) && now >= (backoff.get(key)?.until ?? 0)
-        const busy = rosterSourceHasWork(roster, key) || source.covers.some(id => lit.has(id))
+        const busy = rosterSourceHasWork(roster, key) || source.covers.some(sessionId => lit.has(sessionId))
         const retrying = backoff.has(key)
-        const openCadenceMs = busy || retrying || !changeEvents ? POLL_MS : idleCadenceMs
+        const changeEvents = changeEventsAvailableForConnection(ownerIdentity(source.owner).connectionId)
+        const openCadenceMs = busy || retrying || dirty.has(key) || !changeEvents ? POLL_MS : idleCadenceMs
 
         const warm =
           hydrate ||
@@ -291,7 +298,7 @@ export function useLiveWorkRoster() {
     }
 
     const probeSourceOnSessionChange = (tick: number) => {
-      if (cancelled || !$changeEventsAvailable.get() || !isWindowViewed()) {
+      if (cancelled || !isWindowViewed()) {
         return
       }
 
@@ -303,19 +310,32 @@ export function useLiveWorkRoster() {
       current = new Set(sources.keys())
 
       for (const [key, source] of sources) {
-        if (!source.open || inFlight.has(key) || unsupported.has(key) || sessionTimers.has(key)) {
-          continue
-        }
-
-        const busy = rosterSourceHasWork(roster, key) || source.covers.some(id => lit.has(id))
-
-        if (busy || now < (backoff.get(key)?.until ?? 0)) {
+        if (!source.open || unsupported.has(key)) {
           continue
         }
 
         const id = ownerIdentity(source.owner)
 
+        if (!changeEventsAvailableForConnection(id.connectionId)) {
+          continue
+        }
+
+        const busy = rosterSourceHasWork(roster, key) || source.covers.some(sessionId => lit.has(sessionId))
+
+        if (busy || now < (backoff.get(key)?.until ?? 0)) {
+          continue
+        }
+
         if (!sessionsNoticeMatchesOwner(notice, id.connectionId, id.profile)) {
+          continue
+        }
+
+        if (inFlight.has(key)) {
+          dirty.add(key)
+          continue
+        }
+
+        if (sessionTimers.has(key)) {
           continue
         }
 
@@ -329,10 +349,15 @@ export function useLiveWorkRoster() {
             cancelled ||
             !gateway ||
             !isWindowViewed() ||
-            inFlight.has(key) ||
             unsupported.has(key) ||
             Date.now() < (backoff.get(key)?.until ?? 0)
           ) {
+            return
+          }
+
+          if (inFlight.has(key)) {
+            dirty.add(key)
+
             return
           }
 

@@ -770,6 +770,22 @@ fetch_release() {
         git -C "$1" fetch ${progress:+"$progress"} origin "+refs/tags/$release:refs/tags/$release"
 }
 
+# A blobless checkout downloads the file contents through git's own lazy fetch,
+# which prints no progress through a pipe: on a fresh stable install that is about
+# a third of the download behind a frozen status line. Fetch them first, the way
+# that lazy fetch asks for them, but with progress; the checkout then finds them.
+# $1 checkout, $2 revision. Best effort: whatever this misses, the checkout fetches.
+fetch_checkout_blobs() {
+    local list rc
+    list="$(mktemp 2>/dev/null)" || return 1
+    git -C "$1" ls-tree -r "$2" | awk '$2 == "blob" { print $3 }' > "$list" \
+        && git -C "$1" -c fetch.negotiationAlgorithm=noop fetch ${progress:+"$progress"} --no-tags \
+            --no-write-fetch-head --recurse-submodules=no --filter=blob:none origin --stdin < "$list"
+    rc=$?
+    rm -f "$list"
+    return "$rc"
+}
+
 # Stable applies but cannot be reached. A fresh install stops (installing main instead would be
 # a channel nobody chose); a rerun keeps its checkout for `hermes update`, unless stable was
 # asked for by name. $1 says what failed.
@@ -1026,6 +1042,8 @@ stage_repository() {
             fi
             cloned=false
             for attempt in 1 2; do
+                [ -z "$progress" ] || run_logged --may-fail "Downloading files (attempt $attempt of 2)" \
+                    fetch_checkout_blobs "$staged/tree" "${INSTALL_COMMIT:-${release:-HEAD}}" || :
                 if run_logged "Checking out ${INSTALL_COMMIT:-${release:-files}} (attempt $attempt of 2)" \
                     git -C "$staged/tree" "${materialize[@]}"; then
                     cloned=true

@@ -31,7 +31,7 @@ import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests } from '@/store/item-index'
 import { $overviewContributions } from '@/store/overview-contributions'
 import { closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
-import { $portalAgentAvatars } from '@/store/portal-agent-avatar'
+import { $portalAgentAvatars, $portalAgentPhotos, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 import { $profiles } from '@/store/profile'
 import {
   clearApprovalRequest,
@@ -748,6 +748,44 @@ describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
     expect(within(purposeSection).getByText('Coordinate weekly shipping and release checks.')).toBeTruthy()
     fireEvent.click(within(purposeSection).getByRole('button', { name: /Purpose/ }))
     expect(group.onOpenSettings).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    { listed: true, title: "shows a remote member's own photo when both machines use the same profile name" },
+    { listed: false, title: 'never borrows the local photo for a remote member missing from the roster' }
+  ])('$title', ({ listed }) => {
+    const localPhoto = 'data:image/png;base64,bG9jYWw='
+    const remotePhoto = 'data:image/png;base64,cmVtb3Rl'
+    const echo = { ...makeMember('echo', 'Echo'), profile: 'default' }
+
+    const ria = {
+      ...makeMember('ria', 'Ria'),
+      profile: 'default',
+      target: { installation_id: 'install:ria-machine', kind: 'peer' as const, profile: 'default' }
+    }
+
+    setPortalAgentAvatar('default', { image: localPhoto })
+    setPortalAgentAvatar('default', { image: remotePhoto }, 'ria-host')
+    $lastRoster.set(
+      listed
+        ? [{ connectionId: 'ria-host', installId: 'ria-machine', name: 'default', sourceScoped: true, targetProfile: 'default' }]
+        : []
+    )
+
+    try {
+      publishGroupOverview(makeGroup({ room: { members: [echo, ria], name: 'Sisters', revision: 1, room_id: 'group-room-1' } }))
+
+      const { container } = renderPane()
+      const photoIn = (selector: string) => container.querySelector(`${selector} img`)?.getAttribute('src')
+
+      expect(photoIn('[data-member-id="echo"]')).toBe(localPhoto)
+      expect(photoIn('[data-member-orb="echo"]')).toBe(localPhoto)
+      expect(photoIn('[data-member-id="ria"]')).toBe(listed ? remotePhoto : undefined)
+      expect(photoIn('[data-member-orb="ria"]')).toBe(listed ? remotePhoto : undefined)
+    } finally {
+      $lastRoster.set([])
+      $portalAgentPhotos.set({})
+    }
   })
 
   it('caps the hero avatar stack at 4 orbs and shows +N for 5+ members', () => {

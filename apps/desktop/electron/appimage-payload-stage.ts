@@ -71,6 +71,7 @@ async function unpackUpdate(appimage: string, host: PayloadStageHost): Promise<v
     binDir: path.join(home, '.local', 'bin'),
     serviceUnitDirs: gatewayUnitDirs(env, home),
     log,
+    preserveCliLinked: true,
     background: true
   }
 

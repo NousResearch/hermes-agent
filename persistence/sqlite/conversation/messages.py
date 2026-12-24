@@ -882,8 +882,8 @@ class SQLiteMessageRepository:
                 while rows := cur.fetchmany(2000):
                     yield from ((content, api_content) for content, api_content in rows)
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._store.holder().transcript_read_snapshot()
+    def read_snapshot(self, *, pin_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._store.holder().transcript_read_snapshot(pin_only=pin_only)
 
     def display_index_complete(self, session_id: SessionId) -> bool:
         holder = self._store.holder()

@@ -401,6 +401,7 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        self._read_only_wal = False  # a read-only handle's store was WAL when it opened
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None
@@ -564,6 +565,12 @@ class StoreHolder:
                         self._trigram_available = (
                             _fts_table_probe(self, cursor, "messages_fts_trigram") is True
                         )
+                    # Last: the probes loaded the schema, so this takes no lock on a store without WAL.
+                    try:
+                        self._read_only_wal = _on_disk_journal_mode(conn) == "wal"
+                    except (sqlite3.DatabaseError, UnicodeDecodeError):
+                        # An unreadable schema can also break PRAGMA. Snapshot support is optional.
+                        self._read_only_wal = False
                 except BaseException:
                     self._conn = None
                     self._close_connection_quietly(conn)
@@ -682,8 +689,9 @@ class StoreHolder:
         return it to self._read_pool). WAL only: WAL readers never block on the
         writer, so reads skip self._lock; under DELETE journal mode (NFS fallback)
         readers hit SQLITE_BUSY storms, so the legacy locked path stays. Autocommit
-        reads see everything committed so far (read-your-writes for flush-then-search)."""
-        if not self._wal_active or self.read_only:
+        reads see everything committed so far (read-your-writes for flush-then-search).
+        A read-only handle's plain reads never come here; its ``pin_only`` snapshot does."""
+        if not (self._read_only_wal if self.read_only else self._wal_active):
             return None
         with self._read_conns_lock:
             failed_at = self._read_open_failed_at
@@ -731,11 +739,12 @@ class StoreHolder:
         finally:
             self._read_budget.release()
 
-    def _checkout_read_conn(self) -> Optional[sqlite3.Connection]:
+    def _checkout_read_conn(self, *, snapshot: bool = False) -> Optional[sqlite3.Connection]:
         """Borrow a read connection, opening on a miss; wait briefly for a returned pooled slot
         before degrading to the locked writer connection. None when the read path is unavailable.
-        A pool hit costs no permit (the connection already holds one)."""
-        if not self._wal_active or self.read_only:
+        A pool hit costs no permit (the connection already holds one). ``snapshot``: a read-only handle on a
+        WAL store gets one too."""
+        if not (snapshot and self._read_only_wal if self.read_only else self._wal_active):
             return None
         gen = _readpool.slot_generation()
         try:
@@ -939,7 +948,38 @@ class StoreHolder:
             return conn, conn.total_changes, conn.execute("PRAGMA main.data_version").fetchone()[0]
 
     @contextmanager
-    def transcript_read_snapshot(self) -> Generator[ReadCheck, None, None]:
+    def _wal_snapshot_conn(self) -> Generator[Optional[sqlite3.Connection], None, None]:
+        # Search normally takes a permit before borrowing a reader. Once pinned, nested
+        # searches skip admission, so reserve it here unless we already hold a reader.
+        if (self._read_only_wal if self.read_only else self._wal_active):
+            active = getattr(self._thread_read_conn, "conn", None)
+            with self._read_budget.search_permits if active is None else contextlib.nullcontext():
+                with self._borrow_snapshot_reader() as conn:
+                    if conn is not None:
+                        yield conn
+                        return
+        # Release admission before fallback: the search will acquire its own permit.
+        yield None
+
+    @contextmanager
+    def _borrow_snapshot_reader(self) -> Generator[Optional[sqlite3.Connection], None, None]:
+        """The connection a ``pin_only`` snapshot pins: a pooled reader, or for a read-only WAL handle one more
+        reader within the same per-file limit, closed after the block. None on any other store."""
+        if not self.read_only:
+            with self._read_ctx(pooled_only=True, pooled_wait=True) as conn:
+                yield conn
+            return
+        conn = self._checkout_read_conn(snapshot=True)
+        try:
+            # A path that now names another file is not the store this handle reads.
+            same = conn is not None and _stat_db_file_identity(self.db_path) == self._db_file_identity
+            yield conn if same else None
+        finally:
+            if conn is not None:
+                self._close_read_conn(conn)
+
+    @contextmanager
+    def transcript_read_snapshot(self, *, pin_only: bool = False) -> Generator[ReadCheck, None, None]:
         """Every read this thread makes through this holder inside the block sees ONE generation: one
         read transaction on one pooled connection, which ``_read_ctx`` hands to each nested read. Yields
         ``consistent()``: false when the transaction ended early (a transient I/O error rolled it back),
@@ -948,13 +988,18 @@ class StoreHolder:
         from inside would wait on its own lock, and no lock is held across the block; each read is its
         own, and ``consistent()`` is false when any write landed between the block's start and the call
         (``_write_generation``), so the reads saw one generation exactly when it is true. ``.pinned``
-        tells the two apart. Re-entrant."""
+        tells the two apart. Re-entrant. ``pin_only``: a read-only handle on a WAL store pins too, and where
+        nothing can be pinned (not WAL, the reader limit) the block runs no statement and takes no lock;
+        ``consistent()`` is then always false."""
         pinned = self._pinned_read_conn()
         if pinned is not None:
             yield ReadCheck(lambda: pinned.in_transaction, pinned=True)
             return
-        with self._read_ctx(pooled_only=True) as conn:
+        with self._wal_snapshot_conn() if pin_only else self._read_ctx(pooled_only=True) as conn:
             if conn is None:
+                if pin_only:
+                    yield ReadCheck(lambda: False, pinned=False)
+                    return
                 start = self._write_generation()
                 yield ReadCheck(lambda: self._write_generation() == start, pinned=False)
                 return

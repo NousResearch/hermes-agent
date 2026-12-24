@@ -39,18 +39,18 @@ def _paged(message: dict[str, Any], position: int, durable: int) -> PagedMessage
 class StoredReadsMixin(MessageBase):
     """The reads ``session.transcript`` and the picker make without attaching; none changes a stored row."""
 
-    def read_snapshot(self) -> ContextManager[ReadCheck]:
-        return self._snapshot()
+    def read_snapshot(self, *, pin_only: bool = False) -> ContextManager[ReadCheck]:
+        return self._snapshot(pin_only)
 
     @contextmanager
-    def _snapshot(self) -> Iterator[ReadCheck]:
+    def _snapshot(self, pin_only: bool) -> Iterator[ReadCheck]:
         # No read transaction to pin: every read is its own, checked against the writes counted since the block began.
         backend, lock = self._backend.backend, self._backend._lock
         with lock:
             backend.snapshots_open += 1
             start = backend.watched_writes
         try:
-            yield ReadCheck(lambda: backend.watched_writes == start, pinned=False)
+            yield ReadCheck(lambda: not pin_only and backend.watched_writes == start, pinned=False)
         finally:
             with lock:
                 backend.snapshots_open -= 1

@@ -9,6 +9,7 @@ the final roll-back. Nothing here imports ``agent.conversation_loop`` at module 
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from contextlib import suppress
@@ -44,6 +45,21 @@ _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "response was not continued. Run /compress to shrink this session, or "
     "/new to continue in a fresh one."
 )
+
+
+def joined_json_response(parts: list[tuple[str, bool]]) -> str | None:
+    """A length limit can split a JSON token where adding a newline would corrupt it."""
+    if len(parts) < 2 or any(is_stub for _, is_stub in parts):
+        return None  # Interrupted streams still need overlap recovery.
+    text = "".join(part for part, _ in parts)
+    if not text.lstrip().startswith(("{", "[")):
+        return None
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return text
+
 
 def collapse_continuation_trail(
     agent: Any, messages: list[dict[str, Any]], current_turn_user_idx: Any, *,

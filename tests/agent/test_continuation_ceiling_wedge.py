@@ -190,6 +190,23 @@ class TestContinuationCeilingWedge:
 class TestTruncatedPartJoining:
     """#78577 — parts joined with no separator glued text together."""
 
+    def test_length_continuations_preserve_json_tokens(self, loop_agent):
+        """A model can run out of tokens inside a string or a number (#169181)."""
+        from tests.agent.test_run_agent import _mock_response
+
+        loop_agent.client.chat.completions.create.side_effect = [
+            _mock_response(content='{"value":"abc', finish_reason="length"),
+            _mock_response(content='def","count":1', finish_reason="length"),
+            _mock_response(content='23}', finish_reason="stop"),
+        ]
+        result = _run(loop_agent, "Return a JSON object")
+        assert result["final_response"] == '{"value":"abcdef","count":123}'
+
+    def test_bracketed_prose_keeps_its_line_break(self):
+        from agent.conversation_loop import _join_truncated_parts
+
+        assert _join_truncated_parts([("[first]", False), ("[second]", False)]) == "[first]\n[second]"
+
     def test_glued_parts_get_a_newline(self):
         from agent.conversation_loop import _join_truncated_parts
         assert _join_truncated_parts(

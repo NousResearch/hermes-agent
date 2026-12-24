@@ -59,6 +59,7 @@ from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response
 from agent.turn_tool_round import run_tool_round
+from agent.turn_truncation import joined_json_response
 from hermes_logging import set_session_context
 from tools.skill_provenance import set_current_write_origin
 from utils import base_url_host_matches
@@ -289,6 +290,8 @@ def _continuation_overlap_length(previous: str, continuation: str) -> int:
 
 def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
     """Join continuation fragments, deduping only interrupted-stream seams."""
+    if (document := joined_json_response(parts)) is not None:
+        return document
     joined = ""
     previous_was_partial_stub = False
     for part, is_partial_stub in parts:

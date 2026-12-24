@@ -72,12 +72,22 @@ def _session_owner(rid, owner):
     return session, None
 
 
+def _account_signed_out():
+    """Connectors are on, and there is no Nous bearer to ask the portal's rollout about."""
+    from tools.connectors.gateway.config import load_config
+    from tools.managed_tool_gateway import peek_nous_access_token
+
+    return load_config().enabled and not peek_nous_access_token()
+
+
 def _account_gate_closed(rid):
     from tools.connectors import connectors_available
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     if connectors_available():
         return None
+    if _account_signed_out():
+        return _connector_rpc_error(rid, 4032, ConnectorErrorReason.needs_nous_auth, "Sign in to use connectors.")
     return _connector_rpc_error(rid, 4031, ConnectorErrorReason.connectors_unavailable, "Connectors are not available.")
 
 
@@ -244,7 +254,9 @@ def _connector_rpc(rid, params, action):
     if request.owner.type == "account":
         with _account_scope(request):
             if closed := _account_gate_closed(rid):
-                return _ok(rid, {"available": False, "connectors": []}) if action == "status" else closed
+                if action != "status" or _account_signed_out():
+                    return closed
+                return _ok(rid, {"available": False, "connectors": []})
             if _ACCOUNT_CREATES_GUEST[action] and (setup_error := _account_identity_error(rid)):
                 return setup_error
             return _account_connector_list(rid) if action == "status" else _account_connector_connect(rid, request)

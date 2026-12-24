@@ -50,3 +50,16 @@ def test_account_reads_and_connects_name_the_desktop(remote_backend, monkeypatch
     assert "result" in connected, connected
     assert user_agent().split(" (")[1].startswith("cli;")  # nothing leaks out of the request
     assert [agent.split(" (")[1].split(";")[0] for agent in agents] == ["desktop", "desktop"]
+
+
+@pytest.mark.parametrize("token, reason", [(None, "NEEDS_NOUS_AUTH"), ("bearer", None)])
+def test_a_closed_gate_asks_a_signed_out_user_to_sign_in(remote_backend, monkeypatch, token, reason):
+    monkeypatch.setattr("tools.connectors.connectors_available", lambda: False)
+    monkeypatch.setattr("tools.managed_tool_gateway.peek_nous_access_token", lambda: token)
+
+    response = _dispatch("connectors.list", {"owner": {"type": "account"}})
+
+    if reason:
+        assert response["error"]["data"]["reason"] == reason
+    else:
+        assert response["result"] == {"available": False, "connectors": []}

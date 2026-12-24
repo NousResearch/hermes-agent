@@ -2083,6 +2083,8 @@ export interface HermesReadDirEntry {
 export interface HermesReadDirResult {
   entries: HermesReadDirEntry[]
   error?: string
+  /** Parent folder the picker can step up to; null at a drive or filesystem root. */
+  parent?: null | string
 }
 
 export interface HermesPreviewFileChanged {

@@ -5,6 +5,7 @@ import base64
 import contextlib
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -423,6 +424,23 @@ def test_stream_file_uri_uses_host_resolution_without_bypassing_policy(
     assert capped.status_code == 206, capped.text
     assert capped.content == b"ell"
     assert client.get("/api/files/read", params={"path": str(artifact)}).status_code == 413
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows drive roots")
+def test_windows_folder_picker_lists_drives_and_lists_a_drive_root(client_fixture, monkeypatch):
+    client, home = client_fixture
+    monkeypatch.setattr(_rt_files, "_local_drives", lambda: [{"name": "C:", "path": "C:\\"}])
+    listed = client.get("/api/fs/list", params={"path": "/"}).json()
+    assert [e["name"] for e in listed["entries"]] == ["C:"]
+    assert listed["entries"][0]["isDirectory"] is True
+    assert listed["parent"] is None
+    listed = client.get("/api/fs/list", params={"path": "C:\\"}).json()
+    assert "error" not in listed
+    assert listed["parent"] is None
+    assert all(e["isDirectory"] for e in listed["entries"])
+    # Walking down from a drive root reports a parent so the picker can step back up.
+    child = listed["entries"][0]["path"]
+    assert client.get("/api/fs/list", params={"path": child}).json()["parent"] == "C:\\"
 
 
 @pytest.mark.platforms("windows")

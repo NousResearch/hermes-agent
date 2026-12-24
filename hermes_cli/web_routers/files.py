@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+import posixpath
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Dict, Optional
@@ -1318,22 +1319,82 @@ def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
     return entries
 
 
+_WINDOWS_DRIVE_ROOT = re.compile(r"^[A-Za-z]:[\\/]?$")
+
+
+def _fs_parent(target: Path) -> Optional[str]:
+    """The parent folder the folder picker can step up to, or None at a drive/filesystem root."""
+    if target.parent == target:
+        return None
+    return str(target.parent) if target.parent.exists() else None
+
+
+def _local_drive_roots(path: str) -> Optional[list[dict[str, Any]]]:
+    """Readable local Windows drive roots when *path* is the synthetic drive-list root ``/``.
+
+    Never probe a mapped or network drive to build this list: a stale SMB mount can stall
+    for tens of seconds. Listing a drive the user actually chose may still probe it.
+    """
+    if os.name != "nt" or path != "/":
+        return None
+    if _managed_files_policy(None).locked_root is not None:
+        return []
+    return [{"name": mount["name"], "path": mount["path"], "isDirectory": True}
+            for mount in _local_drives()]
+
+
+def _local_drives() -> list[dict[str, str]]:
+    """Windows drives present on this machine (fixed, removable and mapped; no empty optical)."""
+    if os.name != "nt":
+        return []
+    import ctypes
+
+    kernel32 = ctypes.windll.kernel32
+    mask = kernel32.GetLogicalDrives()
+    drives = []
+    for index in range(26):
+        if mask & (1 << index):
+            letter = chr(ord("A") + index)
+            kind = kernel32.GetDriveTypeW(f"{letter}:\\")
+            if kind in {2, 3, 4, 6}:  # DRIVE_REMOVABLE, FIXED, REMOTE, RAMDISK
+                drives.append({"name": f"{letter}:", "path": f"{letter}:\\"})
+    return drives
+
+
 @router.get("/api/fs/list")
 async def fs_list(path: str, request: Request, profile: Optional[str] = None):
     backend = await asyncio.to_thread(_fs_backend, profile)
     if backend is not None:
+        if path == "/" and hasattr(backend, "drive_roots"):
+            try:
+                drives = await asyncio.to_thread(backend.drive_roots)
+            except Exception as exc:
+                _raise_fs_backend_error(exc)
+            if drives is not None:
+                return {"entries": drives, "parent": None, "root": "/"}
         try:
             listing = await asyncio.to_thread(backend.list_dir, path, _FS_READDIR_HIDDEN)
         except Exception as exc:
             _raise_fs_backend_error(exc)
         # Entry paths are the SSH host's own: hide its credential stores as the local scan does.
         listing["entries"] = [e for e in listing["entries"] if not _is_sensitive_path(PurePosixPath(e["path"]))]
+        remote_path = str(listing.get("path") or path)
+        listing["parent"] = posixpath.dirname(remote_path.rstrip("/")) or None if remote_path != "/" else None
+        listing["root"] = "/"
         return listing
-    target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
+    drives = _local_drive_roots(path)
+    if drives is not None:
+        return {"entries": drives, "parent": None, "root": "/"}
+    drive_root = _WINDOWS_DRIVE_ROOT.match(path.strip()) if os.name == "nt" else None
+    if drive_root:
+        # ``X:`` resolves to the current folder on X:, not the drive root; the picker sends either.
+        target = Path(path.strip().replace("\\", "/") + ("" if path.strip().endswith(("/", "\\")) else "/")).resolve()
+    else:
+        target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     await asyncio.to_thread(_hosted_fs_read_guard, target, request)
     try:
         # The scan stats every entry (a network share answers in seconds): off the event loop.
-        return {"entries": await asyncio.to_thread(_fs_list_entries, target)}
+        return {"entries": await asyncio.to_thread(_fs_list_entries, target), "parent": _fs_parent(target), "root": "/"}
     except OSError as exc:
         for exc_type, code in _FS_LIST_ERRNO:
             if isinstance(exc, exc_type):

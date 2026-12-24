@@ -164,6 +164,31 @@ done
         entries.sort(key=lambda item: (not item["isDirectory"], item["name"].lower(), item["name"]))
         return {"entries": entries}
 
+    def drive_roots(self) -> list[dict[str, Any]] | None:
+        """Windows drives when the SSH host is Windows; POSIX hosts have only ``/``."""
+        result = self._execute("uname -s 2>/dev/null || printf unknown")
+        if "windows" not in str(result.get("output") or "").lower() and "mingw" not in str(result.get("output") or "").lower():
+            return None
+        command = r"""for d in /[a-zA-Z]; do
+  [ -d "$d/" ] || continue
+  name=$(printf '%s' "${d#/}" | tr '[:lower:]' '[:upper:]' | base64 | tr -d '\r\n')
+  printf '%s\t%s\n' "$name" "$d/"
+done"""
+        result = self._execute(command)
+        if result.get("returncode") != 0:
+            return []
+        entries = []
+        for line in result.get("output", "").splitlines():
+            if "\t" not in line:
+                continue
+            name64, path = line.split("\t", 1)
+            try:
+                name = base64.b64decode(name64, validate=True).decode("utf-8") + ":"
+            except (ValueError, UnicodeError, binascii.Error):
+                continue
+            entries.append({"name": name, "path": path, "isDirectory": True})
+        return entries
+
     def read_bytes(
         self,
         path: str,

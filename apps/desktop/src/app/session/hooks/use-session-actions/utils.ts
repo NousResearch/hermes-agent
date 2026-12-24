@@ -2018,12 +2018,11 @@ export async function resolveSessionOwner(storedSessionId: null | string): Promi
     return undefined
   }
 
-  const rows = ownerLookupSessionRows()
   const owner = resolveSessionRpcOwner({
     routingSessionId: storedSessionId,
     tileOwnerRoute: sessionTileOwnerRoute,
-    sessionOwnerHint: id => getSessionOwnerHintForLineage(id, rows),
-    sessionRowOwner: id => knownSessionOwner(rows, id),
+    sessionOwnerHint: id => getSessionOwnerHintForLineage(id, ownerLookupSessionRows()),
+    sessionRowOwner: id => knownSessionOwner(ownerLookupSessionRows(), id),
     eventOwner: runtimeSessionOwner
   })
 

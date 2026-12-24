@@ -112,7 +112,7 @@ export async function setFindQuery(query: string): Promise<void> {
 
   if (!query) {
     $findInPage.set({ ...prev, query: '', matchOrdinal: 0, matchCount: 0 })
-    const scope = currentFindScope(scopeHint())
+    const scope = currentFindScope()
 
     if (scope) {
       // Re-run the scoped walker with an empty query — same code path,
@@ -123,12 +123,13 @@ export async function setFindQuery(query: string): Promise<void> {
     return
   }
 
-  const scope = currentFindScope(scopeHint())
+  const scope = currentFindScope()
 
   if (!scope) {
-    // No chat surface to search (e.g. settings page, command center). The
-    // bar still accepts a query for parity with the bridge-driven path, but
-    // matches will be zero — there's nothing on screen that IS a "view".
+    // Nothing to search: no chat surface (settings page, command center), or
+    // the captured preview is mid-reload — its scope re-resolves to the same
+    // zone's preview on the next query / step, never to the chat. The bar
+    // still accepts a query, but matches are zero until then.
     $findInPage.set({ ...prev, query, matchOrdinal: 0, matchCount: 0 })
 
     return
@@ -154,7 +155,7 @@ function step(forward: boolean): void {
     return
   }
 
-  const scope = currentFindScope(scopeHint())
+  const scope = currentFindScope()
 
   if (!scope) {
     return

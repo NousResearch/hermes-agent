@@ -11,6 +11,7 @@
  */
 
 import { useStore } from '@nanostores/react'
+import { lazy, Suspense } from 'react'
 
 import {
   $developerToolShown,
@@ -67,8 +68,11 @@ import { $portalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow } from '@/store/windows'
 
 import { paneMirror } from './pane-mirror'
-import { PreviewTilePane } from './right-rail/preview'
 import { forgetPreviewConsole } from './right-rail/preview-console-store'
+
+const PreviewTilePane = lazy(async () => ({
+  default: (await import('./right-rail/preview')).PreviewTilePane
+}))
 
 /** The target behind a tile id, or null once its tab is gone. */
 function targetFor(tabId: string): PreviewTarget | null {
@@ -488,7 +492,11 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   tabMenuPrefix: previewTabMenuPrefix,
   lifecycleKeepAlive: keepsLiveBody,
   // The body's own Close (an error state's way out) is the tab's ✕, verbatim.
-  render: tabId => <PreviewTilePane onClose={() => closeTabPane(previewPaneId(tabId))} tabId={tabId} />,
+  render: tabId => (
+    <Suspense fallback={null}>
+      <PreviewTilePane onClose={() => closeTabPane(previewPaneId(tabId))} tabId={tabId} />
+    </Suspense>
+  ),
   close: tabId => {
     const paneId = previewPaneId(tabId)
     const wasInPanel = inDeveloperToolPanel(paneId)

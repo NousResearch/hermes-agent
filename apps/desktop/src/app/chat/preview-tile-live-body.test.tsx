@@ -82,20 +82,23 @@ beforeAll(() => {
 // page they left — the same guest, never torn down in between — and B's drawer
 // does not show it. Opening sibling tabs keeps it mounted too (in Classic the
 // third open gives the first tab a new dock anchor).
-it.each([false, true])('keeps the live Browser across session switches and sibling tabs (Portal: %s)', portal => {
+it.each([false, true])('keeps the live Browser across session switches and sibling tabs (Portal: %s)', async portal => {
   $shellChoice.set(portal)
   $selectedStoredSessionId.set('sess-live-a')
   act(() => openPreview({ kind: 'url', label: 'A', source: 'https://a.example', url: 'https://a.example' }))
   const aTab = $previewTabs.get()[0]!.id
 
-  const { container } = render(
-    <MemoryRouter>
-      <LayoutTreeRoot />
-    </MemoryRouter>
+  const { container } = await act(async () =>
+    render(
+      <MemoryRouter>
+        <LayoutTreeRoot />
+      </MemoryRouter>
+    )
   )
 
   const guestFor = (tabId: string) => container.querySelector<HTMLElement>(`preview-live-guest[data-tab="${tabId}"]`)
 
+  await vi.waitFor(() => expect(guestFor(aTab)).not.toBeNull())
   const aGuest = guestFor(aTab)!
   const input = aGuest.querySelector('input')!
   input.value = 'unsaved in A'

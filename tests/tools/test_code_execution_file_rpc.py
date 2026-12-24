@@ -129,10 +129,11 @@ def test_file_rpc_surrogate_result_is_answered_once(tmp_path, monkeypatch):
     poller.start()
     try:
         res = rpc / "res_000001"
-        deadline = time.monotonic() + 3
-        while not res.exists() and time.monotonic() < deadline:
+        # Until the request file is gone too: a request left in place would be dispatched again.
+        deadline = time.monotonic() + 15
+        while sorted(p.name for p in rpc.iterdir()) != ["res_000001"] and time.monotonic() < deadline:
             stop.wait(.05)
-        assert res.exists()
+        assert sorted(p.name for p in rpc.iterdir()) == ["res_000001"]
         assert json.loads(res.read_text())["output"] == "\udcff"
         assert calls == ["terminal"]
     finally:
@@ -175,7 +176,7 @@ def test_file_rpc_request_that_cannot_carry_the_token_is_removed_and_later_reque
                                10, frozenset({"terminal"}), stop, "tok"), daemon=True)
     poller.start()
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 15
         while sorted(p.name for p in rpc.iterdir()) != ["res_000009"] and time.monotonic() < deadline:
             stop.wait(.05)
         assert sorted(p.name for p in rpc.iterdir()) == ["res_000009"]

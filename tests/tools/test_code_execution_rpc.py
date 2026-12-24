@@ -269,11 +269,12 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertIn("Available: terminal", responses[1].get("error", ""))
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
 
-    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    @pytest.mark.platforms("posix")  # AF_UNIX socket pair
     def test_uds_surrogate_tool_result_keeps_persistent_rpc_connection_alive(self):
         from tools.code_execution_rpc import _rpc_server_loop
 
         server_connection, client_socket = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+        client_socket.settimeout(10)  # a server that stopped answering fails the read instead of hanging it
         server_sock = MagicMock(spec=socket.socket)
         server_sock.accept.return_value = (server_connection, ("peer", 0))
         stop_event = threading.Event()
@@ -355,7 +356,7 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
 
         return client, close
 
-    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    @pytest.mark.platforms("posix")  # AF_UNIX socket pair
     def test_uds_request_that_cannot_carry_the_token_is_refused_and_the_connection_keeps_serving(self):
         dispatched = []
         client, close = self._serve_raw_lines(dispatched)
@@ -373,7 +374,7 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
             close()
         self.assertEqual(dispatched, [("terminal", {})])
 
-    @unittest.skipIf(sys.platform == "win32", "UDS not available on Windows")
+    @pytest.mark.platforms("posix")  # AF_UNIX socket pair
     def test_uds_unterminated_request_past_the_size_limit_is_answered_and_dropped(self):
         dispatched = []
         with patch("tools.code_execution_rpc.MAX_RPC_REQUEST_BYTES", 4096):

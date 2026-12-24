@@ -231,3 +231,30 @@ def test_capped_capture_redacts_unterminated_pgp_and_quoted_headers(tmp_path, mo
         ref = publish_terminal_output(_make_capture(tmp_path, raw, capped=True), len(raw), "curl", ())["uri"]
         text = json.loads(read_file_tool(ref, offset=1, limit=50, task_id="t"))["content"]
         assert leak not in text, f"leaked {leak!r} in {text!r}"
+
+
+def test_uncapped_source_code_with_multiline_curl_header_stays_intact():
+    """P2: unterminated header masks apply only to capped captures, not ordinary read_file source."""
+    from agent.redact import redact_sensitive_text
+
+    line = 'cmd = ("curl -H \'x-api-key: " + key)'
+    assert redact_sensitive_text(line) == line
+
+
+def test_pgp_private_key_tail_with_checksum_line_is_redacted():
+    """P2: backward partial-PGP scan skips the CRC24 checksum line (=xxxx) and redacts body + short trailer."""
+    from agent.redact import redact_sensitive_text
+
+    tail_dump = (
+        "lQOYBGX0123456789ABCDEFGHIJKLMNOP\n"
+        "MNOP3456QRST7890UVWXYZ1234567890\n"
+        "QFBgc=\n"
+        "=njUN\n"
+        "-----END PGP PRIVATE KEY BLOCK-----\n"
+    )
+    out = redact_sensitive_text(tail_dump)
+    assert "[REDACTED PRIVATE KEY]" in out
+    assert "MNOP3456" not in out and "QFBgc=" not in out and "=njUN" not in out
+    # Lone checksum + END with no body above stays untouched.
+    lone = "=njUN\n-----END PGP PRIVATE KEY BLOCK-----\n"
+    assert redact_sensitive_text(lone) == lone

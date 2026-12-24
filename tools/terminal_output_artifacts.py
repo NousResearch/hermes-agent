@@ -12,6 +12,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from agent.redact import redact_terminal_output
+from agent.redact_headers import redact_unterminated_quoted_headers
 from hermes_constants import get_hermes_home
 from terminal_backends.environment_output import TerminalCapture
 from terminal_backends.environment_session_env import _split_cwd_marker
@@ -127,7 +128,10 @@ def publish_terminal_output(source: str | TerminalCapture, total_chars: int | No
     for marker in control_markers:
         if marker and (split := _split_cwd_marker(text, marker)):
             text = split[1]
-    redacted = redact_terminal_output(strip_ansi(text), command, force=True)
+    clean = strip_ansi(text)
+    if capped:
+        clean = redact_unterminated_quoted_headers(clean)
+    redacted = redact_terminal_output(clean, command, force=True)
     if capped:
         redacted += "\n... [capture limit reached, remaining output unavailable] ...\n"
     cleaned = redacted.encode("utf-8", errors="replace")

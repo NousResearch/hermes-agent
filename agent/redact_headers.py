@@ -330,11 +330,6 @@ def redact_header_credentials(text: str) -> str:
         _SECRET_HEADER_SINGLE_QUOTED_RE,
     ):
         text = pattern.sub(_mask_quoted_header_value, text)
-    for pattern in (
-        _SECRET_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE,
-        _SECRET_HEADER_SINGLE_QUOTED_UNTERMINATED_RE,
-    ):
-        text = pattern.sub(_mask_unterminated_quoted_header_value, text)
     text = _SECRET_HEADER_UNQUOTED_CURL_RE.sub(_mask_unquoted_curl_header_value, text)
     text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
 
@@ -346,10 +341,27 @@ def redact_header_credentials(text: str) -> str:
     text = _COOKIE_HEADER_LINE_RE.sub(_redact_header_line_value, text)
     for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
         text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
-    for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE, _COOKIE_HEADER_SINGLE_QUOTED_UNTERMINATED_RE):
-        text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***", text)
     text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
     text = _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
+    return text
+
+
+def redact_unterminated_quoted_headers(text: str) -> str:
+    """Mask quoted curl secret/cookie headers cut mid-line by a capture cap.
+
+    Kept separate from ``redact_header_credentials`` so ordinary multi-line source
+    code is never rewritten during normal file reads.
+    """
+    for pattern in (
+        _SECRET_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE,
+        _SECRET_HEADER_SINGLE_QUOTED_UNTERMINATED_RE,
+    ):
+        text = pattern.sub(_mask_unterminated_quoted_header_value, text)
+    for pattern in (
+        _COOKIE_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE,
+        _COOKIE_HEADER_SINGLE_QUOTED_UNTERMINATED_RE,
+    ):
+        text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***", text)
     return text
 
 

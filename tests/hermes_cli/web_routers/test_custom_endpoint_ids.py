@@ -66,3 +66,18 @@ def test_new_endpoint_leaves_a_legacy_row_with_the_same_slug(client):
     listed = {e["name"]: e["base_url"] for e in saved["endpoints"]}
     assert listed["会社サーバー"] == "http://127.0.0.1:9391/v1"
     assert listed["自宅サーバー"] == "http://127.0.0.1:9392/v1"
+
+
+@pytest.mark.parametrize("first, second", [("My Server", "my-server"), ("会社サーバー", "Custom")])
+def test_deleting_a_suffixed_endpoint_keeps_the_default_of_the_one_it_is_named_after(client, first, second):
+    """The second name spells the first endpoint's id, which the default model stores."""
+    default = _save(client, first, 9391)["id"]
+    assert client.post(f"{URL}/{default}/activate").status_code == 200
+    added = _save(client, second, 9392)
+
+    assert [e["id"] for e in added["endpoints"] if e["is_current"]] == [default]
+    assert client.delete(f"{URL}/{added['id']}").status_code == 200
+
+    model = load_config()["model"]
+    assert model["provider"] == default
+    assert model["base_url"] == "http://127.0.0.1:9391/v1"

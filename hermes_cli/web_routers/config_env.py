@@ -602,19 +602,23 @@ def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, bas
     return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)
 
 
-def _model_names_provider(model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]]) -> bool:
+def _model_names_provider(
+    model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]], providers: Any,
+) -> bool:
     """True when ``model.provider`` points at this ``providers`` entry.
 
     ``switch_model`` spells the active provider either as the stored key or as
     ``custom:<lowercased name>``; the list's ``is_current`` and delete's mirror
     detach must accept both, or a mixed-case key activates but never shows as
-    active.
+    active. A name that is another entry's key means that entry, not this one.
     """
-    names = {coerce_provider_id(provider_key).lower()}
-    if isinstance(entry, dict) and coerce_provider_id(entry.get("name")):
-        names.add(coerce_provider_id(entry.get("name")).lower())
-    current = str(model_cfg.get("provider") or "").strip().lower()
-    return current.removeprefix("custom:") in names
+    current = str(model_cfg.get("provider") or "").strip().lower().removeprefix("custom:")
+    if current == coerce_provider_id(provider_key).lower():
+        return True
+    if isinstance(providers, dict) and any(coerce_provider_id(key).lower() == current for key in providers):
+        return False
+    name = coerce_provider_id(entry.get("name")).lower() if isinstance(entry, dict) else ""
+    return bool(name) and current == name
 
 
 def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -639,7 +643,7 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
                 endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url, model,
                 models, _endpoint_context_length(cfg, endpoint_id, model, base_url),
                 bool(raw_entry.get("discover_models", True)),
-                raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
+                raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry, providers), "providers",
             ))
 
     # Legacy ``custom_providers:`` list entries the migration left behind are
@@ -706,7 +710,7 @@ def _detach_main_model_from_provider(cfg: dict[str, Any], provider_key: str, ent
     See #62269.
     """
     model_cfg = cfg.get("model")
-    if not isinstance(model_cfg, dict) or not _model_names_provider(model_cfg, provider_key, entry):
+    if not isinstance(model_cfg, dict) or not _model_names_provider(model_cfg, provider_key, entry, cfg.get("providers")):
         return
     for field in ("provider", "base_url", "api_key", "key_env"):
         model_cfg.pop(field, None)

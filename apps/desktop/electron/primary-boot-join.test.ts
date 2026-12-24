@@ -132,3 +132,39 @@ test('a default profile kept local with only remembered SSH settings still repai
   assert.deepEqual(reads, ['profiles'])
   assert.equal(connection.profile, 'default')
 })
+
+test('connectPrimaryRemote skips waitForRemote when skipReadinessProbe is true', async () => {
+  let waited = 0
+  await connectPrimaryRemote(remote, {
+    profile: 'default',
+    restoreRememberedProfile: () => false,
+    assertCurrentAttempt: () => undefined,
+    advanceBootProgress: async () => undefined,
+    waitForRemote: async () => {
+      waited += 1
+    },
+    skipReadinessProbe: true,
+    readProfiles: async () => ({ profiles: [] }),
+    onProfileRestored: () => undefined,
+    updateBootProgress: () => undefined,
+    logs: () => [],
+    windowState: () => ({})
+  })
+  assert.equal(waited, 0)
+
+  await connectPrimaryRemote(remote, {
+    profile: 'default',
+    restoreRememberedProfile: () => false,
+    assertCurrentAttempt: () => undefined,
+    advanceBootProgress: async () => undefined,
+    waitForRemote: async () => {
+      waited += 1
+    },
+    readProfiles: async () => ({ profiles: [] }),
+    onProfileRestored: () => undefined,
+    updateBootProgress: () => undefined,
+    logs: () => [],
+    windowState: () => ({})
+  })
+  assert.equal(waited, 1)
+})

@@ -70,6 +70,8 @@ interface PrimaryRemoteStartupOptions<State extends object> {
   assertCurrentAttempt: () => void
   advanceBootProgress: (phase: string, message: string, progress: number) => Promise<void>
   waitForRemote: (remote: ResolvedPrimaryRemote) => Promise<void>
+  /** Skip the serial `/api/health` readiness probe on initial direct static-token URL dials where the WebSocket answers directly. */
+  skipReadinessProbe?: boolean
   readProfiles: (remote: ResolvedPrimaryRemote) => Promise<unknown>
   /** `/api/status`, for the gateway's served set; absent or failed reads as unknown. */
   readStatus?: (remote: ResolvedPrimaryRemote) => Promise<unknown>
@@ -156,7 +158,11 @@ export async function connectPrimaryRemote<State extends object>(
   options.signal?.throwIfAborted()
   options.assertCurrentAttempt()
   await options.advanceBootProgress('backend.remote', `Connecting to remote Hermes backend at ${remote.baseUrl}`, 24)
-  await options.waitForRemote(remote)
+
+  if (!options.skipReadinessProbe) {
+    await options.waitForRemote(remote)
+  }
+
   options.signal?.throwIfAborted()
   options.assertCurrentAttempt()
 

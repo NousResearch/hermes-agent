@@ -135,6 +135,30 @@ export function resolveRemoteLaunchTarget(deps: RemoteLaunchTargetDeps): RemoteL
 }
 
 
+
+let initialRemoteReadinessSkipUsed = false
+
+/** Allow skipping the serial `/api/health` probe once per launch for direct static-token URL remotes whose WebSocket answers directly. */
+export function takeInitialRemoteReadinessSkip(
+  remote: { authMode?: string | null; token?: string | null; remoteKind?: string | null; ssh?: unknown; baseUrl: string },
+  isCloudUrl: (url: string) => boolean
+): boolean {
+  if (initialRemoteReadinessSkipUsed) {
+    return false
+  }
+
+  initialRemoteReadinessSkipUsed = true
+
+  return Boolean(
+    (!remote.authMode || remote.authMode === 'token') &&
+      remote.token &&
+      remote.remoteKind !== 'ssh' &&
+      remote.remoteKind !== 'cloud' &&
+      !remote.ssh &&
+      !isCloudUrl(remote.baseUrl)
+  )
+}
+
 /** Boot-time readiness for a remote connection, running one silent Cloud per-agent sign-in retry when the portal session is live. */
 export async function waitForRemoteBackendWithCloudCascade<
   TRemote extends { baseUrl: string; token?: string | null; authMode?: string | null; headers?: Record<string, string> }

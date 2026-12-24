@@ -3,6 +3,8 @@
 through ``tools.skill_manager_tool`` so that module owns it."""
 
 from contextlib import suppress
+from contextvars import ContextVar
+from itertools import pairwise
 from hermes_cli.skill_catalog import provenance
 from tools.skill_usage import skill_file_lock
 
@@ -15,7 +17,8 @@ import tempfile
 from pathlib import Path
 
 from agent.skill_utils import DIST_SWAP_DIR
-from tools.builtin.files.fuzzy import fuzzy_find_and_replace
+from tools.builtin.files.fuzzy import (
+    _PRECISE_STRATEGIES, _SIMILARITY_TIER, fuzzy_find_and_replace)
 from tools.skill_manager_guards import _is_path_redirect
 from utils import atomic_write_bytes
 
@@ -23,6 +26,33 @@ logger = logging.getLogger("tools.skill_manager_tool")
 
 _BATCH_OP_ACTIONS = {"create", "patch", "write_file", "remove_file"}
 _BATCH_MAX_OPS = 20
+# Inside a batch: real file path -> its text before each patch applied so far, oldest first.
+_batch_history: ContextVar[dict[str, list[str]] | None] = ContextVar("skill_batch_history", default=None)
+
+
+def _stale_match_error(history: list[str], content: str, old_string: str, strategy: str | None) -> str | None:
+    """Refuse an approximate match when an earlier patch of this batch replaced the text ``old_string``
+    names and the match is on lines the batch never wrote: that is a different passage which only looks
+    similar. A match on lines the batch did write stays allowed (a follow-up to its own edit)."""
+    find = dict(_SIMILARITY_TIER).get(strategy or "")
+    if find is None or not any(fn(text, old_string) for text in history for _, fn in _PRECISE_STRATEGIES):
+        return None
+    spans = find(content, old_string)
+    if len(spans) != 1:
+        return None
+    written = [False] * (history[0].count("\n") + 1)  # per line of the current text
+    for before, after in pairwise([*history, content]):
+        old, new = before.split("\n"), after.split("\n")
+        shared = min(len(old), len(new))
+        head = next((i for i in range(shared) if old[i] != new[i]), shared)
+        tail = next((i for i in range(shared - head) if old[-1 - i] != new[-1 - i]), shared - head)
+        written[head:len(old) - tail] = [True] * (len(new) - tail - head)
+    first, last = (content.count("\n", 0, pos) for pos in spans[0])
+    if any(written[first:last + 1]):
+        return None
+    return ("old_string is text that an earlier operation in this batch already replaced. The closest text left "
+            "is a different passage, so it was not changed. Write old_string as the earlier operations leave the "
+            "file, or combine both changes into one operation.")
 
 # --- Per-op argument shape (checked before any effect) ---------------------------------
 # action -> (arg, is_missing, error) checks run before the handler.
@@ -390,6 +420,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         pending = []  # (folder, publish) per applied op: history and usage are written only on commit
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
+        history_token = _batch_history.set({})
         try:
             for i, op in enumerate(operations):
                 try:
@@ -421,6 +452,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 entry.update({k: parsed[k] for k in _ADVISORY_KEYS if parsed.get(k) is not None})
                 results.append(entry)
         finally:
+            _batch_history.reset(history_token)
             _smt._skill_gate_bypass.reset(token)
             for _, publish in pending:
                 publish()

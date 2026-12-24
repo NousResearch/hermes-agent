@@ -26,7 +26,6 @@ overrides:
   tar: 8.0.2
   minimatch@^10: 11.0.10
   parse5: 8.1.1
-  plist: 5.0.1
   source-map-js: 1.3.0
   yaml: 2.9.1
   vitest: 4.1.12
@@ -495,8 +494,8 @@ importers:
         specifier: 29.1.1
         version: 29.1.1(@noble/hashes@2.4.0)
       plist:
-        specifier: 5.0.1
-        version: 5.0.1
+        specifier: 3.1.1
+        version: 3.1.1
       rcedit:
         specifier: 5.0.2
         version: 5.0.2
@@ -571,8 +570,8 @@ importers:
         specifier: 1.1.0
         version: 1.1.0
       plist:
-        specifier: 5.0.1
-        version: 5.0.1
+        specifier: 3.1.1
+        version: 3.1.1
       semver:
         specifier: 7.8.6
         version: 7.8.6
@@ -3600,6 +3599,10 @@ packages:
   '@vscode/codicons@0.0.45':
     resolution: {integrity: sha512-1KAZ7XCMagp5Gdrlr4bbbcAqgcIL623iO1wW6rfcSVGAVUQvR0WP7bQx1SbJ11gmV3fdQTSEFIJQ/5C+HuVasw==}
 
+  '@xmldom/xmldom@0.8.15':
+    resolution: {integrity: sha512-/5NV/vDALVFDXgLmfsy9TRCBlKwO2LNBFzpzvb9iIj+jR+eSc6DLYYvVOdivT/jm7MtU6TebYuRmzEOI7w40UA==}
+    engines: {node: '>=10.0.0'}
+
   '@xmldom/xmldom@0.9.12':
     resolution: {integrity: sha512-5AXjrcMClTryPe9LgZrygpB1lj7s0S9E0+W+AHaVKAVyHanafK86iPSvG5xHVSp/jC+VH1UXu0TAEmY279xH7A==}
     engines: {node: '>=14.6'}
@@ -5731,9 +5734,13 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  plist@5.0.1:
-    resolution: {integrity: sha512-glEmKqNrWpLJAf7VSUxAUTCQ1eh3R4lm6uOYyiSx/eLSlzh+X/Zw59cJCB5IXVTb7AAr3QKNHo1RF+ZK58MdtA==}
-    engines: {node: '>=18'}
+  plist@3.1.0:
+    resolution: {integrity: sha512-uysumyrvkUX0rX/dEVqt8gC3sTBzd4zoWfLeS29nb53imdaXVvLINYXTI2GNqzaMuvacNx4uJQ8+b3zXR0pkgQ==}
+    engines: {node: '>=10.4.0'}
+
+  plist@3.1.1:
+    resolution: {integrity: sha512-ZIfcLJC+7E7FBFnDxm9MPmt7D+DidyQ26lewieO75AdhA2ayMtsJSES0iWzqJQbcVRSrTufQoy0DR94xHue0oA==}
+    engines: {node: '>=10.4.0'}
 
   pngjs@5.0.0:
     resolution: {integrity: sha512-40QW5YalBNfQo5yRYmiw7Yz6TKKVr3h6970B2YE+3fQpsWcrbj1PzJgxeJ19DRQjhMbKPIuMY8rFaXc8moolVw==}
@@ -7455,7 +7462,7 @@ snapshots:
       commander: 13.1.0
       glob: 14.0.7
       minimatch: 11.0.10
-      plist: 5.0.1
+      plist: 3.1.1
 
   '@electron/asar@4.3.4':
     dependencies:
@@ -7488,7 +7495,7 @@ snapshots:
     dependencies:
       debug: 4.4.3(supports-color@11.0.0)
       isbinaryfile: 5.0.7
-      plist: 5.0.1
+      plist: 3.1.1
       semver: 7.8.6
     transitivePeerDependencies:
       - supports-color
@@ -7508,7 +7515,7 @@ snapshots:
     dependencies:
       '@electron/asar': 4.3.4
       debug: 4.4.3(supports-color@11.0.0)
-      plist: 5.0.1
+      plist: 3.1.1
     transitivePeerDependencies:
       - supports-color
 
@@ -9730,6 +9737,8 @@ snapshots:
 
   '@vscode/codicons@0.0.45': {}
 
+  '@xmldom/xmldom@0.8.15': {}
+
   '@xmldom/xmldom@0.9.12': {}
 
   '@xterm/addon-fit@0.11.0': {}
@@ -9837,7 +9846,7 @@ snapshots:
       lazy-val: 1.0.5
       minimatch: 11.0.10
       pkijs: 3.4.3
-      plist: 5.0.1
+      plist: 3.1.0
       proper-lockfile: 4.1.2
       resedit: 1.7.2
       semver: 7.8.6
@@ -12316,9 +12325,16 @@ snapshots:
     dependencies:
       playwright-core: 1.65.0
 
-  plist@5.0.1:
+  plist@3.1.0:
+    dependencies:
+      '@xmldom/xmldom': 0.8.15
+      base64-js: 1.5.1
+      xmlbuilder: 15.1.1
+
+  plist@3.1.1:
     dependencies:
       '@xmldom/xmldom': 0.9.12
+      base64-js: 1.5.1
       xmlbuilder: 15.1.1
 
   pngjs@5.0.0: {}

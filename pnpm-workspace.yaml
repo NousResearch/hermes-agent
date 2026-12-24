@@ -64,7 +64,6 @@ overrides:
   tar: 8.0.2
   minimatch@^10: 11.0.10
   parse5: 8.1.1
-  plist: 5.0.1
   source-map-js: 1.3.0
   yaml: 2.9.1
   vitest: 4.1.12

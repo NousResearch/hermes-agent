@@ -298,7 +298,7 @@ export function FindBar() {
         // bar mounts outside the shell subtree that scopes --titlebar-height).
         // Inside the band it would sit under the native min/max/close overlay
         // on Windows/Linux.
-        'pointer-events-auto fixed right-4 top-[calc(var(--titlebar-band-height)+0.5rem)] z-50',
+        'portal-find-bar pointer-events-auto fixed right-4 top-[calc(var(--titlebar-band-height)+0.5rem)] z-50',
         // The redesign's taller band can still reach it with a drag region; no-drag keeps it clickable.
         portal && '[-webkit-app-region:no-drag]',
         'flex items-center gap-2 rounded-lg border border-(--ui-stroke-tertiary) bg-(--ui-surface-background) px-2 py-1.5 shadow-md'

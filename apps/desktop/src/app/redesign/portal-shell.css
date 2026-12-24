@@ -1755,7 +1755,9 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 /* The chat bar is an in-flow 48px row at the top of the chat column (tree-group), so the find bar
    rests under it rather than under a window band. A covered chat and the HUD keep the frame's own
    inset. */
-:root[data-shell='portal']:not([data-route-covered], [data-hud-window]) [data-slot='find-bar'] {
+/* Class selector instead of `[data-slot='find-bar']` so toggling `data-route-covered`
+   on `:root` does not invalidate every `[data-slot]` element in Blink's RuleFeatureSet. */
+:root[data-shell='portal']:not([data-route-covered], [data-hud-window]) .portal-find-bar {
   top: calc(var(--titlebar-band-height) + var(--portal-chat-bar-height));
 }
 

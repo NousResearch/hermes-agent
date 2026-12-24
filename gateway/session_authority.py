@@ -1647,8 +1647,6 @@ class SessionAuthority:
                 current = await store.aio.admissions.get(admission_id=first['admission_id'])
                 if current is None or current.status != 'queued':
                     return False, first
-            from gateway.platforms.webhook_ingress import resume_closed_webhook
-            await resume_closed_webhook(self, ref, live, first)
             if first is not None and live.source.platform == Platform.API_SERVER:
                 from gateway.session_api import reopen_api_session
                 from gateway.session_api_turn import check_api_turn
@@ -1666,6 +1664,8 @@ class SessionAuthority:
                 # waits queued, as main's pending slot did; /stop and /new still cancel it.
                 return 'classic_busy', first
             self._require_admission_open()
+            from gateway.platforms.webhook_ingress import resume_closed_webhook
+            await resume_closed_webhook(self, ref, live, first)
             row = await claim_ready(self, store, ref, live, prepared, batch)
             # Input scheduled while this claim's transaction ran may postdate its read: re-read
             # instead of letting the drain exit idle over a committed admission.

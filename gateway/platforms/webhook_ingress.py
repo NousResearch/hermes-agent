@@ -425,9 +425,12 @@ async def resume_closed_webhook(authority, ref, live, first):
         row = store.sessions.get(target)
         if row is None or row.ended_at is None or row.end_reason != 'webhook_complete':
             return
-        store.sessions.reopen(target)
-        logger.info("resuming webhook session %s on route %s", target,
-                    live.source.user_id.removeprefix('webhook:'))
+        # Conditional on the stamp: a reset landing since the read above survives.
+        if store.sessions.reopen_if_explicitly_closed(
+                target, provenance='an internal turn of its resume_session route is about to claim it'
+        ) == 'webhook_complete':
+            logger.info("resuming webhook session %s on route %s", target,
+                        live.source.user_id.removeprefix('webhook:'))
     await tracked_write(authority, reopen, runner=store.aio.call)
 
 
@@ -471,6 +474,13 @@ async def recover_webhook_finalizations(authority):
             adapter = authority.runner._adapter_for_source(entry.origin) if entry.origin is not None else None
             target = authority.physical_target(SessionRef(authority.profile_id, sid))
             await check_native_route(authority.runner, row['payload'], target, entry.origin, adapter)
+            # On a ``resume_session`` route a later internal turn may own the generation (its close lost
+            # to a restart): finalize on that turn's receipt, the delivery's own would be refused.
+            claimed = [r for r in admissions.list(session_id=sid, pending_only=False)
+                       if r.status == 'terminal' and r.generation is not None]
+            last = max(claimed, key=lambda r: r.generation or 0)
+            if _resumes(authority, asdict(last), entry.origin):
+                row = asdict(last)
             results[sid] = 'finalized' if finalize_webhook(
                 authority, authority._receipt(row)) else 'unchanged'
         except (KeyError, AuthorityRefusal):

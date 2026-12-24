@@ -1,5 +1,7 @@
 """A route with ``resume_session`` runs internal turns (delegation or process completion, wake) in the delivery's
-closed session and finalizes it again. Without it the turn gets a new session; a reset session stays closed."""
+closed session and finalizes it again. Without it the turn gets a new session; a reset session stays closed.
+A reset landing while the turn is being claimed survives.
+A close lost to a restart is made up by boot recovery, and a head still waiting to be claimed reopens nothing."""
 import asyncio
 import json
 import os
@@ -15,7 +17,9 @@ SECRET = 'owned-hook-secret'
 
 @pytest.mark.parametrize('mode,producer', [('resume', 'delegation'), ('resume', 'wake'),
                                            ('resume', 'process'),
-                                           ('default', 'delegation'), ('reset', 'wake')])
+                                           ('default', 'delegation'), ('reset', 'wake'),
+                                           ('lost_close', 'wake'), ('busy', 'wake'),
+                                           ('raced', 'wake')])
 def test_internal_turn_after_webhook_complete(tmp_path, mode, producer):
     result = subprocess.run([sys.executable, __file__, mode, producer],
         env=dict(os.environ, HERMES_HOME=str(tmp_path)), capture_output=True, text=True, timeout=120, check=False)
@@ -25,6 +29,7 @@ def test_internal_turn_after_webhook_complete(tmp_path, mode, producer):
 async def probe(peer, mode, producer):
     import aiohttp
     from gateway.config import Platform, PlatformConfig
+    from gateway.platforms import webhook_ingress
     from gateway.platforms.webhook import WebhookAdapter
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority
@@ -76,6 +81,37 @@ async def probe(peer, mode, producer):
                                what='the delivery to settle')
         original, key = rows()[0].target_session_id, rows()[0].payload['native_text_v1']['route']
         await closed(original)
+        if mode == 'busy':
+            asked = []
+
+            async def holds(route):
+                asked.append(route)
+                return True
+            authority._classic_turn_holds = holds
+            await deliver_wake(adapter, text='AVISO', source=runner.session_store.lookup_by_session_key(key).origin)
+            await async_wait_until(lambda: asked, timeout=25, what='the drain to find the route busy')
+            assert row_of(original)['end_reason'] == 'webhook_complete'
+            return
+        if mode == 'lost_close':
+            # The process dies after the internal turn settles and before it closes the session.
+            async def lost(*args):
+                pass
+            webhook_ingress.close_resumed_webhook = lost
+        if mode == 'raced':
+            # A reset lands after the closed stamp was read and before the session is reopened.
+            sessions = authority.persistence.sessions
+            real_reopen, raced = sessions.reopen, []
+
+            def after_a_reset(real):
+                def reopen(*args, **kwargs):
+                    if not raced:
+                        raced.append(True)
+                        real_reopen(original)
+                        sessions.end(original, 'session_reset')
+                    return real(*args, **kwargs)
+                return reopen
+            sessions.reopen = after_a_reset(real_reopen)
+            sessions.reopen_if_explicitly_closed = after_a_reset(sessions.reopen_if_explicitly_closed)
         if mode == 'reset':
             authority.persistence.sessions.reopen(original)
             authority.persistence.sessions.end(original, 'session_reset')
@@ -94,7 +130,7 @@ async def probe(peer, mode, producer):
                 assert await runner._deliver_completion_notification(f'AVISO {turn}', event) is True
             else:
                 await deliver_wake(adapter, text=f'AVISO {turn}', source=entry.origin)
-            if mode == 'reset':
+            if mode in ('reset', 'raced'):
                 # The pinned session was closed by a reset: the wake settles without a model call.
                 await async_wait_until(lambda: len(rows()) == 2 and all(r.status == 'terminal' for r in rows()),
                                        timeout=25, what='the wake to settle')
@@ -107,9 +143,12 @@ async def probe(peer, mode, producer):
             history = json.dumps(peer.requests[-1]['messages'])
             current = runner.session_store.lookup_by_session_key(key).session_id
             assert sends[-1] is True
-            if mode == 'resume':
+            if mode != 'default':
                 assert MARK in history, history[-2000:]
                 assert current == original
+                if mode == 'lost_close':
+                    assert row_of(original)['ended_at'] is None
+                    await webhook_ingress.recover_webhook_finalizations(authority)
                 await closed(original)
             else:
                 assert MARK not in history and current != original

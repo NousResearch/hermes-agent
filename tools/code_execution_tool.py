@@ -132,9 +132,9 @@ _TOOL_STUBS = {
     "web_extract": ("urls: list, char_limit: int = None",
         '"""Extract content from URLs (no LLM summarization). Returns dict with results list of {url, title, content, error}. Pages over char_limit (default 15000) are head+tail truncated with the full text stored on disk; the content footer gives the path. content is markdown."""',
         '{"urls": urls, "char_limit": char_limit}'),
-    "read_file": ("path: str, offset: int = 1, limit: int = 2000",
-        '"""Read a file (1-indexed lines). Returns dict with "content" and "total_lines"."""',
-        '{"path": path, "offset": offset, "limit": limit}'),
+    "read_file": ("path: str, offset: int = 1, limit: int = 2000, column_offset: int = None, file_version: str = None",
+        '"""Read 1-indexed lines. Pass **result["next_read"] to continue a clipped line."""',
+        '{"path": path, "offset": offset, "limit": limit, "column_offset": column_offset, "file_version": file_version}'),
     "write_file": ("path: str, content: str, cross_profile: bool = False",
         '"""Write content to a file (always overwrites). Returns dict with status."""',
         '{"path": path, "content": content, "cross_profile": cross_profile}'),
@@ -855,8 +855,8 @@ _TOOL_DOC_LINES = [
     ("web_extract", "  web_extract(urls: list[str], char_limit: int = None)\n"
      "    Returns {\"results\": [{\"url\", \"title\", \"content\", \"error\"}, ...]} where content is markdown.\n"
      "    No LLM summarization. Pages over char_limit (default 15000) are head+tail truncated; full text stored on disk (path in the content footer)."),
-    ("read_file", "  read_file(path: str, offset: int = 1, limit: int = 2000)\n"
-     "    Lines are 1-indexed. Returns {\"content\", \"text\" (no line numbers), \"total_lines\"}"),
+    ("read_file", "  read_file(path: str, offset: int = 1, limit: int = 2000, column_offset: int = None, file_version: str = None)\n"
+     "    Lines are 1-indexed. Returns content and text (no line numbers). Use read_file(**result['next_read']) to continue a clipped line."),
     ("write_file", "  write_file(path: str, content: str)\n    Always overwrites the entire file; an existing file must be read_file'd first or the write is refused."),
     ("search_files", "  search_files(pattern: str, target=\"content\", path=\".\", file_glob=None, limit=50, order=\"discovery\")\n"
      "    target=\"content\" returns {\"matches\": [{\"path\", \"line\", \"content\"}]}; target=\"files\" returns {\"files\": [path]}"),

@@ -61,6 +61,17 @@ def test_plugin_discovery_loads_no_platform_adapter_base(tmp_path):
     assert _run(code, HERMES_HOME=str(tmp_path)) == "False"
 
 
+def test_a_platform_adapter_loads_no_turn_machinery():
+    """``hermes status`` and ``hermes profile list`` import adapters to read their credentials; the prompt and
+    compression stack belongs to a turn."""
+    code = (
+        "import sys, gateway.platforms.base\n"
+        "print(sorted(m for m in ('agent.turn_context', 'agent.conversation_compression', 'agent.system_prompt') "
+        "if m in sys.modules))\n"
+    )
+    assert _run(code) == "[]"
+
+
 def test_connectors_tool_registration_loads_no_mcp_sdk_or_fastapi():
     """Registering the built-in connectors tool must not pull in the MCP SDK, uvicorn, or FastAPI."""
     code = (

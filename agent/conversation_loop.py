@@ -151,7 +151,7 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
     ):
         return False
     from agent.context_compressor import _DB_PERSISTED_MARKER
-    notice = UNATTENDED_WRAPUP_NOTICE if getattr(agent, "_unattended_job", False) is True else RUN_BUDGET_WRAPUP_NOTICE
+    notice = UNATTENDED_WRAPUP_NOTICE if vars(agent).get("_unattended_job") is True else RUN_BUDGET_WRAPUP_NOTICE
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             # Only the current tool-result tail is mutable; an older turn may already be

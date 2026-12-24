@@ -30,7 +30,9 @@ from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
-from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
+from gateway.turn_context import (
+    TurnAbandoned, TurnContext, turn_abandoned, turn_budget_expired, turn_job_progress,
+)
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
@@ -1359,14 +1361,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
-                    if ctx.budget_expired():
+                    if turn_budget_expired(ctx):
                         from gateway.session_finite import budget_exhausted_result
                         result = budget_exhausted_result()
                     else:
                         from agent.anthropic_credentials import capture_claude_code_refusal
                         with capture_claude_code_refusal() as claude_refused:
-                            if ctx.job_progress is not None:
-                                result = ctx.job_progress.run(agent, api_message, **kwargs)
+                            if (progress := turn_job_progress(ctx)) is not None:
+                                result = progress.run(agent, api_message, **kwargs)
                             else:
                                 result = agent.run_conversation(api_message, **kwargs)
                             _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())

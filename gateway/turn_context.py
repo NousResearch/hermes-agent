@@ -28,6 +28,17 @@ def turn_abandoned(ctx) -> bool:
     return isinstance(flag, threading.Event) and flag.is_set()
 
 
+def turn_budget_expired(ctx) -> bool:
+    """True once a budgeted turn's deadline passed (stub contexts never expire)."""
+    check = getattr(ctx, "budget_expired", None)
+    return callable(check) and bool(check())
+
+
+def turn_job_progress(ctx) -> Any:
+    """Active unattended job progress collector, or None for ordinary/stub contexts."""
+    return getattr(ctx, "job_progress", None)
+
+
 @dataclass
 class TurnContext:
     # read-only turn identity / wiring

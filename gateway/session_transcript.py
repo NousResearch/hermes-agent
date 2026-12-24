@@ -9,7 +9,6 @@ import json
 import logging
 import threading
 import time
-from agent.turn_context import extract_api_content_sidecar
 from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -68,6 +67,9 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
     abort the replay. *fallback_ts* applies only to a message with no timestamp at all, because a
     truthiness test would rewrite epoch 0. Values bound straight to a TEXT column are made bindable
     (:func:`_bindable_text`), so one malformed field cannot make the row unwritable."""
+    # Every platform adapter imports this module, and the turn machinery behind this name is most of what that
+    # cost a CLI command. gateway.run imports it at boot, so a running gateway never loads it here.
+    from agent.turn_context import extract_api_content_sidecar
     is_assistant = message.get("role") == "assistant"
     timestamp = message.get("timestamp")
     kwargs = {

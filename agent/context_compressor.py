@@ -3139,7 +3139,7 @@ class ContextCompressor(
                     _collect_paths_from_jsonish(parsed, relevant_files)
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
-            source = _turns.user_row_provenance(msg) if role == "user" else None
+            source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
             synthetic_user = source is not None and source.is_synthetic
             content = msg.get("content")
             if source is not None and not synthetic_user:
@@ -3842,11 +3842,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
-            from session_rules.user_provenance import is_delegation_text
-            verdict = _turns.user_row_provenance(msg)
-            human_text = verdict.human_text
-            if not verdict.explicit_user and is_delegation_text(human_text):
-                continue
+            human_text = _turns.user_row_provenance(msg, for_task=True).human_text
             text = _redact_compaction_text(_typed_user_text(human_text).strip())
             if not text:
                 continue

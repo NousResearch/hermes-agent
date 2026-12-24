@@ -606,12 +606,20 @@ def extract_human_user_text(message: Mapping[str, Any]) -> str:
     return user_row_provenance(message).human_text
 
 
-def user_row_provenance(message: Any) -> UserRowProvenance:
+def user_row_provenance(message: Any, *, for_task: bool = False) -> UserRowProvenance:
     """Single authoritative provenance owner for user-role rows across compaction and scaffolding."""
     return classify_user_row_provenance(
         message, is_context_summary=_is_context_summary_message,
-        content_to_text=_content_text_for_contains, is_runtime_text=is_runtime_user_text,
+        content_to_text=_content_text_for_contains,
+        is_runtime_text=_is_task_context if for_task else is_runtime_user_text,
     )
+
+
+def _is_task_context(text: str) -> bool:
+    # Delegation results remain verbatim history, but cannot start a task.
+    from session_rules.user_provenance import is_delegation_text
+
+    return is_runtime_user_text(text) or is_delegation_text(text)
 
 
 def is_synthetic_compression_user_turn(message: Any) -> bool:

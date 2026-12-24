@@ -8,7 +8,7 @@ import { getAllSessionMessages, getLatestSessionMessages } from '@/hermes'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $connectionWires, recordConnectionWire } from '@/store/connection-wire'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { clearNotifications } from '@/store/notifications'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $sessions, setMessages, setSessions } from '@/store/session'
 
 import type { ClientSessionState } from '../../../types'
@@ -259,5 +259,28 @@ describe('canonical message-level branch without getAllSessionMessages', () => {
       branchLoaded({ messageId: 'opt-1', messages: unsettled, runtimeId: 'rt-2k', storedSessionId: 'stored-2k' })
     ).resolves.toBe(true)
     expect(getAllSessionMessages).toHaveBeenCalledTimes(1)
+
+    // 5) Canonical history-page fork retry preserves through_message_id and idempotency key.
+    clearNotifications()
+    const origImpl = requestGateway.getMockImplementation()!
+    requestGateway.mockImplementationOnce(async () => {
+      throw new Error('temporary network blip')
+    })
+    await expect(
+      branchLoaded({
+        historyRowId: 120,
+        messageId: 'page-120',
+        messages: tailWindow,
+        runtimeId: 'rt-2k',
+        storedSessionId: 'stored-2k'
+      })
+    ).resolves.toBe(false)
+    const retryAction = $notifications.get().at(-1)?.action
+    expect(retryAction?.label).toBe('Retry')
+    requestGateway.mockImplementation(origImpl)
+    const callsBeforeRetry = calls.length
+    retryAction?.onClick()
+    await waitFor(() => expect(calls.length).toBe(callsBeforeRetry + 1))
+    expect(calls.at(-1)).toMatchObject({ count: 1, through_message_id: 120 })
   })
 })

@@ -91,3 +91,77 @@ def test_size_prune_stops_when_the_estimate_cannot_be_read(tmp_path, monkeypatch
     result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
     assert result["errors"] > 0
     assert all(len(manager.list_checkpoints(str(project))) == 5 for project in dirs)
+
+
+def _pruner(store, cwd):
+    from agent.checkpoints.pruning import Pruner
+
+    m = checkpoint_maintenance
+    return Pruner(m._run_git, store, str(cwd), m._GIT_TIMEOUT, m._dir_size_bytes, m._REFS_PREFIX)
+
+
+def _history(pruner, ref):
+    return pruner._git(["log", "--format=%s", ref]).splitlines()
+
+
+def test_size_prune_drops_no_more_history_than_a_gc_per_drop(tmp_path):
+    """Pack and reverse indexes and the commit-graph hold about 32 bytes per object. Left out of
+    the estimate, a snapshot of 1,500 tiny files freed far more than counted, and the prune went
+    on into another project's history (review on #175754). The cap is what the old gc per drop
+    reaches after its first drop, so exactly one snapshot may go."""
+    import shutil
+
+    tiny, other = sorted((tmp_path / "p-a", tmp_path / "p-b"), key=lambda p: checkpoints._project_hash(str(p)))
+    manager = checkpoints.CheckpointManager(enabled=True, max_total_size_mb=0)
+    (tiny / "d").mkdir(parents=True)
+    for i in range(1500):
+        (tiny / "d" / f"f{i}").write_text(f"0-{i}", encoding="utf-8")
+    assert manager.ensure_checkpoint(str(tiny), "t0")
+    shutil.rmtree(tiny / "d")
+    for s in range(1, 4):
+        (tiny / "f.txt").write_text(str(s), encoding="utf-8")
+        manager.new_turn()
+        assert manager.ensure_checkpoint(str(tiny), f"t{s}")
+    other.mkdir()
+    for s in range(4):
+        (other / "x.bin").write_bytes(os.urandom(20_000))
+        manager.new_turn()
+        assert manager.ensure_checkpoint(str(other), f"o{s}")
+    base = get_hermes_home() / "checkpoints"
+    store = checkpoints._store_path(base)
+    pruner = _pruner(store, tmp_path)
+    pruner.reclaim()
+    refs = pruner._git(["for-each-ref", "--format=%(refname)", pruner.refs_prefix]).splitlines()
+    before = {ref: _history(pruner, ref) for ref in refs}
+    assert [h[-1] for h in before.values()] == ["t0", "o0"]  # the tiny project's ref comes first
+
+    copy = tmp_path / "copy"
+    shutil.copytree(store, copy, symlinks=True)
+    reference = _pruner(copy, tmp_path)
+    commits = reference._commits(refs[0])
+    reference._rewrite(refs[0], commits, commits[1:], gc=True)
+    cap = checkpoints._dir_size_bytes(copy) + 2_000
+
+    assert pruner.enforce_size(cap)
+    assert _history(pruner, refs[0]) == before[refs[0]][:-1]
+    assert _history(pruner, refs[1]) == before[refs[1]]
+
+
+def test_size_prune_that_fails_after_a_drop_loses_only_that_snapshot(tmp_path, monkeypatch):
+    """A failed estimate after a rewrite stops the prune with that one snapshot gone and the store
+    marked for the next gc."""
+    from agent.checkpoints.pruning import GC_PENDING_NAME
+
+    base, dirs, manager = _many_small_snapshots(tmp_path)
+    original = checkpoint_maintenance._run_git
+
+    def fail_walk(args, *rest, **kwargs):
+        if args[:2] == ["rev-list", "--objects"] and "--all" in args:
+            return False, "", "injected Git failure"
+        return original(args, *rest, **kwargs)
+
+    monkeypatch.setattr(checkpoint_maintenance, "_run_git", fail_walk)
+    result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
+    assert result["errors"] > 0
+    assert sum(len(manager.list_checkpoints(str(project))) for project in dirs) == 14
+    assert (checkpoints._store_path(base) / GC_PENDING_NAME).exists()

@@ -137,10 +137,11 @@ class Pruner:
         if estimate <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        sizes = self._object_sizes()
+        sizes, overhead = self._object_sizes()
         # Same order and remeasure as before: twenty rounds bound the drops, twenty gc runs the
         # time, and the store is judged on a measured size after every gc.
         gc_runs = idle = 0
+        dirty = False
         for step in range(20 * len(refs)):
             if idle >= len(refs):
                 break  # a whole round found nothing left to drop
@@ -151,36 +152,56 @@ class Pruner:
                 continue
             idle = 0
             self._rewrite(ref, commits, commits[1:], gc=False)
-            estimate -= self._freed_bytes(commits[0], sizes)
+            dirty = True
+            estimate -= self._freed_bytes(commits[0], sizes, overhead)
             if estimate > cap_bytes:
                 continue
             self.reclaim()
+            dirty = False
             gc_runs += 1
             estimate = self.dir_size(self.store)
             if estimate <= cap_bytes:
                 return True
             if gc_runs >= 20:
                 return False
-            sizes = self._object_sizes()
-        if self.gc_pending():
+            sizes, overhead = self._object_sizes()
+        if dirty or self.gc_pending():
             self.reclaim()
         return self.dir_size(self.store) <= cap_bytes
 
-    def _object_sizes(self) -> dict[str, int]:
-        """On-disk size of every object in the store, read once per gc: a rewrite adds only
-        commit objects, which an estimate may leave out."""
+    def _object_sizes(self) -> tuple[dict[str, int], float]:
+        """On-disk size of every object, read once per gc, and each object's share of the files a
+        gc rewrites beside the packs (pack and reverse indexes, bitmaps, the commit-graph). Left
+        out, they made the estimate fall short, and a prune dropped more history than it needed."""
+        listing = self._git(["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objectsize:disk)"],
+                            timeout=self.timeout * 3)
         sizes = {}
-        for line in self._git(["cat-file", "--batch-all-objects",
-                               "--batch-check=%(objectname) %(objectsize:disk)"]).splitlines():
+        for line in listing.splitlines():
             name, _, size = line.partition(" ")
+            if not size.isdigit():
+                raise PruneError(f"unreadable checkpoint object size: {line!r}")
             sizes[name] = int(size)
-        return sizes
+        objects = self.store / "objects"
+        files = [*(objects / "pack").iterdir(), *(objects / "info").rglob("*")]
+        extra = sum(path.stat().st_size for path in files if path.is_file() and path.suffix != ".pack")
+        return sizes, extra / max(1, len(sizes))
 
-    def _freed_bytes(self, dropped: str, sizes: dict[str, int]) -> int:
+    def _freed_bytes(self, dropped: str, sizes: dict[str, int], overhead: float) -> int:
         """On-disk bytes of ``dropped``'s objects that no ref reaches once its ref is rewritten
         past it. A set difference, because ``rev-list --objects <c> --not --all`` subtracts only
         the trees of boundary commits: the rewritten ref starts a new root, so every object the
         kept snapshots still share would count as freed."""
-        live = {line.split(" ", 1)[0] for line in self._git(["rev-list", "--objects", "--all"]).splitlines()}
-        mine = {line.split(" ", 1)[0] for line in self._git(["rev-list", "--objects", dropped]).splitlines()}
-        return sum(sizes.get(name, 0) for name in mine - live)
+        # A whole-store walk, as long as a gc's: give it the gc's time.
+        live = set(self._git(["rev-list", "--objects", "--no-object-names", "--all"],
+                             timeout=self.timeout * 3).split())
+        freed = set(self._git(["rev-list", "--objects", "--no-object-names", dropped]).split()) - live
+        total = 0
+        for name in freed:
+            size = sizes.get(name)
+            if size is None:  # written since the listing: a commit an earlier drop rewrote, still loose
+                try:
+                    size = (self.store / "objects" / name[:2] / name[2:]).stat().st_size
+                except OSError:
+                    size = 0
+            total += size
+        return total + round(overhead * len(freed))

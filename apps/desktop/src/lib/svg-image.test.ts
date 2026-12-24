@@ -47,6 +47,14 @@ describe('svgImageSrc', () => {
     expect(out).toContain('height="60"')
   })
 
+  it('drops comments, whose `--` XML rejects, so a divider comment still renders', () => {
+    const svg = `<svg viewBox="0 0 9 9"><!-- ---- chart ---- --><rect width="9" height="9"/><!-- end ---></svg>`
+    const doc = new DOMParser().parseFromString(decode(svgImageSrc(svg)), 'image/svg+xml')
+
+    expect(doc.querySelector('parsererror')).toBeNull()
+    expect(doc.querySelector('svg > rect')).not.toBeNull()
+  })
+
   it('returns null for text with no svg in it', () => {
     expect(svgImageSrc('just a fence')).toBeNull()
   })

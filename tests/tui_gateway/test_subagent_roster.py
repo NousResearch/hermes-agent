@@ -196,3 +196,35 @@ def test_register_child_requires_explicit_ownership_and_survives_derivation_erro
     assert entry["subagents"] == 2
     assert [t["subagent_id"] for t in entry["tasks"]] == ["recovered", "scoped"]
     assert "Unbound task" not in json.dumps(entry)
+
+
+def test_roster_never_waits_for_queued_token_totals(roster, monkeypatch):
+    """Desktop's sidebar waits for the roster, which reads one stored session per child. With the token writer
+    busy (many agents running) each read waited up to 5 s: 48 children took about 245 s. The real writer thread
+    stays held mid-batch; each barrier records the budget it would wait (5.0) or takes the committed totals (0.0)."""
+    from persistence.sqlite import _holder
+    from tests.fixtures.storage_holder import raw_holder
+    register, call, db, _home = roster
+    for n in range(6):
+        register(f"c{n}", parent="parent-a", goal=f"Task {n}", depth=1, started_at=float(n))
+    holder, entered, gate, budgets = raw_holder(db), threading.Event(), threading.Event(), []
+
+    def held(*_args):
+        entered.set()
+        assert gate.wait(60)
+
+    flush = holder.flush_token_counts
+
+    def barrier(timeout=5.0):
+        budgets.append(timeout)
+        return flush(timeout=min(timeout, 0.01))  # really waits on the held writer, briefly
+
+    monkeypatch.setattr(_holder, "_token_delta_applier", held)
+    holder.queue_token_counts("parent-a", input_tokens=1)
+    assert entered.wait(10)
+    monkeypatch.setattr(holder, "flush_token_counts", barrier)
+    try:
+        assert call()["parent-a"]["subagents"] == 6
+        assert budgets and set(budgets) == {0.0}, f"the roster waited for the token writer {budgets.count(5.0)} times"
+    finally:
+        gate.set()

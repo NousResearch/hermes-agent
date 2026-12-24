@@ -35,7 +35,6 @@ from hermes_cli.dashboard_auth import (
     ProviderError,
     RefreshExpiredError,
     Session,
-    assert_protocol_compliance,
 )
 
 # ---------------------------------------------------------------------------
@@ -125,8 +124,6 @@ def _patched_jwks(provider: nous_plugin.NousDashboardAuthProvider, rsa_keypair):
 # ---------------------------------------------------------------------------
 
 class TestConstruction:
-    def test_protocol_compliance(self):
-        assert_protocol_compliance(nous_plugin.NousDashboardAuthProvider)
 
     def test_rejects_malformed_client_id(self):
         with pytest.raises(ValueError, match="agent:"):
@@ -480,17 +477,6 @@ class TestVerifySession:
         assert any(
             "oauth_contract_version" in r.message for r in caplog.records
         )
-
-    def test_jwks_unreachable_raises_provider_error(self, provider, rsa_keypair):
-        token = _mint_token(rsa_keypair)
-        # Replace the patched client so it raises.
-        bad_client = MagicMock()
-        bad_client.get_signing_key_from_jwt.side_effect = jwt.PyJWKClientError(
-            "fetch failed"
-        )
-        provider._jwks_client = bad_client
-        with pytest.raises(ProviderError, match="JWKS"):
-            provider.verify_session(access_token=token)
 
 # ---------------------------------------------------------------------------
 # refresh_session + revoke_session

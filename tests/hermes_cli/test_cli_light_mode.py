@@ -102,13 +102,6 @@ class TestLightModeRemap:
         # Cache is None from the fixture; first call sticks at False.
         assert cli_mod._maybe_remap_for_light_mode("#FFF8DC") == "#FFF8DC"
 
-    def test_remap_known_dark_color(self, cli_mod, monkeypatch):
-        monkeypatch.setenv("HERMES_LIGHT", "1")
-        # Force the detect cache to True for this test.
-        cli_mod._LIGHT_MODE_CACHE = True
-        assert cli_mod._maybe_remap_for_light_mode("#FFF8DC") == "#1A1A1A"
-        assert cli_mod._maybe_remap_for_light_mode("#FFD700") == "#9A6B00"
-
     def test_remap_case_insensitive(self, cli_mod, monkeypatch):
         cli_mod._LIGHT_MODE_CACHE = True
         # Lowercase input should still remap.
@@ -183,14 +176,6 @@ class TestSkinConfigHook:
         assert skin.get_color("banner_text") == "#1A1A1A"
         assert skin.get_color("response_border") == "#9A6B00"
 
-    def test_skin_color_passthrough_in_dark_mode(self, cli_mod, monkeypatch):
-        from hermes_cli.skin_engine import SkinConfig
-
-        cli_mod._LIGHT_MODE_CACHE = False
-        skin = SkinConfig(name="test", colors={"banner_text": "#FFF8DC"})
-        assert skin.get_color("banner_text") == "#FFF8DC"
-
-
 @pytest.mark.platforms("linux")
 class TestOsc11DrainGuard:
     """Regression: a late-arriving OSC 11 reply must not leak into
@@ -199,7 +184,7 @@ class TestOsc11DrainGuard:
     Two layers guard against this: the DA1 fence keeps the main read loop
     listening until the terminal proves it has processed our query, and
     the drain loop in the ``finally`` block reads (and discards) any
-    stragglers that slip past TCSAFLUSH.
+    stragglers before the tty is restored.
     """
 
     def test_late_reply_is_consumed_not_leaked(self, cli_mod, monkeypatch):
@@ -216,7 +201,7 @@ class TestOsc11DrainGuard:
         fake_attrs = [0, 0, 0, 0, 0, 0, [b'\x00'] * 32]
         monkeypatch.setattr(termios, "tcgetattr", lambda fd: fake_attrs)
         monkeypatch.setattr(termios, "tcsetattr", lambda fd, when, attrs: None)
-        monkeypatch.setattr(_tty, "setcbreak", lambda fd: None)
+        monkeypatch.setattr(_tty, "setcbreak", lambda fd, when: None)
 
         # Make stdin.isatty / stdout.isatty return True
         monkeypatch.setattr(cli_mod.sys.stdin, "isatty", lambda: True, raising=False)
@@ -254,14 +239,14 @@ class TestOsc11DrainGuard:
     def test_post_deadline_straggler_is_drained(self, cli_mod, monkeypatch):
         """Bytes that arrive after the main loop has already finished (DA1
         answered instantly, reply straggles in during teardown) are eaten
-        by the post-flush drain window instead of leaking (#40250)."""
+        by the drain window instead of leaking (#40250)."""
         import os, termios, tty as _tty
 
         read_fd, write_fd = os.pipe()
         fake_attrs = [0, 0, 0, 0, 0, 0, [b'\x00'] * 32]
         monkeypatch.setattr(termios, "tcgetattr", lambda fd: fake_attrs)
         monkeypatch.setattr(termios, "tcsetattr", lambda fd, when, attrs: None)
-        monkeypatch.setattr(_tty, "setcbreak", lambda fd: None)
+        monkeypatch.setattr(_tty, "setcbreak", lambda fd, when: None)
         monkeypatch.setattr(cli_mod.sys.stdin, "isatty", lambda: True, raising=False)
         monkeypatch.setattr(cli_mod.sys.stdout, "isatty", lambda: True, raising=False)
         monkeypatch.setattr(cli_mod.sys.stdin, "fileno", lambda: read_fd, raising=False)

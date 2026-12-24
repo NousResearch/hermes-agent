@@ -36,7 +36,7 @@ from ._store.display_writes import merge_message_display_metadata
 from ._store.identity import _restore_row_identity, _uid_map
 from ._store.messages import (
     _append_messages_in_transaction, _check_transcript_write_guards, _ensure_display_order, _execute_transcript_write,
-    _row_to_message_dict, _stamp_tool_call_uids, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
+    _needs_tail_seed, _row_to_message_dict, append_message, append_messages_batch, archive_and_compact, assert_resume_safe,
     clear_messages, conversation_revision, deactivate_message, deactivate_messages_by_display_kind, display_message_count,
     find_pr_url_messages, get_active_message_ids, get_active_message_watermark, get_message_role, get_messages,
     get_messages_around, get_messages_as_conversation, resume_projections, gateway_input_owner_row, has_gateway_input_owner,
@@ -45,7 +45,6 @@ from ._store.messages import (
     set_latest_matching_message_display_kind, set_message_reaction, set_user_message_content, take_unseen_reactions,
 )
 from ._store.reply_delivery import pending_reply_holds, settle_reply_visibility
-from ._store.messages_sql import _parse_tool_calls
 from ._store.prune_rewrite import rewrite_pruned_rows, rewritten_held_row_ids
 from ._store.rewind import plan_user_turn_rewind, retain_refused_turn_for_display, rewind_user_turn
 from ._store.rules import DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, SPILLOVER_SQL_FILTER, TOOL_WRITE_RETRY
@@ -334,19 +333,20 @@ class SQLiteMessageRepository:
                      chunk_rows: Optional[int] = None, turn_lease_ttl_seconds: float = 300.0) -> BatchAppendResult:
         holder = self._store.holder()
         dicts = [_message_dict(m) for m in messages]
-        chunks = [dicts]
-        if chunk_rows is not None and len(dicts) > chunk_rows:
-            tool_uid_index: dict[str, str] = {}
-            for msg in dicts:  # each chunk indexes only its own rows: pair results across chunk boundaries
-                _stamp_tool_call_uids(msg, _parse_tool_calls(msg.get("tool_calls")), tool_uid_index)
-            chunks = [dicts[start:start + chunk_rows] for start in range(0, len(dicts), chunk_rows)]
+        chunks = (
+            [dicts[start:start + chunk_rows] for start in range(0, len(dicts), chunk_rows)]
+            if chunk_rows is not None and len(dicts) > chunk_rows else [dicts]
+        )
         committed: list[RowOutcome] = []
+        shared_index = {} if len(chunks) > 1 else None
+        needs_seed = _needs_tail_seed(dicts) if len(chunks) > 1 else None
         try:
             with _refusals(holder, session_id):
-                for chunk in chunks:  # one write transaction each
+                for idx_c, chunk in enumerate(chunks):  # one write transaction each
                     inserted = _append_chunk(holder,
                         session_id, chunk,
-                        turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds)
+                        turn_lease_holder=turn_lease_holder, turn_lease_ttl_seconds=turn_lease_ttl_seconds,
+                        batch_index=shared_index, seed_tail=(idx_c == 0 and bool(needs_seed)) if shared_index is not None else None)
                     committed.extend(_row_outcomes(chunk, inserted))
         except BaseException as exc:
             exc.batch_progress = BatchAppendProgress(  # ty: ignore[missing-attribute]  # dynamic attachment read by batch_progress()
@@ -447,7 +447,8 @@ class SQLiteMessageRepository:
                 watermark: Optional[Watermark] = None, carried_tail_count: int = 0,
                 lock_holder: Optional[str] = None, model_config_patch: Optional[Mapping[str, JsonValue]] = None,
                 carried: Sequence[HeldMessage] = (), coverage: Optional[HeldCoverage] = None,
-                held_for_cas: Optional[Sequence[HeldMessage]] = None) -> CompactionResult:
+                held_for_cas: Optional[Sequence[HeldMessage]] = None,
+                system_prompt: Optional[str] = None) -> CompactionResult:
         holder = self._store.holder()
         dicts = [_message_dict(m) for m in replacement]
         with _refusals(holder, session_id):
@@ -458,7 +459,8 @@ class SQLiteMessageRepository:
                 carried_messages=[_held_dict(m) for m in carried] or None,
                 covered_ids=None if coverage is None else [int(i) for i in coverage.covered_ids],
                 unresolved_held=None if coverage is None else [_held_dict(m) for m in coverage.unresolved],
-                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas])
+                held_for_cas=None if held_for_cas is None else [_held_dict(m) for m in held_for_cas],
+                system_prompt=system_prompt)
         return CompactionResult(active_count=active, rows=tuple(_stamp(m, {}) for m in dicts))
 
     def rewrite_pruned_rows(self, session_id: SessionId, changes: Sequence[PrunedRowChange], *,

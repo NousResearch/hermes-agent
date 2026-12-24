@@ -322,6 +322,7 @@ export class JsonRpcRequestChannel {
   /** ...and reads its per-agent `off_profiles` (`device_bridge_profiles`); an older one refuses the key. */
   private backendDeviceProfiles = false
   private backendDeviceConnections = false
+  private backendDeviceAllowlist = false
   /** The generation a device is declared on (null: none, or withdrawn). */
   private deviceDeclaredTo: JsonRpcTransport | null = null
   /** Declarations go out in order, so a quick Off → On never lands as On → Off. */
@@ -437,6 +438,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
+    this.backendDeviceAllowlist = false
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -458,6 +460,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = false
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
+    this.backendDeviceAllowlist = false
     this.announcedTo = null
     this.capabilitiesReady = null
     this.rejectAllPending(error)
@@ -855,6 +858,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceBridge = result?.device_bridge === true
     this.backendDeviceProfiles = result?.device_bridge_profiles === true
     this.backendDeviceConnections = result?.device_bridge_connections === true
+    this.backendDeviceAllowlist = result?.device_bridge_allowlist === true
 
     if (this.backendDeviceBridge) {
       this.redeclareDevice()
@@ -882,20 +886,24 @@ export class JsonRpcRequestChannel {
       return
     }
 
-    const device = await Promise.resolve(read()).catch(() => null)
+    const device = this.deviceForBackend(await Promise.resolve(read()).catch(() => null))
 
     // Nothing to withdraw on a generation that never declared.
     if (this.transport !== transport || (!device && this.deviceDeclaredTo !== transport)) {
       return
     }
 
-    this.deviceDeclaredTo = device ? transport : null
-    await this.request('client.capabilities', { device: this.deviceForBackend(device) }).catch(() => undefined)
+    this.deviceDeclaredTo = device && device.mode !== 'off' ? transport : null
+    await this.request('client.capabilities', { device }).catch(() => undefined)
   }
 
   /** An older backend refuses the keys it does not advertise (`off_profiles`, `connection_id`): it gets the
    *  computer without them (the app still refuses those agents). */
   private deviceForBackend(device: UserDeviceDeclaration | null): UserDeviceDeclaration | null {
+    if (device && ('on_profiles' in device || (device.mode === 'off' && device.connection_id))) {
+      return this.backendDeviceAllowlist ? device : null
+    }
+
     if (!device || !('off_profiles' in device)) {
       return device
     }

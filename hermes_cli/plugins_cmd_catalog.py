@@ -14,6 +14,8 @@ import os
 import shutil
 import stat
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -154,6 +156,98 @@ def _adopt_legacy_sidecar(plugin_dir: Path, record: dict) -> Optional[dict]:
 _HANDOFF_REPOS = {"github.com/nousresearch/hermes-plugin-holographic": "holographic"}
 
 
+_same_source_scope: ContextVar[Optional[dict]] = ContextVar("same_source_scope", default=None)
+
+
+@contextmanager
+def same_source_snapshot():
+    """One catalog read for every same-source lookup inside the block (a plugin listing asks once per
+    pinned URL install, and parsing the catalog each time is ~0.15 s). Scoped, never process-wide: a
+    later listing always sees the catalog as it is then. Inside an outer snapshot, that one is reused."""
+    if _same_source_scope.get() is not None:
+        yield
+        return
+    token = _same_source_scope.set({})
+    try:
+        yield
+    finally:
+        _same_source_scope.reset(token)
+
+
+def _same_source_index() -> dict:
+    """``{(repo, subdir): entry}`` over the live catalog, first entry winning."""
+    scope = _same_source_scope.get()
+    if scope is not None and "index" in scope:
+        return scope["index"]
+    entries = scope.get("entries") if scope is not None else None
+    index = {(_normalize_repo(e.repo), e.subdir.strip("/")): e for e in reversed(entries or load_catalog_live())}
+    if scope is not None:
+        scope["index"] = index
+    return index
+
+
+def same_source_catalog(source: str) -> Optional[dict]:
+    """The catalog block for the entry whose repo + subdirectory ARE this installer-recorded ``url#subdir``
+    source, else ``None``: ``install <repo>#<subdir> --ref X`` clones what ``install <name>`` clones."""
+    repo, _, subdir = source.partition("#")
+    entry = _same_source_index().get((_normalize_repo(repo), subdir.strip("/")))
+    return {"name": entry.name, "repo": entry.repo, "tier": entry.tier, "pin": entry.sha} if entry else None
+
+
+def _entry_owned_elsewhere(name: str, owner: str) -> bool:
+    """Another installed plugin links catalog entry *name*, or would by the same rule. A catalog-name
+    install therefore always owns its entry, and two repo-link copies both stay separate installs (as on
+    main) instead of racing for one card."""
+    from hermes_cli.plugins_cmd import _plugins_dir, _read_install_metadata
+    plugins = _plugins_dir()
+    for key, row in _read_install_metadata().items():
+        if key == owner or not isinstance(row, dict) or not (plugins / key).is_dir():
+            continue  # a record whose folder was deleted claims nothing
+        block = row.get("catalog")
+        linked = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
+        if linked is None and row.get("pinned") is True:
+            linked = (same_source_catalog(str(row.get("source") or "")) or {}).get("name")
+        if linked == name:
+            return True
+    return False
+
+
+def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
+    """The catalog block a pinned clone of a catalog entry's own repo + subdirectory carries, exactly as
+    ``install <name> --ref <sha>`` records it (``pin`` = the reviewed sha when installed at it, or the
+    ``reviewed_pin`` the install recorded when it was at an earlier pin; else empty),
+    or ``None``: unpinned (keeps its git-pull updates), no match, or *owner* is not the sole installed
+    claimant of that entry. Computed against the current catalog on every read (provenance, check-updates,
+    holds) and never stored, so it follows catalog refreshes and record changes."""
+    source, sha = str(row.get("source") or ""), str(row.get("revision") or "").lower()
+    with same_source_snapshot():  # the claimant scan below reuses this one catalog read
+        same = same_source_catalog(source) if source and sha and row.get("pinned") is True else None
+        if same is None or (owner is not None and _entry_owned_elsewhere(same["name"], owner)):
+            return None
+    reviewed = str(row.get("reviewed_pin") or "")  # installed at the then-reviewed pin (install records it)
+    pin = same["pin"] if at_catalog_pin({"sha": sha, "pin": reviewed}, same["pin"]) else reviewed
+    return {"name": same["name"], "repo": source.split("#", 1)[0], "tier": same["tier"], "pin": pin, "sha": sha}
+
+
+def _stored_catalog_name(row: dict) -> Optional[str]:
+    """The name in the record's catalog block, else (no block) the PM-era field, as :func:`read_catalog_sidecar`
+    reads it. A hand-edited value that is not text names nothing."""
+    block = row.get("catalog")
+    name = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
+    return name if isinstance(name, str) and name.strip() else None
+
+
+def installed_catalog_name(plugin_dir: Path) -> Optional[str]:
+    """Catalog entry name the installer recorded for *plugin_dir*, without migrating an older record."""
+    return _stored_catalog_name(_install_record(plugin_dir) or {})
+
+
+def recorded_catalog_name(owner: str, row: dict) -> Optional[str]:
+    """Catalog entry name of one raw install record, without writing it: its catalog block, the PM-era
+    top-level field, or the same-source link a pinned clone recorded before installs linked it."""
+    return _stored_catalog_name(row) or row.get("catalog_name") or (same_source_link(owner, row) or {}).get("name")
+
+
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
     source = str(record.get("source") or "").split("#", 1)[0]
     name = _HANDOFF_REPOS.get(_normalize_repo(source))
@@ -167,11 +261,13 @@ def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:
                                                      "pin": sha, "sha": sha})
 
 
-def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
+def read_catalog_sidecar(plugin_dir, *, linked: bool = False) -> Optional[dict]:
     """Catalog provenance of an installed plugin (``catalog_name``/``repo``/``sha``/``tier``/``pin``), or
     ``None`` for a non-catalog install. Read from the installer-owned metadata record, never from the
     tree: a URL-installed repo that ships its own ``.hermes-catalog.json`` must not render as a reviewed
-    catalog install nor mark the real entry installed."""
+    catalog install nor mark the real entry installed. *linked* also answers for a pinned repo-link clone
+    of an entry (:func:`same_source_link`): for what the user sees and explicitly updates (the Market
+    card, listings, ``update <name>``), never for unattended reuse (default installs, alias lookups)."""
     if not plugin_dir:
         return None
     plugin_dir = Path(plugin_dir)
@@ -196,7 +292,8 @@ def read_catalog_sidecar(plugin_dir) -> Optional[dict]:
             }
             block = _write_catalog_block(plugin_dir, record, block)
         else:
-            block = _adopt_legacy_sidecar(plugin_dir, record) or _adopt_handoff_install(plugin_dir, record)
+            block = (_adopt_legacy_sidecar(plugin_dir, record) or _adopt_handoff_install(plugin_dir, record)
+                     or (same_source_link(plugin_dir.name, record) if linked else None))
     if not block or not block.get("name"):
         return None
     return {"catalog_name": block["name"], "repo": block.get("repo", ""), "sha": block.get("sha", ""),
@@ -236,9 +333,9 @@ def stale_catalog_pin(plugin_dir: Path, entry: PluginCatalogEntry) -> Optional[s
             "was changed; the update is checked again once the live catalog is reachable.")
 
 
-def catalog_install_record(plugin_dir) -> Optional[dict]:
-    """Catalog fields from the authoritative installer-owned record."""
-    return read_catalog_sidecar(plugin_dir)
+def catalog_install_record(plugin_dir, *, linked: bool = False) -> Optional[dict]:
+    """Catalog fields from the authoritative installer-owned record (*linked*: see :func:`read_catalog_sidecar`)."""
+    return read_catalog_sidecar(plugin_dir, linked=linked)
 
 
 LOGIN_BACKEND_TIERS = frozenset({"official", "verified"})
@@ -286,7 +383,7 @@ def login_backend_provenance_error(manifest, rule: str = LOGIN_BACKEND_RULE) -> 
 
 def catalog_annotation(dir_path) -> Optional[str]:
     """``catalog:<tier>@<sha8>`` for a catalog install (``list`` Source column), else ``None``."""
-    sidecar = catalog_install_record(dir_path)
+    sidecar = catalog_install_record(dir_path, linked=True)
     if not sidecar:
         return None
     return f"catalog:{sidecar.get('tier') or 'community'}@{str(sidecar.get('sha') or '')[:8]}"
@@ -299,7 +396,7 @@ def removed_annotation(name: str, dir_path, removed_entries: list[RemovedEntry])
     resolve the kill list once with :func:`plugin_catalog.resolved_removed_entries` and pass it in.
     Resolving per row cost one live-catalog fetch — one network timeout, offline — per plugin.
     """
-    sidecar = catalog_install_record(dir_path) or {}
+    sidecar = catalog_install_record(dir_path) or {}  # what the load guard enforces: stored identity only
     for candidate in (name, sidecar.get("catalog_name"), sidecar.get("repo")):
         removed = match_removed(str(candidate), removed_entries) if candidate else None
         if removed is not None:
@@ -606,6 +703,7 @@ class RepinResult(NamedTuple):
 # Surfaces a re-pin can widen without the user seeing a diff: each is a list of identifiers the
 # new manifest adds (``desktop`` = a Desktop half appeared). Compared as sets — removals are not consent events.
 _SURFACE_LABELS = {"capabilities": "host capabilities", "tools": "tools", "hooks": "hooks",
+                   "middleware": "middleware", "model_providers": "model provider packages",
                    "python_dependencies": "Python dependencies", "desktop": "Desktop UI half",
                    "requires_auth": "your sign-in for", "oauth": "your OAuth sign-in for"}
 
@@ -626,6 +724,8 @@ def plugin_surface(manifest: dict, tree: Path) -> dict[str, set]:
     return {
         "capabilities": set(_declared_capabilities_from_manifest(manifest, str(manifest.get("name") or "?"))),
         "tools": _list("provides_tools"), "hooks": _list("provides_hooks", "hooks"),
+        "middleware": _list("provides_middleware"),
+        "model_providers": _list("provides_model_providers"),
         "python_dependencies": _list("python_dependencies"), "requires_auth": _list("requires_auth"),
         "oauth": oauth_surface(manifest),
         "desktop": _desktop_surface(tree),
@@ -685,10 +785,16 @@ def repin_catalog_plugin(
     the stale directory.
 
     A pin that widens the plugin (new tools, hooks, Python deps, host capabilities or a Desktop half)
-    is a new grant. ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
-    :class:`RepinConsentRequired` with the installed tree untouched. The gate runs on the update
-    transaction's own staged clone, so the pin is cloned once (sparse for a monorepo subdirectory).
-    A pin that may be older than the install (:func:`stale_catalog_pin`) is refused.
+    is a new grant unless the install is an already-active ``tier: official`` entry (disabled or
+    inactive official installs, like non-official tiers, still require consent).
+    ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
+    :class:`RepinConsentRequired` with the installed tree untouched. Only active ``tier: official``
+    catalog installs (tier checked against the resolved catalog entry, never a repo file or cached
+    install tier; active state via :func:`pm.workspace.staged_plugin_active`) skip that widening
+    prompt and new Python-dependency consent, while keeping ``dangerous`` scan blocking, the kill
+    list, ``requires_hermes``, :func:`stale_catalog_pin`, inactive-to-``model-provider`` activation
+    checks, and the separate host-capability grant store. The gate runs on the update transaction's
+    own staged clone, so the pin is cloned once (sparse for a monorepo subdirectory).
     """
     from hermes_cli.plugins_cmd import (
         PluginOperationError,
@@ -696,6 +802,7 @@ def repin_catalog_plugin(
         _read_install_metadata,
         _read_manifest,
     )
+    from pm.workspace import staged_plugin_active
 
     catalog_name = str(sidecar["catalog_name"])
     entry = get_live_catalog_entry(catalog_name)
@@ -718,6 +825,16 @@ def repin_catalog_plugin(
             f"{str(sidecar.get('sha') or '')[:8] or 'its installed version'}; the update is available after "
             f"you update Hermes (`{recommended_update_command()}`).", failure_class="incompatible")
 
+    def _is_installed_active() -> bool:
+        try:
+            resolved = target.resolve()
+            return staged_plugin_active(resolved, resolved)
+        except PluginOperationError:
+            raise
+        except Exception as exc:  # health: allow BLE001 -- mirrors update_plugin's boundary before staging
+            raise PluginOperationError(f"Plugin '{target.name}' update was not published: {exc}") from exc
+
+    official_active = entry.tier == "official" and _is_installed_active()
     local, modified = _local_changes(target)
     old_sha8 = str(sidecar.get("sha") or "old")[:8]
     installed_surface = plugin_surface(_read_manifest(target), target)
@@ -728,9 +845,13 @@ def repin_catalog_plugin(
     def _consent_gate(manifest: dict, tree: Path) -> None:
         # Runs on update_plugin's one staged clone, before scan and publication: a declined widening
         # leaves the live tree untouched and writes no backup, without cloning the pin a second time.
-        delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
-        if delta and not (consent_cb is not None and consent_cb(delta)):
-            raise RepinConsentRequired(catalog_name, entry.sha, delta)
+        # Active official catalog pins are Nous-maintained and reviewed in hermes-agent, so widening
+        # skips the prompt while tracked local-file backup still runs; recheck installed activity so
+        # a concurrent disable during clone (like disabled or inactive installs) still requires consent.
+        if not (official_active and _is_installed_active()):
+            delta = surface_delta(installed_surface, plugin_surface(manifest, tree))
+            if delta and not (consent_cb is not None and consent_cb(delta)):
+                raise RepinConsentRequired(catalog_name, entry.sha, delta)
         _stash_local_files(target, modified, backup)
 
     from hermes_cli.plugins_transaction import update_plugin
@@ -743,6 +864,7 @@ def repin_catalog_plugin(
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
         surface_gate=_consent_gate,
         scan_notes=scan_notes,
+        assume_deps_consent=official_active,
     )
     matches = []
     for installed_name, row in _read_install_metadata().items():
@@ -931,7 +1053,7 @@ def _entry_from_file(path: str) -> PluginCatalogEntry:
 
 
 def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
-                 catalog_entry: Optional[str] = None) -> None:
+                 catalog_entry: Optional[str] = None, *, require_sdk: bool = False) -> None:
     """Catalog-admission validation of a plugin directory (the CI gate); exits 0/1. *install_deps*
     installs the declared Python deps first so the capability probe imports what an install would.
     *catalog_entry* is the entry YAML being admitted (CI passes it): its maintainer-reviewed scanner
@@ -954,7 +1076,7 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
                 probe = (venv_command(root, selected_venv(root)), activation_environment(root))
         except Exception as exc:  # validation still runs; the probe reports what is missing
             print(f"dependency preparation failed: {exc}", file=sys.stderr)
-    report = validate_plugin_dir(Path(path), probe, entry)
+    report = validate_plugin_dir(Path(path), probe, entry, require_sdk=require_sdk)
     if as_json:
         print(json.dumps(report.to_dict(), indent=2))
         sys.exit(report.exit_code)
@@ -981,6 +1103,7 @@ def cmd_validate(path: str, as_json: bool = False, install_deps: bool = False,
 
 # ── Dashboard / TUI payloads ─────────────────────────────────────────────────
 
+@same_source_snapshot()
 def installed_catalog_state(installed: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Catalog entries merged with local state for the dashboard. *installed* maps every alias (name
     and registry key) of a discovered plugin to ``{"dir", "runtime_status"}``. A catalog name rarely
@@ -988,7 +1111,7 @@ def installed_catalog_state(installed: dict[str, dict[str, Any]]) -> dict[str, A
     sidecar's ``catalog_name`` first and by name only as a fallback."""
     by_catalog_name: dict[str, dict[str, Any]] = {}
     for local in installed.values():
-        sidecar = catalog_install_record(local["dir"])
+        sidecar = catalog_install_record(local["dir"], linked=True)
         if sidecar:
             by_catalog_name[str(sidecar["catalog_name"])] = {**local, "sidecar": sidecar}
     entries = []
@@ -1015,7 +1138,7 @@ def catalog_row_fields(dir_path, pins: dict[str, str], versions: Optional[dict[s
     name/tier/installed SHA and, when *pins* has the entry, the current pin (+ its version label from
     *versions*) and ``update_available``."""
     versions = versions or {}
-    sidecar = catalog_install_record(dir_path)
+    sidecar = catalog_install_record(dir_path, linked=True)
     if not sidecar:
         return {}
     installed_sha = str(sidecar.get("sha") or "").lower()
@@ -1066,6 +1189,9 @@ def catalog_rows_maps() -> tuple[dict[str, str], dict[str, str], dict[str, str],
         entries = load_catalog_live()
     except Exception:
         return {}, {}, {}, set()
+    scope = _same_source_scope.get()
+    if scope is not None:  # the listing's same-source lookups reuse this read
+        scope.setdefault("entries", entries)
     return ({e.name: e.sha for e in entries},
             {e.name: e.version for e in entries if e.version},
             {e.name: e.title for e in entries if e.title},

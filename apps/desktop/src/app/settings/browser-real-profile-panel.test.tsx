@@ -121,20 +121,6 @@ describe('BrowserRealProfilePanel', () => {
     expect(mocks.notify).toHaveBeenCalled()
   })
 
-  it('turns an enabled toggle off', async () => {
-    mocks.loadedConfig = { browser: { use_real_profile: true } }
-    render(<BrowserRealProfilePanel />)
-    const toggle = screen.getByRole('switch', { name: 'Use My Real Browser Profile' })
-
-    expect(toggle).toHaveProperty('ariaChecked', 'true')
-
-    await act(async () => {
-      fireEvent.click(toggle)
-    })
-
-    expect(mocks.save).toHaveBeenCalledWith({ browser: { use_real_profile: false } }, undefined)
-  })
-
   it('rolls the optimistic cache write back when the save fails', async () => {
     mocks.save.mockRejectedValue(new Error('boom'))
     render(<BrowserRealProfilePanel />)

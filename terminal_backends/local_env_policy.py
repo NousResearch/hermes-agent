@@ -8,12 +8,12 @@ import os
 import re
 import sys
 import threading
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
-from agent.secret_sources.registry import bootstrap_token_names
+from agent.secret_sources.registry import _active_profile_name, _profile_alias_target, bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
 from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
-from hermes_constants import hermes_home_key
+from hermes_constants import get_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -333,6 +333,25 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
         return True
     base = _NUMBERED_SIBLING_RE.sub("", upper)
     return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
+
+
+def _profile_alias_lookup() -> Callable[[str], Optional[str]]:
+    """``name -> <NAME>`` when *name* is the bound profile's ``<NAME>_<PROFILE>`` spelling, which
+    secret-source hydration also applies as ``<NAME>`` (``_profile_alias_target``), else ``None``.
+    That spelling holds ``<NAME>``'s value, so a scrub that judges it by its own name alone leaves
+    the credential in the child under the second name. Upper-folded like every strip-set match;
+    always ``None`` on the default profile. Loops build it once per env."""
+    profile = _active_profile_name(get_hermes_home())
+    if not profile:
+        return lambda name: None
+    return lambda name: _profile_alias_target(name.upper(), profile)
+
+
+def _is_withheld_credential_name(name: str, _registered: frozenset | None = None) -> bool:
+    """*name* is one no model-run child gets by default: a Hermes-internal secret, a Tier-1 name or
+    a blocklisted provider/tool credential. The scrubs apply it to a profile-suffixed name's target."""
+    return (_is_hermes_internal_secret(name) or _is_always_strip(name)
+            or _is_provider_env_blocklisted(name, _registered))
 
 
 # First-party platform credentials (``BUZZ_*``, driving the platform-mandated ``buzz``

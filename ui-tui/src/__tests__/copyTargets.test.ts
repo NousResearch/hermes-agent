@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { turnController } from '../app/turnController.js'
 import { latestCodeBlocks, latestCommands } from '../domain/copyTargets.js'
 
 describe('copy scopes', () => {
@@ -13,6 +14,21 @@ describe('copy scopes', () => {
     expect(blocks).toEqual([
       { label: 'bash', text: '  pip install x' },
       { label: 'py', text: 'print(1)' }
+    ])
+  })
+
+  it('code: skips the automatic diff of a file edit, keeps a diff the assistant wrote', () => {
+    const reply = { role: 'assistant', text: '```bash\nmake\n```' }
+
+    turnController.fullReset()
+    turnController.pushInlineDiffSegment('--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new')
+    const edit = turnController.segmentMessages
+    turnController.fullReset()
+
+    expect(edit).toHaveLength(1)
+    expect(latestCodeBlocks([reply, ...edit])).toEqual([{ label: 'bash', text: 'make' }])
+    expect(latestCodeBlocks([reply, { role: 'assistant', text: '```diff\n-a\n+b\n```' }])).toEqual([
+      { label: 'diff', text: '-a\n+b' }
     ])
   })
 

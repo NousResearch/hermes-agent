@@ -13,7 +13,6 @@ import { resetServerRequestsForTests } from '../app/serverRequestStore.js'
 import { turnController } from '../app/turnController.js'
 import { getTurnState, resetTurnState } from '../app/turnStore.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
-import { latestCodeBlocks } from '../domain/copyTargets.js'
 import { ZERO } from '../domain/usage.js'
 import { estimateTokensRough } from '../lib/text.js'
 import type { Msg } from '../types.js'
@@ -905,22 +904,6 @@ describe('createGatewayEventHandler', () => {
     expect(appended[1]).toMatchObject({ kind: 'diff', text: block })
     expect(appended[3]?.text).toBe('patch applied')
     expect(appended[3]?.text).not.toContain('```diff')
-  })
-
-  it('/copy code skips the automatic edit diff but keeps a diff the assistant wrote', () => {
-    const appended: Msg[] = [{ role: 'assistant', text: 'Run:\n```bash\nmake\n```' }]
-    const onEvent = createGatewayEventHandler(buildCtx(appended))
-    const inline_diff = '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-
-    onEvent({ payload: { context: 'foo.ts', name: 'patch', tool_id: 'tool-1' }, type: 'tool.start' } as any)
-    onEvent({ payload: { inline_diff, summary: 'patched', tool_id: 'tool-1' }, type: 'tool.complete' } as any)
-    onEvent({ payload: { text: 'patch applied' }, type: 'message.complete' } as any)
-
-    expect(appended.some(m => m.kind === 'diff')).toBe(true)
-    expect(latestCodeBlocks(appended)).toEqual([{ label: 'bash', text: 'make' }])
-
-    appended.push({ role: 'assistant', text: '```diff\n-a\n+b\n```' })
-    expect(latestCodeBlocks(appended)).toEqual([{ label: 'diff', text: '-a\n+b' }])
   })
 
   it('keeps verbose result text on inline_diff tool completions', () => {

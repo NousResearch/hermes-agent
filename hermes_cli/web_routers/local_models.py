@@ -143,7 +143,7 @@ def _job(kind: str, target: str, model_id: str | None = None) -> dict[str, Any]:
     job = {
         "job_id": uuid.uuid4().hex[:12], "kind": kind, "target": target,
         "model_id": model_id,       # catalog id for downloads; None otherwise
-        "status": "running",        # running | paused | done | error
+        "status": "running",        # running | paused | cancelled | done | error
         "phase": "starting",        # human-readable step name
         "detail": "", "total_bytes": None, "done_bytes": 0, "started_at": time.time(), "error": None,
     }
@@ -203,6 +203,9 @@ def _job_view(job: dict[str, Any]) -> dict[str, Any]:
     out["can_pause"] = bool(pause is not None and out["status"] == "running"
                             and out["phase"] in _DOWNLOAD_PHASES and not out["pause_requested"])
     out["can_resume"] = out["status"] == "paused" and "resume" in running
+    cancel = running.get("cancel")
+    out["can_cancel"] = bool(cancel is not None and out["status"] in ("running", "paused")
+                             and out["phase"] in _DOWNLOAD_PHASES and not cancel.is_set())
     if out["total_bytes"]:
         out["percent"] = min(100, round(out["done_bytes"] / out["total_bytes"] * 100))
     # A rate and ETA describe a transfer in motion; a parked or settled job
@@ -238,16 +241,19 @@ def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail
     """One worker per job. Pauses retain ownership; terminal outcomes release it."""
     guard = threading.Lock()
     pause = threading.Event()
+    cancel = threading.Event()
 
     def _run():
         status = "done"
         try:
+            if cancel.is_set():  # cancelled while parked: never start another transfer leg
+                raise DownloadPaused("download cancelled")
             body()
             if download_label is not None:
                 _finish(job, f"{download_label} ready")
                 _refresh_runtime("post-download runtime refresh skipped", profile)
         except DownloadPaused:
-            status = "paused"
+            status = "cancelled" if cancel.is_set() else "paused"
         except Exception as exc:
             if fail_msg:
                 logger.warning(fail_msg, exc)
@@ -291,7 +297,7 @@ def _spawn_job(job: dict[str, Any], name: str, body: Callable[[], None], *, fail
         return True
 
     if resumable:
-        _RUNNING[job["job_id"]] = {"resume": start, "pause": pause}
+        _RUNNING[job["job_id"]] = {"resume": start, "pause": pause, "cancel": cancel}
     start(initial=True)
 
 
@@ -909,6 +915,26 @@ async def local_models_download_resume(body: JobIdBody):
         raise HTTPException(status_code=404, detail="unknown download job")
     resume = _RUNNING.get(body.job_id, {}).get("resume")
     return {"ok": True, "resumed": bool(resume and resume())}
+
+
+@router.post("/api/local-models/download/cancel")
+async def local_models_download_cancel(body: JobIdBody):
+    """Stop a download-phase job for good. Partial bytes stay on disk, so a later download of the same
+    model resumes from them instead of starting over."""
+    job = _JOBS.get(body.job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="unknown download job")
+    with _JOBS_LOCK:
+        running = _RUNNING.get(body.job_id, {})
+        cancel = running.get("cancel")
+        if cancel is None or job["status"] not in ("running", "paused") or job["phase"] not in _DOWNLOAD_PHASES:
+            return {"ok": True, "cancelled": False}
+        cancel.set()
+        running["pause"].set()  # interrupts an in-flight transfer between chunks
+        resume = running.get("resume") if job["status"] == "paused" else None
+    if resume is not None:  # a parked job has no thread: wake it once so it settles as cancelled
+        resume()
+    return {"ok": True, "cancelled": True}
 
 
 @router.delete("/api/local-models/models/{model_id}")

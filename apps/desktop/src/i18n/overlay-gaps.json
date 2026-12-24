@@ -1565,6 +1565,8 @@
   "settings.localModels.deleteFailed": ["ar","ru"],
   "settings.localModels.deleted": ["ar","ru"],
   "settings.localModels.downloadAction": ["ar","ru"],
+  "settings.localModels.downloadCancelAction": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
+  "settings.localModels.downloadCancelFailed": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.localModels.downloadDoneToast": ["ar","ru"],
   "settings.localModels.downloadEta": ["ar","de","es","fr","ru"],
   "settings.localModels.downloadEtaHours": ["ar","de","es","fr","ja","ru","zh","zh-hant"],

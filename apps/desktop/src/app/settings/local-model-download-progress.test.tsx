@@ -6,6 +6,7 @@ import type * as Notifications from '@/store/notifications'
 import type { LocalRuntimeJob } from '@/types/hermes'
 
 vi.mock('@/hermes', () => ({
+  cancelLocalDownload: vi.fn(),
   pauseLocalDownload: vi.fn(),
   resumeLocalDownload: vi.fn()
 }))
@@ -19,7 +20,7 @@ vi.mock('@/store/local-runtime-jobs', (): object => ({
   watchLocalRuntimeJobs: vi.fn()
 }))
 
-import { pauseLocalDownload, resumeLocalDownload } from '@/hermes'
+import { cancelLocalDownload, pauseLocalDownload, resumeLocalDownload } from '@/hermes'
 
 import {
   downloadStatusText,
@@ -57,12 +58,53 @@ function renderActions(current: LocalRuntimeJob) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(cancelLocalDownload).mockResolvedValue({ ok: true, cancelled: true })
   vi.mocked(pauseLocalDownload).mockResolvedValue({ ok: true, paused: true })
   vi.mocked(resumeLocalDownload).mockResolvedValue({ ok: true, resumed: true })
 })
 
 afterEach(() => {
   cleanup()
+})
+
+describe('LocalModelDownloadActions cancel', () => {
+  it('shows Cancel only when the backend says can_cancel, never guessing from status', () => {
+    renderActions(job({ status: 'running' }))
+
+    expect(screen.queryByRole('button', { name: /cancel/i })).toBeNull()
+  })
+
+  it('a running download with can_cancel offers Cancel next to Pause and sends the job id', async () => {
+    const { watchLocalRuntimeJobs } = await import('@/store/local-runtime-jobs')
+
+    renderActions(job({ can_cancel: true, can_pause: true }))
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+
+    await waitFor(() => {
+      expect(cancelLocalDownload).toHaveBeenCalledWith('j1', undefined)
+    })
+    expect(watchLocalRuntimeJobs).toHaveBeenCalled()
+  })
+
+  it('a paused download offers Cancel alongside Resume', () => {
+    renderActions(job({ can_cancel: true, can_resume: true, status: 'paused' }))
+
+    expect(screen.getByRole('button', { name: /resume/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /cancel/i })).toBeTruthy()
+  })
+
+  it('a rejected cancel reaches the error path with the cancel-specific message', async () => {
+    const { notifyError } = await import('@/store/notifications')
+
+    vi.mocked(cancelLocalDownload).mockRejectedValue(new Error('unknown download job'))
+
+    renderActions(job({ can_cancel: true }))
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+
+    await waitFor(() => {
+      expect(notifyError).toHaveBeenCalledWith(expect.any(Error), expect.stringMatching(/cancel/i))
+    })
+  })
 })
 
 describe('LocalModelDownloadActions', () => {

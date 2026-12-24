@@ -15,8 +15,9 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-/** A gateway holding `servers`; `result` is a page that loaded before anything else wrote to it. */
-async function openPage(servers: McpServers) {
+/** A gateway holding `servers`; `result` is a page that loaded before anything else wrote to it. `refusal` is what
+ *  its single-server routes answer instead of saving. */
+async function openPage(servers: McpServers, refusal?: string) {
   const disk = { servers }
 
   const api = vi.fn(async ({ path, method, body }) => {
@@ -24,6 +25,10 @@ async function openPage(servers: McpServers) {
 
     if (path === '/api/config') {
       return { mcp_servers: structuredClone(disk.servers) }
+    }
+
+    if (refusal && name) {
+      throw new Error(`Error invoking remote method 'hermes:api': Error: ${refusal}`)
     }
 
     if (method === 'DELETE') {
@@ -96,4 +101,32 @@ it.each<[string, (page: Page) => Promise<unknown>, McpServers]>([
   await save(result)
 
   expect(disk.servers).toEqual({ ...expected, newer: { command: 'new' } })
+})
+
+it.each<[string, (page: Page) => Promise<unknown>, McpServers]>([
+  ['Remove', page => act(() => page.current.removeServer('org/mine')), {}],
+  [
+    'the switch',
+    page => act(() => page.current.setServerEnabled('org/mine', false)),
+    { 'org/mine': { command: 'a', enabled: false } }
+  ],
+  [
+    'the tool filter',
+    page => act(() => page.current.setServerTools('org/mine', ['x'], ['x', 'y'])),
+    { 'org/mine': { command: 'a', tools: { exclude: ['x'] } } }
+  ]
+])('%s works on a gateway whose routes cannot take a slash name, and only there', async (_label, save, expected) => {
+  for (const [refusal, saved] of [
+    ['405: {"detail":"Method Not Allowed"}', expected],
+    ['409: {"detail":"managed install"}', { 'org/mine': { command: 'a' } }]
+  ] as const) {
+    const { disk, result } = await openPage({ 'org/mine': { command: 'a' } }, refusal)
+    disk.servers.newer = { command: 'new' }
+
+    await save(result)
+
+    expect(disk.servers).toEqual({ ...saved, newer: { command: 'new' } })
+    cleanup()
+    queryClient.clear()
+  }
 })

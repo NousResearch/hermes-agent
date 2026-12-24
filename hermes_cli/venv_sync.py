@@ -794,15 +794,19 @@ def _prepare_borrowed_launch(root: Path, owner: Path, *, current: bool) -> Path 
     ``HERMES_HOME``, a per-task home -- still gets an environment of its own, synced exactly
     as a process spawned under a live update syncs. The rest is the checkout's, and so the
     owner's: launchers, product builds, post-update maintenance, the install stamp and the
-    owner's own update markers. None of it is armed, run or published from here, so a
-    borrowing launch cannot rebind the shared launchers, rebuild products another root is
-    serving, or race the owner's tail under a lock that lives in a different home.
+    owner's own update markers. None of it is run or published from here, so a borrowing
+    launch cannot rebind the shared launchers or rebuild products another root is serving.
+    One marker can still be armed: when the borrower's ``installs`` resolves onto the
+    owner's, its sync commits the owner's dependency state too, so it arms the completion
+    tail the owner's next launch owes instead of leaving that root looking current with the
+    tail lost. A borrower with state of its own races no owner tail and arms nothing.
     """
     import os
     import sys
     import pm
     from hermes_cli._launchers import resolve_store_python
     from hermes_cli.update_lock import UpdateLock
+    from pm.environments import install_key, install_state_dir
 
     if not current:
         # This root's sync spends the same retry budget as the owner's: unrecorded, a sync that
@@ -818,7 +822,15 @@ def _prepare_borrowed_launch(root: Path, owner: Path, *, current: bool) -> Path 
         if not lock.acquire():
             raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
         try:
-            _sync_source_dependencies(root, arm=False, borrowed_from=owner)
+            # An ``installs`` symlink makes this sync the owner's too: the state it commits is
+            # the state the owner reads, so the owner's next launch would see a current
+            # environment and never run the tail still owed for this tree (#147546). Arm the
+            # tail here -- only this borrower may have made the owner current -- but not when
+            # the tree already matches the completed stamp, where the owner owes nothing.
+            shared = (install_state_dir(root).resolve()
+                      == (owner / "installs" / install_key(root)).resolve())
+            _sync_source_dependencies(
+                root, arm=shared and not _tree_matches_completed_stamp(root), borrowed_from=owner)
         except Exception:  # not BaseException: a user's Ctrl+C does not spend the budget
             record_failed_sync(root)
             raise

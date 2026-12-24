@@ -421,4 +421,53 @@ describe('inbox store', () => {
       vi.useRealTimers()
     }
   })
+
+  it('keys untagged removed rows under the active remote primary connection instead of local', async () => {
+    vi.useFakeTimers()
+    const sessionsAtom = $sessions as WritableAtom<Array<{ id: string; profile?: string; source?: string }>>
+    const connAtom = activeConnectionId as WritableAtom<null | string>
+    connAtom.set('homelab')
+    $changeEventsAvailable.set(true)
+    sessionsAtom.set([{ id: 'remote-untagged', profile: 'default', source: 'desktop' }])
+    serveList([])
+    const stop = watchInbox({ announce: false })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+
+      sessionsAtom.set([])
+      notifySessionsChanged(
+        {
+          broadcast_id: 'remote-del',
+          changes: [{ deleted_ids: ['remote-untagged'], profile: 'default', seq: 1, session_ids: [] }],
+          profiles: ['default']
+        },
+        { connectionId: 'homelab', replayEpoch: 'ep-homelab' }
+      )
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+
+      // Switch to local: a same-ID notice on local must NOT be suppressed by homelab's dropped row.
+      serveList([])
+      connAtom.set('local')
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+      serveList([])
+      notifySessionsChanged(
+        {
+          broadcast_id: 'local-same-id',
+          changes: [{ deleted_ids: [], profile: 'default', seq: 2, session_ids: ['remote-untagged'] }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-local' }
+      )
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      sessionsAtom.set([])
+      connAtom.set('local')
+      vi.useRealTimers()
+    }
+  })
 })

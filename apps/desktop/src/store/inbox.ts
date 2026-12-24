@@ -523,7 +523,7 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
         }
 
         const owner: NonCronSessionOwner = {
-          connectionId: row.connection_id,
+          connectionId: row.connection_id?.trim() || currentScope().connectionId,
           profile: row.profile
         }
 

@@ -1,6 +1,6 @@
 name: unorouter
 repo: https://github.com/unorouter/hermes-provider-unorouter
-sha: "fba330c354ce72257a6fcd43dc54db2eef707fd5"
+sha: "404f91099a09d180b6781bff17f4ba1fc1b03c89"
 subdir: unorouter
 title: UnoRouter
 description: >-
@@ -19,7 +19,7 @@ tier: community
 category: models
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/unorouter/hermes-provider-unorouter#readme
-version: "0.1.0"
+version: "0.1.1"
 capabilities:
   provides_tools: []
   provides_hooks: []

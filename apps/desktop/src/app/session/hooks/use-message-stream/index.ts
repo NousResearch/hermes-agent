@@ -38,13 +38,7 @@ import { anySttLeaseActive } from '@/lib/stt-lease'
 import { isTodoToolName, nextTodosFromToolEvent, parseTodoRevision } from '@/lib/todos'
 import { anyTtsLeaseActive } from '@/lib/tts-lease'
 import { turnDoneNotificationBody } from '@/lib/turn-done-notification-body'
-import {
-  changeNoticeOwnerKey,
-  normalizeChangeConnectionId,
-  normalizeChangeProfile
-} from '@/store/change-notice-keys'
 import type { ScopedServerRequest } from '@/store/gateway'
-import { $changeEventsAvailable, type MergedOwnerSessionsDelta } from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import {
   DISK_FULL_NOTIFICATION_TTL_MS,
@@ -53,9 +47,7 @@ import {
   notifyError
 } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
-import { refreshProjectTree } from '@/store/projects'
-import { $connection, $cronSessions, $messagingSessions, $sessions, sessionMatchesStoredId } from '@/store/session'
-import { applySessionsChangeDelta } from '@/store/session-delta-patch'
+import { $connection } from '@/store/session'
 import { runtimeSessionOwner } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { registerStreamDeltaFlush } from '@/store/stream-delta-flush'
@@ -463,86 +455,28 @@ export function useMessageStream({
   // Coalesce completions into one trailing refresh per burst — a ~300ms title
   // lag is invisible; the redundant aggregator scans are not.
   const sessionsRefreshTimerRef = useRef<null | number>(null)
-  const pendingFullSessionsRefreshRef = useRef(false)
-  const pendingDeltaSessionsRef = useRef<Map<string, MergedOwnerSessionsDelta>>(new Map())
 
-  const scheduleSessionsRefresh = useCallback(
-    (target?: { connectionId: null | string; profile: null | string; storedSessionId: string }) => {
-      const storedId = target?.storedSessionId?.trim() || ''
-      const alreadyListed =
-        Boolean(storedId) &&
-        $changeEventsAvailable.get() &&
-        [$sessions.get(), $messagingSessions.get(), $cronSessions.get()].some(rows =>
-          rows.some(row => sessionMatchesStoredId(row, storedId))
-        )
+  const scheduleSessionsRefresh = useCallback(() => {
+    if (sessionsRefreshTimerRef.current !== null) {
+      return
+    }
 
-      if (!alreadyListed) {
-        pendingFullSessionsRefreshRef.current = true
-      } else if (!pendingFullSessionsRefreshRef.current && target) {
-        const connectionId = normalizeChangeConnectionId(target.connectionId)
-        const profile = normalizeChangeProfile(target.profile ?? $activeGatewayProfile.get())
-        const key = changeNoticeOwnerKey(connectionId, profile)
-        let entry = pendingDeltaSessionsRef.current.get(key)
+    const run = () => {
+      sessionsRefreshTimerRef.current = null
+      void refreshSessions().catch(() => undefined)
+      // Sync freshly-titled rows to other windows (e.g. main, when the turn
+      // ran in the pop-out).
+      broadcastSessionsChanged()
+    }
 
-        if (!entry) {
-          entry = {
-            connectionId,
-            deletedIds: new Set(),
-            fullRefresh: false,
-            profile,
-            sessionIds: new Set(),
-            treeChanged: false
-          }
-          pendingDeltaSessionsRef.current.set(key, entry)
-        }
+    if (typeof window === 'undefined') {
+      run()
 
-        entry.sessionIds.add(storedId)
-      }
+      return
+    }
 
-      if (sessionsRefreshTimerRef.current !== null) {
-        return
-      }
-
-      const run = () => {
-        sessionsRefreshTimerRef.current = null
-        const needFull = pendingFullSessionsRefreshRef.current
-        const entries = [...pendingDeltaSessionsRef.current.values()]
-        pendingFullSessionsRefreshRef.current = false
-        pendingDeltaSessionsRef.current.clear()
-
-        if (needFull || entries.length === 0) {
-          void refreshSessions().catch(() => undefined)
-        } else {
-          void applySessionsChangeDelta(entries, $connection.get()?.connectionId ?? null)
-            .then(result => {
-              if (result.fallbackToFullRefresh) {
-                void refreshSessions().catch(() => undefined)
-              }
-
-              if (result.needsProjectTreeRefresh) {
-                void refreshProjectTree()
-              }
-            })
-            .catch(() => {
-              void refreshSessions().catch(() => undefined)
-            })
-        }
-
-        // Sync freshly-titled rows to other windows (e.g. main, when the turn
-        // ran in the pop-out).
-        broadcastSessionsChanged()
-      }
-
-      if (typeof window === 'undefined') {
-        run()
-
-        return
-      }
-
-      sessionsRefreshTimerRef.current = window.setTimeout(run, 300)
-    },
-    [refreshSessions]
-  )
+    sessionsRefreshTimerRef.current = window.setTimeout(run, 300)
+  }, [refreshSessions])
 
   useEffect(
     () => () => {
@@ -1420,15 +1354,7 @@ export function useMessageStream({
 
       const { connectionId: ownerBackendConnectionId, profile: ownerBackendProfile } = settledTurnBackend(sessionId)
 
-      scheduleSessionsRefresh(
-        completedState.storedSessionId && !compactedTurnRef.current.has(sessionId)
-          ? {
-              connectionId: ownerBackendConnectionId,
-              profile: ownerBackendProfile,
-              storedSessionId: completedState.storedSessionId
-            }
-          : undefined
-      )
+      scheduleSessionsRefresh()
 
       if (completedState.storedSessionId) {
         broadcastTranscriptChanged({

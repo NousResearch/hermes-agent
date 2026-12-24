@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
 import type { SessionInfo } from '@/hermes'
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { $projectTree } from '@/store/projects'
 import {
   $sessionProfilesUsage,
@@ -24,7 +25,7 @@ vi.mock('@/hermes', async importOriginal => {
     getSession: (...args: [string, object?]) => getSessionMock(...args)
   }
 })
-import { applySessionsChangeDelta, clearHiddenSubagentDeltaCache } from './session-delta-patch'
+import { applySessionsChangeDelta } from './session-delta-patch'
 
 function makeSession(overrides: Partial<SessionInfo> & { id: string }): SessionInfo {
   return {
@@ -51,7 +52,6 @@ describe('applySessionsChangeDelta subagent delegation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getSessionMock.mockReset()
-    clearHiddenSubagentDeltaCache()
     setSessions([])
     setMessagingSessions([])
     setCronSessions([])
@@ -194,147 +194,54 @@ describe('applySessionsChangeDelta subagent delegation', () => {
     expect($sessions.get().map(r => r.id)).toEqual(['sub-on', 'stale-sub'])
   })
 
-  it('skips repeat getSession fetches for recently observed hidden internal subagents until cleared or deleted', async () => {
-    getSessionMock.mockResolvedValueOnce({
-      ...makeSession({
-        id: 'sub-burst-1',
-        is_internal_child: true,
-        last_active: 3000,
-        parent_session_id: 'p1',
-        source: 'subagent'
-      }),
-      show_subagents: false
-    })
-    const batch = [
-      {
-        connectionId: null,
-        deletedIds: new Set<string>(),
-        fullRefresh: false,
-        profile: 'default',
-        sessionIds: new Set(['sub-burst-1']),
-        treeChanged: false
-      }
-    ]
-
-    await applySessionsChangeDelta(batch, 'local')
-    expect(getSessionMock).toHaveBeenCalledTimes(1)
-
-    // Repeat delta for the same hidden subagent within TTL must not re-fetch GET /api/sessions/:id.
-    const second = await applySessionsChangeDelta(batch, 'local')
-    expect(getSessionMock).toHaveBeenCalledTimes(1)
-    expect(second.fallbackToFullRefresh).toBe(false)
-
-    // Deletion or explicit cache clear evicts the entry.
-    await applySessionsChangeDelta(
-      [{ ...batch[0], deletedIds: new Set(['sub-burst-1']), sessionIds: new Set() }],
-      'local'
-    )
-    getSessionMock.mockResolvedValueOnce({
-      ...makeSession({ id: 'sub-burst-1', is_internal_child: true, parent_session_id: 'p1', source: 'subagent' }),
-      show_subagents: false
-    })
-    await applySessionsChangeDelta(batch, 'local')
-    expect(getSessionMock).toHaveBeenCalledTimes(2)
-  })
-
-  it('updates $sessionProfilesUsage when a primary-connection delta changes root session tokens or cost', async () => {
-    setSessions([
-      makeSession({
-        actual_cost_usd: 0.25,
-        connection_id: 'local',
-        id: 'billed-1',
-        input_tokens: 100,
-        message_count: 2,
-        output_tokens: 50,
-        profile: 'default'
-      })
-    ])
-    setSessionProfilesUsage({ default: { cost_usd: 1.0, sessions: 5, tokens: 1000 } })
-    getSessionMock.mockResolvedValueOnce(
-      makeSession({
-        actual_cost_usd: 0.75,
-        connection_id: 'local',
-        id: 'billed-1',
-        input_tokens: 300,
-        message_count: 4,
-        output_tokens: 150,
-        profile: 'default'
-      })
-    )
-
-    await applySessionsChangeDelta(
+  it('keeps profile totals from a newer sidebar refresh when a delta arrives late', async () => {
+    const row = makeSession({ actual_cost_usd: 0, id: 'late', input_tokens: 100 })
+    setSessions([row])
+    getSessionMock.mockResolvedValueOnce(row)
+    const pending = applySessionsChangeDelta(
       [
         {
           connectionId: 'local',
-          deletedIds: new Set(),
+          deletedIds: new Set<string>(),
           fullRefresh: false,
           profile: 'default',
-          sessionIds: new Set(['billed-1']),
+          sessionIds: new Set([row.id]),
           treeChanged: false
         }
       ],
       'local'
     )
-
-    expect($sessionProfilesUsage.get().default).toEqual({ cost_usd: 1.5, sessions: 5, tokens: 1300 })
+    setSessions([{ ...row, actual_cost_usd: 0.5, input_tokens: 300 }])
+    setSessionProfilesUsage({ default: { cost_usd: 1, sessions: 1, tokens: 1000 } })
+    recordDeltaRefreshCommit({
+      connectionId: null,
+      kind: 'owner',
+      profile: 'default',
+      startedAt: nextDeltaFenceTick(),
+      target: 'recents'
+    })
+    await pending
+    expect($sessions.get()[0]?.input_tokens).toBe(300)
+    expect($sessionProfilesUsage.get().default).toEqual({ cost_usd: 1, sessions: 1, tokens: 1000 })
   })
 
-  it('invalidates cached projects.tree coalescer entries when a deletion arrives without bumping projectsChangeTick', async () => {
-    const { coalescedProjectsRpc, invalidateProjectsRpcCoalesce, projectsRpcOwnerKey } = await import(
-      '@/store/project-rpc-coalesce'
-    )
-    const gw = {}
-    invalidateProjectsRpcCoalesce()
-    let calls = 0
-    const run = async () => ({ call: ++calls })
-    const owner = projectsRpcOwnerKey('local', 'default')
-    const allOwner = projectsRpcOwnerKey('local', 'all')
-
-    await coalescedProjectsRpc(owner, 'projects.tree', { profile: 'default' }, run, 0, gw)
-    await coalescedProjectsRpc(allOwner, 'projects.tree', { profile: 'all' }, run, 0, gw)
-    expect(calls).toBe(2)
-
-    await applySessionsChangeDelta(
-      [
-        {
-          connectionId: 'local',
-          deletedIds: new Set(['deleted-chat']),
-          fullRefresh: false,
-          profile: 'default',
-          sessionIds: new Set(),
-          treeChanged: true
-        }
-      ],
-      'local'
-    )
-
-    expect(await coalescedProjectsRpc(owner, 'projects.tree', { profile: 'default' }, run, 1_500, gw)).toEqual({
-      call: 3
-    })
-    expect(await coalescedProjectsRpc(allOwner, 'projects.tree', { profile: 'all' }, run, 1_500, gw)).toEqual({
-      call: 4
-    })
-  })
-
-  it('re-fetches a cached hidden subagent when treeChanged is true (e.g. filed into a project)', async () => {
-    getSessionMock.mockResolvedValueOnce({
-      ...makeSession({ id: 'sub-filed-1', is_internal_child: true, parent_session_id: 'p1', source: 'subagent' }),
-      show_subagents: false
-    })
-    await applySessionsChangeDelta(
-      [{ connectionId: 'local', deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['sub-filed-1']), treeChanged: false }],
-      'local'
-    )
-    expect(getSessionMock).toHaveBeenCalledTimes(1)
-
-    getSessionMock.mockResolvedValueOnce({
-      ...makeSession({ id: 'sub-filed-1', is_internal_child: true, parent_session_id: 'p1', project_id: 'proj-1', source: 'subagent' }),
-      show_subagents: false
-    })
-    await applySessionsChangeDelta(
-      [{ connectionId: 'local', deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['sub-filed-1']), treeChanged: true }],
-      'local'
-    )
-    expect(getSessionMock).toHaveBeenCalledTimes(2)
+  it('does not count an already-counted hidden root again on repeated delta notifications', async () => {
+    const row = { ...makeSession({ actual_cost_usd: 0.25, id: 'bot', input_tokens: 100 }), hidden: true }
+    setSessionProfilesUsage({ default: { cost_usd: 1, sessions: 1, tokens: 1000 } })
+    getSessionMock.mockResolvedValue(row)
+    const entries = [
+      {
+        connectionId: 'local',
+        deletedIds: new Set<string>(),
+        fullRefresh: false,
+        profile: 'default',
+        sessionIds: new Set([row.id]),
+        treeChanged: false
+      }
+    ]
+    await applySessionsChangeDelta(entries, 'local')
+    await applySessionsChangeDelta(entries, 'local')
+    expect($sessions.get()).toEqual([])
+    expect($sessionProfilesUsage.get().default).toEqual({ cost_usd: 1, sessions: 1, tokens: 1000 })
   })
 })

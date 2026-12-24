@@ -6,9 +6,7 @@ import { isTargetSessionBusy } from '@/app/session/hooks/use-prompt-actions/util
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
-import { $changeEventsAvailable } from '@/store/live-sync'
-import { setCurrentModel, setCurrentProvider, setSessions } from '@/store/session'
-import * as sessionDeltaPatch from '@/store/session-delta-patch'
+import { setCurrentModel, setCurrentProvider } from '@/store/session'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 import { PRE_TURN_LIVE_SETTLE_GRACE_MS } from './utils'
@@ -351,35 +349,5 @@ describe('message.complete sidebar refresh coalescing', () => {
     })
 
     expect(refreshSessions).toHaveBeenCalledTimes(1)
-  })
-
-  it('patches only the completed listed session when change_events is available instead of reloading the full sidebar', async () => {
-    const prevAvail = $changeEventsAvailable.get()
-    $changeEventsAvailable.set(true)
-    setSessions([{ id: ACTIVE_SID, message_count: 2, profile: ACTIVE_PROFILE, source: 'desktop', started_at: 1 } as never])
-    const deltaSpy = vi.spyOn(sessionDeltaPatch, 'applySessionsChangeDelta').mockResolvedValue({
-      fallbackToFullRefresh: false,
-      needsProjectTreeRefresh: false,
-      stalePortalProjects: [],
-      touchedArchived: false
-    })
-
-    try {
-      mountStream()
-      sessionStates!.set(ACTIVE_SID, { ...createClientSessionState(), storedSessionId: ACTIVE_SID })
-      vi.useFakeTimers()
-
-      act(() => stream.handleEvent({ payload: { text: 'done' }, session_id: ACTIVE_SID, type: 'message.complete' }))
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(400)
-      })
-
-      expect(deltaSpy).toHaveBeenCalledTimes(1)
-      expect([...deltaSpy.mock.calls[0][0][0].sessionIds]).toEqual([ACTIVE_SID])
-      expect(refreshSessions).not.toHaveBeenCalled()
-    } finally {
-      $changeEventsAvailable.set(prevAvail)
-      setSessions([])
-    }
   })
 })

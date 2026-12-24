@@ -49,7 +49,6 @@ import {
   setSessionsLoading,
   stampMessagingRowsWithListServer
 } from '@/store/session'
-import { clearHiddenSubagentDeltaCache } from '@/store/session-delta-patch'
 import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
@@ -584,8 +583,6 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
       if (!shouldPublish() || sidebarFetchProfile(profileScopeRef.current) !== sessionProfile) {
         return
       }
-
-      clearHiddenSubagentDeltaCache()
 
       // Paint the last page for this exact (machine, profile) before the RPC
       // leaves: a cold launch or a context switch shows populated rows while

@@ -183,6 +183,28 @@ function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.Proces
   return Array.isArray(binary) ? git.env(simpleGitHostEnv(process.env, gitBin || 'git')) : git
 }
 
+async function reviewCwd(repoPath, purpose, gitBin) {
+  requireGit(gitBin)
+  const cwd = resolveRequestedPathForIpc(repoPath, { purpose })
+  let root
+
+  try {
+    root = await gitFor(cwd, gitBin).revparse(['--show-toplevel'])
+  } catch {
+    // Preserve existing off-repo behavior. Only cwd values already inside a
+    // repository are normalized to its top level.
+    return cwd
+  }
+
+  if (typeof root !== 'string') {
+    throw new TypeError('git rev-parse --show-toplevel returned a non-string result')
+  }
+
+  const trimmed = root.trim()
+
+  return trimmed ? path.resolve(trimmed) : cwd
+}
+
 // simple-git reports renames as `old => new` (and `dir/{old => new}/f`); resolve
 // to the NEW path so the row addresses the real file for diff/stage.
 function resolveRenamePath(raw) {
@@ -363,7 +385,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
   let cwd
 
   try {
-    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review list' })
+    cwd = await reviewCwd(repoPath, 'Review list', gitBin)
   } catch {
     return { files: [], base: null }
   }
@@ -466,7 +488,7 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   let cwd
 
   try {
-    cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review diff' })
+    cwd = await reviewCwd(repoPath, 'Review diff', gitBin)
   } catch {
     return ''
   }
@@ -562,7 +584,7 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
 }
 
 async function reviewStage(repoPath, filePath, gitBin) {
-  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review stage' })
+  const cwd = await reviewCwd(repoPath, 'Review stage', gitBin)
 
   await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', filePath] : ['add', '-A'])
 
@@ -570,7 +592,7 @@ async function reviewStage(repoPath, filePath, gitBin) {
 }
 
 async function reviewUnstage(repoPath, filePath, gitBin) {
-  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review unstage' })
+  const cwd = await reviewCwd(repoPath, 'Review unstage', gitBin)
 
   await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD'])
 
@@ -580,15 +602,15 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
 // Discard changes back to the committed state. Destructive — the renderer
 // confirms first. Restores tracked files and removes untracked ones.
 async function reviewRevert(repoPath, filePath, gitBin) {
-  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
+  const cwd = await reviewCwd(repoPath, 'Review revert', gitBin)
   const git = gitFor(cwd, requireGit(gitBin))
 
   if (filePath) {
-    await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
-    await git.raw(['clean', '-fd', '--', filePath]).catch(() => undefined)
+    await git.raw(['checkout', 'HEAD', '--', filePath])
+    await git.raw(['clean', '-fd', '--', filePath])
   } else {
-    await git.raw(['checkout', 'HEAD', '--', '.']).catch(() => undefined)
-    await git.raw(['clean', '-fd']).catch(() => undefined)
+    await git.raw(['checkout', 'HEAD', '--', '.'])
+    await git.raw(['clean', '-fd'])
   }
 
   return { ok: true }

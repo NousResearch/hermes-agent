@@ -80,6 +80,54 @@ def test_a_wedged_check_fn_drops_only_its_tool_and_is_not_restarted():
     assert wait_until(lambda: not registry_module._check_fn_inflight, timeout=5.0)
 
 
+def test_profile_refresh_does_not_reuse_an_inflight_verdict(monkeypatch):
+    configured = ContextVar("probe_configured", default=False)
+    entered, release, waiting, old_finished = (threading.Event() for _ in range(4))
+    results = {}
+
+    def check():
+        if configured.get():
+            assert old_finished.is_set(), "the previous probe must settle before another starts"
+            return True
+        entered.set()
+        assert release.wait(5)
+        old_finished.set()
+        return False
+
+    wait_for_probe = registry_module._wait_for_check_fn_probe
+
+    def observe_wait(probe, key, deadline):
+        if configured.get():
+            waiting.set()
+        wait_for_probe(probe, key, deadline)
+
+    monkeypatch.setattr(registry_module, "_wait_for_check_fn_probe", observe_wait)
+    monkeypatch.setattr(registry_module, "_CHECK_FN_PROBE_TIMEOUT_SECONDS", 10.0)
+    reg = ToolRegistry()
+    _register(reg, "refreshed", check)
+
+    def build(label, available):
+        configured.set(available)
+        results[label] = [d["function"]["name"] for d in reg.get_definitions({"refreshed"}, quiet=True)]
+
+    old = threading.Thread(target=build, args=("old", False), daemon=True)
+    fresh = threading.Thread(target=build, args=("fresh", True), daemon=True)
+    old.start()
+    try:
+        assert entered.wait(5)
+        invalidate_check_fn_cache(current_profile_only=True)
+        fresh.start()
+        assert waiting.wait(5)
+    finally:
+        release.set()
+        old.join(5)
+        if fresh.ident is not None:
+            fresh.join(5)
+
+    assert results == {"old": [], "fresh": ["refreshed"]}
+    assert registry_module.get_cached_check_fn_result(check) is True
+
+
 def test_a_probe_thread_that_cannot_start_does_not_park_the_check(monkeypatch):
     class _NoThreads:
         def __init__(self, *a, **kw):

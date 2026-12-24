@@ -62,7 +62,7 @@ _last_resolved_tool_names: list[str] = []
 # non-quiet path prints). Hot callers (gateway runner, AIAgent.__init__) hit it
 # every turn; a miss costs ~7 ms of registry walk + check_fn probing. The key
 # includes registry._generation (bumped on register/deregister/alias) and the
-# check_fn cache epoch (bumped by invalidate_check_fn_cache). An entry expires with
+# profile's check_fn cache epoch. An entry expires with
 # the earliest check_fn verdict it was filtered on (registry.check_fn_verdict_window):
 # a hit never re-runs the checks, so without that expiry an MCP server that dropped
 # and reconnected without re-registering would stay hidden for the life of the process.
@@ -169,7 +169,7 @@ def _tool_defs_cache_key(
         registry.current_scope_key(), frozenset(enabled_toolsets) if enabled_toolsets is not None else None,
         frozenset(disabled_toolsets) if disabled_toolsets else None, registry._generation, cfg_fp,
         bool(os.environ.get("HERMES_KANBAN_TASK")), bool(skip_tool_search_assembly),
-        _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(),
+        _is_delegated_child_context(), _is_dispatcher_owned_worker(), profile_scope, check_fn_cache_epoch(profile_scope),
         hosted_scope() is not None,
     )
 

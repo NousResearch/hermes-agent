@@ -80,11 +80,21 @@ class AdmissionSource:
 
 
 def effective_source_mode(capture: AdmissionSource | None) -> SourceMode:
-    """The mode a consumer may ACT on: the record's proved ``source_mode`` only when its full
-    identity is proven, ``UNKNOWN`` otherwise (fail closed). True source evidence stays preserved
-    on the record regardless — this is the policy-safe view: unknown/legacy wherever scope or
-    identity is incomplete or mismatched."""
-    if capture is None or not capture.identity_proven:
+    """The mode a consumer may ACT on: the record's proved ``source_mode`` only when the record
+    is a genuine ``AdmissionSource`` at the supported seam version, its mode is a trusted
+    ``SourceMode`` member and its full identity is proven; ``UNKNOWN`` otherwise (fail closed).
+    An unsupported version enables NO voice/text policy even before finalization — it is denied
+    here as well as at the final event. True source evidence stays preserved on the record
+    regardless (raw provenance such as ``ledger_seq`` is untouched) — this is the policy-safe
+    view: unknown/legacy wherever version, type, mode or identity is invalid, incomplete or
+    mismatched."""
+    if not isinstance(capture, AdmissionSource):
+        return SourceMode.UNKNOWN
+    if capture.version != ADMISSION_SOURCE_VERSION:
+        return SourceMode.UNKNOWN
+    if not isinstance(capture.source_mode, SourceMode):
+        return SourceMode.UNKNOWN
+    if not capture.identity_proven:
         return SourceMode.UNKNOWN
     return capture.source_mode
 

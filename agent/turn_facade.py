@@ -42,6 +42,13 @@ def _close_turn(agent: Any, lease: Any, *, admitted: bool) -> None:
     """Clear the turn's activity labels and clock, then release its lease, on every exit (including interrupted
     early returns that skip finalize_turn). The durable clear is by session id: it runs only for an admitted turn,
     and while the lease still keeps a successor from stamping the same row."""
+    # All-exit cleanup: the projected trusted admission capture never outlives the
+    # turn it was bound to. ``finalize_turn`` consumes its own copy during the loop; this
+    # covers EVERY other exit (preflight-timeout early return, interrupt exit, exception), so
+    # a later unbound or reused finalization on this agent can never re-emit a previous
+    # admission's record. The next execution re-arms through ``arm_surface_turn``
+    # unconditionally, so a retry rebinds the same durable record when the authority rebinds.
+    agent._admission_source = None
     try:
         if lease is not None:
             lease.stop_refresher()

@@ -1172,6 +1172,10 @@ def _shell_segment_tokens(segment: str, start: int) -> list[str] | None:
 
 
 def _iter_top_level_shell_segments(command: str):
+    yield from _parser_budget.reuse_walk(_walk_top_level_shell_segments, command)
+
+
+def _walk_top_level_shell_segments(command: str):
     """Yield top-level command segments in one left-to-right pass."""
     start = 0
     for kind, i, j, quote in _scan_shell(command, comments=True):
@@ -1464,6 +1468,10 @@ def _deobfuscate_shell_word(word: str) -> str:
 
 
 def _iter_shell_command_starts(command: str):
+    yield from _parser_budget.reuse_walk(_walk_shell_command_starts, command)
+
+
+def _walk_shell_command_starts(command: str):
     starts = [0]
 
     def scan(start: int, end: int) -> None:
@@ -1566,6 +1574,10 @@ def _iter_shell_command_word_spans(command: str):
 
 
 def _shell_command_segment(command: str, start: int) -> str:
+    return _parser_budget.reuse_value(_bounded_segment, command, start)
+
+
+def _bounded_segment(command: str, start: int) -> str:
     """Bound a candidate to its command, preserving quoted argument bytes. The ``&``/``|`` of a ``2>&1``,
     ``<&3``, ``>|`` or ``&>`` redirection is part of the command, not a separator."""
     end = len(command)

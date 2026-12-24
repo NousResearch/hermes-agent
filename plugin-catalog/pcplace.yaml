@@ -1,13 +1,13 @@
 name: pcplace
 title: PC Place
 repo: https://github.com/kay-pcplace/hermes-pcplace
-sha: 4d4a942021b4949d63f10f3ec8d5d9a0f0a5ebeb
-version: "0.1.3"
+sha: 313267fb02504c6a62fb31e8be48dba261dffb90
+version: "0.2.0"
 description: "Terminal backend that runs Hermes terminal, execute_code and file tools on a PC Place cloud PC (an always-on Ubuntu VM), paused with its memory and disk when a task ends and resumed by name, or made per session and deleted when it ends. Disclosure — requires a PC Place API token (PCPLACE_API_KEY); every command, its stdin and the files the file tools touch are sent to the PC Place API (api.pc.place) and run on a PC in the token's account; PCs are created, paused, resumed and deleted in that account and billed to it by the minute; persistent mode keeps one paused PC per Hermes profile and task (a paused PC pays only for its disk); your host environment, skills, caches and credential files are not copied into the PC; the token is never sent into the PC; no Python dependencies and no telemetry; dangerous-command approval stays on."
 maintainer: PC Place
 tier: community
 category: tools
-requires_hermes: ">=1.0.8"
+requires_hermes: ">=1.1.0"
 docs_url: https://github.com/kay-pcplace/hermes-pcplace#readme
 platforms: []
 capabilities:

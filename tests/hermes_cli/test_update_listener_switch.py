@@ -295,6 +295,12 @@ def _tcp_echo(sock: socket.socket, payload: bytes) -> bytes:
     return bytes(received)
 
 
+def _ready_record(path: Path) -> dict | None:
+    """The record a child writes once it is ready; ``None`` until then, also while the new file is still empty."""
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    return json.loads(text) if text else None
+
+
 @contextlib.contextmanager
 def _spawn_listener_peer(
     tmp_path: Path,
@@ -334,9 +340,7 @@ def _spawn_listener_peer(
             if proc.poll() is not None:
                 out, err = proc.communicate(timeout=5)
                 raise AssertionError(f"peer exited early rc={proc.returncode}\n{out}\n{err}")
-            if ready_file.is_file():
-                return json.loads(ready_file.read_text(encoding="utf-8"))
-            return None
+            return _ready_record(ready_file)
 
         info = wait_until(_ready, timeout=15.0, what=f"listener peer ({mode}) to start")
         yield proc, info
@@ -1566,9 +1570,7 @@ def _spawn_pm_holder(
             if proc.poll() is not None:
                 out, err = proc.communicate(timeout=5)
                 raise AssertionError(f"pm holder exited early rc={proc.returncode}\n{out}\n{err}")
-            if ready_file.is_file():
-                return json.loads(ready_file.read_text(encoding="utf-8"))
-            return None
+            return _ready_record(ready_file)
 
         info = wait_until(_ready, timeout=15.0, what="pm lease holder to start")
         yield proc, info

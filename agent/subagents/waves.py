@@ -182,12 +182,16 @@ class WaveGate:
             self._spent_micros += micros - paid
             self._paid[i] = micros
 
+    def _charge_final(self, i: int, child: Any) -> None:
+        """Charge the child's running total as its slot frees: its worker is gone, so no later spend can follow."""
+        self._charge(i, _micro_usd(getattr(child, "session_estimated_cost_usd", None)))
+
     def _reap_held(self) -> None:
         """Only a worker's exit frees its slot. Account for late spend before admitting another child."""
         for i, (exited, _, child) in list(self._held.items()):
             if not exited.is_set():
                 continue
-            self._charge(i, _micro_usd(getattr(child, "session_estimated_cost_usd", None)))
+            self._charge_final(i, child)
             del self._held[i]
 
     def _finish(self, unit: Hashable, i: int, entry: dict[str, Any], child: Any = None) -> list[Any]:
@@ -204,6 +208,8 @@ class WaveGate:
             if exited is not None and not exited.is_set():
                 deadline = abandoned[1] if abandoned else time.monotonic() + _ABANDONED_SLOT_HOLD_S
                 self._held[i] = (exited, deadline, child)
+            else:  # the slot frees now: spend after the entry's snapshot (a timed-out worker's tail) counts first
+                self._charge_final(i, child)
             if i in self._stop_requested_by:
                 entry["cancel_requested_by"] = self._stop_requested_by[i]
             elif (self.fail_fast and unit not in self._triggers

@@ -48,13 +48,13 @@ class _SlowUnwindingChild:
         self.closed.set()
 
 
-def _gate_two_children(monkeypatch):
+def _gate_two_children(monkeypatch, cost_cap=None, spent_before_timeout=0.0):
     monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: 0.5)
     monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
     slow, nxt = _SlowUnwindingChild(), SimpleNamespace(_interrupt_requested=False)
     parent = SimpleNamespace(session_id="wave-slot", _current_task_id=None, _active_children=[slow],
                              _active_children_lock=threading.Lock())
-    gate = WaveGate([{"goal": "a"}, {"goal": "b"}], [slow, nxt], 1, None, False)
+    gate = WaveGate([{"goal": "a"}, {"goal": "b"}], [slow, nxt], 1, cost_cap, False)
     second_started = threading.Event()
 
     def run(i, child, start):
@@ -65,6 +65,7 @@ def _gate_two_children(monkeypatch):
         task_index=0, goal="never settles in time", child=slow, parent_agent=parent))), daemon=True)
     first.start()
     assert slow.started.wait(10)
+    slow.session_estimated_cost_usd = spent_before_timeout  # paid calls the timeout's cost snapshot does see
     second = threading.Thread(target=lambda: run(1, nxt, lambda: second_started.set() or {"task_index": 1}),
                               daemon=True)
     second.start()
@@ -81,6 +82,28 @@ def test_queued_child_waits_for_the_timed_out_worker_and_its_teardown(monkeypatc
     assert slow.closed.is_set(), "slot freed before the deferred teardown closed the child"
     assert gate._spent == pytest.approx(0.75)  # the abandoned worker's late spend is charged on release
     second.join(10)
+
+
+@pytest.mark.parametrize(("cap", "starts"), [(0.50, False), (1.00, True)])
+def test_a_worker_that_exits_before_its_slot_frees_has_its_late_spend_charged(monkeypatch, cap, starts):
+    """One slot and a spend ceiling: the timed-out worker spends $0.75 and exits after its runner took the cost
+    snapshot (which saw $0.25) but before the slot is released. That spend counts before the queued paid child is admitted: over a
+    $0.50 ceiling it never starts, under $1.00 it does, and the call is charged $0.75 once either way."""
+    finish = WaveGate._finish
+
+    def worker_exits_first(self, unit, i, entry, child=None):
+        if i == 0:
+            child.allow_finish.set()
+            assert child._delegate_worker_exit.wait(10)  # bound: hang protection only
+        return finish(self, unit, i, entry, child)
+
+    monkeypatch.setattr(WaveGate, "_finish", worker_exits_first)
+    gate, slow, second_started, second = _gate_two_children(monkeypatch, cost_cap=cap, spent_before_timeout=0.25)
+    second.join(10)
+    assert not second.is_alive()
+    assert slow.session_estimated_cost_usd == 0.75
+    assert second_started.is_set() is starts, "queued child admitted against the wrong spend"
+    assert gate._spent == pytest.approx(0.75)
 
 
 def test_a_wedged_worker_cancels_waiters_without_reusing_a_live_slot(monkeypatch):

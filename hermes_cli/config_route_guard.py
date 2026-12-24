@@ -57,21 +57,21 @@ def drop_carried_route_state(old: Any, new: Any, config: dict) -> None:
     if not isinstance(old, dict) or not isinstance(new, dict):
         return
     from hermes_cli.config import _expand_env_vars
-    # GET expands ``${VAR}``, so the form re-sends the expansion of a base_url the disk holds as a reference.
-    base_url = _url(_expand_env_vars(new.get("base_url")))
-    old_route = _route_of(old.get("provider"), _expand_env_vars(old.get("base_url")))
-    if old_route == _route_of(new.get("provider"), base_url):
+    # GET expands ``${VAR}``, so the form re-sends the expansion of a route the disk holds as a reference.
+    old_route = _route_of(*_expand_env_vars([old.get("provider"), old.get("base_url")]))
+    provider, base_url = _expand_env_vars([new.get("provider"), _url(new.get("base_url"))])
+    if old_route == _route_of(provider, base_url):
         return
     # Same URL identity as _route_of, or a re-spelt old URL escapes the carried check with its key.
     carried_url = bool(base_url) and normalize_route_base_url(base_url) == old_route[1]
-    if carried_url and _route_of(new.get("provider"), "")[0] != old_route[0]:
+    if carried_url and _route_of(provider, "")[0] != old_route[0]:
         from hermes_cli.route_identity import provider_owns_route
-        if provider_owns_route(new.get("provider"), base_url, config) is not True:
+        if provider_owns_route(provider, base_url, config) is not True:
             new.pop("base_url")
             carried_url = False
     if carried_url:
         return  # same endpoint: its credentials stay paired with it
-    if _route_of(new.get("provider"), "")[0] == "custom" and same_base_url_origin(old_route[1], base_url):
+    if _route_of(provider, "")[0] == "custom" and same_base_url_origin(old_route[1], base_url):
         return  # bare custom's key binds to its URL's origin (#130410), as clear_aux_credentials_on_route_change
     fields = _CARRIED_CREDENTIAL_FIELDS[2:] if old_route == ("", "") else _CARRIED_CREDENTIAL_FIELDS
     for key in fields:

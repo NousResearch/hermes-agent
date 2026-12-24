@@ -688,11 +688,16 @@ async function localFileExists(owner: ResolvedOwner, value: string): Promise<boo
   }
 }
 
+/** One refresh's verdicts: whether a file exists, by the gateway that owns it and the path. Calls
+ *  that share one ask about a file once, however many chats name it. */
+export type LocalFileAnswers = Map<string, Promise<boolean>>
+
 /** Drop records for local files the gateway reports as gone: a transcript keeps saying the agent
  *  wrote a file long after cache pruning, temp-dir sweeps or a moved workspace removed it. */
 export async function dropMissingLocalFiles(
   session: SessionInfo,
-  artifacts: ArtifactRecord[]
+  artifacts: ArtifactRecord[],
+  answers?: LocalFileAnswers
 ): Promise<ArtifactRecord[]> {
   const paths = Array.from(new Set(artifacts.filter(isLocalFileArtifact).map(artifact => artifact.value)))
 
@@ -701,11 +706,22 @@ export async function dropMissingLocalFiles(
   }
 
   const owner = localFileOwner(session)
+  const prefix = `${owner.connectionId ?? ''}\u0000${owner.profile ?? ''}\u0000`
+  const exists = (value: string): Promise<boolean> => {
+    let answer = answers?.get(prefix + value)
+
+    if (!answer) {
+      answer = localFileExists(owner, value)
+      answers?.set(prefix + value, answer)
+    }
+
+    return answer
+  }
   const present = new Map<string, boolean>()
 
   for (let start = 0; start < paths.length; start += LOCAL_FILE_STAT_CONCURRENCY) {
     const batch = paths.slice(start, start + LOCAL_FILE_STAT_CONCURRENCY)
-    const results = await Promise.all(batch.map(value => localFileExists(owner, value)))
+    const results = await Promise.all(batch.map(exists))
 
     batch.forEach((value, index) => present.set(value, results[index] !== false))
   }

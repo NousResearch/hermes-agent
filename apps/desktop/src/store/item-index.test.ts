@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { chatKey, decodeSnapshot, encodeSnapshot, ITEM_INDEX_VERSION } from '@/app/artifacts/item-index-snapshot'
 import type { HermesConnection } from '@/global'
+import { BrowserApiError } from '@/lib/browser-transport'
 import type { SessionInfo } from '@/types/hermes'
 
 import {
@@ -21,6 +22,16 @@ import { $removedSessionIds } from './session-removal'
 
 const listAllProfileSessions = vi.fn()
 const getSessionMessages = vi.fn()
+type Stat = (
+  owner: { connectionId: null | string; profile: null | string },
+  request: { path: string }
+) => Promise<unknown>
+const stat = vi.fn<Stat>()
+
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  hermesApiAs: (...args: Parameters<Stat>) => stat(...args)
+}))
 
 vi.mock('@/hermes', async () => ({
   ...(await vi.importActual('@/hermes')),
@@ -67,6 +78,7 @@ beforeEach(() => {
   _resetItemIndexForTests()
   $connection.set(null)
   serveTranscripts()
+  stat.mockResolvedValue({})
 })
 
 afterEach(() => {
@@ -99,6 +111,101 @@ describe('item index', () => {
     await refreshItemIndex()
 
     expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['c4'])
+  })
+
+  it('drops a local file the gateway reports gone on a later refresh, without reading its chat again', async () => {
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [
+        { role: 'assistant', timestamp: 500, content: 'Saved /work/gone.md and /work/kept.md; docs: https://example.com' }
+      ]
+    }))
+    serveList([row('a')])
+    await refreshItemIndex()
+    expect(values().sort()).toEqual(['/work/gone.md', '/work/kept.md', 'https://example.com'])
+
+    // The file leaves the disk; the chat itself did not change.
+    stat.mockImplementation(async (_owner, request) => {
+      if (request.path.includes(encodeURIComponent('/work/gone.md'))) {
+        throw new BrowserApiError(404, '{"detail":"File not found"}')
+      }
+
+      return {}
+    })
+    getSessionMessages.mockClear()
+    await refreshItemIndex()
+
+    expect(getSessionMessages).not.toHaveBeenCalled()
+    expect(values().sort()).toEqual(['/work/kept.md', 'https://example.com'])
+
+    // A reopened window keeps the pruned list.
+    reopen()
+    expect(values().sort()).toEqual(['/work/kept.md', 'https://example.com'])
+  })
+
+  it('asks about a file once per refresh and gateway, however many chats name it', async () => {
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [{ role: 'assistant', timestamp: 500, content: 'Saved /work/shared.md' }]
+    }))
+    serveList([row('one'), row('two'), row('other', 100, { connection_id: 'homelab', profile: 'work' })])
+    await refreshItemIndex()
+    stat.mockClear()
+
+    await refreshItemIndex()
+
+    const asked = stat.mock.calls.map(([owner, request]) => [
+      owner.connectionId,
+      owner.profile,
+      decodeURIComponent(request.path)
+    ])
+
+    expect(asked).toEqual([
+      [null, 'default', '/api/fs/stat?path=/work/shared.md'],
+      ['homelab', 'work', '/api/fs/stat?path=/work/shared.md']
+    ])
+  })
+
+  it('drops a dead record an incremental tail read kept, in the same refresh', async () => {
+    // Long enough for a tail read: a shorter chat is re-read from 0.
+    let transcript = Array.from({ length: 120 }, (_, index) => ({
+      id: index + 1,
+      role: 'assistant',
+      timestamp: 500 + index,
+      content: index === 0 ? 'Saved /work/gone.md' : 'text'
+    }))
+
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: unknown, opts: { limit: number; offset: number }) => {
+        const slice = transcript.slice(opts.offset, opts.offset + opts.limit)
+
+        return {
+          session_id: id,
+          messages: slice,
+          pagination: { limit: opts.limit, offset: opts.offset, order: 'oldest', returned: slice.length }
+        }
+      }
+    )
+    serveList([row('inc', 100, { message_count: 120 })])
+    await refreshItemIndex()
+    expect(values()).toEqual(['/work/gone.md'])
+
+    // The file leaves and the chat gains a message: only the tail is read, and the record the
+    // tail read kept from the first read is asked about again.
+    stat.mockImplementation(async (_owner, request) => {
+      if (request.path.includes(encodeURIComponent('/work/gone.md'))) {
+        throw new BrowserApiError(404, '{"detail":"File not found"}')
+      }
+
+      return {}
+    })
+    transcript = [...transcript, { id: 121, role: 'assistant', timestamp: 900, content: 'MEDIA:/work/new.md' }]
+    getSessionMessages.mockClear()
+    serveList([row('inc', 200, { message_count: 121 })])
+    await refreshItemIndex()
+
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([119])
+    expect(values()).toEqual(['/work/new.md'])
   })
 
   it('records a streamed item without reading the transcript again', async () => {

@@ -269,6 +269,17 @@ class TestEditDiffPreview:
         assert "-old" in diff
         assert "+new" in diff
 
+    def test_snapshot_diff_keeps_last_lines_without_newline_apart(self, tmp_path):
+        target = tmp_path / "note.txt"
+        target.write_text("old", encoding="utf-8")
+        snapshot = capture_local_edit_snapshot("write_file", {"path": str(target)}, task_id="default")
+        target.write_text("new", encoding="utf-8")
+
+        diff = extract_edit_diff("write_file", '{"bytes_written": 3}', snapshot=snapshot)
+
+        assert diff is not None
+        assert {"-old", "+new"} <= set(diff.splitlines())
+
 
     def test_render_edit_diff_with_delta_handles_renderer_errors(self, monkeypatch):
         printer = MagicMock()

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from tools.skills_sync_optional import _ignore_runtime_cache, _skill_file_list, _ss
+from utils.diff import unified_diff_text
 
 
 def _bundled_state():
@@ -161,7 +162,6 @@ def diff_bundled_skill(name: str) -> dict:
     """Diff a user's copy of a bundled skill against stock. Returns ``{ok, name, found, modified,
     message, diffs}``; each diff is ``{"path", "status", "diff"}`` with status modified / added
     (only in user copy) / removed (only in bundled) / binary."""
-    import difflib
     ss, _, bundled_dir, bundled_by_name = _bundled_state()
 
     def _fail(found: bool, message: str) -> dict:
@@ -189,9 +189,7 @@ def diff_bundled_skill(name: str) -> dict:
             if user_bytes != stock_bytes:
                 diffs.append({"path": rel, "status": "binary", "diff": "<binary file differs>"})
         elif user_text != stock_text:
-            text = "".join(difflib.unified_diff(
-                stock_text.splitlines(keepends=True), user_text.splitlines(keepends=True),
-                fromfile=f"stock/{rel}", tofile=f"yours/{rel}"))
+            text = unified_diff_text(stock_text, user_text, fromfile=f"stock/{rel}", tofile=f"yours/{rel}")
             diffs.append({"path": rel, "status": "modified", "diff": text})
     message = (f"'{name}' differs from the stock version in {len(diffs)} file(s)." if diffs
                else f"'{name}' matches the stock version.")

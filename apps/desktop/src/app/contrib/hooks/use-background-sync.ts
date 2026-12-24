@@ -1632,7 +1632,9 @@ export function useBackgroundSync({
 
     const PROJECTS_FOCUS_COOLDOWN_MS = 60_000
     const PROJECTS_VISIBLE_BACKSTOP_MS = 5 * 60_000
-    let lastProjectsSyncAt = Date.now()
+    const initialSyncAt = Date.now()
+    let lastListSyncAt = initialSyncAt
+    let lastTreeSyncAt = initialSyncAt
     let backstopTimer: null | ReturnType<typeof setTimeout> = null
 
     const scheduleBackstop = () => {
@@ -1645,25 +1647,43 @@ export function useBackgroundSync({
         return
       }
 
+      const oldestSyncAt = Math.min(lastListSyncAt, lastTreeSyncAt)
+      const delay = Math.max(0, oldestSyncAt + PROJECTS_VISIBLE_BACKSTOP_MS - Date.now())
+
       backstopTimer = setTimeout(() => {
         backstopTimer = null
 
         if (document.visibilityState !== 'hidden') {
-          runProjectsSync(true, true)
+          syncDue(PROJECTS_VISIBLE_BACKSTOP_MS)
         }
-      }, PROJECTS_VISIBLE_BACKSTOP_MS)
+      }, delay)
     }
 
     const runProjectsSync = (syncList: boolean, syncTree: boolean) => {
-      lastProjectsSyncAt = Date.now()
-      scheduleBackstop()
+      const now = Date.now()
 
       if (syncList) {
+        lastListSyncAt = now
         void refreshProjects()
       }
 
       if (syncTree) {
+        lastTreeSyncAt = now
         void refreshProjectTree()
+      }
+
+      scheduleBackstop()
+    }
+
+    const syncDue = (intervalMs: number) => {
+      const cutoff = Date.now() - intervalMs
+      const needList = lastListSyncAt <= cutoff
+      const needTree = lastTreeSyncAt <= cutoff
+
+      if (needList || needTree) {
+        runProjectsSync(needList, needTree)
+      } else if (backstopTimer === null) {
+        scheduleBackstop()
       }
     }
 
@@ -1672,15 +1692,7 @@ export function useBackgroundSync({
         return
       }
 
-      if (Date.now() - lastProjectsSyncAt < PROJECTS_FOCUS_COOLDOWN_MS) {
-        if (backstopTimer === null) {
-          scheduleBackstop()
-        }
-
-        return
-      }
-
-      runProjectsSync(true, true)
+      syncDue(PROJECTS_FOCUS_COOLDOWN_MS)
     }
 
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {

@@ -514,6 +514,20 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     expect(mockState.refreshProjects).not.toHaveBeenCalled()
     expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
 
+    // A tree-only notice must not postpone the active list's five-minute deadline.
+    act(() => {
+      vi.advanceTimersByTime(290_000)
+      notifyProjectsChanged(
+        { broadcast_id: 'coder-late', profile_seqs: { coder: 3 }, profiles: ['coder'] },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      vi.advanceTimersByTime(10_000)
+    })
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(2)
+    expect(mockState.refreshProjects).toHaveBeenCalledTimes(1)
+    mockState.refreshProjects.mockClear()
+    mockState.refreshProjectTree.mockClear()
+
     // Active profile 'default': refreshes both.
     act(() => {
       notifyProjectsChanged(
@@ -522,7 +536,7 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
       )
     })
     expect(mockState.refreshProjects).toHaveBeenCalledTimes(1)
-    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(2)
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
 
     unmount()
   })

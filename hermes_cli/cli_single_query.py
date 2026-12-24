@@ -361,47 +361,78 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
 
 
 def _route_single_query_images(cli, query, effective_query, single_query_images, single_query_image_urls):
-    """Attach one-shot images natively when the model supports vision, else pre-describe them as text."""
+    """Attach one-shot images, audio files and videos natively when the model takes them, else fall back.
+
+    ``_collect_query_images`` hands audio and video over in the same list as images, so they are split
+    by kind here exactly as the interactive turn does (``CLIChatTurnMixin._chat_route_images``): a clip
+    is prepared by ``agent.media_input`` or left as a path note, and never reaches the image builder,
+    which would send its bytes to the model as an image part.
+    """
     if not (single_query_images or single_query_image_urls):
         return effective_query
-    # Same image-routing decision as the interactive path: a vision-capable model
-    # (incl. custom-provider models declaring `model.supports_vision: true`) gets
-    # native image_url parts; otherwise the text pipeline (vision_analyze
-    # pre-description).
-    _img_mode = "text"
+    from agent.media_input import split_media_paths
+    from hermes_cli.cli_chat_turn_mixin import _media_path_notes
+
+    image_strs, audio, video = split_media_paths(str(p) for p in single_query_images)
+    images = [Path(p) for p in image_strs]
+    text = query if isinstance(query, str) else ""
+    # Same routing decisions as the interactive path: a vision-capable model (incl. custom-provider
+    # models declaring `model.supports_vision: true`) gets native parts; otherwise the text pipeline
+    # (vision_analyze pre-description for images, a path note for clips).
+    modes = {"image": "text", "audio": "text", "video": "text"}
     _build_parts = None
     try:
-        from agent.image_routing import build_native_content_parts as _build_parts
         from agent.image_routing import decide_image_input_mode
+        from agent.media_input import build_native_media_parts as _build_parts
+        from agent.media_input import decide_media_input_mode
         from hermes_cli.config import load_config
 
-        _img_mode = decide_image_input_mode(
-            (cli.provider or "").strip(), (cli.model or "").strip(), load_config(),
-            requested_provider=(cli.requested_provider or "").strip(),
-        )
+        cfg, requested = load_config(), (cli.requested_provider or "").strip()
+        provider, model = (cli.provider or "").strip(), (cli.model or "").strip()
+        modes["image"] = decide_image_input_mode(provider, model, cfg, requested_provider=requested)
+        # Routing runs before the agent exists; ``_ensure_runtime_credentials`` has set ``cli.api_mode``.
+        api_mode = str(getattr(getattr(cli, "agent", None), "api_mode", "") or getattr(cli, "api_mode", "") or "")
+        for kind in ("audio", "video") if (audio or video) else ():
+            modes[kind] = decide_media_input_mode(kind, provider, model, cfg, requested_provider=requested, api_mode=api_mode)
     except Exception:
-        _img_mode = "text"
+        logger.debug("one-shot attachment routing decision failed, defaulting to text", exc_info=True)
+        modes = dict.fromkeys(modes, "text")
 
-    def _text_fallback():
+    native_images = [str(p) for p in images] if modes["image"] == "native" else []
+    native_urls = list(single_query_image_urls) if modes["image"] == "native" else []
+    native_audio = audio if modes["audio"] == "native" else []
+    native_video = video if modes["video"] == "native" else []
+    note_audio = [a for a in audio if a not in native_audio]
+    note_video = [v for v in video if v not in native_video]
+    if images and not native_images and (native_audio or native_video):
+        # Text-mode images ride beside native clips as their vision descriptions, never dropped.
+        text, images = cli._preprocess_images_with_vision(text, images, announce=False), []
+
+    if _build_parts is not None and (native_images or native_urls or native_audio or native_video):
+        try:
+            _parts, _skipped = _build_parts(
+                text, native_images, audio_paths=native_audio, video_paths=native_video,
+                video_audio=modes["audio"] == "native", image_urls=native_urls or None,
+            )
+            for _path, _reason in _skipped:
+                if _path in native_audio or _path in native_video:
+                    logger.info("one-shot attachment sent as a file path instead: %s", _reason)
+                    (note_audio if _path in native_audio else note_video).append(_path)
+            if any(p.get("type") != "text" for p in _parts):
+                if note_audio or note_video:
+                    _parts[0] = {"type": "text", "text": f"{_media_path_notes(note_audio, note_video)}\n\n{_parts[0]['text']}"}
+                return _parts
+            # Nothing could be sent natively: fall back to text enrichment / path notes.
+        except Exception:
+            logger.warning("one-shot native attach failed, falling back to text", exc_info=True)
+        note_audio, note_video = audio, video
+    if note_audio or note_video:
+        text = f"{_media_path_notes(note_audio, note_video)}\n\n" + (text or "What's in this attachment?")
+    elif not images:
         # ``_preprocess_images_with_vision`` only knows local files; when only URLs
         # were supplied keep the original query text intact.
-        if single_query_images:
-            return cli._preprocess_images_with_vision(query, single_query_images, announce=False)
         return effective_query
-
-    if _img_mode != "native" or _build_parts is None:
-        return _text_fallback()
-    try:
-        _parts, _skipped = _build_parts(
-            query if isinstance(query, str) else "",
-            [str(p) for p in single_query_images],
-            image_urls=list(single_query_image_urls) or None,
-        )
-        if any(p.get("type") == "image_url" for p in _parts):
-            return _parts
-        return _text_fallback()  # all images unreadable
-    except Exception:
-        return _text_fallback()
+    return cli._preprocess_images_with_vision(text, images, announce=False) if images else text
 
 
 def _collect_kanban_task_images(single_query_images):
@@ -566,6 +597,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
                     request_overrides=turn_route.get("request_overrides"),
                 ):
                     _configure_quiet_agent(cli.agent)
+                    if hasattr(cli.agent, "set_turn_attachments"):  # gateway-backed: uploads only what the user attached
+                        cli.agent.set_turn_attachments(single_query_images)
                     if emitter is not None:
                         emitter.attach(cli.agent)
                     _run_quiet_single_query(cli, effective_query, emitter=emitter)

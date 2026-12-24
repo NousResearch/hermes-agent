@@ -6,6 +6,7 @@ import pytest
 from hermes_constants import get_hermes_home
 from persistence.conversation.sessions import SessionLineageKind
 from persistence_assembly import open_persistence, profile_scope
+from session_rules.turns import STEER_DISPLAY_KIND, STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.tools.test_session_search_read_counts import _Counting
@@ -36,6 +37,22 @@ def _chat(db, shape, n):
         return word, None, [f"part {i}" for i in range(n)]
     seed_session(db, c, "cli", parent_session_id=b)
     return word, c, [f"part {i}" for i in range(n // 2)]
+
+
+def test_distant_matches_do_not_read_the_whole_transcript(db):
+    word, current, _ = _chat(db, "single", 510)
+    seed_messages(db, "single510a", {"role": "user", "content": f"Move {word}."}, OK)
+    listed, calls = _search(db, word, current)
+    assert any(m.get("content") == f"Move {word}." for m in listed)
+    assert not sum(n for (_, verb, _), n in calls.items() if verb == "read_transcript")
+
+
+def test_brief_steer_shows_the_correction_not_the_wrapper(db):
+    word, current, _ = _chat(db, "single", 10)
+    steer = f"{STEER_MARKER_OPEN}\nActually use port 9090.\n{STEER_MARKER_CLOSE}"
+    seed_messages(db, "single10a", {"role": "user", "content": steer, "display_kind": STEER_DISPLAY_KIND}, OK)
+    listed, _ = _search(db, word, current)
+    assert listed[-1]["content"] == "Actually use port 9090."
 
 
 def test_reset_matches_do_not_reread_previous_transcripts(db):

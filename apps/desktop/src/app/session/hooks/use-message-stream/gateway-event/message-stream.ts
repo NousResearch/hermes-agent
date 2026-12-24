@@ -55,7 +55,12 @@ function firstBillingLine(text: string): string {
  * (Nous → in-app Settings → Billing, other providers → their billing page); on
  * screen the banner and the turn's card carry it, so no toast repeats them.
  */
-function surfaceBillingBlock(sessionId: string, raw: unknown, toast: boolean): void {
+function surfaceBillingBlock(
+  sessionId: string,
+  raw: unknown,
+  toast: boolean,
+  { replayEpoch, replay_epoch, seq }: GatewayEventContext['event']
+): void {
   if (!raw || typeof raw !== 'object') {
     return
   }
@@ -66,9 +71,9 @@ function surfaceBillingBlock(sessionId: string, raw: unknown, toast: boolean): v
     return
   }
 
-  setBillingBlock(sessionId, block)
+  const occurrence = typeof seq === 'number' ? `${sessionId}:${replay_epoch ?? replayEpoch ?? ''}:${seq}` : null
 
-  if (!toast) {
+  if (!setBillingBlock(sessionId, block, occurrence) || !toast) {
     return
   }
 
@@ -723,7 +728,7 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
     const usageWindowWall = parseErrorSurface(payload?.error_surface)?.code === 'usage_window'
 
     if (payload?.billing && !usageWindowWall) {
-      surfaceBillingBlock(sessionId, payload.billing, !isActiveEvent)
+      surfaceBillingBlock(sessionId, payload.billing, !isActiveEvent, ctx.event)
     }
 
     // History-commit note (e.g. a mid-turn desync) the gateway chose to surface.

@@ -6,6 +6,7 @@
 // where retrying reproduces the failure.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $billingBlock, setBillingBlock } from '@/store/billing-block'
 import { $notifications, dismissNotification } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
 import { clearAllPrompts, sessionApprovalRequests, setApprovalRequest } from '@/store/prompts'
@@ -340,4 +341,21 @@ describe('credits notice shared across sessions', () => {
       }
     }
   })
+})
+
+it('takes the Nous billing banner down when credit access is restored', () => {
+  setBillingBlock('sess-1', {
+    is_nous: true,
+    message: 'Out of credits',
+    provider: 'nous',
+    provider_label: 'Nous'
+  } as Parameters<typeof setBillingBlock>[1])
+
+  const payload = { key: 'credits.restored', kind: 'ttl', level: 'success', text: 'Credit access restored' }
+  const ctx = errorContext('').ctx
+  const typed = payload as GatewayEventContext['payload']
+
+  handleStatusEvent({ ...ctx, event: { payload: typed, type: 'notification.show' }, payload: typed })
+
+  expect($billingBlock.get()).toBeNull()
 })

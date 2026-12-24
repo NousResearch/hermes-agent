@@ -8,7 +8,7 @@ import { openExternalLink } from '@/lib/external-link'
  * `message.complete` / `error` event when a turn fails with
  * `FailoverReason.billing` (see `agent/billing_links.py`). One global slot: a
  * credit wall on the active session's provider is the whole app's problem, and
- * the newest block wins. Cleared when a new turn starts or the user dismisses.
+ * the newest block wins. Cleared when a new turn starts, the user dismisses, or Nous credits come back.
  */
 export interface ActiveBillingBlock {
   block: BillingBlock
@@ -25,8 +25,31 @@ export const $billingBlock = atom<ActiveBillingBlock | null>(null)
  */
 export const $billingSettingsRequest = atom(0)
 
-export function setBillingBlock(sessionId: string, block: BillingBlock): void {
+// Failed turns whose wall was already raised. A reconnect or a reopened session
+// re-delivers the terminal frame, which must not bring back a banner the user
+// dismissed or a top-up cleared.
+const raisedOccurrences = new Set<string>()
+
+/** Raise the wall. False when this `occurrence` (one stamped gateway frame) already raised it. */
+export function setBillingBlock(sessionId: string, block: BillingBlock, occurrence?: null | string): boolean {
+  if (occurrence) {
+    if (raisedOccurrences.has(occurrence)) {
+      return false
+    }
+
+    raisedOccurrences.add(occurrence)
+  }
+
   $billingBlock.set({ at: Date.now(), block, sessionId })
+
+  return true
+}
+
+/** The Nous account recovered (`credits.restored`): its wall is over in every session. */
+export function clearNousBillingBlock(): void {
+  if ($billingBlock.get()?.block.is_nous) {
+    $billingBlock.set(null)
+  }
 }
 
 export function clearBillingBlock(sessionId?: string): void {

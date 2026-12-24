@@ -63,6 +63,8 @@ BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
 BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
 STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
+STEPS = re.compile(r"\[\[steps: (.+?)\]\]", re.DOTALL)
+STEP = re.compile(r"\s*(?:\{(?P<thought>[^}]*)\})?\s*(?P<text>[^>]*?)\s*(?:>(?P<commands>.*))?$", re.DOTALL)
 TOOL_CALL_MARK = "rig-tool-call:"
 FANOUT = re.compile(r"RIGFANOUT (\d+)")
 CHILD = re.compile(r"Rig task \d+:")
@@ -141,6 +143,24 @@ def _fanout_call(req: dict, msgs: list) -> dict | None:
             "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": tasks})}}
 
 
+def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
+    """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
+    last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
+    if last_user is None:
+        return None
+    script = STEPS.search(_text(msgs[last_user]))
+    if not script:
+        return None
+    steps = script.group(1).split(" | ")
+    done = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "assistant")
+    step = STEP.match(steps[min(done, len(steps) - 1)])
+    if not step:
+        return None
+    commands = [c.strip() for c in (step["commands"] or "").split(" ; ") if c.strip()]
+    calls = [dict(_call({"command": command}), id=f"call_{done}_{i}") for i, command in enumerate(commands)]
+    return calls, step["text"], step["thought"] or ""
+
+
 def _last_user(msgs: list) -> tuple[str, int, bool]:
     """The last user message's text, how many requests of its turn came before this one, and whether it is
     the conversation's first user message."""
@@ -181,24 +201,6 @@ def _mark_tool_call(text: str, step: int, first: bool, tools: set) -> dict | Non
     return None
 
 
-def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
-    """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
-    last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
-    if last_user is None:
-        return None
-    script = STEPS.search(_text(msgs[last_user]))
-    if not script:
-        return None
-    steps = script.group(1).split(" | ")
-    done = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "assistant")
-    step = STEP.match(steps[min(done, len(steps) - 1)])
-    if not step:
-        return None
-    commands = [c.strip() for c in (step["commands"] or "").split(" ; ") if c.strip()]
-    calls = [dict(_call({"command": command}), id=f"call_{done}_{i}") for i, command in enumerate(commands)]
-    return calls, step["text"], step["thought"] or ""
-
-
 class Handler(BaseHTTPRequestHandler):
     def _send(self, ctype: str, body: bytes) -> None:
         self.send_response(200)
@@ -226,6 +228,10 @@ class Handler(BaseHTTPRequestHandler):
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
         if calls:
             return self._tool_reply(req, calls, None, usage)
+        script = scripted_step(msgs)
+        if script is not None:
+            time.sleep(1)
+            return self._tool_reply(req, script[0], script[1], usage, script[2])
         scripted = _tool_call(msgs)
         if scripted is not None:
             call, text = scripted

@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
-import { JsonRpcGatewayError } from '@hermes/shared'
+import { type ConnectionRequestPayload, JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearClarifyRequest, setClarifyRequest } from './clarify'
+import {
+  clearConnectionRequest,
+  normalizeConnectionRequest,
+  setConnectionRequest,
+  updateConnectionRequest
+} from './connection-request'
 import {
   $activeSessionAwaitingInput,
   $approvalRequest,
@@ -17,6 +23,7 @@ import {
   receiveApprovalRequest,
   replayPendingApproval,
   sessionApprovalRequests,
+  sessionAwaitingInput,
   setApprovalRequest,
   setSecretRequest,
   setSudoRequest
@@ -34,6 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   clearAllPrompts()
   clearClarifyRequest()
+  clearConnectionRequest()
   $activeSessionId.set(null)
   resetBackgroundPollingGuard()
 })
@@ -429,6 +437,37 @@ describe('$activeSessionAwaitingInput', () => {
       sessionId: 's1'
     })
     expect($activeSessionAwaitingInput.get()).toBe(true)
+  })
+
+  it('waits on an open connection card until it settles or its turn ends, in the chat that shows it only', () => {
+    const waiting = () =>
+      [$activeSessionAwaitingInput, sessionAwaitingInput('s1'), sessionAwaitingInput('s2')].map(store => store.get())
+
+    const card: ConnectionRequestPayload = {
+      deadline_at: 2_000_000_000,
+      op_id: 'op-1',
+      seq: 1,
+      targets: [{ action: 'connect', kind: 'connector', name: 'gmail', state: 'pending' }],
+      timeout_seconds: 600,
+      tool_call_id: 'call-1'
+    }
+
+    setConnectionRequest(normalizeConnectionRequest(card, 's1')!)
+    expect(waiting()).toEqual([true, true, false])
+
+    updateConnectionRequest('s1', {
+      ...card,
+      owner: { session_id: 's1', type: 'session' },
+      seq: 2,
+      settled: true,
+      settled_by: 'all_resolved'
+    })
+    expect(waiting()).toEqual([false, false, false])
+
+    // A backend that died sends no settling frame, and the chat's next turn must not look paused.
+    setConnectionRequest(normalizeConnectionRequest({ ...card, op_id: 'op-2' }, 's1')!)
+    clearAllPrompts('s1', 'turn-end')
+    expect(waiting()).toEqual([false, false, false])
   })
 
   it('ignores a prompt parked on a background session', () => {

@@ -6,7 +6,7 @@ import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } fro
 import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
-import { setSessionsWaitingOnCard } from './session-card-wait'
+import { $openConnectionSessions, setConnectionCardOpen, setSessionsWaitingOnCard } from './session-card-wait'
 import { ambientRequestFor } from './session-gone-latch'
 import { requestForOwnedSession } from './session-states'
 
@@ -794,11 +794,12 @@ export const $vaultCodeRequests = vaultCode.$all
 export const sessionVaultCodeRequest = (sessionId: string | null) =>
   computed(vaultCode.$all, all => all[keyFor(sessionId)] ?? null)
 
-// True when the active session is blocked on the user (clarify question or an
-// approval / sudo / secret prompt). Mirrors the pet's `awaitingInput` concept
-// (agent/pet/state.py): the turn is paused on you, not working — so callers can
-// suppress "thinking" indicators and the Esc-to-interrupt shortcut while you
-// decide, instead of treating the wait as an in-flight turn.
+// True when the active session is blocked on the user (clarify question, open
+// connection card, or an approval / sudo / secret prompt). Mirrors the pet's
+// `awaitingInput` concept (agent/pet/state.py): the turn is paused on you, not
+// working — so callers can suppress "thinking" indicators and the
+// Esc-to-interrupt shortcut while you decide, instead of treating the wait as
+// an in-flight turn.
 export const $activeSessionAwaitingInput = computed(
   [
     $clarifyRequest,
@@ -809,16 +810,20 @@ export const $activeSessionAwaitingInput = computed(
     $vaultSaveLoginRequest,
     $vaultCodeRequest,
     $deviceConsentSessions,
+    $openConnectionSessions,
     $activeSessionId
   ],
-  (clarify, approval, sudo, secret, vault, save, code, consents, active) =>
-    Boolean(clarify || approval || sudo || secret || vault || save || code || consents.has(keyFor(active)))
+  (clarify, approval, sudo, secret, vault, save, code, consents, connections, active) =>
+    Boolean(clarify || approval || sudo || secret || vault || save || code) ||
+    consents.has(keyFor(active)) ||
+    connections.has(keyFor(active))
 )
 
 /** True when `sessionId` is parked on a blocking prompt that typing cannot
- *  answer (approval / sudo / secret). Clarify is deliberately excluded: typed
- *  text answers a clarify's next question (the composer locks it through
- *  `answerParkedCard`), but no message text can approve a command or supply a
+ *  answer (approval / sudo / secret). Clarify and a connection card are
+ *  deliberately excluded: typed text answers a clarify's next question (the
+ *  composer locks it through `answerParkedCard`) and ends an open connection
+ *  card, but no message text can approve a command or supply a
  *  password. Imperative read — the composer checks this on Enter,
  *  not on every render. */
 export const hasBlockingPromptRequest = (sessionId: string | null | undefined): boolean => {
@@ -863,9 +868,10 @@ export function sessionAwaitingInput(sessionId: string | null) {
       vaultUnlock.$all,
       vaultSave.$all,
       vaultCode.$all,
-      $deviceConsentSessions
+      $deviceConsentSessions,
+      $openConnectionSessions
     ],
-    (clarify, approvals, sudos, secrets, vaults, saves, codes, consents) => {
+    (clarify, approvals, sudos, secrets, vaults, saves, codes, consents, connections) => {
       const key = keyFor(sessionId)
 
       return Boolean(
@@ -876,7 +882,8 @@ export function sessionAwaitingInput(sessionId: string | null) {
         vaults[key] ||
         saves[key] ||
         codes[key] ||
-        consents.has(key)
+        consents.has(key) ||
+        connections.has(key)
       )
     }
   )
@@ -898,6 +905,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     vaultSave.reset()
     vaultCode.reset()
     dropDeviceConsents()
+    $openConnectionSessions.set(new Set())
 
     return
   }
@@ -909,4 +917,5 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
   vaultSave.clear(sessionId)
   vaultCode.clear(sessionId)
   dropDeviceConsents(sessionId)
+  setConnectionCardOpen(keyFor(sessionId), false)
 }

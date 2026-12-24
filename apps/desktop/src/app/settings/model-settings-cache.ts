@@ -9,9 +9,10 @@ import {
   getGlobalModelOptions,
   getMoaModels,
   type MoaConfigResponse,
-  type ProfileScope,
-  profileScopeKey
+  type ProfileScope
 } from '@/hermes'
+
+import { scopedProfileSlot } from './scoped-cache-slot'
 
 export interface ModelSettingsSnapshot {
   auxiliary: AuxiliaryModelsResponse | null
@@ -31,12 +32,18 @@ export interface HydratedModelState {
   selectedProvider: string
 }
 
-export const modelSettingsSlot = (
-  connectionId: null | string | undefined,
-  scopeProfile: ProfileScope | undefined
-): string => `${(connectionId ?? '').trim()}::${profileScopeKey(scopeProfile)}`
+export const modelSettingsSlot = scopedProfileSlot
 
 export const modelSettingsCacheKey = (slot: string) => ['model-settings', slot] as const
+
+export function modelSettingsSubpageFlags(subpage: string | undefined, onOpenSubpage: unknown) {
+  const showMain = subpage === undefined || subpage === 'main'
+  const showAuxiliary = subpage === undefined || subpage === 'auxiliary'
+  const showMoa = subpage === undefined || subpage === 'moa'
+  const needSummaries = Boolean(showMain && onOpenSubpage)
+
+  return { fetchAux: showAuxiliary || needSummaries, fetchMoa: showMoa || needSummaries, showAuxiliary, showMain, showMoa }
+}
 const modelSettingsPartKey = (slot: string, part: 'auxiliary' | 'info' | 'moa' | 'options') =>
   ['model-settings', slot, part] as const
 
@@ -50,6 +57,16 @@ export const initialModelSettingsState = (snapshot: ModelSettingsSnapshot | unde
   selectedModel: snapshot?.mainModel?.model ?? '',
   selectedProvider: snapshot?.mainModel?.provider ?? ''
 })
+
+export const writeMoaSnapshot = (
+  client: QueryClient,
+  cacheKey: readonly unknown[],
+  moa: MoaConfigResponse
+): void => {
+  client.setQueryData<ModelSettingsSnapshot>(cacheKey, prev =>
+    prev ? { ...prev, moa } : { auxiliary: null, catalogProviders: [], mainModel: null, moa }
+  )
+}
 
 export const mergeModelSettingsSnapshot = (
   prev: ModelSettingsSnapshot | undefined,
@@ -164,11 +181,13 @@ export function prefetchModelSettings(
   client: QueryClient,
   scopeProfile: ProfileScope | undefined,
   subpage: string | undefined,
-  connectionId: null | string | undefined
+  connectionId: null | string | undefined,
+  includeSummaries = false
 ): () => void {
   const slot = modelSettingsSlot(connectionId, scopeProfile)
-  const showAuxiliary = subpage === undefined || subpage === 'auxiliary'
-  const showMoa = subpage === undefined || subpage === 'moa'
+  const needsSummaries = includeSummaries && subpage === 'main'
+  const showAuxiliary = subpage === undefined || subpage === 'auxiliary' || needsSummaries
+  const showMoa = subpage === undefined || subpage === 'moa' || needsSummaries
   const marked: string[] = []
 
   const kick = (part: 'auxiliary' | 'info' | 'moa' | 'options', queryFn: () => Promise<unknown>) => {

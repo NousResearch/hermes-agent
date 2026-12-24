@@ -1455,4 +1455,94 @@ describe('ModelSettings SWR caching and config invalidation', () => {
     expect(getHermesConfigRecord).toHaveBeenCalledTimes(1)
     client.clear()
   })
+
+  it('replaces an untouched cached main model selection when refresh returns a newer model', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const first = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(first.container.querySelector('[data-slot="skeleton"]')).toBeNull())
+    first.unmount()
+
+    getGlobalModelInfo.mockResolvedValueOnce({ provider: 'nous', model: 'hermes-4-mini' })
+    const second = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(2))
+    const comboboxes = second.getAllByRole('combobox')
+    expect(comboboxes.some(el => el.textContent?.includes('hermes-4-mini'))).toBe(true)
+    client.clear()
+  })
+
+  it('writes saved MoA presets back to the cache snapshot so remount shows the saved state', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const m = resolveTranslations('en').settings.model
+    const initialMoa = {
+      aggregator: { model: 'hermes-4', provider: 'nous' },
+      aggregator_temperature: 0,
+      default_preset: 'default',
+      enabled: true,
+      presets: {
+        default: {
+          aggregator: { model: 'hermes-4', provider: 'nous' },
+          aggregator_temperature: 0,
+          enabled: true,
+          reference_models: [{ enabled: true, model: 'hermes-4', provider: 'nous' }],
+          reference_temperature: 0
+        }
+      },
+      reference_models: [{ enabled: true, model: 'hermes-4', provider: 'nous' }],
+      reference_temperature: 0
+    }
+    getMoaModels.mockResolvedValue(initialMoa)
+    saveMoaModels.mockImplementation((body: unknown) => Promise.resolve(body))
+
+    const first = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings subpage="moa" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await screen.findByText(m.moaDescription)
+    fireEvent.click(screen.getByRole('switch', { name: m.moaReferenceToggle(true, 1) }))
+    await waitFor(() => expect(saveMoaModels).toHaveBeenCalledTimes(1))
+    first.unmount()
+
+    getMoaModels.mockReturnValueOnce(new Promise(() => {}))
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings subpage="moa" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    const toggle = await screen.findByRole('switch', { name: m.moaReferenceToggle(false, 1) })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+    client.clear()
+  })
+
+  it('fetches auxiliary and MoA on subpage="main" when onOpenSubpage renders their summaries', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings onOpenSubpage={vi.fn()} subpage="main" unifiedLayout />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(getAuxiliaryModels).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(getMoaModels).toHaveBeenCalledTimes(1))
+    client.clear()
+  })
 })

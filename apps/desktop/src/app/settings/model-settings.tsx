@@ -43,7 +43,7 @@ import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
 import { $activeConnectionId } from '@/store/connections'
 
-import { fetchAllModelSettingsParts, fetchAuxiliaryFallback, initialModelSettingsState, mergeModelSettingsSnapshot, modelSettingsCacheKey, modelSettingsSlot, type ModelSettingsSnapshot, useModelSettingsHydration } from './model-settings-cache'
+import { fetchAllModelSettingsParts, fetchAuxiliaryFallback, initialModelSettingsState, mergeModelSettingsSnapshot, modelSettingsCacheKey, modelSettingsSlot, type ModelSettingsSnapshot, modelSettingsSubpageFlags, useModelSettingsHydration, writeMoaSnapshot } from './model-settings-cache'
 export { prefetchModelSettings } from './model-settings-cache'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 import { setMainModelAssignment } from '@/store/model-assignment'
@@ -824,7 +824,7 @@ export function ModelSettings({
   const seed = initialModelSettingsState(queryClient.getQueryData<ModelSettingsSnapshot>(cacheKey))
   const { t } = useI18n()
   const m = t.settings.model
-  const showMain = subpage === undefined || subpage === 'main', showAuxiliary = subpage === undefined || subpage === 'auxiliary', showMoa = subpage === undefined || subpage === 'moa'
+  const { fetchAux, fetchMoa, showAuxiliary, showMain, showMoa } = modelSettingsSubpageFlags(subpage, onOpenSubpage)
   const [loading, setLoading] = useState(seed.loading)
   const [error, setError] = useState('')
   const [skewRestart, setSkewRestart] = useState(false)
@@ -835,8 +835,8 @@ export function ModelSettings({
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
   const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
-  const [selectedProvider, setSelectedProvider] = useState(seed.selectedProvider)
-  const [selectedModel, setSelectedModel] = useState(seed.selectedModel)
+  const [selectedProvider, setSelectedProvider] = useState(seed.selectedProvider), selectionDirtySlot = useRef<string | null>(null)
+  const [selectedModel, setSelectedModel] = useState(seed.selectedModel), moaSyncedSlot = useRef<string | null>(null)
   const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(seed.auxiliary), [moa, setMoa] = useState<MoaConfigResponse | null>(seed.moa)
   const [selectedMoaPreset, setSelectedMoaPreset] = useState(seed.selectedMoaPreset)
   const [newMoaPresetName, setNewMoaPresetName] = useState('')
@@ -889,7 +889,7 @@ export function ModelSettings({
       setSkewRestart(false)
       try {
         const [modelInfoResult, modelOptionsResult, auxiliaryModelsResult, moaModelsResult] =
-          await fetchAllModelSettingsParts(queryClient, slot, scopeProfile, force, showAuxiliary, showMoa)
+          await fetchAllModelSettingsParts(queryClient, slot, scopeProfile, force, fetchAux, fetchMoa)
 
         if (profileEpoch.current !== epoch) {
           return
@@ -909,7 +909,7 @@ export function ModelSettings({
 
         const modelInfo = settledValue(modelInfoResult)
         const modelOptions = settledValue(modelOptionsResult)
-        const auxiliaryModels = await fetchAuxiliaryFallback(queryClient, slot, scopeProfile, force, modelInfo, showAuxiliary, settledValue(auxiliaryModelsResult))
+        const auxiliaryModels = await fetchAuxiliaryFallback(queryClient, slot, scopeProfile, force, modelInfo, fetchAux, settledValue(auxiliaryModelsResult))
         if (profileEpoch.current !== epoch) {return}
 
         // MOA has always been optional-on-failure; keep it out of the banner.
@@ -921,7 +921,7 @@ export function ModelSettings({
         if (resolvedMain) {
           setMainModel({ model: resolvedMain.model, provider: resolvedMain.provider })
 
-          if (replaceSelection) {
+          if (replaceSelection || selectionDirtySlot.current !== slot) {
             setSelectedProvider(resolvedMain.provider)
             setSelectedModel(resolvedMain.model)
           } else {
@@ -934,10 +934,10 @@ export function ModelSettings({
           setCatalogProviders(modelOptions.providers || [])
         }
 
-        if (showAuxiliary || auxiliaryModels !== null) {setAuxiliary(auxiliaryModels)}
-        if (showMoa) { setMoa(moaModels); if (moaModels) {setSelectedMoaPreset(prev => (prev && moaModels.presets[prev] ? prev : moaModels.default_preset))} }
+        if (fetchAux || auxiliaryModels !== null) {setAuxiliary(auxiliaryModels)}
+        if (fetchMoa) { moaSyncedSlot.current = slot; setMoa(moaModels); if (moaModels) {setSelectedMoaPreset(prev => (prev && moaModels.presets[prev] ? prev : moaModels.default_preset))} }
         queryClient.setQueryData<ModelSettingsSnapshot>(cacheKey, prev =>
-          mergeModelSettingsSnapshot(prev, { auxiliaryModels, modelOptions, moaModels, resolvedMain, showAuxiliary, showMoa })
+          mergeModelSettingsSnapshot(prev, { auxiliaryModels, modelOptions, moaModels, resolvedMain, showAuxiliary: fetchAux, showMoa: fetchMoa })
         )
 
         if (failures.length > 0) {
@@ -955,7 +955,7 @@ export function ModelSettings({
         }
       }
     },
-    [cacheKey, m.loadFailed, queryClient, scopeProfile, setCaughtError, showAuxiliary, showMoa, slot]
+    [cacheKey, fetchAux, fetchMoa, m.loadFailed, queryClient, scopeProfile, setCaughtError, slot]
   )
 
   useModelSettingsHydration(slot, seed, profileEpoch, { setAuxiliary, setCatalogProviders, setLoading, setMainModel, setMoa, setSelectedMoaPreset, setSelectedModel, setSelectedProvider })
@@ -971,6 +971,7 @@ export function ModelSettings({
     // The panel stays mounted across profile switches, so clear the previous
     // profile's draft selection before loading the new profile's source of
     // truth. Ordinary same-profile refreshes still preserve in-progress edits.
+    selectionDirtySlot.current = null
     setSelectedProvider('')
     setSelectedModel('')
     setApiKeyDraft('')
@@ -1077,7 +1078,7 @@ export function ModelSettings({
       }
 
       moaPendingSave.current = null
-      const generation = moaSaveGeneration.current + 1
+      const generation = moaSaveGeneration.current + 1, targetCacheKey = cacheKey
       moaSaveGeneration.current = generation
 
       if (!moaConfigComplete(next)) {
@@ -1091,6 +1092,7 @@ export function ModelSettings({
         moaPendingSave.current = null
         void saveMoaModels(next, scopeProfile)
           .then(saved => {
+            writeMoaSnapshot(queryClient, targetCacheKey, saved)
             if (moaSaveGeneration.current === generation) {
               setMoa(saved)
             }
@@ -1105,14 +1107,14 @@ export function ModelSettings({
       moaPendingSave.current = save
       moaSaveTimer.current = window.setTimeout(save, 600)
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [cacheKey, m.loadFailed, queryClient, scopeProfile, setCaughtError]
   )
 
   const updateMoaPreset = useCallback(
     (updater: (preset: NonNullable<typeof currentMoaPreset>) => NonNullable<typeof currentMoaPreset>) => {
       const prev = moaRef.current
 
-      if (!prev || !selectedMoaPreset || !prev.presets[selectedMoaPreset]) {
+      if (!prev || !selectedMoaPreset || !prev.presets[selectedMoaPreset] || moaSyncedSlot.current !== slot) {
         return
       }
 
@@ -1128,7 +1130,7 @@ export function ModelSettings({
       setMoa(next)
       scheduleMoaSave(next)
     },
-    [scheduleMoaSave, selectedMoaPreset]
+    [scheduleMoaSave, selectedMoaPreset, slot]
   )
 
   const updateMoaSlot = useCallback((slot: MoaModelSlot, patch: Partial<MoaModelSlot>): MoaModelSlot => {
@@ -1146,6 +1148,7 @@ export function ModelSettings({
 
   const saveMoa = useCallback(
     async (next: MoaConfigResponse) => {
+      if (moaSyncedSlot.current !== slot) { return }
       const epoch = profileEpoch.current
 
       // Explicit preset ops (set default / add / delete) supersede any pending
@@ -1168,14 +1171,14 @@ export function ModelSettings({
           return
         }
 
-        setMoa(saved)
+        writeMoaSnapshot(queryClient, cacheKey, saved); setMoa(saved)
       } catch (err) {
         setCaughtError(err, m.loadFailed)
       } finally {
         setApplying(false)
       }
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [cacheKey, m.loadFailed, queryClient, scopeProfile, setCaughtError, slot]
   )
 
   const { auxRows, auxiliaryTaskLabel } = useAuxTaskRows(auxiliary?.tasks, { loading, visible: showAuxiliary })
@@ -1274,13 +1277,13 @@ export function ModelSettings({
       reloadMoaStatus()
       const refreshedRow = options.providers?.find(p => p.slug === slug)
       const fallbackModel = refreshedRow?.models?.[0] ?? ''
-      setSelectedModel(nextModel || fallbackModel)
+      selectionDirtySlot.current = slot; setSelectedModel(nextModel || fallbackModel)
     } catch (err) {
       setCaughtError(err, m.loadFailed)
     } finally {
       setActivating(false)
     }
-  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError])
+  },    [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError, slot])
 
   // OAuth / external providers can't be activated with a pasted key — hand off
   // to the shared onboarding flow scoped to this provider's real sign-in. The
@@ -1333,7 +1336,7 @@ export function ModelSettings({
 
       const provider = result.provider || selectedProvider
       const model = result.model || selectedModel
-      setMainModel({ provider, model })
+      selectionDirtySlot.current = null; setMainModel({ provider, model })
       setSwitchStaleAux(result.stale_aux ?? [])
       notify({ kind: 'success', title: m.mainAppliedTitle, message: m.mainAppliedMessage(model) })
 
@@ -1546,9 +1549,9 @@ export function ModelSettings({
           onActivateApiKey={() => void activateApiKeyProvider()}
           onApiKeyDraftChange={setApiKeyDraft}
           onApply={() => void applyMainModel()}
-          onSelectModel={setSelectedModel}
+          onSelectModel={value => { selectionDirtySlot.current = slot; setSelectedModel(value) }}
           onStartProviderSetup={startProviderSetup}
-          onSwitchProvider={switchProvider}
+          onSwitchProvider={slug => { selectionDirtySlot.current = slot; switchProvider(slug) }}
           selectedModel={selectedModel}
           selectedProvider={selectedProvider}
           selectedProviderModels={selectedProviderModels}

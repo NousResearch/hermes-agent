@@ -774,7 +774,7 @@ function ConfigSettingsInner({
   // One-shot per mount; ConfigSettingsInner is keyed on scopeProfile.
   useEffect(() => {
     if (showModelSettings && (!config || !schema)) {
-      return prefetchModelSettings(queryClient, requestScope, agentModel ? undefined : subpage, activeConnectionId)
+      return prefetchModelSettings(queryClient, requestScope, agentModel ? undefined : subpage, activeConnectionId, Boolean(unifiedGlobalModel || agentModel))
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional mount-only prefetch handoff
   }, [])

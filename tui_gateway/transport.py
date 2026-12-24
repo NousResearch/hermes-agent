@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import asyncio
 import contextlib
 import contextvars
 import errno
@@ -303,6 +304,16 @@ class FanoutTransport:
             if peer.writing:
                 peer.task = task
 
+        def _on_drain_done(done_task: Any) -> None:
+            # A task cancelled before its first step never enters ``_drain_async``'s ``finally``.
+            with self._lock:
+                if peer.task is done_task:
+                    peer.writing = False
+                    peer.task = None
+                    self._remove(peer)
+
+        task.add_done_callback(_on_drain_done)
+
     async def _drain_async(self, peer: _FanoutPeer, write_current: Any, write_many: Any) -> None:
         finished = False
         try:
@@ -337,6 +348,8 @@ class FanoutTransport:
                         self._remove(peer)
                         finished = True
                     return
+                # Yield once between batches so immediate writes on Python 3.12+ cannot starve the loop.
+                await asyncio.sleep(0)
         finally:
             if not finished:
                 # CancelledError / BaseException must not strand peer.writing=True

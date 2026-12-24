@@ -152,3 +152,67 @@ def test_fanout_sync_transport_stays_on_daemon_thread():
     fanout.write({"hello": "sync"})
     assert done.wait(timeout=2.0)
     assert was_daemon == [True]
+
+
+@pytest.mark.asyncio
+async def test_async_drain_cancelled_before_first_step_cleans_up_for_reattach():
+    loop = asyncio.get_running_loop()
+    peer = _FakeAsyncTransport(loop)
+    fanout = FanoutTransport(peer)
+    assert fanout.write({"seq": 1}) is True
+    # Let call_soon_threadsafe(_spawn_async_drain) run, but cancel the task BEFORE its first step.
+    spawned: list[asyncio.Task] = []
+    real_create = loop.create_task
+
+    def _spy_create(coro, **kw):
+        t = real_create(coro, **kw)
+        spawned.append(t)
+        t.cancel()
+        return t
+
+    loop.create_task = _spy_create  # type: ignore[method-assign]
+    try:
+        await async_wait_until(lambda: bool(spawned), timeout=2.0, what="drain task creation")
+    finally:
+        loop.create_task = real_create  # type: ignore[method-assign]
+    await async_wait_until(lambda: not fanout.contains(peer), timeout=2.0, what="cancelled peer cleanup")
+    fanout.detach(peer)
+    fanout.attach(peer)
+    assert fanout.write({"seq": 2}) is True
+    await async_wait_until(lambda: any(f.get("seq") == 2 for f in peer.received), timeout=2.0,
+                           what="reattached peer to drain seq 2")
+
+
+@pytest.mark.asyncio
+async def test_async_drain_yields_to_event_loop_between_batches():
+    loop = asyncio.get_running_loop()
+    ticks = 0
+    stop = False
+
+    def _ticker():
+        nonlocal ticks
+        ticks += 1
+        if not stop:
+            loop.call_soon(_ticker)
+
+    class _ImmediateWS:
+        def __init__(self) -> None:
+            self._loop = loop
+            self.batches = 0
+            self.received: list[dict] = []
+
+        async def write_many_if_current_async(self, batch, is_current):
+            self.batches += 1
+            self.received.extend(batch)
+            if self.batches < 5:
+                # Synchronously refill the mailbox before returning (no await).
+                fanout.write({"batch": self.batches + 1})
+            return True
+
+    peer = _ImmediateWS()
+    fanout = FanoutTransport(peer)
+    loop.call_soon(_ticker)
+    assert fanout.write({"batch": 1}) is True
+    await async_wait_until(lambda: peer.batches == 5, timeout=2.0, what="5 immediate batches")
+    stop = True
+    assert ticks >= 4, f"expected loop ticks between immediate batches, got {ticks}"

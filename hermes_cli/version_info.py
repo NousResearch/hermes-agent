@@ -17,6 +17,7 @@ import subprocess
 import threading
 import tomllib
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
@@ -396,6 +397,28 @@ def get_version_info() -> VersionInfo:
 
         _cached_version_info = info
         return info
+
+
+def release_date_text() -> str:
+    """Return the running build's date in the historical ``YYYY.M.D`` format.
+
+    The install stamp and live-git resolver already record the commit date used
+    to identify the running build. Use that authoritative value instead of the
+    checked-in legacy literal, which cannot track tag-based releases. Keep the
+    literal as a last-resort fallback for an unstamped tree without usable Git.
+    """
+    commit_date = getattr(get_version_info(), "commit_date", None)
+    if isinstance(commit_date, int):
+        try:
+            stamped = datetime.fromtimestamp(commit_date, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            pass
+        else:
+            return f"{stamped.year}.{stamped.month}.{stamped.day}"
+
+    from hermes_cli import __release_date__
+
+    return __release_date__
 
 
 def prefetch_version_info() -> None:

@@ -587,6 +587,10 @@ def execute(frame, channel, controls_in=None):
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))
             controls.agent = agent
+            if isinstance(carried_miss, dict):
+                # The engine restored its counts while the agent was built; the turn has rewritten nothing yet.
+                from agent.prompt_cache_lifecycle.miss import adopt_worker_baseline
+                adopt_worker_baseline(agent)
             interval = activity_frame_interval(frame)
             if interval is not None:
                 from agent.memory_provider import spawn_context_thread

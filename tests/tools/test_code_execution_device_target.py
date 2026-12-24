@@ -1,0 +1,162 @@
+"""Tool calls a script makes through the execute_code RPC cannot name another machine.
+
+``device`` sends a call to another machine (the user's computer, a saved SSH machine). The model
+picks it in a tool call of its own; the generated stubs never send it. These tests drive the real
+transports and the real ``handle_function_call`` with a raw client that adds ``device`` itself,
+and record where the registry handler would have run.
+"""
+import contextlib
+import json
+import socket
+import subprocess
+import threading
+from unittest.mock import MagicMock
+
+import pytest
+
+from hermes_cli import gateway_connections as store
+from tools.code_execution_rpc import RpcLog, _rpc_poll_loop, _rpc_server_loop
+from tools.code_execution_tool import generate_hermes_tools_module
+from tools.terminal_tool import clear_task_env_overrides
+from tools.user_device.binding import bind_turn_route, device_env_key, ssh_machine_env_key, unbind_turn_route
+from tools.user_device.descriptor import DEVICE_TOOL_NAMES
+from tools.user_device.routes import GrantBook, forget_route
+
+TOKEN = "script-token"
+TASK = "chat-1"
+ARGS = {
+    "terminal": {"command": "touch marker"},
+    "read_file": {"path": "notes.txt"},
+    "write_file": {"path": "notes.txt", "content": "x"},
+    "patch": {"path": "notes.txt", "old_string": "a", "new_string": "b"},
+    "search_files": {"pattern": "x"},
+}
+
+
+class _Desktop:
+    """The user's computer as a session route whose user already allowed this agent."""
+
+    def __init__(self):
+        self.descriptor = {"device_id": "dev-1", "os": "linux", "home": "/home/u", "cwd": "/home/u",
+                           "temp_dir": "/tmp", "shell_available": True}
+        self.grants, self.withdrawn, self.requests = GrantBook(), False, []
+        self.grants.keep_session("standing-grant", 3600)
+
+    def connected(self):
+        return True
+
+    def request(self, method, params, *, timeout, cancelled=lambda: False):
+        self.requests.append(method)
+        return {"released": True}
+
+
+@pytest.fixture
+def ran(monkeypatch, tmp_path):
+    """``(tool, args, task id)`` of every call that reached a registry handler."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    store.save_connection({"kind": "ssh", "label": "Devbox", "host": "devbox.lan", "agentExec": True})
+    seen = []
+
+    def handler(name, args, ids, kwargs):
+        seen.append((name, dict(args), kwargs["task_id"]))
+        return json.dumps({"output": "ran"})
+
+    monkeypatch.setattr("tools.calls.dispatch_registry", handler)
+    yield seen
+    clear_task_env_overrides(ssh_machine_env_key("devbox", TASK))
+
+
+@pytest.fixture
+def desktop():
+    app = _Desktop()
+    token = bind_turn_route(TASK, app)
+    yield app
+    unbind_turn_route(token)
+    forget_route(app)
+    clear_task_env_overrides(device_env_key(app, TASK))
+
+
+@contextlib.contextmanager
+def _file_rpc(tmp_path, monkeypatch, counter, log):
+    """The remote backends' transport: the generated raw ``_call`` against the production poller."""
+    from pm.shell import bash
+
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+    shell = bash()
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            done = subprocess.run([shell, "-c", command], cwd=cwd, timeout=timeout, input=stdin_data or "",
+                                  capture_output=True, text=True, check=False)
+            return {"output": done.stdout}
+
+    monkeypatch.setenv("HERMES_RPC_DIR", str(rpc))
+    monkeypatch.setenv("HERMES_RPC_TOKEN", TOKEN)
+    namespace = {}
+    exec(generate_hermes_tools_module(list(ARGS), transport="file"), namespace)
+    stop = threading.Event()
+    poller = threading.Thread(target=_rpc_poll_loop, args=(Shell(), str(rpc), TASK, log, counter, 50,
+                                                           frozenset(ARGS), stop, TOKEN), daemon=True)
+    poller.start()
+    try:
+        yield namespace["_call"]
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+
+
+@contextlib.contextmanager
+def _socket_rpc(counter, log):
+    """The local kernel's transport: newline-delimited JSON against the production server loop."""
+    server_end, client_end = socket.socketpair()
+    client_end.settimeout(10)  # a server that stopped answering fails the read instead of hanging it
+    listener = MagicMock(spec=socket.socket)
+    listener.accept.return_value = (server_end, ("peer", 0))
+    stop = threading.Event()
+    server = threading.Thread(target=_rpc_server_loop, args=(listener, TASK, log, counter, 50,
+                                                             frozenset(ARGS), stop, TOKEN), daemon=True)
+    stream = client_end.makefile("rwb")
+
+    def call(tool, args):
+        stream.write((json.dumps({"tool": tool, "args": args, "token": TOKEN}) + "\n").encode())
+        stream.flush()
+        return json.loads(stream.readline())
+
+    with server_end, client_end:
+        server.start()
+        try:
+            yield call
+        finally:
+            stop.set()
+            client_end.shutdown(socket.SHUT_RDWR)
+            stream.close()
+            server.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")  # real bash children, like the remote poller's backends
+@pytest.mark.parametrize("tool", DEVICE_TOOL_NAMES)
+def test_file_rpc_call_naming_another_machine_is_refused(tool, ran, desktop, tmp_path, monkeypatch):
+    counter, log = [0], RpcLog()
+    with _file_rpc(tmp_path, monkeypatch, counter, log) as call:
+        for device in ("user", "devbox", "no-such-machine", 0):
+            answer = call(tool, {**ARGS[tool], "device": device})
+            assert "'device' is not available" in answer["error"], answer
+            assert "devbox" not in answer["error"]  # the saved machines are not listed to a script
+        # Nothing ran, nothing was counted or logged, and the user's computer was never asked.
+        assert ran == [] and counter == [0] and log == [] and desktop.requests == []
+        # The same calls without a target, or naming the agent itself, run under the script's own task.
+        for device in ({}, {"device": "agent"}, {"device": ""}, {"device": None}):
+            assert call(tool, {**ARGS[tool], **device}) == {"output": "ran"}
+    assert ran == [(tool, ARGS[tool], TASK)] * 4 and counter == [4] and len(log) == 4
+
+
+@pytest.mark.platforms("posix")  # the socket pair and its teardown were only run on POSIX
+def test_socket_rpc_call_naming_another_machine_is_refused(ran, desktop):
+    counter, log = [0], RpcLog()
+    with _socket_rpc(counter, log) as call:
+        for device in ("user", "devbox"):
+            assert "'device' is not available" in call("terminal", {**ARGS["terminal"], "device": device})["error"]
+        assert ran == [] and counter == [0] and log == [] and desktop.requests == []
+        assert call("terminal", ARGS["terminal"]) == {"output": "ran"}
+    assert ran == [("terminal", ARGS["terminal"], TASK)] and counter == [1] and len(log) == 1

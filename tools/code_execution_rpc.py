@@ -115,6 +115,14 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     if tool_name not in allowed_tools:
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
                           f"Available: {', '.join(sorted(allowed_tools))}")
+    # ``device`` sends a call to another machine (the user's computer, a saved SSH machine). The
+    # model picks that in a tool call of its own; a script's calls stay on the agent's own backend,
+    # where the script runs next to whatever else can read its RPC token, and the stubs never send
+    # it. Refused, not dropped: dropping would run the call on a machine its sender did not name.
+    if isinstance(tool_args, dict) and tool_args.get("device") not in (None, "", "agent"):
+        return tool_error("'device' is not available to tool calls made from execute_code: terminal and file "
+                          "calls there always use the agent's own terminal backend. Call the tool directly to "
+                          "use another device.")
     if tool_call_counter[0] >= max_tool_calls:
         message = (f"Tool call limit reached ({max_tool_calls}). "
                    "No more tool calls allowed in this execution.")

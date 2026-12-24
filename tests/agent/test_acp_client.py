@@ -186,3 +186,116 @@ def test_deprecated_alias_keeps_a_frozen_out_of_tree_subclass_working(tmp_path):
     assert result["is_acp_client"] and result["base_url"] == "acp://frozen"
     assert result["models"] == ["open-model", "policy-blocked"]  # the alias keeps its enablement filter
     assert result["reply"] == "HELLO"
+
+
+# ── session mode through the advertised ACP modes ──────────────────────────────────────────
+
+_MODE_SERVER = """import json
+import sys
+
+log_path, kind = sys.argv[1], sys.argv[2]
+modes = ["default", "accept-edits", "auto", "plan"]
+state = {"mode": "default", "model": "model-a"}
+
+
+def options():
+    advertised = [{"id": "model", "category": "model", "type": "select", "currentValue": state["model"],
+                   "options": [{"value": "model-a"}, {"value": "model-b"}]}]
+    if kind != "legacy":
+        advertised.append({"id": "mode", "category": "mode", "type": "select",
+                           "currentValue": state["mode"], "options": [{"value": v} for v in modes]})
+    return advertised
+
+
+def modes_payload():
+    return {"currentModeId": state["mode"], "availableModes": [{"id": v, "name": v} for v in modes]}
+
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method, params = request.get("method"), request.get("params") or {}
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(json.dumps([method, params]) + "\\n")
+    reply = {"jsonrpc": "2.0", "id": request["id"]}
+    if method == "initialize":
+        reply["result"] = {"protocolVersion": 1}
+    elif method == "session/new":
+        reply["result"] = {"sessionId": "s1", "configOptions": options(), "modes": modes_payload()}
+    elif method == "session/set_config_option" and params.get("configId") == "model":
+        state["model"], state["mode"] = params["value"], "default"
+        reply["result"] = {"configOptions": options()}
+    elif method == "session/set_config_option" and kind != "reject-mode" and params.get("configId") == "mode" and params.get("value") in modes:
+        state["mode"] = params["value"]
+        reply["result"] = {"configOptions": options()}
+    elif method == "session/set_config_option":
+        reply["error"] = {"code": -32602, "message": "invalid value"}
+    elif method == "session/set_mode" and params.get("modeId") in modes:
+        state["mode"] = params["modeId"]
+        reply["result"] = {}
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"text": "mode " + state["mode"]}}}}), flush=True)
+        reply["result"] = {"stopReason": "end_turn"}
+    else:
+        reply["result"] = {}
+    print(json.dumps(reply), flush=True)
+"""
+
+
+class _ModeClient(ACPClient):
+    selected_mode = "plan"
+
+    def session_mode(self):
+        return self.selected_mode
+
+
+def _mode_turn(tmp_path, kind="config", *, selected_mode="plan", client_cls=_ModeClient, **create_kwargs):
+    script = tmp_path / "mode_agent.py"
+    script.write_text(_MODE_SERVER, encoding="utf-8")
+    log = tmp_path / "mode-requests.jsonl"
+    client = client_cls(command=sys.executable, args=[str(script), str(log), kind], acp_cwd=str(tmp_path))
+    client.selected_mode = selected_mode
+    completion = client.chat.completions.create(messages=[{"role": "user", "content": "hi"}],
+                                                 **{"timeout": 30, **create_kwargs})
+    calls = [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+    return completion.choices[0].message.content, calls
+
+
+def test_session_mode_is_applied_via_config_option_after_model_selection(tmp_path):
+    reply, calls = _mode_turn(tmp_path, "config", selected_mode="plan", model="model-b")
+    config_calls = [(params["configId"], params["value"]) for method, params in calls
+                    if method == "session/set_config_option"]
+    assert config_calls == [("model", "model-b"), ("mode", "plan")]
+    assert reply == "mode plan"
+
+
+def test_session_mode_falls_back_to_legacy_set_mode(tmp_path):
+    reply, calls = _mode_turn(tmp_path, "legacy", selected_mode="accept-edits")
+    mode_calls = [params for method, params in calls if method == "session/set_mode"]
+    assert mode_calls == [{"sessionId": "s1", "modeId": "accept-edits"}]
+    assert reply == "mode accept-edits"
+
+
+def test_unavailable_session_mode_keeps_default_and_turn_runs(tmp_path):
+    reply, calls = _mode_turn(tmp_path, "config", selected_mode="unknown-mode")
+    assert not [method for method, _ in calls if method in ("session/set_mode", "session/set_config_option")]
+    assert reply == "mode default"
+
+
+def test_current_session_mode_is_not_resent(tmp_path):
+    reply, calls = _mode_turn(tmp_path, "config", selected_mode="default")
+    assert not [method for method, _ in calls if method in ("session/set_mode", "session/set_config_option")]
+    assert reply == "mode default"
+
+
+def test_default_session_mode_hook_keeps_default(tmp_path):
+    reply, calls = _mode_turn(tmp_path, "config", client_cls=ACPClient)
+    assert not [method for method, _ in calls if method in ("session/set_mode", "session/set_config_option")]
+    assert reply == "mode default"
+
+
+def test_rejected_session_mode_keeps_default_and_turn_runs(tmp_path):
+    reply, calls = _mode_turn(tmp_path, "reject-mode", selected_mode="plan")
+    assert ("mode", "plan") in [(params["configId"], params["value"]) for method, params in calls
+                               if method == "session/set_config_option"]
+    assert reply == "mode default"

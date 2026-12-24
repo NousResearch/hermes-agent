@@ -78,9 +78,20 @@ _DEFAULT_CONNECT_TIMEOUT = 60
 _MAX_RECONNECT_RETRIES = 5
 _MAX_INITIAL_CONNECT_RETRIES = 3
 _MAX_BACKOFF_SECONDS = 60
+# A restarted MCP server must be waited out, not abandoned. A server that is
+# restarted by a deploy (a control-plane that reloads on merge, a container
+# restart) is typically back within 10-20s; the previous hardcoded 15s window sat
+# exactly on that boundary, so the first call after a deploy failed as
+# 'session-expired' instead of reconnecting. 45s covers a restart plus its
+# readiness probe while still failing well inside a tool call's budget.
+_SESSION_RECONNECT_WAIT_SEC = 45.0
 _RECYCLED_RECONNECT_TIMEOUT = 15.0
-_PARKED_RETRY_INTERVAL = 300
-_PARKED_PROBE_BACKOFF_MAX = 3600
+# A parked server is re-probed on a timer, and every doubling of the backoff is
+# time the agent cannot see that server's tools at all (parking also removes them
+# from the tool list). 300s base / 3600s ceiling meant up to an hour of a blind
+# agent after a deploy-restart; probe sooner and cap the ceiling at 5 minutes.
+_PARKED_RETRY_INTERVAL = 60
+_PARKED_PROBE_BACKOFF_MAX = 300
 _STDIO_RESPAWN_WAIT_SEC = 15.0
 _DEFAULT_KEEPALIVE_INTERVAL = 180
 _MIN_KEEPALIVE_INTERVAL = 5

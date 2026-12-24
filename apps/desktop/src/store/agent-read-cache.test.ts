@@ -102,6 +102,16 @@ describe('per-agent read coalescing and caching', () => {
     await refreshFreeTierStatus(reqA, () => active === 'a', 'conn-1', { cacheKey: 'conn-1\0a', maxAgeMs: 30_000 })
     expect($freeTierStatus.get()?.label).toBe('Nous A')
     expect(reqA).toHaveBeenCalledTimes(1)
+
+    // An uncached refresh (e.g. finishSignIn) invalidates prior scoped entries so a later
+    // cached read pulls the new signed-in state instead of replaying the old cached value.
+    const signedInReq = vi.fn(async () => ({ ...FREE_A, label: 'Nous A signed-in' }))
+    await refreshFreeTierStatus(signedInReq as never)
+    expect($freeTierStatus.get()?.label).toBe('Nous A signed-in')
+    const afterSignIn = vi.fn(async () => ({ ...FREE_A, label: 'Nous A fresh' }))
+    await refreshFreeTierStatus(afterSignIn as never, () => true, 'conn-1', { cacheKey: 'conn-1\0a', maxAgeMs: 30_000 })
+    expect(afterSignIn).toHaveBeenCalledTimes(1)
+    expect($freeTierStatus.get()?.label).toBe('Nous A fresh')
   })
 
   it('coalesces and caches shared-metrics consent per scope and clears on save or invalidation', async () => {

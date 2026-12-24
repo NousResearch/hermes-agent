@@ -119,6 +119,11 @@ export async function refreshFreeTierStatus(
   const cacheKey = options?.cacheKey?.trim() ? options.cacheKey : ''
   const maxAgeMs = options?.maxAgeMs ?? 0
 
+  if (!cacheKey) {
+    // An uncached authoritative refresh (e.g. finishSignIn, post-turn) supersedes older scoped entries.
+    invalidateFreeTierCache()
+  }
+
   const publish = (status: FreeTierStatus, noticeOwner: null | string): FreeTierStatus | null => {
     if (sequence !== freeTierRefreshSequence || (isCurrent && !isCurrent())) {
       return $freeTierStatus.get()

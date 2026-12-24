@@ -20,21 +20,25 @@ async def test_a_refused_event_keeps_its_place_in_the_stream(monkeypatch):
         "secret": _INSECURE_NO_AUTH, "prompt": "{data}",
         "mcp_event": {"server": "lab", "name": "issue.opened", "arguments": {}}}}), encoding="utf-8")
     adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={"host": "127.0.0.1", "port": 0}))
-    admissions = iter([AuthorityRefusal("storage_unavailable"), None])
+    refused = {"evt-1"}
 
-    async def admit(_adapter, _event):
-        if refusal := next(admissions):
-            raise refusal
+    async def admit(_adapter, event):
+        if any(event_id in event.message_id for event_id in refused):
+            raise AuthorityRefusal("storage_unavailable")
 
     monkeypatch.setattr(webhook_ingress, "admit_producer", admit)
-    body = json.dumps({"eventId": "evt-1", "data": {"n": 1}, "cursor": "after-evt-1"}).encode()
 
-    async def deliver():
+    async def deliver(event_id):
+        body = json.dumps({"eventId": event_id, "data": {"n": 1}, "cursor": f"after-{event_id}"}).encode()
+
         async def read():
             return body
         request = MagicMock(headers={}, content_length=len(body), match_info={"route_name": "mcp-lab"}, read=read)
         response = await adapter._handle_webhook(request)
         return response.status, _load_state().get("mcp-lab", {}).get("cursor")
 
-    assert await deliver() == (503, None)
-    assert await deliver() == (202, "after-evt-1")
+    assert await deliver("evt-0") == (202, "after-evt-0")
+    assert await deliver("evt-1") == (503, "after-evt-0")
+    assert await deliver("evt-2") == (202, "after-evt-0")
+    refused.clear()
+    assert await deliver("evt-1") == (202, "after-evt-1")

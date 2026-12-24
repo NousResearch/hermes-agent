@@ -413,7 +413,7 @@ async def test_a_non_durable_webhook_for_a_parked_profile_is_refused_before_its_
 async def test_a_coalesced_batch_whose_admission_fails_is_kept_until_it_is_admitted(tmp_path, monkeypatch):
     """The provider got 202 ``coalesced`` for every delivery of the batch and never resends one, so a busy
     store must not cost the event."""
-    from gateway.platforms import webhook, webhook_ingress
+    from gateway.platforms import webhook_coalesce, webhook_ingress
     from gateway.platforms.webhook import _INSECURE_NO_AUTH
     homes = _homes(tmp_path, monkeypatch)
     runner = await _runner_with_beta_parked(tmp_path, monkeypatch, homes)
@@ -429,7 +429,7 @@ async def test_a_coalesced_batch_whose_admission_fails_is_kept_until_it_is_admit
             raise sqlite3.OperationalError('database is locked')
         return await admit(adapter_, event)
 
-    monkeypatch.setattr(webhook, 'RETRY_SECONDS', 0.05)
+    monkeypatch.setattr(webhook_coalesce, 'RETRY_SECONDS', 0.05)
     monkeypatch.setattr(webhook_ingress, 'admit_producer', store_busy_once)
     settled = lambda: not adapter._coalescer.pending and not adapter._background_tasks
     try:
@@ -440,5 +440,36 @@ async def test_a_coalesced_batch_whose_admission_fails_is_kept_until_it_is_admit
         assert attempts == ['delivery-2', 'delivery-2']
         assert _admissions(homes[1][1].resolve()) == 1
     finally:
+        _cancel(adapter)
+        _close(runner, homes)
+
+
+@pytest.mark.asyncio
+async def test_a_group_saved_for_a_parked_profile_runs_once_the_profile_is_served(tmp_path, monkeypatch):
+    """The user stopped beta (``gateway.parked``) and the gateway restarted. Serving beta again does not
+    reconnect the shared listener."""
+    from gateway.platforms import webhook_coalesce
+    from gateway.platforms.webhook import _INSECURE_NO_AUTH
+    monkeypatch.setattr(webhook_coalesce, 'RETRY_SECONDS', 0.05)
+    homes = _homes(tmp_path, monkeypatch)
+    beta = homes[1][1].resolve()
+    webhook_coalesce.save_group(beta, webhook_coalesce.CoalescedGroup(
+        group_id='g1', key='events|17', route_name='events', profile='beta', event_type='push', payload={'id': 17},
+        prompt='event 17', delivery_id='delivery-1', first_at=0.0, last_at=0.0, window_seconds=30, max_wait_seconds=60))
+    runner = await _runner_with_beta_parked(tmp_path, monkeypatch, homes)
+    adapter = _webhook(runner, {'events': {'secret': _INSECURE_NO_AUTH, 'prompt': 'event {id}', 'profile': 'beta',
+                                           'coalesce': {'key': 'id'}}})
+    (beta / 'gateway.parked').touch()
+    try:
+        assert await adapter.connect()
+        await async_wait_until(lambda: not adapter._coalescer.pending, what='the parked group tried')
+        await async_wait_until(lambda: adapter._coalescer.pending, what='the parked group kept')
+        # Time spent parked costs no retry budget.
+        assert adapter._coalescer.pending['events|17'].first_refused_at is None
+        (beta / 'gateway.parked').unlink()
+        await _serve_beta_again(runner, beta)
+        await async_wait_until(lambda: _admissions(beta) == 1, what='the group admitted on beta')
+    finally:
+        await adapter.disconnect()
         _cancel(adapter)
         _close(runner, homes)

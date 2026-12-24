@@ -19,9 +19,11 @@ import asyncio
 import json
 import logging
 import re
+import time
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from utils.files import atomic_json_write
 
@@ -30,9 +32,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_WINDOW_SECONDS = 30.0
 DEFAULT_MAX_WAIT_SECONDS = 300.0
 GROUPS_DIRNAME = "webhook_coalesce"
-# A group the gateway could not admit (its store is busy, the routed profile is parked, the listener is not
-# registered yet) is tried again this often, until it is a day old.
-RETRY_SECONDS = 30.0
+# A refused group (the session store is busy, the listener is not registered yet) is tried again after 30 s,
+# then ever less often, until a day after its first refusal.
+RETRY_SECONDS, MAX_RETRY_SECONDS = 30.0, 900.0
 GIVE_UP_SECONDS = 24 * 3600.0
 _PLACEHOLDER_RE = re.compile(r"\{[a-zA-Z0-9_.]+\}")
 
@@ -70,10 +72,12 @@ class CoalescedGroup:
     payload: Any
     prompt: str
     delivery_id: str
-    first_at: float
+    first_at: float  # the group's first event: caps the wait
+    last_at: float  # this event: orders two stored groups of one key
     window_seconds: float
     max_wait_seconds: float
     superseded: tuple[str, ...] = ()  # delivery ids of the earlier events this one replaced
+    first_refused_at: Optional[float] = None  # starts the retry budget; a newer event starts a new one
 
     @property
     def delivery_ids(self) -> tuple[str, ...]:
@@ -82,6 +86,15 @@ class CoalescedGroup:
     def due_in(self, now: float) -> float:
         """Seconds until the group runs: a quiet window from *now*, capped at max_wait past its FIRST event."""
         return min(self.window_seconds, max(0.0, self.first_at + self.max_wait_seconds - now))
+
+    def retry_in(self, now: float) -> float:
+        return min(MAX_RETRY_SECONDS, max(RETRY_SECONDS, now - (self.first_refused_at or now)))
+
+    def following(self, older: CoalescedGroup) -> CoalescedGroup:
+        """This group once it has replaced *older*, an earlier group of the same key."""
+        replaced = dict.fromkeys((*older.delivery_ids, *self.superseded))
+        replaced.pop(self.delivery_id, None)
+        return replace(self, first_at=older.first_at, superseded=tuple(replaced))
 
     def prompt_with_note(self) -> str:
         if not self.superseded:
@@ -114,23 +127,25 @@ def load_groups(home: Path) -> list[CoalescedGroup]:
 
 
 class WebhookCoalescer:
-    """Debounce-and-supersede buffer. ``dispatch(group)`` starts the group's admission and returns its task.
-    Only ever driven from the aiohttp event loop. *claims* is the adapter's delivery-claim lock: a timer takes
-    it to release a group, so a group never leaves while a claim is saving an event into it."""
+    """Debounce-and-supersede buffer: one key has at most one group waiting and one being admitted, and an
+    admission starts only after the key's previous one has ended, so an older event never runs after a newer one.
 
-    def __init__(self, dispatch: Callable[[CoalescedGroup], asyncio.Task], render: Callable[[str, dict, str, str], str],
-                 claims: asyncio.Lock):
-        self._dispatch = dispatch
+    ``admit(group)`` answers None once the group is finished, else the group that is still owed; that one joins
+    the newer group waiting under its key, or waits to be tried again. Driven from the aiohttp event loop only.
+    Every change to a waiting group and its file happens under *claims*, the adapter's delivery-claim lock."""
+
+    def __init__(self, admit: Callable[[CoalescedGroup], Awaitable[Optional[CoalescedGroup]]],
+                 render: Callable[[str, dict, str, str], str], home_of: Callable[[Optional[str]], Path],
+                 spawn: Callable[[Coroutine[Any, Any, None]], asyncio.Task], claims: asyncio.Lock):
+        self._admit = admit
         self._render = render
+        self._home_of = home_of
+        self._spawn = spawn
         self._claims = claims
-        self._closed = False
-        self._pending: dict[str, CoalescedGroup] = {}  # by group id
+        self._closing = False
+        self.pending: dict[str, CoalescedGroup] = {}  # by key, as the two below
         self._timers: dict[str, asyncio.Task] = {}
-        self._admissions: set[asyncio.Task] = set()
-
-    @property
-    def pending(self) -> dict[str, CoalescedGroup]:
-        return self._pending
+        self._admissions: dict[str, asyncio.Task] = {}
 
     def group_key(self, route_name: str, key_template: str, payload: dict, event_type: str) -> Optional[str]:
         """``"{route}|{rendered key}"`` for a bare dotted field or a brace template; ``None`` when a field did
@@ -148,57 +163,90 @@ class WebhookCoalescer:
     def joined(self, event: CoalescedGroup) -> CoalescedGroup:
         """*event* as the newest of the group waiting under its key, else as a group of its own. A delivery
         the group already holds (its receipt was never written) leaves the group as it is."""
-        waiting = max((g for g in self._pending.values() if g.key == event.key), key=lambda g: g.first_at, default=None)
+        waiting = self.pending.get(event.key)
         if waiting is None or event.delivery_id in waiting.delivery_ids:
             return waiting or event
         logger.info("[webhook] coalesced delivery %s superseded by %s (group=%s, %d events)", waiting.delivery_id,
                     event.delivery_id, event.key, len(waiting.delivery_ids) + 1)
-        return replace(event, group_id=waiting.group_id, first_at=waiting.first_at, superseded=waiting.delivery_ids)
+        return replace(event.following(waiting), group_id=waiting.group_id)
 
     def hold(self, group: CoalescedGroup, delay: float) -> None:
-        """Run *group* after *delay*, replacing its earlier state. Once closed, its file alone keeps it."""
-        if self._closed:
-            return
-        self._pending[group.group_id] = group
-        if (timer := self._timers.pop(group.group_id, None)) is not None:
+        """Make *group* its key's waiting group and run it after *delay*."""
+        self.pending[group.key] = group
+        if (timer := self._timers.pop(group.key, None)) is not None:
             timer.cancel()
-        self._timers[group.group_id] = asyncio.create_task(self._timer(group.group_id, delay))
+        if not self._closing:
+            self._timers[group.key] = asyncio.create_task(self._timer(group.key, delay))
 
-    async def _timer(self, group_id: str, delay: float) -> None:
+    async def restore(self, groups: list[CoalescedGroup]) -> None:
+        """Hold the groups an earlier listener saved, as one group per key."""
+        self._closing = False
+        async with self._claims:
+            for group in sorted(groups, key=lambda g: g.last_at):
+                if (older := self.pending.get(group.key)) is not None:
+                    await self._merge(older, group)
+                else:
+                    self.hold(group, group.due_in(time.time()))
+
+    async def _merge(self, older: CoalescedGroup, newer: CoalescedGroup) -> None:
+        merged = newer.following(older)
+        self.hold(merged, merged.due_in(time.time()))
+        home = self._home_of(merged.profile)
+        await asyncio.to_thread(save_group, home, merged)
+        await asyncio.to_thread(discard_group, home, older.group_id)
+
+    async def _timer(self, key: str, delay: float) -> None:
         try:
             await asyncio.sleep(delay)
+            if (running := self._admissions.get(key)) is not None:
+                await asyncio.wait({running})
             async with self._claims:
-                group = self._pending.pop(group_id)
-                del self._timers[group_id]
+                del self._timers[key]
+                self._start(key)
         except asyncio.CancelledError:
-            return  # superseded by a newer event's timer — the pending entry stays
-        self._admit(group)
+            return  # a newer event's timer replaced this one — the group stays
 
-    def _admit(self, group: CoalescedGroup) -> None:
-        logger.info("[webhook] coalesce settled group=%s events=%d delivery=%s", group.key, len(group.delivery_ids),
+    def _start(self, key: str) -> None:
+        group = self.pending.pop(key)
+        logger.info("[webhook] coalesce settled group=%s events=%d delivery=%s", key, len(group.delivery_ids),
                     group.delivery_id)
-        task = self._dispatch(group)
-        self._admissions.add(task)
-        task.add_done_callback(self._admissions.discard)
+        self._admissions[key] = self._spawn(self._run(group))
 
-    def open(self) -> None:
-        self._closed = False
+    async def _run(self, group: CoalescedGroup) -> None:
+        owed = await self._admit(group)
+        async with self._claims:
+            del self._admissions[group.key]
+            try:
+                if owed is None:
+                    await asyncio.to_thread(discard_group, self._home_of(group.profile), group.group_id)
+                elif (newer := self.pending.get(group.key)) is not None:
+                    await self._merge(owed, newer)
+                else:
+                    self.hold(owed, owed.retry_in(time.time()))
+                    await asyncio.to_thread(save_group, self._home_of(owed.profile), owed)
+            except OSError:
+                # A finished group's file is loaded again on the next start, where admission answers it as a
+                # duplicate; an owed group is still held here.
+                logger.exception("[webhook] Could not update the file of coalesced group %s", group.group_id)
 
-    def close(self) -> list[CoalescedGroup]:
-        """Stop every timer and hand back the groups still waiting; their files stay."""
-        self._closed = True
+    def _stop_timers(self) -> None:
+        self._closing = True
         for timer in self._timers.values():
             timer.cancel()
         self._timers.clear()
-        waiting, self._pending = list(self._pending.values()), {}
-        return waiting
+
+    def close(self) -> None:
+        """Forget the waiting groups without running them; their files stay for the next listener."""
+        self._stop_timers()
+        self.pending.clear()
 
     async def flush(self) -> None:
-        """Dispatch every pending group now and wait for every admission, so none still running removes a file
-        the next connect has added an event to. A group the gateway cannot admit any more (it is stopping)
-        stays on disk for the next start."""
+        """Run every waiting group now, each after its key's running admission. One the gateway cannot admit
+        any more (it is stopping) stays on disk for the next start."""
         async with self._claims:  # an event being saved joins its group first
-            waiting = self.close()
-        for group in waiting:
-            self._admit(group)
-        await asyncio.gather(*self._admissions, return_exceptions=True)
+            self._stop_timers()
+        await asyncio.gather(*self._admissions.values(), return_exceptions=True)
+        for key in list(self.pending):
+            self._start(key)
+        await asyncio.gather(*self._admissions.values(), return_exceptions=True)
+        self.pending.clear()

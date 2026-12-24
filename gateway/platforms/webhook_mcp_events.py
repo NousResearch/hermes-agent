@@ -78,6 +78,7 @@ async def _verification(adapter, route_name: str, route_config: dict, payload: d
 async def _terminated(adapter, route_name: str, route_config: dict, payload: dict, profile) -> Any:
     event = _mcp_event(route_config) or {}
     error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
+    adapter._refused_mcp_events.pop(route_name, None)
     await asyncio.to_thread(_remove_route, route_name)
     logger.warning("[webhook] MCP server '%s' ended event subscription %s (%s): %s", event.get("server"),
                    route_name, event.get("name"), error)
@@ -91,6 +92,7 @@ async def _terminated(adapter, route_name: str, route_config: dict, payload: dic
 
 
 async def _gap(adapter, route_name: str, route_config: dict, payload: dict, profile) -> Any:
+    adapter._refused_mcp_events.pop(route_name, None)  # the server will not send the skipped events again
     cursor = payload.get("cursor")
     if isinstance(cursor, str) and cursor:
         await asyncio.to_thread(_store_cursor, route_name, cursor)
@@ -120,11 +122,18 @@ async def handle_mcp_event_control(adapter, route_name: str, route_config: dict,
     return None
 
 
-async def remember_cursor(route_name: str, route_config: dict, payload: Any, response) -> None:
+async def remember_cursor(refused: dict[str, set[str]], route_name: str, route_config: dict, payload: Any,
+                          response) -> None:
     """Keep an occurrence's replay cursor once *response* says the route has taken the event. The server
-    resumes after the cursor on the next subscribe, so one kept for a refused event would skip that event."""
-    if response.status >= 300 or _mcp_event(route_config) is None or not isinstance(payload, dict):
+    resumes after the cursor on the next subscribe, so it stays before every event in *refused* (this
+    adapter's refused event ids by route) until the server's retry of each is taken."""
+    if _mcp_event(route_config) is None or not isinstance(payload, dict):
         return
+    event_id, waiting = str(payload.get("eventId") or ""), refused.setdefault(route_name, set())
+    if response.status >= 300:
+        waiting.update({event_id} - {""})
+        return
+    waiting.discard(event_id)
     cursor = payload.get("cursor")
-    if isinstance(cursor, str) and cursor:
+    if not waiting and isinstance(cursor, str) and cursor:
         await asyncio.to_thread(_store_cursor, route_name, cursor)

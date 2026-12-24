@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent import turn_context
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -915,14 +916,142 @@ def test_display_metadata_caller_payload_wins():
         user_message="hi",
         persist_user_display_metadata=custom,
     )
-    # caller keys win — our block is not overwritten...
+    # caller keys win over the derived ones...
     meta = ctx.messages[-1]["display_metadata"]
     assert meta["chat_id"] == "override"
     assert meta["origin"] == "voice"
-    # ...and upstream's presentation stamp rides alongside it
+    # ...the derived attribution rides underneath them...
+    assert meta["platform"] == "cli"
+    # ...and upstream's presentation stamp rides alongside both
     # (session_rules/display_kinds.py:58).
     assert meta["presentation"] == "user"
-    assert meta == {**custom, "presentation": "user"}
+    assert meta == {
+        "platform": "cli", "chat_id": "override", "origin": "voice", "presentation": "user",
+    }
+
+
+# ── attribution under a gateway payload ──────────────────────────────────────
+#
+# The write leg's original tests only ever exercised the None-caller path, but a
+# gateway turn never takes it: the gateway always passes its own metadata
+# (gateway/run_turn.py:209-211 — gateway_input_owner + reply_expected +
+# diagnostics). Gating the derivation on "the caller sent nothing" therefore
+# left every Telegram/Discord row without attribution. The derivation now merges
+# UNDER the caller's keys.
+
+
+def _gateway_payload():
+    """The shape gateway/run_turn.py:209-211 passes on every live turn."""
+    return {"gateway_input_owner": "agent", "reply_expected": True}
+
+
+def _gateway_agent():
+    agent = _FakeAgent()
+    agent.platform = "telegram"
+    agent._chat_id = "100000001"
+    agent._chat_name = "Test Chat"
+    agent._chat_type = "group"
+    agent._user_id = "200000002"
+    agent._user_name = "testuser"
+    return agent
+
+
+def test_display_metadata_derived_under_gateway_caller_payload():
+    ctx = _build(
+        _gateway_agent(),
+        user_message="hello from the group",
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    # the caller's own keys survive untouched...
+    assert meta["gateway_input_owner"] == "agent"
+    assert meta["reply_expected"] is True
+    # ...and the derived attribution lands beside them.
+    assert meta["platform"] == "telegram"
+    assert meta["chat_id"] == "100000001"
+    assert meta["chat_name"] == "Test Chat"
+    assert meta["chat_type"] == "group"
+    assert meta["user_id"] == "200000002"
+    assert meta["user_name"] == "testuser"
+    assert meta["origin"] == "text"
+    assert meta["presentation"] == "user"
+
+
+def test_display_metadata_gateway_caller_keys_win_over_derived():
+    payload = {**_gateway_payload(), "chat_id": "999000999", "origin": "voice"}
+    ctx = _build(
+        _gateway_agent(),
+        user_message="hello from the group",
+        persist_user_display_metadata=payload,
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    # caller values win on the keys it names...
+    assert meta["chat_id"] == "999000999"
+    assert meta["origin"] == "voice"
+    # ...and every key it left out still derives.
+    assert meta["chat_name"] == "Test Chat"
+    assert meta["chat_type"] == "group"
+    assert meta["platform"] == "telegram"
+    assert meta["gateway_input_owner"] == "agent"
+
+
+# ── voice marker shapes ──────────────────────────────────────────────────────
+#
+# Fixtures are built by the gateway's own emitters so they cannot drift from the
+# real wrappers: audio_marker (gateway/run_inbound_media.py:42-44) and
+# _prepend_media_prefix (gateway/run_inbound_transcription.py:337-340).
+# Discord voice-mode plain transcripts carry NO marker — nothing here can
+# classify them from content; that stamp belongs at ingest.
+
+_VOICE_SHAPE_NAMES = (
+    "transcribed_turn",
+    "quoted_transcript_only",
+    "untranscribed_audio",
+    "stt_unavailable",
+    "stt_off_note",
+    "inaudible_sentinel",
+)
+
+
+def _voice_shapes():
+    from gateway.run_inbound_media import audio_marker
+    from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin as mixin
+
+    path = "/sandbox/cache/audio/sample-clip.ogg"
+    return {
+        # '"<transcript>"\n[User sent audio: <path>]\n\n<user text>'
+        "transcribed_turn": mixin._prepend_media_prefix(
+            audio_marker("hello there", path), "what did I just say"),
+        "quoted_transcript_only": audio_marker("hello there", path),
+        "untranscribed_audio": audio_marker(None, path),
+        "stt_unavailable": mixin._prepend_media_prefix(
+            "[voice message could not be transcribed]", "what did I just say"),
+        "stt_off_note": mixin._prepend_media_prefix(
+            f"[The user sent a voice message: {path} (duration: 0:04)]", "what did I just say"),
+        "inaudible_sentinel": mixin._prepend_media_prefix(
+            "[The user sent a voice message but it came through empty or inaudible]", "hi"),
+    }
+
+
+@pytest.mark.parametrize("shape", _VOICE_SHAPE_NAMES)
+def test_voice_marker_shapes_classify_as_voice(shape):
+    assert turn_context._classify_origin(_voice_shapes()[shape]) == "voice"
+
+
+def test_plain_text_content_classifies_as_text():
+    assert turn_context._classify_origin("hello from the group") == "text"
+
+
+def test_display_metadata_origin_voice_for_gateway_voice_turn():
+    ctx = _build(
+        _gateway_agent(),
+        user_message=_voice_shapes()["transcribed_turn"],
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["origin"] == "voice"
+    assert meta["platform"] == "telegram"
+    assert meta["gateway_input_owner"] == "agent"
 
 
 # ── pre_llm_call source-metadata kwargs (issue #79214) ───────────────────────

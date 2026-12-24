@@ -855,11 +855,24 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
 
 
 # Stable core wrappers the gateway wraps around voice-derived content
-# (gateway/run.py _enrich_message_with_transcription). Origin is classified
-# from these shapes per-row at ingest — no cross-message state anywhere.
+# (_enrich_message_with_transcription, gateway/run_inbound_transcription.py:156).
+# Origin is classified from these shapes per-row at ingest — no cross-message
+# state anywhere. Each entry cites the line that emits it.
 _VOICE_MARKERS = (
+    # STT unavailable: "[voice message could not be transcribed]" — :181
     "[voice message could not be transcribed",
+    # STT off / clip left untranscribed: "[The user sent a voice message: …]" — :172
+    "[The user sent a voice message",
+    # Inaudible / empty transcript sentinel — :377
     "[The user sent a voice message but it came through",
+)
+# Wrapper that follows the transcript, so it sits mid-body instead of leading:
+# audio_marker (gateway/run_inbound_media.py:42-44) emits
+# ``"<transcript>"\n[User sent audio: <path>]``, which _prepend_media_prefix
+# (gateway/run_inbound_transcription.py:337-340) then puts in front of the
+# user's text. Matched anywhere in the body, not only at the start.
+_VOICE_INLINE_MARKERS = (
+    "[User sent audio: ",
 )
 
 
@@ -884,6 +897,7 @@ def _classify_origin(content):
     is_voice = (
         (text.startswith('"') and text.rstrip().endswith('"') and len(text) >= 2)
         or any(stripped.startswith(m) for m in _VOICE_MARKERS)
+        or any(m in text for m in _VOICE_INLINE_MARKERS)
     )
     return "voice" if is_voice else "text"
 
@@ -971,12 +985,18 @@ def _stage_turn_user_message(
     # row; the model still receives role/content unchanged (api_messages strips both).
     if persist_user_display_kind:
         user_msg["display_kind"] = persist_user_display_kind
-    if persist_user_display_metadata is None:
-        # Caller supplied nothing: derive attribution from the agent's resolved
-        # source attributes so it survives compaction without per-caller wiring.
-        _derived = _derive_source_annotation(agent, user_message)
-        if _derived:
-            persist_user_display_metadata = _derived
+    # Attribution is derived from the agent's resolved source attributes and merged
+    # UNDER the caller's payload. Gateway turns always supply metadata of their own
+    # (gateway/run_turn.py:209-211: owner, reply_expected, diagnostics), so gating the
+    # derivation on "the caller sent nothing" left every Telegram/Discord row without
+    # attribution. Caller keys still win; a non-dict payload is left alone.
+    _derived = _derive_source_annotation(agent, user_message)
+    if _derived:
+        if isinstance(persist_user_display_metadata, dict):
+            _derived.update(persist_user_display_metadata)
+        elif persist_user_display_metadata is not None:
+            _derived = None
+        persist_user_display_metadata = _derived or persist_user_display_metadata
     if persist_user_display_metadata:
         user_msg["display_metadata"] = persist_user_display_metadata
     from session_rules.display_kinds import declare_user_presentation

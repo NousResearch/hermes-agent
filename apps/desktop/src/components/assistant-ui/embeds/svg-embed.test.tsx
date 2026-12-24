@@ -36,6 +36,17 @@ describe('SvgRenderer', () => {
     await waitFor(() => expect(imageRoot(container).getAttribute('color')).toBe('rgb(240, 240, 240)'))
   })
 
+  it("names the image from the SVG's own title and description, else its text", () => {
+    const { container, rerender } = render(
+      <SvgRenderer code="<svg><title>Sales</title><desc>By month</desc><text>Jan</text></svg>" />
+    )
+
+    expect(container.querySelector('img')?.alt).toBe('Sales — By month')
+
+    rerender(<SvgRenderer code="<svg><g><title>tip</title><text>Jan</text></g><text>Feb</text></svg>" />)
+    expect(container.querySelector('img')?.alt).toBe('Jan Feb')
+  })
+
   it('leaves a colour and font the SVG sets itself alone', () => {
     const { container } = render(
       <div style={{ color: 'rgb(240, 240, 240)', fontFamily: 'system-ui' }}>

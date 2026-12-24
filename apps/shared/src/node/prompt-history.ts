@@ -75,6 +75,9 @@ export function append(line: string, ownerKeeps: (text: string) => Promise<boole
   return saves
 }
 
+/** Resolves once every save asked for so far is done; exit waits on it. */
+export const settled = () => saves
+
 function write(text: string) {
   if (!existsSync(dir)) {
     mkdirSync(dir, { recursive: true })

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import stat
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -70,7 +69,7 @@ def test_draft_cleared_by_double_escape_comes_back_with_up_but_never_reaches_dis
     assert not path.exists()
 
 
-@pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+@pytest.mark.platforms("posix")  # file modes
 def test_history_file_is_owner_only(tmp_path):
     path = tmp_path / "history"
     path.write_text("+older prompt\n", encoding="utf-8")

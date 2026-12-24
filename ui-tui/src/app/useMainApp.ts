@@ -21,6 +21,7 @@ import type {
   TerminalResizeResponse
 } from '@hermes/shared/gateway-types'
 import { JSON_RPC_METHOD_NOT_FOUND, type ServerRequest } from '@hermes/shared/json-rpc-channel'
+import { settled as historySettled } from '@hermes/shared/prompt-history'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -129,15 +130,18 @@ function useDie(gw: GatewayClient, exit: () => void) {
   return { die, dieWithCode, exitClose }
 }
 
-/** On a canonical gateway, close this view's sessions (bounded so a dead socket never holds the
+/** On a canonical gateway, close this view's sessions and finish saving prompt history (bounded so a dead socket never holds the
  *  terminal) and then re-run the exit; true when the exit was deferred. */
-function deferExitForClose(gw: GatewayClient, state: ExitClose, again: () => void): boolean {
+export function deferExitForClose(gw: Pick<GatewayClient, 'isCanonical'>, state: ExitClose, again: () => void): boolean {
   if (!gw.isCanonical || state.flight) {
     return false
   }
 
   state.flight = true
-  void Promise.race([state.close().catch(() => undefined), new Promise(resolve => setTimeout(resolve, 1500))]).then(again)
+  void Promise.race([
+    Promise.allSettled([state.close(), historySettled()]),
+    new Promise(resolve => setTimeout(resolve, 1500))
+  ]).then(again)
 
   return true
 }

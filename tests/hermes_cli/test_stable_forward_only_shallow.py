@@ -52,6 +52,27 @@ def test_full_history_behind_release_is_proof(history, tmp_path, monkeypatch):
     assert source_releases._head_containing(["git"], clone, shas[0], "o/r") == (shas[0], True)
 
 
+def test_unknown_remote_comparison_can_exclude_an_unfetched_release(history, tmp_path, monkeypatch):
+    origin, shas = history
+    clone = tmp_path / "old-full"
+    _git(origin, "branch", "installed", shas[0])
+    _git(tmp_path, "clone", "-q", "--single-branch", "-b", "installed", origin.as_uri(), str(clone))
+    assert _git(clone, "rev-parse", "--is-shallow-repository") == "false"
+    assert not source_releases._commit_is_local(["git"], clone, shas[2])
+    monkeypatch.setattr(source_check, "_github_compare", lambda *a, **k: None)
+    assert source_releases._head_containing(["git"], clone, shas[2], "o/r") is None
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_incomplete_local_history_is_not_proof(history, monkeypatch, returncode):
+    origin, shas = history
+    stdout = "" if returncode == 0 else shas[2] + "\n"
+    monkeypatch.setattr(source_check, "_guard_probe_run", lambda *a, **k: subprocess.CompletedProcess(
+        [], returncode, stdout, "incomplete probe",
+    ))
+    assert not source_releases._local_history_excludes(["git"], origin, shas[2], shas[0])
+
+
 def _timeout_git_probe(monkeypatch, subcommand: str):
     """Simulate only the unanswered probe; other commands keep real git and their normal bounds.
 

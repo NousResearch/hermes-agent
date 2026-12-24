@@ -3218,14 +3218,13 @@ def request_review(
     claim is only cleared with proof of ownership (``expected_run_id``) or
     ``force=True``. Returns ``bool``, or ``(ok, reason)`` with ``with_reason``.
 
-    ``metadata["artifacts"]`` names the handoff's deliverable
-    files; a review handoff is the last implementer transition, and the
-    *reviewer's* completion is what cleans the managed scratch workspace up, so
-    the files are staged into the task's durable attachments dir here and the
-    staged paths ride the ``review_requested`` payload for the notifier to
-    upload. A declared artifact that cannot be preserved raises
-    :class:`ArtifactPreservationError`, rolling the whole transition back: the
-    task stays ``running`` and retryable, with no attachments and no event.
+    ``metadata["artifacts"]`` names the handoff's deliverable files; a review
+    handoff is the last implementer transition and the *reviewer's* completion
+    cleans the managed scratch workspace up, so the files are staged into the
+    task's durable attachments dir here and the staged paths ride the
+    ``review_requested`` payload for the notifier. An artifact that cannot be
+    preserved raises :class:`ArtifactPreservationError`, rolling the whole
+    transition back: the task stays ``running``, with no attachments or event.
     """
 
     def _ret(ok: bool, reason: Optional[str] = None):
@@ -3233,13 +3232,11 @@ def request_review(
 
     summary = redact_review_value(summary)
     metadata = redact_review_value(metadata)
-    # Declared (metadata["artifacts"]) and prose-referenced files
-    # must be durable BEFORE anything can clean the scratch workspace up: for a
-    # review-bound card the reviewer's completion is the cleanup trigger.
+    # Declared and prose-referenced artifacts must be durable BEFORE the txn:
+    # the reviewer's completion is what cleans the scratch workspace up.
     metadata = _merge_completion_prose_artifacts(conn, task_id, metadata, summary=summary, result=None)
     now = int(time.time())
-    # Staged copies live outside the txn: a rollback after staging must not
-    # leave orphans that make the retry stage ``name_1.ext`` beside them.
+    # Outside the txn so a rollback cannot orphan retry-stage ``name_1.ext`` files.
     staged_copies: list[Path] = []
     try:
         with write_txn(conn):
@@ -3251,9 +3248,8 @@ def request_review(
             ).fetchone()
             if trow is None:
                 return _ret(False, "task not found")
-            # Refuse to clear a live worker's claim without proof of ownership
-            # (expected_run_id) or an explicit human override (force=True);
-            # the same fence as complete_task (_claim_is_live).
+            # Refuse to clear a live claim without proof of ownership
+            # (expected_run_id) or force=True -- the complete_task fence.
             if expected_run_id is None and not force and _claim_is_live(trow):
                 return _ret(
                     False, "task is running under a live claim; pass expected_run_id "
@@ -3269,22 +3265,26 @@ def request_review(
                         "malformed); pass reviewer= explicitly",
                     )
             reviewer = _canonical_assignee(reviewer)
-            # The actor is the run that did the work. ``assignee`` is the actor
-            # only while a worker holds the card; on a never-claimed card it is
-            # whoever the operator assigned -- possibly the reviewer itself,
-            # which is what ``kanban create --assignee <reviewer>`` followed by
-            # ``request-review`` produces. Recording the reviewer as its own
-            # implementer is worse than recording nothing: request_changes()
-            # routes on this field, and it already refuses a handoff that
-            # carries no implementer provenance.
+            # ``request_changes`` routes the rejection on this field. A
+            # review-lane re-handoff (actor claimed from ``review`` -- reviewer
+            # CLEAN -> qa, QA parked) carries the previous handoff's implementer
+            # forward; stamping the acting reviewer misroutes the rejection back
+            # to them (t_f4800267 runs 194 -> 197). Nothing to carry stays None
+            # -- it refuses that handoff, the safe failure. Implementer lane:
+            # the actor's run; never-claimed assignee may BE the reviewer itself.
             implementer = None
-            if trow["current_run_id"] is not None:
+            review_lane = _retry_status_for_run(conn, task_id, trow["current_run_id"]) == "review"
+            if review_lane:
+                prev = _latest_event(conn, task_id, "review_requested")
+                implementer = _nonblank_str(
+                    _json_dict(_row_get(prev, "payload")).get("implementer"))
+            elif trow["current_run_id"] is not None:
                 arow = conn.execute(
                     "SELECT profile FROM task_runs WHERE id = ?",
                     (trow["current_run_id"],),
                 ).fetchone()
                 implementer = arow["profile"] if arow else None
-            if implementer is None and trow["assignee"] != reviewer:
+            if not review_lane and implementer is None and trow["assignee"] != reviewer:
                 implementer = trow["assignee"]
             assignee_sql = ", assignee = ?" if reviewer is not None else ""
             run_guard = "" if expected_run_id is None else " AND current_run_id = ?"

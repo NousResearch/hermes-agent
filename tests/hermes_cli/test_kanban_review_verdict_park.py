@@ -275,20 +275,22 @@ def test_verdict_park_event_is_written_once_per_parking_episode(
 
 
 # ---------------------------------------------------------------------------
-# Characterization: the provenance defect the follow-up fix must flip
+# Review-lane re-handoff provenance (fixed; full suite in test_kanban_review_provenance.py)
 # ---------------------------------------------------------------------------
 
 
 def test_review_lane_rehandoff_implementer_provenance_characterization(kanban_home: Path) -> None:
-    """Pins a DEFECT on purpose (follow-up card; evidence on t_3ebc7a00): a
-    review-lane re-handoff records the ACTING run's profile as
-    ``implementer``, overwriting the real implementer provenance — so a later
-    ``request_changes`` routes back to the reviewer instead of the implementer
-    (production t_f4800267: run 194's CLEAN->qa handoff recorded
-    ``implementer=reviewer``; run 196's changes_requested then misrouted to
-    the reviewer as run 197). When the provenance fix lands it flips the
-    assertion below deliberately. The verdict-park guard is orthogonal: it
-    reads ``reviewer``, not ``implementer``."""
+    """Was a DEFECT characterization (pinned on t_3ebc7a00): a review-lane
+    re-handoff used to record the ACTING run's profile as ``implementer``,
+    overwriting the real implementer, so a later ``request_changes`` routed
+    back to the reviewer instead of the implementer (production t_f4800267:
+    run 194's CLEAN->qa handoff recorded ``implementer=reviewer``; run 196's
+    changes_requested misrouted to the reviewer as run 197). The provenance
+    fix (t_60e4d0af) now carries the previous handoff's implementer forward on
+    a review-lane re-handoff, so the assertion is flipped to the true
+    implementer. The verdict-park guard is orthogonal: it reads ``reviewer``,
+    not ``implementer``. Full routing/regression suite:
+    tests/hermes_cli/test_kanban_review_provenance.py."""
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="provenance", assignee="dev")
         claimed = kb.claim_task(conn, tid)
@@ -306,6 +308,7 @@ def test_review_lane_rehandoff_implementer_provenance_characterization(kanban_ho
         ) is True
         conn.commit()
         payload = _events(conn, tid, kind="review_requested")[-1][1]
-        # Pinned defect: the acting reviewer overwrites the real implementer.
-        assert payload["implementer"] == "reviewer"
+        # Fixed: the review-lane re-handoff carries the original implementer
+        # forward instead of stamping the acting reviewer.
+        assert payload["implementer"] == "dev"
         assert payload["reviewer"] == "qa"

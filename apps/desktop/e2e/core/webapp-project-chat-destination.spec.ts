@@ -1,9 +1,10 @@
-import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 
 import { expect, test } from '@playwright/test'
 
 import { DISCOVERY_SPLASHES_SEEN, seedUiPreferences } from '../ui-preferences-seed'
+
 import { composer, storedSessionForMarker, webappLaunchLink, withWebapp } from './harness'
 
 test('A project draft shows its destination and files the chat on first send', async () => {

@@ -321,14 +321,9 @@ export function observePortalBackendSessionsSupport(
 ): void {
   // Synthetic draft rows have never come from a backend.
   const backendRows = rows.filter(row => !row.provisional)
-  if (backendRows.length === 0) {
-    return
+  if (backendRows.length > 0) {
+    recordPortalBackendProjectSupport(owner, backendRows.some(row => Object.hasOwn(row, 'project_id')))
   }
-
-  recordPortalBackendProjectSupport(
-    owner,
-    backendRows.some(row => Object.hasOwn(row, 'project_id'))
-  )
 }
 
 export function ownerSupportsProjectMembership(

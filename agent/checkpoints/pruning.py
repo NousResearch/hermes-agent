@@ -137,6 +137,7 @@ class Pruner:
         if estimate <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
+        sizes = self._object_sizes()
         # Same order and remeasure as before: twenty rounds bound the drops, twenty gc runs the
         # time, and the store is judged on a measured size after every gc.
         gc_runs = idle = 0
@@ -150,8 +151,7 @@ class Pruner:
                 continue
             idle = 0
             self._rewrite(ref, commits, commits[1:], gc=False)
-            freed = self._freed_bytes(commits[0])
-            estimate = estimate - freed if freed is not None else cap_bytes
+            estimate -= self._freed_bytes(commits[0], sizes)
             if estimate > cap_bytes:
                 continue
             self.reclaim()
@@ -161,16 +161,26 @@ class Pruner:
                 return True
             if gc_runs >= 20:
                 return False
+            sizes = self._object_sizes()
         if self.gc_pending():
             self.reclaim()
         return self.dir_size(self.store) <= cap_bytes
 
-    def _freed_bytes(self, dropped: str) -> int | None:
-        """On-disk bytes of ``dropped``'s objects that no ref reaches any more, once its ref has
-        been rewritten past it. None when Git cannot say (``--disk-usage`` needs Git 2.31)."""
-        ok, output, _ = self.run_git(
-            ["rev-list", "--objects", "--disk-usage", dropped, "--not", "--all"], self.store, self.cwd)
-        try:
-            return int(output.strip()) if ok else None
-        except ValueError:
-            return None
+    def _object_sizes(self) -> dict[str, int]:
+        """On-disk size of every object in the store, read once per gc: a rewrite adds only
+        commit objects, which an estimate may leave out."""
+        sizes = {}
+        for line in self._git(["cat-file", "--batch-all-objects",
+                               "--batch-check=%(objectname) %(objectsize:disk)"]).splitlines():
+            name, _, size = line.partition(" ")
+            sizes[name] = int(size)
+        return sizes
+
+    def _freed_bytes(self, dropped: str, sizes: dict[str, int]) -> int:
+        """On-disk bytes of ``dropped``'s objects that no ref reaches once its ref is rewritten
+        past it. A set difference, because ``rev-list --objects <c> --not --all`` subtracts only
+        the trees of boundary commits: the rewritten ref starts a new root, so every object the
+        kept snapshots still share would count as freed."""
+        live = {line.split(" ", 1)[0] for line in self._git(["rev-list", "--objects", "--all"]).splitlines()}
+        mine = {line.split(" ", 1)[0] for line in self._git(["rev-list", "--objects", dropped]).splitlines()}
+        return sum(sizes.get(name, 0) for name in mine - live)

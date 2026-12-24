@@ -23,15 +23,13 @@ def _many_small_snapshots(tmp_path, projects=3, snapshots=5):
     return get_hermes_home() / "checkpoints", dirs, manager
 
 
-def _count_gc(monkeypatch, *, disk_usage=True):
+def _count_gc(monkeypatch):
     calls = []
     original = checkpoint_maintenance._run_git
 
     def wrapped(args, *rest, **kwargs):
         if args[0] == "gc":
             calls.append(args)
-        if not disk_usage and "--disk-usage" in args:
-            return False, "", "unknown option"
         return original(args, *rest, **kwargs)
 
     monkeypatch.setattr(checkpoint_maintenance, "_run_git", wrapped)
@@ -56,14 +54,40 @@ def test_size_prune_of_many_small_snapshots_runs_a_bounded_number_of_gc(tmp_path
     assert all(manager.list_checkpoints(str(project))[0]["reason"] == "s4" for project in dirs)
 
 
-def test_size_prune_without_disk_usage_falls_back_to_a_gc_per_drop(tmp_path, monkeypatch):
-    """Git before 2.31 has no ``rev-list --disk-usage``: the prune then measures after every drop,
-    as it did before, and still fits the cap."""
-    base, dirs, manager = _many_small_snapshots(tmp_path)
-    store = checkpoints._store_path(base)
-    gc_calls = _count_gc(monkeypatch, disk_usage=False)
+def test_size_prune_does_not_count_a_file_the_kept_snapshots_share(tmp_path, monkeypatch):
+    """A large file unchanged across snapshots is freed by no drop. Counted as freed, every drop
+    looked like enough and ran its own gc, as before the fix. Here the cap cannot be met: the
+    prune drops to the newest snapshot and runs one gc at the start and one at the end."""
+    manager = checkpoints.CheckpointManager(enabled=True, max_total_size_mb=0)
+    dirs = []
+    for p in range(3):
+        project = tmp_path / f"shared-{p}"
+        project.mkdir()
+        (project / "shared.bin").write_bytes(os.urandom(400_000))
+        for s in range(5):
+            (project / "small.txt").write_text(f"{p}-{s}", encoding="utf-8")
+            manager.new_turn()
+            assert manager.ensure_checkpoint(str(project), f"s{s}")
+        dirs.append(project)
+    base = get_hermes_home() / "checkpoints"
+    gc_calls = _count_gc(monkeypatch)
     result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
-    assert result["errors"] == 0
-    assert checkpoints._dir_size_bytes(store) <= 1024 * 1024
-    assert len(gc_calls) > 3
-    assert all(manager.list_checkpoints(str(project))[0]["reason"] == "s4" for project in dirs)
+    assert result["errors"] == 1  # over the cap with one snapshot each: reported, not hidden
+    assert len(gc_calls) <= 2
+    assert all([row["reason"] for row in manager.list_checkpoints(str(project))] == ["s4"] for project in dirs)
+
+
+def test_size_prune_stops_when_the_estimate_cannot_be_read(tmp_path, monkeypatch):
+    """The estimate is a Git step like the rest: if it fails, the prune stops before a drop."""
+    base, dirs, manager = _many_small_snapshots(tmp_path)
+    original = checkpoint_maintenance._run_git
+
+    def fail_cat_file(args, *rest, **kwargs):
+        if args[0] == "cat-file":
+            return False, "", "injected Git failure"
+        return original(args, *rest, **kwargs)
+
+    monkeypatch.setattr(checkpoint_maintenance, "_run_git", fail_cat_file)
+    result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
+    assert result["errors"] > 0
+    assert all(len(manager.list_checkpoints(str(project))) == 5 for project in dirs)

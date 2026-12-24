@@ -135,8 +135,8 @@ def _report_database_journal_modes(hermes_home: Path | None = None, version_info
     ``database.journal_mode: delete`` that never took effect."""
     from hermes_cli.doctor import HERMES_HOME
     from sqlite_support import (
-        _path_on_network_fs, is_sqlite_wal_reset_vulnerable, path_on_cross_vm_fs, resolve_journal_mode,
-        wal_reset_repair_hint,
+        _network_mount_description, _path_on_network_fs, is_sqlite_wal_reset_vulnerable, path_on_cross_vm_fs,
+        resolve_journal_mode, wal_reset_repair_hint,
     )
     vulnerable = is_sqlite_wal_reset_vulnerable(version_info)
     configured = resolve_journal_mode()
@@ -183,7 +183,7 @@ def _report_database_journal_modes(hermes_home: Path | None = None, version_info
         elif mode == "wal" and _path_on_network_fs(str(path)):
             # #110848 remainder: an existing WAL file on a network mount keeps WAL (never live-downgraded); its
             # -shm locks are network round trips, and concurrent writers are one step from silent corruption.
-            check_warn(f"{name} is in WAL mode on a network filesystem (nfs/cifs/smb/sshfs, {size})",
+            check_warn(f"{name} is in WAL mode on a network filesystem ({_network_mount_description(str(path))}; {size})",
                        "(WAL shared-memory locking is slow and unsafe across network filesystems; stop every Hermes "
                        f"process and run `hermes sessions set-journal-mode delete{'' if name == 'state.db' else f' --db {path}'}`, "
                        "then set `database.journal_mode: delete` — or move the database onto local disk)")

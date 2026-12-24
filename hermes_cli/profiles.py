@@ -185,8 +185,7 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "home",                         # subprocess HOME: gh, git, ssh, npm and skill-CLI credentials
     "backups", "state-snapshots", "backend_migration", "backend_migration.json",  # update/migration store copies
     *GATEWAY_CONNECTION_STORES,     # saved gateways' session tokens + OAuth sign-ins (copies: GATEWAY_CONNECTION_STORE_RE)
-    *SHARED_LOGIN_STORES,           # the login all profiles share, and this Hermes's Portal resume key
-    *_OS_CREDENTIAL_STORES,
+    *_OS_CREDENTIAL_STORES, *SHARED_LOGIN_STORES,  # shared: the login all profiles use, and this Hermes's Portal resume key
 })
 _CREDENTIAL_PATH_PARTS = tuple(tuple(p.casefold().split("/")) for p in PROFILE_CREDENTIAL_PATHS)
 

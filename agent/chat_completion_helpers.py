@@ -3371,7 +3371,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if self.agent._interrupt_requested:
                     break
                 event_type = getattr(event, "type", None)
-                publish_anthropic_event_usage(self.agent, usage_seen, event)
+                publish_anthropic_event_usage(self.agent, usage_seen, event_type, event)
                 if event_type == "message_stop":
                     saw_message_stop = True
                 elif event_type == "message_delta":

@@ -476,14 +476,16 @@ def publish_job_usage(agent, usage, *, final: bool = False) -> None:
         progress.usage(normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode), final=final)
 
 
-def publish_anthropic_event_usage(agent, seen: dict, event) -> None:
+def publish_anthropic_event_usage(agent, seen: dict, event_type: str | None, event) -> None:
     """Fold a ``message_start``/``message_delta`` report into *seen*: the delta's unset fields are null and must
     not erase the start's input counts."""
-    if job_progress_for(agent) is None or getattr(event, "type", None) not in {"message_start", "message_delta"}:
+    if job_progress_for(agent) is None or event_type not in {"message_start", "message_delta"}:
         return
     from agent.relay_llm import _jsonable_dict
-    usage = getattr(event, "usage", None) or getattr(getattr(event, "message", None), "usage", None)
-    seen.update({key: value for key, value in _jsonable_dict(usage).items() if value is not None})
+    payload = _jsonable_dict(event)
+    if event_type == "message_start":
+        payload = payload.get("message") or {}
+    seen.update({key: value for key, value in (payload.get("usage") or {}).items() if value is not None})
     publish_job_usage(agent, seen)
 
 

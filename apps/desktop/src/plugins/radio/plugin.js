@@ -15,7 +15,18 @@ const PRESETS = [
   { id: 'spacesynth', name: 'Spacesynth', description: 'Cosmic synths · retro futures', provider: 'Nightride FM', url: `${NIGHTRIDE}spacesynth.mp3`, homepage: 'https://nightride.fm/?station=spacesynth' },
   { id: 'paradise-main', name: 'Main Mix', description: 'Eclectic · human selected', provider: 'Radio Paradise', url: 'https://stream.radioparadise.com/aac-128', homepage: 'https://radioparadise.com/' },
   { id: 'paradise-mellow', name: 'Mellow Mix', description: 'A gentler pace', provider: 'Radio Paradise', url: 'https://stream.radioparadise.com/mellow-flac', homepage: 'https://radioparadise.com/' },
-  { id: 'eve-radio', name: 'EVE Radio', description: 'GamingNow · EVE community radio', provider: 'GamingNow', url: 'https://media01.gamingnow.net:8010/erweb.mp3', homepage: 'https://gamingnow.net/eve-radio/' }
+  { id: 'eve-radio', name: 'EVE Radio', description: 'GamingNow · EVE community radio', provider: 'GamingNow', url: 'https://media01.gamingnow.net:8010/erweb.mp3', homepage: 'https://gamingnow.net/eve-radio/' },
+  { id: 'somafm-groovesalad', name: 'Groove Salad', description: 'Ambient beats · downtempo', provider: 'SomaFM', url: 'https://ice2.somafm.com/groovesalad-128-mp3', homepage: 'https://somafm.com/groovesalad/' },
+  { id: 'somafm-dronezone', name: 'Drone Zone', description: 'Ambient · atmospheric', provider: 'SomaFM', url: 'https://ice2.somafm.com/dronezone-128-mp3', homepage: 'https://somafm.com/dronezone/' },
+  { id: 'somafm-indiepop', name: 'Indie Pop Rocks', description: 'Indie pop · new wave', provider: 'SomaFM', url: 'https://ice5.somafm.com/indiepop-128-aac', homepage: 'https://somafm.com/indiepop/' },
+  { id: 'somafm-metal', name: 'Metal Detector', description: 'Metal · stoner · doom', provider: 'SomaFM', url: 'https://ice6.somafm.com/metal-128-aac', homepage: 'https://somafm.com/metal/' },
+  { id: 'dkfm-shoegaze', name: 'DKFM Shoegaze', description: 'Shoegaze · dream pop', provider: 'DKFM', url: 'https://kathy.torontocast.com:2005/stream' },
+  { id: 'fip', name: 'FIP', description: 'Eclectic · jazz · world', provider: 'Radio France', url: 'https://icecast.radiofrance.fr/fip-hifi.aac', homepage: 'https://www.radiofrance.fr/fip' },
+  { id: 'swiss-jazz', name: 'Radio Swiss Jazz', description: 'Jazz · standards', provider: 'SRG SSR', url: 'https://stream.srg-ssr.ch/m/rsj/mp3_128', homepage: 'https://www.radioswissjazz.ch/' },
+  { id: 'kexp', name: 'KEXP', description: 'Seattle · indie discovery', provider: 'KEXP', url: 'https://kexp-mp3-128.streamguys1.com/kexp128.mp3', homepage: 'https://www.kexp.org/' },
+  { id: 'kcrw-eclectic', name: 'KCRW Eclectic 24', description: 'Los Angeles · eclectic', provider: 'KCRW', url: 'https://streams.kcrw.com/e24_mp3', homepage: 'https://www.kcrw.com/' },
+  { id: 'radiobob-progressive', name: 'Progressive Rock', description: 'Progressive rock · RADIO BOB!', provider: 'RADIO BOB!', url: 'https://streams.radiobob.de/progrock/mp3-192/', homepage: 'https://www.radiobob.de/' },
+  { id: 'trt-radyo1', name: 'TRT Radyo 1', description: 'Classical · jazz · culture', provider: 'TRT', url: 'https://trt.radyotvonline.net/trt1', homepage: 'https://www.trtdinle.com/' }
 ]
 
 const EN = {

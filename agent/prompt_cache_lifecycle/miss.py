@@ -264,6 +264,13 @@ def _extra_body(api_kwargs: dict[str, Any]) -> dict[str, Any]:
     return extra if isinstance(extra, dict) else {}
 
 
+def sent_body(api_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """The body the provider receives: the SDKs merge ``extra_body`` (where ``request_overrides`` land) over the
+    request, so its keys replace same-named top-level ones (``messages``, ``tools``, reasoning, output cap).
+    A new mapping; the request is never changed."""
+    return {**api_kwargs, **_extra_body(api_kwargs)}
+
+
 def request_effort(api_kwargs: dict[str, Any]) -> Optional[str]:
     """The reasoning effort a request asks for, in any shape the transports emit."""
     extra = _extra_body(api_kwargs)
@@ -326,20 +333,22 @@ def observe_request(agent: Any, api_kwargs: Any, *, untouched: bool = False) -> 
         if not isinstance(api_kwargs, dict):
             return None
         from agent.prompt_cache_clock import _compression_count
-        from agent.prompt_cache_lifecycle.divergence import request_pieces
+        from agent.prompt_cache_lifecycle.divergence import PIECE_KEYS, request_pieces
 
         now = time.time()
         abandon_request(agent)
         staged = getattr(agent, _STAGED, None)
         setattr(agent, _STAGED, None)
         clock_reason, expired = _clock_facts(agent, now)
-        reuse = untouched and isinstance(staged, tuple) and staged[0] is api_kwargs
-        pieces = staged[1] if reuse else request_pieces(api_kwargs)
+        body = sent_body(api_kwargs)
+        # The staged digests are telemetry's view of the top-level request: only the sent prompt when no override replaces it.
+        reuse = untouched and isinstance(staged, tuple) and staged[0] is api_kwargs and PIECE_KEYS.isdisjoint(_extra_body(api_kwargs))
+        pieces = staged[1] if reuse else request_pieces(body)
         _ledger(agent).in_flight = RequestFacts(
-            pieces=pieces, effort=request_effort(api_kwargs),
-            thinking=request_thinking(api_kwargs), sent_at=now, clock_reason=clock_reason, clock_expired=expired,
+            pieces=pieces, effort=request_effort(body),
+            thinking=request_thinking(body), sent_at=now, clock_reason=clock_reason, clock_expired=expired,
             session_id=str(getattr(agent, "session_id", "") or ""), rewrites=_compression_count(agent),
-            scope=_scope(agent), cache_key=request_cache_key(api_kwargs), route=_route_digest(agent))
+            scope=_scope(agent), cache_key=request_cache_key(body), route=_route_digest(agent))
         return pieces
     except Exception:
         logger.debug("prompt-cache miss: request not observed", exc_info=True)
@@ -777,5 +786,6 @@ __all__ = [
     "request_thinking",
     "reset_miss_ledger",
     "restore_state",
+    "sent_body",
     "stage_request",
 ]

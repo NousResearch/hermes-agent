@@ -1156,6 +1156,7 @@ class MCPServerTask:
                 oauth_auth=auth,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                origin_owner=self,
             )
 
         return sse_client(
@@ -1188,6 +1189,7 @@ class MCPServerTask:
                 configured_header_names=configured_header_names,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                origin_owner=self,
             ) as http_client:
                 async with streamable_http_client(
                     url,

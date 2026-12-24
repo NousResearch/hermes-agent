@@ -28,6 +28,10 @@ from tools.registry import invalidate_check_fn_cache, registry, tool_error
 from utils.text import strip_unicode_tags, strip_unicode_tags_deep
 from tools.context import capture_thread_callbacks, current_tool_progress
 from tools.mcp.models import _exc_str, _sanitize_error, exact_mcp_identifier, mcp_field
+from tools.mcp.origin_headers import (
+    mint_origin_headers_for_call as _mint_origin_headers_for_call,
+    origin_call_scope as _origin_call_scope,
+)
 from tools.mcp import runtime as _loop
 from tools.mcp.models import (
     _AdmissionLapsed, _call_admission, _caller_policy_key, _check_call_admission, _foreign_admission,
@@ -775,13 +779,20 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 _check_call_admission(server)
                 prev_reached = reached_server
                 reached_server = True
-                try:
-                    result = await _call_tool_racing_stdio_death(
-                        server, server_name, tool_name, args, _on_progress if report is not None else None)
-                except Exception as exc:
-                    if _never_reached_server(exc) or 401 in statuses.values():
-                        reached_server = prev_reached
-                    raise
+                # Per-call origin attestation: mint from the gateway session
+                # context (never from `args`) and hand the headers to the
+                # transport's request hook for THIS request only.
+                origin_headers = _mint_origin_headers_for_call(
+                    server_name, tool_name, args,
+                )
+                async with _origin_call_scope(server, origin_headers):
+                    try:
+                        result = await _call_tool_racing_stdio_death(
+                            server, server_name, tool_name, args, _on_progress if report is not None else None)
+                    except Exception as exc:
+                        if _never_reached_server(exc) or 401 in statuses.values():
+                            reached_server = prev_reached
+                        raise
             if getattr(server, "_mark_session_proven", None) is not None:
                 server._mark_session_proven()
             image_paths.clear()

@@ -333,3 +333,28 @@ def test_cross_file_teardown_outlasts_a_killed_process_reader_still_draining():
                                     types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
     killed._reader_thread.join(5)
     assert process_rows(now) == []
+
+
+def test_teardown_cancels_a_follow_up_gateway_restart_a_config_save_booked(monkeypatch):
+    """A config save that rides an in-flight restart books a follow-up on a real timer. Left
+    running, it fires in a later test, after its patches are undone, and spawns a real restart."""
+    from hermes_cli import web_server, web_server_gateway
+
+    fired = []
+    monkeypatch.setattr(web_server, "_run_follow_up_gateway_restart", lambda *args: fired.append(args))
+    monkeypatch.setattr(web_server, "GATEWAY_RESTART_COOLDOWN_SECONDS", 0.2)
+    in_flight = MagicMock(pid=5151)
+    in_flight.poll.return_value = None
+    monkeypatch.setitem(web_server_gateway._ACTION_PROCS, "gateway-restart", in_flight)
+    monkeypatch.delitem(web_server_gateway._ACTION_COMMANDS, "gateway-restart", raising=False)
+
+    proc, reused = web_server._spawn_gateway_restart(after_config_save=True)
+    assert (proc, reused) == (in_flight, True)
+    [timer] = web_server._PENDING_GATEWAY_RESTARTS.values()
+
+    this_file = types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py"))
+    reset_test_state_after_teardown(this_file, this_file)
+    timer.join(5)
+
+    assert fired == []
+    assert web_server._PENDING_GATEWAY_RESTARTS == {}

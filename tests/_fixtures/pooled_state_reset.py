@@ -597,6 +597,18 @@ def _restore_source_bound_reexports() -> None:
             setattr(importer, name, getattr(source, name))
 
 
+def _cancel_gateway_restart_follow_ups() -> None:
+    """Cancel the follow-up restart a test's config save booked on a real ``threading.Timer``.
+
+    A save that rides an in-flight or recent gateway restart books one for when the cooldown
+    ends (~10 s). It outlives the test and its patches, so it would fire in a later test with the
+    real ``_spawn_hermes_action`` back in place and spawn a real ``hermes gateway restart`` child.
+    """
+    ws = sys.modules.get("hermes_cli.web_server")
+    if ws is not None:
+        ws.cancel_follow_up_gateway_restarts()
+
+
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
     """Reset leaked process singletons after *item*'s fixtures have torn down."""
     is_e2e = "e2e" in item.path.parts
@@ -608,6 +620,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     _reset_i18n()
     _reset_update_attempt()
     _reset_speech_interrupt_latch()
+    _cancel_gateway_restart_follow_ups()
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)

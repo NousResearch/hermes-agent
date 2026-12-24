@@ -100,8 +100,9 @@ def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
         return [], False
     specs: list[ShellHookSpec] = []
     complete = True
+    fail_closed_default = _parse_fail_closed_default(hooks_cfg)
     for event_name, entries in hooks_cfg.items():
-        if event_name in ("output_spill", "outbound"):  # reserved non-event sub-sections under `hooks:`
+        if event_name in ("output_spill", "outbound", "fail_closed_default"):  # reserved non-event keys under `hooks:`
             continue
         if event_name in SHELL_UNSUPPORTED_HOOKS:  # _parse_response has no channel for these directives — refuse loudly
             logger.warning("hook event %r is Python-plugin-only: shell hooks cannot return its directive, "
@@ -121,13 +122,26 @@ def _parse_hooks(hooks_cfg: Any) -> tuple[list[ShellHookSpec], bool]:
             logger.warning("hooks.%s must be a list of hook definitions; got %s", event_name, type(entries).__name__)
             complete = False
             continue
-        parsed = [_parse_single_entry(event_name, i, raw) for i, raw in enumerate(entries)]
+        parsed = [_parse_single_entry(event_name, i, raw, fail_closed_default) for i, raw in enumerate(entries)]
         complete = complete and None not in parsed
         specs.extend(spec for spec in parsed if isinstance(spec, ShellHookSpec))
     return specs, complete
 
 
-def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookSpec | EntryRefused]:
+def _parse_fail_closed_default(hooks_cfg: dict) -> bool:
+    """The ``hooks.fail_closed_default`` policy: the ``fail_closed`` value every entry that sets
+    neither ``fail_closed`` nor ``failClosed`` inherits, so an installation can declare once that
+    its guards must block when a hook crashes instead of annotating each entry. Default ``false``
+    (today's fail-open behaviour); a malformed value warns and keeps it."""
+    default = hooks_cfg.get("fail_closed_default", False)
+    if not isinstance(default, bool):
+        logger.warning("hooks.fail_closed_default must be a boolean (got %r); using false (fail open)", default)
+        return False
+    return default
+
+
+def _parse_single_entry(event: str, index: int, raw: Any,
+                        fail_closed_default: bool = False) -> Optional[ShellHookSpec | EntryRefused]:
     """The entry's spec; None when malformed (a typo: removal stays suspended), ``EntryRefused``
     when well-formed but refused on purpose (nothing to suspend)."""
     def warn(msg: str, *args: Any) -> None:
@@ -165,11 +179,13 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
     elif timeout > max_timeout:
         warn(".timeout=%ds exceeds max %ds; clamping", timeout, max_timeout)
         timeout = max_timeout
-    # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat).
-    fail_closed = raw.get("fail_closed", raw.get("failClosed", False))
+    # ``fail_closed`` (canonical) wins over ``failClosed`` (Cursor/Claude-Code compat); an entry
+    # that sets neither inherits the ``hooks.fail_closed_default`` policy (false by default).
+    fail_closed = raw.get("fail_closed", raw.get("failClosed", fail_closed_default))
     if not isinstance(fail_closed, bool):
-        warn(".fail_closed must be a boolean (got %r); using default false (fail open)", fail_closed)
-        fail_closed = False
+        warn(".fail_closed must be a boolean (got %r); using the hooks.fail_closed_default policy (%s)",
+             fail_closed, fail_closed_default)
+        fail_closed = fail_closed_default
     if fail_closed and event not in _BLOCKING_EVENTS:
         warn(".fail_closed=true will be ignored at runtime — fail_closed only applies to blocking-capable "
              "events (%s).  The hook will fail open on %s like any other hook.", ", ".join(sorted(_BLOCKING_EVENTS)), event)

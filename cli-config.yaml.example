@@ -2274,6 +2274,9 @@ display:
 # protocol and worked examples.
 #
 # hooks:
+#   # fail_closed_default: guards block when they crash; default false.
+#   # Entries may opt out per hook with fail_closed: false.
+#   fail_closed_default: true
 #   pre_tool_call:
 #     - matcher: "terminal"
 #       command: "~/.hermes/agent-hooks/block-rm-rf.sh"

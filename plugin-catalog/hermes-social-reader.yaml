@@ -1,17 +1,17 @@
 name: hermes-social-reader
 repo: https://github.com/itpartypattaya/hermes-social-reader
-sha: 1102b39454be2b04e87c44b81e28dd3b378610d7
+sha: f3a90b5d4487c450e55e0202667c5e6898dfe466
 description: "Read public discussions without accounts or keys: X posts, threads and replies (FxTwitter; X's embed endpoint and, for single posts, vxtwitter as fallbacks), Reddit threads by link and a subreddit's latest posts (Arctic Shift archive; huge threads through its comment search), Bluesky posts with replies and author feeds (Bluesky's public API, not signed in; authors labelled !no-unauthenticated are left out), public Telegram channels' latest posts, one post and channel search (the channels' web preview on t.me; for a post Telegram opens only in its app, its text from tg.i-c-a.su, else the start of it from the post's public page there), up to 100 comments under one post (Telegram's own discussion widget on t.me) and public groups' latest messages (tg.i-c-a.su, a third-party TelegramRSS instance used with its author's consent, only for a name t.me shows as a public group; first names and usernames only; both uses on by default, off with telegram_service / telegram_groups), Hacker News search and threads (Algolia), Habr articles with their comments and Habr's feeds of all articles, a hub, a company blog or an author (the article's public page and RSS on habr.com; no search), App Store reviews (iTunes), public LinkedIn posts, YouTube search and one video's comments with their replies (the user's yt-dlp). One gate script checks every call against its own table of nineteen actions, runs the reader in an isolated process with a short environment, cleans invisible and control characters from post text, pauses a source after it refuses and saves large answers to files. Reading code vendored by allow-list from SamuelZ12/research-sources (MIT) with its account, browser and self-update code left out. Portable Agent Plugins v1 package (plugin.json + skills/); no tools, hooks, middleware or env vars. Disclosure — read-only, with no accounts, cookies or keys. The links, IDs, names and search words you ask about go to public services: Algolia and Hacker News, FxTwitter, vxtwitter and X's embed endpoint, the Arctic Shift Reddit archive, Bluesky, Telegram (t.me), Habr, Apple, LinkedIn and YouTube (through your own yt-dlp). By default, public Telegram groups, and channel posts the web preview does not show, are read through tg.i-c-a.su, a third-party service run by one person; turn this off with telegram_service and telegram_groups. Several of these are unofficial routes that can stop working, and the sites' terms apply to you. Reddit data is an archive copy, about a day behind. Answers over 20 KB, which can include other people's names and messages, are saved in Hermes' cache folder and deleted on the next use after 7 days. No telemetry."
 maintainer: itpartypattaya
 tier: community
 category: web
 requires_hermes: ">=1.0.0"
-docs_url: https://github.com/itpartypattaya/hermes-social-reader/blob/1102b39454be2b04e87c44b81e28dd3b378610d7/README.md
-version: "1.5.0"
-image: "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/1102b39454be2b04e87c44b81e28dd3b378610d7/docs/banner.png"
+docs_url: https://github.com/itpartypattaya/hermes-social-reader/blob/f3a90b5d4487c450e55e0202667c5e6898dfe466/README.md
+version: "1.6.0"
+image: "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/f3a90b5d4487c450e55e0202667c5e6898dfe466/docs/banner.png"
 screenshots:
-- "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/1102b39454be2b04e87c44b81e28dd3b378610d7/docs/flow.png"
-- "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/1102b39454be2b04e87c44b81e28dd3b378610d7/docs/architecture.png"
+- "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/f3a90b5d4487c450e55e0202667c5e6898dfe466/docs/flow.png"
+- "https://raw.githubusercontent.com/itpartypattaya/hermes-social-reader/f3a90b5d4487c450e55e0202667c5e6898dfe466/docs/architecture.png"
 platforms: []
 capabilities:
   provides_tools: []

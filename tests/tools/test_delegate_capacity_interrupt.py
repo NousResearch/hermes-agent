@@ -334,6 +334,8 @@ def test_a_stop_before_the_record_is_published_still_reaches_the_child(registry_
     try:
         assert json.loads(_dispatch_background(_batch(parent, child)))["status"] == "dispatched"
         assert child.stop_received.wait(5), "the stop reached neither the parent fan-out nor the registry"
+        assert child.unwinding.wait(5), "the stop did not survive to the child's run"
+        assert child.observed_interrupt == ("stop", True)
         assert parent._active_children == []
     finally:
         child.allow_finish.set()

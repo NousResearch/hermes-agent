@@ -64,7 +64,7 @@ import {
   sanitizeOnboarding
 } from './desktop-metrics-onboarding'
 import { IA_ACTION_IDS } from './ia-metrics-contract'
-import type { SharedMetricsRequester } from './shared-metrics'
+import { invalidateSharedMetricsCache, type SharedMetricsRequester } from './shared-metrics'
 
 // ── closed vocabularies ───────────────────────────────────────────────────────
 
@@ -1988,6 +1988,7 @@ export function resetDesktopMetricsForTests(): void {
   cancelPendingBackendDrop()
   lastBackendExitAt = 0
   $desktopMetricsGate.set(null)
+  invalidateSharedMetricsCache()
 }
 
 /** Prefix of the per-profile local record (`<prefix>:<scope hash>`). */

@@ -9,11 +9,7 @@ import {
   shouldAutoShowNewer,
   TOP_EDGE_PX
 } from './transcript-window'
-import {
-  isScrollbarThumbDragging,
-  markReaderInput,
-  onScrollbarThumbDragEnd
-} from './use-thread-resize-pin'
+import { isScrollbarThumbDragging, markReaderInput, onScrollbarThumbDragEnd } from './use-thread-resize-pin'
 
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
 const SWIPE_INTENT_PX = 24
@@ -151,11 +147,13 @@ export function useTranscriptEdgePaging({
   onNewerRequested
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
+  const pendingEdgeRef = useRef<{ edge: 'earlier' | 'newer' | null }>({ edge: null })
   const atLiveBottom = isAtBottom && !isHistorical
 
   useEffect(
     () => () => {
       newerRequestRef.current = null
+      pendingEdgeRef.current.edge = null
     },
     [paneVisible, sessionKey]
   )
@@ -331,15 +329,13 @@ export function useTranscriptEdgePaging({
       }
     })
 
-    let pendingEdge: 'earlier' | 'newer' | null = null
-
     const tryShowEarlier = (wheelDeltaY?: number) => {
       if (el.hasAttribute('data-timeline-jumping')) {
         return
       }
 
       if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
-        pendingEdge = 'earlier'
+        pendingEdgeRef.current.edge = 'earlier'
 
         return
       }
@@ -364,7 +360,7 @@ export function useTranscriptEdgePaging({
       }
 
       if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
-        pendingEdge = 'newer'
+        pendingEdgeRef.current.edge = 'newer'
 
         return
       }
@@ -466,8 +462,8 @@ export function useTranscriptEdgePaging({
     }
 
     const stopThumbDrag = onScrollbarThumbDragEnd(el, () => {
-      const edge = pendingEdge
-      pendingEdge = null
+      const { edge } = pendingEdgeRef.current
+      pendingEdgeRef.current.edge = null
 
       if (edge === 'earlier') {
         tryShowEarlier()

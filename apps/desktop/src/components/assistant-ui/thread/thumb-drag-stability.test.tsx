@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act, render } from '@testing-library/react'
-import { useRef } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { StickToBottomInstance } from 'use-stick-to-bottom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { THREAD_SCROLL_BOTTOM, type ThreadScrollState } from '@/store/thread-scroll'
 
-import { estimateGroupIntrinsicHeightPx } from './use-thread-backfill'
+import { estimateGroupIntrinsicHeightPx, useThreadBackfill } from './use-thread-backfill'
 import { isScrollbarThumbDragging, onScrollbarThumbDragEnd, useThreadResizePin } from './use-thread-resize-pin'
 import { useTranscriptEdgePaging } from './use-transcript-edge-paging'
 
@@ -202,5 +202,319 @@ describe('scrollbar thumb drag stability', () => {
     expect(estimateGroupIntrinsicHeightPx(10)).toBe(750)
     expect(estimateGroupIntrinsicHeightPx(100)).toBe(7500)
     expect(estimateGroupIntrinsicHeightPx(1000)).toBe(30_000)
+  })
+
+  it('unsubscribes its drag-end listener when useThreadBackfill resumes after release', () => {
+    const scrollEl = window.document.createElement('div')
+    const contentEl = window.document.createElement('div')
+    scrollEl.appendChild(contentEl)
+    window.document.body.appendChild(scrollEl)
+    setBox(scrollEl, { clientHeight: 800, scrollHeight: 10000, scrollTop: 5000 })
+
+    const rafQueue: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined)
+    const flushRaf = () => {
+      const pending = rafQueue.splice(0)
+      for (const cb of pending) {
+        cb(0)
+      }
+    }
+
+    const setRenderBudget = vi.fn()
+    const hold = {
+      active: false,
+      set: vi.fn((v: boolean) => {
+        hold.active = v
+      })
+    }
+    const stick = {
+      scrollRef: { current: scrollEl },
+      contentRef: { current: contentEl },
+      scrollToBottom: vi.fn(),
+      state: { animation: undefined, escapedFromLock: false, ignoreEscapes: false, resizeDifference: 0 }
+    } as unknown as StickToBottomInstance
+
+    function Harness({ renderBudget }: { renderBudget: number }) {
+      const scrollRef = useRef<HTMLElement | null>(scrollEl)
+      const clearanceRef = useRef<HTMLDivElement | null>(null)
+      const isRunningRef = useRef(false)
+      const liveScrollStateRef = useRef<ThreadScrollState>({ kind: 'offset', fromBottom: 5000 })
+      const loadSettledRef = useRef(true)
+      const settleActiveRef = useRef(false)
+      useThreadResizePin({
+        clearanceRef,
+        hold,
+        isHistorical: false,
+        isRunningRef,
+        isSelecting: () => false,
+        liveScrollStateRef,
+        loadSettledRef,
+        paneVisible: true,
+        stick
+      })
+      useThreadBackfill({
+        anchorBeforePrepend: vi.fn(),
+        hasGroups: true,
+        hiddenCount: 0,
+        nextBudget: (b, p) => Math.min(p, b + 50),
+        paneBudget: 100,
+        renderBudget,
+        scrollRef,
+        setRenderBudget,
+        settleActiveRef
+      })
+      return null
+    }
+
+    const { rerender, unmount } = render(<Harness renderBudget={20} />)
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      flushRaf()
+    })
+    expect(setRenderBudget).not.toHaveBeenCalled()
+
+    act(() => {
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+      flushRaf()
+    })
+    expect(setRenderBudget).toHaveBeenCalledTimes(1)
+
+    // Once backfill finishes (renderBudget === paneBudget), a later drag must not fire the old step.
+    rerender(<Harness renderBudget={100} />)
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+      flushRaf()
+    })
+    expect(setRenderBudget).toHaveBeenCalledTimes(1)
+
+    unmount()
+    scrollEl.remove()
+  })
+
+  it('preserves pending showEarlier when hold.set(true) flips isAtBottom mid-drag from live bottom', () => {
+    const scrollEl = window.document.createElement('div')
+    const contentEl = window.document.createElement('div')
+    scrollEl.appendChild(contentEl)
+    window.document.body.appendChild(scrollEl)
+    setBox(scrollEl, { clientHeight: 800, scrollHeight: 10000, scrollTop: 9200 })
+
+    const showEarlier = vi.fn()
+    const holdTransitions: boolean[] = []
+    const stick = {
+      scrollRef: { current: scrollEl },
+      contentRef: { current: contentEl },
+      scrollToBottom: vi.fn(),
+      state: { animation: undefined, escapedFromLock: false, ignoreEscapes: false, resizeDifference: 0 }
+    } as unknown as StickToBottomInstance
+
+    function Harness() {
+      const [reading, setReading] = useState(false)
+      // Matches useReaderHold's stable-identity contract: hold.set mutates in place
+      // and calls setReading, keeping useThreadResizePin mounted while flipping atLiveBottom.
+      const hold = useMemo(
+        () => ({
+          active: false,
+          readerScroll: false,
+          set(next: boolean, direct = false) {
+            holdTransitions.push(next)
+            this.readerScroll = direct
+            if (this.active !== next) {
+              this.active = next
+              setReading(next)
+            }
+          }
+        }),
+        []
+      )
+      const scrollRef = useRef<HTMLElement | null>(scrollEl)
+      const clearanceRef = useRef<HTMLDivElement | null>(null)
+      const isRunningRef = useRef(false)
+      const liveScrollStateRef = useRef<ThreadScrollState>(THREAD_SCROLL_BOTTOM)
+      const loadSettledRef = useRef(true)
+      const restoreFromBottomRef = useRef<number | null>(null)
+      const cancelRestoreRef = useRef<(() => void) | null>(null)
+      useThreadResizePin({
+        clearanceRef,
+        hold,
+        isHistorical: false,
+        isRunningRef,
+        isSelecting: () => false,
+        liveScrollStateRef,
+        loadSettledRef,
+        paneVisible: true,
+        stick
+      })
+      useTranscriptEdgePaging({
+        scrollRef,
+        sessionKey: 's-flip',
+        paneVisible: true,
+        hiddenCount: 20,
+        olderAvailable: true,
+        isAtBottom: !reading,
+        isHistorical: false,
+        newerAvailable: false,
+        loadSettledRef,
+        restoreFromBottomRef,
+        cancelRestoreRef,
+        stopScroll: vi.fn(),
+        showEarlier,
+        expandNewerWindow: vi.fn(),
+        requestToLatest: vi.fn(),
+        onNewerRequested: vi.fn()
+      })
+      return null
+    }
+
+    const { unmount } = render(<Harness />)
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      scrollEl.scrollTop = 0
+      scrollEl.dispatchEvent(new Event('scroll'))
+    })
+    // Real hold state flipped true during the drag (restarting the paging effect),
+    // and showEarlier must stay deferred until release.
+    expect(holdTransitions).toContain(true)
+    expect(showEarlier).not.toHaveBeenCalled()
+
+    act(() => {
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    expect(showEarlier).toHaveBeenCalledTimes(1)
+
+    unmount()
+    scrollEl.remove()
+  })
+
+  it('keeps an active press across isHistorical restarts and resumes backfill once on release', () => {
+    const scrollEl = window.document.createElement('div')
+    const contentEl = window.document.createElement('div')
+    scrollEl.appendChild(contentEl)
+    window.document.body.appendChild(scrollEl)
+    setBox(scrollEl, { clientHeight: 800, scrollHeight: 10000, scrollTop: 5000 })
+
+    const releaseSpy = vi.fn()
+    const stopListen = onScrollbarThumbDragEnd(scrollEl, releaseSpy)
+    const hold = { active: true, set: vi.fn() }
+    const isSelecting = () => false
+    const stick = {
+      scrollRef: { current: scrollEl },
+      contentRef: { current: contentEl },
+      scrollToBottom: vi.fn(),
+      state: { animation: undefined, escapedFromLock: false, ignoreEscapes: false, resizeDifference: 0 }
+    } as unknown as StickToBottomInstance
+
+    function Harness({ isHistorical }: { isHistorical: boolean }) {
+      const scrollRef = useRef<HTMLElement | null>(scrollEl)
+      const clearanceRef = useRef<HTMLDivElement | null>(null)
+      const isRunningRef = useRef(false)
+      const liveScrollStateRef = useRef<ThreadScrollState>({ kind: 'offset', fromBottom: 5000 })
+      const loadSettledRef = useRef(true)
+      useThreadResizePin({
+        clearanceRef,
+        hold,
+        isHistorical,
+        isRunningRef,
+        isSelecting,
+        liveScrollStateRef,
+        loadSettledRef,
+        paneVisible: true,
+        stick
+      })
+      void scrollRef
+      return null
+    }
+
+    const { rerender, unmount } = render(<Harness isHistorical={false} />)
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    })
+    expect(isScrollbarThumbDragging(scrollEl)).toBe(true)
+
+    // Restart the resize-pin effect mid-press while the same scroller stays visible.
+    rerender(<Harness isHistorical />)
+    expect(isScrollbarThumbDragging(scrollEl)).toBe(true)
+    expect(releaseSpy).toHaveBeenCalledTimes(0)
+
+    act(() => {
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    expect(isScrollbarThumbDragging(scrollEl)).toBe(false)
+    expect(releaseSpy).toHaveBeenCalledTimes(1)
+
+    stopListen()
+    unmount()
+    scrollEl.remove()
+  })
+
+  it('keeps bottom-follow when a stationary scrollbar press ends after streaming growth', () => {
+    const scrollEl = window.document.createElement('div')
+    const contentEl = window.document.createElement('div')
+    scrollEl.appendChild(contentEl)
+    window.document.body.appendChild(scrollEl)
+    setBox(scrollEl, { clientHeight: 600, scrollHeight: 5000, scrollTop: 4400 })
+
+    const rafQueue: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => undefined)
+
+    const hold = {
+      active: false,
+      set: vi.fn((v: boolean) => {
+        hold.active = v
+      })
+    }
+    const isSelecting = () => false
+    const stick = {
+      scrollRef: { current: scrollEl },
+      contentRef: { current: contentEl },
+      scrollToBottom: vi.fn(),
+      state: { animation: undefined, escapedFromLock: false, ignoreEscapes: false, resizeDifference: 0 }
+    } as unknown as StickToBottomInstance
+
+    function Harness() {
+      const clearanceRef = useRef<HTMLDivElement | null>(null)
+      const isRunningRef = useRef(true)
+      const liveScrollStateRef = useRef<ThreadScrollState>(THREAD_SCROLL_BOTTOM)
+      const loadSettledRef = useRef(true)
+      useThreadResizePin({
+        clearanceRef,
+        hold,
+        isHistorical: false,
+        isRunningRef,
+        isSelecting,
+        liveScrollStateRef,
+        loadSettledRef,
+        paneVisible: true,
+        stick
+      })
+      return null
+    }
+
+    const { unmount } = render(<Harness />)
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+    })
+    // Content grows 200px while the user holds the scrollbar without moving scrollTop.
+    setBox(scrollEl, { clientHeight: 600, scrollHeight: 5200, scrollTop: 4400 })
+
+    act(() => {
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+      for (const cb of rafQueue.splice(0)) {
+        cb(0)
+      }
+    })
+    expect(hold.active).toBe(false)
+    expect(scrollEl.scrollTop).toBe(4600)
+
+    unmount()
+    scrollEl.remove()
   })
 })

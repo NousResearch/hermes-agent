@@ -23,6 +23,7 @@ pytestmark = pytest.mark.platforms("linux")
 
 SHOW = 'read -r n </proc/self/oom_score_adj; echo "OOM=$n"'
 SCORE = Path("/proc/self/oom_score_adj")
+needs_choom = pytest.mark.skipif(shutil.which("choom") is None, reason="choom (util-linux) is not installed")
 
 
 @pytest.fixture
@@ -69,6 +70,7 @@ def _file_search(command, tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "run", [_foreground, _background, _background_pty, _cron_script, _code_kernel, _file_search])
+@needs_choom
 def test_agent_command_is_killed_before_hermes(run, own_score, tmp_path, monkeypatch):
     found = re.search(r"OOM=(-?\d+)", run(SHOW, tmp_path, monkeypatch))
     assert found and int(found[1]) == 1000
@@ -119,6 +121,7 @@ cli.cmd_proxy_start(SimpleNamespace(provider="nous", host=None, port=None))
 
 @pytest.mark.parametrize("start", [KANBAN_WORKER, KANBAN_DAEMON, ACP_SERVER, MODEL_PROXY],
                          ids=["kanban-worker", "kanban-daemon", "acp", "proxy"])
+@needs_choom
 def test_a_long_lived_hermes_process_from_a_command_goes_back_to_a_service_score(start, tmp_path):
     """It outlives the command, so it must not be killed in the place of a later job."""
     root = str(Path(__file__).resolve().parents[2])
@@ -146,6 +149,7 @@ def test_a_command_still_runs_where_its_score_cannot_be_raised(choom, own_score,
     assert (result.returncode, result.stdout.strip()) == (7, f"OOM={own_score}")
 
 
+@needs_choom
 def test_a_check_that_was_killed_is_made_again(real_check, tmp_path, monkeypatch, caplog):
     """The check itself has the highest score, so it can be the kernel's victim. That says nothing
     about ``choom``: remembering it would leave every later command unmarked."""
@@ -159,6 +163,7 @@ def test_a_check_that_was_killed_is_made_again(real_check, tmp_path, monkeypatch
     assert "choom" not in caplog.text
 
 
+@needs_choom
 def test_a_check_that_times_out_is_made_again_later(real_check, monkeypatch):
     """A busy host is not a verdict, but the next commands must not each wait for the timeout."""
     from gateway import systemd_scope
@@ -180,6 +185,19 @@ def test_a_check_that_times_out_is_made_again_later(real_check, monkeypatch):
     assert "1000" in agent_job_prefix("make")
 
 
+def test_a_choom_that_cannot_start_is_logged_once_and_tried_again_later(real_check, tmp_path, monkeypatch, caplog):
+    from gateway import systemd_scope
+    from hermes_cli._subprocess_compat import agent_job_prefix
+
+    _script(tmp_path / "choom", "").write_bytes(b"not a program")  # executable, but exec refuses it
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for _ in range(3):
+        assert "1000" not in agent_job_prefix("make")
+    assert len([r for r in caplog.records if "choom" in r.getMessage()]) == 1
+    assert systemd_scope._unscoped_oom_retry_at > time.monotonic()
+
+
+@needs_choom
 def test_commands_that_start_together_share_one_check(real_check, monkeypatch):
     from hermes_cli._subprocess_compat import agent_job_prefix
 
@@ -200,6 +218,7 @@ def test_commands_that_start_together_share_one_check(real_check, monkeypatch):
 
 
 @pytest.mark.parametrize("entry", ["", "."])
+@needs_choom
 def test_choom_is_not_taken_from_the_working_directory(entry, real_check, tmp_path, monkeypatch):
     from hermes_cli._subprocess_compat import agent_job_prefix
 

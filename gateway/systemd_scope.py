@@ -113,7 +113,10 @@ def _check_unscoped_oom_prefix() -> Optional[list[str]]:
             logger.info("choom did not answer in %ss; commands start with a normal OOM score for %ss",
                         _UNSCOPED_OOM_CHECK_SECONDS, _UNSCOPED_OOM_RETRY_SECONDS)
             return None
-        except OSError:
+        except OSError as exc:  # a broken choom, or no memory to start it: wait, as for a timeout
+            _unscoped_oom_retry_at = time.monotonic() + _UNSCOPED_OOM_RETRY_SECONDS
+            _warn_scope_degraded_once(f"could not raise the OOM score of commands: choom (util-linux) did not start ({exc})",
+                                      consequence=_OOM_DEGRADED_CONSEQUENCE)
             return None
         if code < 0:  # killed, for example by the kernel: the check itself has the highest score
             return None

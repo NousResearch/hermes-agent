@@ -48,6 +48,7 @@ def test_bypass_session_freezes_code_defaults_without_reading_profile(tmp_path, 
     monkeypatch.setenv('HERMES_HOME', str(home))
     # The ordinary owner discovered plugins at startup, long before this launch (contract J:
     # an owner that boots against broken config is a separate limitation).
+    import gateway.run  # the owner's own import, which loads the provider catalog
     discover_plugins()
     opened = []
     active = [True]

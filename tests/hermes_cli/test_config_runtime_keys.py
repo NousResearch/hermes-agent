@@ -99,6 +99,28 @@ def test_moa_aggregator_slot_fields_set_without_notice(name, hermes_home, capsys
     assert aggregator == {"provider": "anthropic", "model": "test/judge", "reasoning_effort": "high"}
 
 
+@pytest.mark.parametrize("first, second", [
+    (("model", "test/judge"), ("provider", "anthropic")), (("provider", "anthropic"), ("model", "test/judge"))])
+def test_setting_half_an_aggregator_slot_says_the_default_runs_until_it_is_complete(first, second, hermes_home, capsys):
+    """#175315: the write printed only a success line while a hardcoded paid model ran instead."""
+    from hermes_cli.config import load_config
+    from hermes_cli.moa_config import DEFAULT_MOA_AGGREGATOR, resolve_moa_preset
+
+    slot = {"provider": "openrouter", "model": "test/actor"}
+    _write_config(hermes_home, {"moa": {"presets": {
+        "review.v2": {"reference_models": [slot]}, "other": {"aggregator": {"model": "test/unrelated"}}}}})
+
+    set_config_value(_moa_key("review.v2", "aggregator." + first[0]), first[1])
+    out = capsys.readouterr().out
+    assert f"{second[0]} is required" in out and DEFAULT_MOA_AGGREGATOR["model"] in out
+    assert "other" not in out, "a preset this command did not touch is not its business"
+    assert resolve_moa_preset(load_config()["moa"], "review.v2")["aggregator"] == DEFAULT_MOA_AGGREGATOR
+
+    set_config_value(_moa_key("review.v2", "aggregator." + second[0]), second[1])
+    assert "⚠" not in capsys.readouterr().out
+    assert resolve_moa_preset(load_config()["moa"], "review.v2")["aggregator"] == dict([first, second])
+
+
 @pytest.mark.parametrize("key", [
     pytest.param("moa.presets.default.fanoutt", id="field-typo"),
     pytest.param("moa.presets.review.reference_timeot", id="field-typo-custom"),

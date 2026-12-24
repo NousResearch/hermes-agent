@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import shlex
 from copy import deepcopy
 from typing import Any
 
@@ -204,6 +205,35 @@ def validate_moa_payload(raw: Any) -> list[str]:
         if agg_issue:
             problems.append(f"preset '{label}' aggregator: {agg_issue}")
     return problems
+
+
+def dropped_slot_notices(moa: Any, only_preset: str | None = None) -> list[str]:
+    """One line per configured slot of ``moa.presets`` that ``_normalize_preset`` drops, naming what
+    runs in its place. A slot nobody configured is not a problem: its default is the documented value."""
+    presets = moa.get("presets") if isinstance(moa, dict) else None
+    notices: list[str] = []
+    for name, preset in (presets.items() if isinstance(presets, dict) else ()):
+        if not isinstance(preset, dict) or (only_preset is not None and str(name) != only_preset):
+            continue
+        fix = f"Give it both a provider and a model, or run `hermes moa configure {shlex.quote(str(name))}`."
+        problem = _slot_problem(preset["aggregator"]) if preset.get("aggregator") else None
+        if problem:
+            fallback = f"{DEFAULT_MOA_AGGREGATOR['provider']}:{DEFAULT_MOA_AGGREGATOR['model']}"
+            notices.append(f"⚠ MoA preset '{name}' ignores its aggregator ({problem}) and uses {fallback}. {fix}")
+        problems = [_slot_problem(slot) for slot in _reference_slots(preset.get("reference_models"))]
+        outcome = "uses the default reference models" if all(problems) else "runs without it"
+        notices.extend(
+            f"⚠ MoA preset '{name}' ignores reference model {index} ({problem}) and {outcome}. {fix}"
+            for index, problem in enumerate(problems, start=1) if problem)
+    return notices
+
+
+def config_set_slot_notice(user_config: dict[str, Any], parts: list[str]) -> str:
+    """What ``hermes config set`` says when the MoA preset it just wrote to has a slot the runtime drops.
+    A warning, not a refusal: provider and model are separate keys, so one is always written first."""
+    if parts[:2] != ["moa", "presets"]:
+        return ""
+    return "\n".join(dropped_slot_notices(user_config.get("moa"), parts[2] if len(parts) > 2 else None))
 
 
 def _normalize_preset(raw: Any) -> dict[str, Any]:

@@ -194,6 +194,23 @@ def test_billing_notice_silent_when_providers_match_or_main_unknown(cfg, capsys)
     assert "Aggregator is on" not in out
 
 
+def test_print_config_names_the_hand_edited_slots_it_dropped(capsys):
+    """#175315: the list showed the substituted defaults as if they were what config.yaml says."""
+    from hermes_cli import moa_cmd
+
+    good = {"provider": "openrouter", "model": "test/actor"}
+    moa_cmd._print_config({"moa": {"presets": {
+        "unset": {}, "complete": {"reference_models": [good], "aggregator": good},
+        "partial": {"reference_models": [good, {"model": "test/lost"}], "aggregator": {"provider": "moa", "model": "x"}},
+        "refs": {"reference_models": [{"model": "test/lost"}], "aggregator": good}}}})
+
+    dropped = [line for line in capsys.readouterr().out.splitlines() if "ignores" in line]
+    assert len(dropped) == 3
+    assert "'partial'" in dropped[0] and "aggregator" in dropped[0] and "recursive MoA" in dropped[0]
+    assert "'partial'" in dropped[1] and "reference model 2" in dropped[1] and "runs without it" in dropped[1]
+    assert "'refs'" in dropped[2] and "uses the default reference models" in dropped[2]
+
+
 # ── Per-slot max_tokens ────────────────────────────────────────────────────
 
 

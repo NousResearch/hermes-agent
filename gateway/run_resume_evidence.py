@@ -23,8 +23,8 @@ from typing import Any, Sequence
 from agent.replay_cleanup import strip_interrupted_tool_tails
 from gateway.session_transcript import TranscriptReadError
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, coalesce_tool_call_id, message_uid_or_none, repair_message_sequence,
-    tool_call_id_variants, tool_result_id_variants, uid_list,
+    ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, coalesce_tool_call_id, message_uid_or_none, ordered_tool_call_uids,
+    repair_message_sequence, tool_call_id_variants, tool_result_id_variants, uid_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -172,16 +172,16 @@ def unanswered_tool_calls_record(history: ResumeEvidence | Sequence[dict], shown
     for msg in _last_turn(history):
         if msg.get("role") != "assistant":
             continue
-        call_uids = msg.get(TOOL_CALL_UIDS) or {}
-        for tc in msg.get("tool_calls") or ():
+        calls = list(msg.get("tool_calls") or ())
+        uids = ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))
+        for tc, uid in zip(calls, uids):
             ids = tool_call_id_variants(tc)
             claim = next((n for n, shown_ids in enumerate(unclaimed) if shown_ids & ids), None)
             if claim is not None and id(tc) in own:
                 del unclaimed[claim]
                 continue
             line = _call_line(tc)
-            uid = call_uids.get(coalesce_tool_call_id(tc))
-            if isinstance(uid, str) and uid in dispatched:
+            if uid and uid in dispatched:
                 line += " — dispatch recorded; may have run, completion unconfirmed"
             lines.append(line)
     if not lines:

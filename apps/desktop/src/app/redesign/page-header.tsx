@@ -1,14 +1,11 @@
 import './portal-page-header.css'
 
-import { useStore } from '@nanostores/react'
-import { atom } from 'nanostores'
 import {
   type ComponentProps,
   type CSSProperties,
   type KeyboardEvent,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,10 +13,6 @@ import {
   useState
 } from 'react'
 
-import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
-import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
-import { TitlebarIcon } from '@/app/shell/titlebar-icon'
-import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { tabMetaContent } from '@/components/ui/tab-dropdown'
 import { useI18n } from '@/i18n'
@@ -109,12 +102,6 @@ interface PageStickyBarProps extends Omit<ComponentProps<'div'>, 'title'> {
   children?: ReactNode
 }
 
-let pageNavToggleMounts = 0
-
-/** True while the workspace page's PageStickyBar already supplies the compact page nav toggle.
- *  Only bars inside the workspace pane count: a route tile stays mounted while hidden behind it. */
-export const $pageHasNavToggle = atom(false)
-
 /**
  * The one slim bar a scrolling page keeps at its top (DESIGN.md › Page header): the compact page
  * name once the H1 has gone, the tabs, and the search/filter controls. It is opaque and sits above
@@ -131,24 +118,6 @@ export function PageStickyBar({
   title,
   ...props
 }: PageStickyBarProps) {
-  const { t } = useI18n()
-  const navOpen = useStore($openSheet) === 'nav'
-  const workspaceHosted = useContext(WorkspacePageHeaderHostContext)
-
-  useLayoutEffect(() => {
-    if (!workspaceHosted) {
-      return
-    }
-
-    pageNavToggleMounts += 1
-    $pageHasNavToggle.set(true)
-
-    return () => {
-      pageNavToggleMounts = Math.max(0, pageNavToggleMounts - 1)
-      $pageHasNavToggle.set(pageNavToggleMounts > 0)
-    }
-  }, [workspaceHosted])
-
   return (
     <div
       className={cn('portal-page-sticky-bar', className)}
@@ -159,18 +128,6 @@ export function PageStickyBar({
       {...props}
     >
       <div className="portal-page-sticky-row" data-slot="page-sticky-row">
-        <Button
-          aria-expanded={navOpen}
-          aria-label={navOpen ? t.titlebar.hideSidebar : t.titlebar.showSidebar}
-          className="portal-chrome-button shrink-0 sm:hidden"
-          data-slot="page-nav-toggle"
-          onClick={() => toggleShellSheet('nav')}
-          size="icon-titlebar"
-          type="button"
-          variant="ghost"
-        >
-          <TitlebarIcon name={navOpen ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
-        </Button>
         {/* Foundations 03.1 (HADESK-236): only the tab bar pins on tabbed pages — never prepend
             a repeated page title that pushes tabs sideways. Tab-less sticky bars keep the title. */}
         {!tabs && title !== undefined && (

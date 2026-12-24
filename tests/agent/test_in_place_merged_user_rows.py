@@ -22,21 +22,22 @@ from tests.fixtures.storage_seed import seed_messages
 session = _rewind.session  # shared fixture
 
 
-def _call(call_id):
+def _call(call_id, name="read_file"):
     return ("assistant", "", {"tool_calls": [
-        {"id": call_id, "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]})
+        {"id": call_id, "type": "function", "function": {"name": name, "arguments": "{}"}}]})
 
 
 _UNANSWERED = ("user", "U12x this prompt never got a reply", {})
 _MERGED = "\n\n".join([_UNANSWERED[1], "U13 please continue with the next step"])
 _REPEATED = [("user", "U12x continue", {}), ("assistant", "U12x ok", {})] * 2
-# rows the killed turn left -> the live rows that mention them afterwards
+# rows the killed turn left -> (expected live U12x contents, expected active tool_call assistant rows)
 KILLED_TURN_LEFT = {
-    "prompt": ([_UNANSWERED], [_MERGED]),  # #125564: user;user, the unanswered prompt must not be sent twice
-    "tool_call": ([_UNANSWERED, _call("call_killed")], [_MERGED]),  # #129123: the dropped tool row is accounted for
+    "prompt": ([_UNANSWERED], [_MERGED], 0),  # #125564: user;user, the unanswered prompt must not be sent twice
+    "tool_call": ([_UNANSWERED, _call("call_killed", "read_file")], [_MERGED], 0),  # #129123: dropped read-only tool row
+    "side_effect_call": ([_UNANSWERED, _call("call_killed", "terminal")], [_UNANSWERED[1]], 1),  # preserved UNKNOWN call
     # Identical durable rows on an id-less reload cannot be named: the watermark path, never a re-clone behind U15.
-    "repeated": (_REPEATED, [c for _, c, _ in _REPEATED]),
-    "benign": ([], []),  # plain alternating history: compaction is unchanged
+    "repeated": (_REPEATED, [c for _, c, _ in _REPEATED], 0),
+    "benign": ([], [], 0),  # plain alternating history: compaction is unchanged
 }
 
 
@@ -47,7 +48,7 @@ def test_compaction_over_an_unanswered_prompt_keeps_one_copy_of_every_row(sessio
     cli = SimpleNamespace(conversation_history=[])
     for n in range(1, 13):
         _turn(db, agent, cli, surface, n, 5_000)
-    rows, expected = KILLED_TURN_LEFT[left]
+    rows, expected, expected_tool_calls = KILLED_TURN_LEFT[left]
     for role, content, fields in rows:
         seed_messages(db, "sid", {"role": role, "content": content, **fields})
     if surface == "cli":  # ACP and the classic CLI restore start from the repaired reload
@@ -73,11 +74,14 @@ def test_compaction_over_an_unanswered_prompt_keeps_one_copy_of_every_row(sessio
     with raw_holder(db)._read_ctx() as conn:
         recalled = [row["content"] for row in conn.execute(
             "SELECT content FROM messages WHERE session_id = 'sid' AND (active = 1 OR compacted = 1)").fetchall()]
-        live_tool_rows = conn.execute(
-            "SELECT COUNT(*) FROM messages WHERE session_id = 'sid' AND active = 1"
-            " AND (role = 'tool' OR tool_calls IS NOT NULL)").fetchone()[0]
+        live_tool_results = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE session_id = 'sid' AND active = 1 AND role = 'tool'").fetchone()[0]
+        live_tool_calls = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE session_id = 'sid' AND active = 1 AND tool_calls IS NOT NULL").fetchone()[0]
     carried = live[next(i for i, c in enumerate(live) if "Numbered steps" in c) + 1:]
     assert [recalled.count(content) for content in carried] == [carried.count(content) for content in carried]
-    # No turn here uses a tool, so a live tool row is the killed turn's, appended behind the running turn.
-    assert live_tool_rows == 0
+    # No turn here persists a tool result; dropped read-only calls leave 0 tool_calls rows while a
+    # preserved side-effecting call stays live once with its replay-only UNKNOWN notice never stored.
+    assert live_tool_results == 0
+    assert live_tool_calls == expected_tool_calls
     assert [c.split(" ")[0] for c in live[-2:]] == ["U15", "A15"]

@@ -484,11 +484,12 @@ class CLIAgentSetupMixin:
         startup, TTY). Runs the same flow as ``hermes model`` so onboarding has a single
         source of truth. True when a provider was configured."""
         from cli import _cprint, logger
+        from hermes_cli.cli_typeahead import ask_startup_question
         _cprint("")
         _cprint(t("cli.startup.first_run_no_provider"))
         _cprint(f"  {t('cli.startup.first_run_pick_provider')}")
         try:
-            answer = input(f"  {t('cli.startup.first_run_prompt')} ").strip().lower()
+            answer = ask_startup_question(f"  {t('cli.startup.first_run_prompt')} ").strip().lower()
         except (KeyboardInterrupt, EOFError):
             print()
             answer = "n"
@@ -757,6 +758,7 @@ class CLIAgentSetupMixin:
             self.agent.control_update_callback = self._mark_automation_stale
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
+            self.agent.reply_before_card_callback = getattr(self, "_reply_before_card", None)
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.
@@ -772,6 +774,13 @@ class CLIAgentSetupMixin:
             # subagent/background completion notice never splits the reply mid-paragraph.
             self.agent._print_fn = self._agent_status_print
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
+            # Only the interactive client knows that -t was typed. A profile default,
+            # a resumed chat or a finite query is not permission for a startup image.
+            self.agent._observe_computer = (
+                getattr(self, "_typed_toolsets", None) == ["computer_use"]
+                and not single_query_mode and not getattr(self, "_resumed", False)
+                and sys.stdin.isatty() and sys.stdout.isatty()
+            )
             from hermes_cli.gateway_tools import bind
             bind(self.agent)  # main's dock / status bar / /stop read this session's gateway processes
             # Hydrate credits notices at session OPEN (parity with the TUI) so a depletion

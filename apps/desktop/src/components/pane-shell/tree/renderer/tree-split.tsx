@@ -39,7 +39,7 @@ import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
-import { PaneVisibleContext, usePaneVisible } from '../../pane-visibility'
+import { SplitVisibleContext, useSplitVisible } from '../../pane-visibility'
 import type { LayoutNode, SplitNode } from '../model'
 import { allPaneIds } from '../model'
 import {
@@ -139,7 +139,7 @@ export function TreeSplit({
   rightEdge?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const parentVisible = usePaneVisible()
+  const parentSplitVisible = useSplitVisible()
   const panes = useContributions('panes')
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
@@ -978,7 +978,7 @@ export function TreeSplit({
               />
             )}
             {!narrowCollapsed && (
-              <PaneVisibleContext.Provider value={parentVisible && !collapsed}>
+              <SplitVisibleContext.Provider value={parentSplitVisible && !collapsed}>
                 <TreeNode
                   leftEdge={leftEdge && (!horizontal || i === visibleOrder[0])}
                   node={child}
@@ -988,7 +988,7 @@ export function TreeSplit({
                   rootRow={rootRow || childRootRow(child)}
                   topEdge={trackTop}
                 />
-              </PaneVisibleContext.Provider>
+              </SplitVisibleContext.Provider>
             )}
           </div>
         )

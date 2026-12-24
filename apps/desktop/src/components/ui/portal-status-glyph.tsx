@@ -2,7 +2,7 @@ import './portal-status-glyph.css'
 
 import { useEffect, useRef } from 'react'
 
-import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { usePaneVisible, useSplitVisible } from '@/components/pane-shell/pane-visibility'
 import { subscribeCompositorStepAnimation } from '@/lib/shared-activity-clock'
 import { cn } from '@/lib/utils'
 import type { SessionDotState } from '@/store/session-dot-state'
@@ -29,7 +29,9 @@ const ROTATE_KEYFRAMES: Keyframe[] = [{ transform: 'rotate(0deg)' }, { transform
  *  off the main thread while off-screen/hidden glyphs pause and drop their layer. */
 export function PortalStatusGlyph({ state, className }: { state: PortalGlyphState; className?: string }) {
   const layerRef = useRef<HTMLSpanElement | null>(null)
-  const paneVisible = usePaneVisible()
+  const inVisiblePane = usePaneVisible()
+  const inVisibleSplit = useSplitVisible()
+  const paneVisible = inVisiblePane && inVisibleSplit
   const isSpin = state === 'working' || state === 'stalled'
   const isOrbit = state === 'delegating' || state === 'background'
   const durationMs = isSpin ? SPIN_DURATION_MS : isOrbit ? ORBIT_DURATION_MS : 0

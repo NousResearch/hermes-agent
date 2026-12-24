@@ -1347,7 +1347,10 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     desktop.profile.get.mockResolvedValue({ profile })
     act(() => connectionApplied?.())
     await flushAsync().then(flushAsync)
-    expect([$activeGatewayProfile.get(), $selectedStoredSessionId.get()]).toEqual([profile, profile === 'default' ? 'old-chat' : null])
+    expect([$activeGatewayProfile.get(), $selectedStoredSessionId.get()]).toEqual([
+      profile,
+      profile === 'default' ? 'old-chat' : null
+    ])
   })
 
   it('re-fetches the profile rail from the NEW backend after a connection apply (#85731)', async () => {

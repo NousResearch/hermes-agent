@@ -400,8 +400,7 @@ export function useComposerDraft({
     }
   }, [appendExternalText, focusInput, inputDisabled, paintDraft, target])
 
-  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) =>
-    draftKey(a) === draftKey(b)
+  const sameDraftScope = (a: string | null | undefined, b: string | null | undefined) => draftKey(a) === draftKey(b)
 
   const stashAt = (scope: string | null, text = draftRef.current, attachments = attachmentScope.$attachments.get()) => {
     if (sameDraftScope(scope, draftScopeRef.current)) {

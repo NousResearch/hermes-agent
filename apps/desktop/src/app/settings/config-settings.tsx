@@ -454,13 +454,10 @@ function modelPageFields(
   visibleFields: [string, ConfigFieldSchema][],
   agentModel: boolean | undefined
 ) {
-  const modelFields =
-    activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
+  const modelFields = activeSectionId === 'model' ? visibleFields.filter(([key]) => !key.startsWith('delegation.')) : []
   const contextFields = agentModel ? modelFields.filter(([key]) => key === 'model_context_length') : []
   const mainFields = agentModel ? modelFields.filter(([key]) => key !== 'model_context_length') : modelFields
-  const trailingFields = visibleFields.filter(
-    field => !mainFields.includes(field) && !contextFields.includes(field)
-  )
+  const trailingFields = visibleFields.filter(field => !mainFields.includes(field) && !contextFields.includes(field))
 
   return { contextFields, mainFields, trailingFields }
 }
@@ -1009,11 +1006,11 @@ function ConfigSettingsInner({
 
   // The routing section ends on the "Subagent defaults" heading, so only delegation.* rows may follow
   // it; the model section's other rows (the main model's context window) go above it.
-  const { contextFields: agentContextFields, mainFields: mainModelFields, trailingFields } = modelPageFields(
-    activeSectionId,
-    visibleFields,
-    agentModel
-  )
+  const {
+    contextFields: agentContextFields,
+    mainFields: mainModelFields,
+    trailingFields
+  } = modelPageFields(activeSectionId, visibleFields, agentModel)
 
   const renderFields = (list: [string, ConfigFieldSchema][]) =>
     list.length === 0 ? null : compactAgent ? (

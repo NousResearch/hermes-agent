@@ -106,7 +106,11 @@ function pendingLines({ available, behind, branch, copy, latestTag, rollback, st
   return lines
 }
 
-function busyLead(waitingTooltip: string | undefined, applyMessage: string | undefined, copy: VersionStatusCopy): string {
+function busyLead(
+  waitingTooltip: string | undefined,
+  applyMessage: string | undefined,
+  copy: VersionStatusCopy
+): string {
   return waitingTooltip || applyMessage || copy.updateInProgress
 }
 

@@ -484,6 +484,24 @@ async def test_unclean_restart_delivers_a_persisted_unledgered_reply_instead_of_
     _close_store_handles(store)
 
 
+@pytest.mark.asyncio
+async def test_without_the_ledger_a_persisted_reply_resumes_rather_than_being_dropped(tmp_path):
+    """Ledger off: the marker cannot tell a reply that reached the platform from one killed before
+    the send, so the stored reply is neither swept nor dropped; the turn resumes once."""
+    from gateway.delivery_ledger import sweep_recoverable
+
+    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text("gateway: {delivery_ledger: false}\n", encoding="utf-8")
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "no-ledger", marked=True, reply="the stored answer")
+
+    assert await runner._recover_unclean_sessions() == (1, 0)
+
+    entry = _entry_for(store, source)
+    assert (entry.resume_pending, entry.resume_reason, entry.active_turn_token) == (True, "restart_interrupted", None)
+    assert sweep_recoverable(deliverable_platforms={"discord"}) == []
+    _close_store_handles(store)
+
+
 _WAKE = {"display_kind": "internal_notification"}
 
 

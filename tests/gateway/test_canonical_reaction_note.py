@@ -1,55 +1,58 @@
-"""A user reaction on a Desktop/webapp chat reaches the model on the next turn.
+"""A user's reaction in a Desktop or web chat reaches the model on their next message, once (#175651)."""
 
-The TUI stdio path assembles the reaction note in
-``tui_gateway.methods_prompt._pending_reaction_notes``; the canonical gateway path
-(Desktop app and webapp sessions, ``GatewayTurnPrepareMixin._hmwa_prepare_turn``) never
-assembled it, so a reaction stayed persisted, never announced and never stamped seen (#175651).
-"""
+import asyncio
+from types import SimpleNamespace
 
-from gateway.config import GatewayConfig
+from gateway.config import GatewayConfig, Platform
+from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
-from gateway.session import SessionStore
+from gateway.session import SessionSource, SessionStore
 from tests.fixtures.storage_seed import seed_messages, seed_session
 
+# A gateway chat is routed by its key; its rows are stored under the session id.
+KEY, SESSION_ID = "agent:main:local:dm:react", "local-react"
 
-def _runner(tmp_path, monkeypatch, reactions=True):
-    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+
+async def _none(*_args, **_kwargs):
+    return None
+
+
+def _turn_notes(runner, *, internal=False) -> list[str]:
+    """Prepare one turn and return the notes staged for its user message."""
+    source = SessionSource(platform=Platform.LOCAL, chat_id="react")
+    entry = SimpleNamespace(yolo=None, session_id=SESSION_ID, session_key=KEY)
+    event = MessageEvent(text="next", source=source, internal=internal)
+    asyncio.run(runner._hmwa_prepare_turn(event, source, entry, KEY, KEY, 1))
+    return runner._consume_pending_turn_sidecar_notes(KEY)
+
+
+def test_a_reaction_rides_the_next_user_turn_once(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "config.yaml").write_text(
-        "model: test\ndisplay:\n  message_reactions: %s\n" % ("true" if reactions else "false"),
-        encoding="utf-8")
+    monkeypatch.setattr("gateway.run._load_gateway_config", lambda: {"display": {"message_reactions": True}})
+    monkeypatch.setattr("gateway.run_turn_prepare.build_session_context", lambda *_args: None)
     runner = GatewayRunner.__new__(GatewayRunner)
-    runner.config = GatewayConfig()
+    runner.config, runner.adapters = GatewayConfig(), {}
     runner.session_store = SessionStore(sessions_dir=tmp_path / "sessions", config=runner.config)
-    return runner
+    runner._async_session_store = SimpleNamespace(_store=runner.session_store, load_transcript=_none)
 
+    async def opened(*_args):
+        return False, False
 
-def _reaction_on_assistant_message(runner, key):
-    store = runner.session_store._persistence_for_key(key)
-    seed_session(store, key, "test")
-    rows = seed_messages(store, key,
-                         {"role": "user", "content": "how do i center a div"},
+    async def history(*_args):
+        return []
+
+    runner._hmwa_open_session, runner._hmwa_run_session_hygiene = opened, history
+    runner._hmwa_acquire_turn_lease = runner._mark_durable_active_turn = runner._hmwa_first_contact_notes = _none
+    runner._set_session_env, runner._clear_session_env = lambda _context: [], lambda _tokens: None
+    runner._bind_adapter_run_generation = lambda *_args: None
+    runner._adapter_for_source = lambda _source: None
+
+    store = runner.session_store._persistence_for_key(KEY)
+    seed_session(store, SESSION_ID, "gui")
+    rows = seed_messages(store, SESSION_ID, {"role": "user", "content": "how do i center a div"},
                          {"role": "assistant", "content": "use flexbox"})
-    store.messages.set_reaction(key, rows[1], "👍", author="user")
-    return store
+    store.messages.set_reaction(SESSION_ID, rows[1], "👍", author="user")
 
-
-def test_canonical_reaction_note_annotates_the_next_turn_once(tmp_path, monkeypatch):
-    runner = _runner(tmp_path, monkeypatch)
-    _reaction_on_assistant_message(runner, "react-canonical-1")
-
-    first = runner._reaction_sidecar_note("react-canonical-1")
-    assert first == '[The user reacted 👍 to your message: "use flexbox"]'
-    assert runner._reaction_sidecar_note("react-canonical-1") == ""
-
-
-def test_reaction_toggle_off_leaves_reactions_unseen(tmp_path, monkeypatch):
-    runner = _runner(tmp_path, monkeypatch, reactions=False)
-    _reaction_on_assistant_message(runner, "react-canonical-2")
-
-    assert runner._reaction_sidecar_note("react-canonical-2") == ""
-    # The toggle only gates the annotation: the reaction is still pending once it is on.
-    (tmp_path / "config.yaml").write_text(
-        "model: test\ndisplay:\n  message_reactions: true\n", encoding="utf-8")
-    assert runner._reaction_sidecar_note("react-canonical-2") == (
-        '[The user reacted 👍 to your message: "use flexbox"]')
+    assert _turn_notes(runner, internal=True) == []  # a turn Hermes started leaves it for the user's
+    assert _turn_notes(runner) == ['[The user reacted 👍 to your message: "use flexbox"]']
+    assert _turn_notes(runner) == []

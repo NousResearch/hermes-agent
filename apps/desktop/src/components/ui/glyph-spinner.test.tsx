@@ -9,8 +9,9 @@
 // itself is not observable here:
 //
 //  - the strip carries every frame, in order, so `steps(N)` lands on each one;
-//  - the custom properties feeding `steps()` / duration match the source data,
-//    so cadence per variant is preserved;
+//  - the Web Animation feeding `steps()` / duration matches the source data
+//    and leaves no unused timing CSS custom properties on the strip, so cadence
+//    per variant is verified directly on the animation itself;
 //  - no timer is ever created (the ticker is really gone);
 //  - the kept-alive-tab gate still resolves to a paused animation.
 //
@@ -65,15 +66,40 @@ describe('GlyphSpinner', () => {
     expect(frames).toEqual([...BRAILLE.frames])
   })
 
-  it('feeds steps() and the duration from the spinner data, so cadence is unchanged', () => {
-    render(<GlyphSpinner spinner="braille" />)
+  it('feeds steps() and the duration directly to the Web Animation without dead CSS custom properties', () => {
+    const animateSpy = vi.fn(() => ({ cancel: vi.fn(), startTime: null }) as unknown as Animation)
+    const origAnimate = window.HTMLElement.prototype.animate
+    window.HTMLElement.prototype.animate = animateSpy
 
-    const style = strip().style
+    try {
+      const { rerender } = render(<GlyphSpinner spinner="braille" />)
 
-    // One full cycle is frames x interval; steps(frames) parks on each frame
-    // for exactly `interval` ms, which is what the setInterval did.
-    expect(style.getPropertyValue('--glyph-spinner-frames')).toBe(String(BRAILLE.frames.length))
-    expect(style.getPropertyValue('--glyph-spinner-duration')).toBe(`${BRAILLE.frames.length * BRAILLE.interval}ms`)
+      // One full cycle is frames x interval; steps(frames) parks on each frame
+      // for exactly `interval` ms, which is what the setInterval did.
+      expect(animateSpy).toHaveBeenLastCalledWith(
+        [{ transform: 'translateY(0)' }, { transform: `translateY(${-1.5 * BRAILLE.frames.length}em)` }],
+        {
+          duration: BRAILLE.frames.length * BRAILLE.interval,
+          easing: `steps(${BRAILLE.frames.length})`,
+          iterations: Number.POSITIVE_INFINITY
+        }
+      )
+      expect(strip().style.getPropertyValue('--glyph-spinner-frames')).toBe('')
+      expect(strip().style.getPropertyValue('--glyph-spinner-duration')).toBe('')
+
+      const orbit = spinners.orbit
+      rerender(<GlyphSpinner spinner="orbit" />)
+      expect(animateSpy).toHaveBeenLastCalledWith(
+        [{ transform: 'translateY(0)' }, { transform: `translateY(${-1.5 * orbit.frames.length}em)` }],
+        {
+          duration: orbit.frames.length * orbit.interval,
+          easing: `steps(${orbit.frames.length})`,
+          iterations: Number.POSITIVE_INFINITY
+        }
+      )
+    } finally {
+      window.HTMLElement.prototype.animate = origAnimate
+    }
   })
 
   it('drives strips with synced compositor WAAPI at exact cadence, zero timers, and zero update-phase React commits', () => {

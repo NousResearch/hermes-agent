@@ -27,18 +27,6 @@ interface NormalisedSpinner {
   interval: number
 }
 
-/**
- * The two custom properties `glyph-spinner.css` reads off the strip to size
- * `steps()` and the cycle duration. Naming them in a type, rather than casting
- * the inline style with a bare `as CSSProperties`, makes a typo in a property
- * name a compile error instead of a silently dead declaration that falls back
- * to the braille defaults at runtime.
- */
-export type GlyphSpinnerVars = CSSProperties & {
-  '--glyph-spinner-duration': string
-  '--glyph-spinner-frames': number
-}
-
 // Some spinners ship multi-character frames. Pull the first cell so each
 // frame fits in one monospace box — matches how the TUI uses them.
 const FRAMES_BY_NAME: Record<SpinnerName, NormalisedSpinner> = (() => {
@@ -126,11 +114,6 @@ export function GlyphSpinner({
     })
   }, [durationMs, frameCount, isPaused])
 
-  const vars: GlyphSpinnerVars = {
-    '--glyph-spinner-duration': `${frameCount * spin.interval}ms`,
-    '--glyph-spinner-frames': frameCount
-  }
-
   return (
     <span
       aria-label={ariaLabel}
@@ -148,7 +131,7 @@ export function GlyphSpinner({
         ref={viewportRef}
         style={{ '--glyph-spinner-frame-height': GLYPH_SPINNER_FRAME_HEIGHT } as CSSProperties}
       >
-        <span className="glyph-spinner__strip" ref={stripRef} style={vars}>
+        <span className="glyph-spinner__strip" ref={stripRef}>
           {spin.frames.map((frame, index) => (
             <span className="glyph-spinner__frame" key={`${index}:${frame}`}>
               {frame}

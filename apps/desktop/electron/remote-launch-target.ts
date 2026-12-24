@@ -1,6 +1,6 @@
 import { resolveDesktopRemoteRoute } from './desktop-remote-route'
 import { remoteLaunchIdentityFingerprint, type RemoteLaunchTarget } from './feature-flags'
-import { nativeLoginKey, type NativeTokenSet } from './native-oauth'
+import type { NativeTokenSet } from './native-oauth'
 
 export interface RemoteLaunchTargetDeps {
   profile: string
@@ -9,7 +9,7 @@ export interface RemoteLaunchTargetDeps {
   env: { token?: string; url?: string }
   normalizeBaseUrl: (url: string) => string
   loadNativeTokens: (baseUrl: string) => NativeTokenSet | null | undefined
-  decryptSecret: (value: string | null | undefined) => string | null | undefined
+  decryptSecret: (value: unknown) => string | null | undefined
 }
 
 function isCloudRegistryEntry(registry: RemoteLaunchTargetDeps['registry'], connectionId: string | null): boolean {
@@ -19,7 +19,7 @@ function isCloudRegistryEntry(registry: RemoteLaunchTargetDeps['registry'], conn
 function buildSshLaunchTarget(
   route: {
     connectionId?: string | null
-    ssh?: { host?: string; user?: string; port?: number; keyPath?: string; remoteHermesPath?: string }
+    ssh?: { host?: string; user?: string; port?: number; keyPath?: string; remoteHermesPath?: string; remoteProfile?: string }
   },
   profile: string
 ): RemoteLaunchTarget | null {
@@ -35,6 +35,8 @@ function buildSshLaunchTarget(
   const user = String(route.ssh?.user || '').trim()
   const remoteHost = user ? `${user}@${host}` : host
   const sshPort = route.ssh?.port && route.ssh.port !== 22 ? route.ssh.port : undefined
+  const profileKey = String(profile || '').trim() || 'default'
+  const effectiveRemoteProfile = String(route.ssh?.remoteProfile || '').trim() || (profileKey === 'default' ? '' : profileKey)
 
   return {
     authMode: 'ssh',
@@ -45,13 +47,39 @@ function buildSshLaunchTarget(
       remoteHost,
       String(sshPort ?? 22),
       String(route.ssh?.keyPath || ''),
-      String(route.ssh?.remoteHermesPath || '')
+      String(route.ssh?.remoteHermesPath || ''),
+      effectiveRemoteProfile
     ]),
     profile,
     remoteHost,
     remoteKind: 'ssh',
     ...(sshPort ? { sshPort } : {})
   }
+}
+
+/** Return a rotation-stable identity for OAuth/Cloud tokens, or '' when none exists (never hash the rotating accessToken). */
+function stableOauthIdentity(tokens: NativeTokenSet | null | undefined): string {
+  if (!tokens) {
+    return ''
+  }
+
+  if (tokens.loginId) {
+    return `login:${tokens.loginId}`
+  }
+
+  if (tokens.legacyKey) {
+    return `legacy:${tokens.legacyKey}`
+  }
+
+  if (tokens.machinePassSource && tokens.machinePassSource !== 'portal') {
+    const { accountId, machineId } = tokens.machinePassSource
+
+    if (accountId && machineId) {
+      return `cloud-machine:${accountId}:${machineId}`
+    }
+  }
+
+  return ''
 }
 
 function buildOauthLaunchTarget(
@@ -63,7 +91,7 @@ function buildOauthLaunchTarget(
   loadNativeTokens: RemoteLaunchTargetDeps['loadNativeTokens']
 ): RemoteLaunchTarget | null {
   const tokens = loadNativeTokens(baseUrl)
-  const loginKey = tokens ? nativeLoginKey(tokens) : ''
+  const loginKey = stableOauthIdentity(tokens)
 
   if (!tokens || !loginKey) {
     return null
@@ -113,8 +141,8 @@ export function resolveRemoteLaunchTarget(deps: RemoteLaunchTargetDeps): RemoteL
       return buildOauthLaunchTarget(route, baseUrl, remoteKind, isCloud, deps.profile, deps.loadNativeTokens)
     }
 
-    const rawToken = typeof route.token === 'string' ? route.token : null
-    const token = route.source === 'env' ? rawToken : deps.decryptSecret(rawToken)
+    const token =
+      route.source === 'env' ? (typeof route.token === 'string' ? route.token : null) : deps.decryptSecret(route.token)
 
     if (!token) {
       return null

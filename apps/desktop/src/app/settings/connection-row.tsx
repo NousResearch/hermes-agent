@@ -128,7 +128,7 @@ export function ConnectionRow({ cloudOrigin, isCurrent, kindMeta, peers, ...acti
           {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
           {isPrimary && <Pill>{s.primaryPill}</Pill>}
           {conn.kind === 'local' && <Pill>{s.managedPill}</Pill>}
-          {conn.kind === 'ssh' && conn.agentToolsOnly === true ? (
+          {toolOnly ? (
             <Pill>{agentToolsCopy.toolOnlyBadge}</Pill>
           ) : (
             conn.kind === 'ssh' && conn.agentExec && <Pill>{agentToolsCopy.rowBadge}</Pill>

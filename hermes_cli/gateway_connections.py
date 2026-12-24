@@ -360,13 +360,7 @@ def set_agent_tools_only(connection_id: str, value: bool, *,
             updated["agentToolsOnly"] = True
         else:
             updated.pop("agentToolsOnly", None)
-        out = upsert_connection(registry, updated)
-        if value and (out["primary"] == connection_id or out.get("lastUsed") == connection_id):
-            new_primary = LOCAL_CONNECTION_ID if out["primary"] == connection_id else out["primary"]
-            out = {**out, "primary": new_primary}
-            if out.get("lastUsed") == connection_id:
-                out["lastUsed"] = new_primary
-        return out, updated
+        return upsert_connection(registry, updated), updated
 
     _registry, updated = _mutate(change)
     if updated is None:

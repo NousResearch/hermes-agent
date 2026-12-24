@@ -14,13 +14,11 @@ import { useEffect, useRef, useState } from 'react'
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { createGatewayEventDedupe } from '@/app/gateway/gateway-event-dedupe'
 import { reportStartupLatency } from '@/app/gateway/report-startup-latency'
-import { routeSessionId } from '@/app/routes'
 import { shouldApplyPostBootProgressError } from '@/components/boot-failure-reauth'
 import type { DesktopBootProgress, HermesConnection, HermesWindowState } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
 import { bootStepCopy } from '@/lib/boot-copy'
-import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { desktopDefaultCwd } from '@/lib/desktop-fs'
 import { resolveDesktopGatewayWsUrl } from '@/lib/gateway-ws-url'
 import { hostHas } from '@/lib/host-capabilities'
@@ -131,6 +129,7 @@ import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway
 import * as cloudPrimary from './cloud-primary'
 import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
+import { openWebappTabProfile } from './open-webapp-tab-profile'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { createReconnectGate } from './reconnect-gate'
@@ -185,47 +184,6 @@ export function primaryRuntimeConnectionId(connection: Pick<HermesConnection, 'c
   }
 
   return connection.mode === 'local' ? 'local' : null
-}
-
-/**
- * Open a Webapp tab on the profile it was loaded for, the way a live switch reaches it. The tab's one
- * socket answers for the profile its gateway runs as (`primary`) when a request names none, as its REST
- * does; any other profile rides that socket with `profile` on every request. So the tab's `?profile=`
- * (which a live switch keeps current, so a reload lands where the user was), else on a cold boot the
- * origin's saved default, is selected on top of the primary instead of becoming it.
- */
-async function openWebappTabProfile(desktop: Window['hermesDesktop'], primary: string, startup: boolean) {
-  const profile = browserDraftOwnerFromHash()
-    ? null
-    : (windowProfileOverride() ??
-      (startup && !isPeerInstanceWindow() && !routeSessionId(window.location.hash.replace(/^#/, ''))
-        ? (await desktop.profile?.getDefault?.())?.profile?.trim()
-        : null))
-
-  if (!profile || normalizeProfileKey(profile) === primary) {
-    return
-  }
-
-  // A stale link or bookmark can name a profile this gateway no longer has or does not serve: stay on its own.
-  const routes = await desktop.getProfileRoutes?.([profile]).catch(() => null)
-
-  if (routes && !routes.some(route => normalizeProfileKey(route.profile) === normalizeProfileKey(profile))) {
-    console.warn(
-      `[gateway] this gateway has no profile "${profile}" or does not serve it; this tab stays on "${primary}"`
-    )
-    await desktop.profile?.remember?.(primary)
-
-    return
-  }
-
-  try {
-    await ensureGatewayProfile(profile)
-    // As a live switch does: the address names the profile the tab is on, so a reload lands here and
-    // files and the terminal, which fall back to the address's profile, follow it.
-    await desktop.profile?.remember?.(normalizeProfileKey(profile))
-  } catch (error) {
-    console.warn('[gateway] could not open this tab on profile "%s"; it stays on "%s"', profile, primary, error)
-  }
 }
 
 // A freshly spawned backend can block its event loop for 15-30s while it

@@ -523,6 +523,22 @@ function hasExplicitStartupTarget(): boolean {
   )
 }
 
+function usableRegistryConnection(
+  registry: DesktopConnectionsRegistry,
+  connectionId: null | string | undefined
+) {
+  return registry.connections.find(
+    connection => connection.id === connectionId && !isAgentToolsOnlyConnection(connection)
+  )
+}
+
+function preferredConnectionId(registry: DesktopConnectionsRegistry): string {
+  const primaryId = usableRegistryConnection(registry, registry.primary)?.id ?? LOCAL_CONNECTION_ID
+  const lastUsed = usableRegistryConnection(registry, registry.lastUsed)?.id ?? primaryId
+
+  return registry.launchMode === 'last-used' ? lastUsed : primaryId
+}
+
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
   // Both counted from window start, not from here: a chat can be opened or
   // started before boot reaches the registry.
@@ -586,11 +602,7 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
     // primary/last-used fallback instead of stranding boot on an undialable source.
   }
 
-  const usable = (connectionId: null | string | undefined) =>
-    registry.connections.find(connection => connection.id === connectionId && !isAgentToolsOnlyConnection(connection))
-  const primaryId = usable(registry.primary)?.id ?? LOCAL_CONNECTION_ID
-  const lastUsed = usable(registry.lastUsed)?.id ?? primaryId
-  const preferredId = registry.launchMode === 'last-used' ? lastUsed : primaryId
+  const preferredId = preferredConnectionId(registry)
   const preferred = registry.connections.find(connection => connection.id === preferredId)
   const live = $connection.get()
 

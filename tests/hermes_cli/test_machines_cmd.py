@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 
 import pytest
 
@@ -149,7 +148,7 @@ def _probe(entry: dict, *, installed: bool, ok: bool = True, remote_os: str = "L
     }
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and executable permissions required")
+@pytest.mark.platforms("posix")
 def test_probe_script_finds_local_bin_hermes_when_login_shell_is_empty(tmp_path):
     import os
     import subprocess

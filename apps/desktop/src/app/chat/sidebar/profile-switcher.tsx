@@ -577,8 +577,7 @@ export function ProfileRail() {
       data-tour="profile-rail"
       role="group"
     >
-      {/* Fleet: every gateway carries its own home square inside its group, so
-          the pinned pill is purely the "all profiles on this gateway" toggle. */}
+      {/* Fleet: each gateway carries its own home square, so this pill is only "all profiles on this gateway". */}
       {fleet && (
         <ProfilePill
           active={isAll}
@@ -588,9 +587,7 @@ export function ProfileRail() {
         />
       )}
 
-      {/* One button toggles default ↔ all: home face when scoped to a profile,
-          layers face when showing everything. Pinned left like Manage is right.
-          Hidden until a second profile exists. */}
+      {/* One button toggles default ↔ all (home vs layers), pinned left; shown once a second profile exists. */}
       {!fleet &&
         multiProfile &&
         (homeProfile ? (
@@ -622,9 +619,7 @@ export function ProfileRail() {
       )}
 
       {condensed ? (
-        // Condensed path: one compact dropdown instead of N squares. No drag
-        // reorder or long-press recolor; right-click rows keeps launch actions
-        // available, while Manage covers rename/delete at this scale.
+        // Condensed: one compact dropdown; Manage covers rename/delete at this scale.
         <div className="flex min-w-0 flex-1 items-center gap-1">
           <ProfileDropdown
             activeKey={isAll ? null : activeKey}
@@ -636,8 +631,7 @@ export function ProfileRail() {
             onImport={() => void runImportProfileFlow()}
             onSelect={selectProfile}
             onSelectRest={switchToRest}
-            // Fleet drops the home pill, so the menu is the active default's
-            // only door; every at-rest group already lists its own (#106017, #131632).
+            // Fleet drops the home pill, so the menu is the active default's only door (#106017, #131632).
             profiles={fleet && defaultProfile ? [defaultProfile, ...named] : named}
             restGroups={restGroups}
             unserved={unserved}
@@ -709,15 +703,11 @@ export function ProfileRail() {
         </>
       )}
 
-      {/* Always reachable, even with only the default profile: the manage
-          overlay is the only place to edit a profile's SOUL.md, and a
-          single-profile user must be able to edit the default's persona
-          without first creating a throwaway second profile. */}
+      {/* Always reachable, even with only the default profile: the manage overlay is the
+          only place to edit a profile's SOUL.md, including the default's persona. */}
       <ProfilePill active={false} glyph="ellipsis" label={p.manageProfiles} onSelect={() => navigate(PROFILES_ROUTE)} />
 
-      {/* Multi-gateway discoverability: before a second source exists, a plug
-          pinned beside Manage deep-links to the unified Gateways page. Once
-          there are several sources, the same action lives in their selector. */}
+      {/* Multi-gateway discoverability: a plug deep-links to the Gateways page until a second source exists. */}
       {!multipleConnections && (
         <ProfilePill
           active={false}

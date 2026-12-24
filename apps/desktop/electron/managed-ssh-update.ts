@@ -896,6 +896,36 @@ function resultOutcome(updateOk: boolean, restoreOk: boolean): ManagedUpdateOutc
   return updateOk ? 'restore-failed' : 'update-failed'
 }
 
+async function restoreManagedSshScope<TScope extends ManagedSshScope>(
+  deps: ManagedUpdateDeps<TScope>,
+  scope: TScope,
+  restoreCandidates: Set<TScope>,
+  restorationBlocked: string
+): Promise<ManagedUpdateScopeResult> {
+  if (!restoreCandidates.has(scope)) {
+    // Preflight/journal refusal occurred before this healthy scope was
+    // touched. Report it ready without cycling its primary/pool backend.
+    return { profile: scope.profile, restored: true }
+  }
+
+  if (restorationBlocked) {
+    return { profile: scope.profile, restored: false, error: restorationBlocked }
+  }
+
+  try {
+    await deps.restoreScope(scope)
+    return { profile: scope.profile, restored: true }
+  } catch (error) {
+    if (isManagedSshSourceObsoleteError(error)) {
+      // The row moved or vanished mid-update: the old scope is obsolete,
+      // not a restoration failure to retry against the stale host.
+      return { profile: scope.profile, restored: true, obsolete: true }
+    }
+
+    return { profile: scope.profile, restored: false, error: errorMessage(error) }
+  }
+}
+
 async function runManagedSshUpdate<TScope extends ManagedSshScope>(
   deps: ManagedUpdateDeps<TScope>
 ): Promise<ManagedConnectionUpdateResult> {
@@ -960,26 +990,7 @@ async function runManagedSshUpdate<TScope extends ManagedSshScope>(
     }
 
     for (const scope of scopes) {
-      if (!restoreCandidates.has(scope)) {
-        // Preflight/journal refusal occurred before this healthy scope was
-        // touched. Report it ready without cycling its primary/pool backend.
-        restoreResults.push({ profile: scope.profile, restored: true })
-      } else if (restorationBlocked) {
-        restoreResults.push({ profile: scope.profile, restored: false, error: restorationBlocked })
-      } else {
-        try {
-          await deps.restoreScope(scope)
-          restoreResults.push({ profile: scope.profile, restored: true })
-        } catch (error) {
-          if (isManagedSshSourceObsoleteError(error)) {
-            // The row moved or vanished mid-update: the old scope is obsolete,
-            // not a restoration failure to retry against the stale host.
-            restoreResults.push({ profile: scope.profile, restored: true, obsolete: true })
-          } else {
-            restoreResults.push({ profile: scope.profile, restored: false, error: errorMessage(error) })
-          }
-        }
-      }
+      restoreResults.push(await restoreManagedSshScope(deps, scope, restoreCandidates, restorationBlocked))
     }
 
     try {

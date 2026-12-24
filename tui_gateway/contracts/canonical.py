@@ -238,8 +238,8 @@ class CanonicalClientLabel(Result):
 
 
 class CanonicalCredentialRef(Result):
-    """The credential-pool entry the session's agent last dispatched with: the fields ``hermes auth
-    list`` prints, never key material. ``id`` is per load for seeded rows, so match those by ``source``."""
+    """The credential-pool entry the session's agent is bound to: the fields ``hermes auth list``
+    prints, never key material. A seeded row's ``id`` can change between loads: match it by ``source``."""
 
     id: str
     label: str

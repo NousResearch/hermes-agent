@@ -147,6 +147,7 @@ def test_reinitializing_current_work_storage_leaves_the_schema_cookie_alone(stor
         work.initialize(conn)
         return conn.execute("PRAGMA schema_version").fetchone()[0]
 
+    create(store)  # the authority-transition trigger is defined on hosted_rooms
     first = write(store, cookie)
 
     assert write(store, cookie) == first

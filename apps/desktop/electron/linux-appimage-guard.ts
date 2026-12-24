@@ -736,10 +736,9 @@ async function performLinuxUpgrade(
   runningVersion: string,
   env: NodeJS.ProcessEnv
 ): Promise<LinuxAppImageGuardResult> {
-  if (
-    !finishesInAppUpdate(env, existing, runningAppImage) &&
-    !(await confirmLinuxUpgrade(deps, existing, runningVersion))
-  ) {
+  const inAppUpdate = finishesInAppUpdate(env, existing, runningAppImage)
+
+  if (!inAppUpdate && !(await confirmLinuxUpgrade(deps, existing, runningVersion))) {
     deps.log(`[install] user declined Linux AppImage upgrade (${existing.version} -> ${runningVersion})`)
 
     return deps.isSecondaryHandoff
@@ -814,12 +813,10 @@ async function performLinuxUpgrade(
     return stopBlocked
   }
 
-  const { activeAppImage, replacedInPlace } = await swapPreviousAppImage(
-    deps,
-    runningAppImage,
-    existing.appImagePath,
-    runningVersion
-  )
+  // Nobody agreed to touch a file that turned up since; the updater's swap is done.
+  const { activeAppImage, replacedInPlace } = inAppUpdate
+    ? { activeAppImage: runningAppImage, replacedInPlace: false }
+    : await swapPreviousAppImage(deps, runningAppImage, existing.appImagePath, runningVersion)
 
   if (prepared) {
     const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, env, {

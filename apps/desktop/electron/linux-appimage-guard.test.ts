@@ -220,6 +220,20 @@ describe('guardLinuxAppImageLaunch', () => {
       expect(dialog.showMessageBox).not.toHaveBeenCalled()
     })
 
+    it('leaves an old file alone that comes back while the update unpacks', async () => {
+      const { deps, dialog, at } = updated('Hermes-0.24.0.AppImage', 'Hermes-0.25.0.AppImage', {
+        prepareNewPayload: async () => {
+          fs.writeFileSync(at('Hermes-0.24.0.AppImage'), 'restored-0.24.0')
+
+          return { payloadRoot: '/store/new/agent-payload', buildDir: '/store/new' }
+        }
+      })
+
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toEqual({ action: 'continue', reason: 'upgraded' })
+      expect(dialog.showMessageBox).not.toHaveBeenCalled()
+      expect(fs.readFileSync(at('Hermes-0.24.0.AppImage'), 'utf8')).toBe('restored-0.24.0')
+    })
+
     it('still asks before replacing a different installed file, whatever flag the launch inherited', async () => {
       const { deps, dialog, at } = updated('Hermes.AppImage', 'Hermes-0.25.0.AppImage')
       fs.writeFileSync(at('Hermes.AppImage'), 'old-binary-0.24.0')

@@ -778,9 +778,12 @@ function heldRowIndex(messages: ChatMessage[], held: ChatMessage): number {
  * refreshes rebuild from stored rows, which never carry them, so the notice
  * vanished on the next refresh (#126422). A notice keeps its place in front of
  * the next row the refreshed transcript still holds, so a /btw answer that
- * landed mid-turn survives the steer that puts later rows below it. Trailing
- * notices go at the end; one whose later rows the refresh no longer holds at
- * all (compaction, rewind) goes with them. Idempotent by id and text.
+ * landed mid-turn survives the steer that puts later rows below it. A trailing
+ * notice (the newest row on screen when the command ran) is anchored after the
+ * last row of the current transcript the refresh still holds, so turns sent
+ * afterwards land below it instead of above it (#167345); it only goes at the
+ * very end when no earlier row survives (compaction, rewind), or is dropped
+ * when its later rows are gone. Idempotent by id and text.
  */
 export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentMessages: ChatMessage[]): ChatMessage[] {
   const nextIds = new Set(nextMessages.map(message => message.id))
@@ -795,6 +798,10 @@ export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentM
 
   const merged = [...nextMessages]
   let pending: ChatMessage[] = []
+  // Index in `merged` of the last row of `currentMessages` the refresh holds.
+  // A trailing notice is anchored right after it rather than at the end of a
+  // page that has since gained turns (#167345).
+  let lastHeld = -1
   // Leading part of `pending` already followed by a row the refresh dropped.
   let orphaned = 0
 
@@ -805,10 +812,14 @@ export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentM
       continue
     }
 
-    const at = pending.length ? heldRowIndex(merged, message) : -1
+    const at = heldRowIndex(merged, message)
 
     if (at >= 0) {
-      merged.splice(at, 0, ...pending)
+      if (pending.length) {
+        merged.splice(at, 0, ...pending)
+      }
+
+      lastHeld = at + pending.length
       pending = []
       orphaned = 0
     } else if (message.role !== 'system') {
@@ -817,7 +828,11 @@ export function preserveLocalSystemNotices(nextMessages: ChatMessage[], currentM
   }
 
   const trailing = pending.slice(orphaned)
-  const preserved = trailing.length ? [...merged, ...trailing] : merged
+  const preserved = trailing.length
+    ? lastHeld >= 0
+      ? [...merged.slice(0, lastHeld + 1), ...trailing, ...merged.slice(lastHeld + 1)]
+      : [...merged, ...trailing]
+    : merged
 
   return preserved.length === nextMessages.length ? nextMessages : preserved
 }

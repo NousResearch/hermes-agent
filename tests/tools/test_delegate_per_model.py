@@ -7,9 +7,6 @@ from unittest.mock import patch
 from agent.subagents.config import _get_max_concurrent_children, _get_max_concurrent_children_ceiling
 from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 
-CFG = {"max_concurrent_children": 2,
-       "max_concurrent_children_by_model": {"custom:Router:ISTA-DASLab/Muse-Glimmer-1.5-30B-GSQ-RCO-GGUF": 10}}
-
 
 def _make_mock_parent(depth=0):
     parent = types.SimpleNamespace()
@@ -78,7 +75,6 @@ class TestPerModelConcurrency(unittest.TestCase):
 
     @patch("agent.subagents.config._load_config", return_value=CFG)
     def test_ceiling_uses_largest_entry(self, mock_cfg):
-        from agent.subagents.config import _get_max_concurrent_children_ceiling
         self.assertEqual(_get_max_concurrent_children_ceiling(), 10)
 
     @patch("agent.subagents.config._load_config", return_value=CFG)
@@ -145,7 +141,3 @@ class TestPerModelConcurrency(unittest.TestCase):
         self.assertIn("error", result)
         self.assertIn("3 runnable", result["error"])
         self.assertIn("max_concurrent_children is 2", result["error"])
-
-# =========================================================================
-# max_spawn_depth clamping
-# =========================================================================

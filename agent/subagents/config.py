@@ -122,11 +122,15 @@ def _effective_provider(parent_agent: Any) -> Optional[str]:
 def _route_provider(creds: dict, parent_agent: Any) -> Optional[str]:
     """Route provider identity for cap lookups. A direct-endpoint route carries ``provider="custom"``
     and keeps it (keys may be written ``custom:<model>``); only an inherited route with no creds
-    falls back to the parent's effective provider."""
+    falls back to the parent's effective provider. The bare ``custom`` runtime class on the parent
+    is not an identity either, so it is skipped like the ``auto`` sentinel."""
     provider = str((creds or {}).get("provider") or "").strip()
     if provider:
         return provider
-    return _effective_provider(parent_agent)
+    effective = _effective_provider(parent_agent)
+    if effective and effective.lower() == _RUNTIME_PROVIDER_CUSTOM:
+        return None
+    return effective
 
 
 def _per_model_concurrency(config: dict, model: Optional[str], provider: Optional[str]) -> Optional[int]:

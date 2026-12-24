@@ -35,6 +35,8 @@ _CASES = {
     "foundry": (FOUNDRY, "claude-opus-4-8", ALL, True),
     "minimax": (MINIMAX, "MiniMax-M2.7", ALL, True),
     "minimax_cn": (MINIMAX_CN, "MiniMax-M3", ALL, True),
+    "minimax_cn_official": ("https://api.minimax.cn/anthropic", "MiniMax-M4", ALL, True),
+    "minimax_cn_lookalike": ("https://api.minimax.cn.example.test/anthropic", "MiniMax-M4", NONE, False),
     # Direct API: Haiku 5.5 keeps all turns; older generations keep the current tool loop.
     "native_haiku55": (None, "claude-haiku-5-5", ALL, True),
     "native_haiku45": (None, "claude-haiku-4-5", LOOP, True),

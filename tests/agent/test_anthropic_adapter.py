@@ -95,11 +95,16 @@ class TestBuildAnthropicClient:
             assert kwargs["api_key"] == "sk-opencode-secret"
             assert "anthropic-beta" in headers
 
-    def test_minimax_anthropic_endpoint_uses_bearer_auth_for_regular_api_keys(self):
+    @pytest.mark.parametrize("base_url", [
+        "https://api.minimax.io/anthropic",
+        "https://api.minimaxi.com/anthropic",
+        "https://api.minimax.cn/anthropic",
+    ])
+    def test_minimax_anthropic_endpoint_uses_bearer_auth_for_regular_api_keys(self, base_url):
         with patch("agent.anthropic_adapter._anthropic_sdk") as mock_sdk:
             build_anthropic_client(
                 "minimax-secret-123",
-                base_url="https://api.minimax.io/anthropic",
+                base_url=base_url,
             )
             kwargs = mock_sdk.Anthropic.call_args[1]
             assert kwargs["auth_token"] == "minimax-secret-123"

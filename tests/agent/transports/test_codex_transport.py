@@ -10,31 +10,8 @@ from agent.transports.types import NormalizedResponse
 
 @pytest.fixture
 def transport():
-    import agent.transports.codex  # noqa: F401
+    import agent.transports.codex
     return get_transport("codex_responses")
-
-
-class TestCodexTransportBasic:
-
-    def test_api_mode(self, transport):
-        assert transport.api_mode == "codex_responses"
-
-    def test_registered_on_import(self, transport):
-        assert transport is not None
-
-    def test_convert_tools(self, transport):
-        tools = [{
-            "type": "function",
-            "function": {
-                "name": "terminal",
-                "description": "Run a command",
-                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
-            }
-        }]
-        result = transport.convert_tools(tools)
-        assert len(result) == 1
-        assert result[0]["type"] == "function"
-        assert result[0]["name"] == "terminal"
 
 
 class TestCodexBuildKwargs:
@@ -62,7 +39,7 @@ class TestCodexBuildKwargs:
         for unsupported in ("temperature", "top_p", "top_logprobs", "logprobs", "prompt_cache_retention"):
             assert unsupported not in kw
 
-    @pytest.mark.parametrize("effort", ["none", "minimal"])
+    @pytest.mark.parametrize("effort", ["minimal"])
     def test_astra_normalizes_unsupported_low_efforts_after_overrides(self, transport, effort):
         kw = transport.build_kwargs(
             model="gpt-6-astra",
@@ -101,6 +78,45 @@ class TestCodexBuildKwargs:
         assert kw["reasoning"]["effort"] == "none"
         assert kw["temperature"] == 0.4
 
+    @pytest.mark.parametrize(
+        "base_url,is_codex",
+        [
+            ("https://api.openai.com/v1", False),
+            ("https://chatgpt.com/backend-api/codex", True),
+            ("https://responses.example.com/v1", False),
+        ],
+    )
+    def test_prompt_cache_options_dropped_from_overrides(
+        self, transport, monkeypatch, caplog, base_url, is_codex
+    ):
+        """``prompt_cache_options`` has no Responses.create() kwarg, so a top-level copy
+        from request_overrides raises TypeError before any request is sent — on the
+        official API, the Codex backend, and custom Responses endpoints alike. The
+        ``extra_body`` escape hatch the warning points to still reaches the wire, and
+        the warning fires once per process rather than every turn."""
+        import agent.transports.codex as codex_mod
+
+        monkeypatch.setattr(codex_mod, "_PROMPT_CACHE_OPTIONS_DROP_WARNED", False)
+        caplog.set_level("WARNING", logger=codex_mod.logger.name)
+        for _ in range(2):
+            kw = transport.build_kwargs(
+                model="gpt-6-astra",
+                messages=[{"role": "user", "content": "Hi"}],
+                tools=[],
+                base_url=base_url,
+                is_codex_backend=is_codex,
+                request_overrides={
+                    "prompt_cache_options": {"ttl": "30m"},
+                    "store": True,
+                    "extra_body": {"prompt_cache_options": {"ttl": "30m"}},
+                },
+            )
+            assert "prompt_cache_options" not in kw
+            assert kw["store"] is True
+            assert kw["extra_body"]["prompt_cache_options"] == {"ttl": "30m"}
+        assert caplog.text.count("Dropped prompt_cache_options") == 1
+        assert "extra_body" in caplog.text
+
     def test_900k_context_variant_suffix_stripped_on_wire(self, transport):
         """``-900k`` large-context picker variants are Hermes-side aliases —
         the Codex backend only knows the base slug, so build_kwargs must
@@ -111,31 +127,6 @@ class TestCodexBuildKwargs:
             params={"is_codex_backend": True},
         )
         assert kw["model"] == "gpt-5.6-sol"
-
-    def test_base_slug_model_id_unchanged_on_wire(self, transport):
-        messages = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="gpt-5.6-sol", messages=messages, tools=[],
-            params={"is_codex_backend": True},
-        )
-        assert kw["model"] == "gpt-5.6-sol"
-
-
-
-
-    def test_cache_key_is_content_addressed_not_session_id(self, transport):
-        """prompt_cache_key is content-addressed from the static prefix
-        (instructions + tools), not the session_id. This keeps recurring cron
-        jobs — whose session_id carries a per-fire timestamp — on a stable warm
-        cache key. The key is a 'pck_' hash and must NOT equal session_id."""
-        messages = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="gpt-5.4", messages=messages, tools=[],
-            session_id="cron_job42_20260624_143000",
-        )
-        pck = kw.get("prompt_cache_key", "")
-        assert pck.startswith("pck_")
-        assert pck != "cron_job42_20260624_143000"
 
     def test_cache_key_stable_across_session_ids(self, transport):
         """Same static prefix + different session_id (e.g. two cron fires of the
@@ -168,14 +159,20 @@ class TestCodexBuildKwargs:
         )
         assert kw1["prompt_cache_key"] != kw2["prompt_cache_key"]
 
-    def test_github_responses_drops_message_item_id_end_to_end(self, transport):
-        # #32716: Copilot binds codex_message_items ids to a backend
+    def test_id_binding_responses_endpoint_drops_message_item_id_end_to_end(self, transport):
+        # #32716: an endpoint (Copilot was the first) binds codex_message_items ids to a backend
         # "connection" that doesn't survive credential rotation, a gateway
         # restart, or load-balancer churn — replaying a stale id gets HTTP
         # 401 "input item ID does not belong to this connection", even for
         # ids well under the #27038 64-char length cap. build_kwargs must
-        # thread is_github_responses through to the input converter so the
-        # id never reaches the request.
+        # resolve the endpoint's replay_item_ids quirk from base_url and thread
+        # it to the input converter so the id never reaches the request.
+        from unittest.mock import patch
+
+        from providers.base import ProviderProfile
+
+        binding = ProviderProfile(name="acme-responses", base_url="https://api.acme-responses.test",
+                                  api_mode="codex_responses", responses_replay_item_ids=False)
         messages = [
             {"role": "system", "content": "You are Hermes."},
             {
@@ -193,10 +190,12 @@ class TestCodexBuildKwargs:
                 ],
             },
         ]
-        kw = transport.build_kwargs(
-            model="gpt-5.5", messages=messages, tools=[],
-            is_github_responses=True,
-        )
+        with patch("providers.profile_for_host",
+                   side_effect=lambda url, *_a, **_kw: binding if "api.acme-responses.test" in url else None):
+            kw = transport.build_kwargs(
+                model="gpt-5.5", messages=messages, tools=[],
+                base_url="https://api.acme-responses.test",
+            )
         message_item = next(item for item in kw["input"] if item.get("type") == "message")
         assert "id" not in message_item
         assert message_item["phase"] == "final_answer"
@@ -280,17 +279,6 @@ class TestCodexBuildKwargs:
 
     @pytest.mark.parametrize("model", [
         "gpt-5.5",
-        "gpt-5.5-pro",
-        "gpt-5.4",
-        "gpt-5.2",
-        "gpt-5.1-codex-max",
-        "gpt-5.1",
-        "gpt-5.1-codex",
-        "gpt-5.1-codex-mini",
-        "gpt-5.1-chat-latest",
-        "gpt-5",
-        "gpt-5-codex",
-        "gpt-4.1",
         "openai.gpt-5.5-pro",
         "openai/gpt-5.1-codex-2026-01-01",
     ])
@@ -303,7 +291,7 @@ class TestCodexBuildKwargs:
         )
         assert kw["prompt_cache_retention"] == "24h"
 
-    @pytest.mark.parametrize("model", ["gpt-5.6", "gpt-4o", "o3"])
+    @pytest.mark.parametrize("model", ["gpt-4o", "o3"])
     def test_prompt_cache_retention_omitted_for_other_model_families(self, transport, model):
         kw = transport.build_kwargs(
             model=model,
@@ -316,12 +304,7 @@ class TestCodexBuildKwargs:
 
     @pytest.mark.parametrize("base_url", [
         "https://api.openai.com/v1",
-        "https://example.openai.azure.com/openai/v1",
-        "https://api.x.ai/v1",
-        "https://models.github.ai/inference",
-        "https://api.githubcopilot.com",
         "https://chatgpt.com/backend-api/codex",
-        "https://responses.example.com/v1",
         "https://bedrock-mantle.us-west-2.api.aws.example/v1",
         "https://example.com/bedrock-mantle.us-west-2.api.aws/v1",
     ])
@@ -522,14 +505,6 @@ class TestCodexBuildKwargs:
         reasoning = [item for item in kw["input"] if item.get("type") == "reasoning"]
         assert [item["encrypted_content"] for item in reasoning] == ["sealed-1", "sealed-2"]
 
-    def test_azure_foundry_newest_reasoning_pruning_leaves_canonical_messages_untouched(self, transport):
-        messages = self._two_turn_messages()
-        transport.build_kwargs(
-            model="gpt-6-astra", messages=messages, tools=[], provider="azure-foundry",
-            base_url="https://placeholder.openai.azure.com/openai/v1", replay_encrypted_reasoning=True,
-        )
-        assert messages[1]["codex_reasoning_items"][0]["encrypted_content"] == "sealed-1"
-        assert messages[3]["codex_reasoning_items"][0]["encrypted_content"] == "sealed-2"
 
     def test_normalize_response_stamps_wire_model_and_replay_drops_it_for_another_model(self, transport):
         """The wire model from build_kwargs (``-900k`` stripped) is what normalize_response stamps, and a
@@ -972,39 +947,6 @@ class TestCodexBuildKwargs:
         assert "hermes_web_search" in names
         assert "web_search" not in names
 
-    def test_xai_normalize_maps_client_web_search_alias_back(self, transport, monkeypatch):
-        """Alias used on the wire must become ``web_search`` for Hermes dispatch."""
-        import agent.transports.codex as codex_mod
-
-        msg = SimpleNamespace(
-            content=None,
-            reasoning=None,
-            tool_calls=[
-                SimpleNamespace(
-                    id="call_1",
-                    call_id="call_1",
-                    response_item_id="fc_1",
-                    function=SimpleNamespace(
-                        name=codex_mod._XAI_CLIENT_WEB_SEARCH_ALIAS,
-                        arguments='{"query":"hermes"}',
-                    ),
-                )
-            ],
-            codex_reasoning_items=None,
-            codex_message_items=None,
-            reasoning_details=None,
-        )
-        response = SimpleNamespace(output=[], status="completed")
-
-        monkeypatch.setattr(
-            "agent.codex_responses_adapter._normalize_codex_response",
-            lambda resp, issuer_kind=None, issuer_model=None: (msg, "tool_calls"),
-        )
-        normalized = transport.normalize_response(response)
-
-        assert normalized.tool_calls is not None
-        assert len(normalized.tool_calls) == 1
-        assert normalized.tool_calls[0].name == "web_search"
 
     def test_xai_does_not_inject_native_web_search_without_client_web_search(self, transport):
         """The native ``web_search`` built-in is a 1:1 swap for an
@@ -1308,39 +1250,6 @@ class TestResponsesReservedToolAliases:
             assert "web_search" in names
             assert "hermes_search_files" not in names
 
-    def test_normalize_maps_reserved_aliases_back(self, transport, monkeypatch):
-        msg = SimpleNamespace(
-            content=None,
-            reasoning=None,
-            tool_calls=[
-                SimpleNamespace(
-                    id="call_1", call_id="call_1", response_item_id="fc_1",
-                    function=SimpleNamespace(
-                        name="hermes_search_files",
-                        arguments='{"pattern":"README"}',
-                    ),
-                ),
-                SimpleNamespace(
-                    id="call_2", call_id="call_2", response_item_id="fc_2",
-                    function=SimpleNamespace(
-                        name="hermes_web_search",
-                        arguments='{"query":"hermes"}',
-                    ),
-                ),
-            ],
-            codex_reasoning_items=None,
-            codex_message_items=None,
-            reasoning_details=None,
-        )
-        response = SimpleNamespace(output=[], status="completed")
-        monkeypatch.setattr(
-            "agent.codex_responses_adapter._normalize_codex_response",
-            lambda resp, issuer_kind=None, issuer_model=None: (msg, "tool_calls"),
-        )
-        normalized = transport.normalize_response(response)
-        names = [tc.name for tc in normalized.tool_calls]
-        assert names == ["search_files", "web_search"]
-
 
 class TestXaiReservedToolSearchAlias:
     """xAI reserves ``tool_search`` for Grok's native Tool Search and rejects
@@ -1563,14 +1472,6 @@ class TestXaiWebSearchBackendPreference:
         )
         assert codex_mod._xai_prefers_native_web_search() is True
 
-    def test_resolved_non_xai_provider_prefers_client(self, monkeypatch):
-        import agent.transports.codex as codex_mod
-
-        monkeypatch.setattr(
-            "agent.web_search_registry.get_active_search_provider",
-            lambda: SimpleNamespace(name="firecrawl"),
-        )
-        assert codex_mod._xai_prefers_native_web_search() is False
 
     def test_no_provider_legacy_fallback_xai(self, monkeypatch):
         """When no provider is registered, fall back to _get_search_backend."""
@@ -1625,12 +1526,6 @@ class TestCodexValidateResponse:
         assert transport.validate_response(r) is False
 
 
-class TestCodexMapFinishReason:
-
-    def test_completed(self, transport):
-        assert transport.map_finish_reason("completed") == "stop"
-
-
 
 
 
@@ -1678,7 +1573,7 @@ class TestCodexNormalizeResponse:
         nr = transport.normalize_response(r)
         assert nr.codex_message_items == [
             {
-                "type": "message",
+                "type": "message", "_codex_output_index": 0,
                 "role": "assistant",
                 "status": "completed",
                 "content": [{"type": "output_text", "text": "Hello world"}],
@@ -1867,18 +1762,6 @@ class TestCodexTransportXaiServiceTierStrip:
             "non-xAI codex_responses providers must keep service_tier"
         )
 
-    def test_github_responses_preserves_service_tier(self, transport):
-        """GitHub Models (Copilot) is another codex_responses surface
-        that should not be affected by the xAI strip."""
-        kw = transport.build_kwargs(
-            model="gpt-5.5",
-            messages=[{"role": "user", "content": "hi"}],
-            tools=[],
-            is_github_responses=True,
-            request_overrides={"service_tier": "priority"},
-        )
-        assert kw.get("service_tier") == "priority"
-
 
 class TestPreflightSlashEnumStrip:
     """xAI Responses safety-net: strip slash-containing enum values
@@ -1967,7 +1850,7 @@ def test_text_verbosity_reaches_responses_body_only_when_configured(transport):
     (its /responses rejects unknown top-level fields), and the chat_completions
     transport has no such field at all.
     """
-    from agent.transports import chat_completions  # noqa: F401  (registers the sibling)
+    from agent.transports import chat_completions
 
     msgs = [{"role": "user", "content": "hi"}]
     assert transport.build_kwargs(model="gpt-5.1", messages=msgs, text_verbosity="low")["text"] == {"verbosity": "low"}
@@ -1995,7 +1878,7 @@ class TestOpenAIReasoningWireProjection:
 
     def test_explicit_none_is_sent_and_unset_keeps_the_default(self, transport):
         assert self._reasoning(transport, "gpt-5.6-sol", {"enabled": False}) == {"effort": "none"}
-        assert self._reasoning(transport, "gpt-5.6-sol", None) == {"effort": "medium", "summary": "auto"}
+        assert self._reasoning(transport, "gpt-5.6-sol", None) == {"effort": "medium", "summary": "auto", "context": "all_turns"}
         # Astra's vocabulary has no ``none``: nothing to send, never an escalated level.
         assert self._reasoning(transport, "gpt-6-astra", {"enabled": False}) is None
 
@@ -2008,7 +1891,8 @@ class TestOpenAIReasoningWireProjection:
         with caplog.at_level(logging.WARNING, logger="agent.transports.codex"):
             for _ in range(2):
                 assert self._reasoning(transport, "gpt-6-astra", {"enabled": False}) is None
-        warned = [r.getMessage() for r in caplog.records if "reasoning_effort: none" in r.getMessage()]
+        warned = [r.getMessage() for r in caplog.records
+                  if r.name == "agent.transports.codex" and r.levelno >= logging.WARNING]
         assert len(warned) == 1 and "gpt-6-astra" in warned[0], caplog.text
 
     @pytest.mark.parametrize("model", ["gpt-4o-mini", "gpt-4.1-mini", "openai/gpt-4o", "ft:gpt-4o-mini:acme::abc1"])

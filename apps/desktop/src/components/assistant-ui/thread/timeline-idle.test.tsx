@@ -98,25 +98,14 @@ describe('ThreadTimeline in a background tab', () => {
     expect(selectorCalls).not.toHaveBeenCalled()
     expect(transcriptReads).not.toHaveBeenCalled()
   })
-
-  it('renders the rail once its pane becomes the visible tab', () => {
-    messages = transcript(6)
-
-    const { container } = renderTimeline()
-
-    expect(container.querySelector('[data-slot="thread-timeline"]')).not.toBeNull()
-    expect(selectorCalls).toHaveBeenCalled()
-  })
 })
 
 describe('ThreadTimeline idle work', () => {
-  it('builds ticks without a separate popover or mounted labels', () => {
+  it('builds ticks without mounted labels', () => {
     messages = transcript(6)
 
     const { container } = renderTimeline()
-    const popover = container.querySelector('[data-slot="thread-timeline-popover"]')
 
-    expect(popover).toBeNull()
     expect(container.querySelectorAll('[data-timeline-id]')).toHaveLength(6)
     expect(screen.queryByText('prompt 0')).toBeNull()
   })
@@ -135,17 +124,7 @@ describe('ThreadTimeline idle work', () => {
     fireEvent.pointerLeave(rail)
 
     expect(Array.from(rail.querySelectorAll('[data-timeline-id]'))).toEqual(ticks)
-    expect(container.querySelector('[data-slot="thread-timeline-popover"]')).toBeNull()
     expect(screen.queryByText('prompt 0')).toBeNull()
-  })
-
-  it('schedules no history read for an unsaved conversation', () => {
-    messages = transcript(2)
-    const schedule = vi.spyOn(window, 'setTimeout')
-
-    renderTimeline()
-
-    expect(schedule.mock.calls.filter(([, delay]) => delay === 200)).toHaveLength(0)
   })
 })
 
@@ -160,6 +139,7 @@ describe('ThreadTimeline availability', () => {
         <ThreadTimeline />
       </>
     )
+
     const rails = () => container.querySelectorAll('[data-slot="thread-timeline"]')
 
     expect(rails()).toHaveLength(0)

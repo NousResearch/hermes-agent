@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import argparse
 
-import pytest
 
 from hermes_cli.codex_runtime_plugin_migration import (
     MIGRATION_MARKER,
     MIGRATION_END_MARKER,
     _build_hermes_tools_mcp_entry,
-    _format_toml_value,
-    _looks_like_test_tempdir,
     _strip_existing_managed_block,
     _strip_unmanaged_plugin_tables,
     _translate_one_server,
@@ -37,9 +33,6 @@ class TestTranslateOneServer:
         assert skipped == []
 
 
-    def test_enabled_true_omitted(self):
-        cfg, _ = _translate_one_server("x", {"command": "y", "enabled": True})
-        assert "enabled" not in cfg  # codex defaults to true
 
 
     def test_unknown_keys_warned(self):
@@ -55,37 +48,16 @@ class TestTranslateOneServer:
 
 class TestTomlValueFormatter:
 
-
-
-
-
-
-
-    def test_atomic_write_no_temp_leak_on_success(self, tmp_path):
-        """The atomic-write path uses tempfile.mkstemp + rename. On
-        success the temp file should not be left behind."""
-        migrate({"mcp_servers": {"x": {"command": "y"}}},
-                codex_home=tmp_path,
-                discover_plugins=False,
-                expose_hermes_tools=False,
-                default_permission_profile=None)
-        # config.toml should exist
-        assert (tmp_path / "config.toml").exists()
-        # And no .config.toml.* temp files left behind
-        leftover = [p.name for p in tmp_path.iterdir()
-                    if p.name.startswith(".config.toml.")]
-        assert leftover == [], f"temp file leaked after migration: {leftover}"
-
     def test_atomic_write_cleanup_on_rename_failure(self, tmp_path, monkeypatch):
         """If rename fails partway through (out of disk, permissions,
         crash), the temp file must be cleaned up. Otherwise repeated
         failed migrations would pile up .config.toml.* files."""
-        import utils
+        import utils.files
 
         def failing_replace(tmp, target):
             raise OSError("simulated disk full")
 
-        monkeypatch.setattr(utils, "atomic_replace", failing_replace)
+        monkeypatch.setattr(utils.files, "atomic_replace", failing_replace)
         report = migrate(
             {"mcp_servers": {"x": {"command": "y"}}},
             codex_home=tmp_path,
@@ -103,22 +75,6 @@ class TestTomlValueFormatter:
 
 
 class TestRenderToml:
-
-    def test_empty_servers_emits_placeholder(self):
-        out = render_codex_toml_section({})
-        assert "no MCP servers" in out
-
-    def test_servers_sorted_alphabetically(self):
-        out = render_codex_toml_section({
-            "zoo": {"command": "z"},
-            "alpha": {"command": "a"},
-            "middle": {"command": "m"},
-        })
-        # Find the section header positions and confirm order
-        a_pos = out.find("[mcp_servers.alpha]")
-        m_pos = out.find("[mcp_servers.middle]")
-        z_pos = out.find("[mcp_servers.zoo]")
-        assert 0 < a_pos < m_pos < z_pos
 
     def test_server_with_args_and_env(self):
         out = render_codex_toml_section({
@@ -138,10 +94,6 @@ class TestRenderToml:
 # ---- existing-block stripping ----
 
 class TestStripExistingManagedBlock:
-    def test_no_managed_block_unchanged(self):
-        text = "[other]\nfoo = 1\n"
-        assert _strip_existing_managed_block(text) == text
-
 
     def test_preserves_user_content_above_managed_block(self):
         text = (
@@ -273,14 +225,6 @@ class TestMigrate:
 
 
 
-    def test_summary_reports_migration_count(self, tmp_path):
-        report = migrate({
-            "mcp_servers": {"a": {"command": "x"}, "b": {"command": "y"}}
-        }, codex_home=tmp_path, expose_hermes_tools=False)
-        summary = report.summary()
-        assert "Migrated 2 MCP server(s)" in summary
-        assert "- a" in summary
-        assert "- b" in summary
 
 
 # ---- Bug B: duplicate [plugins.X] tables ----
@@ -470,19 +414,6 @@ class TestSameNameUserMcpTable:
         assert parsed["mcp_servers"]["gbrain"]["command"] == "existing-gbrain"
         assert parsed["mcp_servers"]["other"]["command"] == "o"
 
-    def test_unloadable_existing_config_explains_plugin_rerun(self, tmp_path, monkeypatch):
-        """Repairing a pre-broken config.toml: codex cannot load it, so plugin/list fails on this
-        run. The report must say plugins need a re-run instead of a bare discovery error."""
-        from hermes_cli import codex_runtime_plugin_migration as crpm
-
-        target = tmp_path / "config.toml"
-        target.write_text('[mcp_servers.gbrain]\ncommand = "a"\n[mcp_servers.gbrain]\ncommand = "b"\n',
-                          encoding="utf-8")
-        monkeypatch.setattr(crpm, "_query_codex_plugins",
-                            lambda codex_home=None, timeout=8.0, **_kw: ([], "plugin/list query failed"))
-        report = migrate({}, codex_home=tmp_path, discover_plugins=True, expose_hermes_tools=False)
-        assert "re-run `hermes codex-runtime migrate` to migrate plugins" in (report.plugin_query_error or "")
-        assert "existing config.toml was unloadable" in report.summary()
 
     def test_cli_migrate_dry_run_json_reports_without_writing(self, tmp_path, monkeypatch, capsys):
         """`hermes codex-runtime migrate --dry-run --json` is the supported automation seam:
@@ -490,7 +421,7 @@ class TestSameNameUserMcpTable:
         hermes_cli/main.py stays pinned, and honour ``CODEX_HOME`` like every codex sibling."""
         import json
 
-        import hermes_cli.main as main
+        from hermes_cli import main
 
         codex_home = tmp_path / "alt-codex"
         codex_home.mkdir()

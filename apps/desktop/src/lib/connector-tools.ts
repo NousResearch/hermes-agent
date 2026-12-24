@@ -1,12 +1,13 @@
 import { isRecord } from '@assistant-ui/core/internal'
 import type { ToolCallMessagePart } from '@assistant-ui/react'
+import type { ToolLabel } from '@hermes/shared'
 
 export interface McpTarget {
   name: string
-  action: 'authorize' | 'enable' | 'install'
+  action: 'authorize' | 'disable' | 'enable' | 'install' | 'remove'
 }
 
-const MCP_ACTIONS: readonly McpTarget['action'][] = ['install', 'enable', 'authorize']
+const MCP_ACTIONS: readonly McpTarget['action'][] = ['install', 'enable', 'disable', 'remove', 'authorize']
 
 /** Reads args so live and settled rows classify alike. */
 export function mcpTargets(toolName: string, args: ToolCallMessagePart['result']): McpTarget[] {
@@ -42,9 +43,13 @@ export interface ConnectorRow {
 }
 
 /** The vendor's public logo for a toolkit, keyed by its slug (the gateway slug is the vendor slug; checked
- *  for every lead-order pick). Served as an SVG with no CORS header, so it is only ever an `<img src>`. */
-export const connectorIconUrl = (slug: string): string => `https://logos.composio.dev/api/${slug}`
+ *  for every lead-order pick). Served as an SVG with no CORS header, so it is only ever an `<img src>`.
+ *  An app the logo host files under another slug (ChatGPT is `openai`; `chatgpt` answers its placeholder)
+ *  maps through `ICON_SLUGS`. */
+const ICON_SLUGS: Readonly<Record<string, string>> = { chatgpt: 'openai' }
 
+export const connectorIconUrl = (slug: string): string =>
+  `https://logos.composio.dev/api/${Object.hasOwn(ICON_SLUGS, slug) ? ICON_SLUGS[slug] : slug}`
 
 export function connectorText(value: ToolCallMessagePart['result']): string | undefined {
   return typeof value === 'string' ? value : undefined
@@ -87,13 +92,68 @@ const TITLES: ConnectorTitles = {
 }
 
 export function connectorTitle(slug: string): string {
-  return TITLES[slug] ?? slug.replace(/[_-]+/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase())
+  return (
+    TITLES[slug] ??
+    slug
+      .replace(/[_-]+/g, ' ')
+      .replace(/\b\w/g, letter => letter.toUpperCase())
+      .replace(/\bMcp\b/g, 'MCP')
+  )
 }
+
+/** The identity every connector row and summary renders from. */
+export const connectorSubject = (slug: string) => ({
+  iconUrl: connectorIconUrl(slug),
+  name: slug,
+  title: connectorTitle(slug)
+})
 
 export function connectorToolName(name: string): { connector: string; action: string } | null {
   const match = /^connectors__([a-z0-9_-]+)__(.+)$/i.exec(name)
 
   return match ? { connector: match[1], action: match[2].replace(/_/g, ' ').toLowerCase() } : null
+}
+
+const TOOL_LABEL_KINDS: readonly ToolLabel['kind'][] = ['connector', 'mcp', 'tool']
+
+/** Where the labels ride on a tool row's args. A real tool takes a `labels` argument
+ *  (GitHub, Linear and Jira issue tools all do), so the key is one that cannot be one. */
+export const TOOL_LABELS_ARG = 'hermes_tool_labels'
+
+/** The gateway's own words for each inner call of a bridged `tool_call`, in call order.
+ *  Rides beside `context` and `preview` on the tool row's args; empty for an ordinary tool. */
+export function toolLabels(args: ToolCallMessagePart['result']): ToolLabel[] {
+  const rows = recordOf(args)[TOOL_LABELS_ARG]
+
+  if (!Array.isArray(rows)) {
+    return []
+  }
+
+  return rows.flatMap(entry => {
+    const row = recordOf(entry)
+    const app = connectorText(row.app)
+    const text = connectorText(row.text)
+    const kind = connectorText(row.kind)
+
+    return app !== undefined && text !== undefined
+      ? [
+          {
+            action: connectorText(row.action) ?? '',
+            app,
+            emoji: connectorText(row.emoji) ?? '',
+            kind: TOOL_LABEL_KINDS.find(known => known === kind) ?? 'tool',
+            name: connectorText(row.name) ?? '',
+            preview: connectorText(row.preview) ?? '',
+            text
+          }
+        ]
+      : []
+  })
+}
+
+/** The row's own title: the phrase, then the primary argument the classic CLI also shows. */
+export function toolLabelTitle(label: ToolLabel): string {
+  return label.preview ? `${label.text}  ${label.preview}` : label.text
 }
 
 interface ConnectorCall {
@@ -120,6 +180,15 @@ export function connectorCalls(name: string, args: ToolCallMessagePart['result']
 
     return callName !== undefined && connectorToolName(callName) ? [{ name: callName, arguments: call.arguments }] : []
   })
+}
+
+/** The one code a connector call fails under when it was sent and no answer showed how it ended, so it may
+ *  already have run in the app (`REPLAY_STOPPED_CODE` in tools/connectors/gateway/errors.py; its saved row
+ *  carries `effect_disposition: "unknown"`). */
+const OUTCOME_UNKNOWN_CODE = 'OUTCOME_UNKNOWN'
+
+export function connectorOutcomeUnknown(result: ToolCallMessagePart['result']): boolean {
+  return connectorText(recordOf(recordOf(result).error).code) === OUTCOME_UNKNOWN_CODE
 }
 
 /** Authorization URLs may carry tokens; reject non-HTTPS or embedded credentials. */

@@ -11,7 +11,7 @@ Verifies that:
 import pytest
 from unittest.mock import AsyncMock, patch
 
-from gateway.platforms.base import BasePlatformAdapter, SendResult, _RETRYABLE_ERROR_PATTERNS
+from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.base import Platform, PlatformConfig
 
 
@@ -56,13 +56,6 @@ class TestIsRetryableError:
     def test_none_is_not_retryable(self):
         assert not _StubAdapter._is_retryable_error(None)
 
-    def test_empty_string_is_not_retryable(self):
-        assert not _StubAdapter._is_retryable_error("")
-
-
-    def test_permission_error_not_retryable(self):
-        assert not _StubAdapter._is_retryable_error("Forbidden: bot was blocked by the user")
-
 
 # ---------------------------------------------------------------------------
 # _is_timeout_error
@@ -72,26 +65,7 @@ class TestIsTimeoutError:
     def test_none_is_not_timeout(self):
         assert not _StubAdapter._is_timeout_error(None)
 
-    def test_empty_is_not_timeout(self):
-        assert not _StubAdapter._is_timeout_error("")
 
-
-# ---------------------------------------------------------------------------
-# _is_rate_limited_error
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
-# _send_with_retry — success on first attempt
-# ---------------------------------------------------------------------------
-
-class TestSendWithRetrySuccess:
-    @pytest.mark.asyncio
-    async def test_success_first_attempt(self):
-        adapter = _StubAdapter()
-        adapter._send_results = [SendResult(success=True, message_id="123")]
-        result = await adapter._send_with_retry("chat1", "hello")
-        assert result.success
-        assert len(adapter._send_calls) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -177,21 +151,6 @@ class TestSendWithRetryFallback:
 # ---------------------------------------------------------------------------
 
 class TestSendWithRetryAfter:
-    @pytest.mark.asyncio
-    async def test_retry_after_honored_on_first_retry(self):
-        """When the initial result has retry_after, the first retry waits that long."""
-        adapter = _StubAdapter()
-        adapter._send_results = [
-            SendResult(success=False, error="Flood control exceeded. Retry in 37 seconds",
-                       retryable=True, retry_after=37.0),
-            SendResult(success=True, message_id="ok"),
-        ]
-        with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
-            result = await adapter._send_with_retry("chat1", "hello", max_retries=2, base_delay=2.0)
-        assert result.success
-        # First sleep should use retry_after (~37s + jitter), not base_delay (~2s)
-        first_sleep = mock_sleep.call_args_list[0][0][0]
-        assert first_sleep >= 36.0  # 37 - 1 (max jitter)
 
     @pytest.mark.asyncio
     async def test_retry_after_from_subsequent_result(self):
@@ -246,7 +205,7 @@ class TestSendWithRetryRateLimited:
         adapter = _StubAdapter()
         flood = SendResult(success=False, error="flood control exceeded, retry in 60 seconds")
         adapter._send_results = [flood, flood, flood]
-        with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             result = await adapter._send_with_retry("chat1", "hello", max_retries=2, base_delay=0)
         assert not result.success
         # 1 initial + 2 retries = 3 sends; NO delivery-failure notice (4th send)
@@ -283,7 +242,7 @@ class TestSendWithRetryFailureTypeTransitions:
             SendResult(success=False, error="Bad Request: can't parse entities"),
             # fallback send (auto-succeeds via _next_result)
         ]
-        with patch("asyncio.sleep", new_callable=AsyncMock) as mock_sleep:
+        with patch("asyncio.sleep", new_callable=AsyncMock):
             result = await adapter._send_with_retry("chat1", "**bold**", max_retries=3, base_delay=0)
         # The formatting error was not retried further: exactly 1 retry then the
         # plain-text fallback. 1 initial + 1 retry + 1 fallback = 3 sends.

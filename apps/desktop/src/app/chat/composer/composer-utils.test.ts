@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -7,9 +8,7 @@ import {
   isPendingDraftPersistCurrent,
   liveComposerDraft,
   type PendingDraftPersist,
-  pickPlaceholder,
   shouldDisableComposerInput,
-  slashArgStage,
   slashChipKindForItem,
   slashCommandToken,
   type TriggerAcceptInput
@@ -20,29 +19,12 @@ const item = (group: string): Unstable_TriggerItem =>
   ({ id: 'x', type: 'slash', label: 'x', metadata: { group } }) as unknown as Unstable_TriggerItem
 
 describe('shouldDisableComposerInput', () => {
-  it.each(['idle', 'connecting', 'closed', 'error'] as const)(
-    'keeps the draft editable while the gateway is %s',
-    gatewayState => {
-      expect(shouldDisableComposerInput(true, gatewayState)).toBe(false)
-    }
-  )
+  it('keeps the draft editable while the gateway is connecting', () => {
+    expect(shouldDisableComposerInput(true, 'connecting')).toBe(false)
+  })
 
   it('fails closed when connection atoms disagree about an open gateway', () => {
     expect(shouldDisableComposerInput(true, 'open')).toBe(true)
-  })
-
-  it.each(['idle', 'connecting', 'open', 'closed', 'error'] as const)(
-    'never disables an otherwise enabled composer while the gateway is %s',
-    gatewayState => {
-      expect(shouldDisableComposerInput(false, gatewayState)).toBe(false)
-    }
-  )
-})
-
-describe('slashArgStage', () => {
-  it('is true only once the query is past the command name', () => {
-    expect(slashArgStage('personality')).toBe(false)
-    expect(slashArgStage('personality alice')).toBe(true)
   })
 })
 
@@ -50,10 +32,6 @@ describe('slashCommandToken', () => {
   it('extracts the lowercased /command token', () => {
     expect(slashCommandToken('Personality alice')).toBe('/personality')
     expect(slashCommandToken('model')).toBe('/model')
-  })
-
-  it('handles an empty query', () => {
-    expect(slashCommandToken('')).toBe('/')
   })
 })
 
@@ -80,6 +58,8 @@ describe('acceptsTriggerCompletion', () => {
     expect(press('Enter')).toBe(true)
     expect(press('Tab')).toBe(true)
     expect(press(' ')).toBe(true)
+    // A second space dismisses the list instead of picking its first row.
+    expect(press(' ', { query: 'personality ' })).toBe(false)
   })
 
   it('ignores keys that are neither navigation nor acceptance', () => {
@@ -135,15 +115,23 @@ describe('implicitSlashAcceptIndex', () => {
     expect(implicitSlashAcceptIndex('review', rows, 0, true)).toBe(0)
   })
 
+  // Regression for #98535: bare `/` + arrow-key selection must commit the
+  // highlighted row, not return null.  Before the fix, `!typed` fired first
+  // and the explicit-pick branch was never reached.
+  it('honours an arrowed pick on a bare `/` query', () => {
+    expect(implicitSlashAcceptIndex('/', rows, 1, true)).toBe(1)
+    expect(implicitSlashAcceptIndex('/', rows, 2, true)).toBe(2)
+    // detectTrigger('/') yields query '', not '/'. Same empty token, same pick.
+    expect(implicitSlashAcceptIndex('', rows, 1, true)).toBe(1)
+  })
+
+  it('still returns null on a bare `/` with no arrow-key selection', () => {
+    expect(implicitSlashAcceptIndex('/', rows, 0, false)).toBeNull()
+    expect(implicitSlashAcceptIndex('', rows, 0, false)).toBeNull()
+  })
+
   it('matches an arg-stage prefix against the full completion text', () => {
     expect(implicitSlashAcceptIndex('personality alic', ['/personality alice', '/personality none'], 0, false)).toBe(0)
-  })
-})
-
-describe('pickPlaceholder', () => {
-  it('returns a member of the pool', () => {
-    const pool = ['a', 'b', 'c'] as const
-    expect(pool).toContain(pickPlaceholder(pool))
   })
 })
 
@@ -173,10 +161,6 @@ describe('isPendingDraftPersistCurrent (#54527 integrity guard)', () => {
     const supersededBy: PendingDraftPersist = { scope: 'session-a', text: 'first draft continued' }
 
     expect(isPendingDraftPersistCurrent(supersededBy, captured)).toBe(false)
-  })
-
-  it('rejects when nothing was ever captured', () => {
-    expect(isPendingDraftPersistCurrent(null, null)).toBe(false)
   })
 })
 

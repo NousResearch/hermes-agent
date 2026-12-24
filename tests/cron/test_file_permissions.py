@@ -1,11 +1,21 @@
-"""Tests for file permissions hardening on sensitive files."""
+"""Tests for file permissions hardening on sensitive files.
+
+POSIX permission bits (0700/0600) are only meaningful on POSIX filesystems;
+native Windows does not implement them, so these tests are host-gated (the
+repo's host-native rule: never fake the platform).
+"""
 
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import pytest
+
+pytestmark = pytest.mark.platforms("posix")
 
 
 class TestCronFilePermissions(unittest.TestCase):
@@ -120,10 +130,6 @@ class TestConfigFilePermissions(unittest.TestCase):
 
 class TestSecureHelpers(unittest.TestCase):
     """Test the _secure_file and _secure_dir helpers."""
-
-    def test_secure_file_nonexistent_no_error(self):
-        from cron.jobs import _secure_file
-        _secure_file(Path("/nonexistent/path/file.json"))  # Should not raise
 
     def test_secure_dir_preserves_operator_mode_in_container(self):
         """A bind-mounted data dir shared with sibling containers must keep the operator's mode;

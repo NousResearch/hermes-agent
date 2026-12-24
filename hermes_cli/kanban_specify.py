@@ -4,7 +4,7 @@
 tightened title + concrete body for a Triage task, then flips it
 ``triage -> todo`` via ``kanban_db.specify_triage_task``.
 
-Mirrors ``hermes_cli/goals.py``: same aux-client pattern, same "empty config
+Mirrors ``hermes_cli/goals/``: same aux-client pattern, same "empty config
 => skip, don't crash" tolerance. One shot, no retry loop. JSON mode is not
 requested (works on providers without it); the parse is lenient and falls
 back to "whole reply is the body" so a malformed reply never strands a task.
@@ -19,8 +19,10 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from agent.compression_marker import elide_middle
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, head_tail_split
 
 from utils import env_int
 
@@ -117,9 +119,10 @@ def _title_body(parsed: dict) -> tuple[Optional[str], Optional[str]]:
 
 
 def _profile_author(default: str = "specifier") -> str:
-    """Mirror of ``hermes_cli.kanban._profile_author``. Kept local to
-    avoid a circular import when kanban.py imports this module."""
-    return os.environ.get("HERMES_PROFILE") or os.environ.get("USER") or default
+    """Same identity contract as ``hermes_cli.kanban._profile_author``; ``$USER`` as the last
+    resort for a human running the CLI outside any profile."""
+    from hermes_cli.profiles import current_profile_name
+    return current_profile_name() or os.environ.get("USER") or default
 
 
 def _load_triage_task(task_id: str) -> tuple[Optional[kb.Task], str]:
@@ -134,11 +137,12 @@ def _load_triage_task(task_id: str) -> tuple[Optional[kb.Task], str]:
 
 
 def _task_prompt_fields(task: kb.Task) -> dict[str, str]:
-    """Bounded ``task_id``/``title``/``body`` for the user prompt templates."""
+    """Bounded ``task_id``/``title``/``body`` for the user prompt templates. An oversized body keeps both
+    ends (acceptance criteria sit last); this model has no tools, so no file is named."""
     return {
         "task_id": task.id,
         "title": _truncate(task.title or "", 400),
-        "body": _truncate(task.body or "(no body)", 4000),
+        "body": elide_middle(task.body or "(no body)", *head_tail_split(DEFAULT_RESULT_SIZE_CHARS)),
     }
 
 

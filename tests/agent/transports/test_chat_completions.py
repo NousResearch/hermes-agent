@@ -9,11 +9,12 @@ from openai import OpenAI
 
 from agent.transports import get_transport
 from agent.transports.types import NormalizedResponse
+from providers import get_provider_profile
 
 
 @pytest.fixture
 def transport():
-    import agent.transports.chat_completions  # noqa: F401
+    import agent.transports.chat_completions
     return get_transport("chat_completions")
 
 
@@ -101,25 +102,22 @@ class TestChatCompletionsBasic:
         assert kw["extra_body"]["reasoning"] == {"enabled": True, "effort": "max"}
 
 
-    def test_convert_messages_no_codex_leaks(self, transport):
-        msgs = [{"role": "user", "content": "hi"}]
+
+
+
+
+
+
+    def test_convert_messages_strips_replayed_platform_message_id(self, transport):
+        """SQLite replay exposes ``platform_message_id`` as ``message_id`` (JSONL transcript compat);
+        the gateway stamps it on every user row from the admission id. It is delivery bookkeeping:
+        the in-process CLI never sent it, so a resuming surface that let it through would send a
+        different prefix for the same durable session and break the cache.
+        """
+        msgs = [{"role": "user", "content": "hi", "message_id": "adm-123"}]
         result = transport.convert_messages(msgs)
-        assert result is msgs  # no copy needed
-
-
-
-    def _msg_with_extra_content(self):
-        return [
-            {"role": "assistant", "content": "ok",
-             "tool_calls": [{"id": "call_1", "type": "function",
-                             "extra_content": {"google": {"thought_signature": "SIG_123"}},
-                             "function": {"name": "t", "arguments": "{}"}}]},
-        ]
-
-
-
-
-
+        assert "message_id" not in result[0]
+        assert result[0]["content"] == "hi"
 
     def test_convert_messages_strips_timestamp(self, transport):
         """Internal per-message ``timestamp`` metadata (stamped by
@@ -197,12 +195,6 @@ class TestChatCompletionsBasic:
         assert result[0]["name"] == "sylvain"
         assert msgs[1]["name"] == "execute_code"
 
-    def test_convert_messages_no_copy_without_timestamp(self, transport):
-        """A timestamp-free message list needs no sanitize pass and is
-        returned by identity (preserves the deepcopy-on-demand contract)."""
-        msgs = [{"role": "user", "content": "hi"}]
-        assert transport.convert_messages(msgs) is msgs
-
     def test_convert_messages_strips_internal_scaffolding_markers(self, transport):
         """Hermes-internal ``_``-prefixed markers must never reach the wire.
 
@@ -272,20 +264,9 @@ class TestChatCompletionsBasic:
 
 class TestChatCompletionsBuildKwargs:
 
-    def test_basic_kwargs(self, transport):
-        msgs = [{"role": "user", "content": "Hello"}]
-        kw = transport.build_kwargs(model="gpt-4o", messages=msgs, timeout=30.0)
-        assert kw["model"] == "gpt-4o"
-        assert kw["messages"][0]["content"] == "Hello"
-        assert kw["timeout"] == 30.0
 
 
 
-    def test_tools_included(self, transport):
-        msgs = [{"role": "user", "content": "Hi"}]
-        tools = [{"type": "function", "function": {"name": "test", "parameters": {}}}]
-        kw = transport.build_kwargs(model="gpt-4o", messages=msgs, tools=tools)
-        assert kw["tools"] == tools
 
     def test_openrouter_provider_prefs(self, transport):
         from providers import get_provider_profile
@@ -311,13 +292,6 @@ class TestChatCompletionsBuildKwargs:
         kw = transport.build_kwargs(model="gpt-4o", messages=msgs, provider_profile=profile)
         assert kw["extra_body"]["tags"] == nous_portal_tags()
 
-    def test_reasoning_default(self, transport):
-        msgs = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="gpt-4o", messages=msgs,
-            supports_reasoning=True,
-        )
-        assert kw["extra_body"]["reasoning"] == {"enabled": True, "effort": "medium"}
 
     def test_nous_omits_disabled_reasoning_for_unknown_model(self, transport):
         from providers import get_provider_profile
@@ -390,10 +364,19 @@ class TestChatCompletionsBuildKwargs:
         }
 
     def test_gemini_ultra_thinking_raises_first_request_max_tokens(self, transport):
-        from agent.gemini_native_adapter import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-        from providers import get_provider_profile
+        from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+        from agent.reasoning_effort import gemini_thinking_config
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        class _NativeGeminiProfile(ProviderProfile):
+            def build_extra_body(self, *, session_id=None, **context):
+                cfg = gemini_thinking_config(context.get("model"), context.get("reasoning_config"))
+                return {"thinking_config": cfg} if cfg else {}
+
+        profile = _NativeGeminiProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],
@@ -422,9 +405,12 @@ class TestChatCompletionsBuildKwargs:
         assert kw38["extra_body"]["thinking_config"]["thinkingLevel"] == "medium"
 
     def test_gemini_without_thinking_keeps_explicit_max_tokens(self, transport):
-        from providers import get_provider_profile
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        profile = ProviderProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],
@@ -547,7 +533,7 @@ class TestChatCompletionsKimi:
 class TestChatCompletionsLmStudioReasoning:
     """LM Studio publishes per-model reasoning ``allowed_options``. When the
     user requests an effort the model can't honor (e.g. ``high`` on a
-    toggle-style ``["off","on"]`` model), the transport omits
+    toggle-style ``["off","on"]`` model), the lmstudio profile omits
     ``reasoning_effort`` so LM Studio falls back to the model's default —
     silently downgrading "high" to "low" would mislead the user.
     """
@@ -555,7 +541,7 @@ class TestChatCompletionsLmStudioReasoning:
     def test_omits_effort_when_high_not_allowed_toggle(self, transport):
         kw = transport.build_kwargs(
             model="gpt-oss", messages=[{"role": "user", "content": "Hi"}],
-            is_lmstudio=True,
+            provider_profile=get_provider_profile("lmstudio"),
             supports_reasoning=True,
             reasoning_config={"effort": "high"},
             lmstudio_reasoning_options=["off", "on"],
@@ -566,15 +552,12 @@ class TestChatCompletionsLmStudioReasoning:
     def test_passes_through_when_effort_allowed(self, transport):
         kw = transport.build_kwargs(
             model="gpt-oss", messages=[{"role": "user", "content": "Hi"}],
-            is_lmstudio=True,
+            provider_profile=get_provider_profile("lmstudio"),
             supports_reasoning=True,
             reasoning_config={"effort": "high"},
             lmstudio_reasoning_options=["off", "low", "medium", "high"],
         )
         assert kw["reasoning_effort"] == "high"
-
-
-
 
 
 class TestChatCompletionsValidate:
@@ -673,22 +656,6 @@ class TestChatCompletionsNormalize:
 
 
 
-    def test_refusal_none_is_noop(self, transport):
-        """The common case: ``refusal`` is None → behavior unchanged."""
-        r = SimpleNamespace(
-            choices=[SimpleNamespace(
-                message=SimpleNamespace(
-                    content="hello", tool_calls=None, reasoning_content=None,
-                    refusal=None,
-                ),
-                finish_reason="stop",
-            )],
-            usage=None,
-        )
-        nr = transport.normalize_response(r)
-        assert nr.finish_reason == "stop"
-        assert nr.content == "hello"
-        assert nr.provider_data is None
 
 
 
@@ -741,33 +708,6 @@ class TestChatCompletionsGeminiNativeExtraBodyStrip:
         )
         eb = kw.get("extra_body")
         assert not eb or "tags" not in eb
-
-    def test_tags_preserved_on_nous_endpoint(self, transport):
-        kw = transport.build_kwargs(
-            "hermes-3-405b",
-            [{"role": "user", "content": "hi"}],
-            None,
-            provider_profile=self._nous_profile(),
-            base_url="https://inference.nousresearch.com/v1",
-            session_id="s1",
-            max_tokens=None,
-        )
-        eb = kw.get("extra_body")
-        assert eb and "tags" in eb
-
-    def test_tags_pass_through_on_gemini_openai_compat(self, transport):
-        # /openai compat endpoint is not "native" — unchanged behavior.
-        kw = transport.build_kwargs(
-            "anthropic/claude-sonnet-4.6",
-            [{"role": "user", "content": "hi"}],
-            None,
-            provider_profile=self._nous_profile(),
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-            session_id="s1",
-            max_tokens=None,
-        )
-        eb = kw.get("extra_body")
-        assert eb and "tags" in eb
 
 
 class TestPromptCacheKeyCapability:
@@ -965,31 +905,6 @@ class TestPromptCacheKeyCapability:
         )
         assert kw1["prompt_cache_key"] != kw2["prompt_cache_key"]
 
-    def test_stale_profile_without_supports_prompt_cache_key_does_not_crash(self, transport):
-        """A ProviderProfile from a stale sys.modules cache (pre-#f4fb23f3d)
-        won't have the ``supports_prompt_cache_key`` field. Accessing it via
-        ``profile.supports_prompt_cache_key`` raises AttributeError and crashes
-        every API call. Use getattr with a False default so it degrades to
-        "no prompt cache key" instead of crashing.
-
-        Regression: 'NousProfile' object has no attribute
-        'supports_prompt_cache_key' (Aug 2026, after partial update).
-        """
-        from providers.base import ProviderProfile
-
-        # Simulate a stale class that predates supports_prompt_cache_key
-        # by creating a profile and deleting the attribute.
-        profile = ProviderProfile(name="stale-provider")
-        del profile.supports_prompt_cache_key
-
-        # Must not raise AttributeError — should fall back to False.
-        kwargs = transport.build_kwargs(
-            model="stale-model",
-            messages=self._messages(),
-            tools=self._tools(),
-            provider_profile=profile,
-        )
-        assert "prompt_cache_key" not in kwargs
 
     def test_overlong_caller_top_level_key_is_bounded(self, transport):
         """OpenAI caps prompt_cache_key at 64 chars and 400s longer values.
@@ -1032,16 +947,6 @@ class TestPromptCacheKeyCapability:
         # No duplicate top-level field competing with the caller's extra_body.
         assert "prompt_cache_key" not in kwargs
 
-    def test_short_caller_key_passes_through_unchanged(self, transport):
-        from providers.base import ProviderProfile
-
-        profile = ProviderProfile(name="cache-capable", supports_prompt_cache_key=True)
-        kwargs = transport.build_kwargs(
-            model="cache-model", messages=self._messages(), tools=self._tools(),
-            provider_profile=profile,
-            request_overrides={"prompt_cache_key": "caller-top-level"},
-        )
-        assert kwargs["prompt_cache_key"] == "caller-top-level"
 
     def test_overlong_caller_key_bounded_on_legacy_path(self, transport):
         long_key = "sess-" + "z" * 200

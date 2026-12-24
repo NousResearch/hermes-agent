@@ -3,34 +3,73 @@ value-setter methods (mixed into ``CuaDriverBackend``)."""
 
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-from tools.computer_use.backend import ActionResult
+from tools.computer_use.backend import ActionResult, UIElement
+from tools.computer_use.cua_backend_capture import _BTF_UNSUPPORTED_MSG, _window_elements
 from tools.computer_use.cua_backend_parse import _parse_key_combo
 
 _NO_TARGET_MSG = "No active window — call capture() first."
-_BTF_UNSUPPORTED_MSG = "The connected cua-driver does not advertise the standalone bring_to_front tool."
 _FOREGROUND_UNSUPPORTED_MSG = ("The connected cua-driver action schema does not accept delivery_mode, so foreground "
                                "delivery is unavailable. Use another verified rung without assuming the reported "
                                "package version describes the live schema.")
 # (what, extra args) pointer addressing form; ``extra`` is None when the caller did not supply that form and
 # may be a callable when computing it has side effects (capability probes) that must follow the refusal checks.
-_Variant = Tuple[str, Union[None, Dict[str, Any], Callable[[], Dict[str, Any]]]]
+_Variant = tuple[str, None | dict[str, Any] | Callable[[], dict[str, Any]]]
 
 def _refuse(action: str, message: str, **fields: Any) -> ActionResult:
     return ActionResult(ok=False, action=action, message=message, **fields)
 
 
+def _same_control(old: UIElement, new: UIElement) -> bool:
+    if (old.role, old.bounds) != (new.role, new.bounds):
+        return False
+    # Unnamed entries can expose the current contents as their label. Do not retain the value.
+    return old.label == new.label or (old.attributes.get("label_is_value") is True
+                                      and new.attributes.get("label_is_value") is True)
+
+
+def _matching_rows(original: dict[int, UIElement], fresh: dict[int, UIElement], snapshot: Any) -> dict[int, UIElement]:
+    """Track identity independently of geometry and of driver support for tokens."""
+    verified = {}
+    for i, old in original.items():
+        new = fresh.get(i)
+        if not new or not _same_control(old, new):
+            continue
+        if old.element_token and (not new.element_token or new.element_token == old.element_token or (
+                isinstance(snapshot, str) and new.element_token != f"{snapshot}:{i}")):
+            continue
+        verified[i] = new
+    return verified
+
+
 class _InputMixin:
     """Pointer / keyboard / value-setter actions against the sticky target."""
 
-    def _target_args(self, action: str, *, need_window: bool = False) -> Tuple[Optional[ActionResult], Dict[str, Any]]:
+    if TYPE_CHECKING:
+        _session: Any
+        _active_pid: Optional[int]
+        _active_window_id: Optional[int]
+        _snapshot_tokens: dict[int, str]
+        _snapshot_elements: dict[int, UIElement]
+        _invalidated_indices: set[int]
+        _write_only_indices: set[int]
+        _snapshot_read: Optional[tuple[dict[str, Any], Any]]
+
+        def _clear_active_target(self) -> None: ...
+
+        def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
+        def _action(self, *args: Any, **kwargs: Any) -> ActionResult: ...
+        def _gws_args(self) -> dict[str, Any]: ...
+        def _call_capture_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]: ...
+
+    def _target_args(self, action: str, *, need_window: bool = False) -> tuple[Optional[ActionResult], dict[str, Any]]:
         """``(refusal, base args)`` for an input action against the sticky target."""
         if self._active_pid is None or (need_window and self._active_window_id is None):
             return _refuse(action, _NO_TARGET_MSG), {}
         return None, {"pid": self._active_pid, **({"window_id": self._active_window_id} if need_window else {})}
 
-    def _pointer_args(self, tool: str, args: Dict[str, Any], variants: Sequence[_Variant],
+    def _pointer_args(self, tool: str, args: dict[str, Any], variants: Sequence[_Variant],
                       missing_msg: Optional[str]) -> Optional[ActionResult]:
         """Fill *args* from the first supplied addressing variant (element or coordinates) plus ``window_id``; refuse
         when the target has a pid but no window_id yet. No variant -> refuse with *missing_msg* (None = bare window)."""
@@ -38,11 +77,15 @@ class _InputMixin:
             if extra is not None:
                 if self._active_window_id is None:
                     return _refuse(tool, f"No active window_id for {what}.")
-                args.update(extra() if callable(extra) else extra, window_id=self._active_window_id)
+                if isinstance(extra, dict):
+                    args.update(extra)
+                elif callable(extra):
+                    args.update(extra())
+                args["window_id"] = self._active_window_id
                 return None
         return _refuse(tool, missing_msg) if missing_msg else None
 
-    def _apply_delivery(self, action: str, args: Dict[str, Any], delivery_mode: Optional[str]) -> Optional[ActionResult]:
+    def _apply_delivery(self, action: str, args: dict[str, Any], delivery_mode: Optional[str]) -> Optional[ActionResult]:
         """Attach delivery_mode to an input-action args dict. Background is the default and needs no flag.
         Foreground is only sent when the live action schema accepts it; on an older driver we refuse with
         ``foreground_unsupported`` instead of silently downgrading to background (which would land input
@@ -61,33 +104,97 @@ class _InputMixin:
         args["delivery_mode"] = "foreground"
         return None
 
-    def _run_input_action(self, action: str, args: Dict[str, Any], delivery_mode: Optional[str],
+    def _run_input_action(self, action: str, args: dict[str, Any], delivery_mode: Optional[str],
                           bring_to_front: bool) -> ActionResult:
         """Apply one delivery rung, optionally focusing via its own tool. ``bring_to_front`` is never an
         input-action property: when requested, the separately approved standalone focus action runs first,
-        then the original foreground input runs unchanged."""
+        then the original foreground input runs unchanged. The dispatcher installs the lease fence as
+        ``input_fence``; it runs after focus, around the element re-read and right before input."""
         refusal = self._apply_delivery(action, args, delivery_mode)
+        if refusal is None and bring_to_front:
+            if delivery_mode != "foreground":
+                refusal = _refuse(action, "bring_to_front requires delivery_mode='foreground'.",
+                                  code="bring_to_front_requires_foreground")
+            elif not self._session._has_tool("bring_to_front"):
+                refusal = _refuse(action, _BTF_UNSUPPORTED_MSG, code="bring_to_front_unsupported", delivery_mode="foreground")
+            elif self._active_pid is None or self._active_window_id is None:
+                refusal = _refuse(action, "Capture an exact target before requesting persistent foreground focus.",
+                                  code="bring_to_front_target_required", delivery_mode="foreground")
         if refusal is not None:
             return refusal
-        if bring_to_front:
-            if delivery_mode != "foreground":
-                return _refuse(action, "bring_to_front requires delivery_mode='foreground'.",
-                               code="bring_to_front_requires_foreground")
-            if not self._session._has_tool("bring_to_front"):
-                return _refuse(action, _BTF_UNSUPPORTED_MSG, code="bring_to_front_unsupported", delivery_mode="foreground")
-            if self._active_pid is None or self._active_window_id is None:
-                return _refuse(action, "Capture an exact target before requesting persistent foreground focus.",
-                               code="bring_to_front_target_required", delivery_mode="foreground")
+        fence = getattr(self, "input_fence", None) or (lambda: None)
+        if bring_to_front and self._active_pid is not None:
             focused = self.bring_to_front(pid=self._active_pid, window_id=self._active_window_id)
+            fence()
             if not focused.ok:
                 return focused
+        # Verified last, after any focus change (raising a window can relayout it), immediately before input.
+        if delivery_mode == "foreground" and (refusal := self._verify_addressed(action, args, fence)) is not None:
+            self._clear_active_target()  # the capture no longer describes the window: no index or point survives
+            return refusal
+        fence()
         result = self._action(action, args)
         if bring_to_front:
             result.meta["foreground_focus"] = {"invoked": True, "tool": "bring_to_front"}
         return result
 
+    def _verify_addressed(self, action: str, args: dict[str, Any], fence: Callable[[], None]) -> Optional[ActionResult]:
+        """The one rule for foreground element input: it lands where the capture saw the element, so it only carries
+        a token minted by a repeat of the capture's own request for the SAME window, taken behind the lease fence,
+        in which every addressed index still shows the role, label and bounds the original capture observed. Any
+        addressed index the capture never framed, a failed or foreign read, or a changed row refuses before input.
+        The read replaces all tokens. Refresh every still-matching row, not just the action's target,
+        so a subsequent background click can still use an unchanged sibling."""
+        indices = [args[k] for k in ("element_index", "from_element", "to_element") if isinstance(args.get(k), int)]
+        if not indices:
+            return None  # coordinate input: pixel grounding, unchanged
+        stale = lambda why: _refuse(action, f"{why} No input was sent. Capture again and use the new index.",
+                                    code="stale_element")
+        captured: dict[int, UIElement] = {}
+        for i in indices:
+            e = self._snapshot_elements.get(i)
+            if e is None:
+                return stale(f"Element {i} is not in the capture.")
+            if action != "set_value" and (e.bounds[2] <= 0 or e.bounds[3] <= 0):
+                # A scrolled-out button uses the driver's object action, not a screen point.
+                if action == "click" and e.element_token and self._snapshot_tokens.get(i):
+                    return None
+                return stale(f"Element {i} has no verifiable position from the capture.")
+            captured[i] = e
+        # The capture's own request, unchanged: same walk bound, query and timeout budget on every OS, and a
+        # screenshot iff the capture took one, so the driver's pixel grounding for a later x/y click still has a
+        # real frame (checked below to show the same window geometry the model saw).
+        if self._snapshot_read is None:
+            return stale(f"Element {indices[0]} has no verifiable position and token from the capture.")
+        request, window_bounds = self._snapshot_read
+        read = dict(request)
+        fence()
+        try:
+            out = self._call_capture_tool("get_window_state", read)
+        except Exception as e:  # health: allow BLE001 -- no input was sent; refuse with the cause class only
+            fence()
+            return stale(f"Could not re-read the window before {action} ({type(e).__name__}).")
+        fence()  # the read can outlast the lease
+        sc = out.get("structuredContent") or {}
+        legacy = not sc.get("elements") and not any(e.element_token for e in captured.values())
+        if any(sc.get(k, read[k] if legacy else None) != read[k] for k in ("pid", "window_id")):
+            return stale("The re-read did not describe the captured window.")
+        if window_bounds is not None and sc.get("window_bounds") != window_bounds:
+            return stale("The window moved or resized since the capture.")
+        fresh = {e.index: e for e in _window_elements(out)}
+        verified = _matching_rows(self._snapshot_elements, fresh, sc.get("snapshot_id"))
+        # A value-only edit permits a revalidated write, never a pointer action by the old label.
+        self._write_only_indices.update(i for i, e in verified.items() if self._snapshot_elements[i].label != e.label)
+        self._invalidated_indices.update(self._snapshot_elements.keys() - verified.keys())
+        for i in captured:
+            if i in self._invalidated_indices or (action != "set_value" and i in self._write_only_indices):
+                return stale(f"Element {i} moved or changed since the capture.")
+        self._snapshot_tokens = {i: e.element_token for i, e in verified.items()
+                                 if e.element_token and i not in self._invalidated_indices}
+        return None
+
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
-              button: str = "left", click_count: int = 1, modifiers: Optional[List[str]] = None,
+              button: str = "left", click_count: int = 1, modifiers: Optional[list[str]] = None,
               delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
         refusal, args = self._target_args("click")
         if refusal is not None:
@@ -110,9 +217,61 @@ class _InputMixin:
             args["modifier"] = modifiers
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
 
+    def _gesture_supported(self, name: str, *fields: str) -> bool:
+        return self._session._has_tool(name) and all(
+            self._session.supports_input_property(name, field) for field in (*fields, "session"))
+
+    def move_cursor(self, x: int, y: int) -> ActionResult:
+        """Hover through the driver's synthetic window pointer, never its desktop pointer."""
+        refusal, target = self._target_args("move_cursor", need_window=True)
+        if refusal is not None:
+            return refusal
+        window = {"kind": "window", **target}
+        if not (self._gesture_supported("move_cursor", "target", "x", "y")
+                and self._session.supports_input_value("move_cursor", "target", window)):
+            return _refuse("move_cursor", "Window hover unavailable.", code="hover_unavailable")
+        result = self._action("move_cursor", {"target": window, "x": x, "y": y})
+        if result.meta.get("hover_delivered") is False:
+            result.ok = False
+            result.code = result.code or "hover_unavailable"
+        return result
+
+    def drag_path(self, path: list[list[int]], fence: Callable[[], None]) -> ActionResult:
+        """Hold once across validated window pixels. The caller owns approval and the live focus fence."""
+        refusal, target = self._target_args("drag_path", need_window=True)
+        if refusal is not None:
+            return refusal
+        if len(path) < 2:
+            return _refuse("drag_path", "A held path requires at least two points.")
+        if not (self._gesture_supported("mouse_button_down", *target, "x", "y")
+                and self._gesture_supported("mouse_drag", *target, "x", "y", "steps", "duration_ms")
+                and self._gesture_supported("mouse_button_up", *target)):
+            return _refuse("drag_path", "Window-scoped held drag unavailable.", code="drag_path_unsupported")
+        x, y = path[0]
+        fence()
+        try:
+            result = self._action("mouse_button_down", dict(target, x=x, y=y))
+            for x, y in path[1:]:
+                if not result.ok or result.effect == "suspected_noop":
+                    break
+                fence()
+                result = self._action("mouse_drag", dict(target, x=x, y=y, steps=1, duration_ms=6))
+        finally:
+            # Never consult the current target or require a passing fence to release the original hold.
+            released = self._action("mouse_button_up", target)
+        if not result.ok or result.effect == "suspected_noop":
+            # A refused down often means up reports "nothing held". Preserve the actionable cause.
+            if not released.ok or released.effect == "suspected_noop":
+                result.meta["release_error"] = released.message or released.code
+            return result
+        if not released.ok or released.effect == "suspected_noop":
+            return released
+        released.action = "drag_path"
+        return released
+
     def drag(self, *, from_element: Optional[int] = None, to_element: Optional[int] = None,
-             from_xy: Optional[Tuple[int, int]] = None, to_xy: Optional[Tuple[int, int]] = None,
-             button: str = "left", modifiers: Optional[List[str]] = None,
+             from_xy: Optional[tuple[int, int]] = None, to_xy: Optional[tuple[int, int]] = None,
+             button: str = "left", modifiers: Optional[list[str]] = None,
              delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
         refusal, args = self._target_args("drag")
         if refusal is None:
@@ -126,7 +285,7 @@ class _InputMixin:
         return refusal if refusal is not None else self._run_input_action("drag", args, delivery_mode, bring_to_front)
 
     def scroll(self, *, direction: str, amount: int = 3, element: Optional[int] = None,
-               x: Optional[int] = None, y: Optional[int] = None, modifiers: Optional[List[str]] = None,
+               x: Optional[int] = None, y: Optional[int] = None, modifiers: Optional[list[str]] = None,
                delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
         refusal, args = self._target_args("scroll")
         if refusal is not None:
@@ -136,7 +295,7 @@ class _InputMixin:
         # to the coordinate form or the bare window. Some driver schemas reject x/y on scroll: only send
         # coordinates when the driver advertises support; otherwise it scrolls the targeted window
         # (window_id is still sent for routing).
-        xy = lambda: ({"x": x, "y": y}  # noqa: E731
+        xy = lambda: ({"x": x, "y": y}
                       if self._session.supports_capability("input.scroll.coordinates", tool="scroll") else {})
         refusal = self._pointer_args("scroll", args, (
             ("element scroll", {"element_index": element}
@@ -147,6 +306,8 @@ class _InputMixin:
 
     def type_text(self, text: str, *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
         refusal, args = self._target_args("type_text", need_window=True)
+        if refusal is None and self._session.supports_input_property("type_text", "literal"):
+            args["literal"] = True  # preserve the exact approved text, including markup
         return refusal if refusal is not None else self._run_input_action("type_text", {**args, "text": text},
                                                                           delivery_mode, bring_to_front)
 
@@ -168,4 +329,11 @@ class _InputMixin:
             return refusal
         if element is None:
             return _refuse("set_value", "set_value requires element= (element index).")
-        return self._action("set_value", {**args, "element_index": element, "value": value})
+        args["element_index"] = element
+        fence = getattr(self, "input_fence", None) or (lambda: None)
+        if self._snapshot_read is not None:
+            if refusal := self._verify_addressed("set_value", args, fence):
+                self._clear_active_target()
+                return refusal
+        fence()
+        return self._action("set_value", {**args, "value": value})

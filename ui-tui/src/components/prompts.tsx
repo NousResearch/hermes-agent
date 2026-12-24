@@ -1,8 +1,10 @@
-import { Box, Text, useInput, wrapAnsi } from '@hermes/ink'
+import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
 import { useEffect, useState } from 'react'
 
-import { isMac } from '../lib/platform.js'
-import { clarifyBatchRevisitState } from '../lib/text.js'
+import { messages } from '../i18n/runtime.js'
+import { useT } from '../i18n/useT.js'
+import { approvalInclude } from '../lib/approvalJobs.js'
+import { clarifyAnswerText, clarifyRevisitState } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type { ApprovalReq, ClarifyReq, ConfirmReq } from '../types.js'
 
@@ -10,17 +12,76 @@ import { chipRowProps } from './overlayPrimitives.js'
 import { TextInput } from './textInput.js'
 
 const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
-// tirith warning present → backend downgrades "always" to session scope, so drop it.
+// The backend forbids a permanent allow for this prompt, so drop "always".
 const APPROVAL_OPTS_NO_ALWAYS = APPROVAL_OPTS.filter(o => o !== 'always')
 const APPROVAL_OPTS_SMART_DENY = ['once', 'deny'] as const
-const LABELS = { always: 'Always allow', deny: 'Deny', once: 'Allow once', session: 'Allow this session' } as const
+
+interface ApprovalCard {
+  body: string
+  labels: Record<ApprovalChoice, string>
+  title: string
+}
+
+// The card per approval kind; an unknown kind draws the command card.
+const APPROVAL_CARDS: Record<string, (req: ApprovalReq) => ApprovalCard> = {
+  command: req => {
+    const p = messages().prompt.approval
+
+    return {
+      body: req.command,
+      labels: { always: p.always, deny: p.deny, once: p.once, session: p.session, tell: p.tell },
+      title: `${p.title} · ${req.description}`
+    }
+  },
+  // A new scheduled job: the description says what runs and when; its command is a synthetic placeholder.
+  schedule: req => {
+    const p = messages().prompt.approval
+    const s = p.schedule
+
+    return {
+      body: req.description,
+      labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
+      title: req.jobs ? s.batchTitle : s.title
+    }
+  },
+  // An edit of an existing job: the description lists each change; only allow / deny are offered.
+  schedule_edit: req => {
+    const p = messages().prompt.approval
+    const s = p.schedule
+
+    return {
+      body: req.description,
+      labels: { always: s.always, deny: p.deny, once: s.once, session: s.session, tell: p.tell },
+      title: s.editTitle
+    }
+  }
+}
+
+export const approvalCard = (req: ApprovalReq): ApprovalCard =>
+  (req.kind && Object.hasOwn(APPROVAL_CARDS, req.kind) ? APPROVAL_CARDS[req.kind]! : APPROVAL_CARDS.command!)(req)
+
 const CMD_PREVIEW_LINES = 10
 
-type ApprovalChoice = 'always' | 'deny' | 'once' | 'session'
+/**
+ * The page of wrapped command lines on screen. A command longer than one page
+ * is paged with `v` (wrapping back to the top), so every line of what will run
+ * can be read in the panel before a choice is made.
+ */
+export function commandPage(total: number, page: number, size = CMD_PREVIEW_LINES) {
+  const pages = Math.max(1, Math.ceil(total / size))
+  const start = (page % pages) * size
+
+  return { end: Math.min(total, start + size), pages, start }
+}
+
+// `tell` is local to this prompt: it answers the gateway with a plain deny, after steering the typed
+// instruction into the running turn (#25693).
+type ApprovalChoice = 'always' | 'deny' | 'once' | 'session' | 'tell'
 
 export function approvalOptions(req: ApprovalReq): readonly ApprovalChoice[] {
   if (req.choices) {
-    return req.choices.filter((choice): choice is ApprovalChoice => APPROVAL_OPTS.includes(choice as ApprovalChoice))
+    // The gateway decides which choices exist; the numbering stays the familiar one (Deny last).
+    return APPROVAL_OPTS.filter(choice => req.choices!.includes(choice))
   }
 
   if (req.smartDenied) {
@@ -30,6 +91,13 @@ export function approvalOptions(req: ApprovalReq): readonly ApprovalChoice[] {
   return req.allowPermanent === false ? APPROVAL_OPTS_NO_ALWAYS : APPROVAL_OPTS
 }
 
+/** The rows the prompt shows: the gateway's choices, plus "No, and tell Hermes…" wherever Deny is one. */
+export function approvalRows(req: ApprovalReq): readonly ApprovalChoice[] {
+  const opts = approvalOptions(req)
+
+  return opts.includes('deny') ? [...opts, 'tell'] : opts
+}
+
 type ApprovalKey = {
   downArrow?: boolean
   escape?: boolean
@@ -37,7 +105,8 @@ type ApprovalKey = {
   upArrow?: boolean
 }
 
-type ApprovalAction = { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' }
+type ApprovalAction =
+  { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
 
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
@@ -49,6 +118,7 @@ type ApprovalAction = { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move
  * with the global Ctrl+C handler that already calls cancelOverlayFromCtrlC
  * for approvals).  Numbers 1..opts.length pick the labelled choice.  Enter
  * confirms the current selection.  ↑/↓ moves the selection within bounds.
+ * `v` pages a long command (a no-op when it fits on one page).
  */
 export function approvalAction(
   ch: string,
@@ -70,6 +140,10 @@ export function approvalAction(
     return { kind: 'choose', choice: opts[sel]! }
   }
 
+  if (ch === 'v' || ch === 'V') {
+    return { kind: 'page' }
+  }
+
   if (key.upArrow && sel > 0) {
     return { kind: 'move', delta: -1 }
   }
@@ -81,17 +155,186 @@ export function approvalAction(
   return { kind: 'noop' }
 }
 
-export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptProps) {
-  const [sel, setSel] = useState(0)
-  const opts = approvalOptions(req)
+type BatchApprovalAction = ApprovalAction | { kind: 'toggle'; job: number }
+
+/**
+ * Key dispatch for a batched schedule card: the cursor runs over the job rows (`0..jobCount-1`)
+ * then the choice rows. Number keys and Space (or Enter on a job row) toggle a job, so choices are
+ * picked with ↑/↓ + Enter; Esc still denies and `v` still pages.
+ */
+export function batchApprovalAction(
+  ch: string,
+  key: ApprovalKey,
+  cursor: number,
+  jobCount: number,
+  opts: readonly ApprovalChoice[]
+): BatchApprovalAction {
+  if (key.escape) {
+    return { kind: 'choose', choice: 'deny' }
+  }
+
+  const n = parseInt(ch, 10)
+
+  if (n >= 1 && n <= jobCount) {
+    return { kind: 'toggle', job: n - 1 }
+  }
+
+  if ((ch === ' ' || key.return) && cursor < jobCount) {
+    return { kind: 'toggle', job: cursor }
+  }
+
+  if (key.return) {
+    return { kind: 'choose', choice: opts[cursor - jobCount]! }
+  }
+
+  if (ch === 'v' || ch === 'V') {
+    return { kind: 'page' }
+  }
+
+  if (key.upArrow && cursor > 0) {
+    return { kind: 'move', delta: -1 }
+  }
+
+  if (key.downArrow && cursor < jobCount + opts.length - 1) {
+    return { kind: 'move', delta: 1 }
+  }
+
+  return { kind: 'noop' }
+}
+
+/** Rows the app keeps outside a prompt (status bar, composer edge). */
+const APPROVAL_OUTSIDE_ROWS = 4
+
+/**
+ * How a batched card fits `rows` terminal rows: a window of job rows that keeps the cursor on screen
+ * (`jobStart..jobEnd`, with "more" markers when it scrolls) and the body page size. The title, the
+ * count line, every choice and the hint always render, so a short terminal never hides Allow/Deny;
+ * whatever is cut stays reachable (↑/↓ scrolls the jobs, `v` pages the text).
+ */
+export function batchApprovalLayout(rows: number, jobCount: number, optCount: number, cursor: number, hintRows = 1) {
+  // border 2 + title 1 + count line 1 + job margin 1 + blank 1 + every choice + the hint
+  const fixed = 6 + optCount + hintRows
+  // What is left holds the body (>= 1 line + its pager line), the job rows and their "more" markers.
+  const room = Math.max(4, rows - APPROVAL_OUTSIDE_ROWS - fixed)
+  const scrolls = jobCount + 2 > room
+  const window = scrolls ? Math.max(1, room - 4) : jobCount
+  const bodyLines = Math.max(1, Math.min(CMD_PREVIEW_LINES, room - window - (scrolls ? 2 : 0) - 1))
+  const centered = cursor < jobCount ? cursor - Math.floor((window - 1) / 2) : jobCount - window
+  const jobStart = Math.max(0, Math.min(jobCount - window, centered))
+
+  return { bodyLines, jobEnd: jobStart + window, jobStart }
+}
+
+/** A batched card's job rows: the window `fit` keeps on screen, its "more" markers and the count line. */
+function BatchJobRows({ fit, jobs, kept, sel, t }: {
+  fit: ReturnType<typeof batchApprovalLayout>
+  jobs: NonNullable<ApprovalReq['jobs']>
+  kept: ReadonlySet<number>
+  sel: number
+  t: Theme
+}) {
+  const T = useT()
+
+  return (
+    <Box flexDirection="column" marginTop={1}>
+      {fit.jobStart > 0 ? <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text> : null}
+      {jobs.slice(fit.jobStart, fit.jobEnd).map((job, offset) => {
+        const i = fit.jobStart + offset
+
+        return (
+          <Text key={job.index} wrap="truncate-end">
+            <Text color={t.color.text} {...chipRowProps(t, sel === i)}>
+              {sel === i ? '▸ ' : '  '}
+              {kept.has(job.index) ? '[x]' : '[ ]'} {i + 1}. {job.name || job.summary}
+            </Text>
+          </Text>
+        )
+      })}
+      {fit.jobEnd < jobs.length ? (
+        <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsBelow(jobs.length - fit.jobEnd)}</Text>
+      ) : null}
+      <Text color={kept.size ? t.color.muted : t.color.warn}>
+        {kept.size ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length) : T.prompt.approval.schedule.batchNone}
+      </Text>
+    </Box>
+  )
+}
+
+function approvalHint(T: ReturnType<typeof useT>, telling: boolean, jobCount: number, optCount: number) {
+  if (telling) {
+    return T.prompt.approval.tellHint
+  }
+
+  return jobCount
+    ? T.prompt.approval.schedule.batchHint(Math.min(9, jobCount))
+    : `↑/↓ select · Enter confirm · 1-${optCount} quick pick · Esc/Ctrl+C deny`
+}
+
+export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: ApprovalPromptProps) {
+  const T = useT()
+  const jobs = req.jobs ?? []
+  // The cursor starts on the first choice; on a batched card the job rows sit above it.
+  const [sel, setSel] = useState(jobs.length)
+  const [page, setPage] = useState(0)
+  const [telling, setTelling] = useState(false)
+  const [instruction, setInstruction] = useState('')
+  const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
+  const opts = approvalRows(req)
+  const termRows = useStdout().stdout?.rows ?? 24
+
+  useEffect(() => {
+    setPage(0)
+    setSel(req.jobs?.length ?? 0)
+    setKept(new Set(req.jobs?.map(j => j.index)))
+  }, [req])
+
+  const toggle = (index: number) =>
+    setKept(prev => {
+      const next = new Set(prev)
+
+      next.has(index) ? next.delete(index) : next.add(index)
+
+      return next
+    })
+
+  const choose = (choice: ApprovalChoice) => {
+    const include = approvalInclude(req.jobs, kept, choice)
+
+    // An allow that keeps no job answers Deny, so the agent hears a refusal rather than an allow that saved
+    // nothing (the backend keeps none for an empty `include`, every job for an absent one).
+    if (include?.length === 0) {
+      return onChoice('deny')
+    }
+
+    return include ? onChoice(choice, include) : onChoice(choice)
+  }
 
   useInput((ch, key) => {
-    const action = approvalAction(ch, key, sel, opts)
+    if (telling) {
+      // The command stays held while the user types; Esc returns to the choices without answering.
+      if (key.escape) {
+        setTelling(false)
+      }
 
-    if (action.kind === 'choose') {
-      onChoice(action.choice)
+      return
+    }
+
+    const action = jobs.length
+      ? batchApprovalAction(ch, key, sel, jobs.length, opts)
+      : approvalAction(ch, key, sel, opts)
+
+    if (action.kind === 'toggle') {
+      toggle(jobs[action.job]!.index)
+    } else if (action.kind === 'choose' && action.choice === 'tell') {
+      setSel(jobs.length + opts.indexOf('tell'))
+      setTelling(true)
+    } else if (action.kind === 'choose') {
+      choose(action.choice)
     } else if (action.kind === 'move') {
       setSel(s => s + action.delta)
+      setPage(0) // a job's own text starts at its top
+    } else if (action.kind === 'page') {
+      setPage(p => p + 1)
     }
   })
 
@@ -100,17 +343,29 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
   // reviewable before approving). Border + paddingX + inner padding ≈ 8 cols.
   const innerWidth = Math.max(20, cols - 8)
 
-  const rawLines = req.command
+  const card = approvalCard(req)
+  const hint = approvalHint(T, telling, jobs.length, opts.length)
+
+  const fit = jobs.length
+    ? batchApprovalLayout(termRows, jobs.length, opts.length, sel, Math.ceil(hint.length / Math.max(1, cols - 4)))
+    : null
+
+  // On a job row the body is that job's whole text (the row itself is cut to one line); elsewhere the card's.
+  const selectedJob = sel < jobs.length ? jobs[sel] : undefined
+  const bodyText = selectedJob ? `${sel + 1}. ${selectedJob.summary || selectedJob.name}` : card.body
+
+  const rawLines = bodyText
     .split('\n')
     .flatMap(line => wrapAnsi(line, innerWidth, { hard: true, trim: false }).split('\n'))
 
-  const shown = rawLines.slice(0, CMD_PREVIEW_LINES)
-  const overflow = rawLines.length - shown.length
+  const { end, pages, start } = commandPage(rawLines.length, page, fit?.bodyLines ?? CMD_PREVIEW_LINES)
+  const shown = rawLines.slice(start, end)
+  const pager = end < rawLines.length ? T.prompt.approval.pageMore : T.prompt.approval.pageEnd
 
   return (
     <Box borderColor={t.color.warn} borderStyle="double" flexDirection="column" paddingX={1}>
       <Text bold color={t.color.warn}>
-        ⚠ approval required · {req.description}
+        {card.title}
       </Text>
 
       <Box flexDirection="column" paddingLeft={1}>
@@ -120,102 +375,129 @@ export function ApprovalPrompt({ cols = 80, onChoice, req, t }: ApprovalPromptPr
           </Text>
         ))}
 
-        {overflow > 0 ? (
-          <Text color={t.color.muted}>
-            … +{overflow} more line{overflow === 1 ? '' : 's'} (full text above)
-          </Text>
-        ) : null}
+        {pages > 1 ? <Text color={t.color.warn}>{pager(start + 1, end, rawLines.length)}</Text> : null}
       </Box>
+
+      {req.why ? (
+        <Box paddingLeft={1}>
+          <Text color={t.color.muted} wrap="wrap">
+            {req.why}
+          </Text>
+        </Box>
+      ) : null}
+
+      {fit ? <BatchJobRows fit={fit} jobs={jobs} kept={kept} sel={sel} t={t} /> : null}
 
       <Text />
 
       {opts.map((o, i) => (
         <Text key={o}>
-          <Text color={t.color.muted} {...chipRowProps(t, sel === i)}>
-            {sel === i ? '▸ ' : '  '}
-            {i + 1}. {LABELS[o]}
+          <Text color={t.color.muted} {...chipRowProps(t, sel === jobs.length + i)}>
+            {sel === jobs.length + i ? '▸ ' : '  '}
+            {jobs.length ? '' : `${i + 1}. `}
+            {card.labels[o]}
           </Text>
         </Text>
       ))}
 
-      <Text color={t.color.muted}>↑/↓ select · Enter confirm · 1-{opts.length} quick pick · Esc/Ctrl+C deny</Text>
+      {telling ? (
+        <Box paddingLeft={2}>
+          <Text color={t.color.label}>{'> '}</Text>
+          <TextInput
+            color={t.color.text}
+            columns={Math.max(20, cols - 10)}
+            onChange={setInstruction}
+            onSubmit={value => (value.trim() ? onTell(value.trim()) : setTelling(false))}
+            value={instruction}
+          />
+        </Box>
+      ) : null}
+
+      <Text color={t.color.muted}>{hint}</Text>
     </Box>
   )
 }
 
-export function ClarifyPrompt({ cols = 80, onAnswer, onCancel, onQuestionAnswer, req, t }: ClarifyPromptProps) {
+export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }: ClarifyPromptProps) {
+  const T = useT()
   const [sel, setSel] = useState(0)
   const [custom, setCustom] = useState('')
   const [typing, setTyping] = useState(false)
-  const choices = req.choices ?? []
-  const batch = req.questions ?? []
-  const isBatch = batch.length > 0
+  const [picked, setPicked] = useState<string[]>([])
+  const questions = req.questions
 
   // ── Batch (A-compact) state: status list + one expanded active question.
   // `active` walks the QUESTION list (Tab/Shift-Tab cycle it, any order);
   // `sel` is reused as the cursor within the active question's choice rows.
   const answers = req.answers ?? {}
-  const firstUnanswered = batch.findIndex(q => answers[q.qid] === undefined)
+  const firstUnanswered = questions.findIndex(q => answers[q.qid] === undefined)
   const [active, setActive] = useState(Math.max(0, firstUnanswered))
 
   const moveActive = (delta: number) => {
-    const next = (active + delta + batch.length) % batch.length
-    const question = batch[next]
+    const next = (active + delta + questions.length) % questions.length
+    const question = questions[next]
+
     // Re-visit restore, same model as the CLI panel: a choice answer puts
     // the cursor back on its row; a typed answer lands on Other with the
     // text staged so Enter edits it instead of retyping.
-    const restored = clarifyBatchRevisitState(question?.choices ?? [], question ? answers[question.qid] : undefined)
+    const restored = clarifyRevisitState(
+      question?.choices ?? [],
+      question ? answers[question.qid] : undefined,
+      question?.multiSelect
+    )
 
     setActive(next)
     setSel(restored.sel)
     setCustom(restored.custom)
     setTyping(false)
+    setPicked(restored.picked)
   }
 
   // After a lock the overlay is re-patched with the new answers map — jump
   // the cursor to the next unanswered question (stay put when editing).
   useEffect(() => {
-    if (!isBatch) {
-      return
-    }
-
-    const current = batch[active]
+    const current = questions[active]
 
     if (current && answers[current.qid] === undefined) {
       return
     }
 
-    const next = batch.findIndex(q => answers[q.qid] === undefined)
+    const next = questions.findIndex(q => answers[q.qid] === undefined)
 
     if (next >= 0) {
       setActive(next)
       setSel(0)
       setCustom('')
       setTyping(false)
+      setPicked([])
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the answers map only
   }, [req.answers])
 
-  const heading = (
-    <Text bold>
-      <Text color={t.color.accent}>ask</Text>
-      <Text color={t.color.text}> {isBatch ? `${batch.length} questions` : req.question}</Text>
-    </Text>
-  )
-
-  const activeQuestion = isBatch ? batch[active] : undefined
-  const activeChoices = activeQuestion ? (activeQuestion.choices ?? []) : choices
-  const answeredCount = isBatch ? batch.filter(q => answers[q.qid] !== undefined).length : 0
-  const remainingCount = isBatch ? batch.length - answeredCount : 0
+  const activeQuestion = questions[active]
+  const activeChoices = activeQuestion?.choices ?? []
+  const multi = activeQuestion?.multiSelect ?? false
+  const answeredCount = questions.filter(q => answers[q.qid] !== undefined).length
+  const remainingCount = questions.length - answeredCount
 
   const lockActive = (value: string) => {
     if (activeQuestion) {
-      onQuestionAnswer?.(activeQuestion.qid, value)
+      onQuestionAnswer(activeQuestion.qid, value)
       setSel(0)
       setCustom('')
       setTyping(false)
+      setPicked([])
     }
   }
+
+  const lockPicked = (extra: string[]) => {
+    const values = [...picked, ...extra.map(v => v.trim()).filter(Boolean)]
+
+    lockActive(values.length ? JSON.stringify(values) : '')
+  }
+
+  const togglePick = (choice: string) =>
+    setPicked(current => (current.includes(choice) ? current.filter(v => v !== choice) : [...current, choice]))
 
   useInput((ch, key) => {
     if (key.escape) {
@@ -234,54 +516,22 @@ export function ClarifyPrompt({ cols = 80, onAnswer, onCancel, onQuestionAnswer,
       return
     }
 
-    if (isBatch) {
-      // Tab / Shift-Tab cycle the active question (with wrap) — the
-      // selected question is always the expanded one, like the CLI panel.
-      if (key.tab) {
-        moveActive(key.shift ? -1 : 1)
-
-        return
-      }
-
-      if (!activeQuestion) {
-        return
-      }
-
-      if (activeChoices.length === 0) {
-        // Open-ended question: any keypress starts typing (TextInput below).
-        setTyping(true)
-
-        return
-      }
-
-      if (key.upArrow && sel > 0) {
-        setSel(s => s - 1)
-      }
-
-      if (key.downArrow && sel < activeChoices.length) {
-        setSel(s => s + 1)
-      }
-
-      if (key.return) {
-        if (sel === activeChoices.length) {
-          setTyping(true)
-        } else if (activeChoices[sel]) {
-          lockActive(activeChoices[sel]!)
-        }
-
-        return
-      }
-
-      const n = parseInt(ch)
-
-      if (n >= 1 && n <= activeChoices.length) {
-        lockActive(activeChoices[n - 1]!)
-      }
+    // Tab / Shift-Tab cycle the active question (with wrap) — the
+    // selected question is always the expanded one, like the CLI panel.
+    if (key.tab) {
+      moveActive(key.shift ? -1 : 1)
 
       return
     }
 
-    if (!choices.length) {
+    if (!activeQuestion) {
+      return
+    }
+
+    if (activeChoices.length === 0) {
+      // Open-ended question: any keypress starts typing (TextInput below).
+      setTyping(true)
+
       return
     }
 
@@ -289,132 +539,121 @@ export function ClarifyPrompt({ cols = 80, onAnswer, onCancel, onQuestionAnswer,
       setSel(s => s - 1)
     }
 
-    if (key.downArrow && sel < choices.length) {
+    if (key.downArrow && sel < activeChoices.length) {
       setSel(s => s + 1)
     }
 
     if (key.return) {
-      sel === choices.length ? setTyping(true) : choices[sel] && onAnswer(choices[sel]!)
+      if (sel === activeChoices.length) {
+        setTyping(true)
+      } else if (multi) {
+        lockPicked(picked.length ? [] : [activeChoices[sel]!])
+      } else if (activeChoices[sel]) {
+        lockActive(activeChoices[sel]!)
+      }
+
+      return
+    }
+
+    if (multi && ch === ' ' && sel < activeChoices.length) {
+      togglePick(activeChoices[sel]!)
+
+      return
     }
 
     const n = parseInt(ch)
 
-    if (n >= 1 && n <= choices.length) {
-      onAnswer(choices[n - 1]!)
+    if (n >= 1 && n <= activeChoices.length) {
+      if (multi) {
+        togglePick(activeChoices[n - 1]!)
+      } else {
+        lockActive(activeChoices[n - 1]!)
+      }
     }
   })
 
-  if (isBatch) {
-    const hint = typing
-      ? `Enter ${remainingCount === 1 ? 'confirm and continue' : 'lock answer'} · Esc back`
-      : `↑/↓ select · Enter ${remainingCount === 1 ? 'confirm and continue' : 'lock answer'} · Tab/Shift+Tab switch question · Esc/Ctrl+C cancel`
+  const enterAction = remainingCount === 1 ? T.prompt.clarify.confirmAndContinue : T.prompt.clarify.lockAnswer
 
-    return (
-      <Box flexDirection="column">
-        {heading}
-
-        {batch.map((q, i) => {
-          const answer = answers[q.qid]
-          const isActive = i === active
-          const marker = answer !== undefined ? '✓' : isActive ? '▸' : '·'
-
-          return (
-            <Box flexDirection="column" key={q.qid}>
-              <Text>
-                <Text bold={isActive} color={isActive ? t.color.text : t.color.muted}>
-                  {marker} {q.question}
-                </Text>
-              </Text>
-
-              {answer !== undefined ? (
-                // The locked answer on its own line, in the ok color, so the
-                // current answers stay readable while Tab walks the list.
-                <Box paddingLeft={2}>
-                  <Text color={answer ? t.color.ok : t.color.muted} italic={!answer}>
-                    {answer || '(skipped)'}
-                  </Text>
-                </Box>
-              ) : null}
-
-              {isActive ? (
-                typing || activeChoices.length === 0 ? (
-                  <Box paddingLeft={2}>
-                    <Text color={t.color.label}>{'> '}</Text>
-                    <TextInput
-                      color={t.color.text}
-                      columns={Math.max(20, cols - 8)}
-                      onChange={setCustom}
-                      onSubmit={lockActive}
-                      value={custom}
-                    />
-                  </Box>
-                ) : (
-                  <Box flexDirection="column" paddingLeft={2}>
-                    {[...activeChoices, 'Other (type your answer)'].map((c, ci) => (
-                      <Text key={ci}>
-                        <Text color={t.color.muted} {...chipRowProps(t, sel === ci)}>
-                          {sel === ci ? '▸ ' : '  '}
-                          {ci + 1}. {c}
-                        </Text>
-                      </Text>
-                    ))}
-                  </Box>
-                )
-              ) : null}
-            </Box>
-          )
-        })}
-
-        <Text color={t.color.muted}>
-          {answeredCount}/{batch.length} answered · {hint}
-        </Text>
-      </Box>
-    )
-  }
-
-  if (typing || !choices.length) {
-    return (
-      <Box flexDirection="column">
-        {heading}
-
-        <Box>
-          <Text color={t.color.label}>{'> '}</Text>
-          <TextInput
-            color={t.color.text}
-            columns={Math.max(20, cols - 6)}
-            onChange={setCustom}
-            onSubmit={onAnswer}
-            value={custom}
-          />
-        </Box>
-
-        <Text color={t.color.muted}>
-          Enter send · Esc {choices.length ? 'back' : 'cancel'} ·{' '}
-          {isMac ? 'Cmd+C copy · Cmd+V paste · Ctrl+C cancel' : 'Ctrl+C cancel'}
-        </Text>
-      </Box>
-    )
-  }
+  const hint = typing
+    ? T.prompt.clarify.typingHint(enterAction)
+    : multi
+      ? `${T.prompt.clarify.toggle} · ${T.prompt.clarify.hint(enterAction)}`
+      : T.prompt.clarify.hint(enterAction)
 
   return (
     <Box flexDirection="column">
-      {heading}
-
-      {[...choices, 'Other (type your answer)'].map((c, i) => (
-        <Text key={i}>
-          <Text color={t.color.muted} {...chipRowProps(t, sel === i)}>
-            {sel === i ? '▸ ' : '  '}
-            {i + 1}. {c}
-          </Text>
+      <Text bold>
+        <Text color={t.color.accent}>ask</Text>
+        <Text color={t.color.text}>
+          {' '}
+          {questions.length === 1
+            ? T.session.main.clarifyQuestionsOne('1')
+            : T.session.main.clarifyQuestionsOther(String(questions.length))}
         </Text>
-      ))}
+      </Text>
 
-      <Text color={t.color.muted}>↑/↓ select · Enter confirm · 1-{choices.length} quick pick · Esc/Ctrl+C cancel</Text>
+      {questions.map((q, i) => {
+        const answer = answers[q.qid]
+        const isActive = i === active
+        const marker = answer !== undefined ? '✓' : isActive ? '▸' : '·'
+
+        return (
+          <Box flexDirection="column" key={q.qid}>
+            <Text>
+              <Text bold={isActive} color={isActive ? t.color.text : t.color.muted}>
+                {marker} {q.question}
+              </Text>
+            </Text>
+
+            {answer !== undefined ? (
+              // The locked answer on its own line, in the ok color, so the
+              // current answers stay readable while Tab walks the list.
+              <Box paddingLeft={2}>
+                <Text color={answer ? t.color.ok : t.color.muted} italic={!answer}>
+                  {answer ? clarifyAnswerText(answer, q.multiSelect) : T.prompt.clarify.skipped}
+                </Text>
+              </Box>
+            ) : null}
+
+            {isActive ? (
+              typing || activeChoices.length === 0 ? (
+                <Box paddingLeft={2}>
+                  <Text color={t.color.label}>{'> '}</Text>
+                  <TextInput
+                    color={t.color.text}
+                    columns={Math.max(20, cols - 8)}
+                    onChange={setCustom}
+                    onSubmit={value => (multi ? lockPicked([value]) : lockActive(value))}
+                    value={custom}
+                  />
+                </Box>
+              ) : (
+                <Box flexDirection="column" paddingLeft={2}>
+                  {[...activeChoices, T.prompt.clarify.other].map((c, ci) => (
+                    <Text key={ci}>
+                      <Text color={t.color.muted} {...chipRowProps(t, sel === ci)}>
+                        {sel === ci ? '▸ ' : '  '}
+                        {multi && ci < activeChoices.length ? (picked.includes(c) ? '[x] ' : '[ ] ') : ''}
+                        {ci + 1}. {c}
+                      </Text>
+                    </Text>
+                  ))}
+                </Box>
+              )
+            ) : null}
+          </Box>
+        )
+      })}
+
+      <Text color={t.color.muted}>
+        {answeredCount}/{questions.length} answered · {hint}
+      </Text>
     </Box>
   )
 }
 
 export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProps) {
+  const T = useT()
   const [sel, setSel] = useState(0)
 
   useInput((ch, key) => {
@@ -444,8 +683,8 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
   const accent = req.danger ? t.color.error : t.color.warn
 
   const rows = [
-    { color: t.color.text, label: req.cancelLabel ?? 'No' },
-    { color: req.danger ? t.color.error : t.color.text, label: req.confirmLabel ?? 'Yes' }
+    { color: t.color.text, label: req.cancelLabel ?? T.prompt.confirm.cancel },
+    { color: req.danger ? t.color.error : t.color.text, label: req.confirmLabel ?? T.prompt.confirm.confirm }
   ]
 
   return (
@@ -471,24 +710,24 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
         </Text>
       ))}
 
-      <Text color={t.color.muted}>↑/↓ select · Enter confirm · Y/N quick · Esc cancel</Text>
+      <Text color={t.color.muted}>{T.prompt.confirm.hint}</Text>
     </Box>
   )
 }
 
 interface ApprovalPromptProps {
   cols?: number
-  onChoice: (s: string) => void
+  /** `include`: the kept jobs (1-based) when a batched schedule card is allowed. */
+  onChoice: (s: string, include?: number[]) => void
+  onTell: (instruction: string) => void
   req: ApprovalReq
   t: Theme
 }
 
 interface ClarifyPromptProps {
   cols?: number
-  onAnswer: (s: string) => void
   onCancel: () => void
-  /** Batch mode: lock one question's answer (clarify.respond + question_id). */
-  onQuestionAnswer?: (qid: string, s: string) => void
+  onQuestionAnswer: (qid: string, s: string) => void
   req: ClarifyReq
   t: Theme
 }

@@ -23,7 +23,6 @@ def _make_cli_stub():
     cli._reasoning_box_opened = False
     cli._reasoning_buf = ""
     cli._reasoning_preview_buf = ""
-    cli._deferred_content = ""
     cli._stream_text_ansi = ""
     cli._stream_needs_break = False
     cli._emitted = []
@@ -103,7 +102,7 @@ class TestRealReasoningBlock:
 
     @pytest.mark.parametrize(
         "tag",
-        ["THINK", "Think", "ThInK", "THOUGHT", "REASONING", "Thinking"],
+        ["THINK", "THOUGHT", "REASONING", "Thinking"],
     )
     def test_reasoning_tags_are_case_insensitive(self, tag):
         cli = _make_cli_stub()

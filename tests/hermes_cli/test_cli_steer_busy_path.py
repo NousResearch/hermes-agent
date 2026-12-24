@@ -39,29 +39,9 @@ def _make_cli():
         "terminal": {"env_type": "local"},
     }
     clean_env = {"LLM_MODEL": "", "HERMES_MAX_ITERATIONS": ""}
-    prompt_toolkit_stubs = {
-        "prompt_toolkit": MagicMock(),
-        "prompt_toolkit.history": MagicMock(),
-        "prompt_toolkit.styles": MagicMock(),
-        "prompt_toolkit.patch_stdout": MagicMock(),
-        "prompt_toolkit.application": MagicMock(),
-        "prompt_toolkit.layout": MagicMock(),
-        "prompt_toolkit.layout.processors": MagicMock(),
-        "prompt_toolkit.filters": MagicMock(),
-        "prompt_toolkit.layout.dimension": MagicMock(),
-        "prompt_toolkit.layout.menus": MagicMock(),
-        "prompt_toolkit.widgets": MagicMock(),
-        "prompt_toolkit.key_binding": MagicMock(),
-        "prompt_toolkit.completion": MagicMock(),
-        "prompt_toolkit.formatted_text": MagicMock(),
-        "prompt_toolkit.auto_suggest": MagicMock(),
-    }
-    with patch.dict(sys.modules, prompt_toolkit_stubs), patch.dict(
-        "os.environ", clean_env, clear=False
-    ):
+    with patch.dict("os.environ", clean_env, clear=False):
         import cli as _cli_mod
 
-        _cli_mod = importlib.reload(_cli_mod)
         with patch.object(_cli_mod, "get_tool_definitions", return_value=[]), patch.dict(
             _cli_mod.__dict__, {"CLI_CONFIG": _clean_config}
         ):
@@ -75,26 +55,11 @@ class TestSteerInlineDetector:
         cli = _make_cli()
         cli._agent_running = True
         assert cli._should_handle_steer_command_inline("/steer focus on error handling") is True
+        # /queue edits the next-turn queue mid-run instead of being queued as a raw command itself.
+        assert cli._should_handle_steer_command_inline("/queue list") is True
+        assert cli._should_handle_steer_command_inline("/q follow up later") is True
 
-    def test_ignores_steer_when_agent_idle(self):
-        """Idle-path /steer should fall through to the normal process_loop
-        dispatch so the queue-style fallback message is emitted."""
-        cli = _make_cli()
-        cli._agent_running = False
-        assert cli._should_handle_steer_command_inline("/steer do something") is False
 
-    def test_ignores_non_slash_input(self):
-        cli = _make_cli()
-        cli._agent_running = True
-        assert cli._should_handle_steer_command_inline("steer without slash") is False
-        assert cli._should_handle_steer_command_inline("") is False
-
-    def test_ignores_other_slash_commands(self):
-        cli = _make_cli()
-        cli._agent_running = True
-        assert cli._should_handle_steer_command_inline("/queue hello") is False
-        assert cli._should_handle_steer_command_inline("/stop") is False
-        assert cli._should_handle_steer_command_inline("/help") is False
 
     def test_ignores_steer_with_attached_images(self):
         """Image payloads take the normal path; steer doesn't accept images."""

@@ -59,7 +59,11 @@ SID = "op-rpc-session"
 
 @pytest.fixture
 def owned(monkeypatch):
-    live.reset_for_tests()
+    live._open.clear()
+    # A connect from the panel creates the guest identity first; in an empty test home that is a
+    # real mint on the live Portal (up to 5s), which outlived the 2s reply wait on a slow Portal.
+    monkeypatch.setattr("tools.connectors.ensure_guest_identity", lambda: None)
+    monkeypatch.setattr("tools.connectors.managed.ensure_guest_identity", lambda: None)
     with ExitStack() as stack:
         owner, stranger = PipeClient(stack), PipeClient(stack)
         session = dict(transport=owner.transport, agent=None, session_key=SID, history=[],
@@ -67,12 +71,22 @@ def owned(monkeypatch):
                        source="desktop")
         monkeypatch.setitem(server._sessions, SID, session)
         yield owner, stranger, session
-    live.reset_for_tests()
+    live._open.clear()
 
 
 def _rpc(client, method, **params):
-    return server.dispatch({"jsonrpc": "2.0", "id": 7, "method": method, "params": {"session_id": SID, **params}},
-                           client.transport)
+    before = len(client.frames)
+    response = server.dispatch({"jsonrpc": "2.0", "id": 7, "method": method,
+                                "params": {"owner": {"type": "session", "session_id": SID}, **params}}, client.transport)
+    if response is not None:
+        return response
+    deadline = time.time() + 2
+    while time.time() < deadline:
+        replies = [frame for frame in list(client.frames)[before:] if frame.get("id") == 7]
+        if replies:
+            return replies[-1]
+        time.sleep(0.01)
+    raise AssertionError("no reply")
 
 
 def _connect_rpc(client, **params):
@@ -181,6 +195,9 @@ def test_panel_connect_reissues_only_a_dead_link(owned, monkeypatch):
     mints = []
 
     class Client:
+        def __init__(self, **_):
+            pass
+
         def connections(self, names, *, reinitiate=False, **_):
             mints.append((tuple(names), reinitiate))
             return {"results": [{"connector": n, "status": "initiated", "connect_url": f"https://l/{n}/2"} for n in names]}
@@ -188,7 +205,7 @@ def test_panel_connect_reissues_only_a_dead_link(owned, monkeypatch):
     monkeypatch.setattr("tools.connectors.gateway.client.ConnectorClient", Client)
     # The real dispatcher: availability gate passes, then the open operation routes to _reissue.
     monkeypatch.setattr("tools.connectors.connectors_available", lambda: True)
-    monkeypatch.setattr("model_tools._select_tool_names", lambda *a, **k: {"manage_connections"})
+    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda platform=None: ["connections"])
 
     refused = _connect_rpc(owner, connectors=["gmail"])
     assert refused["error"]["code"] == 4002 and mints == []
@@ -211,12 +228,15 @@ def test_a_failed_reissue_leaves_the_row_failed_with_no_link(owned, monkeypatch,
     operation.transition("notion", dead, actor, detail="vendor: nope")
 
     class Client:
+        def __init__(self, **_):
+            pass
+
         def connections(self, names, *, reinitiate=False, **_):
             return {"results": [{"connector": n, "status": "failed", "status_reason": "vendor: still no"} for n in names]}
 
     monkeypatch.setattr("tools.connectors.gateway.client.ConnectorClient", Client)
     monkeypatch.setattr("tools.connectors.connectors_available", lambda: True)
-    monkeypatch.setattr("model_tools._select_tool_names", lambda *a, **k: {"manage_connections"})
+    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda platform=None: ["connections"])
 
     before = len(owner.frames)
     _rpc(owner, "connectors.connect", connectors=["notion"])

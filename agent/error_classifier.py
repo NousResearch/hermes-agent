@@ -20,8 +20,7 @@ from agent.compaction.policy import MESSAGE_COUNT_LIMIT
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
-    _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
-    unwrap_error_list,
+    _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope, unwrap_error_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -357,8 +356,8 @@ _400_AUTH_ERROR_INFO_REASONS = frozenset({"API_KEY_INVALID"})
 
 def _error_info_reasons(c: _Ctx) -> set[str]:
     """``reason`` of every ``google.rpc.ErrorInfo``-shaped entry in ``error.details``, plus the one a native
-    client already parsed onto the exception (``error.details["reason"]``): a body that arrived as a JSON
-    list never reaches ``c.body``, so that parsed reason is the only copy."""
+    client already parsed onto the exception (``error.details["reason"]``): when that client left no readable
+    body, the parsed reason is the only copy."""
     details = _error_obj(c.body).get("details")
     reasons = {str(d.get("reason")) for d in details if isinstance(d, dict)} if isinstance(details, list) else set()
     parsed = getattr(c.error, "details", None)

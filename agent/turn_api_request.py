@@ -159,7 +159,7 @@ def build_request_payload(
     # A model that rejected image content gets text only; history keeps the images.
     strip_images_for_rejecting_model(agent, api_messages)
     observe_request_tools(agent, tools_for_api)
-    one_shot_cap = getattr(agent, "_ephemeral_max_output_tokens", None) is not None  # the build consumes it
+    one_shot_cap = agent._ephemeral_max_output_tokens is not None  # the build consumes it
     api_kwargs = build_planned_kwargs(agent, api_messages, tools_for_api)
     if agent.api_mode == "codex_responses":
         from agent.codex_responses_adapter import drops_replay_item_ids

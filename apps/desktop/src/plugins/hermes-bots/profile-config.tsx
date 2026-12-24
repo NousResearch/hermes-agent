@@ -24,6 +24,7 @@ import { $lastRoster, ROSTER_KEY } from './data'
 import { CapabilitiesFrame, labeled } from './dialog-parts'
 import { botsText, useBots } from './i18n'
 import { ModelPicker } from './model-picker'
+import { ReasoningEffortField } from './reasoning-effort-field'
 import { botBackendProfileScope, requestForBot, resolveBotConnectionRoute } from './routing'
 import { ensureMessagingProtocol } from './soul'
 import type { RosterRow } from './types'
@@ -92,6 +93,8 @@ export function CheckList({ items, onToggle, columns = 2 }: CheckListProps) {
 export interface ProfileDescribeResponse {
   mcp_servers?: CapabilityEntry[]
   model?: { default?: string; provider?: string }
+  /** '' = unset (default level), 'none' = thinking off. Absent on older gateways. */
+  reasoning_effort?: string
   skills?: CapabilityEntry[]
   soul?: string
   toolsets?: CapabilityEntry[]
@@ -101,6 +104,7 @@ export interface ProfileDescribeResponse {
 interface AdvancedConfigState {
   dirtyMcp: boolean
   dirtyModel: boolean
+  dirtyReasoning: boolean
   dirtySkills: boolean
   dirtySoul: boolean
   dirtyToolsets: boolean
@@ -108,6 +112,8 @@ interface AdvancedConfigState {
   mcp: CapabilityEntry[]
   model: string
   provider: string
+  /** null = the gateway predates per-profile reasoning, so the field stays hidden. */
+  reasoningEffort: null | string
   skills: CapabilityEntry[]
   soul: string
   toolsets: CapabilityEntry[]
@@ -116,6 +122,43 @@ interface AdvancedProfileConfigProps {
   bot: RosterRow
   setState: (update: (prev: AdvancedConfigState) => AdvancedConfigState) => void
   state: AdvancedConfigState
+}
+
+/** The bot's model pin and the reasoning level its sessions start at. */
+function ModelSection({ bot, state, setState }: AdvancedProfileConfigProps) {
+  return (
+    <div className="grid gap-2.5">
+      <ModelPicker
+        bot={bot}
+        onChange={patch =>
+          setState(prev => ({
+            ...prev,
+            dirtyModel: true,
+            ...patch
+          }))
+        }
+        value={{
+          provider: state.provider,
+          model: state.model
+        }}
+      />
+      {state.reasoningEffort === null ? null : (
+        <ReasoningEffortField
+          bot={bot}
+          model={state.model}
+          onChange={reasoningEffort =>
+            setState(prev => ({
+              ...prev,
+              dirtyReasoning: true,
+              reasoningEffort
+            }))
+          }
+          provider={state.provider}
+          value={state.reasoningEffort}
+        />
+      )}
+    </div>
+  )
 }
 
 export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileConfigProps) {
@@ -148,6 +191,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           ...prev,
           provider: res.model?.provider || '',
           model: res.model?.default || '',
+          reasoningEffort: typeof res.reasoning_effort === 'string' ? res.reasoning_effort : null,
           soul: res.soul || '',
           skills: res.skills || [],
           toolsets: res.toolsets || [],
@@ -233,20 +277,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
   if (CapabilitiesView && (!botRoute || capabilitiesViewRoutesConnections)) {
     return (
       <div className="grid gap-4">
-        <ModelPicker
-          bot={bot}
-          onChange={patch =>
-            setState(prev => ({
-              ...prev,
-              dirtyModel: true,
-              ...patch
-            }))
-          }
-          value={{
-            provider: state.provider,
-            model: state.model
-          }}
-        />
+        <ModelSection bot={bot} setState={setState} state={state} />
         {labeled(
           b.editor.liveCapabilities,
           <CapabilitiesFrame>
@@ -282,20 +313,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
   if (bot?.sourceScoped && botRoute?.mode === 'remote' && !capabilitiesViewRoutesConnections) {
     return (
       <div className="grid gap-4">
-        <ModelPicker
-          bot={bot}
-          onChange={patch =>
-            setState(prev => ({
-              ...prev,
-              dirtyModel: true,
-              ...patch
-            }))
-          }
-          value={{
-            provider: state.provider,
-            model: state.model
-          }}
-        />
+        <ModelSection bot={bot} setState={setState} state={state} />
         <div className="rounded-md border border-(--ui-stroke-secondary) px-3 py-2 text-xs text-(--ui-text-tertiary)">
           {b.editor.remoteCapabilitiesHint}
         </div>
@@ -319,20 +337,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
 
   return (
     <div className="grid gap-4">
-      <ModelPicker
-        bot={bot}
-        onChange={patch =>
-          setState(prev => ({
-            ...prev,
-            dirtyModel: true,
-            ...patch
-          }))
-        }
-        value={{
-          provider: state.provider,
-          model: state.model
-        }}
-      />
+      <ModelSection bot={bot} setState={setState} state={state} />
       {labeled(
         b.editor.skillsEnabled(enabledSkills, state.skills.length),
         <div className="grid gap-1.5 rounded-md border border-(--ui-stroke-secondary) p-2">
@@ -449,11 +454,13 @@ export function emptyAdvancedState(): AdvancedConfigState {
     loaded: false,
     provider: '',
     model: '',
+    reasoningEffort: null,
     soul: '',
     skills: [],
     toolsets: [],
     mcp: [],
     dirtyModel: false,
+    dirtyReasoning: false,
     dirtySoul: false,
     dirtySkills: false,
     dirtyToolsets: false,
@@ -472,6 +479,7 @@ export type ProfileConfigurePayload = {
   model?: string
   name: string
   provider?: string
+  reasoning_effort?: string
   soul?: string
 }
 /** What `profiles.configure` answers: per-section success, plus the #95293
@@ -480,6 +488,32 @@ interface ProfileConfigureResult {
   applied?: Record<string, boolean>
   confirm_message?: string
   confirm_required?: boolean
+}
+
+/** The dirty reasoning / skills / toolsets / MCP sections, as `profiles.configure` keys. */
+function stagedSettingsSections(state: AdvancedConfigState): Partial<ProfileConfigurePayload> {
+  const sections: Partial<ProfileConfigurePayload> = {}
+
+  if (state.dirtyReasoning && state.reasoningEffort !== null) {
+    sections.reasoning_effort = state.reasoningEffort
+  }
+
+  if (state.dirtySkills) {
+    sections.disabled_skills = state.skills.filter(s => !s.enabled).map(s => s.name)
+  }
+
+  if (state.dirtyToolsets) {
+    const all = state.toolsets.length
+    const enabled = state.toolsets.filter(t => t.enabled)
+    // All enabled (or none) = clear the pin; otherwise pin the checked set.
+    sections.enabled_toolsets = enabled.length === all || enabled.length === 0 ? [] : enabled.map(t => t.name)
+  }
+
+  if (state.dirtyMcp) {
+    sections.enabled_mcp_servers = (state.mcp || []).filter(m => m.enabled).map(m => m.name)
+  }
+
+  return sections
 }
 
 /** Persist only the dirty sections of the advanced editor. */
@@ -516,20 +550,7 @@ export async function applyAdvancedConfig(bot: RosterRow, state: AdvancedConfigS
     }
   }
 
-  if (state.dirtySkills) {
-    payload.disabled_skills = state.skills.filter(s => !s.enabled).map(s => s.name)
-  }
-
-  if (state.dirtyToolsets) {
-    const all = state.toolsets.length
-    const enabled = state.toolsets.filter(t => t.enabled)
-    // All enabled (or none) = clear the pin; otherwise pin the checked set.
-    payload.enabled_toolsets = enabled.length === all || enabled.length === 0 ? [] : enabled.map(t => t.name)
-  }
-
-  if (state.dirtyMcp) {
-    payload.enabled_mcp_servers = (state.mcp || []).filter(m => m.enabled).map(m => m.name)
-  }
+  Object.assign(payload, stagedSettingsSections(state))
 
   if (Object.keys(payload).length === 1) {
     return {

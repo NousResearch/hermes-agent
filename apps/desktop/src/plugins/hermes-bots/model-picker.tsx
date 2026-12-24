@@ -23,6 +23,7 @@ import { useState } from 'react'
 
 import { labeled } from './dialog-parts'
 import { useBots } from './i18n'
+import type { ModelReasoningCaps } from './reasoning-effort-field'
 import { botRouteKey, requestForBot, resolveBotConnectionRoute } from './routing'
 import { ID } from './shared'
 import type { RosterRow } from './types'
@@ -65,15 +66,16 @@ function boundedModelOptionsFetch<T>(fetch: Promise<T>, settleMs = MODEL_OPTIONS
  *  `models` are bare slugs on current gateways and objects on older ones. */
 interface ModelProviderOption {
   aliases?: null | string[]
+  capabilities?: Record<string, ModelReasoningCaps>
   models?: Array<string | { id?: string; name?: string }>
   name?: string
   slug: string
 }
-interface ModelOptionsResult {
+export interface ModelOptionsResult {
   providers?: ModelProviderOption[]
 }
 
-function useModelOptions(bot: null | RosterRow = null) {
+export function useModelOptions(bot: null | RosterRow = null) {
   // Hook body runs during render: an orphaned row must paint the picker
   // disabled/erroring, not throw into the pane's error boundary.
   const resolved = bot ? resolveBotConnectionRoute(bot) : null

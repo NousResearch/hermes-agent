@@ -59,13 +59,12 @@ async def _heartbeat(connection, ref, params, action):
     from gateway.platforms.base import MessageEvent
     from gateway.run import _profile_runtime_scope
     from gateway.session_busy_controls import authorize
-    from gateway.session_local import authorize_local_source
+    from gateway.session_local import refuse_unless_local_command
     from hermes_cli.loops import heartbeat_control_output
     authority = connection.authority
     authorize(connection, ref, params, 'session:control')
     live = authority.sessions[ref.session_id]
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    refuse_unless_local_command(authority.runner, live.source, command=action)
     authority._require_admission_open()
     runner = authority.runner
     word = _HEARTBEAT_ACTIONS[action]
@@ -89,12 +88,11 @@ async def _goal_mutation(connection, ref, params, action, args):
     from gateway.platforms.base import MessageEvent
     from gateway.run import _profile_runtime_scope
     from gateway.session_busy_controls import authorize
-    from gateway.session_local import authorize_local_source
+    from gateway.session_local import refuse_unless_local_command
     authority = connection.authority
     authorize(connection, ref, params, 'session:control')
     live = authority.sessions[ref.session_id]
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    refuse_unless_local_command(authority.runner, live.source, command=action)
     authority._require_admission_open()
     with _profile_runtime_scope(Path(authority.profile_id)):
         mgr, _entry = await authority.runner._get_goal_manager_for_event(

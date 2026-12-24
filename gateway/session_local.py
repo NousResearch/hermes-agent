@@ -172,6 +172,26 @@ def authorize_local_source(runner, source):
     return adapter.authorize_source(source)
 
 
+def refuse_unless_local_command(runner, source, *, read=False, command=''):
+    """Admit a local session, a reviewed read on a nonlocal route, or raise.
+
+    ``authorize_local_source`` answers True for this runtime's local sessions, False for a
+    LOCAL source naming a profile this runtime does not serve, and None for messaging and
+    other nonlocal routes. A viewer already authorized for the session may run a reviewed
+    read on a nonlocal route; writes stay in the chat that owns it.
+    """
+    verdict = authorize_local_source(runner, source)
+    if verdict is True or (verdict is None and read):
+        return
+    if verdict is False:
+        raise AuthorityRefusal('permission_denied')
+    platform = getattr(getattr(source, 'platform', None), 'value', None) or 'messaging'
+    label = f'/{command}' if command else 'This command'
+    raise AuthorityRefusal(
+        'unsupported_command', field='session_source',
+        detail=f'{label} runs in the {platform} chat that owns this session, not from this viewer')
+
+
 def _bypass_policy(params, *, private_secrets, client_local=False):
     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
     launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot

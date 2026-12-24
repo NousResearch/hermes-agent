@@ -55,10 +55,7 @@ const pinIntentKey = (
     installIdOf
   )
 
-const pinScopeForRow = (
-  row: { connection_id?: null | string; profile?: null | string },
-  requestConnection: string | undefined
-): ProfileScope => {
+const pinScopeForRow = (row: { connection_id?: null | string; profile?: null | string }): ProfileScope => {
   const profile = row.profile || 'default'
   const connectionId = String(row.connection_id ?? '').trim()
 
@@ -69,11 +66,13 @@ const pinScopeForRow = (
 
   // An untagged row is the window's PRIMARY row. Freeze the route the list
   // resolved it under before the write leaves: with `pinnedRoute` the shared
-  // owner resolver can never substitute a same-ID remote tile's route, which
-  // used to unpin the other machine's twin (HADESK-1258). `null` keeps the v1
-  // route (this machine or its per-profile remote override) exactly as the
-  // unpinned list fetched it; a local-mode request names `local` explicitly.
-  return { connectionId: requestConnection ?? null, pinnedRoute: true, profile }
+  // owner resolver can neither substitute a same-ID remote tile's route nor
+  // follow the ambient scope. A null route keeps the v1 target (this machine
+  // or its per-profile remote override) exactly as the unpinned list fetched
+  // it, which matters because an explicit `local` bypasses Electron's legacy
+  // per-profile remote override, and a remote registry tag would misroute the
+  // row to a machine that never had it (HADESK-1258).
+  return { connectionId: null, pinnedRoute: true, profile }
 }
 
 /** Keep acknowledged pins visible while older list requests finish. `installIdOf` folds two
@@ -88,6 +87,17 @@ export function useSimplifiedPinWrites(
     (intent: { id: string; profile: string; connectionId: string | null }) => pinIntentKey(intent, installIdOf),
     [installIdOf]
   )
+  /** Everything held for this chat under either of its identities. `installIdOf` resolves only
+   *  after the fleet roster loads, so a search-only pin kept as `connection:<conn>` must still be
+   *  found (and migrated) once the same machine folds to `install:<installId>`. Leaving the stale
+   *  key behind duplicated the write and let the old entry resurrect a pin the user had removed. */
+  const heldKeys = useCallback(
+    (entries: ReadonlyMap<string, CachedPin>, key: string) =>
+      [...entries]
+        .filter(([storedKey, entry]) => storedKey === key || rowKey(entry.row) === key)
+        .map(([storedKey]) => storedKey),
+    [rowKey]
+  )
   const retained = useStore($simplifiedPinnedRows)
   const removed = useStore($removedSessionIds)
   const sessions = useStore($sessions)
@@ -100,25 +110,39 @@ export function useSimplifiedPinWrites(
   const inflight = useRef(new Set<string>())
   const superseded = useRef(new Set<string>())
   // Newer intent for a chat wins: an in-flight write to it is superseded, and its held row and optimistic value go.
-  const supersede = useCallback((key: string) => {
-    if (inflight.current.has(key)) {
-      superseded.current.add(key)
-    }
-
-    const retained = new Map($simplifiedPinnedRows.get())
-    retained.delete(key)
-    $simplifiedPinnedRows.set(retained)
-    setWrites(current => {
-      if (!current.has(key)) {
-        return current
+  const supersede = useCallback(
+    (key: string) => {
+      if (inflight.current.has(key)) {
+        superseded.current.add(key)
       }
 
-      const next = new Map(current)
-      next.delete(key)
+      const retained = new Map($simplifiedPinnedRows.get())
+      const staleRetained = heldKeys(retained, key)
 
-      return next
-    })
-  }, [])
+      if (staleRetained.length) {
+        for (const staleKey of staleRetained) {
+          retained.delete(staleKey)
+        }
+        $simplifiedPinnedRows.set(retained)
+      }
+
+      setWrites(current => {
+        const staleKeys = heldKeys(current, key)
+
+        if (!staleKeys.length) {
+          return current
+        }
+
+        const next = new Map(current)
+        for (const staleKey of staleKeys) {
+          next.delete(staleKey)
+        }
+
+        return next
+      })
+    },
+    [heldKeys]
+  )
   useEffect(
     () =>
       $sessionPinWriteIntent.listen(intent => {
@@ -131,19 +155,33 @@ export function useSimplifiedPinWrites(
 
   useEffect(() => {
     const next = new Map(retained)
+    const dead = new Set<string>()
 
     for (const row of [...sessions, ...cron, ...messaging]) {
+      if (row.pinned !== false && !row.hidden && !row.archived) {
+        continue
+      }
+
       const key = rowKey(row)
 
-      if (!writes.has(key) && (row.pinned === false || row.hidden || row.archived)) {
-        next.delete(key)
+      // A write still holds this chat under either identity; the guard owns it until it settles.
+      if (heldKeys(writes, key).length) {
+        continue
       }
+
+      for (const staleKey of heldKeys(next, key)) {
+        dead.add(staleKey)
+      }
+    }
+
+    for (const deadKey of dead) {
+      next.delete(deadKey)
     }
 
     if (next.size !== retained.size) {
       $simplifiedPinnedRows.set(next)
     }
-  }, [sessions, cron, messaging, writes, retained, rowKey])
+  }, [sessions, cron, messaging, writes, retained, rowKey, heldKeys])
 
   const rows = useMemo(
     () =>
@@ -196,8 +234,11 @@ export function useSimplifiedPinWrites(
 
   async function setPinned(row: SessionInfo, value: boolean) {
     const key = rowKey(row)
+    const previousKeys = heldKeys(writes, key)
 
-    if (inflight.current.has(key)) {
+    // The same chat may still be held under its pre-roster identity (`connection:<conn>`); treat it
+    // as the same in-flight write instead of duplicating the PATCH under the folded key.
+    if (inflight.current.has(key) || previousKeys.some(staleKey => inflight.current.has(staleKey))) {
       return
     }
 
@@ -211,20 +252,23 @@ export function useSimplifiedPinWrites(
     const edits = capturePinEdits(row)
 
     const record = captureIaRecorder()
-    const previous = writes.get(key)
+    const previous = previousKeys
+      .map(staleKey => writes.get(staleKey))
+      .find((write): write is PinWrite => write !== undefined)
     const capturedRow = row
     const removal = captureSessionTombstoneGenerations()
     superseded.current.delete(key)
     inflight.current.add(key)
-    setWrites(current => new Map(current).set(key, { row: capturedRow, removal, value, expiresAt: null }))
+    setWrites(current => {
+      const next = new Map(current)
+      for (const staleKey of heldKeys(next, key)) {
+        next.delete(staleKey)
+      }
+      return next.set(key, { row: capturedRow, removal, value, expiresAt: null })
+    })
 
     try {
-      await mutateSessionHttp(
-        row.id,
-        'PATCH',
-        { pinned: value },
-        pinScopeForRow(row, requestConnection)
-      )
+      await mutateSessionHttp(row.id, 'PATCH', { pinned: value }, pinScopeForRow(row))
       record(value ? 'ia.pin.pinned' : 'ia.pin.unpinned')
     } catch (error) {
       record('ia.pin.failed')
@@ -234,11 +278,12 @@ export function useSimplifiedPinWrites(
         }
 
         const next = new Map(current)
+        for (const staleKey of heldKeys(next, key)) {
+          next.delete(staleKey)
+        }
 
         if (previous && (previous.expiresAt === null || previous.expiresAt > Date.now())) {
           next.set(key, previous)
-        } else {
-          next.delete(key)
         }
 
         return next
@@ -258,27 +303,43 @@ export function useSimplifiedPinWrites(
     if (!superseded.current.has(key)) {
       const retained = new Map($simplifiedPinnedRows.get())
 
+      // A copy kept under the pre-roster identity must not outlive this settle: it would resurrect
+      // the old value once the 10 s guard lapses.
+      for (const staleKey of heldKeys(retained, key)) {
+        retained.delete(staleKey)
+      }
+
       if (value) {
         retained.set(key, { row: { ...capturedRow, pinned: true }, removal })
-      } else {
-        retained.delete(key)
       }
 
       // The local pin set follows, or a stale id there re-pins an older chat when it next loads.
       settleRemotePinWrite(capturedRow, value, edits, installIdOf)
 
       $simplifiedPinnedRows.set(retained)
-      setWrites(current =>
-        new Map(current).set(key, { row: capturedRow, removal, value, expiresAt: Date.now() + 10_000 })
-      )
+      setWrites(current => {
+        const next = new Map(current)
+        for (const staleKey of heldKeys(next, key)) {
+          next.delete(staleKey)
+        }
+        return next.set(key, { row: capturedRow, removal, value, expiresAt: Date.now() + 10_000 })
+      })
     }
 
     await refresh()
   }
 
   // Stable identities: the sidebar's derived pin list memo keys on these instead of missing every render.
-  const value = useCallback((row: SessionInfo) => writes.get(rowKey(row))?.value, [rowKey, writes])
-  const pending = useCallback((row: SessionInfo) => writes.get(rowKey(row))?.expiresAt === null, [rowKey, writes])
+  // Looking through the fold keeps a guard written before the roster resolved visible after it does.
+  const write = useCallback(
+    (row: SessionInfo) =>
+      heldKeys(writes, rowKey(row))
+        .map(storedKey => writes.get(storedKey))
+        .find((entry): entry is PinWrite => entry !== undefined),
+    [heldKeys, rowKey, writes]
+  )
+  const value = useCallback((row: SessionInfo) => write(row)?.value, [write])
+  const pending = useCallback((row: SessionInfo) => write(row)?.expiresAt === null, [write])
 
   return { rows, setPinned, value, pending }
 }

@@ -336,6 +336,31 @@ function ownedByPinScope(row: SessionInfo, portalOwner?: string): boolean {
   return rowConnectionId(row, portalOwner) === ambientConnectionOwner()
 }
 
+/**
+ * `ownedByPinScope`, but two routes to one gateway count as one machine. A sidebar write can travel
+ * over an `ssh` (or other secondary) connection while the pin set follows the local primary; when
+ * the roster folds both to the same `installId`, that write is still this window's pin and must
+ * settle `$pinnedSessionIds` (and its guard) or a pre-PATCH list page resurrects the old value.
+ * Unknown or distinct install ids stay false: only a positive shared identity widens the scope.
+ */
+function ownedByPinScopeForInstall(
+  row: SessionInfo,
+  installIdOf?: (connectionId: string) => string | undefined,
+  portalOwner?: string
+): boolean {
+  if (ownedByPinScope(row, portalOwner)) {
+    return true
+  }
+
+  if (!installIdOf) {
+    return false
+  }
+
+  const installId = installIdOf(rowConnectionId(row, portalOwner))?.trim()
+
+  return Boolean(installId && installId === installIdOf(ambientConnectionOwner())?.trim())
+}
+
 function loadedSessionRows(): SessionInfo[] {
   return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get(), ...portalSessionRows()].filter(row =>
     ownedByPinScope(row)
@@ -1064,7 +1089,7 @@ export function settleRemotePinWrite(
   // PATCHed: leaving the stale `pinned: true` behind makes the chat return to
   // Pinned the moment the caller's 10 s guard expires. Paint strictly under the
   // row's own (connection, profile) and touch no bookkeeping.
-  if (!ownedByPinScope(row) || !ownedHere(pinId)) {
+  if (!ownedByPinScopeForInstall(row, installIdOf) || !ownedHere(pinId)) {
     applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row), installIdOf)
 
     return

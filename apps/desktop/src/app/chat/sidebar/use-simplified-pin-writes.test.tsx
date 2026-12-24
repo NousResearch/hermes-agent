@@ -2,7 +2,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import * as apiClient from '@/api/client'
-import { $apiRequestScope } from '@/api/client'
+import { $apiRequestScope, setApiRequestLocalMode } from '@/api/client'
 import * as sessionsApi from '@/api/sessions'
 import * as iaMetrics from '@/store/ia-metrics'
 import { $pinnedSessionIds } from '@/store/layout'
@@ -21,6 +21,7 @@ const row = makeSessionInfo({ id: 'chat', connection_id: 'gateway-a', profile: '
 afterEach(() => {
   cleanup()
   $apiRequestScope.set({ connectionId: null, profile: null })
+  setApiRequestLocalMode(false)
   $simplifiedPinnedRows.set(new Map())
   $portalProjectSessions.set({})
   $sessions.set([])
@@ -163,6 +164,76 @@ it('does not assign the foreground registry owner to a legacy untagged row', asy
     connectionId: null, pinnedRoute: true, profile: 'research'
   })
   expect(result.current.value({ ...legacy, connection_id: 'gateway-b' })).toBeUndefined()
+})
+
+it.each([
+  [
+    'local mode',
+    () => {
+      setApiRequestLocalMode(true)
+    }
+  ],
+  [
+    'a remote registry scope',
+    () => {
+      $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+    }
+  ]
+])('never pins an untagged row through the ambient scope (%s)', async (_label, arrange) => {
+  arrange()
+  const write = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  // No tag: the write must keep the primary route, not borrow `local` or the window's remote tag.
+  const bare = makeSessionInfo({ id: 'bare-local', profile: 'default' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+
+  await act(async () => {
+    await result.current.setPinned(bare, true)
+  })
+
+  expect(write).toHaveBeenCalledWith(
+    'bare-local',
+    'PATCH',
+    { pinned: true },
+    {
+      connectionId: null,
+      pinnedRoute: true,
+      profile: 'default'
+    }
+  )
+})
+
+it('drops a search pin kept under its pre-roster connection once installIdOf folds it', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  let folded = false
+  const installIdOf = (connectionId: string) =>
+    folded && (connectionId === 'ssh-box' || connectionId === 'local') ? 'gw-shared' : undefined
+  const hit = makeSessionInfo({ id: 'search-only', connection_id: 'ssh-box', profile: 'default', pinned: true })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn(), installIdOf))
+
+  // The fleet roster has not landed yet, so the guard is kept under `connection:ssh-box`.
+  await act(async () => {
+    await result.current.setPinned(hit, true)
+  })
+  expect([...$simplifiedPinnedRows.get().keys()]).toEqual(['["connection:ssh-box","default","search-only"]'])
+
+  // The roster lands: the same chat now folds onto its install id.
+  folded = true
+  expect(result.current.value(hit)).toBe(true)
+
+  await act(async () => {
+    await result.current.setPinned(hit, false)
+  })
+  expect($simplifiedPinnedRows.get().size).toBe(0)
+  expect(result.current.value(hit)).toBe(false)
+
+  // Expiring the guard must not resurrect the stale pre-roster entry.
+  await act(async () => {
+    vi.advanceTimersByTime(10_001)
+  })
+  expect($simplifiedPinnedRows.get().size).toBe(0)
+  expect(result.current.value(hit)).toBeUndefined()
+  expect(result.current.rows).toEqual([])
 })
 
 it('unpins an untagged primary row instead of its remote same-ID twin open in a tile', async () => {

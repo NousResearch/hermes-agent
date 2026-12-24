@@ -463,6 +463,39 @@ describe('watchSessionPins', () => {
     expect($pinnedSessionIds.get()).toEqual(['shared'])
   })
 
+  it('settles an ssh unpin as this window’s when the roster folds it to the local install', async () => {
+    const installIdOf = (connectionId: string) =>
+      connectionId === 'ssh' || connectionId === 'local' ? 'gw-shared' : undefined
+    $pinnedSessionIds.set(['shared'])
+    await flush()
+
+    // The sidebar PATCHed the chat over `ssh`, which reaches the same gateway the local pin set follows.
+    settleRemotePinWrite(row('shared', { connection_id: 'ssh', pinned: true }), false, undefined, installIdOf)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+
+    // A list page fetched before the PATCH still carries the pinned row; the guard must outrank it.
+    $sessions.set([row('shared', { pinned: true })])
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual([])
+    expect(patch).not.toHaveBeenCalled()
+  })
+
+  it('keeps a distinct install out of this window’s pin set', async () => {
+    const installIdOf = (connectionId: string) => (connectionId === 'other-gateway' ? 'gw-other' : 'gw-local')
+    $pinnedSessionIds.set(['shared'])
+    await flush()
+
+    settleRemotePinWrite(row('shared', { connection_id: 'other-gateway', pinned: true }), false, undefined, installIdOf)
+    await flush()
+
+    expect($pinnedSessionIds.get()).toEqual(['shared'])
+    expect($unconfirmedPinWrites.get().has('shared')).toBe(false)
+  })
+
   it('keeps the pin when the id resolves to a same-id chat in the active profile', async () => {
     $activeGatewayProfile.set('work')
     $sessions.set([row('twin', { profile: 'work', pinned: true }), row('twin', { profile: 'home', pinned: false })])

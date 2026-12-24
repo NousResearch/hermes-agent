@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- usage-window plans: /model picker hooks only (a multi-row hint, multiplier/Free row chips); the logic lives in hermes_cli/model_picker_usage.py
 """prompt_toolkit TUI construction, key-binding handlers, and overlay display fragments for the
 interactive CLI. Mixin bound onto ``HermesCLI`` via the MRO; cli.py-internal symbols are imported
 LAZILY inside each method (``from cli import ...``) — never at module load (import cycle)."""
@@ -16,7 +17,14 @@ import time
 
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
-from hermes_cli.commands_completion import SlashCommandAutoSuggest, SlashCommandCompleter
+from hermes_cli.cli_modal_mixin import (
+    CONNECTION_MAX_LAUNCH_ROWS,
+    connection_page_launch,
+    connection_primary_label,
+    connection_render_layout,
+)
+from hermes_cli import prompt_suggestion
+from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import FileHistory
@@ -38,29 +46,21 @@ from prompt_toolkit.styles import Style as PTStyle
 from prompt_toolkit.widgets import TextArea
 from typing import Optional
 
+from hermes_cli import cli_enter_burst as _enter_burst
+from hermes_cli.cli_approval_kinds import approval_card, approval_choice_label as _approval_choice_label
+from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPUT_ENTER_WINDOW_S
 from hermes_cli.cli_footer_split import FooterSplit
+from hermes_cli.cli_modal_mixin import ClarifyLine
+from hermes_cli.cli_panel import _Panel
+from hermes_cli.cli_approval_panel import approval_digit, approval_enter, approval_panel_layout
+from hermes_cli.cli_tui.inline_commands import enter_inline_command
+from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
+from hermes_cli.gateway_connection import stop_newest_wait
 
 # Rows below an overlay panel taken by spinner/tool-progress, status bar, input, separators and
 # prompt symbol (measured ~6 during live PTY approval prompts) — shared by every panel budget.
 _PANEL_RESERVED_BELOW = 6
-# Enter within this many seconds of the last buffer change is a pasted/dictated newline, not a submit.
-_RAPID_INPUT_ENTER_WINDOW_S = 0.05
 _TYPING_CHARS = string.digits + string.ascii_letters + "-_.:/ "
-
-# Approval-choice identifiers (protocol tokens, never translated) → catalog keys for their labels.
-_APPROVAL_CHOICE_KEYS = {
-    "once": "cli.tui.approval_once",
-    "session": "cli.tui.approval_session",
-    "always": "cli.tui.approval_always",
-    "deny": "cli.tui.approval_deny",
-    "view": "cli.tui.approval_view"}
-
-
-def _approval_choice_label(choice: str) -> str:
-    """Localized label for an approval choice id; unknown ids render verbatim."""
-    key = _APPROVAL_CHOICE_KEYS.get(choice)
-    return t(key) if key else choice
-
 
 def _agent_name() -> str:
     try:
@@ -75,58 +75,15 @@ def _tn(key: str, count: int, **kwargs) -> str:
     return t(f"{key}_one" if count == 1 else f"{key}_other", count=count, **kwargs)
 
 
-def _num_prefix(i: int) -> str:
-    """Quick-select key label: 1-9 for items 1-9, 0 for the 10th, blank beyond."""
-    return str(i + 1) if i < 9 else ("0" if i == 9 else " ")
-
-
 def _term_rows() -> int:
     return shutil.get_terminal_size((100, 24)).lines
 
 
-class _Panel:
-    """Fragment accumulator for one bordered overlay panel (``(style, text)`` tuples)."""
-
-    def __init__(self, border: str, box_width: int, title: str = "", title_style: str = ""):
-        from cli import _append_blank_panel_line, _append_panel_line
-        self.lines, self.border, self.width = [], border, box_width
-        self._row, self._blank = _append_panel_line, _append_blank_panel_line
-        if title:
-            # Title inlined into the top rule: ``╭─ Title ───╮``.
-            self.lines.append((border, "╭─ "))
-            self.lines.append((title_style, title))
-            self.lines.append((border, " " + ("─" * max(0, box_width - len(title) - 3)) + "╮\n"))
-        else:
-            self.lines.append((border, "╭" + ("─" * box_width) + "╮\n"))
-
-    def row(self, style: str, text: str) -> None:
-        self._row(self.lines, self.border, style, text, self.width)
-
-    def blank(self) -> None:
-        self._blank(self.lines, self.border, self.width)
-
-    def close(self) -> list:
-        self.lines.append((self.border, "╰" + ("─" * self.width) + "╯\n"))
-        return self.lines
+def _approval_panel_rows() -> int:
+    """Rows the approval panel may take; the callback reads the same budget to decide on scrollback."""
+    return max(0, _term_rows() - _PANEL_RESERVED_BELOW)
 
 
-def _wrap_rows(wrap, items, width, indent) -> list[tuple[int, str]]:
-    """``(index, wrapped_line)`` pairs so selected styling can be re-applied per row."""
-    return [(i, w) for i, label in enumerate(items) for w in wrap(label, width, subsequent_indent=indent)]
-
-
-def _prefix_wrapped_rows(wrap, label, width, first_prefix, indent) -> list[str]:
-    """Wrap ``label``, then prefix the rows with ``first_prefix`` / ``indent``.
-
-    The prefix is applied *after* wrapping on purpose. Folding it into the
-    string handed to the wrapper charges those columns against the label's own
-    width budget — so a selected row wraps one line early and strands the ``❯``
-    cursor on a row of its own — and whitespace-trimming wrappers drop the
-    leading indent entirely, leaving long unselected labels flush against the
-    panel border, out of alignment with every other row.
-    """
-    rows = wrap(label, width)
-    return [(first_prefix if i == 0 else indent) + row for i, row in enumerate(rows)]
 
 
 class CLITuiMixin:
@@ -186,86 +143,31 @@ class CLITuiMixin:
         return panel.close()
 
     def _get_approval_display_fragments(self):
-        """Render the dangerous-command approval panel.
+        """Render the dangerous-command approval panel (layout: ``hermes_cli/cli_approval_panel.py``).
 
-        Layout priority: title + command + choices must always render, even in a short terminal
-        or with a long multi-paragraph description. The description sits at the bottom
-        and is truncated to the remaining row budget, so HSplit never clips approve/deny off-screen.
+        Title + command + choices always render, even in a short terminal; the description sits at
+        the bottom and is cut to the remaining row budget, so HSplit never clips approve/deny off-screen.
         """
-        from cli import _panel_box_width, _wrap_panel_text_keep_ws
         state = self._approval_state
         if not state:
             return []
-        wrap = _wrap_panel_text_keep_ws
-        command = state["command"]
-        description = state["description"]
-        choices = state["choices"]
+        layout = approval_panel_layout(state, _approval_panel_rows())
         selected = state.get("selected", 0)
-        show_full = state.get("show_full", False)
-        title = t("cli.tui.approval_title")
-
-        preview_lines = wrap(description, 60)
-        preview_lines.extend(wrap(command, 60))
-        for i, choice in enumerate(choices):
-            prefix = '❯ ' if i == selected else '  '
-            label = _approval_choice_label(choice)
-            preview_lines.extend(wrap(f"{prefix}{label}", 60, subsequent_indent="  "))
-        box_width = _panel_box_width(title, preview_lines)
-        inner_text_width = max(8, box_width - 2)
-
-        # Pre-wrap the mandatory content — command + choices must always render.
-        cmd_wrapped = wrap(command, inner_text_width)
-        if not show_full and "view" in choices and len(cmd_wrapped) > 4:
-            cmd_wrapped = cmd_wrapped[:3] + wrap(
-                t("cli.tui.approval_choose_full", label=t("cli.tui.approval_view")), inner_text_width)
-        choice_labels = [
-            f"{'❯' if i == selected else ' '} {_num_prefix(i)}. {_approval_choice_label(choice)}"
-            for i, choice in enumerate(choices)]
-        choice_wrapped = _wrap_rows(wrap, choice_labels, inner_text_width, "    ")
-
-        # Row budget so HSplit never clips the command or choices. Full chrome = top border +
-        # title + blank + blank-between-cmd/choices + bottom border (5); when that doesn't fit,
-        # drop the separator blanks (3) so every choice stays on-screen in compact terminals.
-        available = max(0, _term_rows() - _PANEL_RESERVED_BELOW)
-        use_compact_chrome = 5 + len(cmd_wrapped) + len(choice_wrapped) > available
-        chrome_rows = 3 if use_compact_chrome else 5
-
-        # A command too long to leave room for the choices (e.g. "view" on a multi-hundred-char
-        # command) is truncated so approve/deny still render; keep at least 1 command row.
-        max_cmd_rows = max(1, available - chrome_rows - len(choice_wrapped))
-        if len(cmd_wrapped) > max_cmd_rows:
-            keep = max(1, max_cmd_rows - 1) if max_cmd_rows > 1 else 1
-            cmd_wrapped = cmd_wrapped[:keep] + wrap(
-                t("cli.tui.approval_command_truncated"), inner_text_width)
-
-        # Remaining rows go to the description (minus the blank separator in full mode), capped
-        # at 10 so the panel stays compact even on huge terminals.
-        mandatory_no_desc = chrome_rows + len(cmd_wrapped) + len(choice_wrapped)
-        available_for_desc = available - mandatory_no_desc - (0 if use_compact_chrome else 1)
-        available_for_desc = max(0, min(available_for_desc, 10))
-        desc_wrapped = wrap(description, inner_text_width) if description else []
-        if available_for_desc < 1 or not desc_wrapped:
-            desc_wrapped = []
-        elif len(desc_wrapped) > available_for_desc:
-            desc_wrapped = desc_wrapped[:max(1, available_for_desc - 1)] + [t("cli.tui.approval_description_truncated")]
-
-        # Render title → command → choices → description; description last so any overflow
-        # clips the least-critical content, never the command or choices.
-        panel = _Panel('class:approval-border', box_width)
-        panel.row('class:approval-title', title)
-        if not use_compact_chrome:
+        # Title → command → choices → description; any overflow clips the least-critical content.
+        panel = _Panel('class:approval-border', layout.box_width)
+        panel.row('class:approval-title', layout.title)
+        if not layout.compact:
             panel.blank()
-        for wrapped in cmd_wrapped:
+        for wrapped in layout.body_rows:
             panel.row('class:approval-cmd', wrapped)
-        if not use_compact_chrome:
+        if not layout.compact:
             panel.blank()
-        for i, wrapped in choice_wrapped:
-            style = 'class:approval-selected' if i == selected else 'class:approval-choice'
-            panel.row(style, wrapped)
-        if desc_wrapped:
-            if not use_compact_chrome:
+        for i, wrapped in layout.choice_rows:
+            panel.row('class:approval-selected' if i == selected else 'class:approval-choice', wrapped)
+        if layout.description_rows:
+            if not layout.compact:
                 panel.blank()
-            for wrapped in desc_wrapped:
+            for wrapped in layout.description_rows:
                 panel.row('class:approval-desc', wrapped)
         return panel.close()
 
@@ -300,7 +202,9 @@ class CLITuiMixin:
 
     def _audio_level_bar(self) -> str:
         """One-char audio level indicator from the recorder's current RMS."""
-        rec = getattr(self, "_voice_recorder", None)
+        rec = getattr(self, "_voice_rt_session", None)
+        if rec is None or not rec.alive:
+            rec = getattr(self, "_voice_recorder", None)
         if rec is None:
             return ""
         # RMS 0-32767 → index 0-7; typical speech is 500-5000, display caps at ~8000.
@@ -438,6 +342,8 @@ class CLITuiMixin:
             input_rule_bot,
             voice_status_bar,
             completions_menu]
+        if getattr(self, "_modern_layout", False):  # footer under the composer and its completions
+            ordered.append(ordered.pop(ordered.index(status_bar)))
         return [item for item in ordered if item is not None]
 
     def _tui_spinner_loop(self):
@@ -563,7 +469,9 @@ class CLITuiMixin:
         (e.g. Ollama Cloud's 36+ models). ``state["_scroll_offset"]`` is updated in place.
         """
         from cli import HermesCLI, _panel_box_width, _wrap_panel_text
-        box_width = _panel_box_width(title, [hint] + labels, min_width=min_width, max_width=max_width)
+        # ``hint`` may be several rows (a window plan's limit line above the usual hint).
+        hints = list(hint) if isinstance(hint, (list, tuple)) else [hint]
+        box_width = _panel_box_width(title, hints + labels, min_width=min_width, max_width=max_width)
         # ``_Panel.row`` pads every row to ``box_width - 2``, so that is the real
         # body width. Keep the wrap budget in sync with it and reserve the
         # leading cell for the cursor/indent applied below, rather than the old
@@ -577,12 +485,14 @@ class CLITuiMixin:
         except Exception:
             term_rows = _term_rows()
         scroll_offset, visible = HermesCLI._compute_model_picker_viewport(
-            selected, state.get("_scroll_offset", 0), len(labels), term_rows)
+            selected, state.get("_scroll_offset", 0), len(labels), term_rows,
+            panel_chrome=5 + len(hints))
         state["_scroll_offset"] = scroll_offset
 
         panel = _Panel('class:clarify-border', box_width, title, 'class:clarify-title')
         panel.blank()
-        panel.row('class:clarify-hint', hint)
+        for line in hints:
+            panel.row('class:clarify-hint', line)
         panel.blank()
         for idx in range(scroll_offset, min(scroll_offset + visible, len(labels))):
             style = 'class:clarify-selected' if idx == selected else 'class:clarify-choice'
@@ -625,7 +535,7 @@ class CLITuiMixin:
             current = ("none" if isinstance(rc, dict) and rc.get("enabled") is False
                        else (rc or {}).get("effort", "medium") if isinstance(rc, dict) else "medium")
             choices = [t("cli.tui.picker_current_labeled", label=label) if value == current else label
-                       for value, label in _picker_reasoning_rows()]
+                       for value, label in _picker_reasoning_rows(result)]
             choices += [t("cli.shared.back"), t("cli.shared.cancel")]
             hint = t("cli.tui.picker_effort_hint")
         else:
@@ -639,13 +549,18 @@ class CLITuiMixin:
             filtered_pairs = self._filter_model_picker_entries(model_list, _query)
             state["_filtered_pairs"] = filtered_pairs
             model_labels = [e for (_i, e) in filtered_pairs]
-            choices = list(model_labels) + [t("cli.shared.back"), t("cli.shared.cancel")]
+            from hermes_cli.model_picker_usage import annotate_window_plan_rows
+            row_labels, limit_line = annotate_window_plan_rows(provider_data, model_labels)
+            choices = row_labels + [t("cli.shared.back"), t("cli.shared.cancel")]
             if _query:
                 hint = t("cli.tui.picker_filter_hint", query=_query, shown=len(model_labels), total=len(model_list))
             elif model_list:
                 hint = t("cli.tui.picker_select_hint", count=len(model_list))
             else:
                 hint = t("cli.tui.picker_empty")
+            # Window plan past an allowance: say once what happens next (pay as you go or wait), above the hint.
+            if limit_line:
+                hint = [limit_line, hint]
         return self._render_scroll_list_panel(
             state, title, hint, choices, min_width=46, max_width=84, indent='  ')
 
@@ -717,23 +632,22 @@ class CLITuiMixin:
 
     def _get_connection_display_fragments(self):
         state = self._connection_state
-        lines = self._connection_render_lines()
+        lines, field_offset = connection_render_layout(state)
         if not state or not lines:
             return []
         body_lines = lines[1:]
         styles = ['class:sudo-text'] * len(body_lines)
         phase = state.get("phase")
         fields = state.get("fields") or []
-        instructions_offset = 1 if state.get("target", {}).get("instructions") else 0
+        target = state.get("target") or {}
         if phase in {"form", "failed"}:
-            field_offset = instructions_offset + (1 if phase == "failed" else 0)
             field_index = state.get("field_index", 0)
             if 0 <= field_index < len(fields):
                 styles[field_offset + field_index] = 'class:clarify-selected'
             elif body_lines:
                 action_index = len(body_lines) - 1
                 styles[action_index] = 'class:clarify-selected'
-                choices = [t("cli.tui.connection_connect"), t("cli.shared.cancel")]
+                choices = [connection_primary_label(target, fallback_key="cli.tui.connection_connect"), t("cli.shared.cancel")]
                 selected = min(1, max(0, state.get("selected", 0)))
                 body_lines[action_index] = "    ".join(
                     f"▸ {choice}" if i == selected else choice for i, choice in enumerate(choices)
@@ -797,7 +711,10 @@ class CLITuiMixin:
 
     def _tui_placeholder_text(self):
         if self._voice_recording:  # live STT partial text (stt.streaming) replaces the hint
-            return self._voice_live_text or t("cli.tui.placeholder_recording", shortcut=self._voice_record_key_label())
+            key = self._voice_record_key_label()
+            if self._voice_live_listening():  # ty: ignore[missing-attribute]  # HermesCLI status-bar mixin
+                return self._voice_live_text or t("cli.voice.realtime.record_key_hint", shortcut=key)
+            return self._voice_live_text or t("cli.tui.placeholder_recording", shortcut=key)
         if self._voice_processing:
             return self._voice_live_text or t("cli.tui.placeholder_transcribing")
         if self._sudo_state:
@@ -819,6 +736,8 @@ class CLITuiMixin:
         if self._command_running:
             return f"{self._command_spinner_frame()} {self._command_status or t('cli.tui.placeholder_processing_command')}"
         if self._agent_running:
+            if getattr(self, "_modern_layout", False):
+                return t(f"cli.modern.placeholder_busy_{self.busy_input_mode}")
             return t("cli.tui.placeholder_busy")
         if self._voice_mode:
             return t("cli.tui.placeholder_voice_idle", shortcut=self._voice_record_key_label())
@@ -829,6 +748,13 @@ class CLITuiMixin:
             _stash_hint = ""
         if _stash_hint:
             return _stash_hint
+        if prompt_suggestion.painted_suggestion(self):
+            from hermes_cli.cli_render import _cells
+            from hermes_cli.cli_status_bar_mixin import CLIStatusBarMixin
+            suggested = prompt_suggestion.placeholder(
+                self, CLIStatusBarMixin._get_tui_terminal_width() - _cells(self._get_tui_prompt_text()) - 1)
+            if suggested:
+                return suggested
         # Idle + empty composer: a task-oriented example chosen once per session
         # (self._composer_placeholder) so it stays stable while being read, not flickering.
         return getattr(self, "_composer_placeholder", "") or ""
@@ -849,6 +775,9 @@ class CLITuiMixin:
         """
         from cli import _DIM, _RST, _cprint, logger
         if not self._voice_mode:
+            return
+        # Realtime: the key toggles pause/resume of the always-on listener.
+        if self._voice_realtime_handle_record_key(event.app):  # ty: ignore[missing-attribute]
             return
         if self._voice_recording:
             # Always allow STOPPING (even while the agent runs); manual stop ends continuous
@@ -874,11 +803,11 @@ class CLITuiMixin:
         if not self._voice_tts_done.is_set():
             try:
                 logger.info("TTS CUT: record key handler cutting TTS")
-                from tools.tts_streaming import mark_speech_interrupted
+                from speech.synthesis.streaming import mark_speech_interrupted
                 mark_speech_interrupted()
                 if self._voice_tts_stop is not None:
                     self._voice_tts_stop.set()
-                from tools.voice_mode import stop_playback
+                from speech.voice.mode import stop_playback
                 stop_playback()
                 self._voice_tts_done.set()
             except Exception:
@@ -918,7 +847,7 @@ class CLITuiMixin:
     def _tui_cancel_foreground_ui(self, event, *, closers) -> bool:
         """Close the first active foreground UI (slash-confirm / picker / palette); True if any."""
         for state_attr, close in closers:
-            if getattr(self, state_attr):
+            if getattr(self, state_attr, None):
                 close()
                 event.app.current_buffer.reset()
                 event.app.invalidate()
@@ -951,19 +880,24 @@ class CLITuiMixin:
             event.app.exit()
 
     def _tui_handle_ctrl_c(self, event):
-        """Ctrl+C priority: cancel voice recording → cancel foreground UI/overlay prompt →
-        clear a typed draft, even mid-run (a correction must never kill the turn) → interrupt
-        the running agent → force exit (second press within 2s) → when idle and empty, exit."""
+        """Ctrl+C priority: cancel voice recording → foreground UI/overlay prompt or the newest wait on the gateway
+        (stop_newest_wait) → clear a typed draft, even mid-run (a correction must never kill the turn) →
+        interrupt the running agent → force exit (second press within 2s) → when idle and empty, exit."""
         now = time.time()
         if self._tui_cancel_voice_recording(event):
             return
         if self._tui_cancel_foreground_ui(event, closers=(
             ("_slash_confirm_state", lambda: self._submit_slash_confirm_response("cancel")),
-            ("_model_picker_state", self._close_model_picker),
-            ("_command_palette_state", self._close_command_palette))):
+            ("_model_picker_state", self._close_model_picker), ("_command_palette_state", self._close_command_palette),
+            ("_gateway_command_waits", lambda: stop_newest_wait(self)))):
             return
         overlay_cleared = self._tui_clear_blocking_overlays(event)
         if overlay_cleared and not (self._agent_running and self.agent):
+            return
+        # Realtime voice session: Ctrl+C ends the voice chat, not Hermes. Skipped when
+        # this press already cleared an overlay (that press falls through to the
+        # agent interrupt, #14026).
+        if not overlay_cleared and self._voice_realtime_handle_ctrl_c(event.app):  # ty: ignore[missing-attribute]
             return
         if self._agent_running and self.agent and not (event.app.current_buffer.text or self._attached_images):
             if now - self._last_ctrl_c_time < 2.0:
@@ -1066,7 +1000,7 @@ class CLITuiMixin:
             buf.apply_completion(completion)
         elif buf.suggestion and buf.suggestion.text:
             buf.insert_text(buf.suggestion.text)
-        else:
+        elif not prompt_suggestion.accept(self, buf):
             buf.start_completion()
 
     def _tui_handle_double_escape(self, event):
@@ -1140,13 +1074,13 @@ class CLITuiMixin:
         run_in_terminal(_suspend)
 
     def _tui_handle_ctrl_d(self, event):
-        """Ctrl+D deletes under the cursor (readline); exits only on empty input, like bash/zsh.
-        Pending attached images count as input so the user doesn't lose them silently."""
+        """Ctrl+D deletes under the cursor (readline); exits only on empty input (pending images count),
+        like bash/zsh. Mid-turn it detaches: the gateway finishes the turn, Ctrl+C stops it (LC-6b)."""
         buf = event.app.current_buffer
         if buf.text:
             buf.delete()
         elif not self._attached_images:
-            self._should_exit = True
+            self._should_exit, self._detach_on_exit = True, bool(self._agent_running)
             event.app.exit()
 
     def _tui_recall_without_recollapse(self, buf, move):
@@ -1219,6 +1153,10 @@ class CLITuiMixin:
     def _tui_connection_down(self, event):
         self._tui_connection_move(event, 1)
 
+    def _tui_connection_page(self, event, delta: int) -> None:
+        if connection_page_launch(self._connection_state, delta):
+            event.app.invalidate()
+
     def _tui_connection_side(self, event):
         state = self._connection_state
         if not state:
@@ -1240,7 +1178,7 @@ class CLITuiMixin:
             max_idx = len(state.get("providers") or [])
         elif state.get("stage") == "reasoning":
             from hermes_cli.cli_model_switch_mixin import _picker_reasoning_rows
-            max_idx = len(_picker_reasoning_rows()) + 1  # + Back + Cancel
+            max_idx = len(_picker_reasoning_rows(state.get("switch_result"))) + 1  # + Back + Cancel
         else:
             # +1 for "← Back" and Cancel over the filtered visible rows.
             _fp = state.get("_filtered_pairs")
@@ -1299,12 +1237,7 @@ class CLITuiMixin:
         return handler
 
     def _tui_make_approval_number_handler(self, idx):
-        def handler(event):
-            if self._approval_state and idx < len(self._approval_state["choices"]):
-                self._approval_state["selected"] = idx
-                self._handle_approval_selection()
-                event.app.invalidate()
-        return handler
+        return lambda event: approval_digit(self, idx, event)  # keys: hermes_cli/cli_approval_panel.py
 
     def _tui_make_slash_confirm_number_handler(self, idx):
         def handler(event):
@@ -1423,10 +1356,7 @@ class CLITuiMixin:
         redirect / interrupt queue / next-turn queue); idle → ``_pending_input``. Slash and bang
         commands always take the local-dispatch path (never steer/interrupt text to the model).
         """
-        from cli import (
-            _apply_backslash_line_continuation,
-            _is_backslash_line_continuation,
-            _looks_like_slash_command)
+        from cli import _apply_backslash_line_continuation, _is_backslash_line_continuation
         if self._tui_enter_overlay(event):
             return
         buf = event.app.current_buffer
@@ -1442,20 +1372,21 @@ class CLITuiMixin:
             buf.cursor_position = len(continued)
             event.app.invalidate()
             return
-        # Paste without bracketed-paste (tmux strips it) and IME/voice dictation deliver each
-        # newline as its own Enter key event; the buffer collapse in _tui_on_text_changed only
-        # sees whole-chunk pastes. Text still arriving (<50 ms since the last change) means this
-        # Enter is a line break inside one message, not a submit (#10994).
-        if time.monotonic() - getattr(self, "_tui_last_text_change", 0.0) < _RAPID_INPUT_ENTER_WINDOW_S:
-            buf.insert_text("\n")
-            return
-        text = raw_text.strip()
+        # Enter mid-burst: a pasted newline (#10994), or the end of a scripted `text`+Enter write.
+        from hermes_cli.cli_enter_burst import handle_burst_enter
+        if not handle_burst_enter(self, event, buf):
+            self._tui_submit_buffer(event, buf)
+
+    def _tui_submit_buffer(self, event, buf):
+        """Submit the composer: inline commands, busy routing or ``_pending_input``."""
+        from cli import _looks_like_slash_command
+        from hermes_cli.cli_loops_mixin import SubmittedPrompt
+        text = SubmittedPrompt(buf.text.strip())
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
         if self._tui_enter_inline_command(event, text, has_images):
             return
-        # Snapshot and clear attached images; bundle text + images as a tuple when present.
         images = list(self._attached_images)
         self._attached_images.clear()
         event.app.invalidate()
@@ -1473,44 +1404,16 @@ class CLITuiMixin:
         buf.reset(append_to_history=True)
 
     def _tui_enter_inline_command(self, event, text: str, has_images: bool) -> bool:
-        """Run /model, /steer, /bg, /btw directly on the UI thread; True when handled.
+        """Run /model, /steer, /bg, /btw, /stop and mid-turn plugin commands at once (see
+        :mod:`hermes_cli.cli_tui.inline_commands`); True when handled."""
+        return enter_inline_command(self, event, text, has_images)
 
-        /model needs the prompt_toolkit terminal-handoff helpers of the interactive pickers.
-        /steer, /bg and /btw while the agent runs must not queue through _pending_input: the
-        process loop is blocked inside self.chat(), so they would only run after the foreground
-        turn — turning /steer into a next-turn message (defeating mid-run injection, #34569) and
-        starting the /bg side task after the turn it should run alongside (#75221). The
-        foreground turn is left alone: no interrupt, no steer. agent.steer() is thread-safe.
-
-        Every branch invalidates after reset: process_command() prints through patch_stdout
-        and never invalidates the app, so the just-cleared input area would keep showing the
-        submitted text (looking unsent, inviting a re-submit) until some unrelated redraw.
-        """
-        if self._should_handle_model_command_inline(text, has_images=has_images):
-            if not self.process_command(text):
-                self._should_exit = True
-                if event.app.is_running:
-                    event.app.exit()
-        elif (self._should_handle_steer_command_inline(text, has_images=has_images)
-              or self._should_handle_background_command_inline(text, has_images=has_images)
-              or self._should_handle_stop_command_inline(text, has_images=has_images)):
-            self.process_command(text)
-        else:
-            return False
-        event.app.current_buffer.reset(append_to_history=True)
-        event.app.invalidate()
-        return True
-
-    def _tui_enter_while_busy(self, text: str, images: list, payload) -> None:
-        """Route a submission typed while the agent runs, per ``busy_input_mode``.
-
-        steer → agent.steer(text) mid-run (images can't ride along and a missing/rejecting
-        steer() falls back to queue so nothing is lost). interrupt → agent.redirect() when the
-        agent supports active-turn redirect, else the legacy interrupt queue (older agents,
-        multimodal follow-ups, or a turn that finished in the race). queue → next turn.
-        """
+    def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
+        """Route busy input per ``busy_input_mode``: steer (provably undelivered falls back to queue;
+        consumed/unconfirmed never re-queue), interrupt (redirect or interrupt queue), or queue (#134889 N5)."""
         from cli import CLI_CONFIG, _ACCENT, _DIM, _RST, _cprint, _hermes_home
-        _effective_mode = self.busy_input_mode
+        from hermes_cli.gateway_agent import CONSUMED_CORRECTIONS
+        _effective_mode = mode or self.busy_input_mode
         redirected = False
         if _effective_mode == "steer":
             if images or not text:
@@ -1519,16 +1422,20 @@ class CLITuiMixin:
                 accepted = False
                 try:
                     if self.agent is not None and hasattr(self.agent, "steer"):
-                        accepted = bool(self.agent.steer(text))
+                        accepted = self.agent.steer(text)
                 except Exception as exc:
                     _cprint(f"  {_DIM}{t('cli.tui.steer_failed_queued', error=exc)}{_RST}")
                     accepted = False
+                if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
+                    return
                 if accepted:
                     preview = text[:80] + ("..." if len(text) > 80 else "")
                     _cprint(f"  {_ACCENT}{t('cli.tui.steered', preview=preview)}{_RST}")
                 else:
                     _effective_mode = "queue"
-        if _effective_mode == "queue":
+        if _effective_mode == "queue" and text and not images and self._gateway_queue_store() is not None:
+            self._queue_enqueue(text)
+        elif _effective_mode == "queue":
             self._pending_input.put(payload)
             preview = text if text else _tn("cli.tui.images_attached_preview", len(images))
             preview = preview[:80] + ('...' if len(preview) > 80 else '')
@@ -1540,21 +1447,16 @@ class CLITuiMixin:
                         self.agent is not None
                         and getattr(self.agent, "_supports_active_turn_redirect", False) is True
                         and hasattr(self.agent, "redirect")):
-                        redirected = bool(self.agent.redirect(text))
+                        redirected = self.agent.redirect(text)
                 except Exception:
                     redirected = False
+            if redirected in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
+                return
             if redirected:
                 preview = text[:80] + ("..." if len(text) > 80 else "")
                 _cprint(f"  {_ACCENT}{t('cli.tui.redirected_turn', preview=preview)}{_RST}")
             else:
                 self._interrupt_queue.put(payload)
-                try:
-                    with open(_hermes_home / "interrupt_debug.log", "a", encoding="utf-8") as _f:
-                        _f.write(
-                            f"{time.strftime('%H:%M:%S')} ENTER: queued interrupt msg={str(payload)[:60]!r}, "
-                            f"agent_running={self._agent_running}\n")
-                except Exception:
-                    pass
         # First-touch onboarding: one-line tip about the /busy knob on the first busy-while-
         # running event for this install; the flag persists to config.yaml. Guarded so
         # onboarding can never break the input loop.
@@ -1595,9 +1497,9 @@ class CLITuiMixin:
             event.app.invalidate()
             return True
         if self._approval_state:
-            self._handle_approval_selection()
+            answered = approval_enter(self, event)  # False: a job suggestion gave way to the message typed
             event.app.invalidate()
-            return True
+            return answered
         if self._slash_confirm_state:
             # Typed choice wins over the highlighted one.
             text = buf.text.strip()
@@ -1748,7 +1650,7 @@ class CLITuiMixin:
         tick), or the newline count jumped by 4+ (terminals that feed characters individually
         but batch newlines; Alt+Enter adds 1 newline per event so never trips it).
         """
-        self._tui_last_text_change = time.monotonic()
+        self._tui_last_text_change = _enter_burst.note_text_change(self)
         from cli import _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         text = _strip_leaked_bracketed_paste_wrappers(buf.text)
         text, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(text)
@@ -1840,9 +1742,11 @@ class CLITuiMixin:
 
     def _tui_init_run_state(self):
         """Reset the per-run REPL state (queues, modal states, voice state, config watcher)."""
+        from hermes_cli.config_backend import config_version_or_none
         self._agent_running = False
         self._pending_input = queue.Queue()     # normal input (commands + new queries)
-        self._interrupt_queue = queue.Queue()   # messages typed while the agent is running
+        # Messages typed while the agent runs; the agent thread's end-of-turn wake puts a None (skip falsy items).
+        self._interrupt_queue = queue.Queue()
         # Seeded -q handoff: main() can't put directly into _pending_input (this reinit would
         # discard it), so the seeded first message rides in on an attribute and is enqueued here.
         _seed_msg = getattr(self, "_seeded_first_message", None)
@@ -1854,15 +1758,12 @@ class CLITuiMixin:
         self._should_exit = False
         self._last_ctrl_c_time = 0  # double Ctrl+C force-exit tracking
 
-        # Plugins get a CLI reference so they can inject messages.
-        from hermes_cli.plugins import get_plugin_manager
-        get_plugin_manager()._cli_ref = self
+        # No PluginManager._cli_ref: plugins load in the gateway, not here (PLG-7).
 
         # Config file watcher — detect mcp_servers changes and auto-reload.
         from hermes_cli.config import get_config_path as _get_config_path
-        from utils import file_signature
         _cfg_path = _get_config_path()
-        self._config_sig: tuple | None = file_signature(_cfg_path.stat()) if _cfg_path.exists() else None
+        self._config_sig: tuple | None = config_version_or_none(_cfg_path)
         self._config_mcp_servers: dict = self.config.get("mcp_servers") or {}
         self._last_config_check: float = 0.0  # monotonic time of last check
 
@@ -1877,6 +1778,7 @@ class CLITuiMixin:
         self._approval_state = None
         self._approval_deadline = 0
         self._approval_lock = threading.Lock()  # serialize concurrent approval prompts (delegation race)
+        self._clarify_line = ClarifyLine()  # a turn and a mid-turn plugin command take turns on the panel
         # Destructive slash-command confirmations (/new, /clear, /undo) are answered through the
         # composer, not raw input(), so the labels stay visible and Enter can't EOF the app.
         self._slash_confirm_state = None
@@ -1905,6 +1807,7 @@ class CLITuiMixin:
         self._voice_barge_capture = threading.Event()  # barge monitor is capturing the interruption
         self._voice_last_tts_text = ""  # most recently spoken TTS text (echo guard, #75780)
         self._voice_barge_phase = None  # "generation" or "playback" phase of the last barge trip
+        self._init_voice_realtime_state()  # ty: ignore[missing-attribute]
 
         if os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             self._install_tool_callbacks()
@@ -2002,6 +1905,9 @@ class CLITuiMixin:
         )
         kb.add('escape', filter=_stash_panel_filter, eager=True)(self._tui_handle_stash_panel_close)
         kb.add('tab', eager=True)(self._tui_handle_tab)
+        # Right on the empty composer takes the painted next-prompt suggestion; otherwise it moves the caret.
+        kb.add('right', filter=Condition(lambda: prompt_suggestion.painted_suggestion(self) is not None))(
+            lambda event: prompt_suggestion.accept(self, event.current_buffer))
 
     def _tui_bind_overlay_navigation(self, kb) -> None:
         """Clarify / approval / slash-confirm / model picker / command palette navigation keys."""
@@ -2013,6 +1919,8 @@ class CLITuiMixin:
         kb.add('down', filter=_connection_nav)(self._tui_connection_down)
         kb.add('left', filter=_connection_nav)(self._tui_connection_side)
         kb.add('right', filter=_connection_nav)(self._tui_connection_side)
+        kb.add('pageup', filter=_connection_nav)(lambda e: self._tui_connection_page(e, -CONNECTION_MAX_LAUNCH_ROWS))
+        kb.add('pagedown', filter=_connection_nav)(lambda e: self._tui_connection_page(e, CONNECTION_MAX_LAUNCH_ROWS))
         # Multi-select: Space toggles the checkbox under the cursor.
         kb.add('space', filter=Condition(
             lambda: bool(self._clarify_state) and not self._clarify_freetext
@@ -2086,7 +1994,7 @@ class CLITuiMixin:
         # conflict with Ctrl+R readline reverse-search). Config spellings (ctrl/control/alt/option/opt) are
         # normalized to prompt_toolkit's c-x / a-x format via
         # ``normalize_voice_record_key_for_prompt_toolkit`` so the same config value binds identically in
-        # the TUI and CLI (Copilot round-9 review on #19835). ``super``/``win``/``windows`` configs silently
+        # the TUI and CLI (review round-9 on #19835). ``super``/``win``/``windows`` configs silently
         # fall back to the default here since prompt_toolkit has no super modifier — log a warning so users
         # notice the TUI/CLI split instead of a silent mismatch (round-11).
         _raw_key: object = "ctrl+b"
@@ -2111,7 +2019,7 @@ class CLITuiMixin:
             _voice_key = "c-b"
         # Cache the UI label here — same ``_raw_key`` that drives the prompt_toolkit binding below. Every
         # status / placeholder / recording-hint render reads this cached value so display can never drift
-        # from the live keybinding even if the user edits voice.record_key mid-session (Copilot round-13 on
+        # from the live keybinding even if the user edits voice.record_key mid-session (review round-13 on
         # #19835).
         self.set_voice_record_key_cache(_raw_key)
         return pt_key_to_sequence(_voice_key)
@@ -2161,6 +2069,9 @@ class CLITuiMixin:
         input_rule_bot = Window(
             char='─', height=lambda: cli_ref._tui_input_rule_height("bottom"), style='class:input-rule',
         )
+        if getattr(self, "_modern_layout", False):
+            from hermes_cli.cli_modern_layout import modern_input_rules
+            input_rule_top, input_rule_bot = modern_input_rules(self, kb)
         image_bar = Window(
             content=FormattedTextControl(self._tui_image_bar_fragments),
             height=Condition(lambda: bool(cli_ref._attached_images)))
@@ -2209,7 +2120,7 @@ class CLITuiMixin:
     def _tui_build_input_area(self):
         """Multi-line prompt TextArea with slash completion, paste-collapse tracking and
         placeholder/password processors."""
-        from cli import _estimate_tui_input_height, get_skill_bundles, get_skill_commands
+        from cli import _estimate_tui_input_height
         from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
         from prompt_toolkit.completion import ThreadedCompleter
         cli_ref = self
@@ -2217,10 +2128,7 @@ class CLITuiMixin:
         def get_prompt():
             return cli_ref._get_tui_prompt_fragments()
 
-        _completer = SlashCommandCompleter(
-            skill_commands_provider=lambda: get_skill_commands(),
-            command_filter=cli_ref._command_available,
-            skill_bundles_provider=lambda: get_skill_bundles())
+        _completer = cli_slash_completer(self)
         input_area = TextArea(
             height=Dimension(min=1, max=8, preferred=1),
             prompt=get_prompt,
@@ -2229,10 +2137,9 @@ class CLITuiMixin:
             wrap_lines=True,
             read_only=Condition(lambda: bool(cli_ref._command_blocks_input)),
             history=FileHistory(str(self._history_file)),
-            # The completer does blocking work (fuzzy @-file indexing shells out to rg/fd with a
-            # 2s timeout; path completion hits os.listdir/stat), so complete_while_typing inline
-            # would stall the render loop per keystroke (WSL2/slow FS). ThreadedCompleter moves
-            # it off the UI event loop.
+            # The completer does blocking work (fuzzy @-file indexing shells out to rg/fd with a 2s timeout;
+            # path completion hits os.listdir/stat), so complete_while_typing inline would stall the render
+            # loop per keystroke (WSL2/slow FS). ThreadedCompleter moves it off the UI event loop.
             completer=ThreadedCompleter(_completer),
             complete_while_typing=True,
             auto_suggest=SlashCommandAutoSuggest(history_suggest=AutoSuggestFromHistory(), completer=_completer),

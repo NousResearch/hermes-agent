@@ -123,3 +123,11 @@ def test_install_repair_warns_instead_of_claiming_success(tmp_path, monkeypatch,
     assert "Service definition updated" not in out
     assert "could not be reloaded" in out
     assert "~/.hermes-work/logs/launchd-reload.log" in out
+
+
+def test_only_a_done_or_handed_off_reload_lets_the_caller_skip_bootstrap(monkeypatch, tmp_path):
+    """`hermes update` bootstraps the job itself unless the refresh already loaded it."""
+    monkeypatch.setattr(gw, "get_launchd_plist_path", lambda: tmp_path / "missing.plist")
+    assert not gw.refresh_launchd_plist_if_needed()
+    assert not gw.LaunchdReload.FAILED
+    assert gw.LaunchdReload.DEFERRED and gw.LaunchdReload.REGISTERED

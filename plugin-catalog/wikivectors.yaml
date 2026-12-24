@@ -1,0 +1,27 @@
+name: wikivectors
+title: WikiVectors
+repo: https://github.com/wikivectors/hermes-wikivectors
+sha: ee238f74a16043899992b35d2f6ba93f254bc704
+description: "Current English Wikipedia for Hermes Agent (updated within the hour, CC BY-SA 4.0): semantic + keyword search, cited answers, batch claim checks, full pages, infobox facts, tables, entity resolution, and live edits. Search and pages work keyless; set WIKIVECTORS_KEY (or WIKIVECTORS_API_KEY) for all eight tools. Disclosure — Sends queries, claims, answer options, entity hints, page identifiers and filters to https://wikivectors.com or your configured base_url. Authenticated requests send the configured API key, WIKIVECTORS_KEY, or WIKIVECTORS_API_KEY there. Limited search and page lookup work without a key."
+maintainer: wikivectors
+tier: community
+category: web
+requires_hermes: ">=0.22.0"
+docs_url: https://wikivectors.com/docs/mcp#hermes-plugin
+version: "0.1.1"
+platforms: []
+capabilities:
+  provides_tools:
+    - search_wikipedia
+    - answer_from_wikipedia
+    - check_wikipedia_claims
+    - get_wikipedia_pages
+    - get_wikipedia_facts
+    - get_wikipedia_tables
+    - identify_wikipedia_page
+    - wikipedia_changes
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WIKIVECTORS_KEY
+    - WIKIVECTORS_API_KEY

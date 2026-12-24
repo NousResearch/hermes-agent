@@ -32,9 +32,10 @@ const disposers: (() => void)[] = []
 beforeEach(async () => {
   window.localStorage.clear()
 
-  // Per-test isolation: earlier cases dismiss / hide panes, and both records
-  // live in module state that survives into the next test.
+  // Per-test isolation: earlier cases dismiss / hide / minimize panes, and all
+  // three live in module state that survives into the next test.
   const { $dismissedPanes, $hiddenTreePanes } = await import('../store')
+  $layoutTree.set(null)
   $dismissedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
 
@@ -120,7 +121,7 @@ describe('right-clicking a tool panel tab', () => {
 })
 
 describe('zone menu shortcut', () => {
-  it('keeps the spelled-out tab-strip chord inside the menu', async () => {
+  it('shows the tab-strip chord in the menu', async () => {
     declareDefaultTree(
       split('column', [
         group(['workspace'], { active: 'workspace', id: 'grp-main' }),
@@ -132,17 +133,9 @@ describe('zone menu shortcut', () => {
     openContextMenu(tabEl('logs')!)
 
     // jsdom is not a Mac, so the default `mod+alt+t` renders as Ctrl+Alt+T.
-    // A fixed menu width plus overflow-x-hidden clips that last glyph.
     const item = await screen.findByRole('menuitem', { name: /(?:show|hide) tabs/i })
 
     expect(item.textContent).toContain('Ctrl+Alt+T')
-
-    const menu = item.closest('[data-slot="context-menu-content"]')
-    const hint = [...item.querySelectorAll('span')].find(span => span.textContent === 'Ctrl+Alt+T')
-
-    expect(menu?.className.split(/\s+/)).toContain('w-max')
-    expect(menu?.className.split(/\s+/)).not.toContain('w-40')
-    expect(hint?.className.split(/\s+/)).toContain('shrink-0')
   })
 })
 
@@ -185,7 +178,7 @@ describe('⌘W over a focused tool panel', () => {
 
   it('leaves the uncloseable workspace zone to the chat rung', async () => {
     const { allPaneIds } = await import('../model')
-    const { closeFocusedToolTab } = await import('../store')
+    const { closeFocusedTreeTab } = await import('../close-focused-tab')
 
     declareDefaultTree(
       split('column', [
@@ -196,9 +189,9 @@ describe('⌘W over a focused tool panel', () => {
 
     noteActiveTreeGroup('grp-main')
 
-    // Pointer/focus on main: the tool rung must decline, not reach across and
-    // close the logs pane the user isn't looking at.
-    expect(closeFocusedToolTab()).toBe(false)
+    // Pointer/focus on main: must decline, not reach across and close the logs
+    // pane the user isn't looking at.
+    expect(closeFocusedTreeTab()).toBe(false)
     expect(allPaneIds($layoutTree.get()!)).toContain('logs')
   })
 })

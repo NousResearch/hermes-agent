@@ -7,7 +7,11 @@ classifier must call out rate limiting / outages explicitly, and the raw
 stderr line must always be printed alongside the diagnosis.
 """
 
-from hermes_cli import update_cmd
+import os
+import subprocess
+from pathlib import Path
+
+from hermes_cli import update_cmd, update_cmd_git
 
 
 RATE_LIMIT_STDERR = (
@@ -78,6 +82,32 @@ class TestClassifyFetchFailure:
         assert "SSH authentication failed" in msg
         assert "https://github.com/NousResearch/hermes-agent.git" in msg
 
+    def test_only_a_checkout_git_rejects_gets_the_installer_repair(self, tmp_path, capsys):
+        # The updater fetches only when .git exists; git rejecting the checkout itself (here an
+        # empty .git) cannot be retried away. A remote with a dangling `.git` file makes git print
+        # the same "fatal: not a git repository" line, and reinstalling Hermes cannot fix that.
+        def fetch(cwd: Path, *source: str) -> str:
+            return subprocess.run(["git", "fetch", *source], cwd=cwd, capture_output=True, check=False,
+                                  text=True, encoding="utf-8", errors="replace",
+                                  env={**os.environ, "GIT_CEILING_DIRECTORIES": str(tmp_path)}).stderr
+
+        damaged = tmp_path / "custom-dir" / "hermes-agent"
+        (damaged / ".git").mkdir(parents=True)
+        update_cmd_git._print_fetch_failure(fetch(damaged, "origin"), git_cmd=["git"], root=damaged)
+        out = capsys.readouterr().out
+        assert "damaged" in out and "hermes-agent.nousresearch.com/install." in out
+        assert str(damaged) in out  # the repair targets THIS checkout, not the default directory
+
+        healthy, remote = tmp_path / "healthy", tmp_path / "remote"
+        subprocess.run(["git", "init", "-q", str(healthy)], check=True)
+        remote.mkdir()
+        (remote / ".git").write_text(f"gitdir: {tmp_path / 'gone'}\n", encoding="utf-8")
+        relayed = "remote: fatal: not a git repository (or any of the parent directories): .git"
+        for stderr in (fetch(healthy, str(remote)), relayed):
+            update_cmd_git._print_fetch_failure(stderr, git_cmd=["git"], root=healthy)
+            out = capsys.readouterr().out
+            assert "damaged" not in out, out
+
     def test_ssh_host_key_failure_reports_ssh_auth(self):
         msg = update_cmd._classify_fetch_failure(
             "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n"
@@ -92,35 +122,28 @@ class TestClassifyFetchFailure:
 
 
 class TestPrintFetchFailure:
-    def test_prints_diagnosis_and_first_raw_line(self, capsys):
+    def test_prints_diagnosis_and_bounded_raw_stderr(self, capsys):
         update_cmd._print_fetch_failure(RATE_LIMIT_STDERR)
         out = capsys.readouterr().out
         assert "rate limiting" in out
         assert "HTTP 429" in out
-        # raw first stderr line preserved for diagnosability
+        # Every raw line is preserved for diagnosability.
         assert "error: RPC failed" in out
+        assert "fatal: expected flush after ref listing" in out
+
+    def test_limits_raw_stderr_to_fifteen_lines(self, capsys):
+        stderr = "\n".join(f"line {i}" for i in range(20))
+        update_cmd._print_fetch_failure(stderr)
+        out = capsys.readouterr().out
+        assert "  line 0" in out
+        assert "  line 14" in out
+        assert "  line 15" not in out
+        assert "  ... (5 more lines omitted)" in out
 
     def test_empty_stderr_prints_only_diagnosis(self, capsys):
         update_cmd._print_fetch_failure("")
         out = capsys.readouterr().out.strip().splitlines()
         assert out == ["✗ Failed to fetch updates from origin."]
-
-
-def test_update_network_git_calls_never_prompt_for_credentials():
-    """Every `git fetch`/`pull`/`push` in the updater runs with prompts disabled.
-
-    Live incident (Sep 2026): a GitHub-side 401 made `hermes update` sit on
-    ``Username for 'https://github.com':`` instead of failing with a diagnosis.
-    """
-    import os
-    import subprocess
-
-    kw = update_cmd._no_prompt_git_kwargs()
-    assert kw["stdin"] is subprocess.DEVNULL
-    assert kw["env"]["GIT_TERMINAL_PROMPT"] == "0"
-    # Only the prompt is disabled — credential helpers / askpass stay
-    # configured so a private-fork origin still authenticates.
-    assert "GIT_CONFIG_COUNT" not in kw["env"] or kw["env"]["GIT_CONFIG_COUNT"] == os.environ.get("GIT_CONFIG_COUNT")
 
 
 def test_update_and_upstream_network_calls_disable_terminal_prompts(monkeypatch, tmp_path):

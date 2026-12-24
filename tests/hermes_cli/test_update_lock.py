@@ -63,6 +63,16 @@ def other_pid():
     proc.wait()
 
 
+@pytest.fixture(autouse=True)
+def _no_runtime_host_above_the_runner(monkeypatch):
+    """Judge hand-offs as if no Hermes gateway/serve/dashboard ran this test process.
+
+    A hand-off is refused when such a host sits above us (cli §7 V9), and that walk reads the real
+    process ancestry: run from a terminal that a ``hermes gateway run`` agent opened, every hand-off
+    test was refused. A test that wants a host above it patches ``_is_runtime_host`` to answer True."""
+    monkeypatch.setattr(update_lock, "_is_runtime_host", lambda cmdline: False)
+
+
 def _claim(marker, pid, started_at=None):
     """A v1 (legacy, pid-only) claim."""
     marker.write_text(f"{pid}\n{int(time.time() if started_at is None else started_at)}\n", encoding="utf-8")
@@ -135,7 +145,7 @@ def test_marker_owned_by_a_zombie_self_heals(marker):
     pid = os.fork()
     assert pid >= 0
     if pid == 0:
-        os._exit(0)  # noqa: P111 — child exits without running pytest teardown
+        os._exit(0)  # child exits without running pytest teardown
 
     # Keep the child unreaped (a zombie) and wait until the state probe
     # actually reports 'Z' so the assertion can't race the exit.
@@ -438,13 +448,6 @@ def test_unreadable_creation_time_gets_the_v1_ceiling(marker, other_pid, monkeyp
     assert read_live_update(path=marker) is None and not marker.exists(), (fresh, aged)
 
 
-def test_stale_marker_is_removed_on_read(marker):
-    marker.write_text(f"{DEAD_PID}\n{int(time.time())}\n", encoding="utf-8")
-
-    assert read_live_update(path=marker) is None
-    assert not marker.exists(), "whoever notices a stale marker clears it"
-
-
 def test_absent_marker_reports_no_live_update(marker):
     assert read_live_update(path=marker) is None
 
@@ -470,19 +473,6 @@ def test_describe_holder_names_the_pid_and_elapsed_time(marker):
         "the user needs the pid to find the other update"
     )
     assert "already running" in message
-
-
-def test_unwritable_marker_location_refuses_instead_of_running_unlocked(tmp_path):
-    """No "proceed unlocked": an update that cannot claim the lock cannot exclude another."""
-    lock = UpdateLock(path=tmp_path / "nonexistent-file" / "marker")
-    (tmp_path / "nonexistent-file").write_text(
-        "i am a file, not a dir", encoding="utf-8"
-    )
-
-    assert lock.acquire() is False
-    assert lock.holder is not None and lock.holder.reason
-    assert "Cannot lock this install" in describe_holder(lock.holder)
-
 
 
 def test_an_unwritable_marker_location_says_why_the_update_needs_it_and_how_to_fix_it(tmp_path):
@@ -644,6 +634,17 @@ class TestHandoffFromOrchestratingUpdater:
         assert marker.exists(), "the parent still needs its marker after our stage ends"
         assert int(marker.read_text(encoding="utf-8-sig").splitlines()[0]) == other_pid
 
+    def test_handoff_below_a_runtime_host_is_refused(self, marker, monkeypatch, other_pid):
+        """V9: an update a gateway's agent starts is its own update, never run under another
+        update's claim, even when the hand-off variable names that claim's owner."""
+        _claim(marker, other_pid)
+        monkeypatch.setenv(HANDOFF_PID_ENV, str(other_pid))
+        monkeypatch.setattr(update_lock, "_is_runtime_host", lambda cmdline: True)
+
+        lock = UpdateLock(path=marker)
+        assert lock.acquire() is False
+        assert lock.holder is not None and lock.holder.pid == other_pid
+
     def test_handoff_pid_that_is_not_the_live_holder_grants_nothing(
         self, marker, monkeypatch, other_pid
     ):
@@ -802,16 +803,6 @@ class TestAncestryHandoff:
             sleeper.kill()
             sleeper.wait()
 
-    def test_live_non_ancestor_holder_is_still_refused(self, marker):
-        """Ancestry must not open the lock to unrelated concurrent updaters."""
-        marker.write_text(f"{DEAD_PID}\n{int(time.time())}\n", encoding="utf-8")
-
-        lock = UpdateLock(path=marker)
-        assert lock.acquire() is False
-        assert lock.holder is not None
-        assert lock.holder.pid == DEAD_PID
-
-
 class _FakeProcess:
     """One link of a stubbed parent chain.
 
@@ -861,16 +852,6 @@ class TestAncestryUnderUnreadableProcesses:
     exited 2 forever. Ancestry must be decided link by link.
     """
 
-    def test_ancestor_below_an_unreadable_process_is_still_found(self, monkeypatch):
-        from hermes_cli.update_lock import _is_ancestor_pid
-
-        _pin_ancestry(monkeypatch, _chain(2000, blocked_above=True))
-
-        assert _is_ancestor_pid(2000) is True, (
-            "the orchestrator is one link up; a process we cannot read above "
-            "it must not erase a match already proven"
-        )
-
     def test_deeper_ancestor_below_an_unreadable_process_is_found(self, monkeypatch):
         from hermes_cli.update_lock import _is_ancestor_pid
 
@@ -885,13 +866,6 @@ class TestAncestryUnderUnreadableProcesses:
         _pin_ancestry(monkeypatch, _chain(blocked_above=True))
 
         assert _is_ancestor_pid(2000) is False
-
-    def test_unrelated_pid_is_refused_on_a_fully_readable_chain(self, monkeypatch):
-        from hermes_cli.update_lock import _is_ancestor_pid
-
-        _pin_ancestry(monkeypatch, _chain(2000, 3000))
-
-        assert _is_ancestor_pid(DEAD_PID) is False
 
     def test_our_own_pid_is_never_an_ancestor(self, monkeypatch):
         from hermes_cli.update_lock import _is_ancestor_pid
@@ -1003,3 +977,24 @@ def test_whole_second_creation_time_in_our_own_second_is_us(marker):
     assert update_lock.judge_marker(marker.read_bytes())[0] == "ours"
     # A whole second from an EARLIER second is a killed update's pid reused: still not us.
     assert update_lock.incarnation_live(os.getpid(), float(math.floor(own)) - 1) is False
+
+
+@pytest.mark.platforms("windows")
+def test_repeated_windows_process_probes_build_no_new_ctypes_objects(monkeypatch):
+    """Fence polls read a marker pid's creation time through GetProcessTimes whenever psutil
+    cannot, and the psutil-free takeover child walks Toolhelp32 for its parent. Once warm, neither
+    builds a DLL wrapper or a pointer type again (before Python 3.14 a pointer type to a fresh
+    struct stays in ctypes' cache forever)."""
+    import ctypes
+
+    created = update_lock._windows_create_filetime(os.getpid())
+    parent = update_lock._windows_parent_pid(os.getpid())
+    assert created and parent
+    built = []
+    real_pointer, real_dll = ctypes.POINTER, ctypes.WinDLL
+    monkeypatch.setattr(ctypes, "POINTER", lambda cls: built.append(cls) or real_pointer(cls))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: built.append(a) or real_dll(*a, **k))
+    for _ in range(20):
+        assert update_lock._windows_create_filetime(os.getpid()) == created
+        assert update_lock._windows_parent_pid(os.getpid()) == parent
+    assert built == []

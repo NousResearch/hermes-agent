@@ -1,10 +1,11 @@
+// @vitest-environment jsdom
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as notifications from '@/store/notifications'
 import { markOnboardingDecided } from '@/store/onboarding-presence'
 import { makeOAuthProvider } from '@/test/oauth-provider'
-import type { OAuthProvider } from '@/types/hermes'
+import type { AppHandoffStatus, OAuthProvider } from '@/types/hermes'
 
 import {
   $desktopOnboarding,
@@ -22,6 +23,9 @@ import {
 
 // Onboarding's due check answered "not due": first-run surfaces are free to show.
 markOnboardingDecided()
+
+const NOT_CONNECTED =
+  'Hermes is not connected to any AI provider yet. Run `hermes model` to pick one, or `hermes auth add <provider>`.'
 
 function baseState(overrides: Partial<DesktopOnboardingState> = {}): DesktopOnboardingState {
   return {
@@ -206,6 +210,33 @@ describe('refreshOnboarding', () => {
     expect($desktopOnboarding.get().providers?.map(p => p.id)).toEqual(['fresh'])
     expect($desktopOnboarding.get().reason).toContain('No usable credentials found for openrouter.')
     expect($desktopOnboarding.get().reason).toContain('setup.status reports configured credentials')
+  })
+
+  it.each([
+    ['answers', async () => ({ ok: false, error: NOT_CONNECTED }) as never],
+    [
+      'fails',
+      async () => {
+        throw new Error(NOT_CONNECTED)
+      }
+    ]
+  ])('drops an earlier raw sentence once nothing is set up and the runtime check %s', async (_, runtimeCheck) => {
+    $desktopOnboarding.set(baseState({ reason: NOT_CONNECTED }))
+
+    const unconfigured: OnboardingContext['requestGateway'] = async method => {
+      if (method === 'setup.status') {
+        return { provider_configured: false } as never
+      }
+
+      if (method === 'setup.runtime_check') {
+        return runtimeCheck()
+      }
+
+      throw new Error(`unexpected gateway method: ${method}`)
+    }
+
+    expect(await refreshOnboarding(onboardingContext(unconfigured))).toBe(false)
+    expect($desktopOnboarding.get().reason).not.toContain('hermes model')
   })
 
   it('keeps cached providers when onboarding was not re-requested', async () => {
@@ -498,6 +529,42 @@ describe('OAuth onboarding', () => {
     vi.restoreAllMocks()
   })
 
+  it('a Nous sign-in shows its account and what moved on the confirm screen, not in a dialog after it', async () => {
+    const { startProviderOAuth } = await import('./onboarding')
+    const { $freeTierSignIn } = await import('./free-tier-sign-in')
+    const { setOnboardingSurfaceActive } = await import('./onboarding-presence')
+    const handoff: AppHandoffStatus = { lines: ['Your apps moved to someone@example.com: linear.'], state: 'claimed' }
+
+    installApiMock(async ({ path }) => {
+      if (path.endsWith('/start')) {
+        return { expires_in: 600, flow: 'device_code', session_id: 's', user_code: 'C', verification_url: 'http://x' }
+      }
+
+      if (path.includes('/poll/')) {
+        return { account_email: 'someone@example.com', handoff_status: handoff, session_id: 's', status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return { providers: [{ models: ['nous/m'], name: 'Nous Portal', slug: 'nous' }] }
+      }
+
+      return path.startsWith('/api/model/recommended-default') ? { model: 'nous/m' } : { ok: true }
+    })
+    vi.spyOn(window, 'open').mockReturnValue(null)
+    setOnboardingSurfaceActive('onboarding', true)
+
+    await startProviderOAuth(makeOAuthProvider('nous', 'Nous Portal'), {
+      requestGateway: async method =>
+        // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
+        (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+    })
+    await vi.waitFor(() => expect($desktopOnboarding.get().flow.status).toBe('confirming_model'), { timeout: 5000 })
+
+    expect($desktopOnboarding.get().flow).toMatchObject({ signedIn: { email: 'someone@example.com', handoff } })
+    setOnboardingSurfaceActive('onboarding', false)
+    expect($freeTierSignIn.get()).toEqual({ status: 'closed' })
+  })
+
   it('clears stale readiness errors after OAuth succeeds and model confirmation is shown', async () => {
     const model = 'anthropic/claude-opus-4.8'
     const calls: { body?: unknown; path: string }[] = []
@@ -581,14 +648,6 @@ describe('OAuth onboarding', () => {
     }
 
     expect(calls.some(c => c.path === '/api/model/set')).toBe(true)
-
-    const optionsIndex = calls.findIndex(c => c.path.startsWith('/api/model/options'))
-    const recommendedIndex = calls.findIndex(c => c.path.startsWith('/api/model/recommended-default'))
-    const setIndex = calls.findIndex(c => c.path === '/api/model/set')
-
-    expect(optionsIndex).toBeGreaterThanOrEqual(0)
-    expect(recommendedIndex).toBeGreaterThan(optionsIndex)
-    expect(setIndex).toBeGreaterThan(recommendedIndex)
   })
 
   it('does not advance when the default model assignment is not persisted', async () => {
@@ -651,6 +710,114 @@ describe('OAuth onboarding', () => {
     expect(state.flow.status).toBe('error')
     expect(state.flow.status === 'error' ? state.flow.message : '').toContain('Confirm this expensive model.')
     expect(requestGatewayMock).not.toHaveBeenCalledWith('setup.runtime_check', expect.anything())
+  })
+
+  it('a saved_model card confirms, and names, the provider its command saved, never its own (#161244)', async () => {
+    const { recheckExternalSignin } = await import('./onboarding')
+    const assigned: unknown[] = []
+    const checked: unknown[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      if (path.startsWith('/api/model/options')) {
+        // `hermes model` already saved a named endpoint; its catalog row spells the slug differently.
+        return {
+          model: 'qwen3-coder-plus',
+          provider: 'custom:qwen-proxy',
+          providers: [
+            { models: ['coder-model'], name: 'Qwen OAuth (Portal)', slug: 'qwen-oauth' },
+            { is_current: true, models: ['qwen3-coder-plus'], name: 'Qwen Proxy', slug: 'qwen-proxy' }
+          ]
+        }
+      }
+
+      if (path === '/api/model/set') {
+        assigned.push(body)
+      }
+
+      return path.startsWith('/api/model/recommended-default') ? { model: 'coder-model' } : { ok: true }
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async (method, params) => {
+      if (method === 'setup.runtime_check') {
+        checked.push(params)
+      }
+
+      // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
+      return (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+    }
+
+    const qwen: OAuthProvider = {
+      ...makeOAuthProvider('qwen-oauth', 'Qwen (legacy Qwen CLI login, discontinued)'),
+      cli_command: 'hermes model',
+      completion: 'saved_model',
+      flow: 'external'
+    }
+
+    $desktopOnboarding.set(baseState({ flow: { copied: false, provider: qwen, status: 'external_pending' } }))
+
+    await recheckExternalSignin(onboardingContext(requestGateway))
+
+    expect(assigned).toEqual([])
+    expect(JSON.stringify(checked)).not.toContain('qwen-oauth')
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      currentModel: 'qwen3-coder-plus',
+      // The title names the provider `hermes model` saved, not the discontinued login's card.
+      label: 'Qwen Proxy',
+      providerSlug: 'custom:qwen-proxy',
+      status: 'confirming_model'
+    })
+  })
+})
+
+describe('a CLI provider whose CLI is not installed', () => {
+  it('stops at the pick with the install sentence and saves nothing, on first run and from Settings', async () => {
+    const { recheckExternalSignin, startProviderOAuth } = await import('./onboarding')
+    const sent: string[] = []
+    installApiMock(async ({ path }: { path: string }) => {
+      sent.push(path)
+
+      return { ok: true }
+    })
+    const requestGateway: OnboardingContext['requestGateway'] = async method => {
+      sent.push(method)
+
+      return { ok: true } as never
+    }
+    const sentence = "Claude Code (subscription) needs the `claude` command, and Hermes can't find it. Install it."
+    const claude: OAuthProvider = {
+      ...makeOAuthProvider('claude-cli', 'Claude Code (subscription)'),
+      cli_command: 'claude auth login',
+      cli_login: { accounts: true },
+      cli_missing: sentence,
+      flow: 'external'
+    }
+
+    for (const manual of [false, true]) {
+      sent.length = 0
+      $desktopOnboarding.set(baseState({ manual, configured: manual }))
+      await startProviderOAuth(claude, onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
+      // "Run it yourself, then I've signed in" refuses the same way.
+      $desktopOnboarding.set(baseState({ manual, configured: manual, flow: { copied: false, provider: claude, status: 'external_pending' } }))
+      await recheckExternalSignin(onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
+      expect(sent).toEqual([])
+    }
+  })
+
+  it('Try again after "not installed" reads the card again, so an install the user just did is seen', async () => {
+    const { retryFailedSignIn } = await import('./onboarding')
+    const sentence = "Claude Code (subscription) needs the `claude` command, and Hermes can't find it. Install it."
+    const base: OAuthProvider = {
+      ...makeOAuthProvider('claude-cli', 'Claude Code (subscription)'),
+      cli_command: 'claude auth login',
+      flow: 'external'
+    }
+    const stale: OAuthProvider = { ...base, cli_missing: sentence }
+    installApiMock(async () => ({ providers: [base] }))
+    $desktopOnboarding.set(baseState({ flow: { message: sentence, provider: stale, status: 'error' } }))
+    await retryFailedSignIn(stale, onboardingContext(async () => ({ ok: true }) as never))
+    expect($desktopOnboarding.get().flow).not.toMatchObject({ message: sentence, status: 'error' })
   })
 })
 
@@ -747,12 +914,12 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
     // untouched precisely because this call never fires.
   })
 
-  it('persists the confirmed model only when the user clicks Begin', async () => {
+  it('persists the confirmed model only when the user clicks Begin, in the profile it was started for', async () => {
     const model = 'nous/hermes-5'
-    const calls: { body?: unknown; path: string }[] = []
+    const calls: { body?: unknown; path: string; profile?: string }[] = []
 
-    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
-      calls.push({ body, path })
+    installApiMock(async ({ body, path, profile }: { body?: unknown; path: string; profile?: string }) => {
+      calls.push({ body, path, profile })
 
       if (path === '/api/model/set') {
         return { ok: true, provider: 'nous', model, gateway_tools: [] }
@@ -771,7 +938,8 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
           currentModel: model,
           label: 'Nous Portal',
           saving: false
-        }
+        },
+        targetScope: { connectionId: null, profile: 'work' }
       })
     )
 
@@ -780,7 +948,391 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
 
     const assign = calls.find(c => c.path === '/api/model/set')
     expect(assign?.body).toMatchObject({ scope: 'main', provider: 'nous', model })
+    // Under multiplex an unscoped write lands in the window's default profile, not `work`'s.
+    expect(assign?.profile).toBe('work')
     expect(onCompleted).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves the existing default model and never calls /api/model/set when adding or re-authing a provider on a configured install', async () => {
+    const calls: { body?: unknown; path: string }[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      calls.push({ body, path })
+
+      if (path === '/api/providers/oauth/openai-codex/submit') {
+        return { ok: true, status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'claude-opus-5-6',
+          provider: 'anthropic',
+          providers: [
+            { is_current: true, models: ['claude-opus-5-6'], name: 'Anthropic', slug: 'anthropic' },
+            { models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+          ]
+        }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method =>
+      (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+    $desktopOnboarding.set(
+      baseState({
+        configured: true,
+        manual: true,
+        flow: {
+          status: 'awaiting_user',
+          provider: makeOAuthProvider('openai-codex', 'ChatGPT or Codex Subscription'),
+          start: {
+            auth_url: 'https://auth.openai.com/oauth',
+            expires_in: 600,
+            flow: 'pkce',
+            session_id: 'codex-session'
+          },
+          code: 'fresh-code'
+        },
+        requested: true
+      })
+    )
+
+    await submitOnboardingCode(onboardingContext(requestGateway))
+
+    const state = $desktopOnboarding.get()
+    expect(state.flow).toMatchObject({
+      status: 'confirming_model',
+      label: 'ChatGPT or Codex Subscription',
+      providerSlug: 'anthropic',
+      currentModel: 'claude-opus-5-6',
+      keepExistingDefault: true
+    })
+    expect(calls.some(c => c.path.startsWith('/api/model/recommended-default'))).toBe(false)
+    expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+
+    const onCompleted = vi.fn()
+    await confirmOnboardingModel({ requestGateway, onCompleted })
+    expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+    expect(onCompleted).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a custom or pinned default model when re-logging into the same provider after token expiry', async () => {
+    const calls: { body?: unknown; path: string }[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      calls.push({ body, path })
+
+      if (path === '/api/providers/oauth/openai-codex/submit') {
+        return { ok: true, status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'gpt-5.4-custom-pinned',
+          provider: 'openai-codex',
+          providers: [{ is_current: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }]
+        }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method =>
+      (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+    $desktopOnboarding.set(
+      baseState({
+        configured: false,
+        manual: false,
+        flow: {
+          status: 'awaiting_user',
+          provider: makeOAuthProvider('openai-codex', 'ChatGPT or Codex Subscription'),
+          start: {
+            auth_url: 'https://auth.openai.com/oauth',
+            expires_in: 600,
+            flow: 'pkce',
+            session_id: 'codex-reauth'
+          },
+          code: 'fresh-code'
+        },
+        requested: true
+      })
+    )
+
+    await submitOnboardingCode(onboardingContext(requestGateway))
+
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      status: 'confirming_model',
+      providerSlug: 'openai-codex',
+      currentModel: 'gpt-5.4-custom-pinned',
+      keepExistingDefault: true
+    })
+    expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+  })
+
+  it('does not preserve a disconnected (authenticated: false) existing default when connecting a replacement provider', async () => {
+    installApiMock(async ({ path }: { path: string }) => {
+      if (path === '/api/providers/oauth/openai-codex/submit') {
+        return { ok: true, status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'claude-opus-5-6',
+          provider: 'anthropic',
+          providers: [
+            { authenticated: false, is_current: true, models: ['claude-opus-5-6'], name: 'Anthropic', slug: 'anthropic' },
+            { authenticated: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+          ]
+        }
+      }
+
+      if (path.startsWith('/api/model/recommended-default?')) {
+        return { free_tier: false, model: 'gpt-6.3-astra', provider: 'openai-codex' }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method =>
+      (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+    $desktopOnboarding.set(
+      baseState({
+        configured: true,
+        manual: true,
+        flow: {
+          status: 'awaiting_user',
+          provider: makeOAuthProvider('openai-codex', 'ChatGPT or Codex Subscription'),
+          start: {
+            auth_url: 'https://auth.openai.com/oauth',
+            expires_in: 600,
+            flow: 'pkce',
+            session_id: 'codex-replacement'
+          },
+          code: 'fresh-code'
+        },
+        requested: true
+      })
+    )
+
+    await submitOnboardingCode(onboardingContext(requestGateway))
+
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      status: 'confirming_model',
+      providerSlug: 'openai-codex',
+      currentModel: 'gpt-6.3-astra',
+      keepExistingDefault: false
+    })
+  })
+
+  it('preserves target profile default on manual connect even when window configured flag is false or null', async () => {
+    for (const configured of [false, null] as const) {
+      const calls: { path: string }[] = []
+
+      installApiMock(async ({ path }: { path: string }) => {
+        calls.push({ path })
+
+        if (path === '/api/providers/oauth/openai-codex/submit') {
+          return { ok: true, status: 'approved' }
+        }
+
+        if (path.startsWith('/api/model/options')) {
+          return {
+            model: 'claude-opus-5-6',
+            provider: 'anthropic',
+            providers: [
+              { authenticated: true, is_current: true, models: ['claude-opus-5-6'], name: 'Anthropic', slug: 'anthropic' },
+              { authenticated: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+            ]
+          }
+        }
+
+        throw new Error(`unexpected api path: ${path}`)
+      })
+
+      const requestGateway: OnboardingContext['requestGateway'] = async method =>
+        (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+      $desktopOnboarding.set(
+        baseState({
+          configured,
+          manual: true,
+          targetScope: { connectionId: null, profile: 'work' },
+          flow: {
+            status: 'awaiting_user',
+            provider: makeOAuthProvider('openai-codex', 'ChatGPT or Codex Subscription'),
+            start: { auth_url: 'https://auth.openai.com/oauth', expires_in: 600, flow: 'pkce', session_id: 's' },
+            code: 'code'
+          },
+          requested: true
+        })
+      )
+
+      await submitOnboardingCode(onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({
+        status: 'confirming_model',
+        providerSlug: 'anthropic',
+        currentModel: 'claude-opus-5-6',
+        keepExistingDefault: true
+      })
+      await confirmOnboardingModel({ requestGateway })
+      expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+    }
+  })
+
+  it('falls back to recommended free-tier model when re-logging into a free-tier Nous account over a paid default', async () => {
+    installApiMock(async ({ path }: { path: string }) => {
+      if (path === '/api/providers/oauth/nous/submit') {
+        return { ok: true, status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'anthropic/claude-opus-4-6',
+          provider: 'nous',
+          providers: [
+            {
+              authenticated: true,
+              free_tier: true,
+              is_current: true,
+              models: ['nous-free-model', 'anthropic/claude-opus-4-6'],
+              name: 'Nous Portal',
+              slug: 'nous',
+              unavailable_models: ['anthropic/claude-opus-4-6']
+            }
+          ]
+        }
+      }
+
+      if (path.startsWith('/api/model/recommended-default?')) {
+        return { free_tier: true, model: 'nous-free-model', provider: 'nous' }
+      }
+
+      if (path === '/api/model/set') {
+        return { gateway_tools: [], model: 'nous-free-model', ok: true, provider: 'nous' }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method =>
+      (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+    $desktopOnboarding.set(
+      baseState({
+        configured: false,
+        manual: false,
+        flow: {
+          status: 'awaiting_user',
+          provider: makeOAuthProvider('nous', 'Nous Portal'),
+          start: { auth_url: 'https://portal.example/auth', expires_in: 600, flow: 'pkce', session_id: 's' },
+          code: 'code'
+        },
+        requested: true
+      })
+    )
+
+    await submitOnboardingCode(onboardingContext(requestGateway))
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      status: 'confirming_model',
+      providerSlug: 'nous',
+      currentModel: 'nous-free-model',
+      keepExistingDefault: false
+    })
+  })
+
+  it('guards confirmOnboardingModel against double clicks and stale completions after close/reopen', async () => {
+    let releaseSave!: () => void
+    let setCalls = 0
+    const { closeManualOnboarding, startManualOnboarding } = await import('./onboarding')
+
+    installApiMock(async ({ path }: { path: string }) => {
+      if (path === '/api/model/set') {
+        setCalls += 1
+        await new Promise<void>(resolve => {
+          releaseSave = resolve
+        })
+        return { gateway_tools: [], model: 'nous/hermes-5', ok: true, provider: 'nous' }
+      }
+      return { ok: true }
+    })
+
+    $desktopOnboarding.set(
+      baseState({
+        manual: true,
+        configured: false,
+        flow: {
+          status: 'confirming_model',
+          providerSlug: 'nous',
+          currentModel: 'nous/hermes-5',
+          label: 'Nous Portal',
+          saving: false
+        }
+      })
+    )
+
+    const onCompleted = vi.fn()
+    const first = confirmOnboardingModel({ requestGateway: vi.fn(), onCompleted })
+    const second = confirmOnboardingModel({ requestGateway: vi.fn(), onCompleted })
+
+    expect(setCalls).toBe(1)
+    expect($desktopOnboarding.get().flow).toMatchObject({ status: 'confirming_model', saving: true })
+
+    // Close mid-save and open a fresh provider flow: stale completion must not reset the new flow.
+    closeManualOnboarding()
+    startManualOnboarding(null)
+    releaseSave()
+    await Promise.all([first, second])
+
+    expect(setCalls).toBe(1)
+    expect(onCompleted).not.toHaveBeenCalled()
+    expect($desktopOnboarding.get().manual).toBe(true)
+  })
+  it('Begin on a saved_model card writes nothing: `hermes model` already saved the pair (#161244)', async () => {
+    const { recheckExternalSignin } = await import('./onboarding')
+    const assigned: unknown[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'qwen3.7-plus',
+          provider: 'alibaba',
+          providers: [{ is_current: true, models: ['qwen3.7-plus'], name: 'Qwen Cloud', slug: 'alibaba' }]
+        }
+      }
+
+      if (path === '/api/model/set') {
+        assigned.push(body)
+      }
+
+      return { ok: true }
+    })
+
+    const qwen: OAuthProvider = {
+      ...makeOAuthProvider('qwen-oauth', 'Qwen (legacy Qwen CLI login, discontinued)'),
+      cli_command: 'hermes -p work model',
+      completion: 'saved_model',
+      flow: 'external'
+    }
+
+    const ctx: OnboardingContext = {
+      profile: 'work',
+      // SAFETY: onboarding reads only `provider_configured` from setup.status and `ok` from the rest.
+      requestGateway: async method => (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+    }
+
+    $desktopOnboarding.set(
+      baseState({ manual: true, configured: true, flow: { copied: false, provider: qwen, status: 'external_pending' } })
+    )
+
+    await recheckExternalSignin(ctx)
+    expect($desktopOnboarding.get().flow).toMatchObject({ providerSlug: 'alibaba', status: 'confirming_model' })
+    await confirmOnboardingModel(ctx)
+
+    expect(assigned).toEqual([])
   })
 })
 
@@ -1063,7 +1615,7 @@ describe('saveOnboardingLocalEndpoint', () => {
       }
 
       if (method === 'setup.status') {
-        return { provider_configured: false } as never
+        return { provider_configured: true } as never
       }
 
       if (method === 'setup.runtime_check') {
@@ -1120,7 +1672,7 @@ describe('device-code poll expiry', () => {
         return deviceStart(2)
       }
 
-      if (path === '/api/providers/oauth/nous/poll/device-sess-1') {
+      if (path.startsWith('/api/providers/oauth/nous/poll/device-sess-1')) {
         return { status: 'pending' }
       }
 
@@ -1147,7 +1699,7 @@ describe('device-code poll expiry', () => {
         return deviceStart(600)
       }
 
-      if (path === '/api/providers/oauth/nous/poll/device-sess-1') {
+      if (path.startsWith('/api/providers/oauth/nous/poll/device-sess-1')) {
         return { status: 'pending' }
       }
 

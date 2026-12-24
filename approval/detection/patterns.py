@@ -1308,6 +1308,11 @@ def _powershell_command_payload(args: list[str]) -> str | None:
 
 
 _FIND_EXEC_ACTIONS = frozenset({"-exec", "-execdir"})
+# The whole option list of a parse-only run: the check flag plus options that cannot load or run code.
+_SYNTAX_CHECK_ARGS_RE = {
+    "sh": re.compile(r"-[euvx]*n[euvx]*"), "node": re.compile(r"-c|--check"),
+    "php": re.compile(r"(?:-n )?(?:-l|--syntax-check)"), "ruby": re.compile(r"(?:-w )?-w?c"),
+}
 # Same key as the `find -exec/-execdir rm` regex rule, so one approval covers both spellings.
 _FIND_EXEC_RM_DESCRIPTION = "find -exec/-execdir rm"
 _FIND_EXEC_MATCHED_FILE_DESCRIPTION = "find -exec runs each matched file as a program"
@@ -1323,6 +1328,14 @@ def _blank_redirections(command: str, start: int) -> str:
             edits.append((pos, end, " "))
         pos = max(end, pos + 1)  # a bare `(` or `)` (normalized `\\(`) reads as an empty word
     return _splice(command, edits)
+
+
+def _is_syntax_check(name: str, args: list[str]) -> bool:
+    """`bash -n {}`, `node --check {}`, `php -l {}` and `ruby -c {}` parse the file and never run it.
+    Any other option (`node -r x --check {}`, `bash -nc {}`) may run code, so it is no plain check.
+    `perl -c` is absent on purpose: it runs the file's BEGIN blocks."""
+    check = _SYNTAX_CHECK_ARGS_RE.get("sh" if name in _SHELL_NAMES else _interpreter_family(name))
+    return bool(check and args[-1:] == ["{}"] and check.fullmatch(" ".join(args[:-1])))
 
 
 def _find_exec_finding(args: list[str]) -> str | None:
@@ -1355,6 +1368,12 @@ def _find_exec_finding(args: list[str]) -> str | None:
         name = os.path.basename(program).lower()
         if name in _SHELL_NAMES or _interpreter_family(program):
             rest = argv[len(argv) - argv[::-1].index(program):] if program in argv else []
+            # A repeated name may be a script's $0 (`bash -c '…' bash -n {}`), so that one still asks.
+            # So does one that sets a variable: `env NODE_OPTIONS=--require=x node --check {}` runs x.
+            sets_variable = any(_ENV_ASSIGNMENT_RE.fullmatch(arg) and not arg.startswith(("LC_", "LANG="))
+                                for arg in argv)
+            if argv.count(program) == 1 and not sets_variable and _is_syntax_check(name, rest):
+                continue
             if next((arg for arg in rest if not arg.startswith("-")), None) == "{}":
                 return _FIND_EXEC_MATCHED_FILE_DESCRIPTION
     return None

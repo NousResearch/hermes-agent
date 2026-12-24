@@ -16,3 +16,16 @@ def test_wrapper_between_exec_and_rm_still_needs_approval():
         assert detect_dangerous_command(cmd)[0] is True, cmd
     for cmd in ("find . -exec grep rm {} +", "find . -exec sudo cat {} +", "find . -exec chmod +x {} +"):
         assert detect_dangerous_command(cmd)[0] is False, cmd
+
+
+def test_syntax_checks_over_matched_files_run_without_asking():
+    """`bash -n {}` and friends only parse the file; asking would refuse lint jobs that run unattended.
+    An option that runs or loads code beside the check flag still asks."""
+    for check in ("bash -n", "sudo sh -n", "env LC_ALL=C bash -n", "bash -un", "node --check", "node -c", "php -l", "ruby -c", "ruby -wc"):
+        for end in ("\\;", "+"):
+            cmd = f"find . -name '*.x' -exec {check} {{}} {end}"
+            assert detect_dangerous_command(cmd)[0] is False, cmd
+    for run in ("bash -x {}", "bash -nc {}", "bash -n -c {}", "node -c -r {}", "php -l -r {}", "ruby -cr {}",
+                "env NODE_OPTIONS=--require=./e.js node --check {}", "perl -c {}", "bash -n {} -c id", "bash -c 'id' bash -n {}", "bash -n {} \\; -exec sudo rm {}"):
+        cmd = f"find . -exec {run} ';'".replace("\\;", "';'")
+        assert detect_dangerous_command(cmd)[0] is True, cmd

@@ -63,8 +63,12 @@ def request_access(connector: str, permissions: list[Permission], reason: str | 
             "then retry the call.")})
     data = GrantData(request_id=request.request_id, connector=connector, app=app_title(connector), permissions=permissions, reason=reason,
                      approve_url=request.approve_url)
-    card = run_card(Card(GRANT, data, timeout_seconds=WAIT_SECONDS, tool_call_id=tool_call_id), channel,
-                    on_answer=_look_now(client), observe=lambda card: _look(client, card), tick_seconds=poll_seconds)
+    try:
+        card = run_card(Card(GRANT, data, timeout_seconds=WAIT_SECONDS, tool_call_id=tool_call_id), channel,
+                        on_answer=_look_now(client), observe=lambda card: _look(client, card), tick_seconds=poll_seconds)
+    finally:
+        # The next call may run as an account just allowed, also when a stopped turn never read the answer.
+        forget_accounts([connector])
     return json.dumps({"status": "approved" if card.state is CardState.done else card.state.value,
                        "note": _NOTES[card.state]})
 
@@ -97,7 +101,6 @@ def _look(client: PortalConnectorClient, card: Card[GrantData]) -> None:
         return
     match status:
         case "approved":
-            forget_accounts([card.data.connector])  # the next call may run as the account just allowed
             card.change(state=CardState.done, outcome=f"{card.data.app}: access allowed")
         case "denied":
             card.change(state=CardState.declined, outcome=f"{card.data.app}: access not allowed")

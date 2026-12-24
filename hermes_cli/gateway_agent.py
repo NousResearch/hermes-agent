@@ -19,6 +19,7 @@ import threading
 import time
 import uuid
 import webbrowser
+from collections import deque
 from contextlib import suppress
 
 from agent.notice_clear import deliver_notice_clear
@@ -161,6 +162,7 @@ class _Turn:
         self.seen, self.answered, self.gapped = set(), set(), False
         # Reasoning shown since the last boundary: the terminal's reasoning box is still open.
         self.reasoned = False
+        self.untaken = []  # words typed on a card that the turn provably did not take
 
     @property
     def shown(self):
@@ -233,6 +235,8 @@ class GatewayAgent:
         # (``request.cancel``: another viewer answered, the turn ended); called off the agent thread.
         self.modal_withdraw_callback = modal_withdraw_callback
         self._open_request = None  # (request id, method, asking thread) of the server request a modal is answering
+        # Requests closed so far: one can close while its frame still waits for this agent's thread.
+        self._closed_requests = deque(maxlen=64)
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
@@ -1020,8 +1024,9 @@ class GatewayAgent:
             if self._owns(turn):
                 self._generation_done()
         if isinstance(outcome, Exception) and self._owns(turn):
-            return self._failed(history, user_message, str(outcome) or DISCONNECTED,
-                                failure_reason="gateway_connection")
+            failed = self._failed(history, user_message, str(outcome) or DISCONNECTED,
+                                  failure_reason="gateway_connection")
+            return {**failed, "pending_steer": "\n".join(turn.untaken) or None}
         result = self._result(history, user_message, outcome, turn) if self._owns(turn) else None
         if not self._owns(turn):  # a later turn or a session switch took over: it reads and paints nothing
             return self._failed(history, user_message, "A later turn took over this terminal.")
@@ -1475,6 +1480,9 @@ class GatewayAgent:
         from agent.vault_backends.unlock import VaultPromptUnavailable
         method = frame["method"]
         self._open_request = (frame["id"], method, threading.get_ident())
+        if frame["id"] in self._closed_requests:
+            self._open_request = None
+            return
         try:
             answer = _SERVER_REQUESTS[method](self, frame.get("params") or {})
         except Exception as exc:  # health: allow BLE001 -- a broken modal is a skip, never a hung tool
@@ -1502,6 +1510,7 @@ class GatewayAgent:
         this agent thread is parked in the modal answering it (another viewer completed the form, the
         turn timed out or was interrupted), release that modal so the pump reads the turn's remaining
         frames; its late reply to the already-settled request is dropped by the gateway."""
+        self._closed_requests.append(payload.get("id"))  # before the read below: _answer_request writes, then checks
         current = self._open_request
         if current is None or payload.get("id") != current[0] or self.modal_withdraw_callback is None:
             return
@@ -1514,7 +1523,12 @@ class GatewayAgent:
         return clarify_reply(self.clarify_callback, params)
 
     def _ask_card(self, params):
-        return card_reply(self.clarify_callback, params)
+        return card_reply(self.clarify_callback, params, self._say_to_turn)
+
+    def _say_to_turn(self, text):
+        """Words typed on a card reach the turn that waits on it, or run as the next message."""
+        if not self.steer(text) and self._turn is not None:
+            self._turn.untaken.append(text)
 
     def _ask_sudo(self, params):
         from tools.terminal_tool import _get_sudo_password_callback
@@ -1617,6 +1631,7 @@ class GatewayAgent:
         # The gateway records why it stopped, not what the user typed. Only the CLI's
         # local interrupt queue holds follow-up input (see interrupt()).
         out = {**_RESULT_DEFAULTS, **stored, "interrupt_message": None}
+        out["pending_steer"] = "\n".join(filter(None, [out["pending_steer"], *turn.untaken])) or None
         for key in ("unsaved", "warning"):  # live frame first: a full disk may keep the stored result from landing
             out[key] = (complete or {}).get(key) or out[key]
         if "final_response" not in stored:
@@ -1814,24 +1829,33 @@ def clarify_reply(callback, params) -> dict:
     return out
 
 
-def card_reply(callback, params) -> dict:
+def card_reply(callback, params, say) -> dict:
     """A ``card`` request on the clarify panel: its words, its link and its buttons. Picking the main button of a
-    card with a link opens that page, where the person answers; the card stays until the outcome is known there."""
+    card with a link opens that page, where the person answers; the card stays until the outcome is known there.
+    Typed words go to ``say``, and closing the panel is the card's decline. Raises when no panel answered."""
     from tools.cards.model import CardView
     from tools.cards.text import card_text
     view = CardView.model_validate(params["view"])
     actions = {(view.link.label if view.link and action.role == "primary" else action.label): action
                for action in view.actions}
+    # The gateway ends the card at its deadline; the panel outlasts it so that end is the one that counts.
+    timeout = max(0, int(params["deadline_at"] - time.time())) + _CARD_PANEL_GRACE_SECONDS
     reply = callback([{"qid": "card", "question": card_text(view) or view.title, "choices": list(actions),
-                       "multi_select": False}]) if callback is not None else None
-    reply = reply or {}
+                       "multi_select": False}], timeout=timeout) if callback is not None else {}
+    if reply.get("outcome") not in ("submitted", "cancelled"):
+        raise RuntimeError("no panel answered the card")
+    answer = (reply.get("answers") or {}).get("card")
     # Typed words press nothing, even when they spell a button.
-    picked = None if "card" in reply.get("typed", ()) else actions.get((reply.get("answers") or {}).get("card") or "")
-    if picked is not None and picked.role == "primary" and view.link is not None:
+    if "card" in reply.get("typed", ()):
+        say(answer)
+        return {"rev": params["rev"], "action": None}
+    picked = actions.get(answer) or next(action for action in actions.values() if action.role == "decline")
+    if picked.role == "primary" and view.link is not None:
         webbrowser.open(view.link.url)
-    return {"rev": params["rev"], "action": picked.id if picked is not None else None}
+    return {"rev": params["rev"], "action": picked.id}
 
 
+_CARD_PANEL_GRACE_SECONDS = 10
 _SECRET_LOCK = threading.Lock()
 def _vault_panel(callback):
     """The turn's registered vault panel; none registered means nobody can answer, not a decline."""

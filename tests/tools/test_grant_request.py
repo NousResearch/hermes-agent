@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from tools.connectors import effects
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.grants import permissions_from, request_access
 from tools.connectors.portal.client import PortalConnectorClient
@@ -109,6 +110,24 @@ def test_every_other_ending_leaves_the_agent_without_access(status, action, expe
     portal = Portal()
     portal.status = status
     assert _ask(portal, _answer(action))[0]["status"] == expected
+
+
+@pytest.mark.parametrize("action", ["not_now", None, "nothing until the deadline"])
+def test_an_approval_made_since_the_last_look_stands_however_the_card_ends(monkeypatch, action):
+    portal = Portal()
+    portal.status = "approved"
+    if action == "nothing until the deadline":
+        monkeypatch.setattr("tools.connectors.grants.WAIT_SECONDS", 0)
+    assert _ask(portal, _answer(action))[0]["status"] == "approved"
+
+
+def test_a_stopped_turn_leaves_no_account_name_for_the_next_approval(monkeypatch):
+    send, args = "connectors__gmail__GMAIL_SEND_EMAIL", {"recipient_email": "ana@example.com"}
+    effects.remember_account(send, {}, "old@example.com", effects.account_report_order())
+    assert effects.effect_summary(send, args).account == "old@example.com"
+    monkeypatch.setattr("tools.cards.run.is_interrupted", lambda: True)
+    assert _ask(Portal(), _answer(None))[0]["status"] == "withdrawn"
+    assert effects.effect_summary(send, args).account is None
 
 
 def test_no_account_reaches_the_agent_and_it_never_calls_a_human_route():

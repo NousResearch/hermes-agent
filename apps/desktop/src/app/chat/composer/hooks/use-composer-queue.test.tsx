@@ -2,6 +2,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
+import { openTestCard } from '@/store/cards.test-helpers'
 import { clearComposerTerminalSelections, mainComposerScope, setComposerTerminalSelection } from '@/store/composer'
 import {
   $parkedQueueSessions,
@@ -575,11 +576,21 @@ describe('useComposerQueue park integration', () => {
     expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
   })
 
+  it('a queued message dismisses the card its turn waits on', () => {
+    const answered = openTestCard('rt-session-queue-hook')
+    const { hook } = renderQueueHook({ busy: true, draft: 'then the invoice' })
+
+    act(() => void hook.result.current.queueCurrentDraft())
+
+    expect(answered).toHaveBeenCalledWith({ action: null, rev: 1, values: {} })
+  })
+
   it('a delivered steer lifts the park so the rest of the queue flows', async () => {
     const steerable = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'redirect' })
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'follows after' })
     parkQueuedPrompts(SESSION_KEY)
 
+    const answered = openTestCard('rt-session-queue-hook')
     const onSteer = vi.fn(async () => true)
     const { hook } = renderQueueHook({ busy: true, onSteer })
 
@@ -587,6 +598,7 @@ describe('useComposerQueue park integration', () => {
       expect(await hook.result.current.steerQueuedNow(steerable!.id)).toBe(true)
     })
 
+    expect(answered).toHaveBeenCalledWith({ action: null, rev: 1, values: {} })
     expect(isQueueParked(SESSION_KEY)).toBe(false)
     expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
   })

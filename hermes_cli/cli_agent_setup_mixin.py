@@ -13,7 +13,7 @@ from agent.i18n import t
 from utils import base_url_host_matches
 
 
-def _single_query_clarify_callback(questions: list) -> dict:
+def _single_query_clarify_callback(questions: list, timeout: int | None = None) -> dict:
     """Headless clarify answer for ``hermes chat -q``.
 
     A -q turn never builds the prompt_toolkit app, so the interactive clarify modal

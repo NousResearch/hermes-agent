@@ -87,7 +87,7 @@ def run_card(
     tick_seconds: float = 5.0,
 ) -> Card[D]:
     """Drive *card* until it settles. ``on_answer`` runs for a press of any action but the decline one, and
-    ``observe`` once per tick; either may ``change`` the card."""
+    ``observe`` once per tick and before the card ends without a yes; either may ``change`` the card."""
     answers: queue.SimpleQueue[dict[str, Any] | None] = queue.SimpleQueue()
     withdraw: Callable[[str], None] | None = None
     shown_rev, next_look = 0, 0.0
@@ -97,14 +97,14 @@ def run_card(
                 card.change(state=CardState.withdrawn)
                 break
             if time.time() >= card.deadline_at:
-                card.change(state=CardState.expired)
+                _end(card, CardState.expired, observe)
                 break
             if withdraw is None:
                 shown_rev = card.rev
                 withdraw = channel.ask(card.wire(), answers.put)
             if (raw := _next_answer(answers)) is not _NOTHING:
                 withdraw = None
-                _take(card, raw, on_answer, channel)
+                _take(card, raw, on_answer, observe, channel)
             if not card.settled and time.monotonic() >= next_look:
                 observe(card)
                 next_look = time.monotonic() + tick_seconds
@@ -134,10 +134,16 @@ def _next_answer(answers: queue.SimpleQueue[dict[str, Any] | None]) -> Any:
         return _NOTHING
 
 
+def _end(card: Card[D], state: CardState, observe: Callable[[Card[D]], None]) -> None:
+    """End the card without a yes. The person may have answered elsewhere since the last look, and that stands."""
+    observe(card)
+    card.change(state=state)
+
+
 def _take(card: Card[D], raw: dict[str, Any] | None, on_answer: Callable[[Card[D], CardAnswer], None],
-          channel: CardChannel) -> None:
+          observe: Callable[[Card[D]], None], channel: CardChannel) -> None:
     if raw is None:
-        card.change(state=CardState.withdrawn)
+        _end(card, CardState.withdrawn, observe)
         return
     view = card.definition.view(card.data)
     try:
@@ -148,9 +154,9 @@ def _take(card: Card[D], raw: dict[str, Any] | None, on_answer: Callable[[Card[D
         logger.info("card %s: answer refused (%s)", card.id, type(exc).__name__)
         return
     if answer.action is None:
-        card.change(state=CardState.dismissed)
+        _end(card, CardState.dismissed, observe)
     elif next(a for a in view.actions if a.id == answer.action).role == "decline":
-        card.change(state=CardState.declined)
+        _end(card, CardState.declined, observe)
     else:
         card.change(state=CardState.working)
         channel.publish(card.wire())

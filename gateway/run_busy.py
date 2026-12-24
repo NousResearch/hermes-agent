@@ -24,6 +24,7 @@ from gateway.run_compression_hold import CompressionLockRead, compression_active
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.run_turn_cards import dismiss_cards
 from gateway.session_identity import receiving_bridge_home
 from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
@@ -1251,11 +1252,9 @@ class GatewayBusySessionMixin:
         if getattr(event, "internal", False):
             self._queue_or_replace_pending_event(session_key, event)
             return True
-        if (
-            event.message_type == MessageType.TEXT
-            and self._effective_busy_text_mode(event.source) == "queue"
-            and effective_mode != "steer"
-        ):
+        dismiss_cards(session_key)
+        if (event.message_type == MessageType.TEXT and effective_mode != "steer"
+                and self._effective_busy_text_mode(event.source) == "queue"):
             return False
 
         _busy_state = self._peek_session_state(session_key)

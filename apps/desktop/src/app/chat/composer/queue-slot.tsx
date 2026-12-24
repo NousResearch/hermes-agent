@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import type { HermesGateway } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
+import { dismissCards } from '@/store/cards'
 import { type QueuedPromptEntry, removeQueuedPrompt } from '@/store/composer-queue'
 import { type NotificationKind, notify, notifyError } from '@/store/notifications'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -204,6 +205,7 @@ export function renderComposerQueueSlot({
         // owner's receipt and reported, never resent.
         if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {
           if (gateway) {
+            dismissCards(sessionId ?? '')
             steerQueuedPromptReconciled(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).then(
               outcome => {
                 if (outcome !== 'steered') {

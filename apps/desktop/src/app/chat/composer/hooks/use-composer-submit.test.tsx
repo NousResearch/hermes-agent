@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { openTestCard } from '@/store/cards.test-helpers'
 import { $clarifyRequests } from '@/store/clarify'
 import {
   clearComposerTerminalSelections,
@@ -248,6 +249,20 @@ describe('useComposerSubmit external request routing', () => {
     await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
     expect(h.queueCurrentDraft).toHaveBeenCalledTimes(1)
     expect(h.onSteer).not.toHaveBeenCalled()
+  })
+
+  it('a message steered past an open card dismisses it, and a hidden note does not', () => {
+    const answered = openTestCard('runtime-session')
+    const h = renderSubmitHook({ busy: true, text: 'use my work mail' })
+
+    act(() => void requestComposerSubmit('[setup] links opened', { target: 'main', displayKind: 'hidden' }))
+    expect(answered).not.toHaveBeenCalled()
+    act(() => h.hook.result.current.steerDraft())
+    expect(answered).toHaveBeenCalledWith({ action: null, rev: 1, values: {} })
+
+    const again = openTestCard('runtime-session')
+    act(() => void requestComposerSubmit('ship this branch', { target: 'main' }))
+    expect(again).toHaveBeenCalledWith({ action: null, rev: 1, values: {} })
   })
 
   it('routes a refused native steer through canonical queue admission', async () => {

@@ -8,6 +8,7 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
+import { dismissCards } from '@/store/cards'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import {
@@ -451,6 +452,7 @@ export function useComposerQueue({
     return true
   }
 
+  const cardsSessionId = sessionId ?? ''
   const canInterrupt = !replyPaused && !backendSwitching && !sessionLoading
 
   // `submissionId` names the restored send this draft retries: the admission (or the local entry that
@@ -484,6 +486,8 @@ export function useComposerQueue({
     if (!frozen) {
       return false
     }
+
+    dismissCards(cardsSessionId)
 
     // Canonical (gateway-owned) sessions admit busy input straight into the
     // durable gateway FIFO; the row comes back as a server-owned queue entry.
@@ -588,7 +592,7 @@ export function useComposerQueue({
     }
 
     return true
-  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, replyScope, sessionId, t.composer, t.desktop])
+  }, [activeQueueSessionKey, attachments, canInterrupt, cardsSessionId, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, replyScope, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
@@ -784,6 +788,7 @@ export function useComposerQueue({
         return false
       }
 
+      dismissCards(cardsSessionId)
       triggerHaptic('submit')
 
       const accepted = await Promise.resolve(onSteer(resolved.transportText))
@@ -803,7 +808,7 @@ export function useComposerQueue({
 
       return true
     },
-    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, sessionLoading, t.composer]
+    [activeQueueSessionKey, backendSwitching, busy, onSteer, queueEditRef, cardsSessionId, sessionLoading, t.composer]
   )
 
   // A message held for a paused reply's continuation (store/paused-replies.ts) stays queued until that has

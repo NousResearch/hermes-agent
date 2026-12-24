@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { HermesGateway } from '@/hermes'
 import { I18nProvider } from '@/i18n/context'
 import { en } from '@/i18n/en'
+import { openTestCard } from '@/store/cards.test-helpers'
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { reconcilePendingSubmissions } from '@/store/pending-submissions'
@@ -276,6 +277,7 @@ it('Steer on a server-queued card asks the authority to steer that admission', a
     { admission_id: 'adm-1', status: 'queued', user: 'later please', controls: ['steer', 'replace'] }
   ])
   const request = vi.fn(async () => ({ admission_id: 'adm-1', status: 'terminal', outcome: 'steered' }))
+  const answered = openTestCard('runtime-1')
   const inputs = renderSlot(request)
   await expand()
 
@@ -284,6 +286,7 @@ it('Steer on a server-queued card asks the authority to steer that admission', a
   await vi.waitFor(() =>
     expect(request).toHaveBeenCalledWith('prompt.steer_queued', { session_id: 'runtime-1', admission_id: 'adm-1' })
   )
+  expect(answered).toHaveBeenCalledWith({ action: null, rev: 1, values: {} })
   expect(inputs.steerQueuedNow).not.toHaveBeenCalled()
 })
 

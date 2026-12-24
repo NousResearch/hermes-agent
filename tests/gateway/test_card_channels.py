@@ -3,6 +3,7 @@
 import asyncio
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -11,6 +12,7 @@ from gateway.local_desktop_ui import _card_channel as viewer_channel
 from gateway.run_turn_cards import messaging_card_channel
 from tools.cards.model import CardAction, CardDefinition, CardLink, CardModel, CardState, CardView
 from persistence.core.errors import AuthorityRefusal
+from tests.gateway.test_telegram_fifo_grace import _busy_telegram_turn
 from tools.cards.run import Card, run_card
 from tui_gateway import server_requests
 from tui_gateway.connection_capabilities import apply_client_capabilities
@@ -158,6 +160,24 @@ def test_a_messaging_chat_gets_the_link_once_and_the_tool_resumes(chat):
 def test_a_message_sent_instead_frees_the_agent(chat):
     card = _run(chat.channel, LINK, observe=lambda _card: run_turn_cards.dismiss_cards("telegram:42"))
     assert card.state == "dismissed"
+
+
+@pytest.mark.parametrize("handler", ["_hm_busy_preempt", "_handle_active_session_busy_message"])
+@pytest.mark.parametrize("internal, state", [(False, "dismissed"), (True, "expired")], ids=["the person wrote", "a wake-up"])
+def test_a_message_that_only_queues_still_frees_the_agent(chat, handler, internal, state):
+    runner, event, source, _key = _busy_telegram_turn()
+    event.internal = internal
+    runner._effective_busy_text_mode = lambda _source: "queue"
+    runner._authorize_source_prepared = AsyncMock(return_value=True)
+    runner._admit_bot_message_for_source = runner._admit_bot_chain = lambda _event: True
+    runner._mute_drops = lambda _event: False
+    runner._busy_command_turn = AsyncMock(return_value=(False, None))
+    runner._queue_or_replace_pending_event = lambda _key, _event: None
+    args = (event, source, "telegram:42") if handler == "_hm_busy_preempt" else (event, "telegram:42")
+    arrives = iter([lambda: asyncio.run(getattr(runner, handler)(*args))])
+    card = run_card(Card(NOTE, LINK, timeout_seconds=0.8), chat.channel, tick_seconds=0, on_answer=lambda *_: None,
+                    observe=lambda _card: next(arrives, lambda: None)())
+    assert card.state == state
 
 
 @pytest.mark.parametrize("data, delivered", [(LINK, False), (Note(), True)], ids=["the platform refused it", "no link to press"])

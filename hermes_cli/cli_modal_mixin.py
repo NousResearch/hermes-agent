@@ -1123,25 +1123,26 @@ class CLIModalMixin:
         self._clarify_freetext = True
         self._clarify_prefill = meta.get("other_text") or "" if meta.get("kind") == "other" else ""
 
-    def _clarify_callback(self, questions):
+    def _clarify_callback(self, questions, timeout=None):
         """Clarify-tool platform callback (agent thread, #18450): the batch panel (A-compact) shows
         all questions, one active, and blocks until the key bindings lock every answer. Returns
         ``{"answers": {qid: raw | None}, "outcome"}`` (None = skipped): ``submitted`` when every
         question is locked, ``timed_out`` when the deadline expires, ``cancelled`` on an interrupt.
-        Concurrent askers (a mid-turn plugin command beside the turn) wait their turn in ``_clarify_line``."""
+        Concurrent askers (a mid-turn plugin command beside the turn) wait their turn in ``_clarify_line``.
+        ``timeout`` (seconds) replaces ``agent.clarify_timeout`` for a question with its own deadline."""
         ticket = self._clarify_line.enter()
         if ticket is None:  # its request was withdrawn before the panel reached it
             return {"answers": {}, "outcome": "cancelled"}
         try:
-            return self._clarify_panel(questions, ticket)
+            return self._clarify_panel(questions, ticket, timeout)
         finally:
             self._clarify_line.leave(ticket)
 
-    def _clarify_panel(self, questions, ticket):
+    def _clarify_panel(self, questions, ticket, timeout):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from approval.clarify_gateway import resolve_clarify_timeout
 
-        timeout = resolve_clarify_timeout(CLI_CONFIG)
+        timeout = resolve_clarify_timeout(CLI_CONFIG) if timeout is None else timeout
         response_queue = queue.Queue()
         state = {
             "questions": list(questions),

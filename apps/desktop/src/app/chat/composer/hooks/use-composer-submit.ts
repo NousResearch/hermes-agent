@@ -435,6 +435,8 @@ export function useComposerSubmit({
             return
           }
 
+          dismissCards(sessionId ?? '')
+
           if (
             current.onSteer &&
             !hasBlockingPromptRequest(sessionId) &&
@@ -919,6 +921,7 @@ export function useComposerSubmit({
       return
     }
 
+    dismissCards(sessionId ?? '')
     triggerHaptic('submit')
     clearDraft()
 

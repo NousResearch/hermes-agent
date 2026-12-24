@@ -219,6 +219,74 @@ describe('closeWorkspaceTab', () => {
     }
   })
 
+  // #163609: an edge hover reveals the sheet without moving keyboard focus, so
+  // a ⌘W typed inside a DOCKED page must close that page's tab, not the sheet.
+  describe('a focused <webview> guest while a narrow overlay is open', () => {
+    function mountGuest(host: Record<string, string>) {
+      const zone = document.createElement('div')
+      Object.assign(zone.dataset, host)
+      const guest = document.createElement('webview')
+      guest.tabIndex = 0
+      zone.append(guest)
+      document.body.append(zone)
+      guest.focus()
+      expect(document.activeElement).toBe(guest)
+
+      return zone
+    }
+
+    async function withOverlay(run: () => void) {
+      // The suite stubs `document`; these cases need jsdom's real focus model.
+      vi.unstubAllGlobals()
+      const { $narrowOverlayPaneIds } = await import('@/components/pane-shell/narrow-overlay-state')
+      $narrowOverlayPaneIds.set(new Set(['portal-overview']))
+
+      try {
+        run()
+      } finally {
+        $narrowOverlayPaneIds.set(new Set())
+        document.body.replaceChildren()
+      }
+    }
+
+    it('a docked guest closes its own tab, leaving the sheet open', async () => {
+      loadedMainOnly()
+      closeFocusedTreeTab.mockReturnValue(true)
+
+      await withOverlay(() => {
+        mountGuest({ treeGroup: 'grp-main' })
+
+        expect(closeActiveTab(vi.fn())).toBe(true)
+        expect(closeFocusedTreeTab).toHaveBeenCalledOnce()
+        expect(togglePaneReveal).not.toHaveBeenCalled()
+      })
+    })
+
+    it('a guest kept alive inside the sheet still closes the sheet', async () => {
+      loadedMainOnly()
+
+      await withOverlay(() => {
+        mountGuest({ paneOverlay: 'true', treeGroup: 'grp-side' })
+
+        expect(closeActiveTab(vi.fn())).toBe(true)
+        expect(togglePaneReveal).toHaveBeenCalledWith('portal-overview', 'close')
+        expect(closeFocusedTreeTab).not.toHaveBeenCalled()
+      })
+    })
+
+    it('a guest under the sheet chrome itself still closes the sheet', async () => {
+      loadedMainOnly()
+
+      await withOverlay(() => {
+        mountGuest({ narrowOverlay: 'portal-overview' })
+
+        expect(closeActiveTab(vi.fn())).toBe(true)
+        expect(togglePaneReveal).toHaveBeenCalledWith('portal-overview', 'close')
+        expect(closeFocusedTreeTab).not.toHaveBeenCalled()
+      })
+    })
+  })
+
   it('a focused terminal still owns ⌘W even when a narrow overlay is open', async () => {
     loadedMainOnly()
     const { $narrowOverlayPaneIds } = await import('@/components/pane-shell/narrow-overlay-state')

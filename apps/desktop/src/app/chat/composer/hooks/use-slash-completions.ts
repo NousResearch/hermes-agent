@@ -129,6 +129,8 @@ export function useSlashCompletions(options: {
   const { locale } = useI18n()
   const enabled = Boolean(gateway)
   const epoch = useStore($slashCompletionsEpoch)
+  const activeProfile = useStore($activeGatewayProfile)
+  const connection = useStore($connection)
 
   const sessionParams = useMemo(
     () => (sessionId ? { session_id: sessionId } : profile ? { profile } : {}),
@@ -140,18 +142,17 @@ export function useSlashCompletions(options: {
   // backend is never replayed for another.
   const keysFor = useCallback(() => {
     const owner = completionOwner(sessionId)
-    const conn = $connection.get()
-    const connKey = conn?.connectionId || (conn ? `${conn.mode ?? 'local'}:${conn.baseUrl ?? ''}` : 'default')
+    const connKey = connection?.connectionId || (connection ? `${connection.mode ?? 'local'}:${connection.baseUrl ?? ''}` : 'default')
     const rawOwnerKey = owner ? completionOwnerKey(owner) : ''
     const ownerKey = owner
       ? rawOwnerKey.includes('::')
         ? rawOwnerKey
         : `${connKey}::${rawOwnerKey}`
-      : `${connKey}::${profile?.trim() || $activeGatewayProfile.get() || 'default'}`
+      : `${connKey}::${profile?.trim() || activeProfile || 'default'}`
     const scopeKey = sessionId ? `${ownerKey}:${sessionId}` : ownerKey
 
     return { catalogKey: scopeKey ? `catalog:${scopeKey}` : 'catalog', owner, scopeKey }
-  }, [sessionId, profile])
+  }, [activeProfile, connection, sessionId, profile])
 
   // Warm argument_mode before the first `/` so Space treats /review as text.
   useEffect(() => {
@@ -377,7 +378,7 @@ export function useSlashCompletions(options: {
     [skinThemes, keysFor]
   )
 
-  const live = useLiveCompletionAdapter({ enabled, epoch: `${epoch}:${locale}`, fetcher, isCached, toItem })
+  const live = useLiveCompletionAdapter({ enabled, epoch: `${epoch}:${locale}:${keysFor().scopeKey}`, fetcher, isCached, toItem })
   // Slash commands come after setup: none in the onboarding chat until its run ends.
   const off = useStore(useMemo(() => onboardingChatStore(sessionId ?? null), [sessionId]))
   const setupGuide = useStore($setupGuideOnboarding)

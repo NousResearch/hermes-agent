@@ -143,7 +143,7 @@ def test_slash_export_uses_the_same_managed_destination(
     monkeypatch.setattr(
         profiles,
         "export_profile",
-        lambda name, output: calls.append((name, output)) or output,
+        lambda name, output, **_kwargs: calls.append((name, output)) or output,
     )
 
     mixin_mod.CLICommandsMixin()._handle_export_command("/export")

@@ -66,6 +66,38 @@ def test_exported_profile_with_symlinks_imports_with_the_links_kept(tmp_path, mo
 
 
 @pytest.mark.require_symlinks
+def test_export_leaves_out_and_reports_only_the_links_import_would_refuse(tmp_path, monkeypatch):
+    """One such link used to make the whole exported archive impossible to import (#174959)."""
+    from hermes_cli.profiles import export_profile, import_profile
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    home = tmp_path / ".hermes"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    skills = home / "profiles" / "src" / "skills"
+    (skills / "real").mkdir(parents=True)
+    (skills / "real" / "SKILL.md").write_text("# real\n")
+    (tmp_path / "outside").mkdir()
+    kept = {"internal": "real", "dangling-inside": "../not-here", "loop": "loop", "up": ".."}
+    escaping = {
+        "broken": "../../.agents/skills/example",
+        "existing": "../../../../outside",
+        "absolute": str(tmp_path / "outside"),
+        "through-another-link": "up/../..",  # leaves the profile only because of where ``up`` points
+        "back-in-by-name": "../../src/skills/real",
+    }
+    for name, target in {**kept, **escaping}.items():
+        os.symlink(target, skills / name)
+
+    left_out: list[str] = []
+    archive = export_profile("src", str(tmp_path / "src.tar.gz"), left_out=left_out)
+    imported = import_profile(str(archive), name="copy") / "skills"
+
+    assert left_out == [f"skills/{name} -> {target}" for name, target in sorted(escaping.items())]
+    assert {p.name: os.readlink(p) for p in imported.iterdir() if p.is_symlink()} == kept
+    assert (imported / "internal" / "SKILL.md").read_text() == "# real\n"
+
+
+@pytest.mark.require_symlinks
 @pytest.mark.parametrize("entries", [
     pytest.param([("p/", D, ""), ("p/e", L, "/etc/passwd")], id="absolute"),
     pytest.param([("p/sub/", D, ""), ("p/dl", L, "sub"), ("p/dl/x", L, ".")], id="link-inside-a-dir-link"),

@@ -19,6 +19,24 @@ def _fit_agent(window, stale_reserve=None):
     )
 
 
+def test_fit_counts_local_replay_aliases_once_without_changing_the_request():
+    from agent.message_sanitization import apply_reasoning_content_policy, route_reasoning_carriers
+
+    agent = _fit_agent(1000)
+    text = "thinking" * 300
+    reply = {"role": "assistant", "content": "answer"}
+    carriers = route_reasoning_carriers("custom", "http://127.0.0.1:8080/v1")
+    apply_reasoning_content_policy(dict(reply, reasoning_content=text), reply, False, carriers)
+    payload = {"messages": [*_USER, reply], "max_tokens": 100}
+
+    assert deferred_request_fits(agent, payload, 100)
+    assert reply["reasoning"] == reply["reasoning_content"] == text
+    assert not deferred_request_fits(agent, payload, 901)
+    assert not deferred_request_fits(agent, dict(payload, max_tokens=500), 100)
+    different = dict(reply, reasoning="distinct" * 300)
+    assert not deferred_request_fits(agent, dict(payload, extra_body={"messages": [different]}), 100)
+
+
 def test_fresh_fit_after_tools_and_route_change():
     agent = _fit_agent(1000)
     payload = {"messages": _USER, "max_tokens": 100}

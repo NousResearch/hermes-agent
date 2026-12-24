@@ -325,6 +325,17 @@ def projected_request_fits(agent: Any, messages: list[dict[str, Any]], active_sy
         return False
 
 
+def _fit_message(message: Any) -> Any:
+    # Local replay sends the same thought under two names for servers that read
+    # different keys. Price it once without removing either key from the request.
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return message
+    text = message.get("reasoning")
+    if isinstance(text, str) and text and text == message.get("reasoning_content"):
+        return {key: value for key, value in message.items() if key != "reasoning"}
+    return message
+
+
 def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     """Whether the request as sent fits the window: ``extra_body`` (where ``request_overrides``
     land) replaces same-named top-level keys on the wire, including ``messages``/``tools`` and the
@@ -342,6 +353,9 @@ def deferred_input_fits(agent: Any, body: dict[str, Any], pressure: int, reserve
 
     if type(pressure) is not int or pressure < 0:
         return False
+    messages = body.get("messages")
+    if isinstance(messages, list):
+        body = dict(body, messages=[_fit_message(message) for message in messages])
     wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])
     return wire > 0 and request_exceeds_model_window(
         agent, max(pressure, wire) + reserve

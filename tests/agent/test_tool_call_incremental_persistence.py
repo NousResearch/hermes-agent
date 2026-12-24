@@ -1616,6 +1616,75 @@ def _checkpoint(tag):
     return {"type": "compaction", "id": f"cmp_{tag}", "encrypted_content": tag}
 
 
+@pytest.mark.parametrize("answer_on_retry", [False, True])
+def test_lost_ack_retry_of_a_tool_free_continuation_keeps_one_copy_and_the_newest_checkpoint(
+        tmp_path, monkeypatch, answer_on_retry):
+    # A continued tool-free reply: interim A and final B land in one batch, the commit prunes A's checkpoint
+    # and the acknowledgement is lost, so the live interim still carries it on the retry.
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    sid = "tool-free-checkpoint-retry"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    user, _ = _stage_turn_user_message(agent, "go", None, None, None, None, None)
+    messages = [user, {"role": "assistant", "content": "interim", "codex_reasoning_items": [_checkpoint("A")]}]
+    final = {"role": "assistant", "content": "done", "codex_reasoning_items": [_checkpoint("B")]}
+    if not answer_on_retry:
+        messages.append(final)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
+    if answer_on_retry:
+        messages.append(final)
+    assert agent._flush_messages_to_session_db(messages)
+    assert [(row["role"], row["content"]) for row in transcript_rows(db, sid)] == [
+        ("user", "go"), ("assistant", "interim"), ("assistant", "done")]
+    assert _saved_checkpoints(tmp_path / "state.db", sid) == ["B"]
+
+
+def test_lost_ack_after_compression_tip_adoption_keeps_one_copy_and_later_repeats(tmp_path, monkeypatch):
+    # The first write meets a compression-closed session and adopts its live tip; the write there commits but
+    # loses its acknowledgement. The reserved ids must still be the turn's own in the tip.
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", "closed")
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    db.sessions.end("closed", "compression")
+    seed_session(db, "tip", "tui", parent_session_id="closed")
+    append = type(db.messages).append_batch
+    tip_writes = []
+
+    def lose_tip_ack(repo, session_id, *args, **kwargs):
+        result = append(repo, session_id, *args, **kwargs)  # the closed session refuses for real
+        tip_writes.append(session_id)
+        if len(tip_writes) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return result
+
+    messages = [user, {"role": "assistant", "content": "done"}]
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_tip_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
+    assert agent.session_id == "tip" and tip_writes == ["tip"]
+    assert len(transcript_rows(db, "tip")) == 2
+    assert agent._flush_messages_to_session_db(messages)
+    assert [row["message_uid"] for row in transcript_rows(db, "tip")] == [msg["message_uid"] for msg in messages]
+    # The same words in a later turn are new messages, not a retry.
+    again, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    messages += [again, {"role": "assistant", "content": "done"}]
+    assert agent._flush_messages_to_session_db(messages)
+    assert [(row["role"], row["content"]) for row in transcript_rows(db, "tip")] == [
+        ("user", "read"), ("assistant", "done")] * 2
+    assert transcript_rows(db, "closed") == []
+
+
 def _saved_checkpoints(db_path: Path, session_id: str) -> list[str]:
     return [item["encrypted_content"] for msg in _durable_messages(db_path, session_id)
             for item in msg.get("codex_reasoning_items") or () if item.get("type") == "compaction"]

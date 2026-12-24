@@ -33,7 +33,8 @@ export function latestCodeBlocks(messages: readonly { role: string; text: string
 }
 
 /** Shell commands of the newest turn that ran any, from the gateway's
- *  `session.history` projection (tool rows carry the call's `args`). */
+ *  `session.history` projection (tool rows carry the call's `args`, and
+ *  `not_run` when the user denied it or a guard blocked it). */
 export function latestCommands(messages: readonly TranscriptMessage[]): CopyItem[] {
   const turn: CopyItem[] = []
 
@@ -48,7 +49,7 @@ export function latestCommands(messages: readonly TranscriptMessage[]): CopyItem
       continue
     }
 
-    const command = msg.role === 'tool' && msg.name === 'terminal' ? msg.args?.command : undefined
+    const command = msg.role === 'tool' && msg.name === 'terminal' && !msg.not_run ? msg.args?.command : undefined
 
     if (typeof command === 'string' && command.trim()) {
       turn.push({ label: '$', text: command.trim() })

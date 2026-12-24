@@ -11,6 +11,7 @@ import json
 from typing import Any
 
 from hermes_cli.code_fences import parse_code_fences
+from session_rules.tool_outcomes import is_refused_tool_result
 
 SHELL_TOOL_NAMES = frozenset({"terminal"})
 
@@ -50,18 +51,28 @@ def _shell_command(tool_call: dict) -> str:
     return command.strip() if isinstance(command, str) else ""
 
 
+def _call_ids(*ids: Any) -> set[str]:
+    """Ids as stored on tool rows: a composite ``call|item`` id is kept as its call half."""
+    return {i.split("|", 1)[0].strip() for i in ids if isinstance(i, str) and i}
+
+
 def latest_commands(history: list[dict]) -> list[str]:
     """Shell commands of the newest turn (user message → next user message) that ran any, in
-    execution order."""
+    execution order. A call the user denied, a guard blocked or nothing answered yet did not run."""
     turn: list[str] = []
+    ran: set[str] = set()  # calls answered by the tool rows after the assistant row being read
     for msg in reversed(history):
         role = msg.get("role")
         if role == "user":
             if turn:
                 return turn[::-1]
             continue
-        if role == "assistant":
-            for call in reversed(msg.get("tool_calls") or []):
-                if isinstance(call, dict) and (cmd := _shell_command(call)):
+        if role == "tool" and not is_refused_tool_result(msg):
+            ran |= _call_ids(msg.get("tool_call_id"))
+        elif role == "assistant" and msg.get("tool_calls"):
+            for call in reversed(msg["tool_calls"]):
+                if isinstance(call, dict) and _call_ids(call.get("call_id"), call.get("id")) & ran \
+                        and (cmd := _shell_command(call)):
                     turn.append(cmd)
+            ran = set()  # some providers reuse ids in a later response
     return turn[::-1]

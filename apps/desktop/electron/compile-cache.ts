@@ -1,6 +1,8 @@
 import { enableCompileCache } from 'node:module'
 import path from 'node:path'
 
+import { resolveDesktopUserData } from './data-paths'
+
 /** Enable Node's on-disk V8 bytecode cache for main-process modules inside userData.
  *  Node keys entries by runtime version, architecture, and source hash, so updates
  *  recompile changed chunks automatically, and honors NODE_DISABLE_COMPILE_CACHE=1. */
@@ -15,7 +17,7 @@ export function enableMainCompileCache(
 
   try {
     const override = env.HERMES_DESKTOP_USER_DATA_DIR?.trim()
-    const baseDir = override ? path.resolve(override) : getUserDataDir()
+    const baseDir = override ? path.resolve(override) : ((d => (d ? resolveDesktopUserData(d, env) : ''))(getUserDataDir()))
 
     if (!baseDir) {
       return null

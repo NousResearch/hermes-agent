@@ -1873,7 +1873,7 @@ export function useGatewayBoot({
           clearBootRetryTimer()
           bootRetryTimer = setTimeout(() => {
             bootRetryTimer = null
-            void boot()
+            void Promise.resolve(!initialDialCompleted ? desktop.revalidateConnection?.({ force: true, primary: true }) : undefined).catch(() => undefined).then(() => { if (!cancelled) { void boot() } })
           }, decision.delayMs)
 
           return

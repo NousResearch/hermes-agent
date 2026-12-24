@@ -128,6 +128,8 @@ class MissLedger:
     # (:func:`follow_published_compaction`): the next miss is the rebuild Hermes caused.
     rewrites_pending: int = 0
     in_flight: Optional[RequestFacts] = field(default=None, repr=False)
+    # Restored from another worker: ``answered.rewrites`` waits for this worker's starting count (never carried).
+    rebase: bool = field(default=False, repr=False)
 
     def payload(self) -> Optional[dict[str, Any]]:
         if self.observed is None:
@@ -676,9 +678,24 @@ def restore_state(session_id: str, raw: Any) -> bool:
     with _suppress_debug("prompt-cache miss: state not restored"):
         ledger = parse_state(raw) if raw else None
         if ledger is not None and session_id:
+            ledger.rebase = ledger.answered is not None  # its rewrite witness counts from this worker's start
             _register(str(get_hermes_home()), (session_id,), ledger)
             return True
     return False
+
+
+def adopt_worker_baseline(agent: Any) -> None:
+    """Worker side, once the agent is built (its context engine restored, e.g. a count loaded in
+    ``on_session_start``) and before the turn can rewrite anything: the restored ledger compares later rewrites with
+    this worker's starting count, so only rewrites made here count. Never raises."""
+    with _suppress_debug("prompt-cache miss: worker baseline not adopted"):
+        key = None if _detached_fork(agent) else _session_key(agent)
+        with _BY_SESSION_LOCK:
+            ledger = _BY_SESSION.get(key) if key else None
+        if isinstance(ledger, MissLedger) and ledger.rebase and ledger.answered is not None:
+            from agent.prompt_cache_clock import _compression_count
+            ledger.answered = replace(ledger.answered, rewrites=_compression_count(agent))
+            ledger.rebase = False
 
 
 def hold_state(home: str, session_ids: Any, raw: Any) -> bool:
@@ -741,6 +758,7 @@ __all__ = [
     "MissReport",
     "RequestFacts",
     "abandon_request",
+    "adopt_worker_baseline",
     "bind_child_root",
     "classify",
     "export_state",

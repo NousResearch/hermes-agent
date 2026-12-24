@@ -645,3 +645,76 @@ def test_thinking_toggled_in_extra_body_explains_the_cold_reply():
     _turn(agent, on, read=0, write=9_000)
     state = _turn(agent, off, read=0, write=10_000)
     assert (state["last"]["kind"], state["last"]["cause"]) == ("surprise", "thinking_changed"), state
+
+
+def test_a_successor_judges_rewrites_from_its_restored_engine_count():
+    """A context engine may restore its rewrite count when the worker builds the agent (``on_session_start``), or
+    start at zero. The successor compares later rewrites with the count it started with, taken before the turn can
+    rewrite anything, so a consumed compaction never excuses its first cold reply and its own pre-send compaction does."""
+    from agent.context_engine.contract import ContextEngine
+    from agent.prompt_cache_lifecycle import miss
+
+    persisted = {}
+
+    class Plain(ContextEngine):
+        name = "plain-test"
+
+        def update_from_response(self, usage):
+            pass
+
+        def should_compress(self, prompt_tokens=None):
+            return False
+
+        def compress(self, messages, current_tokens=None, **kwargs):
+            self.compression_count += 1
+            persisted[self.session_id] = self.compression_count
+            return messages
+
+    class Persisting(Plain):
+        name = "persisting-test"
+
+        def on_session_start(self, session_id, **kwargs):
+            self.compression_count = persisted.get(session_id, 0)
+
+    def worker(cls, chat, carried=None):
+        if carried is not None:
+            miss._BY_SESSION.clear()  # a fresh worker process
+            assert miss.restore_state(chat, carried)
+        engine = cls()
+        engine.session_id = chat
+        engine.on_session_start(chat)  # what building the agent does
+        agent = _agent(chat)
+        agent.context_compressor = engine
+        miss.adopt_worker_baseline(agent)  # managed_worker: right after the agent is built
+        return agent
+
+    for cls in (Plain, Persisting):
+        chat = "s-" + uuid.uuid4().hex
+        first = worker(cls, chat)
+        _turn(first, _request(), read=0, write=9_000)
+        first.context_compressor.compress([])
+        _turn(first, _request(turns=2), read=0, write=10_000)  # the one expected rebuild, consumed
+        _turn(first, _request(turns=3), read=9_500, write=0)
+        nxt = worker(cls, chat, miss.export_state(first))
+        cold = _turn(nxt, _request(turns=4), read=0, write=10_000)
+        assert (cold["expected"], cold["surprises"], cold["last"]["kind"]) == (1, 1, "surprise"), (cls.name, cold)
+
+        # A successor that compacts before its first send explains that one cold reply, then counts surprises.
+        pre = worker(cls, chat, miss.export_state(nxt))
+        _turn(pre, _request(turns=5), read=9_500, write=0)
+        later = worker(cls, chat, miss.export_state(pre))
+        later.context_compressor.compress([])
+        rebuilt = _turn(later, _request(turns=6), read=0, write=10_000)
+        assert (rebuilt["expected"], rebuilt["surprises"], rebuilt["last"]["cause"]) == (2, 1, "compaction"), (cls.name, rebuilt)
+        again = worker(cls, chat, miss.export_state(later))
+        assert _turn(again, _request(turns=7), read=0, write=10_000)["surprises"] == 2, cls.name
+
+        # An interrupted successor that compacted hands the rebuild on exactly once.
+        cut = worker(cls, chat, miss.export_state(again))
+        _turn(cut, _request(turns=8), read=9_500, write=0)
+        cut.context_compressor.compress([])
+        observe_request(cut, _request(turns=9))  # sent, never answered
+        resumed = worker(cls, chat, miss.export_state(cut))
+        state = _turn(resumed, _request(turns=10), read=0, write=10_000)
+        assert (state["expected"], state["surprises"]) == (3, 2), (cls.name, state)
+        assert _turn(resumed, _request(turns=11), read=0, write=10_000)["surprises"] == 3, cls.name

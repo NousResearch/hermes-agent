@@ -256,6 +256,16 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
             thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
 
 
+def record_boot_notice(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
+                       thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None) -> None:
+    """Record a boot-time notice for plain redelivery: unowned and ``pending``, the sweep claims it without
+    the recovered marker because the notice itself says what may have happened."""
+    with _DB_LOCK, _store() as store:
+        store.coordination.record_boot_notice(
+            obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
+            thread_id=thread_id, content=content, adapter_profile=adapter_profile)
+
+
 def mark_attempting(obligation_id: str) -> None:
     with _DB_LOCK, _store() as store:
         store.coordination.mark_obligation_attempting(obligation_id=obligation_id)

@@ -764,9 +764,13 @@ class GatewayStartupMixin:
     async def _ledger_crash_left_replies(self, max_age_seconds: int) -> int:
         """Settle every marked turn whose final reply was persisted and clear its marker, so
         auto-resume does not regenerate it: a reply live delivery would have suppressed is owed
-        nothing, any other goes to the delivery ledger for the boot sweep. Without the ledger a
-        presentable reply stays marked and resumes."""
-        from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_crash_left_reply
+        nothing, any other goes to the delivery ledger for the boot sweep. A marker older than
+        ``max_age_seconds`` never resumes; within the notice window it leaves one durable notice
+        instead of being cleared silently. Without the ledger a presentable reply stays marked and
+        resumes."""
+        from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_boot_notice, record_crash_left_reply
+        from gateway.session_settlement_recovery import EXPIRED_TURN_NOTICE
+        EXPIRED_TURN_NOTICE_MAX_AGE = 7 * 24 * 60 * 60  # never notify months-old sessions after an upgrade
         ledger_on = await asyncio.to_thread(ledger_enabled)
         cutoff = time.time() - max_age_seconds  # older markers are cleared, never acted on
         store = self.session_store
@@ -784,6 +788,14 @@ class GatewayStartupMixin:
         for key, session_id, token, started_at, origin, profile in marked:
             started = started_at.timestamp()  # aware UTC marker; a pre-upgrade naive one reads as local
             if started < cutoff:
+                if ledger_on and time.time() - started <= EXPIRED_TURN_NOTICE_MAX_AGE:
+                    await asyncio.to_thread(
+                        record_boot_notice,
+                        obligation_id=compute_obligation_id(key, f"expired:{token}", EXPIRED_TURN_NOTICE),
+                        session_key=key, platform=str(getattr(origin.platform, "value", origin.platform)),
+                        chat_id=origin.chat_id, thread_id=origin.thread_id,
+                        content=EXPIRED_TURN_NOTICE, adapter_profile=profile)
+                    ledgered += 1
                 continue
             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
             text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),

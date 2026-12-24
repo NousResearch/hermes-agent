@@ -8,7 +8,7 @@ marker, compare-and-swap cleanup, and promotion into the existing
 
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -447,6 +447,60 @@ def _turn(store: SessionStore, chat_id: str, *, marked: bool, reply: str | None,
     if reply is not None:
         store.append_to_transcript(entry.session_id, {"role": "assistant", "content": reply})
     return source
+
+
+@pytest.mark.asyncio
+async def test_stale_marker_records_a_notice_instead_of_clearing_silently(tmp_path):
+    """A marker past the resume window is never resumed, but not cleared silently either: the boot
+    leaves one durable notice (not re-run, may have partly run) for the sweep to deliver."""
+    from gateway.delivery_ledger import sweep_recoverable
+    from gateway.session_settlement_recovery import EXPIRED_TURN_NOTICE
+
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "stale", marked=True, reply=None)
+    _entry_for(store, source).active_turn_started_at = datetime.now(UTC) - timedelta(hours=2)
+
+    assert await runner._recover_unclean_sessions() == (0, 1)
+
+    entry = _entry_for(store, source)
+    assert (entry.active_turn_token, entry.resume_pending) == (None, False)
+    rows = sweep_recoverable(deliverable_platforms={"discord"})
+    assert [(r["content"], r["needs_marker"], r["chat_id"], r["thread_id"]) for r in rows] == [
+        (EXPIRED_TURN_NOTICE, False, "stale", "thread-1")]
+    _close_store_handles(store)
+
+
+@pytest.mark.asyncio
+async def test_stale_marker_past_the_notice_window_is_cleared_without_notice(tmp_path):
+    """Past the 7-day notice window the marker is only cleared: an upgrade must not notify months-old sessions."""
+    from gateway.delivery_ledger import sweep_recoverable
+
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "ancient", marked=True, reply=None)
+    _entry_for(store, source).active_turn_started_at = datetime.now(UTC) - timedelta(days=8)
+
+    assert await runner._recover_unclean_sessions() == (0, 0)
+
+    entry = _entry_for(store, source)
+    assert (entry.active_turn_token, entry.resume_pending) == (None, False)
+    assert sweep_recoverable(deliverable_platforms={"discord"}) == []
+    _close_store_handles(store)
+
+
+@pytest.mark.asyncio
+async def test_fresh_marker_resume_records_no_notice(tmp_path):
+    """A turn that still resumes gets the resume, never the expired-turn notice."""
+    from gateway.delivery_ledger import sweep_recoverable
+
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "fresh", marked=True, reply=None)
+
+    assert await runner._recover_unclean_sessions() == (1, 0)
+
+    entry = _entry_for(store, source)
+    assert (entry.resume_pending, entry.active_turn_token) == (True, None)
+    assert sweep_recoverable(deliverable_platforms={"discord"}) == []
+    _close_store_handles(store)
 
 
 @pytest.mark.asyncio

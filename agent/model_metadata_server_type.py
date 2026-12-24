@@ -36,9 +36,9 @@ def _json_object_has(r, key: str) -> bool:
 
 
 def _revalidate(name, server_url, lmstudio_url, base_url, api_key) -> str:
-    """"match", "mismatch" (a 404, or a 200 without the certified body: another server answers
-    the leg) or "unreachable" (any other status or error, e.g. 401/429/5xx or a TLS setup error:
-    the durable verdict survives it). A connect timeout marks the host blackholed, as the
+    """"match", "mismatch" (404 on every path, or a 200 without the certified body: another
+    server answers the leg) or "unreachable" (any other status or error, e.g. 401/429/5xx or a
+    TLS setup error: the durable verdict survives it). A connect timeout marks the host blackholed, as the
     waterfall does, so the other probes of this process skip it."""
     import httpx
 
@@ -51,12 +51,14 @@ def _revalidate(name, server_url, lmstudio_url, base_url, api_key) -> str:
     _, urls, check = leg
     try:
         with httpx.Client(timeout=2.0, headers=_auth_headers(api_key, base_url), verify=model_metadata_http.resolve_verify(base_url)) as client:
+            statuses = []
             for url in urls:
                 r = client.get(url)
                 if r.status_code == 200:
                     break  # not 200: try the leg's next path (llama.cpp /props)
+                statuses.append(r.status_code)
             else:
-                return "mismatch" if r.status_code == 404 else "unreachable"
+                return "mismatch" if set(statuses) == {404} else "unreachable"
     except Exception as exc:  # the waterfall swallows every error too
         if _is_connect_timeout(exc):
             _note_endpoint_blackholed(server_url)

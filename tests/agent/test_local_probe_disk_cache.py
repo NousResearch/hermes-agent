@@ -259,7 +259,6 @@ class TestServerTypeRevalidation:
         so a gateway whose /version keeps answering cannot pin vllm forever."""
         _clear_in_proc()
         MM._local_probe_disk_put("server_type", self.URL, "vllm")
-        _age(f"server_type:{self.URL}", _OLD)
 
         def get(url):
             if url.endswith("/version"):
@@ -268,11 +267,21 @@ class TestServerTypeRevalidation:
                 return self._resp(200, {"models": []})
             return self._resp(404)
 
+        def six_hours_later():
+            path = _cache_file()
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for kind in ("server_type", "server_type_checked"):
+                if f"{kind}:{self.URL}" in data:
+                    data[f"{kind}:{self.URL}"]["ts"] -= SERVER_TYPE_DISK_TTL_SECONDS / 4 + 1
+            path.write_text(json.dumps(data), encoding="utf-8")
+            _clear_in_proc()
+
         client = self._client(get)
         with patch("httpx.Client", return_value=client):
-            assert MM.detect_local_server_type(f"{self.URL}/v1") == "vllm"
-            _clear_in_proc()
-            _age(f"server_type:{self.URL}", SERVER_TYPE_DISK_TTL_SECONDS + 1)
+            for _ in range(3):
+                six_hours_later()
+                assert MM.detect_local_server_type(f"{self.URL}/v1") == "vllm"
+            six_hours_later()
             # Past the day: the waterfall runs (most specific first) and finds ollama.
             assert MM.detect_local_server_type(f"{self.URL}/v1") == "ollama"
         assert MM._local_probe_disk_get("server_type", self.URL) == "ollama"
@@ -307,6 +316,18 @@ class TestServerTypeRevalidation:
                 assert MM.detect_local_server_type(f"{url}/v1") == "vllm"
             assert client.get.call_count == 1
             assert MM._local_probe_disk_get("server_type", url, SERVER_TYPE_DISK_TTL_SECONDS) == "vllm"
+
+    def test_error_status_on_one_llamacpp_path_keeps_the_verdict(self):
+        """A 503 on /v1/props and a 404 on the older /props is not another server."""
+        _clear_in_proc()
+        url = "http://127.0.0.1:9108"
+        MM._local_probe_disk_put("server_type", url, "llamacpp")
+        _age(f"server_type:{url}", _OLD)
+        client = self._client(lambda u: self._resp(503 if u.endswith("/v1/props") else 404))
+        with patch("httpx.Client", return_value=client):
+            assert MM.detect_local_server_type(f"{url}/v1") == "llamacpp"
+        assert client.get.call_count == 2
+        assert MM._local_probe_disk_get("server_type", url, SERVER_TYPE_DISK_TTL_SECONDS) == "llamacpp"
 
     def test_json_string_containing_the_key_is_not_the_fingerprint(self):
         """A 200 with the JSON string "unsupported version" on /version is not vLLM."""

@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import json
 import logging
+import marshal
 import re
 import threading
 import time
@@ -298,12 +300,22 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     )
 
 
-_YAML_CACHE: dict[Path, tuple[tuple, Any]] = {}
+_YAML_CACHE: dict[str, tuple[tuple, Callable[[], Any]]] = {}
 _YAML_CACHE_MAX = 8192
 # Gateway start reads the whole catalog on several threads at once (the launch recovery beside the start,
 # the platform reconcile, each served profile's recovery). Without the lock each one missed the cache for
 # every file the others were still parsing, so a boot parsed the ~2,700 files once per thread.
 _YAML_CACHE_LOCK = threading.Lock()
+
+
+def _copier(data: Any) -> Callable[[], Any]:
+    """Fresh copies of *data* for the cache, which lives as long as the gateway: marshal bytes are about a
+    third of the parsed objects' size and copy faster than ``deepcopy``. A YAML timestamp, which marshal
+    cannot hold, keeps the parsed mapping."""
+    try:
+        return functools.partial(marshal.loads, marshal.dumps(data))  # noqa: S302 -- bytes this process marshalled itself
+    except ValueError:
+        return functools.partial(copy.deepcopy, data)
 
 
 def _read_yaml(path: Path) -> Any:
@@ -315,18 +327,19 @@ def _read_yaml(path: Path) -> Any:
     with _YAML_CACHE_LOCK:
         try:
             signature = file_cache_version(path)
-            cached = _YAML_CACHE.get(path)
+            key = str(path)  # a Path key would keep its parsed parts alive: ~1 KB per catalog file
+            cached = _YAML_CACHE.get(key)
             if cached is not None and cached[0] == signature:
-                data = cached[1]
+                copier = cached[1]
             else:
-                data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+                copier = _copier(yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {})
                 if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
                     _YAML_CACHE.clear()
-                _YAML_CACHE[path] = (signature, data)
+                _YAML_CACHE[key] = (signature, copier)
         except Exception as exc:
             logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
             return None
-    return copy.deepcopy(data)
+    return copier()
 
 
 def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:

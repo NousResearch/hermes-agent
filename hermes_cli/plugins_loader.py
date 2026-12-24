@@ -14,6 +14,8 @@ import importlib.machinery
 import importlib.metadata
 import importlib.util
 import logging
+import marshal
+import os
 import re
 import sys
 import threading
@@ -25,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from registration_lifecycle import replacement_coordinator
+from hermes_cli._startup_fast import project_root_str
 from hermes_cli.plugin_sdk import LegacyNotices, legacy_entry, registration
 from hermes_cli.plugins_discovery import ENTRY_POINTS_GROUP, _select_entry_point_group
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_mcp_server_name, validate_config_schema
@@ -172,15 +175,33 @@ def _evict_modules(module_name: str) -> None:
             sys.modules.pop(name, None)
 
 
+_CHECKOUT_PLUGINS = os.path.join(project_root_str(), "plugins", "")
+_CHECKED_HASH_PYC = (0b11).to_bytes(4, "little")
+
+
 class _PackageSource(importlib.machinery.SourceFileLoader):
     """A completed SDK import belongs to one source tree and profile namespace."""
 
     revision: str | None = None
 
-    def get_code(self, fullname: str) -> types.CodeType:
-        # Equal-size releases installed within a second share a timestamp-based pyc.
+    def get_code(self, fullname: str) -> types.CodeType | None:
         path = self.get_filename(fullname)
-        return self.source_to_code(self.get_data(path), path)
+        if not path.startswith(_CHECKOUT_PLUGINS):  # bundled files keep core's bytecode rules
+            # Equal-size releases installed within a second share a timestamp-based pyc, so an installed
+            # plugin uses only bytecode that records its source's hash (a PEP 552 checked pyc).
+            source = self.get_data(path)
+            header = importlib.util.MAGIC_NUMBER + _CHECKED_HASH_PYC + importlib.util.source_hash(source)
+            cached = importlib.util.cache_from_source(path)
+            try:
+                current = self.get_data(cached).startswith(header)
+            except OSError:
+                current = False
+            if not current:
+                code = self.source_to_code(source, path)
+                if not sys.dont_write_bytecode:
+                    self.set_data(cached, header + marshal.dumps(code))
+                return code
+        return super().get_code(fullname)
 
 
 class _PackageFinder(importlib.machinery.FileFinder):

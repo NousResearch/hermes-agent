@@ -167,8 +167,26 @@ def test_post_update_reports_progress_before_checking_state_db(tmp_path, monkeyp
     update_cmd._verify_and_restore_state_dbs_post_update()
 
     assert len(before) == 1
-    assert "Checking state.db (default home)" in before[0]
+    from hermes_cli.sizefmt import format_bytes
+
+    size = format_bytes((tmp_path / "state.db").stat().st_size)
+    assert f"Checking state.db (default home), {size}" in before[0]
     assert "state.db check passed (default home) in " in capsys.readouterr().out
+
+
+def test_progress_size_unavailable_does_not_skip_check(tmp_path, monkeypatch, capsys):
+    from hermes_cli import sizefmt, update_cmd
+
+    def unavailable(_size):
+        raise OSError("metadata unavailable")
+
+    _make_valid_db(tmp_path / "state.db", 10)
+    monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(sizefmt, "format_bytes", unavailable)
+    update_cmd._verify_and_restore_state_dbs_post_update()
+    output = capsys.readouterr().out
+    assert "Checking state.db (default home)..." in output
+    assert "state.db check passed (default home) in " in output
 
 
 def test_post_update_guard_covers_sibling_profiles(tmp_path, monkeypatch, capsys):

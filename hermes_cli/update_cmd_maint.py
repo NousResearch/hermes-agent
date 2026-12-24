@@ -631,8 +631,13 @@ def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str
             return
         # A full scan can take minutes on slow storage. A closed output pipe
         # must not prevent the integrity check or any subsequent recovery.
+        from hermes_cli.sizefmt import format_bytes
+
+        size_hint = ""
         with suppress(OSError, ValueError):
-            print(f"  Checking state.db ({label})... Large databases may take a while.", flush=True)
+            size_hint = f", {format_bytes(state_path.stat().st_size)}"
+        with suppress(OSError, ValueError):
+            print(f"  Checking state.db ({label}){size_hint}... Large databases may take a while.", flush=True)
         started = _time.monotonic()
         ok = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
         if ok.get("valid"):

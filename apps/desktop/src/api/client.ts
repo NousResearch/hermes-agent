@@ -204,7 +204,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
   private connectionGeneration = 0
-  private lastOpened: string | undefined
+  private readonly focusedRuntimeId: () => string | null | undefined
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
@@ -683,9 +683,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
-  /** The chat opened last is the one on screen as far as the socket knows. */
+  /** The runtime currently focused on screen, supplied by the renderer's focus owner. */
   protected override replayFirst(): string | undefined {
-    return this.lastOpened
+    return this.focusedRuntimeId() || undefined
   }
 
   protected override resolveHelloReplayProfile(
@@ -957,7 +957,6 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
-        this.lastOpened = (settled as { session_id?: string }).session_id
         this.confirmLocalOwner(requested, prepared.profile, settled as { session_id?: string })
         this.adoptAttachedSnapshot(
           settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },
@@ -1290,11 +1289,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
   constructor({
     dialTarget = () => null,
     closeLogTarget = dialTarget,
+    focusedRuntimeId = () => null,
     role = 'primary',
     ...options
   }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
     closeLogTarget?: () => GatewayDialTarget | null
     dialTarget?: () => GatewayDialTarget | null
+    focusedRuntimeId?: () => string | null | undefined
     role?: GatewaySocketRole
   } = {}) {
     super({
@@ -1348,6 +1349,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.dialTarget = dialTarget
     this.closeLogTarget = closeLogTarget
     this.role = role
+    this.focusedRuntimeId = focusedRuntimeId
     registerDeviceDeclarer(this)
     this.onEvent(event => {
       if (!this.canonical) {

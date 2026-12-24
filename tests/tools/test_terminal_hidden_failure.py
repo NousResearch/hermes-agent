@@ -118,3 +118,35 @@ def test_expected_nonzero_exit_keeps_its_existing_meaning(run):
     assert result["exit_code"] == 1
     assert "No matches" in result["exit_code_meaning"]
     assert "first_failure" not in result
+
+
+@pytest.mark.parametrize(
+    "noise",
+    [
+        "last_error: None",
+        "on_error: continue",
+        "stderror: 0.031",
+        "error: 0",
+        "0 failed, 42 passed",
+    ],
+)
+def test_harmless_status_lines_do_not_hide_real_error(noise):
+    from tools.terminal_hints import first_failure_line
+
+    text = f"{noise}\nbuild.c:3: error: missing header\n"
+    assert first_failure_line(text) == "build.c:3: error: missing header"
+
+
+@pytest.mark.parametrize(
+    "snippet,expected",
+    [
+        ("Traceback (most recent call last):\n  File \"a.py\", line 1\nAssertionError\nerror: cleanup failed\n", "AssertionError"),
+        ("Traceback (most recent call last):\n  File \"a.py\", line 1\nValidationFailed: invalid\nerror: cleanup failed\n", "ValidationFailed: invalid"),
+        ("Traceback (most recent call last):\n  File \"a.py\", line 1\nsubprocess.TimeoutExpired: timed out\n", "subprocess.TimeoutExpired: timed out"),
+        ("E   AssertionError: invalid\nerror: cleanup failed\n", "E   AssertionError: invalid"),
+    ],
+)
+def test_python_exceptions_without_error_colon_suffix_are_captured(snippet, expected):
+    from tools.terminal_hints import first_failure_line
+
+    assert first_failure_line(snippet) == expected

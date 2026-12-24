@@ -122,9 +122,12 @@ def _systemd(home: Path, deadline: float) -> ExistingService | None:
     # Every Hermes entrypoint ensures the gateway, so a host with no installed unit must not
     # touch the service manager at all (a headless runner has no user bus to answer it).
     # With a unit installed anywhere, both scopes are asked: two claiming the name is a conflict.
+    # A unit a deployment named itself is known only from what the supervised gateway of this home
+    # recorded, and is then waited for the same way.
     installed = (*paths, Path("/usr/lib/systemd/system") / unit, Path("/lib/systemd/system") / unit)
     if not any(_exists(p) for p in installed):
-        return None
+        from hermes_cli.gateway_runtime_service_supervisor import recorded_systemd
+        return recorded_systemd(home, deadline, run=_run, systemctl_cmd=gw._systemctl_cmd)
     found = []
     for system in (False, True):
         command = gw._systemctl_cmd(system)

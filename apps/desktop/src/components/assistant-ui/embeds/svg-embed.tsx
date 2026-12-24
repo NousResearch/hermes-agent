@@ -1,6 +1,9 @@
 'use client'
 
+import { useMemo } from 'react'
+
 import { SvgImage } from '@/components/ui/svg-image'
+import { svgAltText } from '@/lib/svg-image'
 
 import type { RichFenceProps } from './types'
 
@@ -8,5 +11,7 @@ import type { RichFenceProps } from './types'
 // large intrinsic SVG scales down (preserving ratio) instead of filling the
 // column or centering.
 export default function SvgRenderer({ code }: RichFenceProps) {
-  return <SvgImage alt="" className="my-2 block h-auto max-h-[33dvh] w-auto max-w-full" svg={code} />
+  const alt = useMemo(() => svgAltText(code), [code])
+
+  return <SvgImage alt={alt} className="my-2 block h-auto max-h-[33dvh] w-auto max-w-full" svg={code} />
 }

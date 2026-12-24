@@ -39,6 +39,20 @@ export function svgSize(svg: string): { height: number; width: number } {
   return viewBoxSize(el) ?? { height: 600, width: 800 }
 }
 
+const parseModelSvg = (svg: string) => new DOMParser().parseFromString(svg, 'text/html').querySelector('svg')
+
+/** Screen-reader text for a model-authored SVG: its own title and description, else the text it draws. */
+export function svgAltText(svg: string): string {
+  const el = parseModelSvg(svg)
+
+  const read = (selector: string, separator: string) =>
+    Array.from(el?.querySelectorAll(selector) ?? [], node => node.textContent?.trim())
+      .filter(Boolean)
+      .join(separator)
+
+  return read(':scope > title, :scope > desc', ' — ') || read('text', ' ')
+}
+
 // Model-authored SVG renders as an <img>, never as inline DOM. Blink loads an
 // SVG image in secure mode: no scripts, no outside fetches, and its <style>
 // rules and ids stay inside the image. Inline markup shared the app's
@@ -52,7 +66,7 @@ export function svgSize(svg: string): { height: number; width: number } {
 export function svgImageSrc(svg: string, inherited?: { color: string; fontFamily: string }): null | string {
   // HTML-parse + XML-serialise: adds the xmlns a model often omits (an image
   // without it renders nothing) and repairs HTML-only syntax.
-  const el = new DOMParser().parseFromString(svg, 'text/html').querySelector('svg')
+  const el = parseModelSvg(svg)
 
   if (!el) {
     return null

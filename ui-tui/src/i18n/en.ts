@@ -29,6 +29,7 @@ import { slashEn } from './en/slash.js'
 import { slashCmdEn } from './en/slashCmd.js'
 import { subscriptionEn } from './en/subscription.js'
 import { userMessagesEn } from './en/userMessages.js'
+import { vaultFormEn } from './en/vaultForm.js'
 
 export const en = {
   ...chromeEn,
@@ -50,7 +51,8 @@ export const en = {
   ...subscriptionEn,
   ...connectionEn,
   ...canonicalEn,
-  ...connectorsEn
+  ...connectorsEn,
+  ...vaultFormEn
 }
 
 /** The sibling catalogs `en` is composed from, for the disjointness test. */
@@ -74,5 +76,6 @@ export const EN_SIBLINGS: readonly Record<string, unknown>[] = [
   subscriptionEn,
   connectionEn,
   canonicalEn,
-  connectorsEn
+  connectorsEn,
+  vaultFormEn
 ]

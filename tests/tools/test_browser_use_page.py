@@ -193,6 +193,20 @@ print('log', js("log.textContent"))
 """)["output"]
         assert out.count("log 2") == 2 and "covered" in out, out
 
+    def test_a_button_that_moves_when_scrolled_to_is_followed(self, page):
+        """An endless list loads rows above "Load more" once it comes into view, and drops the button at the end."""
+        out = page("""
+js("document.body.innerHTML = `<div id=rows style='height:3000px'></div><button id=more onclick=\\"log.textContent+='hit'\\">Load more</button><p id=log></p>`;"
+   "window.grown = 0; setInterval(() => { if (!more.isConnected || more.getBoundingClientRect().top > innerHeight) return;"
+   " if (window.last) more.remove(); else if (!grown++) rows.style.height = '6000px'; }, 10)")
+print(click_ref(ref('Load more'))); print('log', js("log.textContent"))
+print('grown', js("grown > 0")); js("scrollTo(0, 0)"); more = ref('Load more'); js("window.last = 1")
+try: click_ref(more)
+except RuntimeError as e: print(e)
+print('then', js("log.textContent"))
+""")["output"]
+        assert "log hit\ngrown True" in out and "then hit\n" in out + "\n" and "scrolled into view" in out, out
+
     def test_a_control_that_ignores_the_mouse_does_not_click_what_contains_it(self, page):
         out = page("""
 js("document.body.innerHTML = `<div onclick=\\"log.textContent='hit'\\"><button style='pointer-events:none'>Inert</button></div><p id=log></p>`")
@@ -233,14 +247,14 @@ print(page_list())
     def test_card_and_code_fields_show_no_value_whatever_part_of_the_label_says_so(self, page):
         out = page("""
 js("document.body.innerHTML = `<label>Valid until<input placeholder='MM/YY' value='07/29'></label>"
-   "<input aria-label=Digits title='Card number' value='4111 1111 1111 1111'><input name=pan value=5500>"
+   "<input aria-label=Digits title='Card number' value='4111 1111 1111 1111'><input name=pan value=5500><input name=cc_number value=6011>"
    "<input aria-label='Enter digits' placeholder='Verification code' value=918273><input name=totp value=112233>"
    "<select name=exp_month><option>01<option selected>07</select><input aria-label=City value=Rome>`")
 print(page_list())
 """)["output"]
-        for value in ("07/29", "4111", "5500", "918273", "112233", '= "07"'):
+        for value in ("07/29", "4111", "5500", "6011", "918273", "112233", '= "07"'):
             assert value not in out, (value, out)
-        assert out.count("filled") == 6 and '= "Rome"' in out, out
+        assert out.count("filled") == 7 and '= "Rome"' in out, out
 
     def test_the_list_reads_the_page_and_keeps_usable_controls_under_its_limit(self, page):
         out = page("print(page_list(max_items=9))")["output"]

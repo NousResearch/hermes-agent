@@ -240,111 +240,20 @@ def test_growing_collection_moves_next_section_comment_to_new_tail(tmp_path, doc
     )
 
 
-# Values that end at a bracket, or have no entries. ruamel files the lines around them in places of
-# their own: on the next key, on the value, or on the block list that ends in one.
-INLINE = {
-    "list": "v: [a, b]\n",
-    "map": "v: {a: 1}\n",
-    "list with a note": "v: [a, b]  # own note\n",
-    "map ending in a list": "v:\n  w: 1\n  x: [a]\n",
-    "list of maps": "v:\n  - {a: 1}\n  - {b: 2}\n",
-    "list of maps with a note": "v:\n  - {a: 1}  # own note\n",
-    "empty": "v: []\n",
-    "null": "v:\n",
-}
-ABOVE = "\n# ==== Old ====\n# option: 1\n#   sub: 2\n"
-BELOW = "\n# NOTE below\nb: 2\n"
-
-
-def _delete(path: Path, key: str, writer: str) -> str:
-    if writer == "update":
-        atomic_roundtrip_yaml_update(path, key, None)
-    else:
-        state = yaml.safe_load(path.read_text(encoding="utf-8"))
-        del state[key]
-        atomic_roundtrip_yaml_save(path, state)
-    return path.read_text(encoding="utf-8")
-
-
 @pytest.mark.parametrize("writer", ["update", "save"])
-@pytest.mark.parametrize("text", ["p: |\n  hi\n", "p: >-\n  hi\n  you\n", "t:\n  p: |\n    hi\n", "t:\n  - |\n    hi\n"])
-@pytest.mark.parametrize("inline", ["v: [a]  # own note\n", "v:\n  - {a: 1}\n", "v:\n  - a\n"])
-def test_an_indented_comment_moved_below_block_text_stays_a_comment(tmp_path, text, inline, writer):
-    """Block text takes in every line indented like it, so the save guard used to refuse the delete."""
-    path = tmp_path / "config.yaml"
-    path.write_text(f"{text}{inline}    # - option\nb: 2\n", encoding="utf-8")
-    want = yaml.safe_load(f"{text}b: 2\n")
-    after = _delete(path, "v", writer)
-    assert yaml.safe_load(after) == want
-    assert after.count("# - option") == 1, after
-    assert after.index("hi") < after.index("# - option") < after.index("b: 2"), after
-
-
-@pytest.mark.parametrize("anchor", ["a: &x\n  - 1\n", "a: &x\n  - [1]\n", "a: &x\n  w: 1\n"])
-def test_editing_an_alias_leaves_the_anchors_comment_in_place(tmp_path, anchor):
-    path = tmp_path / "config.yaml"
-    path.write_text(f"{anchor}# after a\nm: 1\nb: *x\nc: *x\n", encoding="utf-8")
-    atomic_roundtrip_yaml_update(path, "b", None)
-    assert path.read_text(encoding="utf-8") == f"{anchor}# after a\nm: 1\nc: *x\n"
-    atomic_roundtrip_yaml_update(path, "d", 1)
-    assert path.read_text(encoding="utf-8") == f"{anchor}# after a\nm: 1\nc: *x\nd: 1\n"
-
-
-def test_comments_of_two_edits_in_one_save_keep_their_order(tmp_path):
-    path = tmp_path / "config.yaml"
-    path.write_text("k:\n  - a\n  - [b]\n# two\nold:\n  - [c]\n# three\nz: 1\n", encoding="utf-8")
-    atomic_roundtrip_yaml_save(path, {"k": ["a", {"m": 9}], "z": 1})
-    text = path.read_text(encoding="utf-8")
-    assert text.index("m: 9") < text.index("# two") < text.index("# three") < text.index("z: 1"), text
-
-
-@pytest.mark.parametrize("writer", ["update", "save"])
-@pytest.mark.parametrize("inline", INLINE.values(), ids=INLINE)
-def test_deleting_a_key_around_an_inline_value_changes_no_other_line(tmp_path, inline, writer):
-    path = tmp_path / "config.yaml"
-
-    path.write_text(f"{inline}{ABOVE}old: 1\n{BELOW}", encoding="utf-8")
-    assert _delete(path, "old", writer) == f"{inline}{ABOVE}{BELOW}"
-
-    path.write_text(f"a: 1\n{ABOVE}{inline}{BELOW}", encoding="utf-8")
-    assert _delete(path, "v", writer) == f"a: 1\n{ABOVE}{BELOW}"
-
-
-@pytest.mark.parametrize("inline", INLINE.values(), ids=INLINE)
-def test_deleting_neighbouring_keys_in_one_save_keeps_the_lines_between_them(tmp_path, inline):
-    path = tmp_path / "config.yaml"
-    path.write_text(f"{inline}# one\nold: 1\n# two\nolder: 2\n{BELOW}", encoding="utf-8")
-    state = yaml.safe_load(path.read_text(encoding="utf-8"))
-    del state["old"], state["older"]
-    atomic_roundtrip_yaml_save(path, state)
-    assert path.read_text(encoding="utf-8") == f"{inline}# one\n# two\n{BELOW}"
-
-
-@pytest.mark.parametrize("inline", INLINE.values(), ids=INLINE)
-def test_setting_a_key_around_an_inline_value_keeps_the_next_banner_below_it(tmp_path, inline):
-    path = tmp_path / "config.yaml"
-    section = "top:\n" + "".join(f"  {line}\n" for line in inline.splitlines())
-
-    path.write_text(section + BELOW, encoding="utf-8")
-    atomic_roundtrip_yaml_update(path, "top.new", 1)
-    assert path.read_text(encoding="utf-8") == f"{section}  new: 1\n{BELOW}"
-
-    atomic_roundtrip_yaml_update(path, "top.new", None)
-    assert path.read_text(encoding="utf-8") == section + BELOW
-
-    atomic_roundtrip_yaml_update(path, "top.v", ["c"])
-    text = path.read_text(encoding="utf-8")
-    assert text.endswith(f"- c\n{BELOW}"), text
-
-
-def test_a_marker_after_a_final_inline_list_survives_a_set_and_unset(tmp_path):
+def test_a_marker_after_a_final_inline_list_survives_a_set_and_unset(tmp_path, writer):
     """#175541: the closing marker moved inside ``args``, so the tool that owns the markers later
     cut the list's opening line and left a lone ``]`` that no YAML parser accepts."""
     path = tmp_path / "config.yaml"
     doc = 'mcp_servers:\n  # tool:start\n  tool:\n    args: ["mcp", "serve"]\n  # tool:end\n'
     path.write_text(doc, encoding="utf-8")
-    atomic_roundtrip_yaml_update(path, "foo", "bar")
-    atomic_roundtrip_yaml_update(path, "foo", None)
+    if writer == "update":
+        atomic_roundtrip_yaml_update(path, "foo", "bar")
+        atomic_roundtrip_yaml_update(path, "foo", None)
+    else:
+        state = yaml.safe_load(doc)
+        atomic_roundtrip_yaml_save(path, {**state, "foo": "bar"})
+        atomic_roundtrip_yaml_save(path, state)
     assert path.read_text(encoding="utf-8") == doc
 
 

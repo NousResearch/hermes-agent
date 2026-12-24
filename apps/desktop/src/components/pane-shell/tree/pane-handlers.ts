@@ -38,3 +38,13 @@ export function registerPaneOpener(paneId: string, open: () => void) {
 export const paneCloser = (paneId: string): (() => void) | undefined => paneClosers[paneId]
 
 export const paneOpener = (paneId: string): (() => void) | undefined => paneOpeners[paneId]
+
+let tabCloseListener: ((paneId: string) => void) | undefined
+
+/** ⌘⇧T's history (`store/closed-tabs.ts`) hears every tab Close, BEFORE the
+ *  close runs — a closer may unregister the pane, losing what it was. */
+export function onTabPaneClosed(listener: (paneId: string) => void) {
+  tabCloseListener = listener
+}
+
+export const noteTabPaneClosed = (paneId: string): void => tabCloseListener?.(paneId)

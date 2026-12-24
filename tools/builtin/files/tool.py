@@ -162,6 +162,37 @@ def _clipped_line_hint(content: str, path: str, python: str = "python3") -> "str
             f"reach the rest; read the next part of a line with the terminal: {command}")
 
 
+# Text needed past a cut to recognise a credential that crosses it.
+_SECRET_LOOKAHEAD_CHARS = 256
+
+
+def _cut_splits_secret(lines: list[str]) -> bool:
+    """Whether a slice of a cut line would start or end inside text that redaction masks on the whole line:
+    the terminal recognises a token by its prefix, so it would print the rest in cleartext. Also True when
+    that cannot be told: no line text at all (a transcoded file), or too little of it past the cut (a page
+    keeps ``4 * width + 1`` bytes of a line)."""
+    width = get_max_line_length()
+
+    def masked(text: str) -> str:
+        return redact_sensitive_text(text, file_read=True)
+
+    for line in lines:
+        if len(line) - width < _SECRET_LOOKAHEAD_CHARS and len(line.encode("utf-8", "replace")) >= 4 * width - 8:
+            return True
+        cuts = [cut for cut in (width, 2 * width) if cut < len(line)]
+        if any(masked(line[:cut]) + masked(line[cut:]) != masked(line) for cut in cuts):
+            return True
+    return not lines
+
+
+def _safe_clip_hint(result, path: str, resolved: str, file_ops) -> "str | None":
+    """``_clipped_line_hint`` for this read, or None where its command could print a secret read_file masks:
+    a slice of a secret file's line has lost the key name that its value is recognised by."""
+    if not result.truncated_lines or _is_secret_file_arg(resolved) or _cut_splits_secret(result._cut_lines):
+        return None
+    return _clipped_line_hint(result.content, result._variant_path or path, _hint_python(file_ops))
+
+
 def _hint_python(file_ops) -> str:
     """The interpreter a terminal command on this backend should name (``python3`` if unknown)."""
     pick = getattr(file_ops, "_python_interpreter_cmd", None)
@@ -826,10 +857,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             return json.dumps(result_dict, ensure_ascii=False)
 
         read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path  # what _read_page read
-        # Clamp facts come from the clamp's own output: budget trim and redaction both change it. A
-        # transcoded (UTF-16) read gets none: its bytes on disk are not the text the model saw.
-        clip_hint = (_clipped_line_hint(result.content, read_path, _hint_python(file_ops)) if result_dict.get("truncated_lines")
-                     and not str(result_dict.get("hint") or "").startswith("Transcoded") else None)
+        # Clamp facts come from the clamp's own output: budget trim and redaction both change it.
+        clip_hint = _safe_clip_hint(result, read_path, resolved_str, file_ops)
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully
         # with a next_offset instead of rejecting.

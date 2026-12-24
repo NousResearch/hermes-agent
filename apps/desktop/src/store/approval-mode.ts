@@ -90,7 +90,13 @@ function rollBackApprovalMode(key: string): void {
     return
   }
 
-  const { [key]: _failed, ...rest } = $approvalModes.get()
+  const current = $approvalModes.get()
+
+  if (!(key in current)) {
+    return
+  }
+
+  const { [key]: _failed, ...rest } = current
   $approvalModes.set(rest)
 }
 
@@ -109,7 +115,7 @@ export function reconcileApprovalModeForOwner(owner: ApprovalOwner, value: unkno
 export function forgetApprovalModeForOwner(owner: ApprovalOwner): void {
   const key = approvalModeKey(owner)
 
-  if (!(key in $approvalModes.get()) && !confirmedModes.has(key)) {
+  if (!(key in $approvalModes.get()) && !confirmedModes.has(key) && !revisions.has(key)) {
     return
   }
 

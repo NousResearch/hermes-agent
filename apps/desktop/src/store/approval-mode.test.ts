@@ -5,7 +5,9 @@ import { deferred } from '../test/deferred'
 import {
   $approvalModes,
   approvalModeForOwner,
+  approvalModeRead,
   type ApprovalOwner,
+  forgetApprovalModeForOwner,
   reconcileApprovalModeForOwner,
   setApprovalModeForOwner,
   syncApprovalModeForOwner
@@ -153,4 +155,39 @@ describe('agent-scoped approval mode cache', () => {
 
     expect(approvalModeForOwner(on('default'))).toBe('off')
   })
+
+  it('invalidates a first in-flight read when forgotten on disconnect before landing', async () => {
+    const owner = on('never-read-yet', 'box-a')
+    const stale = deferred<{ value: string }>()
+    const fresh = deferred<{ value: string }>()
+
+    const staleReq = syncApprovalModeForOwner(
+      vi.fn(() => stale.promise),
+      owner
+    )
+
+    // Disconnecting while the very first read is still in flight must supersede it
+    // without emitting a spurious store update.
+    let updates = 0
+    const unsub = $approvalModes.listen(() => {
+      updates += 1
+    })
+    forgetApprovalModeForOwner(owner)
+    unsub()
+    expect(updates).toBe(0)
+
+    stale.resolve({ value: 'off' })
+    await staleReq
+    expect(approvalModeRead($approvalModes.get(), owner)).toBe(false)
+
+    // A subsequent read after reconnect uses a higher revision and wins cleanly.
+    const freshReq = syncApprovalModeForOwner(
+      vi.fn(() => fresh.promise),
+      owner
+    )
+    fresh.resolve({ value: 'manual' })
+    await freshReq
+    expect(approvalModeForOwner(owner)).toBe('manual')
+  })
+
 })

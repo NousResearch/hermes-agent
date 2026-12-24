@@ -432,3 +432,104 @@ describe('submissionCore.submitPrompt — OSC 7577 saved-session signal', () => 
     expect($persistedSessions.get().size).toBe(0)
   })
 })
+
+describe('submissionCore.submitPrompt — stale-viewer-attach auto-readmit (tac_agent-tcr)', () => {
+  beforeEach(() => {
+    resetUiState()
+    patchUiState({ sid: 'sess-1', storedSid: 'sess-1' })
+  })
+
+  // A canonical gateway whose prompt.submit is always refused with the exact
+  // wire reason the stale-viewer-attach wedge produces (the session is not in
+  // the connection's gateway-side subscriptions dict).
+  function permissionDeniedGateway() {
+    const calls: string[] = []
+
+    const gw = {
+      isCanonical: true,
+      request: vi.fn((method: string) => {
+        calls.push(method)
+
+        if (method === 'prompt.submit') {
+          return Promise.reject(new Error('permission_denied'))
+        }
+
+        // input.detect_drop et al: resolve immediately with a success shape.
+        return Promise.resolve({ matched: false })
+      })
+    } as unknown as GatewayClient
+
+    return { calls, gw }
+  }
+
+  const retainedItem = () => ({ display: 'hello', submissionId: 'sub-1', text: 'hello' }) as never
+
+  it('re-attaches and readmits the retained input when the canonical sid is unchanged', async () => {
+    const { calls, gw } = permissionDeniedGateway()
+    const recoverStaleAttach = vi.fn(async (sid: string) => sid)
+    const sys = vi.fn()
+
+    submitPrompt('hello', makeDeps(gw, { recoverStaleAttach, sys }), true, undefined, {
+      queueItem: retainedItem()
+    })
+
+    await vi.waitFor(() => {
+      expect(calls.filter(method => method === 'prompt.submit').length).toBe(2)
+    })
+
+    expect(recoverStaleAttach).toHaveBeenCalledWith('sess-1')
+    expect(sys).toHaveBeenCalledWith(expect.stringContaining('re-attached'))
+  })
+
+  it('keeps the input retained without resubmitting when the attach lands on another sid', async () => {
+    const { calls, gw } = permissionDeniedGateway()
+    const recoverStaleAttach = vi.fn(async () => 'sess-2')
+    const sys = vi.fn()
+
+    submitPrompt('hello', makeDeps(gw, { recoverStaleAttach, sys }), true, undefined, {
+      queueItem: retainedItem()
+    })
+
+    await vi.waitFor(() => {
+      expect(sys).toHaveBeenCalledWith(expect.stringContaining('sess-2'))
+    })
+
+    expect(calls.filter(method => method === 'prompt.submit').length).toBe(1)
+  })
+
+  it('falls back to the retained-input refusal when recovery fails', async () => {
+    const { calls, gw } = permissionDeniedGateway()
+    const recoverStaleAttach = vi.fn(async () => null)
+    const sys = vi.fn()
+
+    submitPrompt('hello', makeDeps(gw, { recoverStaleAttach, sys }), true, undefined, {
+      queueItem: retainedItem()
+    })
+
+    await vi.waitFor(() => {
+      expect(sys).toHaveBeenCalledWith(expect.stringContaining('input retained: permission_denied'))
+    })
+
+    expect(calls.filter(method => method === 'prompt.submit').length).toBe(1)
+  })
+
+  it('never loops: a second permission_denied refusal is not recovered again', async () => {
+    const { calls, gw } = permissionDeniedGateway()
+    const recoverStaleAttach = vi.fn(async (sid: string) => sid)
+    const sys = vi.fn()
+
+    submitPrompt('hello', makeDeps(gw, { recoverStaleAttach, sys }), true, undefined, {
+      queueItem: retainedItem()
+    })
+
+    // First recovery readmits once; the replayed submit is refused again and
+    // must settle as retained instead of recovering a second time.
+    await vi.waitFor(() => {
+      expect(recoverStaleAttach).toHaveBeenCalledTimes(1)
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(recoverStaleAttach).toHaveBeenCalledTimes(1)
+  })
+})

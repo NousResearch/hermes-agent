@@ -87,8 +87,10 @@ function connectionEndpoint(connection: ConnectionScopeDescriptor): string {
   const id = connection.connectionId?.trim()
   const target = sshTargetKey(connection)
 
-  if (connection.remoteKind === 'ssh' && id && target) {
-    return `ssh:${id}:${target}`
+  if (connection.remoteKind === 'ssh' && target) {
+    // A Settings or profile SSH route has no registry id unless it matches a
+    // registry row. Its tunnel port still rotates, so the target alone keys it.
+    return `ssh:${id || ''}:${target}`
   }
 
   return connection.baseUrl || 'remote'

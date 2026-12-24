@@ -37,7 +37,7 @@ from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
-    ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, unfinished_outcome, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
     SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
@@ -1751,11 +1751,8 @@ _TOOL_RESULT_SUMMARIZERS = {
 
 
 def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
-    """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
-    ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
-    ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
-    drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
-    so later prune passes keep it."""
+    """Keep refusal, interruption and timeout outcomes ahead of per-tool completion summaries.
+    Stay below _PRUNE_MIN_CHARS so later pruning retains the user's no-retry instruction."""
     payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
@@ -1767,9 +1764,11 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
         outcome = "BLOCKED, not run"
         if "NOT consented" in error:
             outcome += "; the user did NOT consent, do not retry or reach the same outcome another way"
-    else:
+    elif (outcome := unfinished_outcome(content)) is None:
         return None
     target = _str_arg(args, "command") or _str_arg(args, "path")
+    if not target and not outcome.startswith(("BLOCKED", "awaiting")):
+        target = stub_arguments(args).strip()
     target = f" `{target if len(target) <= 60 else target[:57] + '...'}`" if target else ""
     return f"[{tool_name}]{target} {outcome}"[:_PRUNE_MIN_CHARS - 1]
 

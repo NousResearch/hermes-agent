@@ -22,6 +22,8 @@ from tools.results import ARCHIVE_POINTER_SEP, GUARDRAIL_REFUSAL_KEY, has_archiv
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
+_UNTRUSTED_BLOCK_RE = re.compile(
+    r'<untrusted_tool_result source="[^"\n]*">\n[^\n]*\n\n(.*)\n</untrusted_tool_result>', re.DOTALL)
 
 
 def _json_dict(text: Any) -> dict:
@@ -56,9 +58,47 @@ def _result_failure_suffix(content: str) -> str:
     post-compaction agent reports the success or chases the stub text as the error (#112710,
     #131244). Bounded to one line so the stub stays a stub. A payload read from under an appended note
     is marked without its text, which may be an external tool's."""
+    if (body := _unwrapped(content)) != content:  # external text stays out of the unwrapped stub
+        return _failure_suffix(None) if _payload_failure_suffix(_result_dict(body)) else ""
     if payload := _json_dict(content):
         return _payload_failure_suffix(payload)
     return _failure_suffix(None) if _payload_failure_suffix(_result_dict(content)) else ""
+
+
+def _unwrapped(content: str) -> str:
+    """The tool's own text inside the untrusted-data block ``make_tool_result_message`` puts around web, browser
+    and MCP results; other content unchanged."""
+    match = _UNTRUSTED_BLOCK_RE.match(content)
+    return match.group(1) if match else content
+
+
+def unfinished_outcome(content: str) -> str | None:
+    """Fixed wording for a call that was cut short, else None. The per-tool summaries describe the call as done
+    ("wrote to ..."), so a skipped, interrupted or timed-out call would read as a success. Only the runtime's own
+    messages count, at the start of the result: a marker quoted in ordinary output is data."""
+    body = _unwrapped(content)
+    if body.startswith("[Tool execution cancelled") and " was abandoned: " not in body.partition("]")[0]:
+        return "CANCELLED, not run"
+    if body.startswith("[Orphan recovery: ") and "read-only tool" in body.partition("]")[0]:
+        return "INTERRUPTED, did not complete"
+    if body.startswith(("[Tool execution interrupted", "[Tool execution cancelled", "[Orphan recovery: ")):
+        return "INTERRUPTED, effect unknown; check before repeating"
+    if body.startswith("Error executing tool '"):
+        return "TIMED OUT, effect unknown; check before repeating" if "': timed out after " in body[:200] else "FAILED"
+    payload = _result_dict(body)
+    error = payload.get("error")
+    if not isinstance(error, str):
+        return None
+    if error == "tool_dispatch_interrupted":
+        return "CANCELLED, not run"
+    uncertain_write = (error.startswith("MCP call failed: RuntimeError: MCP tools/call ")
+                       and " teardown; " in error and "verify its effect before re-invoking" in error)
+    if (uncertain_write or payload.get("outcome_uncertain") is True
+            or error.startswith(("MCP call interrupted: ", "Tool execution cancelled. "))):
+        return "INTERRUPTED, effect unknown; check before repeating"
+    if error.startswith("MCP call failed: TimeoutError:"):
+        return "TIMED OUT, effect unknown; check before repeating"
+    return None
 
 
 def _payload_failure_suffix(payload: dict) -> str:

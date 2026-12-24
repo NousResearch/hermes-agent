@@ -161,3 +161,38 @@ def test_video_frames_do_not_push_an_earlier_photo_out(chat):
     rows = [{"role": "user", "content": _durable_content(photo)},
             {"role": "user", "content": _live("and this?", video_paths=[chat.attach("a.mp4")])}]
     assert image_replay.replay_recent_images(rows, 1) == 1 and rows[0]["content"] == photo
+
+
+def test_a_resent_clip_that_makes_the_request_too_large_is_left_out_from_then_on(chat):
+    clip, sound = chat.attach("a.mp4"), chat.attach("a.wav", b"w" * 50)
+    sent = _live("what happens?", images=[chat.attach("p.png", _PNG)], video_paths=[clip], audio_paths=[sound])
+    chat.say(sent)
+    agent, rows = chat.request()
+    assert rows[0] == sent
+    wire = [{"role": "user", "content": list(row) if isinstance(row, list) else row} for row in rows]
+    for part in wire[0]["content"]:  # an image shrink ran first
+        if part.get("type") == "image_url":
+            part["image_url"] = {"url": "data:image/jpeg;base64,c21hbGw="}
+    assert not image_replay.recover_replay_too_large(agent, 400, wire)
+
+    native_video.inherit_videos(fork := SimpleNamespace(provider=agent.provider, model=agent.model), agent)
+    assert image_replay.recover_replay_too_large(fork, 413, [dict(m) for m in wire])  # a review fork recovers too
+    agent, _ = chat.request()
+    assert image_replay.recover_replay_too_large(agent, 413, wire)
+    left = wire[0]["content"]
+    assert [p["type"] for p in left].count("image_url") == 1 and "input_audio" not in str(left)
+    assert str(left).count("not visible in this request") == 2
+    assert not image_replay.recover_replay_too_large(agent, 413, wire)  # nothing left to drop: other recovery runs
+
+    again = chat.request(_clip_replay=agent._clip_replay)[1][0]
+    assert str(again).count("not visible in this request") == 2
+    assert chat.request(_clip_replay=agent._clip_replay, model="elsewhere")[1][0] == sent
+
+
+def test_a_clip_that_failed_to_rebuild_once_is_tried_again(chat, monkeypatch):
+    chat.say(sent := _live("what happens?", video_paths=[chat.attach("a.mp4")]))
+    with monkeypatch.context() as busy:
+        busy.setattr(image_replay, "_rebuild_clip", lambda *_a: None)
+        agent, rows = chat.request()
+    assert "not visible in this request" in rows[0]
+    assert chat.request(_clip_replay=agent._clip_replay)[1][0] == sent

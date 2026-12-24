@@ -1,10 +1,14 @@
 """A conversation in state.db points at its saved tool results by path, so a restore has to bring the files too."""
 
+import sqlite3
 from argparse import Namespace
 from pathlib import Path
 
+import pytest
 
-def test_saved_tool_results_survive_backup_and_import(tmp_path, monkeypatch):
+
+@pytest.mark.parametrize("collision", [False, True])
+def test_saved_tool_results_survive_backup_and_import(tmp_path, monkeypatch, collision):
     from hermes_cli import backup
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
@@ -31,6 +35,13 @@ def test_saved_tool_results_survive_backup_and_import(tmp_path, monkeypatch):
     for root in (clean, clean / "profiles/sage"):
         root.mkdir(parents=True, exist_ok=True)
         (root / "config.yaml").write_text("{}")
+    if collision:
+        for rel in kept:
+            (clean / rel).parent.mkdir(parents=True, exist_ok=True)
+            (clean / rel).write_text("different result, same name")
+    for root in (restored, restored / "profiles/sage"):
+        with sqlite3.connect(root / "state.db") as db:
+            db.execute("CREATE TABLE IF NOT EXISTS retained_chat (message TEXT)")
     monkeypatch.setenv("HERMES_HOME", str(clean))
     backup.run_backup(Namespace(output=str(fresh)))
     monkeypatch.setenv("HERMES_HOME", str(restored))

@@ -1,4 +1,11 @@
-import { elementScroll, observeElementOffset, useVirtualizer, type Virtualizer } from '@tanstack/react-virtual'
+import {
+  elementScroll,
+  observeElementOffset,
+  observeElementRect,
+  type Rect,
+  useVirtualizer,
+  type Virtualizer
+} from '@tanstack/react-virtual'
 import { createContext, type ReactNode, useContext, useLayoutEffect, useRef, useState } from 'react'
 
 /** Lists up to this many rows render every row; longer ones mount only what the sidebar shows. */
@@ -110,6 +117,7 @@ export function WindowedRows({
     getScrollElement: () => scroller,
     // jsdom and the first paint have no scroller yet; the real rect takes over on first observe.
     initialRect: { height: 800, width: 300 },
+    observeElementRect: observeVisibleRect,
     observeElementOffset: observeScrollTop,
     overscan: OVERSCAN_ROWS,
     scrollMargin,
@@ -170,6 +178,21 @@ function insideWindowedRows(record: MutationRecord) {
   const target = record.target instanceof Element ? record.target : record.target.parentElement
 
   return Boolean(target?.closest('[data-slot="windowed-rows"]'))
+}
+
+// A hidden scroller reports 0×0: the sidebar is display:none while a full-page route (Connections,
+// Library, Scheduled) is open. Accepting that reading drops every row, and since the scroller is
+// sized by its content it stays 0×0 after the sidebar returns — no later resize reports the real
+// height, so the list stays empty until it remounts. Keep the last visible viewport instead; the
+// next non-empty reading takes over.
+function observeVisibleRect<T extends Element>(instance: Virtualizer<T, Element>, cb: (rect: Rect) => void) {
+  return observeElementRect(instance, rect => {
+    if (rect.width === 0 || rect.height === 0) {
+      return
+    }
+
+    cb(rect)
+  })
 }
 
 // Read the shared scroller's scrollTop on attach so crossing WINDOW_ROWS_AT never resets it to 0.

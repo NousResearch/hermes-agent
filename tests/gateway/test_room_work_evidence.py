@@ -139,3 +139,14 @@ def test_migration_preserves_bytes_invalid_rows_and_caller_transaction(store, mo
                 "VALUES ('over_budget', 1, 'd', '{}', 'owner-a', 1, 'current')"
             )
     write(store, full_store)
+
+
+def test_reinitializing_current_work_storage_leaves_the_schema_cookie_alone(store):
+    """#167447: a cookie that moves on every initialization makes session watchers rescan every session."""
+    def cookie(conn):
+        work.initialize(conn)
+        return conn.execute("PRAGMA schema_version").fetchone()[0]
+
+    first = write(store, cookie)
+
+    assert write(store, cookie) == first

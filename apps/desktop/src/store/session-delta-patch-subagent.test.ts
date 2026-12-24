@@ -3,7 +3,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type * as HermesApi from '@/hermes'
 import type { SessionInfo } from '@/hermes'
 import { $projectTree } from '@/store/projects'
-import { $sessions, setCronSessions, setMessagingSessions, setSessions } from '@/store/session'
+import {
+  $sessionProfilesUsage,
+  $sessions,
+  setCronSessions,
+  setMessagingSessions,
+  setSessionProfilesUsage,
+  setSessions
+} from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 
@@ -228,5 +235,84 @@ describe('applySessionsChangeDelta subagent delegation', () => {
     })
     await applySessionsChangeDelta(batch, 'local')
     expect(getSessionMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('updates $sessionProfilesUsage when a primary-connection delta changes root session tokens or cost', async () => {
+    setSessions([
+      makeSession({
+        actual_cost_usd: 0.25,
+        connection_id: 'local',
+        id: 'billed-1',
+        input_tokens: 100,
+        message_count: 2,
+        output_tokens: 50,
+        profile: 'default'
+      })
+    ])
+    setSessionProfilesUsage({ default: { cost_usd: 1.0, sessions: 5, tokens: 1000 } })
+    getSessionMock.mockResolvedValueOnce(
+      makeSession({
+        actual_cost_usd: 0.75,
+        connection_id: 'local',
+        id: 'billed-1',
+        input_tokens: 300,
+        message_count: 4,
+        output_tokens: 150,
+        profile: 'default'
+      })
+    )
+
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(['billed-1']),
+          treeChanged: false
+        }
+      ],
+      'local'
+    )
+
+    expect($sessionProfilesUsage.get().default).toEqual({ cost_usd: 1.5, sessions: 5, tokens: 1300 })
+  })
+
+  it('invalidates cached projects.tree coalescer entries when a deletion arrives without bumping projectsChangeTick', async () => {
+    const { coalescedProjectsRpc, invalidateProjectsRpcCoalesce, projectsRpcOwnerKey } = await import(
+      '@/store/project-rpc-coalesce'
+    )
+    const gw = {}
+    invalidateProjectsRpcCoalesce()
+    let calls = 0
+    const run = async () => ({ call: ++calls })
+    const owner = projectsRpcOwnerKey('local', 'default')
+    const allOwner = projectsRpcOwnerKey('local', 'all')
+
+    await coalescedProjectsRpc(owner, 'projects.tree', { profile: 'default' }, run, 0, gw)
+    await coalescedProjectsRpc(allOwner, 'projects.tree', { profile: 'all' }, run, 0, gw)
+    expect(calls).toBe(2)
+
+    await applySessionsChangeDelta(
+      [
+        {
+          connectionId: 'local',
+          deletedIds: new Set(['deleted-chat']),
+          fullRefresh: false,
+          profile: 'default',
+          sessionIds: new Set(),
+          treeChanged: true
+        }
+      ],
+      'local'
+    )
+
+    expect(await coalescedProjectsRpc(owner, 'projects.tree', { profile: 'default' }, run, 1_500, gw)).toEqual({
+      call: 3
+    })
+    expect(await coalescedProjectsRpc(allOwner, 'projects.tree', { profile: 'all' }, run, 1_500, gw)).toEqual({
+      call: 4
+    })
   })
 })

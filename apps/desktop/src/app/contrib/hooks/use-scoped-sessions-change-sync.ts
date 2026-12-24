@@ -14,6 +14,7 @@ import {
 } from '@/store/live-sync'
 import { fetchPortalProjectSessions } from '@/store/portal-projects-sync'
 import { $profileScope, $sessionListProfileScope, ALL_PROFILES } from '@/store/profile'
+import { invalidateProjectsTreeForConnection } from '@/store/project-rpc-coalesce'
 import { refreshProjectTree } from '@/store/projects'
 import {
   applySessionsChangeDelta,
@@ -151,6 +152,26 @@ function isDeletionOnlyTreeBatch(
   )
 }
 
+function invalidateAffectedProjectTrees(
+  activeConnectionId: null | string,
+  listMatch: ReturnType<typeof matchingBatchEntries>,
+  treeMatch: ReturnType<typeof matchingBatchEntries>
+): void {
+  const hasDeletion = listMatch.entries.some(entry => entry.deletedIds.size > 0)
+
+  if (!treeMatch.fullRefresh && !treeMatch.treeChanged && !hasDeletion) {
+    return
+  }
+
+  invalidateProjectsTreeForConnection(activeConnectionId)
+
+  for (const entry of listMatch.entries) {
+    if (entry.fullRefresh || entry.treeChanged || entry.deletedIds.size > 0) {
+      invalidateProjectsTreeForConnection(entry.connectionId)
+    }
+  }
+}
+
 function executeScopedSessionsChangeBatch(
   batch: MergedSessionsChangeBatch,
   ctx: ScopedSessionsChangeSyncParams
@@ -191,6 +212,7 @@ function executeScopedSessionsChangeBatch(
   // projects.tree when it reports ambiguity (e.g. a truncated bucket).
   const deletionOnlyTreeBatch = isDeletionOnlyTreeBatch(listMatch, treeMatch)
   const treeAlreadyRefreshed = treeMatch.fullRefresh || (treeMatch.treeChanged && !deletionOnlyTreeBatch)
+  invalidateAffectedProjectTrees(ctx.activeConnectionId, listMatch, treeMatch)
 
   if (listMatch.fullRefresh) {
     runFullListRefresh()

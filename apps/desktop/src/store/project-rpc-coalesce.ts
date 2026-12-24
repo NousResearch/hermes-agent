@@ -73,6 +73,27 @@ export function invalidateProjectsRpcCoalesce(ownerKeyPrefix?: string): void {
   }
 }
 
+/** Drop settled and in-flight `projects.tree` coalescer entries across every
+ *  profile (including `'all'`) for a connection after structural `sessions.changed`
+ *  or deletion notices, so a pre-delete cached tree cannot be replayed. */
+export function invalidateProjectsTreeForConnection(connectionId?: null | string): void {
+  const conn = connectionId === undefined ? null : !connectionId || connectionId === 'local' ? 'local' : connectionId
+  const matches = (key: string) =>
+    key.includes('\u0000projects.tree\u0000') && (conn === null || key.startsWith(`${conn}\u0001`))
+
+  for (const key of [...settled.keys()]) {
+    if (matches(key)) {
+      settled.delete(key)
+    }
+  }
+
+  for (const key of [...inFlight.keys()]) {
+    if (matches(key)) {
+      inFlight.delete(key)
+    }
+  }
+}
+
 export function coalescedProjectsRpc<T>(
   ownerKey: string,
   method: ProjectsRpcMethod,

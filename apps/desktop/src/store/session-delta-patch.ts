@@ -21,6 +21,7 @@ import {
 import { patchPortalProjectSessionRow, removePortalProjectSessionRow } from '@/store/portal-project-delta'
 import { captureMembershipWriteEpoch, keepLandedPortalMemberships } from '@/store/portal-projects-sync'
 import { ALL_PROFILES } from '@/store/profile'
+import { invalidateProjectsTreeForConnection } from '@/store/project-rpc-coalesce'
 import { patchProjectTreeSessionRow, removeProjectTreeSessionRow } from '@/store/project-tree-delta'
 import {
   $cronSessions,
@@ -29,6 +30,7 @@ import {
   sessionMatchesStoredId,
   setCronSessions,
   setMessagingSessions,
+  setSessionProfilesUsage,
   setSessions
 } from '@/store/session'
 import {
@@ -584,6 +586,75 @@ function upsertInDestinationSlice(
   return patchProjectCaches(owner, row, allow, activeConnectionId)
 }
 
+function finiteUsageNum(value: null | number | undefined): number {
+  const parsed = Number(value ?? 0)
+
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function usageContribution(row: SessionInfo | undefined): { cost: number; counted: number; tokens: number } {
+  // Matches persistence/sqlite/conversation/_store/usage.py:310-317
+  // (root sessions, message_count >= 1, not archived; actual_cost_usd ?? estimated_cost_usd).
+  if (!row || row.parent_session_id || row.archived || finiteUsageNum(row.message_count) < 1) {
+    return { cost: 0, counted: 0, tokens: 0 }
+  }
+
+  const cost =
+    row.actual_cost_usd != null ? finiteUsageNum(row.actual_cost_usd) : finiteUsageNum(row.estimated_cost_usd)
+
+  return {
+    cost,
+    counted: 1,
+    tokens: finiteUsageNum(row.input_tokens) + finiteUsageNum(row.output_tokens)
+  }
+}
+
+function applyProfileUsageDelta(
+  owner: { connectionId: null | string; profile: string },
+  previous: SessionInfo | undefined,
+  next: SessionInfo | undefined,
+  activeConnectionId: null | string
+): void {
+  if (!changeNoticeConnectionMatches(owner.connectionId, activeConnectionId)) {
+    return
+  }
+
+  const before = usageContribution(previous)
+  const after = usageContribution(next)
+  const dTokens = after.tokens - before.tokens
+  const dCost = after.cost - before.cost
+
+  if (dTokens === 0 && dCost === 0) {
+    return
+  }
+
+  const profile = normalizeChangeProfile(owner.profile)
+
+  setSessionProfilesUsage(prev => {
+    const current = prev[profile]
+
+    if (!current) {
+      return prev
+    }
+
+    const nextTokens = Math.max(0, current.tokens + dTokens)
+    const nextCost = Math.max(0, Number((current.cost_usd + dCost).toFixed(8)))
+
+    if (nextTokens === current.tokens && nextCost === current.cost_usd) {
+      return prev
+    }
+
+    return {
+      ...prev,
+      [profile]: {
+        ...current,
+        cost_usd: nextCost,
+        tokens: nextTokens
+      }
+    }
+  })
+}
+
 function routePatchedSessionRow(
   owner: { connectionId: null | string; profile: string },
   row: SessionInfo,
@@ -594,11 +665,19 @@ function routePatchedSessionRow(
   subagentVisibleInSidebar = false
 ): SessionDeltaPatchResult {
   const touchedArchived = reconcileArchivedForDelta(owner, row, allow.archived)
+  // Re-read the live cached row synchronously right before mutating slices so
+  // concurrent delta fetches for the same turn never double-count usage deltas.
+  const latestExisting = findExistingRow(owner, row.id) ?? existing
 
   if (shouldRemoveFromSidebar(row, hidden)) {
+    applyProfileUsageDelta(owner, latestExisting, row, activeConnectionId)
     const { needsProjectTreeRefresh } = removeSessionEverywhere(owner, row.id, !row.archived, allow)
 
     return { fallbackToFullRefresh: false, needsProjectTreeRefresh, stalePortalProjects: [], touchedArchived }
+  }
+
+  if (latestExisting) {
+    applyProfileUsageDelta(owner, latestExisting, row, activeConnectionId)
   }
 
   const source = normalizeSessionSource(row.source ?? '')
@@ -808,6 +887,7 @@ export async function applySessionsChangeDelta(
       }
 
       knownHiddenSubagentDeltas.delete(deltaFenceKey(owner, deletedId))
+      invalidateProjectsTreeForConnection(owner.connectionId)
       advanceDeltaWriteFence(owner, deletedId)
       const removed = removeSessionEverywhere(owner, deletedId, true)
       touchedArchived ||= removed.removedArchived

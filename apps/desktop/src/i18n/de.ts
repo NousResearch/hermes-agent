@@ -2986,6 +2986,7 @@ export const deOverrides = {
     back: 'Zurück',
     searchPlaceholder: 'Sessions, Ansichten und Aktionen durchsuchen',
     goTo: 'Wechseln zu',
+    recent: 'Zuletzt verwendet',
     goToSession: 'Zur Session gehen',
     branches: 'Branches',
     projects: 'Projekte',

@@ -8,6 +8,7 @@ export const arCommandCenter = {
     back: 'رجوع',
     searchPlaceholder: 'ابحث عن أمر أو إعداد...',
     goTo: 'انتقال إلى',
+    recent: 'الأخيرة',
     goToSession: 'الانتقال إلى الجلسة',
     branches: 'الفروع',
     startInBranch: branch => `محادثة جديدة في ${branch}`,

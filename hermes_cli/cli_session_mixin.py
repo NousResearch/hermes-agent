@@ -803,6 +803,9 @@ class CLISessionMixin:
         agent = self.agent
         if agent is None:
             return
+        # The agent keeps the session: a prepared summary of cut messages must not block a fresh one.
+        from agent.prepared_compaction import revalidate_for_agent
+        revalidate_for_agent(agent)
         if invalidate_prompt and hasattr(agent, "_invalidate_system_prompt"):
             with contextlib.suppress(Exception):
                 agent._invalidate_system_prompt()

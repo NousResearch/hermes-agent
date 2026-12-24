@@ -30,6 +30,7 @@ from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
+from gateway.session import bind_delegation_policy
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -1360,6 +1361,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
                     from agent.anthropic_credentials import capture_claude_code_refusal
+                    bind_delegation_policy(agent, getattr(self._runner, "session_store", None),
+                                           ctx.source, session_key, ctx.session_id)
                     with capture_claude_code_refusal() as claude_refused:
                         result = agent.run_conversation(api_message, **kwargs)
                         _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())

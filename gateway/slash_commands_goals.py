@@ -8,6 +8,7 @@ import logging
 
 from agent.i18n import t
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.session import bind_delegation_policy
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
@@ -262,8 +263,11 @@ class GatewayGoalCommandsMixin:
             token = set_current_session_key(quick_key)
             try:
                 if cold_session_id is None:
+                    bind_delegation_policy(agent, getattr(self, "session_store", None), event.source,
+                                           quick_key, getattr(agent, "session_id", None))
                     return start_review(agent, snapshot, instructions, images=images)
                 with cold_review_parent(self, event.source, quick_key, cold_session_id) as parent:
+                    bind_delegation_policy(parent, self.session_store, event.source, quick_key, cold_session_id)
                     return start_review(parent, snapshot, instructions, images=images)
             finally:
                 reset_current_session_key(token)

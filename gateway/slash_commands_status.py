@@ -17,6 +17,7 @@ from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.slash_access import is_private_chat, policy_for_runner_source
+from gateway.session import is_single_principal_session
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.status_report import STATUS_STAMP, build_status_fields
 from persistence.core.errors import FenceStale
@@ -621,7 +622,11 @@ class GatewayStatusCommandsMixin:
         return await _quiet(lambda: asyncio.to_thread(_resolve))
 
     async def _handle_agents_command(self, event: MessageEvent) -> str:
-        """Handle /agents command - list active agents and running tasks."""
+        """List active work or set this messaging session's delegation mode."""
+        if event.get_command() == "agents":
+            mode = event.get_command_args().strip().lower()
+            if mode in {"auto", "off"}:
+                return await self._set_agents_delegation_mode(event, mode)
         from gateway.run import _AGENT_PENDING_SENTINEL
         from terminal_backends.process_registry import format_uptime_short, process_registry
         now = time.time()
@@ -674,6 +679,23 @@ class GatewayStatusCommandsMixin:
         if not (agent_rows or running_processes or background_tasks or delegations):
             lines += ["", t("gateway.agents.none")]
         return "\n".join(lines)
+
+    async def _set_agents_delegation_mode(self, event: MessageEvent, mode: str) -> str:
+        source = event.source
+        if (event.internal or source.is_bot or not source.user_id
+                or source.platform in {Platform.LOCAL, Platform.API_SERVER}
+                or not is_single_principal_session(
+                    source, group_sessions_per_user=self.config.group_sessions_per_user,
+                    thread_sessions_per_user=self.config.thread_sessions_per_user)):
+            return t("gateway.agents.personal_only")
+        key = self._session_key_for_source(source)
+        store = self.async_session_store
+        entry = await store.lookup_by_session_key(key)
+        if entry is None:
+            entry = await store.get_or_create_session(source, touch_activity=False)
+        if not await store.set_delegation_mode(key, entry.session_id, mode):
+            return t("gateway.agents.session_changed")
+        return t("gateway.agents.mode_off" if mode == "off" else "gateway.agents.mode_auto")
 
     async def _handle_topup_command(self, event: MessageEvent) -> str:
         """Handle /topup -- show the Nous balance and hand off to the portal. Does NOT charge, confirm,

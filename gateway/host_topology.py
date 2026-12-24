@@ -103,7 +103,10 @@ def host_gateway_topology() -> Optional[HostGatewayTopology]:
                 return topology
         return None
 
-    return cached_probe(("host_topology", str(get_hermes_home()), str(get_default_hermes_root())), _resolve)
+    return cached_probe(
+        lambda: ("host_topology", str(get_hermes_home()), str(get_default_hermes_root())),
+        _resolve,
+    )
 
 
 def host_gateway_serving(profile_name: Optional[str] = None) -> Optional[HostGatewayTopology]:

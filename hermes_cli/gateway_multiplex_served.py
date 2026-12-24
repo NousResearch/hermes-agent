@@ -40,15 +40,20 @@ def multiplex_probe_scope():
 
 
 def cached_probe(key: Any, loader: Callable[[], Any]) -> Any:
-    """Return ``memo[key]`` when inside :func:`multiplex_probe_scope`, else call ``loader`` directly."""
+    """Return ``memo[key]`` when inside :func:`multiplex_probe_scope`, else call ``loader`` directly.
+
+    *key* may be a zero-argument callable so callers outside a scope do not compute key inputs
+    (such as ``get_hermes_home()`` fallback warnings) unnecessarily.
+    """
     memo = _PROBE_MEMO.get()
     if memo is None:
         return loader()
-    hit = memo.get(key, _MISSING)
+    resolved_key = key() if callable(key) else key
+    hit = memo.get(resolved_key, _MISSING)
     if hit is not _MISSING:
         return hit
     value = loader()
-    memo[key] = value
+    memo[resolved_key] = value
     return value
 
 

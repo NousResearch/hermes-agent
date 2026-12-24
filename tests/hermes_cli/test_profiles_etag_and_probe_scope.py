@@ -114,3 +114,64 @@ def test_list_profiles_endpoint_direct_call_without_request_returns_dict(monkeyp
     body = asyncio.run(list_profiles_endpoint())
     assert isinstance(body, dict)
     assert "profiles" in body and "unfinished_deletes" in body
+
+
+def test_list_profiles_picks_up_live_roster_changes_without_stubbing_helpers(monkeypatch, tmp_path):
+    import json
+    import os
+    from gateway import status as gw_status
+    from hermes_cli import profiles as profiles_mod
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+
+    home = tmp_path / "home"
+    _make_profiles(home, 2)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+
+    pid_calls = 0
+
+    def _fake_pid(root):
+        nonlocal pid_calls
+        if Path(root) == home:
+            pid_calls += 1
+            return os.getpid()
+        return None
+
+    monkeypatch.setattr(gw_status, "live_gateway_pid_for_home", _fake_pid)
+    state_file = home / "gateway_state.json"
+    state_file.write_text(json.dumps({"pid": os.getpid(), "served_profiles": ["agent-00"]}), encoding="utf-8")
+
+    client = TestClient(app)
+    headers = {_SESSION_HEADER_NAME: _SESSION_TOKEN}
+
+    r1 = client.get("/api/profiles", headers=headers)
+    assert r1.status_code == 200
+    running1 = {p["name"]: p["gateway_running"] for p in r1.json()["profiles"]}
+    assert running1 == {"default": True, "agent-00": True, "agent-01": False}
+    etag1 = r1.headers["etag"]
+    calls_after_1 = pid_calls
+
+    state_file.write_text(json.dumps({"pid": os.getpid(), "served_profiles": ["agent-01"]}), encoding="utf-8")
+    r2 = client.get("/api/profiles", headers={**headers, "If-None-Match": etag1})
+    assert r2.status_code == 200
+    running2 = {p["name"]: p["gateway_running"] for p in r2.json()["profiles"]}
+    assert running2 == {"default": True, "agent-00": False, "agent-01": True}
+    assert r2.headers["etag"] != etag1
+    assert pid_calls - calls_after_1 == 1
+
+    state_file.write_text(json.dumps({"pid": os.getpid(), "served_profiles": []}), encoding="utf-8")
+    rows3 = {p.name: p.gateway_running for p in profiles_mod.list_profiles(lazy_skill_count=True)}
+    assert rows3 == {"default": True, "agent-00": False, "agent-01": False}
+
+
+def test_host_gateway_topology_outside_scope_does_not_call_get_hermes_home(monkeypatch):
+    import hermes_constants
+    from gateway import host_topology
+
+    monkeypatch.setattr(host_topology, "_from_host_record", lambda: None)
+    monkeypatch.setattr(host_topology, "_from_served_record", lambda: None)
+
+    def _boom():
+        raise AssertionError("get_hermes_home should not run outside multiplex_probe_scope")
+
+    monkeypatch.setattr(hermes_constants, "get_hermes_home", _boom)
+    assert host_topology.host_gateway_topology() is None

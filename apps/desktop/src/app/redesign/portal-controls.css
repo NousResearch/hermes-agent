@@ -807,6 +807,18 @@
   scrollbar-color: var(--ui-text-quaternary) transparent;
 }
 
+/* Under self-drawn caption controls (Windows/Linux/WSLg), standard scrollbars have no
+   ::-webkit-scrollbar-track block margin, so push full-height desktop overlay page scrollers down
+   past the fixed 48px - □ × cluster and collapse --portal-page-top / --portal-page-top-breadcrumb
+   inside them so titles stay at the same y without moving compact (<640px) or tiled layouts. */
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll) {
+    margin-block-start: var(--portal-chat-bar-height);
+  }
+}
+
 /* ── Touch (DESIGN.md › Responsive) ───────────────────────────────────────────
    A coarse pointer on the browser host, at any width: every control takes the 44px target. Buttons,
    select triggers and tabs grow to it; switches and checkboxes keep their visual and extend their hit

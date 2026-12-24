@@ -65,10 +65,10 @@
   flex-direction: column;
   gap: 1.5rem;
   /* How far the stage reaches past the column on each side: the artwork row runs into it. The
-     stage here is the SPLASH's client box — the layer less the 0.5rem vertical scrollbar this
-     leaving the splash a horizontal scroll range when the mode swaps Light's two artworks for
-     Dark's ten. */
-  --discovery-stage: calc(100cqi - var(--portal-scrollbar-size));
+     stage here is the SPLASH's client box — the layer less the measured vertical scrollbar gutter,
+     avoiding a horizontal scroll range under standard thin scrollbars when Light's two artworks
+     swap for Dark's ten. */
+  --discovery-stage: calc(100cqi - var(--portal-page-scrollbar-gutter));
   --discovery-bleed: calc((var(--discovery-stage) - min(var(--portal-column-landing), var(--discovery-stage))) / 2);
   inline-size: min(var(--portal-column-landing), 100%);
   /* The artwork row is the one child whose content width changes with the mode; it must not be able

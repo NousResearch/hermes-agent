@@ -1,0 +1,27 @@
+name: yui
+repo: https://github.com/yw0nam/YUI
+sha: 5a5752f0ee3725aad5f38d1103a979ef2e1c0076
+subdir: integrations/hermes/platform/yui
+title: YUI
+description: "Talk to Hermes through YUI, a desktop character app (a VRM avatar with voice): a gateway platform that takes turns from the YUI client over one WebSocket and sends the reply back sentence by sentence, each with the emotion and motion cues the agent placed on it through the `generate_express` tool, plus reasoning, tool status, delegation reports and token usage. `hermes yui setup` configures the platform and `hermes yui key` prints its key. Disclosure — opens one WebSocket listener inside the gateway process (127.0.0.1:8646 by default; a host other than loopback is refused until a key is set); a client that presents the key (`platforms.yui.extra.key` or `YUI_PLATFORM_KEY`) gets full agent chat, and with no key any client on a loopback host does; hooks on the answer stream, tool calls, delegations and token usage send what they see to the connected client; tools the client declares in its hello are registered for that chat and run in the YUI client, not in Hermes; on a first connection it records the chat as the platform's home channel in the profile's `config.yaml`, and a turn's images go to Hermes's image cache; `hermes yui setup` writes `platforms.yui`, `platform_toolsets.yui` and `display.platforms.yui` in `config.yaml` and a new key to the profile's env file; no outbound network request, no shell command, no telemetry."
+maintainer: yw0nam
+tier: community
+category: platform
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/yw0nam/YUI/tree/main/integrations/hermes/platform/yui#readme
+version: "0.8.1"
+platforms: []
+known_issues:
+  - Needs the YUI desktop app (https://github.com/yw0nam/YUI/releases) on the same release as this plugin; the app shows a notice when the two differ.
+capabilities:
+  provides_tools:
+    - generate_express
+  provides_hooks:
+    - subagent_start
+    - subagent_stop
+    - on_stream_delta
+    - pre_tool_call
+    - post_tool_call
+    - post_api_request
+  provides_middleware: []
+  requires_env: []

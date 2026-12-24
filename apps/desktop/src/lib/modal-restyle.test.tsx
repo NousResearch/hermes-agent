@@ -4,6 +4,7 @@ import { Dialog as RadixDialog } from 'radix-ui'
 import { useState } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { BootFailureModal } from '@/components/boot-failure-modal'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
@@ -239,7 +240,49 @@ describe('modal restyle runtime invariants', () => {
     expect(doc().body.style.pointerEvents).toBe('none')
   })
 
-  it('locks body inline pointer-events and hides background across ConfirmDialog, Sheet, and Select', async () => {
+  it('locks body inline pointer-events and hides background across every open modal layer (including BootFailureModal without scroll lock)', async () => {
+    const boot = render(
+      <BootFailureModal onDismiss={vi.fn()} title="Boot error">
+        <div>Failed</div>
+      </BootFailureModal>
+    )
+    await flush()
+    expect(doc().body.hasAttribute('data-scroll-locked')).toBe(false)
+    expect(doc().body.style.pointerEvents).toBe('none')
+    expect(boot.container.getAttribute('aria-hidden')).toBe('true')
+    boot.unmount()
+
+    const dlg = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <Dialog open>
+          <DialogContent aria-describedby={undefined} showCloseButton={false}>
+            <DialogTitle>Dialog</DialogTitle>
+          </DialogContent>
+        </Dialog>
+      </I18nProvider>
+    )
+    await flush()
+    expect(doc().body.style.pointerEvents).toBe('none')
+    expect(dlg.container.getAttribute('aria-hidden')).toBe('true')
+    dlg.unmount()
+
+    const menu = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <DropdownMenu open>
+          <DropdownMenuTrigger asChild>
+            <button type="button">Trigger</button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Item</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </I18nProvider>
+    )
+    await flush()
+    expect(doc().body.style.pointerEvents).toBe('none')
+    expect(menu.container.getAttribute('aria-hidden')).toBe('true')
+    menu.unmount()
+
     const confirm = render(
       <I18nProvider configClient={null} initialLocale="en">
         <ConfirmDialog confirmLabel="Delete" onClose={vi.fn()} onConfirm={vi.fn()} open title="Delete item" />

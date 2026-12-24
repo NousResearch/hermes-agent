@@ -1549,16 +1549,17 @@ body[data-scroll-locked] .portal-global-nav::before {
 /* Keep Radix DismissableLayer's inline `body.style.pointerEvents = 'none'` from
    inheriting across every node in `#root` on modal open/close. Keep `body`
    computed `pointer-events` at `auto`, trap `#root`'s stacking contexts below a
-   fixed `z-49` backdrop pseudo-element while any modal lock is active (including
-   modal layers without `RemoveScroll`), disable `<webview>`/`<iframe>` hit-testing
-   inside `#root`, and disable non-Radix direct-body portals unless they already
-   opt into `pointer-events: auto` on `main`. Radix's own `modal={true}`,
-   `FocusScope`, `RemoveScroll`, and `aria-hidden` stay intact. */
+   fixed `z-49` backdrop pseudo-element while the inline pointer lock is active
+   (including modal layers without `RemoveScroll`, and releasing immediately
+   when a dismissing sheet clears the inline lock before `data-scroll-locked`
+   unmounts), disable `<webview>`/`<iframe>` hit-testing inside `#root`, and
+   disable non-Radix direct-body portals unless they already opt into
+   `pointer-events: auto` on `main`. Radix's own `modal={true}`, `FocusScope`,
+   `RemoveScroll`, and `aria-hidden` stay intact. */
 body {
   pointer-events: auto !important;
 }
 
-body[data-scroll-locked]::after,
 body[style*='pointer-events: none']::after {
   content: '';
   position: fixed;
@@ -1568,12 +1569,10 @@ body[style*='pointer-events: none']::after {
   -webkit-app-region: no-drag;
 }
 
-body[data-scroll-locked] > #root,
 body[style*='pointer-events: none'] > #root {
   isolation: isolate;
 }
 
-body[data-scroll-locked] > #root :is(webview, iframe),
 body[style*='pointer-events: none'] > #root :is(webview, iframe) {
   pointer-events: none;
 }

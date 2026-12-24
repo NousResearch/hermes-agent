@@ -57,6 +57,36 @@ const FIXTURE_HTML = `<!doctype html>
   </script>
 </body></html>`
 
+const SHEET_FIXTURE_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><link rel="stylesheet" href="/src/styles.css"></head>
+<body style="margin:0"><div id="root"></div>
+<script type="module">
+import React from 'react'
+import { createRoot } from 'react-dom/client'
+import { Sheet, SheetContent, SheetTitle } from '/src/components/ui/sheet.tsx'
+window.__bgClicks = 0
+function App() {
+  const [open, setOpen] = React.useState(true)
+  return React.createElement(React.Fragment, null,
+    React.createElement('button', {
+      id: 'ws-btn',
+      style: { position: 'fixed', left: '40px', top: '40px', width: '120px', height: '40px' },
+      onClick: () => { window.__bgClicks += 1 }
+    }, 'Workspace'),
+    React.createElement(Sheet, { modal: true, open, onOpenChange: setOpen },
+      React.createElement(SheetContent, { showCloseButton: false, side: 'right' },
+        React.createElement(SheetTitle, null, 'Details'),
+        React.createElement('div', null, 'Body')
+      )
+    )
+  )
+}
+createRoot(document.getElementById('root')).render(React.createElement(App))
+</script></body></html>`
+
+let sheetUrl: string
+
 test.beforeAll(async () => {
   server = await createServer({
     cacheDir: `${desktopRoot}/node_modules/.cache/modal-restyle-shield`,
@@ -75,12 +105,21 @@ test.beforeAll(async () => {
               next(error)
             }
           })
+          vite.middlewares.use('/modal-restyle-sheet', async (_req, res, next) => {
+            try {
+              res.setHeader('Content-Type', 'text/html')
+              res.end(await vite.transformIndexHtml('/modal-restyle-sheet', SHEET_FIXTURE_HTML))
+            } catch (error) {
+              next(error)
+            }
+          })
         }
       }
     ]
   })
   await server.listen()
   url = `${server.resolvedUrls!.local[0]}modal-restyle-shield`
+  sheetUrl = `${server.resolvedUrls!.local[0]}modal-restyle-sheet`
   browser = await launchCoreChromium()
 })
 
@@ -172,6 +211,44 @@ test('CSS shield blocks background, floating composer host, and setup card while
   expect(over['toast-card'].hit).toBe('toast-card')
   expect(over['win-ctrl'].hit).toBe('win-ctrl')
   expect(over['dialog-iframe'].hit).toBe('dialog-iframe')
+
+  // Sheet-exit transition: inline pointer lock clears before data-scroll-locked unmounts;
+  // background controls and guests must immediately receive clicks without waiting for exit end.
+  await page.evaluate(() => {
+    document.getElementById('dlg-ov')?.remove()
+    document.body.setAttribute('data-scroll-locked', '1')
+    document.body.style.pointerEvents = ''
+    ;(window as unknown as { __hits: string[] }).__hits = []
+  })
+  const exiting = await probe()
+  expect(exiting['bg-btn'].hit).toBe('bg-btn')
+  expect(exiting['overlay-view'].hit).toBe('overlay-view')
+  expect(exiting['root-iframe'].hit).toBe('root-iframe')
+  expect(exiting['floating-drawer'].hit).toBe('floating-drawer')
+  await page.mouse.click(70, 40)
+  expect(await page.evaluate(() => (window as unknown as { __hits: string[] }).__hits)).toEqual(['bg-btn'])
+
+  await page.close()
+})
+
+test('a click 100 ms after dismissing a right-side Sheet reaches the workspace button', async () => {
+  const page = await browser.newPage({ viewport: { height: 600, width: 1000 } })
+  await page.goto(sheetUrl, { waitUntil: 'networkidle' })
+  await page.getByText('Details').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => document.body.style.pointerEvents === 'none')
+  // Wait one tick so DismissableLayer's outside listener is installed.
+  await page.waitForTimeout(30)
+
+  // Click outside the right-side sheet (on the scrim) to dismiss it; workspace button must not fire.
+  await page.mouse.click(100, 60)
+  await page.waitForFunction(() => document.body.style.pointerEvents === '')
+  expect(await page.evaluate(() => (window as unknown as { __bgClicks: number }).__bgClicks)).toBe(0)
+
+  // 100 ms later (while RightSheetContent's ~250 ms exit still keeps data-scroll-locked mounted),
+  // clicking the workspace button must reach it immediately.
+  await page.waitForTimeout(100)
+  await page.mouse.click(100, 60)
+  expect(await page.evaluate(() => (window as unknown as { __bgClicks: number }).__bgClicks)).toBe(1)
 
   await page.close()
 })

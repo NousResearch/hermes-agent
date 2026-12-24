@@ -642,7 +642,12 @@ def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str
         ok = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
         if ok.get("valid"):
             with suppress(OSError, ValueError):
-                print(f"  state.db check passed ({label}) in {_time.monotonic() - started:.1f}s", flush=True)
+                elapsed = _time.monotonic() - started
+                if "skipped PRAGMA integrity_check" in str(ok.get("message")):
+                    print(f"  state.db header + schema probe passed ({label}) in {elapsed:.1f}s; "
+                          "skipped PRAGMA integrity_check (size limit).", flush=True)
+                else:
+                    print(f"  state.db check passed ({label}) in {elapsed:.1f}s", flush=True)
             logger.debug("Post-update state.db integrity OK (%s): %s", label, ok.get("message"))
             return
         # size=None: the live file's stat() failed after exists() passed (it moved or its parent

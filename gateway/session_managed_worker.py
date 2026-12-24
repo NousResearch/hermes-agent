@@ -188,6 +188,7 @@ def worker_turn_scope(frame):
     from gateway.session_finite import finite_turn_scope
     from gateway.session_display import display_turn_scope, restore_display
     from gateway.session_surface import restore_surface, surface_turn_scope
+    from gateway.session_admission_source import admission_source_scope, worker_admission_source
     turn = worker_request(frame).get('turn_v1')
     if turn is None:
         yield
@@ -214,7 +215,8 @@ def worker_turn_scope(frame):
         preapproved.enable(frame['route'])
     with finite_turn_scope(turn['finite'], turn['unattended'], turn.get('hermes_launched') is True), \
             surface_turn_scope(surface), \
-            display_turn_scope(frame['scope']['execution_id'], display):
+            display_turn_scope(frame['scope']['execution_id'], display), \
+            admission_source_scope(worker_admission_source(frame, surface)):
         from agent.reply_delivery import reply_admission
         token = reply_admission.set(admission_id_from_worker_execution_id(frame['scope']['execution_id']))
         try:

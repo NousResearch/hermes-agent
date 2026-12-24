@@ -203,3 +203,8 @@ def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     mark_hud_turn(agent, surface == 'hud' or bool((_surface_turn.get() or {}).get('hud_origin')))  # before the note, which names what is direct
     agent._gateway_turn_context_notes = '\n\n'.join(
         note for note in (*notes, surface_turn_note(agent)) if note)
+    # The executing admission's trusted source metadata (durable identity + tri-state
+    # mode), assigned unconditionally like the markers above so a reused agent never binds an
+    # earlier admission's record; ``None`` when this execution admitted no provenance.
+    from gateway.session_admission_source import current_admission_source
+    agent._admission_source = current_admission_source()

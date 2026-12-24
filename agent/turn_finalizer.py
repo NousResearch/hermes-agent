@@ -960,6 +960,7 @@ def finalize_turn(
     # that snapshot but disqualifies the turn here: ``stopped`` is the settlement's own verdict.
     # The snapshot observation and the legacy hook above stay exactly as they were. Fail-open.
     try:
+        from agent.context_engine.admission import with_route_identity
         from agent.context_engine.contract import TurnSnapshot
         from agent.context_engine.host import confirm_turn_finalization
         confirm_turn_finalization(
@@ -969,6 +970,12 @@ def finalize_turn(
                 _turn_exit_reason, saved, vetoed, completed, _late_stop_seen or stopped,
             ).is_durable_success,
             settled_user_stop=stopped,
+            # The trusted per-admission metadata of THIS turn, when its admission
+            # projected one (``arm_surface_turn`` assigns the capture unconditionally per turn,
+            # so a reused agent never binds an earlier admission's record); the turn's actual
+            # route identity is read here, before ``end_voice_turn_route`` restores the session
+            # route. No capture -> ``None`` -> legacy inline, no job.
+            admission=with_route_identity(getattr(agent, "_admission_source", None), agent),
         )
     except Exception as exc:
         logger.warning("finalized-turn eligibility confirmation failed: %s", exc)

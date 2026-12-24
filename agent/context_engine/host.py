@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeGuard, TypeVar
 
+from .admission import AdmissionSource
 from .contract import (
     CompactionEnded,
     CompactionStarted,
@@ -220,13 +221,16 @@ def observe_turn(engine: object, messages: Sequence[Mapping[str, object]], usage
 
 
 def confirm_turn_finalization(engine: object, *, turn_id: str | None = None, eligible: bool = False,
-                              settled_user_stop: bool = False) -> None:
+                              settled_user_stop: bool = False,
+                              admission: AdmissionSource | None = None) -> None:
     """Deliver the post-settlement authoritative eligibility: same fail-open,
-    pay-nothing-unless-overridden shape as ``observe_turn``."""
+    pay-nothing-unless-overridden shape as ``observe_turn``. ``admission`` carries the
+    trusted per-admission metadata of the confirmed turn when the host proved it; ``None`` keeps
+    the historical event shape exactly."""
     if not _is_engine(engine) or type(engine).on_turn_finalized is ContextEngine.on_turn_finalized:
         return
     try:
-        engine.on_turn_finalized(TurnFinalized(turn_id, eligible, settled_user_stop))
+        engine.on_turn_finalized(TurnFinalized(turn_id, eligible, settled_user_stop, admission))
     except Exception:
         logger.warning("context engine failed to confirm the finalized turn", exc_info=True)
 

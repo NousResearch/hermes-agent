@@ -23,6 +23,8 @@ from agent.redact import redact_sensitive_text
 if TYPE_CHECKING:
     from agent.compaction.session import CompactionSession
 
+from .admission import AdmissionSource
+
 
 MEMORY_CONTEXT_MAX_CHARS = 6_000
 """Longest memory context `sanitize_memory_context` returns whole. Longer text loses its middle."""
@@ -177,6 +179,12 @@ class TurnFinalized:
     turn_id: str | None = None
     eligible: bool = False
     settled_user_stop: bool = False
+    # Trusted per-admission metadata of the turn being confirmed, bound only when the
+    # host's admission authority proved it for THIS execution: the durable admission UID/ordinal
+    # and the tri-state source mode, plus the turn's actual route identity. ``None`` (the
+    # default) = no admitted context proven -> legacy inline, no job; an older reader never
+    # sees the trailing field and an older producer never sets it.
+    admission: AdmissionSource | None = None
 
 
 @dataclass(frozen=True, slots=True)

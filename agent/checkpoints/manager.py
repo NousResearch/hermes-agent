@@ -57,6 +57,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
@@ -72,6 +73,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
+
+_LEDGER_LOCK = threading.RLock()
+
 
 def _resolve_checkpoint_base() -> Path:
     """Active profile's checkpoint root, resolved per call: under the multiplexed gateway one
@@ -1031,7 +1035,7 @@ class CheckpointManager:
             digest = _hash_file(path)
             if digest is None:
                 return
-            with store_lock(_resolve_checkpoint_base()):
+            with _LEDGER_LOCK, store_lock(_resolve_checkpoint_base()):
                 store = _store_path()
                 dir_hash = self._ledger_key(str(path))
                 ledger = _load_ledger(store, dir_hash)

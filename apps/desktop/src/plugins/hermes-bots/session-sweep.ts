@@ -17,72 +17,31 @@ import { backendTargetProfile, botConnectionRoute, requestForBot } from './routi
 import type { GroupMember, ProfileRoute, RosterRow } from './types'
 
 /** Wait for a full minute of quiet (no reply, no chat/profile/connection switch)
- *  before running the one-time legacy title sweep across bot profiles. */
+ *  before running the legacy title sweep across bot profiles. */
 export const TITLE_SWEEP_QUIET_MS = 60_000
-/** Scoped plugin-storage key remembering which `(connectionId, profile)` pairs
- *  have already completed the one-time title sweep. */
-export const TITLE_SWEEP_STORAGE_KEY = 'title-sweep-done:v1'
-const TITLE_SWEEP_MAX_ENTRIES = 512
 
-interface SweepStorage {
-  get?: <T = unknown>(key: string, fallback: T) => T
-  set?: (key: string, value: unknown) => unknown
-}
-
-/** The slice of the plugin context the scheduler needs to park its timers and
- *  remember completed per-(connection, profile) title sweeps. */
+/** The slice of the plugin context the scheduler needs to park its timers. */
 interface HideSweepContext {
   onDispose?: (fn: () => void) => void
-  storage?: SweepStorage
+  storage?: unknown
 }
 
-const memorySweptKeys = new Set<string>()
 const profileSweepKey = (connectionId: string, profile: string) => `${connectionId}\u0000${profile}`
 const connectionFallbackKey = (connectionId: string) => `conn\u0000${connectionId}`
 
-async function loadSweptKeys(storage: SweepStorage | undefined): Promise<Set<string>> {
-  const keys = new Set<string>(memorySweptKeys)
-
-  if (typeof storage?.get !== 'function') {
-    return keys
+function rosterIdentityKey(rows: unknown): string {
+  if (!Array.isArray(rows)) {
+    return ''
   }
 
-  try {
-    const raw = await storage.get(TITLE_SWEEP_STORAGE_KEY, [] as unknown[])
+  return rows
+    .map(row => {
+      const entry = row as Partial<RosterRow> | null | undefined
 
-    if (Array.isArray(raw)) {
-      for (const item of raw) {
-        if (typeof item === 'string' && item) {
-          keys.add(item)
-          memorySweptKeys.add(item)
-        }
-      }
-    }
-  } catch {
-    /* keep in-memory record */
-  }
-
-  return keys
-}
-
-async function saveSweptKeys(storage: SweepStorage | undefined, keys: Set<string>): Promise<void> {
-  for (const key of keys) {
-    memorySweptKeys.add(key)
-  }
-
-  while (memorySweptKeys.size > TITLE_SWEEP_MAX_ENTRIES) {
-    memorySweptKeys.delete(memorySweptKeys.values().next().value as string)
-  }
-
-  if (typeof storage?.set !== 'function') {
-    return
-  }
-
-  try {
-    await storage.set(TITLE_SWEEP_STORAGE_KEY, [...memorySweptKeys])
-  } catch {
-    /* best-effort persistence */
-  }
+      return `${String(entry?.connectionId ?? '')}\u0000${String(entry?.name ?? '')}`
+    })
+    .sort()
+    .join('\n')
 }
 
 type OptionalReadableAtom<T> = { get?: () => T; listen?: (fn: () => void) => (() => void) | undefined } | undefined
@@ -105,7 +64,9 @@ function isTitleSweepBlocked(): boolean {
     return true
   }
 
-  if (state?.focusedStoredSessionId?.get?.() && state?.activeSessionId?.get?.() === null) {
+  const focusedRuntime = state?.focusedSessionId ? state.focusedSessionId.get?.() : state?.activeSessionId?.get?.()
+
+  if (state?.focusedStoredSessionId?.get?.() && focusedRuntime === null) {
     return true
   }
 
@@ -114,7 +75,16 @@ function isTitleSweepBlocked(): boolean {
 
 function subscribeSweepActivity(onActivity: () => void): () => void {
   const state = host.state as Record<string, OptionalReadableAtom<unknown>> | undefined
-  const names = ['busy', 'awaitingResponse', 'busyBySession', 'activeSessionId', 'focusedStoredSessionId', 'gatewayProfile', 'connectionId']
+  const names = [
+    'busy',
+    'awaitingResponse',
+    'busyBySession',
+    'activeSessionId',
+    'focusedSessionId',
+    'focusedStoredSessionId',
+    'gatewayProfile',
+    'connectionId'
+  ]
   const offs: Array<() => void> = []
 
   for (const name of names) {
@@ -126,7 +96,15 @@ function subscribeSweepActivity(onActivity: () => void): () => void {
   }
 
   const rosterAtom = $lastRoster as unknown as OptionalReadableAtom<unknown>
-  const offRoster = rosterAtom?.listen?.(onActivity)
+  let lastRosterKey = rosterIdentityKey(rosterAtom?.get?.())
+  const offRoster = rosterAtom?.listen?.(() => {
+    const nextKey = rosterIdentityKey(rosterAtom?.get?.())
+
+    if (nextKey !== lastRosterKey) {
+      lastRosterKey = nextKey
+      onActivity()
+    }
+  })
 
   if (typeof offRoster === 'function') {
     offs.push(offRoster)
@@ -153,7 +131,9 @@ export function startHideSweepScheduler(ctx: HideSweepContext) {
   let idPending = false
   let titleTimer: ReturnType<typeof setTimeout> | null = null
   let titleInflight: Promise<unknown> | null = null
+  let titlePending = false
   let disposed = false
+  const swept = new Set<string>()
 
   const clearIdTimer = () => {
     if (idTimer !== null) {
@@ -231,7 +211,7 @@ export function startHideSweepScheduler(ctx: HideSweepContext) {
     }
 
     let pausedMidSweep = false
-    titleInflight = sweepBotProfileSessions(ctx.storage, () => disposed || isTitleSweepBlocked())
+    titleInflight = sweepBotProfileSessions(swept, () => disposed || isTitleSweepBlocked())
       .then(completed => {
         pausedMidSweep = !completed
       })
@@ -239,7 +219,8 @@ export function startHideSweepScheduler(ctx: HideSweepContext) {
       .finally(() => {
         titleInflight = null
 
-        if (pausedMidSweep && !disposed) {
+        if ((pausedMidSweep || titlePending) && !disposed) {
+          titlePending = false
           scheduleTitleSweep()
         }
       })
@@ -247,8 +228,14 @@ export function startHideSweepScheduler(ctx: HideSweepContext) {
 
   const stopGatewayListener = host.state.gateway.listen(state => {
     if (state === 'open') {
+      swept.clear()
       scheduleKnownIds()
-      scheduleTitleSweep()
+
+      if (titleInflight) {
+        titlePending = true
+      } else {
+        scheduleTitleSweep()
+      }
     } else {
       clearTitleTimer()
     }
@@ -613,7 +600,6 @@ async function fetchFallbackSweepRoster(
 async function sweepSingleBotProfile(
   bot: RosterRow,
   swept: Set<string>,
-  storage: SweepStorage | undefined,
   nowSeconds: number
 ): Promise<boolean> {
   const name = String(bot?.name || '').trim()
@@ -643,37 +629,43 @@ async function sweepSingleBotProfile(
       limit: PROFILE_SESSION_LIST_LIMIT
     })
     const rows = Array.isArray(res?.sessions) ? res.sessions : []
+    let hasYoungCandidate = false
 
     for (const row of rows) {
       if (isBotModeSweepCandidate(row, nowSeconds)) {
         await hidePersistedBotSession(bot, row.id, profile, route)
+      } else if (row?.id && isBotModeSweepTitle(row.title)) {
+        const startedAt = Number(row.started_at)
+
+        if (Number.isFinite(startedAt) && startedAt > 0 && nowSeconds - startedAt < BOT_MODE_SWEEP_MIN_AGE_SECONDS) {
+          hasYoungCandidate = true
+        }
       }
     }
 
-    swept.add(key)
-    await saveSweptKeys(storage, swept)
+    if (!hasYoungCandidate) {
+      swept.add(key)
+    }
 
-    return true
+    return !hasYoungCandidate
   } catch {
     /* older gateway / unreachable source — leave eligible for a later quiet window */
     return false
   }
 }
 
-/** One-time ownership-based title sweep across each bot profile, run
- *  sequentially once per `(connectionId, profile)` (remembered in plugin
- *  storage) and only while `shouldStop()` stays false. Returns `true` when
- *  it reached the end without being paused by a reply/switch/dispose. */
+/** Ownership-based title sweep across each bot profile, scoped to the current
+ *  scheduler lifetime (cleared on gateway reconnect) and run sequentially while
+ *  `shouldStop()` stays false. Returns `true` when it reached the end without
+ *  being paused by a reply/switch/dispose. */
 async function sweepBotProfileSessions(
-  storage: SweepStorage | undefined,
+  swept: Set<string>,
   shouldStop: () => boolean,
   nowSeconds = Date.now() / 1000
 ): Promise<boolean> {
   if (typeof host.listPersistedSessions !== 'function' || typeof host.setPersistedSessionHidden !== 'function') {
     return true
   }
-
-  const swept = await loadSweptKeys(storage)
 
   if (shouldStop()) {
     return false
@@ -703,7 +695,7 @@ async function sweepBotProfileSessions(
       return false
     }
 
-    const ok = await sweepSingleBotProfile(bot, swept, storage, nowSeconds)
+    const ok = await sweepSingleBotProfile(bot, swept, nowSeconds)
 
     if (!ok) {
       allSucceeded = false
@@ -712,7 +704,6 @@ async function sweepBotProfileSessions(
 
   if (fallbackConnKey && allSucceeded && !shouldStop()) {
     swept.add(fallbackConnKey)
-    await saveSweptKeys(storage, swept)
   }
 
   return true

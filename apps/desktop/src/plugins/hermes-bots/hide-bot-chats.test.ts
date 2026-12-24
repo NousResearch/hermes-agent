@@ -354,12 +354,21 @@ describe('the title half: each roster bot’s own profile listing', () => {
     const storage = { get: <T,>(k: string, fallback: T) => (store.has(k) ? (store.get(k) as T) : fallback), set: (k: string, v: unknown) => store.set(k, v) }
     const makeAtom = <T,>(initial: T) => {
       let value = initial
-      const listeners = new Set<() => void>()
+      const listeners = new Set<(next: T) => void>()
 
       return {
         get: () => value,
-        listen: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn) },
-        set: (next: T) => { value = next; for (const fn of listeners) {fn()} }
+        listen: (fn: (next: T) => void) => {
+          listeners.add(fn)
+
+          return () => listeners.delete(fn)
+        },
+        set: (next: T) => {
+          value = next
+          for (const fn of listeners) {
+            fn(value)
+          }
+        }
       }
     }
     const busy = makeAtom(false)
@@ -415,17 +424,27 @@ describe('the title half: each roster bot’s own profile listing', () => {
       await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
       expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
 
-      // Reconnect and fresh module start with the same storage skip both completed profiles.
+      // Activity on the same connection does not re-list already-swept profiles.
       hostMock.listPersistedSessions.mockClear()
-      gateway.set('open')
+      activeSessionId.set('rt-3')
       await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
       expect(hostMock.listPersistedSessions).not.toHaveBeenCalled()
 
+      // Gateway reconnect clears scheduler-local swept keys so newly created Bot Chats are discovered.
+      gateway.set('closed')
+      gateway.set('open')
+      await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
+      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
+
+      // Fresh scheduler start (plugin reload) starts with an empty swept set even with the same storage.
+      hostMock.listPersistedSessions.mockClear()
+      disposers.forEach(dispose => dispose())
+      disposers.length = 0
       vi.resetModules()
       const fresh = await import('./session-sweep')
       fresh.startHideSweepScheduler({ onDispose: fn => disposers.push(fn), storage })
       await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
-      expect(hostMock.listPersistedSessions).not.toHaveBeenCalled()
+      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
     } finally {
       delete extraState.busy
       delete extraState.activeSessionId

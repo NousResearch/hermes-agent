@@ -21,6 +21,7 @@ from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
     _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
+    unwrap_error_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -1879,7 +1880,7 @@ def is_cert_verify_failure(error: Exception) -> bool:
 
 
 def _body_of(exc: Any) -> Optional[dict]:
-    body = getattr(exc, "body", None)
+    body = unwrap_error_list(getattr(exc, "body", None))
     if isinstance(body, dict):
         return body
     response = getattr(exc, "response", None)
@@ -1887,7 +1888,7 @@ def _body_of(exc: Any) -> Optional[dict]:
         err = response.get("Error")
         return {"error": {"message": err.get("Message")}} if isinstance(err, dict) else None
     try:
-        json_body = response.json() if response is not None else None
+        json_body = unwrap_error_list(response.json()) if response is not None else None
     except Exception:
         return None
     return json_body if isinstance(json_body, dict) else None

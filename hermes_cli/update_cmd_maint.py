@@ -1049,8 +1049,7 @@ def _profile_skill_sync_status(r) -> str:
     return ", ".join(parts) if parts else "up to date"
 
 
-def _sync_profiles_after_update() -> None:
-    """Best-effort per-profile syncs: bundled skills, ``.env`` backfill."""
+def _sync_bundled_skills_to_profiles() -> None:
     from agent.runtime_scope import bind_profile_scope
     from hermes_cli.backup import _sibling_profile_homes
     from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -1078,6 +1077,12 @@ def _sync_profiles_after_update() -> None:
         except (Exception, ConfigBackendUnavailable) as exc:
             logger.debug("Skill sync failed for %s", name, exc_info=True)
             print(f"  {name}: error ({exc})")
+
+
+def _sync_profiles_after_update() -> None:
+    """Best-effort per-profile syncs: bundled skills, ``.env`` backfill."""
+    with _best_effort("Skills sync during update failed: %s"):
+        _sync_bundled_skills_to_profiles()
 
     # Seed the placeholder .env into any named profile lacking one (never a copy of the default's).
     with suppress(Exception):

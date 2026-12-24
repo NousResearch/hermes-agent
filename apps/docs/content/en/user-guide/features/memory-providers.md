@@ -8,6 +8,8 @@ description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hin
 
 External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
 
+The [Hermes Marketplace](https://hermesagent.com/marketplace) also lists community memory plugins, including [Reliquary](https://hermesagent.com/marketplace/reliquary), which links stored memories to their source material. See its listing for setup requirements and limitations on stock Hermes.
+
 ## Quick Start
 
 ```bash

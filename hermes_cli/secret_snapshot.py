@@ -25,6 +25,7 @@ import contextvars
 import copy
 import enum
 import functools
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -37,27 +38,65 @@ _CREDENTIAL_READ_SCOPE: contextvars.ContextVar[Optional[dict[str, Any]]] = conte
 )
 
 
+def _active_scope() -> Optional[dict[str, Any]]:
+    """Return the active credential read scope only on its owning thread while still open."""
+    scope = _CREDENTIAL_READ_SCOPE.get()
+    if scope is None or not scope["active"] or scope["owner"] != threading.get_ident():
+        return None
+    return scope
+
+
 @contextlib.contextmanager
 def credential_read_scope():
-    """Memoize auth-store and profile secret-snapshot reads for one call; keep nothing afterward.
+    """Memoize unlocked auth-store and profile secret-snapshot reads for one call; keep nothing afterward.
 
-    Re-entrant so nested callers share the same snapshot. The ContextVar is unconditionally
-    reset in ``finally`` so no credential data outlives the call or leaks across requests/threads.
+    Re-entrant on the owning thread so nested callers share the same snapshot. Workers started via
+    ``copy_context()`` on another thread never read or mutate this scope, locked auth-store reads
+    bypass it via :func:`bypass_scoped_auth`, and ``finally`` marks it inactive and clears every
+    container before resetting the ContextVar.
     """
-    if _CREDENTIAL_READ_SCOPE.get() is not None:
+    if _active_scope() is not None:
         yield
         return
-    token = _CREDENTIAL_READ_SCOPE.set({"auth": {}, "snapshots": {}, "env_loaded": set()})
+    scope: dict[str, Any] = {
+        "owner": threading.get_ident(),
+        "active": True,
+        "auth_bypass": 0,
+        "auth": {},
+        "snapshots": {},
+        "env_loaded": set(),
+    }
+    token = _CREDENTIAL_READ_SCOPE.set(scope)
     try:
         yield
     finally:
+        scope["active"] = False
+        scope["owner"] = None
+        scope["auth"].clear()
+        scope["snapshots"].clear()
+        scope["env_loaded"].clear()
         _CREDENTIAL_READ_SCOPE.reset(token)
 
 
-def scoped_auth_get(key: Any, loader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """Return a defensive copy of a scoped auth-store read, or call *loader* directly outside a scope."""
-    scope = _CREDENTIAL_READ_SCOPE.get()
+@contextlib.contextmanager
+def bypass_scoped_auth():
+    """Drop memoized auth-store reads and bypass the memo while an auth-store lock is held."""
+    scope = _active_scope()
     if scope is None:
+        yield
+        return
+    scope["auth"].clear()
+    scope["auth_bypass"] += 1
+    try:
+        yield
+    finally:
+        scope["auth_bypass"] -= 1
+
+
+def scoped_auth_get(key: Any, loader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Return a defensive copy of a scoped auth-store read, or call *loader* directly outside/under lock."""
+    scope = _active_scope()
+    if scope is None or scope["auth_bypass"]:
         return loader()
     auth_memo = scope["auth"]
     cached = auth_memo.get(key)
@@ -69,11 +108,12 @@ def scoped_auth_get(key: Any, loader: Callable[[], dict[str, Any]]) -> dict[str,
 
 
 def scoped_auth_reader(key_fn: Callable[..., Any]):
-    """Decorator memoizing an auth-store reader inside ``credential_read_scope()`` (returns deep copies)."""
+    """Decorator memoizing an unlocked auth-store reader inside ``credential_read_scope()``."""
     def _decorate(fn: Callable[..., dict[str, Any]]):
         @functools.wraps(fn)
         def _wrapped(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            if _CREDENTIAL_READ_SCOPE.get() is None:
+            scope = _active_scope()
+            if scope is None or scope["auth_bypass"]:
                 return fn(*args, **kwargs)
             return scoped_auth_get(key_fn(*args, **kwargs), lambda: fn(*args, **kwargs))
         return _wrapped
@@ -82,14 +122,14 @@ def scoped_auth_reader(key_fn: Callable[..., Any]):
 
 def invalidate_scoped_auth() -> None:
     """Drop memoized auth-store reads in the current call after a write."""
-    scope = _CREDENTIAL_READ_SCOPE.get()
+    scope = _active_scope()
     if scope is not None:
         scope["auth"].clear()
 
 
 def should_load_scoped_env(env_path: str) -> bool:
     """True outside a scope, or the first time *env_path* is noted inside the current scope."""
-    scope = _CREDENTIAL_READ_SCOPE.get()
+    scope = _active_scope()
     if scope is None:
         return True
     loaded = scope["env_loaded"]
@@ -198,7 +238,7 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
         return ProfileSecretSnapshot(home, {}, {})
     mux_unbound = is_multiplex_active() and current_secret_scope() is None
     owned = False if mux_unbound else _owns(home, None)
-    scope = _CREDENTIAL_READ_SCOPE.get()
+    scope = _active_scope()
     snap_key = (str(home), mux_unbound, owned) if scope is not None else None
     if scope is not None:
         cached = scope["snapshots"].get(snap_key)

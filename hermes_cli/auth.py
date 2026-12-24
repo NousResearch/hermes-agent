@@ -50,7 +50,7 @@ from hermes_cli.auth_device_flow import (
     _print_login_success, _print_loopback_ssh_hint, _prompt_yes_no, _request_device_code,
     _resolve_verify, _ssh_user_at_host)
 default_httpx_verify = _default_verify
-from hermes_cli.secret_snapshot import invalidate_scoped_auth, scoped_auth_reader
+from hermes_cli.secret_snapshot import bypass_scoped_auth, invalidate_scoped_auth, scoped_auth_reader
 from hermes_cli.auth_oauth_grants import (
     SINGLE_USE_REFRESH_POOL_PROVIDERS, _oauth_heal_clean_marks, _oauth_heal_notices,
     consume_oauth_heal_notices, heal_forked_single_use_oauth_grants,
@@ -706,7 +706,7 @@ def _auth_store_lock(
     lock_path = store_lock_path(auth_path)
     with _file_lock(
         lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
-        f"Timed out waiting for auth store lock ({lock_path})"):
+        f"Timed out waiting for auth store lock ({lock_path})"), bypass_scoped_auth():
         yield
 
 

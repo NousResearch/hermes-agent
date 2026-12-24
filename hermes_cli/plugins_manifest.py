@@ -5,12 +5,14 @@ Split out of :mod:`hermes_cli.plugins`; validation warns and never fails a load.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.util
 import logging
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
 
@@ -664,6 +666,12 @@ def package_manifest_version(package_dir: Path) -> str:
     return ""
 
 
+@lru_cache(maxsize=256)
+def _manifest_yaml(text: str) -> Any:
+    """Keyed by content: every profile's sweep reads the same bundled manifests. Callers copy the result."""
+    return fast_safe_load(text)
+
+
 def parse_manifest_file(
     manifest_file: Path, plugin_dir: Path, source: str, prefix: str
 ) -> Optional[PluginManifest]:
@@ -673,7 +681,7 @@ def parse_manifest_file(
             logger.warning("ruamel.yaml not installed – cannot load %s", manifest_file)
             return None
         text = manifest_file.read_text(encoding="utf-8-sig")
-        data = fast_safe_load(text) or {}
+        data = copy.deepcopy(_manifest_yaml(text)) or {}
         if not isinstance(data, Mapping):
             logger.warning("Failed to parse %s: top level must be a mapping, got %s (#14066)",
                            manifest_file, type(data).__name__)

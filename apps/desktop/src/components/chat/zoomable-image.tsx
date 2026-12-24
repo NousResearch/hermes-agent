@@ -1,7 +1,7 @@
 'use client'
 
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
 import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { useZoomPan } from '@/components/ui/use-zoom-pan'
@@ -9,14 +9,21 @@ import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
 import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from '@/lib/icons'
 import {
+  LIGHTBOX_OWNER_ATTR,
   LIGHTBOX_SRC_ATTR,
   lightboxNeighbors,
   type LightboxNeighbors,
+  lightboxOccurrence,
   NO_LIGHTBOX_NEIGHBORS,
   revealLightboxThumbnail
 } from '@/lib/lightbox-gallery'
 import { cn } from '@/lib/utils'
-import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
+import {
+  $transcriptLightbox,
+  closeTranscriptLightbox,
+  openTranscriptLightbox,
+  restoreTranscriptLightbox
+} from '@/store/transcript-lightbox'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
   /** Classes for the click target around the image, e.g. a definite height inside a reserved frame. */
@@ -45,6 +52,13 @@ export interface LightboxGallery extends LightboxNeighbors {
   onStep: (src: string) => void
 }
 
+function openThumbnail(src: string, anchor: HTMLElement | null | undefined) {
+  const owner = anchor?.getAttribute(LIGHTBOX_OWNER_ATTR)
+  if (anchor && owner) {
+    openTranscriptLightbox(src, owner, lightboxOccurrence(anchor, src))
+  }
+}
+
 export function ZoomableImage({
   buttonClassName,
   className,
@@ -61,14 +75,9 @@ export function ZoomableImage({
   // thumbnail (`src`) stays the cheap paint.
   const fullSrc = zoomSrc || src || ''
   const { download, saving } = useImageDownload(fullSrc)
-  // The open flag lives in a store keyed by source identity, not local state:
-  // transcript rows (and the markdown leaves inside them) remount routinely
-  // while a turn streams — the render-budget slice can drop the row, and the
-  // streaming re-parse re-mounts AST leaves — which used to close a
-  // user-opened lightbox with no gesture (#123018). A remounted row reads the
-  // same store and re-presents its own open dialog.
-  const openSrc = useStore($transcriptLightbox)
-  const lightboxOpen = openSrc !== null && openSrc === fullSrc
+  const owner = useId()
+  const lightbox = useStore($transcriptLightbox)
+  const lightboxOpen = lightbox?.src === fullSrc && lightbox.owner === owner
   const canOpen = Boolean(src)
   const anchorRef = useRef<HTMLSpanElement>(null)
   const thumbnailRef = useRef<HTMLButtonElement>(null)
@@ -78,14 +87,20 @@ export function ZoomableImage({
   const [neighbors, setNeighbors] = useState<LightboxNeighbors>(NO_LIGHTBOX_NEIGHBORS)
 
   useEffect(() => {
+    const anchor = anchorRef.current
+    if (anchor) {
+      restoreTranscriptLightbox(fullSrc, owner, anchor)
+    }
+  }, [fullSrc, owner])
+
+  useEffect(() => {
     setNeighbors(lightboxOpen ? lightboxNeighbors(anchorRef.current, fullSrc) : NO_LIGHTBOX_NEIGHBORS)
   }, [lightboxOpen, fullSrc])
 
   const gallery: LightboxGallery = {
     ...neighbors,
     onStep: target => {
-      revealLightboxThumbnail(anchorRef.current, target)
-      openTranscriptLightbox(target)
+      openThumbnail(target, revealLightboxThumbnail(anchorRef.current, target))
     }
   }
 
@@ -95,7 +110,7 @@ export function ZoomableImage({
         className={cn('group/image relative inline-block max-w-full align-top', containerClassName)}
         data-slot={slot ?? 'aui_zoomable-image'}
         ref={anchorRef}
-        {...(src ? { [LIGHTBOX_SRC_ATTR]: fullSrc } : {})}
+        {...(src ? { [LIGHTBOX_SRC_ATTR]: fullSrc, [LIGHTBOX_OWNER_ATTR]: owner } : {})}
       >
         <button
           aria-label={canOpen ? copy.openImage : undefined}
@@ -104,7 +119,7 @@ export function ZoomableImage({
             buttonClassName
           )}
           disabled={!canOpen}
-          onClick={() => canOpen && openTranscriptLightbox(fullSrc)}
+          onClick={() => canOpen && openThumbnail(fullSrc, anchorRef.current)}
           ref={thumbnailRef}
           type="button"
         >
@@ -120,7 +135,9 @@ export function ZoomableImage({
           copy={copy}
           gallery={gallery}
           onClick={download}
-          onOpenChange={open => (open ? openTranscriptLightbox(fullSrc) : closeTranscriptLightbox(fullSrc))}
+          onOpenChange={open =>
+            open ? openThumbnail(fullSrc, anchorRef.current) : closeTranscriptLightbox(fullSrc, owner)
+          }
           open={lightboxOpen}
           // Closing returns to this image's own thumbnail, also when the
           // viewer was opened on another one and stepped here. A step away

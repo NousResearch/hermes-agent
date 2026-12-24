@@ -1,43 +1,56 @@
 import { atom } from 'nanostores'
 
+import { LIGHTBOX_OWNER_ATTR, LIGHTBOX_SRC_ATTR, lightboxOccurrence } from '@/lib/lightbox-gallery'
 import { $activeSessionId } from '@/store/session'
 
-/**
- * The transcript lightbox's open source, hoisted out of `ZoomableImage`.
- *
- * Transcript rows — and the markdown leaves inside them — legitimately remount
- * while a turn streams (the render-budget slice drops older rows; the markdown
- * AST re-parses as text grows), and the dialog's open flag used to be
- * component-local `useState`. A user-opened preview therefore closed itself
- * with no gesture the moment its row recycled (#123018). Keying the flag by
- * source identity here lets a remounted row re-present its own open dialog.
- *
- * One preview at a time (same as the component-local flag ever allowed),
- * process-memory only, cleared by an explicit close (Escape, backdrop, or
- * click) — never by a remount — and on a session switch, so a new transcript
- * never inherits the previous chat's open preview.
- */
-export const $transcriptLightbox = atom<string | null>(null)
+interface TranscriptLightbox {
+  src: string
+  owner: string
+  occurrence: string | null
+}
 
-// A stale open entry must not follow the user into another chat: the same
-// media path can legitimately appear in two sessions, and a lightbox opening
-// with no gesture there would be the bug again, inverted.
+// The open thumbnail owns one dialog. Its transcript occurrence also lets the
+// same thumbnail restore the dialog after virtualization or a markdown remount.
+export const $transcriptLightbox = atom<TranscriptLightbox | null>(null)
+
 $activeSessionId.subscribe(() => resetTranscriptLightbox())
 
-export function openTranscriptLightbox(src: string): void {
+export function openTranscriptLightbox(src: string, owner: string, occurrence: string | null): void {
   if (src) {
-    $transcriptLightbox.set(src)
+    $transcriptLightbox.set({ src, owner, occurrence })
   }
 }
 
-/** Identity-guarded: only the row owning the currently-open source clears it. */
-export function closeTranscriptLightbox(src: string): void {
-  if ($transcriptLightbox.get() === src) {
+export function restoreTranscriptLightbox(src: string, owner: string, anchor: HTMLElement): void {
+  const open = $transcriptLightbox.get()
+  if (open?.src !== src || open.owner === owner || open.occurrence === null) {
+    return
+  }
+
+  const previous = anchor.ownerDocument.querySelector<HTMLElement>(
+    `[${LIGHTBOX_OWNER_ATTR}="${CSS.escape(open.owner)}"]`
+  )
+  if (previous?.getAttribute(LIGHTBOX_SRC_ATTR) === src) {
+    // A newly loaded copy can shift the still-mounted owner's position.
+    const occurrence = lightboxOccurrence(previous, src)
+    if (occurrence !== open.occurrence) {
+      $transcriptLightbox.set({ ...open, occurrence })
+    }
+    return
+  }
+
+  if (lightboxOccurrence(anchor, src) === open.occurrence) {
+    $transcriptLightbox.set({ ...open, owner })
+  }
+}
+
+export function closeTranscriptLightbox(src: string, owner: string): void {
+  const open = $transcriptLightbox.get()
+  if (open?.src === src && open.owner === owner) {
     $transcriptLightbox.set(null)
   }
 }
 
-/** Mount/test isolation: drop any open entry without a gesture. */
 export function resetTranscriptLightbox(): void {
   $transcriptLightbox.set(null)
 }

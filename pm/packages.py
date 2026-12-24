@@ -1629,9 +1629,8 @@ class Chromium(Package):
     _CDN = "https://cdn.playwright.dev"
 
     # Chrome-for-Testing platform names.
-    # win32-arm64 uses the win64 (x64) build: CfT publishes no native
-    # win-arm64 chromium, and Windows ARM64 runs x64 binaries via built-in
-    # emulation.
+    # win32-arm64 uses the win64 (x64) build: CfT publishes no native win-arm64
+    # chromium, and Windows ARM64 runs x64 binaries via built-in emulation.
     _CFT = {
         "linux-x64": "linux64",
         "linux-arm64": "linux-arm64",
@@ -1651,10 +1650,11 @@ class Chromium(Package):
         return f"{self._CDN}/builds/cft/{chrome}/{plat}/chrome-{plat}.zip"
 
     def binary(self, entry: Path, target: str) -> Optional[Path]:
-        # CfT nests the executable differently per platform. Resolve it
-        # within the selected entry.
-        names = {"chrome.exe"} if target.startswith("win32") else {"chrome", "chromium", "Google Chrome for Testing", "Chromium"}
-        return next((p for p in sorted(entry.rglob("*")) if p.name in names and p.is_file()), None)
+        # The CfT archive's own path first: callers ask often, and walking the install is slow.
+        app = "Google Chrome for Testing"
+        names = ("chrome.exe",) if target.startswith("win32") else ("chrome", "chromium", app, "Chromium")
+        known = entry / f"chrome-{self._CFT.get(target)}" / (f"{app}.app/Contents/MacOS/{app}" if target.startswith("darwin") else names[0])
+        return known if known.is_file() else next((p for p in sorted(entry.rglob("*")) if p.name in names and p.is_file()), None)
 
     def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
         (staged / "INSTALLATION_COMPLETE").write_text("", encoding="utf-8")

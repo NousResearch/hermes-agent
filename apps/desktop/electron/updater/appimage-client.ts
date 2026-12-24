@@ -11,6 +11,7 @@ import { load } from 'js-yaml'
 import type { SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
+import { stageDownloadedPayload } from '../appimage-payload-stage'
 import { INSTALL_STAMP } from '../install-stamp'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
 import { restoreLaunchTmpdir } from '../linux-sandbox-relaunch'
@@ -500,5 +501,14 @@ export function createAppImageStrategy(
       })
     })
 
-  return new AppImageStrategy({ ...deps, verifyStateCompat, updater, appImage, feedUrl: override ?? baked })
+  const unpackDownload = deps.unpackDownload ?? ((file: string) => stageDownloadedPayload(file, { log: deps.log }))
+
+  return new AppImageStrategy({
+    ...deps,
+    unpackDownload,
+    verifyStateCompat,
+    updater,
+    appImage,
+    feedUrl: override ?? baked
+  })
 }

@@ -461,6 +461,30 @@ posix(
   }
 )
 
+posix('cleanup keeps an update waiting for its restart beside the previous build', async (): Promise<void> => {
+  const root: string = scratch()
+  const host: PayloadCopyHost = copyHost(root, mountedResources(root))
+  const waiting: string = path.join(root, 'waiting.AppImage')
+  fs.writeFileSync(waiting, '')
+
+  for (const [name, age, marker] of [
+    ['waiting', 1, { staged: true, appImagePath: waiting }],
+    ['replaced', 2, { staged: true, appImagePath: path.join(root, 'gone.AppImage') }],
+    ['previous', 10, {}],
+    ['old', 30, {}]
+  ] as const) {
+    const dir: string = path.join(host.plan.root, name)
+    fs.mkdirSync(path.join(dir, 'agent-payload'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'complete.json'), JSON.stringify({ key: name, ...marker }))
+    const used = new Date(Date.now() - age * 60_000)
+    fs.utimesSync(path.join(dir, 'complete.json'), used, used)
+  }
+
+  await collectStalePayloadCopies(host, true)
+
+  assert.deepEqual(fs.readdirSync(host.plan.root).sort(), ['previous', 'waiting'])
+})
+
 posix(
   'cleanup keeps the current and previous builds and any build a process or gateway unit runs from',
   async (): Promise<void> => {

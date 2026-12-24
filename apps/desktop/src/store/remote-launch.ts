@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import { sessionRoute } from '@/app/routes'
+import { routeSessionId } from '@/app/routes'
 import type { HermesConnection } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { type ChatMessage, QUESTION_CARD_TOOLS, stripPendingClarifyProjectionForCache } from '@/lib/chat-messages'
@@ -11,8 +11,8 @@ import type { RemoteLaunchTarget } from '../../electron/feature-flags'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { requestRoute } from './recovery-requests'
 import { savedResumeLastSession } from './resume-last-session'
-import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessions, getSessionOwnerHints, sessionMatchesStoredId, setMessages, setSelectedStoredSessionId, setSessions } from './session'
-import { markSidebarSnapshotRow } from './sidebar-snapshot'
+import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessionResumeRequest, $sessions, getSessionOwnerHints, sessionMatchesStoredId, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import { isSidebarSnapshotRow, markSidebarSnapshotRow } from './sidebar-snapshot'
 import { isMainWindow, relayedWindowOwnerRoute, windowProfileOverride } from './windows'
 
 export type { RemoteLaunchTarget }
@@ -49,6 +49,8 @@ let invalidated = false
 let liveReady = false
 let saveTimer: number | undefined
 let cleanups: Array<() => void> = []
+const provisionalIds = new Set<string>()
+const endProvisional = (): void => { $remoteLaunchActive.set(false); $remoteLaunchPicture.set(null); provisionalIds.clear() }
 
 const HELPER_WINS = new Set(['overlay', 'quick', 'wake'])
 const isMainNativeWindow = (): boolean =>
@@ -123,17 +125,23 @@ export function clearRemoteLaunchPicture(abort = false, latch = true): void {
   window.clearTimeout(saveTimer)
   saveTimer = undefined
   removePictureKey()
-  const prevPic = $remoteLaunchPicture.get()
-  $remoteLaunchActive.set(false)
-  $remoteLaunchPicture.set(null)
-  if (abort && prevPic !== null) {
-    if (prevPic.lastSessionId && window.location.hash === `#${sessionRoute(prevPic.lastSessionId)}`) {
-      window.location.hash = '#/'
-      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
-      requestRoute('/', true)
-    }
-    setSessions([]); setMessages([]); setSelectedStoredSessionId(null)
+  const wasProvisional = $remoteLaunchActive.get()
+  const prevIds = wasProvisional ? new Set(provisionalIds) : null
+  endProvisional()
+  if (!abort || !wasProvisional) { return }
+  const hashPath = window.location.hash.replace(/^#/, '').split(/[?#]/, 1)[0] || '/'
+  if (routeSessionId(hashPath)) {
+    window.location.hash = '#/'
+    window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+    requestRoute('/', true)
   }
+  const req = $sessionResumeRequest.get()
+  if (req && prevIds?.has(req.sessionId)) { $sessionResumeRequest.set(null) }
+  if (!liveReady) {
+    const liveOnly = $sessions.get().filter(row => !isSidebarSnapshotRow(row))
+    if (liveOnly.length !== $sessions.get().length) { setSessions(liveOnly) }
+  }
+  setMessages([]); setSelectedStoredSessionId(null)
 }
 
 function selectedBelongsUniquelyToTarget(selected: string | null, allRows: readonly SessionInfo[], target: RemoteLaunchTarget, profile: string): boolean {
@@ -191,12 +199,11 @@ function scheduleSave(): void {
   saveTimer = window.setTimeout(flushRemoteLaunchPicture, SAVE_DEBOUNCE_MS)
 }
 
-/** Called when an authoritative live session page lands: drops provisional rows and schedules saving; keeps `$remoteLaunchActive` until the socket opens so the overlay does not flash back between HTTP and WS. */
+/** Called when an authoritative live session page lands: clears the picture pointer and schedules saving; provisional state itself ends when the socket opens. */
 export function onRemoteLaunchLiveSessions(): void {
   if (!isMainNativeWindow()) { return }
   $remoteLaunchPicture.set(null)
   liveReady = true
-  if ($gatewayState.get() === 'open') { $remoteLaunchActive.set(false) }
   scheduleSave()
 }
 
@@ -207,9 +214,9 @@ function wireInvalidationListeners(bootAtom: { subscribe: (fn: (b: { error: null
   add(desktop?.onRemoteLogout?.(wipe))
   add(desktop?.connections?.onChanged?.(wipe))
   add(desktop?.onConnectionApplied?.(wipe))
-  add(bootAtom.subscribe(b => { if ($remoteLaunchActive.get() && (b.error || b.phase === 'renderer.boot.retry')) { clearRemoteLaunchPicture(true, Boolean(b.error)) } }))
+  add(bootAtom.subscribe(b => { if (b.error || ($remoteLaunchActive.get() && b.phase === 'renderer.boot.retry')) { clearRemoteLaunchPicture(true, Boolean(b.error)) } }))
   add($connection.subscribe(conn => { if (conn && target && !connectionMatchesTarget(conn, target)) { clearRemoteLaunchPicture(true) } }))
-  add($gatewayState.listen(s => { if (s === 'open' && liveReady) { $remoteLaunchActive.set(false); scheduleSave() } }))
+  add($gatewayState.listen(s => { if (s === 'open') { endProvisional(); scheduleSave() } }))
   add($messages.listen(scheduleSave))
   add($selectedStoredSessionId.listen(scheduleSave))
   window.addEventListener('pagehide', flushRemoteLaunchPicture)
@@ -222,11 +229,18 @@ export function installRemoteLaunchBoot(bootAtom: { subscribe: (fn: (b: { error:
   bootInstalled = true
   const target = remoteLaunchTarget()
   wireInvalidationListeners(bootAtom, target)
+  if ($gatewayState.get() === 'open') { return false }
   try {
     const pic = target ? readPicture() : null
     const sessions = pic && target && matchesTarget(pic, target) ? pic.sessions.filter(row => rowBelongsToTarget(row, target)).slice(0, MAX_SESSIONS) : []
     if (!pic || sessions.length === 0) { removePictureKey(); return false }
     const hasLast = typeof pic.lastSessionId === 'string' && sessions.some(row => row.id === pic.lastSessionId)
+    provisionalIds.clear()
+    for (const row of sessions) {
+      provisionalIds.add(row.id)
+      if (row._lineage_root_id) { provisionalIds.add(row._lineage_root_id) }
+      row._lineage_ids?.forEach(id => provisionalIds.add(id))
+    }
     $activeGatewayProfile.set(pic.profile)
     setSessions(sessions.map(markSidebarSnapshotRow))
     $remoteLaunchPicture.set({ ...pic, sessions, lastSessionId: hasLast ? pic.lastSessionId : null, lastMessages: hasLast ? sanitizeSavedPreviewMessages(pic.lastMessages) : [] })
@@ -234,8 +248,7 @@ export function installRemoteLaunchBoot(bootAtom: { subscribe: (fn: (b: { error:
     return true
   } catch {
     removePictureKey()
-    $remoteLaunchActive.set(false)
-    $remoteLaunchPicture.set(null)
+    endProvisional()
     return false
   }
 }
@@ -244,5 +257,5 @@ export function _resetRemoteLaunchForTests(): void {
   window.clearTimeout(saveTimer); saveTimer = undefined
   cleanups.forEach(fn => fn()); cleanups = []
   bootInstalled = false; invalidated = false; liveReady = false
-  $remoteLaunchActive.set(false); $remoteLaunchPicture.set(null)
+  endProvisional()
 }

@@ -696,6 +696,29 @@ describe('item index', () => {
     await refreshItemIndex()
     expect(getSessionMessages).not.toHaveBeenCalled()
   })
+
+  it('reads stale chats with bounded concurrency using 500-message pages', async () => {
+    listAllProfileSessions.mockResolvedValue({
+      sessions: Array.from({ length: 12 }, (_, i) => row(`s-${i}`, 1000 - i))
+    })
+    let inFlightCount = 0
+    let peak = 0
+    const limits = new Set<number>()
+    getSessionMessages.mockImplementation(async (_id: string, _scope: unknown, opts: { limit: number }) => {
+      limits.add(opts.limit)
+      inFlightCount += 1
+      peak = Math.max(peak, inFlightCount)
+      await new Promise(resolve => setTimeout(resolve, 10))
+      inFlightCount -= 1
+
+      return { messages: [], pagination: { limit: opts.limit, offset: 0 } }
+    })
+
+    await refreshItemIndex()
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(6)
+    expect([...limits]).toEqual([ARTIFACT_MESSAGE_PAGE_SIZE])
+  })
 })
 
 describe('item index writes while a chat streams', () => {

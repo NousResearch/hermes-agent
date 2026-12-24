@@ -4,7 +4,6 @@ import path from 'node:path'
 
 import { app } from 'electron'
 
-import { enableMainCompileCache } from './compile-cache'
 import { resolveDesktopHermesHome } from './data-paths'
 import { releasePackagedWorkingDirectory } from './packaged-working-directory'
 import { readDesktopLaunchConfig } from './renderer-heap-flags'
@@ -82,6 +81,13 @@ if (args) {
     process.once(signal, () => child.kill(signal))
   }
 } else {
-  enableMainCompileCache(app)
+  // Load after the sandbox-probe and Wayland-relaunch exits so neither pulls in
+  // product-identity.cjs before the real process imports ./main.
+  try {
+    const { enableMainCompileCache } = await import('./compile-cache')
+    enableMainCompileCache(app)
+  } catch {
+    // Compile cache is optional; proceed with loading main.
+  }
   await import('./main')
 }

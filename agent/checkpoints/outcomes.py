@@ -9,15 +9,14 @@ class Take:
     """What one take left at the project's ref.
 
     ``commit`` holds the working tree as staged: the new commit, or the ref tip when nothing changed
-    since it. None when the take could not establish that (a failed git step, a skipped oversized
-    directory). ``created`` is True only for a new commit.
+    since it. None when the take could not establish that, and ``error`` then says which step failed
+    (a git error, a skipped oversized directory) so a refused rollback can tell the user what to fix.
+    ``created`` is True only for a new commit.
     """
 
     commit: Optional[str] = None
     created: bool = False
-
-
-NOT_TAKEN = Take()
+    error: Optional[str] = None
 
 
 def safe_restore_report(restored: list[str], skipped: list[str], kept_oversize: list[str],

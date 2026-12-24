@@ -60,7 +60,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
-from agent.checkpoints.outcomes import NOT_TAKEN, Take, safe_restore_report
+from agent.checkpoints.outcomes import Take, safe_restore_report
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -953,11 +953,28 @@ def _dir_size_bytes(path: Path) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _whole_commit(store: Path, working_dir: str, commit: Optional[str]) -> bool:
-    """Whether every tree and blob of ``commit`` is in the store. A readable commit can still name
-    a lost tree, and an unchanged take can report the tip without reading every subtree."""
-    return commit is not None and _run_git(
-        ["rev-list", "--objects", "--no-walk", "--quiet", commit], store, working_dir)[0]
+def _not_taken(error: str) -> Take:
+    logger.debug("Checkpoint not taken: %s", error)
+    return Take(error=error)
+
+
+def _undo_gap(store: Path, working_dir: str, undo: Take) -> Optional[str]:
+    """Why ``undo`` cannot bring the current files back byte-for-byte, or None when it can.
+
+    A readable commit can still name a lost tree, an unchanged take can report the tip without
+    reading every subtree, and ``add -A`` keeps an existing object without reading it, so a
+    truncated or corrupt blob survives every later take. ``--verify-objects`` reads and hashes each
+    object; git reports an empty file or a hash mismatch on stderr while exiting 0 (2.43 and 2.47),
+    so any stderr also counts as unverified.
+    """
+    if undo.commit is None:
+        return undo.error or "no snapshot was taken"
+    ok, _out, err = _run_git(
+        ["rev-list", "--objects", "--no-walk", "--quiet", "--verify-objects", undo.commit],
+        store, working_dir, timeout=_GIT_TIMEOUT * 2)
+    if ok and not err:
+        return None
+    return f"the checkpoint store is damaged: {err or 'git rev-list --verify-objects failed'}"
 
 
 class CheckpointManager:
@@ -1493,8 +1510,10 @@ class CheckpointManager:
             oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES,
             prune=False,
         )
-        if not _whole_commit(store, abs_dir, undo.commit):
-            return {"success": False, "error": "Could not snapshot the current files first; rollback was not performed"}
+        gap = _undo_gap(store, abs_dir, undo)
+        if gap:
+            return {"success": False,
+                    "error": f"Could not snapshot the current files first; rollback was not performed: {gap}"}
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1634,8 +1653,7 @@ class CheckpointManager:
 
         err = _init_store(store, working_dir)
         if err:
-            logger.debug("Checkpoint store init failed: %s", err)
-            return NOT_TAKEN
+            return _not_taken(f"the checkpoint store could not be set up: {err}")
 
         dir_hash = _project_hash(working_dir)
         index_file = _index_path(store, dir_hash)
@@ -1644,16 +1662,14 @@ class CheckpointManager:
         # Quick size guard — don't try to snapshot enormous directories, nor register them as
         # projects: a registered root claims every write below it, so none would get a snapshot.
         if oversized:
-            logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             _touch_or_forget_project(store, working_dir)
-            return NOT_TAKEN
+            return _not_taken(f"the project has more than {_MAX_FILES} files, too many to snapshot")
         _touch_project(store, working_dir)
 
         # One read of the ref under store_lock: nothing else can move it before update-ref.
         ok_ref, ref_commit, ref_tree = _ref_tip_and_tree(store, working_dir, ref)
         if not ok_ref:
-            logger.debug("Checkpoint ref lookup failed for %s", working_dir)
-            return NOT_TAKEN
+            return _not_taken(f"could not read the checkpoint ref {ref}")
         seeded = self._seed_index(store, working_dir, index_file, ref_commit)
         exclude_digest = _hash_file(store / "info" / "exclude")
 
@@ -1663,23 +1679,20 @@ class CheckpointManager:
         clean = _drop_excluded(store, working_dir, index_file, dir_hash,
                                ref_tree if seeded else None, exclude_digest)
         if clean is None:
-            logger.debug("Checkpoint could not drop newly excluded paths from the index")
-            return NOT_TAKEN
+            return _not_taken("could not drop newly excluded paths from the snapshot")
         ok, err, oversize = self._stage_with_oversize_preflight(store, working_dir, index_file)
         if not ok:
-            logger.debug("Checkpoint git-add failed: %s", err)
-            return NOT_TAKEN
+            return _not_taken(f"could not stage the current files: {err}")
         # A preflight-flagged file may have shrunk since: re-stat so only paths still over the
         # cap lose their entry, exactly as safe restore will judge them.
         if not self._drop_oversize_from_index(
                 store, working_dir, index_file, self._still_oversize(working_dir, oversize)):
-            logger.debug("Checkpoint oversize index cleanup failed")
-            return NOT_TAKEN
+            return _not_taken("could not leave oversize files out of the snapshot")
 
         changes = self._staged_changes(store, working_dir, index_file, ref_commit)
         if changes is None:
-            logger.debug("Checkpoint could not list staged changes in %s", working_dir)
-            return NOT_TAKEN
+            against = f"the latest checkpoint {ref_commit[:8]}" if ref_commit else "an empty store"
+            return _not_taken(f"could not compare the current files with {against}")
         if not changes:
             logger.debug("Checkpoint skipped: no changes in %s", working_dir)
             return Take(ref_commit)
@@ -1692,8 +1705,7 @@ class CheckpointManager:
             index_file=index_file,
         )
         if not ok_tree or not tree_sha:
-            logger.debug("Checkpoint write-tree failed: %s", err)
-            return NOT_TAKEN
+            return _not_taken(f"git write-tree failed: {err}")
 
         # A nested repository is stored as a gitlink, not its files: say so in
         # the checkpoint itself rather than only when a rollback is refused.
@@ -1720,8 +1732,7 @@ class CheckpointManager:
             index_file=index_file,
         )
         if not ok_commit or not new_sha:
-            logger.debug("Checkpoint commit-tree failed: %s", err)
-            return NOT_TAKEN
+            return _not_taken(f"git commit-tree failed: {err}")
 
         # A zero old ID of the store's width (SHA-1 or SHA-256) makes the first write create-only.
         update_args = ["update-ref", ref, new_sha, ref_commit if has_ref else "0" * len(new_sha)]
@@ -1729,8 +1740,7 @@ class CheckpointManager:
             update_args, store, working_dir,
         )
         if not ok_update:
-            logger.debug("Checkpoint update-ref failed: %s", err)
-            return NOT_TAKEN
+            return _not_taken(f"could not update the checkpoint ref {ref}: {err}")
 
         logger.debug("Checkpoint taken in %s: %s (%s)", working_dir, reason, new_sha[:8])
         if clean and exclude_digest:

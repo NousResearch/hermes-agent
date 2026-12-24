@@ -953,6 +953,8 @@ compression:
 #     timeout: 30            # LLM API call timeout (seconds)
 #     download_timeout: 30   # Image HTTP download timeout (seconds)
 #                            # Increase for slow connections or self-hosted image servers
+#     max_dimension: 1568    # Long-edge px cap applied before the first upload (0 = send
+#                            # the original first; shrink only after a size rejection)
 #     reasoning_effort: ""   # Per-task thinking level: none, minimal, low, medium,
 #                            # high, xhigh, max, ultra. Empty = provider default.
 #                            # Works on every auxiliary task block (vision,

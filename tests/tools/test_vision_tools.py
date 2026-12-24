@@ -786,11 +786,11 @@ class TestResizeImageForVision:
         assert result.startswith("data:image/png;base64,")
 
     def test_force_jpeg_handles_alpha_and_exotic_modes(self, tmp_path):
-        """RGBA/LA/P PNGs must convert cleanly — JPEG can't encode alpha.
+        """RGBA/LA/P PNGs must re-encode cleanly instead of crashing img.save().
 
-        force_jpeg newly routes PNG inputs to the JPEG encoder, so modes
-        JPEG can't save (LA grayscale+alpha especially) must be normalized
-        to RGB instead of crashing img.save().
+        force_jpeg routes PNG inputs to a lossy encoder. JPEG can't hold alpha, so images with
+        real transparency go to WebP (alpha kept) — converting them to RGB would paint every
+        transparent pixel with its hidden colour; opaque palette images still go JPEG.
         """
         try:
             from PIL import Image
@@ -799,6 +799,8 @@ class TestResizeImageForVision:
         import random
 
         rng = random.Random(7)
+        expected = {"RGBA": "data:image/webp;base64,", "LA": "data:image/webp;base64,",
+                    "P": "data:image/jpeg;base64,"}
         for mode, size in (("RGBA", (600, 400)), ("LA", (600, 400)), ("P", (600, 400))):
             img = Image.new(mode, size)
             # Noise so the PNG exceeds a tiny budget and the resize fires.
@@ -819,7 +821,7 @@ class TestResizeImageForVision:
                 max_base64_bytes=16 * 1024, max_dimension=1568,
                 force_jpeg=True,
             )
-            assert result.startswith("data:image/jpeg;base64,"), mode
+            assert result.startswith(expected[mode]), mode
 
 
 # ---------------------------------------------------------------------------

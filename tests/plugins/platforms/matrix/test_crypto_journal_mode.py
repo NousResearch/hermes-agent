@@ -15,16 +15,19 @@ def _sqlite_pool(db_path, db_args):
     commands = (db_args or {}).get("init_commands", [])
     if not any("journal_mode" in command for command in commands):
         commands = [*commands, "PRAGMA journal_mode = WAL"]
+    if not any("synchronous" in command for command in commands) and "PRAGMA journal_mode = WAL" in commands:
+        commands = [*commands, "PRAGMA synchronous = NORMAL"]
     with closing(sqlite3.connect(db_path)) as conn:
         for command in commands:
             conn.execute(command)
         conn.execute("CREATE TABLE IF NOT EXISTS messages (body TEXT)")
         conn.execute("INSERT INTO messages VALUES ('preserved')")
         conn.commit()
-    return MagicMock(start=AsyncMock(), stop=AsyncMock())
+        synchronous = conn.execute("PRAGMA synchronous").fetchone()[0]
+    return MagicMock(start=AsyncMock(), stop=AsyncMock(), synchronous=synchronous)
 
 
-async def _start_crypto_pool(tmp_path, monkeypatch):
+async def _start_crypto_pool(monkeypatch):
     adapter = _make_adapter()
     adapter._resolve_store_dir().mkdir(parents=True, exist_ok=True)
     adapter._encryption = True
@@ -41,7 +44,7 @@ async def _start_crypto_pool(tmp_path, monkeypatch):
     modules["mautrix.util.async_db"].Database.create = create
     with patch.dict("sys.modules", modules):
         assert await adapter._connect_setup_e2ee(MagicMock(), MagicMock(), MagicMock())
-    return adapter._crypto_db_path
+    return adapter
 
 
 @pytest.mark.asyncio
@@ -52,11 +55,14 @@ async def test_crypto_pool_honors_configured_journal_mode(tmp_path, monkeypatch,
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     if setting is not None:
         (tmp_path / "config.yaml").write_text(f"database:\n  journal_mode: {setting}\n", encoding="utf-8")
-    # Exercise selection independently of the linked SQLite version and mount type.
-    monkeypatch.setattr("sqlite_support.is_sqlite_wal_reset_vulnerable", lambda: False)
-    monkeypatch.setattr("sqlite_support.path_on_cross_vm_fs", lambda _: False)
-    db_path = await _start_crypto_pool(tmp_path, monkeypatch)
-    with closing(sqlite3.connect(db_path)) as conn:
+    if expected == "wal":
+        monkeypatch.setattr(
+            "plugins.platforms.matrix.adapter_crypto.apply_wal_with_fallback",
+            MagicMock(side_effect=AssertionError("default WAL path must keep mautrix initialization")),
+        )
+    adapter = await _start_crypto_pool(monkeypatch)
+    assert adapter._crypto_db.synchronous == (2 if expected == "delete" else 1)
+    with closing(sqlite3.connect(adapter._crypto_db_path)) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == expected
         assert conn.execute("SELECT body FROM messages").fetchone()[0] == "preserved"
 
@@ -72,9 +78,10 @@ async def test_configured_delete_does_not_live_downgrade_existing_wal(tmp_path, 
         writer.execute("CREATE TABLE retained (value TEXT)")
         writer.execute("INSERT INTO retained VALUES ('keep me')")
         writer.commit()
-        db_path = await _start_crypto_pool(tmp_path, monkeypatch)
+        adapter = await _start_crypto_pool(monkeypatch)
+        assert adapter._crypto_db.synchronous == 1
         assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert writer.execute("SELECT value FROM retained").fetchone()[0] == "keep me"
-    with closing(sqlite3.connect(db_path)) as conn:
+    with closing(sqlite3.connect(adapter._crypto_db_path)) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
     assert "keeping WAL" in caplog.text or "leaving WAL" in caplog.text

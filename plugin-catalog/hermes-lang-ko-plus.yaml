@@ -1,9 +1,9 @@
 name: hermes-lang-ko-plus
 repo: https://github.com/KimDaeHwan99/hermes-lang-ko-plus
-sha: e9cb831c1dda04adcc2755921dc03370343ef98e
+sha: f8f03e959fb5d489432b44db56f7ad249b744beb
 description: |-
   Hermes Desktop의 메뉴, 설정, 대화 화면을 한국어로 바꿔 주는 언어 팩입니다. (한글화 · 한글 패치)
-  Hermes 1.0.8까지의 영어 문구 7,500여 개를 하나씩 원문과 대조해 번역했습니다. 한국어 문장의 줄이 단어 중간이 아니라 띄어쓰기 자리에서 바뀌고, Windows에서는 작은 글씨의 한글이 굴림체 대신 맑은 고딕으로 나옵니다.
+  Hermes 1.1.0까지의 영어 문구 7,800여 개를 하나씩 원문과 대조해 번역했습니다. 한국어 문장의 줄이 단어 중간이 아니라 띄어쓰기 자리에서 바뀌고, Windows에서는 작은 글씨의 한글이 굴림체 대신 맑은 고딕으로 나옵니다.
 
   사용 방법: 설치한 뒤 설정(Settings)의 언어(Language)에서 한국어를 선택하세요. 설치만으로는 언어가 바뀌지 않습니다.
 
@@ -19,13 +19,13 @@ tier: community
 category: general
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/KimDaeHwan99/hermes-lang-ko-plus#readme
-version: "0.4.20"
-image: https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/e9cb831c1dda04adcc2755921dc03370343ef98e/docs/catalog-cover.jpg
+version: "0.4.21"
+image: https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/f8f03e959fb5d489432b44db56f7ad249b744beb/docs/catalog-cover.jpg
 screenshots:
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/e9cb831c1dda04adcc2755921dc03370343ef98e/docs/screenshots/settings-home.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/e9cb831c1dda04adcc2755921dc03370343ef98e/docs/screenshots/settings-display.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/e9cb831c1dda04adcc2755921dc03370343ef98e/docs/screenshots/composer-placeholder.jpg
-  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/e9cb831c1dda04adcc2755921dc03370343ef98e/docs/screenshots/desktop-half-switch.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/f8f03e959fb5d489432b44db56f7ad249b744beb/docs/screenshots/settings-home.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/f8f03e959fb5d489432b44db56f7ad249b744beb/docs/screenshots/settings-display.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/f8f03e959fb5d489432b44db56f7ad249b744beb/docs/screenshots/composer-placeholder.jpg
+  - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/f8f03e959fb5d489432b44db56f7ad249b744beb/docs/screenshots/desktop-half-switch.jpg
 platforms: []
 capabilities:
   provides_tools: []

@@ -60,9 +60,16 @@ def github(tmp_path, monkeypatch):
     shim = tmp_path / "bin"
     shim.mkdir()
     gh = shim / "gh"
-    gh.write_text(f"#!{sys.executable}\nimport sys,urllib.request\n"
+    # Behaves like gh 2.46: --slurp is an unknown flag and --paginate prints one JSON document per page.
+    gh.write_text(f"#!{sys.executable}\nimport json,sys,urllib.request\n"
+                  "if '--slurp' in sys.argv:\n"
+                  " print('unknown flag: --slurp', file=sys.stderr); raise SystemExit(1)\n"
                   f"u='http://127.0.0.1:{server.server_port}/'+sys.argv[2]\n"
-                  "print(urllib.request.urlopen(u).read().decode())\n")
+                  "value=json.loads(urllib.request.urlopen(u).read().decode())\n"
+                  "if '--paginate' in sys.argv:\n"
+                  " [print(json.dumps(page)) for page in value]\n"
+                  "else:\n"
+                  " print(json.dumps(value))\n")
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", str(shim) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
@@ -347,3 +354,11 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
             "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
+
+
+def test_decode_documents_joins_pages_and_rejects_empty():
+    from hermes_cli.kanban_pr_acceptance import _decode_documents
+    assert _decode_documents('[1,2]\n[3]\n') == [[1, 2], [3]]
+    assert _decode_documents('{"total_count":1}{"total_count":1}') == [{"total_count": 1}] * 2
+    with pytest.raises(ValueError):
+        _decode_documents(" \n")

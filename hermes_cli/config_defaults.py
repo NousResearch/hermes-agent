@@ -440,14 +440,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "use_real_profile": False,
         # Windows only: a running Chrome/Edge/Brave locks its cookie DB (the last snapshot is reused;
         # with none yet, a fresh browser runs). When on, the agent ASKS first; on approval it runs
-        # `hermes browser close-profile` (kills that profile's browser tree, unsaved tabs lost) so a
-        # new session can copy it; no auto-kill. No effect on macOS/Linux, where a running
-        # browser only locks the password/autofill DBs, which are skipped (cookies still copy).
+        # `hermes browser close-profile` (kills that profile's browser tree, unsaved tabs lost) so a new session
+        # can copy it. No effect on macOS/Linux: only the password/autofill DBs lock there, and are skipped.
         "real_profile_autoclose": False,
-        # Pin WHICH source profile directory is snapshotted for real-profile browsing (e.g. "Profile
-        # 2"). Empty = browser's last-used profile, which on multi-profile machines can hand the
-        # agent the wrong identity. A pin naming a missing directory never falls back to another
-        # profile: the session gets a fresh browser without the user's logins.
+        # WHOSE identity: the browser (chrome / chromium / brave / brave-origin / edge; empty = OS default)
+        # and its profile directory (e.g. "Profile 2"; empty = last used). A choice that can't be used never
+        # falls back to another identity: the session gets a fresh, signed-out browser.
+        "real_profile_browser": "",
         "real_profile_pin": "",
         # CDP supervisor: dialog + frame detection over a persistent WebSocket; active only with a
         # CDP-capable backend (Browserbase, or local Chrome via /browser connect). See
@@ -1309,17 +1308,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_effort": "",
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
+        "max_tasks_per_call": 0,  # 0 = concurrency limit; raise to queue additional tasks
+        "max_cost_usd_per_call": 0,  # 0 = no cost ceiling for queued starts
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
-        # Background fan-outs return as ONE message when the whole call finishes. true = each task
-        # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.
+        # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off
         # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
         "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper
         "orchestrator_enabled": True,  # false = every child is a leaf, whatever max_spawn_depth says
-        # Total subagents a finite one-shot run (hermes chat -q / --oneshot) may spawn; 0 = unlimited.
-        # Each child re-pays a cold system prompt and re-explores the repo, and one-shot spawns are mostly
-        # "review my own work" rather than parallel work (agent/oneshot_footprint.py).
+        # One-shot child cap (0 = unlimited): each child pays for a cold prompt and fresh repo exploration.
+        # See agent/oneshot_footprint.py.
         "oneshot_max_children": 2,
         # Subagent threads ALWAYS resolve approvals non-interactively (the parent TUI owns stdin;
         # input() from a worker would deadlock). false = auto-deny, true = auto-approve "once"; both

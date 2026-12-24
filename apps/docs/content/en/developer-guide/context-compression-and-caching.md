@@ -734,7 +734,10 @@ inline call would have: a pass that recovered on the main model after the summar
 over that fallback (later compactions use the main model, and the user sees the broken-model
 warning), and the attempt telemetry carries the pass's aux call with `prepared_summary: true`.
 
-When no completed candidate fits but the pass still running would, compaction waits for that pass
+When no completed candidate fits but the pass still running would, the turn loop skips compaction for
+now if the next request still fits the window together with its output cap. That is the cap the last
+request with the same model and settings was built with, or a higher one a plugin gave it, not just a
+configured `max_tokens`. The assembled request is checked once more before it is sent. Otherwise compaction waits for that pass
 instead of writing the same summary again. Each streamed chunk of the pass touches the waiting
 compaction's progress hook, so the host's idle watchdog treats the wait like an inline summary
 stream, and time a llama.cpp server spends reading the pass's prompt pushes the host's deadline back

@@ -445,6 +445,11 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     current = authority_persistence(authority).sessions.get(ref.session_id)
     owns_projection = current is not None and (
         current.runtime_generation == result.get('execution_generation', params.get('expected_generation')))
+    if operation == 'compress' and applied and owns_projection:
+        # No agent turn ran this compaction: the chat's prompt-cache miss ledger follows it here.
+        from agent.prompt_cache_lifecycle.miss import follow_published_compaction
+        follow_published_compaction(authority.profile_id, (result.get('previous_target_session_id'), ref.session_id),
+                                    result.get('target_session_id'))
     if operation == 'compress' and applied and owns_projection and live is not None:
         # Before the boundary evicts the agent whose compressor holds the running count.
         from gateway.session_usage import note_compression

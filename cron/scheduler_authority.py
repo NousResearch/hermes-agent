@@ -299,7 +299,8 @@ def reconcile_pending(*, allow_connect=True):
                 current = get_job(params['job_id'])
                 error = 'Cron admission missing: the owner never admitted this fire'
                 from cron.restart_noise import GATEWAY_UNAVAILABLE, NOT_ADMITTED
-                state = {'status': 'terminal', 'job': current, 'job_flags': {NOT_ADMITTED: GATEWAY_UNAVAILABLE},
+                flags: dict[str, Any] = {NOT_ADMITTED: GATEWAY_UNAVAILABLE}
+                state = {'status': 'terminal', 'job': current, 'job_flags': flags,
                          'result': [False, f'# Cron Job: {params["job_id"]} (FAILED)\n\n{error}\n', '', error]}
             if state['status'] != 'terminal':
                 if state['status'] == 'unknown' and not record.get('pause_recorded'):

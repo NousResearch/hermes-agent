@@ -16,17 +16,18 @@ import {
 // from the outside. Only drawn while the row is collapsed — an open row shows
 // each session's own status dot.
 
-const EMPTY: CollapsedLiveSummary = { dominant: null, needsInput: 0, running: 0, working: 0 }
+// Classic displays live states only, not the Portal unread count.
+type ClassicLiveSummary = Pick<CollapsedLiveSummary, 'dominant' | 'needsInput' | 'running' | 'working'>
+
+const EMPTY: ClassicLiveSummary = { dominant: null, needsInput: 0, running: 0, working: 0 }
 
 // The selector must return a primitive so a row re-renders only when ITS OWN
 // summary changes, not on every status edge anywhere in the sidebar.
-function encode(summary: CollapsedLiveSummary): string {
-  return summary.dominant
-    ? `${summary.dominant}|${summary.needsInput}|${summary.working}|${summary.running}`
-    : ''
+function encode(summary: ClassicLiveSummary): string {
+  return summary.dominant ? `${summary.dominant}|${summary.needsInput}|${summary.working}|${summary.running}` : ''
 }
 
-function decode(encoded: string): CollapsedLiveSummary {
+function decode(encoded: string): ClassicLiveSummary {
   if (!encoded) {
     return EMPTY
   }
@@ -41,10 +42,7 @@ function decode(encoded: string): CollapsedLiveSummary {
   }
 }
 
-export function useCollapsedLiveSummary(
-  open: boolean,
-  ids: readonly string[]
-): CollapsedLiveSummary {
+export function useCollapsedLiveSummary(open: boolean, ids: readonly string[]): ClassicLiveSummary {
   const rows = useMemo(() => ids.map(id => ({ id })), [ids])
   const encoded = useStoreSelector($sessionDotStateById, states =>
     open ? '' : encode(summarizeLiveDotStates(rows, states))

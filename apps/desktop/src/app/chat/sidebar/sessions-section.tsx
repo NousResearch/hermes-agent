@@ -151,6 +151,7 @@ interface SidebarSessionsSectionProps {
   // ids) plus how many of each project's `sessionCount` it hides — applied
   // again when a row hydrates its full lanes on "Show all".
   projectOverviewHidden?: { isHidden: (session: SessionInfo) => boolean; counts: Record<string, number> }
+  projectRollupIdExcluded?: (projectId: string, id: string) => boolean
   // True while the backend project tree is loading (overview skeleton).
   projectsLoading?: boolean
   onEnterProject?: (id: string) => void
@@ -232,6 +233,7 @@ export function SidebarSessionsSection({
   projectOverview,
   projectOverviewPreviews,
   projectOverviewHidden,
+  projectRollupIdExcluded,
   projectsLoading = false,
   onEnterProject,
   projectContent,
@@ -536,6 +538,7 @@ export function SidebarSessionsSection({
       <Component
         activeProjectId={activeProjectId}
         hiddenSessionCount={projectOverviewHidden?.counts[project.id]}
+        isRollupIdExcluded={projectRollupIdExcluded}
         isSessionHidden={projectOverviewHidden?.isHidden}
         key={project.id}
         onEnter={onEnterProject}

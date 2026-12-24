@@ -185,7 +185,7 @@ import {
   SidebarSessionSkeletons,
   SidebarStorageCorruptNotice
 } from './section-states'
-import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
+import { buildSessionByAnyId, collectSessionIdentities, resolvePinnedSessions } from './session-index'
 import { SidebarSessionsSection, VIRTUALIZE_THRESHOLD } from './sessions-section'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { useEnteredProjectSessions } from './use-entered-project-sessions'
@@ -1153,6 +1153,68 @@ export function ChatSidebar({
     return { isHidden, counts }
   }, [sessions, projects, projectOwners, isHiddenFromProjects, removedSessionIds])
 
+  const isProjectRollupIdExcluded = useMemo(() => {
+    if (!worktreeGroupingActive) {
+      return undefined
+    }
+
+    // The raw project still has the rows the presentation model has dropped. A stored ID
+    // can occur in multiple profiles/gateways, so prefer evidence within this project.
+    const isHidden = overviewHidden.isHidden
+    const members = new Map<string, { known: ReadonlySet<string>; visible: ReadonlySet<string> }>()
+    const firstProjectById = new Map<string, string>()
+    const sharedIds = new Set<string>()
+    for (const project of gatewayProjectTree) {
+      const rows = [
+        ...(project.previewSessions ?? []),
+        ...(project.shelfSessions ?? []),
+        ...project.repos.flatMap(repo => repo.groups.flatMap(group => group.sessions))
+      ]
+      const known = collectSessionIdentities(rows)
+      const visible = collectSessionIdentities(rows.filter(row => !isHidden(row)))
+      members.set(project.id, { known, visible })
+      for (const id of [...(project.sessionIds ?? []), ...known]) {
+        const firstProject = firstProjectById.get(id)
+        if (firstProject === undefined) {
+          firstProjectById.set(id, project.id)
+        } else if (firstProject !== project.id) {
+          sharedIds.add(id)
+        }
+      }
+    }
+
+    const restrictUnknown = filtersNarrow || hideMessaging
+    const loadedRows = filterSessionsByProfileScope([...sessions, ...cronSessions, ...messagingSessions], displayScope)
+    const hiddenIds = collectSessionIdentities(loadedRows.filter(isHidden))
+    const visibleIds = collectSessionIdentities(loadedRows.filter(row => !isHidden(row)))
+    return (projectId: string, id: string) => {
+      if (pinnedIdentitySet.has(id) || removedSessionIds.has(id)) {
+        return true
+      }
+      const project = members.get(projectId)
+      if (project?.known.has(id)) {
+        return !project.visible.has(id)
+      }
+      // Without a project row, a shared ID in a different project cannot prove visibility.
+      if (sharedIds.has(id) || (hiddenIds.has(id) && visibleIds.has(id))) {
+        return restrictUnknown
+      }
+      return hiddenIds.has(id) || (restrictUnknown && !visibleIds.has(id))
+    }
+  }, [
+    worktreeGroupingActive,
+    sessions,
+    cronSessions,
+    messagingSessions,
+    gatewayProjectTree,
+    displayScope,
+    overviewHidden,
+    pinnedIdentitySet,
+    removedSessionIds,
+    filtersNarrow,
+    hideMessaging
+  ])
+
   const onEnterProject = useCallback(
     (id: string) => {
       const project = projectModel.find(node => node.id === id)
@@ -1875,6 +1937,7 @@ export function ChatSidebar({
                 projectOverviewHidden={overviewHidden}
                 projectOverviewPreviews={overviewPreviews}
                 projectRepoWorktrees={inProject ? scopedRepoWorktrees : undefined}
+                projectRollupIdExcluded={isProjectRollupIdExcluded}
                 projectsLoading={worktreeGroupingActive ? projectTreeLoading : false}
                 removedSessionIds={inProject ? removedSessionIds : undefined}
                 rootClassName={cn(

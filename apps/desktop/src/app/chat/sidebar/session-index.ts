@@ -32,6 +32,21 @@ export function buildSessionByAnyId(
   return map
 }
 
+/** Collect stored row IDs and their compression aliases for matching backend project members. */
+export function collectSessionIdentities(sessions: readonly SessionInfo[]): Set<string> {
+  const ids = new Set<string>()
+
+  for (const session of sessions) {
+    for (const id of [session.id, session._lineage_root_id, ...(session._lineage_ids ?? [])]) {
+      if (id) {
+        ids.add(id)
+      }
+    }
+  }
+
+  return ids
+}
+
 /**
  * Resolve the Pinned section's rows: the locally stored pin ids first (in the
  * user's hand-picked order), then any row the SERVER flags `pinned` that the

@@ -106,6 +106,8 @@ interface ProjectOverviewRowProps {
   /** How many of the backend's `sessionCount` that predicate hides, so
    *  "Show all N" promises only rows the view will actually render. */
   hiddenSessionCount?: number
+  /** Exclude hidden or unverified backend members without changing project ownership. */
+  isRollupIdExcluded?: (projectId: string, id: string) => boolean
   reorderable?: boolean
   dragging?: boolean
   dragHandleProps?: React.HTMLAttributes<HTMLElement>
@@ -211,6 +213,7 @@ export function ProjectOverviewRow({
   previewSessions,
   isSessionHidden,
   hiddenSessionCount = 0,
+  isRollupIdExcluded,
   reorderable = false,
   dragging = false,
   dragHandleProps,
@@ -306,38 +309,34 @@ export function ProjectOverviewRow({
   // tree's `sessionIds` (every session the project owns, not just the 3-row
   // preview), with preview/shelf rows folded in for older backends; ids the
   // view hides (pinned, filtered, just-deleted) drop out so the count never
-  // promises a row the project list will not show.
+  // promises a row the project list will not show. The overview supplies the
+  // ID predicate because hidden rows may already be gone from the preview.
   const rollupIds = useMemo(() => {
-    const ids = new Set<string>(project.sessionIds ?? [])
-
-    for (const session of [...(project.previewSessions ?? []), ...(project.shelfSessions ?? [])]) {
-      ids.add(session.id)
-    }
-
-    for (const session of previewSessions ?? []) {
-      ids.add(session.id)
-    }
-
-    if (!isSessionHidden) {
-      return [...ids]
-    }
-
-    const rows = new Map<string, SessionInfo>()
-
+    const members = new Set(project.sessionIds ?? [])
+    const rowVisibility = new Map<string, boolean>()
     for (const session of [
       ...(project.previewSessions ?? []),
       ...(project.shelfSessions ?? []),
       ...(previewSessions ?? [])
     ]) {
-      rows.set(session.id, session)
+      rowVisibility.set(session.id, rowVisibility.get(session.id) === true || !isSessionHidden?.(session))
     }
 
-    return [...ids].filter(id => {
-      const row = rows.get(id)
-
-      return !row || !isSessionHidden(row)
+    return [...new Set([...members, ...rowVisibility.keys()])].filter(id => {
+      if (members.has(id) && isRollupIdExcluded?.(project.id, id)) {
+        return false
+      }
+      return rowVisibility.get(id) !== false
     })
-  }, [project.sessionIds, project.previewSessions, project.shelfSessions, previewSessions, isSessionHidden])
+  }, [
+    project.id,
+    project.sessionIds,
+    project.previewSessions,
+    project.shelfSessions,
+    previewSessions,
+    isSessionHidden,
+    isRollupIdExcluded
+  ])
 
   const shell = (
     <SidebarGroupRow

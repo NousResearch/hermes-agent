@@ -47,7 +47,7 @@ function CatalogDetailHeader({ entry, action, dialog }: { entry: CatalogEntry; a
               </div>
               <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-(--ui-text-tertiary)">
                 <span className="min-w-0 truncate">{catalogAuthor(entry)}</span>
-                <CatalogHeaderMeta entry={entry} />
+                <CatalogHeaderMeta entry={entry} hideUpdate />
               </div>
             </div>
           </div>

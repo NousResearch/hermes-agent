@@ -41,7 +41,7 @@ interface SkillCatalogProps {
   onDetailEscape?: () => boolean
   onDetailExit?: () => void
   onDetailLeave?: (leave: () => void) => void
-  renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean) => ReactNode
+  renderInstalledDetail: (skill: SkillInfo, inDialog?: boolean, updateAvailable?: boolean) => ReactNode
   renderInstalledAction?: (skill: SkillInfo, surface?: 'detail' | 'item') => ReactNode | false
   /** The agent's on/off switch for a source-managed install. Enabling is an agent preference,
    *  not a source action, so it sits beside the reviewed actions; no other local action does. */
@@ -353,7 +353,7 @@ function ScopedSkillCatalog({
           return <p role="status">{bootstrapPending ? t.skills.loading : t.catalog.provider.unavailable}</p>
         }
 
-        return skill ? renderInstalledDetail(skill, inDialog) : null
+        return skill ? renderInstalledDetail(skill, inDialog, Boolean(entry.updateAvailable)) : null
       }}
       searchHints={searchHints}
       sourceMore={providers.sourceMore}

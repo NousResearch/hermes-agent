@@ -25,6 +25,11 @@ export const arCapabilities = {
     openToolLibrary: 'تصفح مكتبة الأدوات',
     remotePluginHint: 'افتح هذا الملف الشخصي على بوابته لإدارة إضافاته. يستخدم تثبيت الإضافات البوابة المتصلة.',
     showAllToolsets: (count: number) => `عرض الكل (${count})`,
+    hub: {
+      uninstallConfirmTitle: name => `إزالة ${name}؟`,
+      uninstallConfirmBody: name => `ستتم إزالة ${name} من هذا الوكيل. يمكنك إعادة تثبيتها لاحقًا من مركز المهارات.`,
+      updateSkillStarted: name => `جارٍ تحديث ${name}…`
+    },
     plugins: {
       capabilitiesTitle: 'قدرات المضيف',
       pinInspectionFailed: (pin, reason) => `تعذر فحص الإيداع ${pin}: ${reason}`,

@@ -29,3 +29,8 @@ export function isEditableProvenance(provenance: SkillInfo['provenance']): boole
   // place (the user pointed skills.external_dirs at them).
   return provenance === 'agent' || provenance === 'external'
 }
+
+/** Hub-installed skills are updated and uninstalled through the skills hub (`hermes skills update|uninstall`). */
+export function isHubProvenance(provenance: SkillInfo['provenance']): boolean {
+  return provenance === 'hub'
+}

@@ -147,12 +147,12 @@ async function runHubAction(
 
       if (blocked) {
         throw new HubInstallBlockedError(
-          key,
+          kind === 'install' ? key : (blocked.identifier ?? key),
           blocked.findings,
           blocked.unverified,
           detail,
           scanReport(lines, start > 0),
-          profile
+          pinScope(profile)
         )
       }
 
@@ -203,6 +203,11 @@ export function updateHubSkills(profile?: ProfileScope): Promise<void> {
   return runHubAction(UPDATE_ALL_KEY, 'update', () => updateSkillsFromHub(profile), profile)
 }
 
+/** Update one installed hub skill by name; its own key keeps the fleet-wide "Update installed" state untouched. */
+export function updateHubSkill(name: string, profile?: ProfileScope): Promise<void> {
+  return runHubAction(`update:${name}`, 'update', () => updateSkillsFromHub(profile, name), profile)
+}
+
 export function closeHubLog(): void {
   $hubActiveLog.set(null)
 }
@@ -221,31 +226,40 @@ export function closeHubLog(): void {
 //            verdict, 2 findings). Use --force to override."
 // The console may wrap the sentence, so whitespace between words is `\s+`.
 const INSTALL_BLOCKED_CURRENT_RE =
-  /Not installed:\s+the security scan found\s+(?:(?<findings>\d+)\s+)?high-risk\s+pattern/i
+  /Not installed:\s+the security scan found\s+(?:(?<findings>\d+)\s+)?high-risk\s+pattern(?:\(s\))?(?:\s+in\s+'(?<identifier>[\s\S]+?)'\s*\(listed\s+above\))?/gi
 
 const INSTALL_BLOCKED_UNVERIFIED_RE = /never\s+installs\s+unverified/i
 
 const INSTALL_BLOCKED_LEGACY_RE =
-  /Installation blocked:.*?\((?<source>[a-z_-]+) source \+ (?<verdict>[a-z_]+) verdict, (?<findings>\d+) findings?\)/i
+  /Installation blocked:.*?\((?<source>[a-z_-]+) source \+ (?<verdict>[a-z_]+) verdict, (?<findings>\d+) findings?\)/gi
 
-export function parseInstallBlocked(lines: readonly string[]): { findings: number; unverified: boolean } | null {
+export function parseInstallBlocked(
+  lines: readonly string[]
+): { findings: number; identifier?: string; unverified: boolean } | null {
   const text = lines.join('\n')
-  const current = text.match(INSTALL_BLOCKED_CURRENT_RE)
+  const current = Array.from(text.matchAll(INSTALL_BLOCKED_CURRENT_RE)).at(-1)
 
   if (current?.groups) {
+    const identifier = current.groups.identifier?.replace(/\r?\n/g, '')
+    const tail = text.slice(current.index ?? 0)
+
     return {
       findings: current.groups.findings ? Number(current.groups.findings) : 0,
-      unverified: INSTALL_BLOCKED_UNVERIFIED_RE.test(text)
+      ...(identifier ? { identifier } : {}),
+      unverified: INSTALL_BLOCKED_UNVERIFIED_RE.test(tail)
     }
   }
 
-  const legacy = text.match(INSTALL_BLOCKED_LEGACY_RE)
+  const legacy = Array.from(text.matchAll(INSTALL_BLOCKED_LEGACY_RE)).at(-1)
 
   if (!legacy?.groups) {
     return null
   }
 
-  return { findings: Number(legacy.groups.findings), unverified: legacy.groups.source !== 'official' }
+  return {
+    findings: Number(legacy.groups.findings),
+    unverified: legacy.groups.source !== 'official'
+  }
 }
 
 const ATTEMPT_STAMP_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} ===$/

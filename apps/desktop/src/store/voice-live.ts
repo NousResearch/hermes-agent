@@ -62,9 +62,9 @@ export function voiceLiveStatusFor(owner?: null | OwnerScope): null | VoiceLiveS
 }
 
 function resolvedFlightKey(owner?: null | OwnerScope): string {
-  const { connectionId, profile } = resolveOwnerNow(owner ?? undefined)
+  const { connectionId, profile } = resolveOwnerNow(owner && voiceLiveOwnerKey(owner) ? owner : undefined)
 
-  return backendScopeKey(connectionId, profile)
+  return JSON.stringify([connectionId, profile])
 }
 
 function refreshVoiceLiveStatusInBatch(

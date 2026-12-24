@@ -697,6 +697,15 @@ class GatewayTurnProgressMixin:
             _edit_accepts_metadata=bool(ctx._progress_metadata) and _accepts_keyword(adapter.edit_message, "metadata"),
         )
 
+    def _adopt_progress_adapter(self, st, adapter) -> None:
+        """Re-point the bubble lane at the adapter a reconnect published, keeping its bubble id and
+        buffered lines: a reconnect replaces the instance, not the chat, so the same message stays
+        editable — through the new bot, never the retired one."""
+        bound = self._progress_edit_state(adapter)
+        st.adapter = adapter
+        st._progress_len_fn, st._PROGRESS_TEXT_LIMIT = bound._progress_len_fn, bound._PROGRESS_TEXT_LIMIT
+        st._edit_accepts_metadata = bound._edit_accepts_metadata
+
     async def _edit_progress_message(self, st, message_id: str, content: str):
         ctx = self._ctx
         kwargs = {"chat_id": ctx.source.chat_id, "message_id": message_id, "content": content}
@@ -1009,6 +1018,10 @@ class GatewayTurnProgressMixin:
                 if not ctx._run_still_current():
                     self._drain_progress_queue()
                     return
+                # A reconnect retires the adapter this lane started with: re-resolve every iteration
+                # and adopt the replacement, or the rest of the turn's bubbles edit a bot-less instance.
+                if (live := self._runner._delivery_adapter_for(ctx.source)) is not None and live is not st.adapter:
+                    self._adopt_progress_adapter(st, live)
                 raw = ctx.progress_queue.get_nowait()
                 # Drain silently when interrupted: events queued in the window between tool parse
                 # and interrupt processing should not render as bubbles.

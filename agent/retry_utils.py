@@ -251,7 +251,7 @@ def _from_cause_chain(error: Exception, pick: Callable[[Any], Any], default: Any
 
 def _status_of(exc: Any) -> Optional[int]:
     code = getattr(exc, "status_code", None)
-    if isinstance(code, int):
+    if isinstance(code, int) and not isinstance(code, bool) and 100 <= code < 600:
         return code
     code = getattr(exc, "status", None)  # some SDKs use .status
     if isinstance(code, int) and 100 <= code < 600:

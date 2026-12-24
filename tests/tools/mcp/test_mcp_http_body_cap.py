@@ -98,14 +98,17 @@ def test_non_sse_streamed_over_cap_without_content_length_returns_413() -> None:
     assert str(limit) in msg and "limit" in msg
 
 
-def test_non_sse_under_cap_preserves_body_and_headers() -> None:
+def test_non_sse_under_cap_preserves_body_and_closes_upstream_stream() -> None:
+    # Use an explicit close-tracking stream (not content=bytes): replacing response.stream with a
+    # no-op-close replay buffer must not leak the upstream pool connection slot.
     raw = json.dumps({"jsonrpc": "2.0", "id": 7, "result": {"ok": True}}).encode()
+    inner_stream = _ClosingChunkStream([raw[:15], raw[15:]])
 
     async def _handler(req):
         return httpx2.Response(
             200,
             headers={"content-type": "application/json", "x-extra": "1"},
-            content=raw,
+            stream=inner_stream,
             request=req,
         )
 
@@ -119,6 +122,43 @@ def test_non_sse_under_cap_preserves_body_and_headers() -> None:
 
     status, extra, body = asyncio.run(_run())
     assert status == 200 and extra == "1" and body == raw
+    assert inner_stream.closed is True
+
+
+def test_non_sse_read_error_still_closes_upstream_stream() -> None:
+    limit = 4096
+
+    class _FailingStream(httpx2.AsyncByteStream):
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def __aiter__(self):
+            yield b'{"partial":'
+            raise httpx2.ReadError("upstream connection reset")
+
+        async def aclose(self):
+            self.closed = True
+
+    failing_stream = _FailingStream()
+
+    async def _handler(req):
+        return httpx2.Response(
+            200,
+            headers={"content-type": "application/json"},
+            stream=failing_stream,
+            request=req,
+        )
+
+    async def _run():
+        transport = _make_mcp_body_cap_transport(
+            httpx2, _InnerMockTransport(_handler), limit=limit
+        )
+        async with httpx2.AsyncClient(transport=transport) as client:
+            await client.post("http://mcp.test/mcp", content=b"{}")
+
+    with pytest.raises(httpx2.ReadError, match="upstream connection reset"):
+        asyncio.run(_run())
+    assert failing_stream.closed is True
 
 
 def test_sse_over_cap_behavior_unchanged() -> None:

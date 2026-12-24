@@ -39,7 +39,11 @@ export interface ArtifactLoadResult {
   failures: ArtifactLoadFailure[]
 }
 
-const ARTIFACT_MESSAGE_PAGE_SIZE = 100
+// Match the backend's 500-message page cap (hermes_cli/web_routers/sessions.py,
+// already requested by getAllSessionMessages) so long transcripts take 5x fewer
+// serial round trips. Servers clamping lower report their limit in pagination.
+export const ARTIFACT_MESSAGE_PAGE_SIZE = 500
+const FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE = 100
 const MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS = 32_000_000
 
 const MARKDOWN_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
@@ -673,6 +677,14 @@ const UNSAFE_ARTIFACT_PAGE_MESSAGE =
 /** Walk one session's oldest-first pages from `anchor - 1` (or offset 0 without an anchor),
  *  collecting each page's unique items and the cursor a tail read resumes from. Returns null when
  *  an anchored scan cannot prove append-only continuity; throws on an unsafe page. */
+function resolveOversizedArtifactPage(hasAnchor: boolean, hasPagination: boolean, pageSize: number, messageCount: number): null | number {
+  if (hasAnchor) {return null}
+  if (hasPagination && pageSize > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE && messageCount > FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE) {
+    return FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+  }
+  throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
+}
+
 async function scanSessionPages(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
@@ -680,23 +692,21 @@ async function scanSessionPages(
 ): Promise<null | SessionPageScan> {
   const { anchor, maxPageJsonChars } = options
   const found = new Map<string, ArtifactRecord>()
+  let pageSize = ARTIFACT_MESSAGE_PAGE_SIZE
   let offset = anchor ? anchor.indexedCount - 1 : 0
   let firstPage = true
   let lastRowId = anchor?.lastRowId
   let sawPagination = false
 
   while (true) {
-    const page = await loadPage(session, { limit: ARTIFACT_MESSAGE_PAGE_SIZE, offset })
+    const page = await loadPage(session, { limit: pageSize, offset })
     const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
 
     if (pageJsonChars > maxPageJsonChars) {
-      if (anchor) {
-        // An unaligned offset-1 overlap window can straddle two large rows that would otherwise fit
-        // on aligned offset-0 pages: fall back to a clean full scan instead of failing.
-        return null
-      }
-
-      throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
+      const next = resolveOversizedArtifactPage(Boolean(anchor), Boolean(page.pagination), pageSize, page.messages.length)
+      if (next === null) {return null}
+      pageSize = next
+      continue
     }
 
     if (anchor && firstPage) {

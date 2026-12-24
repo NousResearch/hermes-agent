@@ -509,9 +509,19 @@ def bump_view(skill_name: str) -> None:
     _mutate(skill_name, lambda rec: _bump(rec, "view_count", "last_viewed_at"))
 
 
-def bump_use(skill_name: str, *, task_id: Optional[str] = None, session_id: Optional[str] = None) -> None:
-    """Skill actively used (loaded into the prompt path / referenced from an assistant turn)."""
+def bump_use(skill_name: str, *, task_id: Optional[str] = None, session_id: Optional[str] = None,
+             viewed: bool = False) -> None:
+    """Skill actively used (loaded into the prompt path / referenced from an assistant turn). *viewed* counts
+    the same load as a view too, normally in one locked write."""
+    # Keep the original create-then-rewrite on first use: the atomic writer treats a
+    # new file's permissions differently from those of an existing file.
+    if viewed and not _usage_file().exists():
+        bump_view(skill_name)
+        viewed = False
+
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
+        if viewed:
+            _bump(rec, "view_count", "last_viewed_at")
         uses = _non_negative_int(rec.get("use_count"))
         gen = _non_negative_int(rec.get("patch_generation"))
         last_reused = min(_non_negative_int(rec.get("last_reused_patch_generation")), gen)

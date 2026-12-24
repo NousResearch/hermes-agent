@@ -156,7 +156,8 @@ def _consent_revoked() -> tuple[None, Optional[str]]:
     terminate_real_profile_browser()
     try:
         from hermes_cli.browser_connect import cleanup_real_profile_snapshots
-        cleanup_real_profile_snapshots()
+        if cleanup_real_profile_snapshots() is False:
+            return None, _SETTINGS_CHANGED
     except OSError as exc:
         logger.debug("real-profile cleanup-on-consent-off failed: %s", exc)
     return None, None
@@ -220,9 +221,11 @@ def _drop_stale_snapshots(browser_name: str, source: str, choice: RealProfileCho
     from hermes_cli.browser_connect import (
         confirmed_real_profile_settings, delete_real_profile_snapshot, real_profile_choice_in,
         stale_real_profile_snapshots)
-    saved = confirmed_real_profile_settings()
-    if not saved or not saved.get("use_real_profile") or real_profile_choice_in(saved) != choice:
-        return
+
+    def unwanted() -> bool:
+        saved = confirmed_real_profile_settings()
+        return bool(saved and saved.get("use_real_profile")) and real_profile_choice_in(saved) == choice
+
     try:
         stale_dirs = stale_real_profile_snapshots(browser_name, source)
     except OSError as exc:
@@ -232,7 +235,8 @@ def _drop_stale_snapshots(browser_name: str, source: str, choice: RealProfileCho
         try:
             with unused_profile(stale) as unused:
                 if unused:
-                    delete_real_profile_snapshot(stale)
+                    if not delete_real_profile_snapshot(stale, unwanted):
+                        return
                     logger.info("real-profile: removed unused snapshot %s", stale)
         except OSError as exc:
             logger.debug("real-profile: could not remove unused snapshot %s: %s", stale, exc)

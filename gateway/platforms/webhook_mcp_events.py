@@ -7,6 +7,7 @@ are already verified by the adapter before any of this runs."""
 import asyncio
 import json
 import logging
+import re
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,8 @@ logger = logging.getLogger(__name__)
 _MAX_CHALLENGE_CHARS = 512
 _MAX_NOTICE_DETAIL_CHARS = 200
 _MAX_EVENT_DATA_CHARS = 32_000  # what a deliver_only route posts to a chat
+# Case-insensitive, same defang as the untrusted tool-result wrapper: payload text cannot close the block early.
+_DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
 
 def _json(body: dict, status: int = 200):
@@ -36,12 +39,17 @@ def render_mcp_event_prompt(adapter, route_config: dict, payload: Any, event_typ
     template = route_config.get("prompt")
     if not isinstance(template, str) or "{data}" not in template:
         return None
+    from tools.mcp.events import prompt_literal
     data = json.dumps(payload.get("data"), indent=2, ensure_ascii=False)
+    data = _DELIMITER_TOKEN_RE.sub("untrusted-tool-result", data)
     if reader != "agent" and len(data) > _MAX_EVENT_DATA_CHARS:
         data = (f"{data[:_MAX_EVENT_DATA_CHARS]}\n[truncated: the first {_MAX_EVENT_DATA_CHARS:,} of "
                 f"{len(data):,} characters]")
-    return adapter._render_prompt(template, payload, event_type, route_name, reader=reader, values={"data": data},
-                                  limit=limit)
+    # Server-controlled header scalars ({eventId}, {timestamp}) are quoted so newlines or control
+    # text in them stay on the header line instead of becoming prompt lines of their own.
+    quoted = {key: prompt_literal(payload[key]) for key in ("eventId", "timestamp") if isinstance(payload.get(key), str)}
+    return adapter._render_prompt(template, {**payload, **quoted} if quoted else payload, event_type, route_name,
+                                  reader=reader, values={"data": data}, limit=limit)
 
 
 def mcp_event_delivery_id(route_config: dict, payload: Any) -> Optional[str]:

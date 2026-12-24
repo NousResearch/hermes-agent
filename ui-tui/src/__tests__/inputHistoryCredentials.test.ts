@@ -15,6 +15,7 @@ it('saves only the prompts the gateway keeps, and still recalls the others in th
   })
 
   const { append, load } = await import('@hermes/shared/prompt-history')
+  const { deferExitForClose } = await import('../app/useMainApp.js')
   const secret = 'use sk-proj-' + 'A1b2C3d4'.repeat(5)
   const asked: string[] = []
 
@@ -32,7 +33,11 @@ it('saves only the prompts the gateway keeps, and still recalls the others in th
   void append('fix the tests', owner)
   void append(secret, owner)
   void append('unjudged prompt', owner)
-  await append('ship it', owner)
+  void append('ship it', owner)
+  // Quitting right after a submit still saves it: exit waits for the queue.
+  await new Promise<void>(exit =>
+    deferExitForClose({ isCanonical: true }, { close: async () => undefined, flight: false }, exit)
+  )
 
   expect(asked).toEqual(['fix the tests', secret, 'unjudged prompt', 'ship it'])
   expect(existsSync(file) && readFileSync(file, 'utf8').match(/^\+.*$/gm)).toEqual(['+fix the tests', '+ship it'])

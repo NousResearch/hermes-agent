@@ -91,6 +91,8 @@ const findRow = async (id: string) => {
 it('lists a Keyboard Shortcuts action when its name is typed and runs it when selected', async () => {
   const ran: string[] = []
   stopRunner = registerBuiltinActionRunner(id => {
+    // The palette is gone by the time the action runs, so it cannot take focus back.
+    expect(screen.queryByRole('dialog')).toBeNull()
     ran.push(id)
 
     return id === 'session.archive'
@@ -104,8 +106,19 @@ it('lists a Keyboard Shortcuts action when its name is typed and runs it when se
 
   fireEvent.click(row)
 
-  await waitFor(() => expect(ran).toEqual(['session.archive']))
+  // jsdom plays no exit animation, so the palette retires on its 1 s fallback.
+  await waitFor(() => expect(ran).toEqual(['session.archive']), { timeout: 5000 })
   expect($commandPaletteOpen.get()).toBe(false)
+  client.clear()
+})
+
+it('finds a row the palette already has by its Keyboard Shortcuts name, without a second row', async () => {
+  const client = renderPalette()
+
+  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'open settings' } })
+
+  await findRow('nav-settings')
+  expect(screen.getByRole('dialog').querySelector('[data-value$="keybind-nav.settings"]')).toBeNull()
   client.clear()
 })
 
@@ -129,7 +142,11 @@ it('shows the live shortcut beside each action, following a user rebind', async 
 it('skips actions the palette already lists and runs a contributed action through its own handler', () => {
   const archive = allKeybindActions().find(action => action.id === 'session.archive')!
   const fresh = allKeybindActions().find(action => action.id === 'session.new')!
-  const rows = keybindActionRows([archive, fresh], en, new Set(['session.new']))
+  const chordOnly = allKeybindActions().filter(action =>
+    ['nav.commandPalette', 'session.slot.1', 'view.tabSlot.9', 'profile.switch.18'].includes(action.id)
+  )
+  expect(chordOnly).toHaveLength(4)
+  const rows = keybindActionRows([archive, fresh, ...chordOnly], en, new Set(['session.new']))
 
   expect(rows.map(row => row.action)).toEqual(['session.archive'])
   expect(rows[0].label).toBe('Archive current session')

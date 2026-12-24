@@ -800,12 +800,15 @@ class AuthorityConnection:
     @answers_client
     async def info(self, ref, params):
         from gateway.session_local_inventory import snapshot_info
+        from gateway.session_queued_controls import pending_receipts
         if set(params) != {'session_id'}:
             raise AuthorityRefusal('invalid_params')
         from gateway.session_local_migration import local_segment_owner
         ref = local_segment_owner(self.authority, self.actor, ref)
         await self.authority.resolve(self.actor, ref)
-        return await snapshot_info(self.authority, ref)
+        # Before the inventory's awaits: a delete landing meanwhile drops the live entry this reads.
+        pending = pending_receipts(self.authority, ref)
+        return {**await snapshot_info(self.authority, ref), 'pending': pending}
 
     @answers_client
     async def list_sessions(self, ref, params):

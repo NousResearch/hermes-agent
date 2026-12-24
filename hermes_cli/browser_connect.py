@@ -23,6 +23,8 @@ import subprocess
 import time
 import urllib.parse
 import urllib.request
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -1142,22 +1144,45 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
     return dst, None
 
 
-def delete_real_profile_snapshot(path: str) -> None:
-    """Delete a copy, its done marker first: one that is only partly deleted must never pass for complete.
-    Raises OSError, with nothing else touched, when the marker can't be removed."""
-    _unmark_snapshot(path)
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def cleanup_real_profile_snapshots() -> None:
-    """Delete the whole real-profile snapshot store when consent is OFF (idempotent)."""
-    root = str(get_hermes_home() / "browser-profile")
-    if os.path.isdir(root):
-        for path in stale_real_profile_snapshots():
+def delete_real_profile_snapshot(path: str, unwanted: Callable[[], bool], *, even_in_use: bool = False) -> bool:
+    """Delete a copy if ``unwanted()`` still says so, asked last thing before it goes; False when it no longer does.
+    The copy is first moved aside whole, so it is never found half deleted. One that can't be moved (Windows: a file
+    in it is open) raises OSError untouched; ``even_in_use`` deletes what it can and leaves it marked incomplete."""
+    if not unwanted():
+        return False
+    aside = os.path.join(os.path.dirname(path), f".deleting-{uuid.uuid4().hex}")
+    try:
+        os.rename(path, aside)
+    except OSError:
+        if not even_in_use:
+            raise
+        aside = path
+        try:
+            _unmark_snapshot(path)
+        except OSError:  # held open: it can still be emptied, and an empty marker names no profile
             with contextlib.suppress(OSError):
-                delete_real_profile_snapshot(path)
-        shutil.rmtree(root, ignore_errors=True)
-        logger.info("real-profile: removed snapshot store %s (consent off)", root)
+                os.truncate(os.path.join(path, _SNAPSHOT_DONE_MARKER), 0)
+    shutil.rmtree(aside, ignore_errors=True)
+    return True
+
+
+def cleanup_real_profile_snapshots() -> bool:
+    """Delete the whole real-profile snapshot store when consent is OFF (idempotent). False when config.yaml stopped
+    saying "off" on the way: the copies not reached yet are kept."""
+    def off() -> bool:
+        saved = confirmed_real_profile_settings()
+        return saved is not None and not saved.get("use_real_profile")
+
+    root = get_hermes_home() / "browser-profile"
+    if not root.is_dir():
+        return True
+    for path in stale_real_profile_snapshots():
+        if not delete_real_profile_snapshot(path, off, even_in_use=True):
+            return False
+    with contextlib.suppress(OSError):  # not a tree delete: a copy made since then is wanted
+        root.rmdir()
+    logger.info("real-profile: removed snapshots in %s (consent off)", root)
+    return True
 
 
 def stale_real_profile_snapshots(browser: str = "", source_profile: str = "") -> list[str]:

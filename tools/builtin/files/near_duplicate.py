@@ -16,6 +16,10 @@ from __future__ import annotations
 import os
 from collections import Counter
 
+from agent.file_safety import get_read_block_error
+from agent.redact import _is_secret_file_arg
+from terminal_backends.local import LocalEnvironment
+
 _MIN_CHARS = 200
 _MAX_CHARS = 200_000
 _MIN_LINES = 5
@@ -33,13 +37,10 @@ _CREDENTIAL_NAME_PARTS = ("credential", "secret", "netrc", "id_rsa", "id_ed25519
 
 
 def _is_local_env(file_ops) -> bool:
-    from terminal_backends.local import LocalEnvironment
     return isinstance(getattr(file_ops, "env", None), LocalEnvironment)
 
 
 def _is_credential_path(path: str) -> bool:
-    from agent.file_safety import get_read_block_error
-    from agent.redact import _is_secret_file_arg
     name = os.path.basename(path).lower()
     return (name.endswith(_CREDENTIAL_SUFFIXES) or any(part in name for part in _CREDENTIAL_NAME_PARTS)
             or bool(get_read_block_error(path)) or _is_secret_file_arg(path))

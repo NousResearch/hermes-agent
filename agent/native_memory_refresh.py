@@ -47,9 +47,9 @@ def consume_native_memory_freshness_context(agent: Any) -> str:
 
 def rebase_native_memory_freshness(agent: Any, prompt: Any, messages: Any) -> None:
     """Track what this request will show, not what an earlier one did: compaction can drop or keep a refresh, and
-    an aborted one reloads the store while the old prompt stays. MoA and codex_app_server turns never stamp the
-    ``api_content`` sidecar, so they keep the store's own record."""
-    if getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server":
+    an aborted one reloads the store while the old prompt stays. Only codex_app_server keeps a separate thread
+    without the ``api_content`` sidecar, so it keeps the store's own record."""
+    if getattr(agent, "api_mode", None) == "codex_app_server":
         return
     rebase = _store_method(agent, "restore_delivery_baseline")
     if rebase is None or not isinstance(prompt, str):

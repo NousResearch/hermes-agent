@@ -13,8 +13,8 @@ from tests.fixtures.storage_seed import seed_session
 OLD, MID, NEW = "Staging uses port 8080.", "Staging uses port 9090.", "Staging uses port 7070."
 
 
-@pytest.mark.parametrize("commit_fails", [True, False])
-def test_change_around_compaction_reaches_an_open_chat(tmp_path, monkeypatch, commit_fails):
+@pytest.mark.parametrize("commit_fails,moa", [(True, False), (False, False), (True, True)])
+def test_change_around_compaction_reaches_an_open_chat(tmp_path, monkeypatch, commit_fails, moa):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "memories").mkdir()
     saved = tmp_path / "memories" / "MEMORY.md"
@@ -57,6 +57,8 @@ def test_change_around_compaction_reaches_an_open_chat(tmp_path, monkeypatch, co
         with patch.object(type(db.messages), "compact", locked if commit_fails else type(db.messages).compact):
             history, _ = agent._compress_context(history, None, force=True, approx_tokens=900_000)
         assert (len(history) == size) is commit_fails
+        if moa:  # Exercise the MoA turn preparation on the same capture transport.
+            agent.provider = "moa"
         agent.run_conversation("Which port is staging on?", conversation_history=history)
         prompt, *rest = sent[-1]
         assert prompt["role"] == "system"

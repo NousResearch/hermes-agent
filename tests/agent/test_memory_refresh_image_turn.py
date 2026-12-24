@@ -121,3 +121,16 @@ def test_a_sidecar_never_replaces_live_media():
     assert wire_content(_ask(), f"Second.\n[screenshot]\n{note}") == [*_ask(), {"type": "text", "text": note}]
     rewritten = wire_content(_ask(), f"Second.\n[API only]\n[screenshot]\n{note}")
     assert IMAGE in rewritten and note in rewritten[0]["text"]
+
+
+@pytest.mark.parametrize("spoken", ["", "Reply briefly."])
+def test_codex_text_turn_forwards_memory_but_keeps_the_original_ask(spoken):
+    from agent.conversation_loop import _codex_app_server_turn
+
+    sent = {}
+    agent = SimpleNamespace(_native_memory_note=NEW, _run_codex_app_server_turn=lambda **kw: sent.update(kw) or {})
+    state = SimpleNamespace(user_message="Which port?", original_user_message="Which port?", _spoken_reply_note=spoken,
+                            messages=[], effective_task_id="t", _should_review_memory=False, turn_id="turn")
+    _codex_app_server_turn(agent, state)
+    assert sent["user_message"] == "\n\n".join(filter(None, ["Which port?", spoken, NEW]))
+    assert sent["original_user_message"] == state.user_message == "Which port?"

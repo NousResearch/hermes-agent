@@ -1626,12 +1626,13 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     """The codex app-server's result for this turn, or None when its failure activated a fallback and the
     generic loop retries the same user turn."""
-    # The codex thread takes no api_content sidecar and keeps every input, so only the spoken-reply
-    # note rides it (the reply must be brief); per-turn pre_llm_call context would pile up there.
+    # Codex keeps its own thread and takes no api_content sidecar. Send the changed memory
+    # with this request only; keep the original ask intact for persistence and undo.
     user_input = s.user_message
-    if isinstance(user_input, str) and s._spoken_reply_note:
-        user_input = f"{user_input}\n\n{s._spoken_reply_note}"
-    elif isinstance(user_input, list) and (note := current_memory_note(agent)):
+    note = current_memory_note(agent)
+    if isinstance(user_input, str) and (s._spoken_reply_note or note):
+        user_input = "\n\n".join(part for part in (user_input, s._spoken_reply_note, note) if part)
+    elif isinstance(user_input, list) and note:
         user_input = [*user_input, {"type": "text", "text": note}]  # image turns keep memory in the sidecar
     codex_result = agent._run_codex_app_server_turn(
         user_message=user_input, original_user_message=s.original_user_message,

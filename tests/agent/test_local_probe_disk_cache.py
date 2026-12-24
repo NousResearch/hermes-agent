@@ -4,7 +4,8 @@ Contract:
 - only SUCCESSFUL probes are persisted (failures never pin a verdict);
 - fresh disk entries serve cross-process (in-proc caches cleared);
 - entries expire after _LOCAL_PROBE_DISK_TTL_SECONDS, except positive server_type verdicts:
-  they last SERVER_TYPE_DISK_TTL_SECONDS and, once older than 300 s, are revalidated by one leg;
+  they last SERVER_TYPE_DISK_TTL_SECONDS from the waterfall that found them and, once older
+  than 300 s, are revalidated by one leg (a revalidation does not extend the day);
 - corrupted cache files degrade to a miss;
 - detect_local_server_type and query_ollama_num_ctx both use it.
 """
@@ -192,8 +193,9 @@ class TestServerTypeRevalidation:
 
     A disk hit is revalidated with the one waterfall leg that certified the kind: a swap
     under the same base_url self-heals on next use (1 extra request, not the 5-leg burst);
-    a network blip keeps the verdict; a confirmed match refreshes the entry's freshness. Entries
-    younger than 5 minutes are trusted without a request, so every test backdates its entry."""
+    a network blip keeps the verdict, cached in memory only briefly; a confirmed match is
+    trusted for 5 minutes but does not extend the day. Entries younger than 5 minutes are
+    trusted without a request, so every test backdates its entry."""
 
     URL = "http://127.0.0.1:9100"
 
@@ -230,7 +232,7 @@ class TestServerTypeRevalidation:
         # 1 revalidation leg (/version) + lm-studio + ollama; vllm leg never reached (break on match).
         assert client.get.call_count == 3
 
-    def test_match_is_one_request_and_refreshes_the_verdict(self):
+    def test_match_is_one_request_and_does_not_extend_the_day(self):
         _clear_in_proc()
         MM._local_probe_disk_put("server_type", self.URL, "vllm")
         path = MM._local_probe_disk_cache_path()
@@ -244,9 +246,83 @@ class TestServerTypeRevalidation:
         )
         with patch("httpx.Client", return_value=client):
             assert MM.detect_local_server_type(f"{self.URL}/v1") == "vllm"
-        assert client.get.call_count == 1  # no waterfall
-        refreshed = json.loads(path.read_text(encoding="utf-8"))[f"server_type:{self.URL}"]["ts"]
-        assert refreshed > stale_ts  # confirmed match buys the verdict another day
+            assert client.get.call_count == 1  # no waterfall
+            # A new process within 5 minutes trusts the confirmation without a request.
+            _clear_in_proc()
+            assert MM.detect_local_server_type(f"{self.URL}/v1") == "vllm"
+            assert client.get.call_count == 1
+        verdict_ts = json.loads(path.read_text(encoding="utf-8"))[f"server_type:{self.URL}"]["ts"]
+        assert verdict_ts == stale_ts  # the day still counts from the waterfall
+
+    def test_daily_revalidations_do_not_skip_the_waterfall(self):
+        """Revalidated every few hours, a verdict still expires a day after the waterfall found it,
+        so a gateway whose /version keeps answering cannot pin vllm forever."""
+        _clear_in_proc()
+        MM._local_probe_disk_put("server_type", self.URL, "vllm")
+        _age(f"server_type:{self.URL}", _OLD)
+
+        def get(url):
+            if url.endswith("/version"):
+                return self._resp(200, {"version": "0.1"})
+            if url.endswith("/api/tags"):
+                return self._resp(200, {"models": []})
+            return self._resp(404)
+
+        client = self._client(get)
+        with patch("httpx.Client", return_value=client):
+            assert MM.detect_local_server_type(f"{self.URL}/v1") == "vllm"
+            _clear_in_proc()
+            _age(f"server_type:{self.URL}", SERVER_TYPE_DISK_TTL_SECONDS + 1)
+            # Past the day: the waterfall runs (most specific first) and finds ollama.
+            assert MM.detect_local_server_type(f"{self.URL}/v1") == "ollama"
+        assert MM._local_probe_disk_get("server_type", self.URL) == "ollama"
+
+    def test_unreachable_verdict_is_cached_only_for_the_failure_ttl(self):
+        """A server down during revalidation keeps its verdict, but only for the failure TTL in
+        memory, so a swap behind that restart shows within minutes."""
+        _clear_in_proc()
+        url = "http://127.0.0.1:9105"
+        MM._local_probe_disk_put("server_type", url, "vllm")
+        _age(f"server_type:{url}", _OLD)
+
+        def refused(u):
+            raise httpx.ConnectError("refused")
+
+        with patch("httpx.Client", return_value=self._client(refused)):
+            assert MM.detect_local_server_type(f"{url}/v1") == "vllm"
+        _, stamp = MM._endpoint_probe_path_cache[url]
+        age = time.monotonic() - stamp
+        assert MM._ENDPOINT_PROBE_TTL_SECONDS - MM._ENDPOINT_PROBE_FAILURE_TTL_SECONDS <= age
+        assert age < MM._ENDPOINT_PROBE_TTL_SECONDS
+
+    def test_error_status_on_the_certified_leg_keeps_the_verdict(self):
+        """401, 429 or 5xx is not a different server: the verdict stays and nothing is re-probed."""
+        for status in (401, 429, 503):
+            _clear_in_proc()
+            url = "http://127.0.0.1:9106"
+            MM._local_probe_disk_put("server_type", url, "vllm")
+            _age(f"server_type:{url}", _OLD)
+            client = self._client(lambda u: self._resp(status))
+            with patch("httpx.Client", return_value=client):
+                assert MM.detect_local_server_type(f"{url}/v1") == "vllm"
+            assert client.get.call_count == 1
+            assert MM._local_probe_disk_get("server_type", url, SERVER_TYPE_DISK_TTL_SECONDS) == "vllm"
+
+    def test_json_string_containing_the_key_is_not_the_fingerprint(self):
+        """A 200 with the JSON string "unsupported version" on /version is not vLLM."""
+        _clear_in_proc()
+        url = "http://127.0.0.1:9107"
+        MM._local_probe_disk_put("server_type", url, "vllm")
+        _age(f"server_type:{url}", _OLD)
+
+        def get(u):
+            r = self._resp(200 if u.endswith("/version") else 404)
+            r.json.return_value = "unsupported version"
+            return r
+
+        with patch("httpx.Client", return_value=self._client(get)):
+            assert MM.detect_local_server_type(f"{url}/v1") is None
+        assert MM._local_probe_disk_get("server_type", url, SERVER_TYPE_DISK_TTL_SECONDS) is None
 
     def test_connect_timeout_keeps_the_verdict_and_blackholes_like_the_waterfall(self):
         """A down server during revalidation keeps the verdict on disk, and a connect timeout

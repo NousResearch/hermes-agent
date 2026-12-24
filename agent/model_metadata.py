@@ -751,9 +751,14 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
     if _endpoint_blackholed(server_url):
         return None
     # A day-long disk verdict, revalidated by its one certifying leg; None means run the waterfall.
-    disk_hit = revalidated_disk_server_type(server_url, lmstudio_url, base_url, api_key)
+    disk_hit, confirmed = revalidated_disk_server_type(server_url, lmstudio_url, base_url, api_key)
     if disk_hit is not None:
-        _endpoint_probe_path_cache[server_url] = (disk_hit, time.monotonic())
+        # Unconfirmed (server unreachable): keep it only for the failure TTL, so a swap behind a
+        # restart shows within minutes, not an hour.
+        stamp = time.monotonic()
+        if not confirmed:
+            stamp -= _ENDPOINT_PROBE_TTL_SECONDS - _ENDPOINT_PROBE_FAILURE_TTL_SECONDS
+        _endpoint_probe_path_cache[server_url] = (disk_hit, stamp)
         return disk_hit
     waterfall = server_type_probe_legs(server_url, lmstudio_url)
     result: Optional[str] = None

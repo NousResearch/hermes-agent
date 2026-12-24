@@ -157,3 +157,51 @@ def test_read_error_during_salvage_fails_loudly_and_leaves_the_store_alone(store
     assert not store_file.with_suffix(".json.corrupt").exists(), (
         "a read failure is not corruption and must not write a .corrupt sidecar"
     )
+
+
+def test_salvage_read_retries_a_transient_windows_sharing_hold(store_file, monkeypatch):
+    """The salvage read rides out a transient Windows PermissionError like read_store_text."""
+    from pathlib import Path
+
+    from hermes_cli import auth_store_read
+
+    store_file.write_bytes(store_file.read_bytes() + bytes.fromhex("17 03 03 00 13"))
+    real_read_bytes = Path.read_bytes
+    calls = []
+
+    def flaky(self):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(errno.EACCES, "sharing violation")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", flaky)
+    monkeypatch.setattr(auth_store_read, "os_family", lambda: "win32")
+    monkeypatch.setattr(auth_store_read, "_READ_RETRY_DELAYS_S", (0.0, 0.0))
+
+    result = auth._load_auth_store(store_file)
+
+    assert result["providers"]["nous"]["api_key"] == "secret"
+    assert len(calls) >= 2, "the first PermissionError must be retried, not raised"
+
+
+def test_salvage_read_permission_error_off_windows_propagates_at_once(store_file, monkeypatch):
+    from pathlib import Path
+
+    store_file.write_bytes(store_file.read_bytes() + bytes.fromhex("17 03 03 00 13"))
+    before = store_file.read_bytes()
+    calls = []
+
+    def denied(self):
+        calls.append(1)
+        raise PermissionError(errno.EACCES, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+
+    with pytest.raises(PermissionError):
+        auth._load_auth_store(store_file)
+
+    assert len(calls) == 1, "off Windows a PermissionError must raise at once, without retry"
+    with open(store_file, "rb") as fh:
+        assert fh.read() == before
+    assert not store_file.with_suffix(".json.corrupt").exists()

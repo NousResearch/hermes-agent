@@ -16,7 +16,6 @@ import errno
 import json
 import logging
 import os
-import shutil
 import shlex
 import threading
 import time

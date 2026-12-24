@@ -313,8 +313,10 @@ def test_compaction_in_reasoning_session_keeps_every_request_converse_valid(runs
     # Uncompacted up to the request that fills the window (the summary is still being written), compacted after it.
     assert [SUMMARY_TOKEN in _blob(r) for r in mains] == [i >= WINDOW_FULL_AT for i in range(COMPACTION_FILES + 1)], (
         "a request went out without the summary after the window filled up, or waited for it before")
-    for sent, following in pairwise(histories[:WINDOW_FULL_AT]):
-        assert following[:len(sent)] == sent, "history was dropped before the summary replaced it"
+    for step, (sent, following) in zip(mains, pairwise(histories[:WINDOW_FULL_AT])):
+        assert following[:-1] == [*sent, {"role": "assistant", "content": step["emitted"]}], (
+            "history was dropped before the summary replaced it")
+        assert list(_results(following[-1])) == [use["toolUseId"] for use in _tool_uses(step["emitted"])]
     assert len(histories[WINDOW_FULL_AT]) < len(histories[WINDOW_FULL_AT - 1]), "compaction did not shrink the wire history"
     last = histories[-1]
     # The open tool loop's final assistant turn still leads with the signed reasoning Bedrock issued.

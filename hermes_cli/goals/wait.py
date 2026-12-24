@@ -7,6 +7,7 @@ import time
 from typing import Any, Callable, Optional
 
 from hermes_cli.goals import rotation
+from persistence.core.errors import PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,6 @@ def _expire_if_unchanged(
     meta_key: Callable[[str], str],
     decode: Callable[[str], Any],
     write_goal: Callable[..., bool],
-    save_unconditional: Callable[[str, Any], None],
     snapshot: Callable[[Any], dict[str, Any]],
 ) -> bool:
     """Clear an expired barrier only if the stored row still matches this manager's snapshot.
@@ -65,8 +65,9 @@ def _expire_if_unchanged(
         if mgr._judged is not None:
             mgr.superseded = True
             return False
+        # Keep in-memory expiry local. Reopening the store here could overwrite
+        # a pause or a replacement wait without checking the saved snapshot.
         state.clear_wait()
-        save_unconditional(mgr.session_id, state)
         mgr._persisted = snapshot(state)
         return True
     cleared = decode(state.to_json())
@@ -101,7 +102,6 @@ def check_waiting(
     meta_key: Callable[[str], str],
     decode: Callable[[str], Any],
     write_goal: Callable[..., bool],
-    save_unconditional: Callable[[str, Any], None],
     snapshot: Callable[[Any], dict[str, Any]],
 ) -> bool:
     """Evaluate ``mgr``'s wait barrier and lazily clear it only if SQLite still matches the snapshot.
@@ -125,10 +125,16 @@ def check_waiting(
         )
         if holding is not False:
             return bool(holding)
-        if _expire_if_unchanged(
-            mgr, get_db=get_db, meta_key=meta_key, decode=decode,
-            write_goal=write_goal, save_unconditional=save_unconditional, snapshot=snapshot,
-        ):
+        try:
+            expired = _expire_if_unchanged(
+                mgr, get_db=get_db, meta_key=meta_key, decode=decode,
+                write_goal=write_goal, snapshot=snapshot,
+            )
+        except PersistenceError:
+            # The store could not confirm the clear. Stay parked until the next check.
+            logger.debug("goal %s: cannot confirm wait expiry", mgr.session_id, exc_info=True)
+            return True
+        if expired:
             return False
         mgr.refresh()
         if mgr._judged is not None:

@@ -1665,7 +1665,7 @@ class GoalManager:
             self, resuming=resuming, session_waiting=_session_waiting, pid_alive=_pid_alive,
             active_delegations=count_active_delegations, max_barrier_wait_s=_MAX_BARRIER_WAIT_S,
             get_db=_get_session_db, meta_key=_meta_key, decode=GoalState.from_json,
-            write_goal=_write_goal, save_unconditional=save_goal, snapshot=_identity,
+            write_goal=_write_goal, snapshot=_identity,
         )
 
     def _check_waiting_for_eval(self, state: GoalState) -> Optional[dict[str, Any]]:

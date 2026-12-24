@@ -17,6 +17,7 @@ import pytest
 from hermes_cli.cli_loops_mixin import CLILoopsMixin
 from hermes_cli.goals import manager as goals
 from hermes_cli.goals.manager import GoalManager
+from persistence.core.errors import StoreUnavailable
 
 
 @pytest.fixture
@@ -64,6 +65,38 @@ def test_stale_expired_wait_does_not_clear_replacement_wait(hermes_home, fake_cl
     fresh = GoalManager(sid)
     assert fresh.is_waiting() is True
     assert fresh.state is not None and fresh.state.waiting_reason == "new"
+
+
+def test_expiry_does_not_retry_an_unconditional_save_when_store_returns(hermes_home, fake_clock):
+    sid = "wait-store-recovery"
+    owner = GoalManager(sid)
+    owner.set("test")
+    owner.wait_for_seconds(1, reason="old")
+    reader = GoalManager(sid)
+    owner.pause("user-paused")
+    fake_clock[0] += 2.0
+
+    db = goals._get_session_db()
+    with patch.object(goals, "_get_session_db", side_effect=[None, db]):
+        reader.is_waiting()
+
+    fresh = GoalManager(sid)
+    assert fresh.state is not None and fresh.state.status == "paused"
+    assert fresh.state.paused_reason == "user-paused"
+
+
+def test_expiry_stays_parked_until_the_store_can_confirm_the_wait(hermes_home, fake_clock):
+    mgr = GoalManager("wait-store-error")
+    mgr.set("test")
+    mgr.wait_for_seconds(1, reason="old")
+    fake_clock[0] += 2.0
+
+    with patch.object(goals.rotation, "claimed_write", side_effect=StoreUnavailable("offline")):
+        assert mgr.is_waiting() is True
+        assert mgr.state.waiting_reason == "old"
+
+    assert mgr.is_waiting() is False
+    assert mgr.state.waiting_reason is None
 
 
 def test_stale_expired_wait_does_not_undo_pause(hermes_home, fake_clock):

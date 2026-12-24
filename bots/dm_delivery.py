@@ -32,9 +32,9 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-# Message body cap — generous for real work, small enough that a runaway paste can't
-# turn one DM into a context bomb on the recipient.
-MESSAGE_MAX_CHARS = 16000
+# Message body cap: what one tool result may put into a context (tools.results.DEFAULT_RESULT_SIZE_CHARS,
+# spelled out because this module is stdlib-only at import). A longer message is refused, never cut.
+MESSAGE_MAX_CHARS = 100_000
 # The delivery process's completion notification IS the reply: size it like a message, plus the
 # runner's header and failure prose, instead of the 2000-char tail a build log gets.
 REPLY_COMPLETION_CHARS = MESSAGE_MAX_CHARS + 2000

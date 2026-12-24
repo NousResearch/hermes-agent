@@ -23,19 +23,22 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from urllib.parse import urlsplit
 
+from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
 from pm.environments import site_import_paths
 from tools import browser_harness_lease as harness_lease
 from tools.browser_harness_dirs import (
-    daemon_env, daemon_identity, harness_current_target, harness_owner, harness_pid_file,
+    daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
-from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
+from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
+from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
 from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
@@ -154,6 +157,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
     """Export the CDP endpoint from ``get_session_info(cache_key)``; error string on failure / no CDP."""
     try:
         cdp = str((get_session_info(cache_key) or {}).get("cdp_url") or "")
+    except browser_connect.RealProfileSettingsUnreadable:
+        raise  # not a browser that failed to start: _route_exec stops the call
     except Exception as e:
         return fail_msg(e)
     if not cdp:
@@ -604,6 +609,10 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
     # (the sidecar, which never loads the profile), never the cloud one. Without ``local`` the session
     # layer makes the one real-profile-or-fresh decision and reports it (_resolve_local_cdp).
     if local and not _has_cdp_env(env) and (rp_err or not real_profile):
+        if keeps_sign_ins(_backend_cache_key(task_id, session, sidecar=True)):
+            return (f"{rp_err or 'The chosen browser profile could not be used.'} Nothing was run: the only other local "
+                    "browser keeps its own sign-ins (browser.user_data_dir or the bot's screen), so it is not a fresh one. "
+                    "Tell the user, or call again without local=true.")
         if rp_err:
             from browser.session_real_profile import real_profile_fallback_note
             env[_REAL_PROFILE_FALLBACK_SENTINEL] = real_profile_fallback_note(rp_err)
@@ -693,8 +702,10 @@ _live_generation = functools.partial(_lazy_call, "browser.session_cdp", "live_cd
                                      "live CDP generation lookup failed")  # this profile's publish count
 # Route cache key -> whether its last browser_exec ran on the hybrid local sidecar.
 _exec_route_is_sidecar: dict[str, bool] = {}
-# Route cache key -> the note from its real-profile fallback; that route stays on the fallback browser.
+# Route cache key -> the note from its real-profile fallback; that route stays on the fallback browser until the
+# user chooses another browser or profile than the one that failed (_real_profile_fallback_choice).
 _real_profile_fallback: dict[str, str] = {}
+_real_profile_fallback_choice: dict[str, Any] = {}
 _real_profile_note_delivered: set = set()
 
 
@@ -945,16 +956,34 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
     return True
 
 
+def _saved_real_profile_choice() -> Optional[tuple]:
+    """The chosen browser and profile; None when the settings can't be read, which matches no choice."""
+    try:
+        return browser_connect.real_profile_choice()
+    except browser_connect.RealProfileSettingsUnreadable:
+        return None
+
+
 def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
                 route_key: str) -> tuple[Optional[str], bool]:
     """``_route_backend`` for one browser_exec call; returns ``(error, runs on the local sidecar)``.
     A real-profile fallback is remembered per route: the route keeps its fresh browser and the note
-    waits until a result carries it (``_take_real_profile_note``)."""
-    route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
-                               real_profile=route_key not in _real_profile_fallback)
+    waits until a result carries it (``_take_real_profile_note``). A new browser or profile choice is tried again."""
+    choice = _saved_real_profile_choice()
+    if _real_profile_fallback_choice.get(route_key, choice) != choice:
+        _real_profile_fallback_choice.pop(route_key, None)
+        _real_profile_fallback.pop(route_key, None)
+        _real_profile_note_delivered.discard(route_key)
+    try:
+        route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
+                                   real_profile=route_key not in _real_profile_fallback)
+    except browser_connect.RealProfileSettingsUnreadable as exc:  # changed while this call was being routed
+        route_err = f"The user's browser profile can't be used: {exc} Nothing was run."
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
     if note:
         _real_profile_fallback.setdefault(route_key, note)
+        # One saved meanwhile may be the one that failed: then the next call tries again.
+        _real_profile_fallback_choice.setdefault(route_key, choice if choice == _saved_real_profile_choice() else None)
     return route_err, local_sidecar or bool(env.pop(_LOCAL_FALLBACK_SENTINEL, None))
 
 
@@ -976,6 +1005,22 @@ def _reload_if_republished(env: dict, generation: int) -> None:
     if _live_generation() == generation:
         return
     stop_driven_daemons([daemon_identity(env)])
+
+
+def _replace_superseded_daemon(env: dict) -> None:
+    """Stop this call's daemon when it still drives the real-profile copy of an earlier choice, which another Hermes
+    process keeps running: the harness would refuse every call for the browser now chosen. The check and the stop
+    share the gate calls start through, so of two calls after a switch the later never stops the earlier's daemon."""
+    # A crashed browser leaves its endpoint file behind, and the port may since be this call's own browser's.
+    superseded = (_quiet(superseded_copy_endpoints, set(), "Superseded real-profile lookup failed")
+                  - {urlsplit(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "").netloc})
+    if not superseded or harness_endpoint(env) not in superseded:
+        return
+    daemon = daemon_identity(env)
+    with _daemon_lock(daemon), harness_lease.replace_window(harness_pid_file(env)) as held:
+        if held and harness_endpoint(env) in superseded:
+            logger.info("browser_exec: the chosen browser profile changed; restarting browser helper %s", daemon[-1])
+            _reload_daemons([daemon])
 
 
 def _take_real_profile_note(route_key: str) -> dict:
@@ -1096,6 +1141,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     started = time.time()
 
     def dispatch() -> dict[str, Any]:
+        if bot_desktop_browser and _real_profile_consented():
+            _replace_superseded_daemon(env)
         _attach_vault_supervisor(env, task_id)
         daemon = daemon_identity(env)
         try:
@@ -1118,8 +1165,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
-                    f"browser-use exec timed out after {timeout}s. The daemon may still be working; retry "
-                    f"with a larger timeout_s (max {_MAX_TIMEOUT_S}), or split the work into several calls that "
+                    f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
+                    "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
+                    "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
+                    f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
                     "append to workspace files — anything already written to the workspace is preserved."
                 )}
             except OSError as e:

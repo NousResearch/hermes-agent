@@ -9,9 +9,10 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
-import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
+import { contentHasVisibleText, messageContentText } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
+import { threadMessageIndex } from './thread-message-index'
 import {
   finiteSeconds,
   type TurnWorkFold,
@@ -34,12 +35,35 @@ interface GroupMessage {
 export function responseMessageRole(message: GroupMessage): string {
   const custom = message.metadata?.custom
 
+  // A row its producer declared a notice (hydrated to a system row) is a delivery; a user row only when
+  // hydration flagged it as a process notice stored before that declaration existed.
   const background =
     message.role === 'system'
       ? Boolean(custom?.asyncResult || custom?.asyncResultKind)
-      : message.role === 'user' && PROCESS_NOTIFICATION_RE.test(messageContentText(message.content))
+      : message.role === 'user' && custom?.legacyProcessNotice === true
 
   return background ? 'background' : message.role
+}
+
+/**
+ * Whether the reply `messageId` answers a delivered result rather than a prompt. That turn cannot be
+ * re-run: a resend is stored as the user's own message (`planReload` plans nothing), so its re-run
+ * controls are not offered. A legacy notice stored as a user row is still resent.
+ */
+export function answersDeliveredResult(messages: readonly (GroupMessage & { id: string })[], messageId: string): boolean {
+  for (let index = threadMessageIndex(messages, messageId) - 1; index >= 0; index -= 1) {
+    const message = messages[index]!
+
+    if (message.role === 'user') {
+      return false
+    }
+
+    if (responseMessageRole(message) === 'background') {
+      return true
+    }
+  }
+
+  return false
 }
 
 /** The marker status.ts types a `review.summary` notice with (SystemMessage paints it). */
@@ -336,6 +360,12 @@ export function responseTurnWorkFoldSignature(
     }
 
     stretches.at(-1)!.rows.push(cachedTurnWorkRow(id, message))
+
+    // Only the settled reply carries a receipt. Even a viewer that missed the next
+    // message.start must not fold this answer into the next turn's work.
+    if (Array.isArray(message.metadata?.custom?.turnRowIds)) {
+      stretches.push({ rows: [] })
+    }
   }
 
   // Only turns with rows count: back-to-back deliveries open empty stretches live and stored history

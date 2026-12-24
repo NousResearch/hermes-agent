@@ -71,6 +71,8 @@ export interface ErrorCardCopy {
   bodyNoRetry?: string | ((provider: string, model: string) => string)
 }
 
+export type CronRowAction = 'create' | 'pause' | 'remove' | 'resume' | 'update'
+
 export type ToolTitleKey =
   | 'browser_click'
   | 'browser_fill'
@@ -587,6 +589,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       accessReadWriteBody: (folder: string) => string
       networkTitle: string
       networkTitleNamed: (session: string) => string
+      scheduleTitle: string
+      scheduleTitleNamed: (session: string) => string
+      scheduleEditTitle: string
+      scheduleEditTitleNamed: (session: string) => string
       allowAction: string
       denyAction: string
       inputTitle: string
@@ -1980,16 +1986,35 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         /** Shown instead when that machine's default Chromium has never been launched (no profile yet). */
         unavailableNoProfile: string
         reimportSignins: string
+        /** In place of the re-import action while an import runs (it starts a browser, so it takes seconds). */
+        importingSignins: string
         signinsImportedTitle: string
         signinsImported: (count: number) => string
         signinsRemote: string
         signinsFailed: string
+        picker: {
+          browserLabel: string
+          browserDescription: string
+          profileLabel: string
+          profileDescription: string
+          systemDefault: string
+          systemDefaultNamed: (browser: string) => string
+          lastUsed: string
+          lastUsedNamed: (profile: string) => string
+          notInstalled: string
+          noProfile: string
+          noAccess: string
+          noAccessHelp: (browser: string) => string
+          failedLoad: string
+          browsingAs: (target: string) => string
+        }
         prompt: {
           title: string
           body: string
           bulletSnapshot: string
           bulletLiveProfile: string
           bulletLocal: string
+          bulletTarget: (target: string) => string
           dontShowAgain: string
           notNow: string
           enable: string
@@ -3276,6 +3301,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attach: string
     queued: (count: number) => string
     queuedPaused: (count: number) => string
+    queuedAutomatic: (count: number) => string
+    queueAutomaticNote: string
     attachmentOnly: string
     emptyTurn: string
     hiddenQueued: string
@@ -3680,6 +3707,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     viewDocs: string
     installTo: string
     retryAfterRun: string
+    chooseCloudAgents: string
+    runLocally: string
+    fullDesktopDownload: string
+    remoteAccessOff: string
+    changeCloudAccount: string
     setupChoiceTitle: string
     setupChoiceDesc: string
     setupChoiceDescLocal: string
@@ -4652,6 +4684,19 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         prefixedDone: (prefix: string, action: string) => string
         runningPrefixedTool: (prefix: string, action: string) => string
         runningTool: (action: string) => string
+      }
+      /** The cron tool's row, direct or through the tool_call bridge: one label for both. */
+      cronRow: {
+        savedNotScheduled: string
+        running: string
+        /** A job the user unticked on a batched schedule card: neutral, never a failure. */
+        leftOut: (name: string) => string
+        leftOutUnnamed: string
+        proposed: (name: string) => string
+        proposedUnnamed: string
+        done: Record<CronRowAction, (name: string) => string>
+        /** The same, when the result names no job. */
+        unnamed: Record<CronRowAction, string>
       }
       titles: Record<ToolTitleKey, ToolTitleCopy>
     }

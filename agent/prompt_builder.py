@@ -1704,8 +1704,6 @@ def _truncate_content(
 def _omitted_headings(content: str, start: int, end: int, limit: int = 15) -> list:
     """Markdown headings whose line starts inside ``content[start:end]``, so a truncation marker tells
     the agent what it lost; ``#`` lines inside fenced code blocks are comments, not headings."""
-    import re
-
     headings, offset, fenced = [], 0, False
     for line in content.splitlines(keepends=True):
         stripped = line.strip()

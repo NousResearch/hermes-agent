@@ -194,39 +194,64 @@ async def test_gateway_clarify_document_reply_reaches_waiting_agent_with_file_co
 
 
 @pytest.mark.asyncio
-async def test_gateway_clarify_photo_reply_carries_the_image_path_but_a_choice_pick_stays_bare(tmp_path):
-    """A photo answering an open-ended clarify reaches the agent as a path it can look at; a photo
-    captioned with a choice label on a choice prompt still answers with just that label."""
+@pytest.mark.parametrize("choices, numbered, caption, settled_as", [
+    (None, False, "", "note"),  # open-ended
+    (["staging", "prod"], False, "prod", "prod"),  # native buttons, a pick
+    (["staging", "prod"], True, "2", "prod"),  # numbered text prompt (no buttons), a pick
+    (["staging", "prod"], True, "neither, this one", "note"),  # free text there
+    (["staging", "prod"], False, "", "released"),  # native buttons, not a pick: a normal turn takes the file
+])
+async def test_clarify_photo_reply_reaches_the_agent_without_spoiling_a_pick(
+        tmp_path, choices, numbered, caption, settled_as):
+    """Under multiplexing the photo lands in the asking profile's cache, and the answered card in the
+    chat never shows the path note written for the agent."""
     _clear_clarify_state()
-    from gateway.run import GatewayRunner
+    from contextlib import asynccontextmanager
+
     from approval import clarify_gateway as cm
+    from gateway.run import GatewayRunner
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 
-    png = tmp_path / "img_abc_bug.png"
-    png.write_bytes(b"\x89PNG fake")
-    adapter = _ClarifyBypassAdapter()
+    launch_file = get_hermes_home() / "cache" / "images" / "img_abc_bug.png"
+    launch_file.parent.mkdir(parents=True, exist_ok=True)
+    launch_file.write_bytes(b"\x89PNG fake")
+    routed_file = tmp_path / "ops" / "cache" / "images" / "img_abc_bug.png"
+
+    cards = []
+
+    class _CardAdapter(_ClarifyBypassAdapter):
+        async def retire_clarify_card(self, clarify_id, text):
+            cards.append(text)
+
+    @asynccontextmanager
+    async def ops_scope(_source):
+        token = set_hermes_home_override(tmp_path / "ops")
+        try:
+            yield
+        finally:
+            reset_hermes_home_override(token)
+
+    adapter = _CardAdapter()
     runner = GatewayRunner.__new__(GatewayRunner)
-    runner._startup_restore_in_progress = False
-    runner._scale_to_zero_note_real_inbound = lambda: None
-    runner._is_user_authorized = lambda source: True
-    runner._session_key_for_source = lambda source: "clarify-photo-session"
-    runner._adapter_for_source = lambda source: adapter
-    runner._update_prompt_pending = {}
+    runner._delivery_adapter_for = lambda _source: adapter
+    runner._async_profile_scope_for_source = ops_scope
+    runner._refused_clarify = lambda _event, _clarify_id: None
+    runner._current_session_run_generation = lambda _key: 1
+    event = _event(caption)
+    event.message_type = MessageType.PHOTO
+    event.media_urls, event.media_types = [str(launch_file)], ["image/png"]
+    entry = cm.register("c1", "s1", "Which one?", choices)
+    if numbered:
+        cm.mark_awaiting_text("c1")
 
-    def photo(caption):
-        event = _event(caption)
-        event.message_type = MessageType.PHOTO
-        event.media_urls, event.media_types = [str(png)], ["image/png"]
-        return event
+    result = await runner._hm_clarify_reply(event, event.source, "s1")
 
-    for cid, choices, caption in (("open", None, ""), ("pick", ["staging", "prod"], "prod")):
-        _clear_clarify_state()  # no waiting tool pops the settled entry here
-        cm.register(cid, "clarify-photo-session", "Which one?", choices)
-        with patch("hermes_cli.plugins.invoke_hook", return_value=[]):
-            assert await runner._handle_message(photo(caption)) == ""
-        with cm._lock:
-            entry = cm._entries.get(cid)
-        assert entry is not None and entry.event.is_set()
-        if choices:
-            assert entry.response == "prod"
-        else:
-            assert "[The user sent an image." in entry.response and str(png) in entry.response
+    assert entry.event.is_set() and len(cards) == 1
+    assert str(tmp_path) not in cards[0] and "vision_analyze" not in cards[0]
+    if settled_as == "released":
+        assert result is None and entry.response == cm.CANCELLED
+    elif settled_as == "note":
+        assert result == "" and str(routed_file) in entry.response and routed_file.is_file()
+        assert caption in entry.response and caption in cards[0]
+    else:
+        assert result == "" and entry.response == settled_as

@@ -10,7 +10,7 @@ import json
 import logging
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -212,6 +212,13 @@ def _coerce_text_response_detailed(entry: _ClarifyEntry, response: str) -> tuple
     if entry.awaiting_text:
         return text, None
     return None, "invalid_selection" if selection_shaped else "prose"
+
+
+def is_selection(entry: _ClarifyEntry, response: str) -> bool:
+    """True when a typed reply picks an offered choice or skips, even on a numbered-text prompt that
+    also accepts free text. Such a reply is the whole answer: nothing may be added to its text."""
+    value, _reason = _coerce_text_response_detailed(replace(entry, awaiting_text=False), response)
+    return value == SKIPPED or bool(entry.choices and value is not None)
 
 
 def _coerce_multi_select_text(entry: _ClarifyEntry, text: str) -> Optional[str]:

@@ -371,11 +371,39 @@ def display_metadata_for_event(event: Any) -> dict:
             **({"reply_to": display["reply_to"]} if display.get("reply_to") else {})}
 
 
+# ``origin`` in a user row's ``display_metadata``: what the transport knew the person's input to be.
+# Only spoken input is stamped here, and only where the transport said so at ingest — a typed row is
+# stamped nothing.
+ORIGIN_KEY = "origin"
+VOICE_ORIGIN = "voice"
+
+
+def origin_metadata_for_event(event: Any) -> dict:
+    """``{"origin": "voice"}`` for an inbound turn whose input was speech, else ``{}``.
+
+    The event's ``message_type`` is the one witness the gateway has at ingest: Discord voice-mode
+    speech is built as ``MessageType.VOICE`` with the transcript as its text (gateway/run_voice.py:
+    519-522), and a voice note keeps ``MessageType.VOICE`` while ``_enrich_inbound_voice``
+    (gateway/run_inbound.py:1829 -> gateway/run_inbound_transcription.py:211) only rewrites its
+    *text* into transcripts plus notes — the stored text loses the marker, the event never does,
+    which is why a reader-side content prefix is a guess where this is a fact. A typed message is
+    ``MessageType.TEXT``; ``MessageType.AUDIO`` is an audio file someone attached, not a voice note,
+    so neither is stamped.
+    """
+    from gateway.platforms.event import MessageType
+    message_type = getattr(event, "message_type", None)
+    if str(getattr(message_type, "value", message_type) or "").lower() == MessageType.VOICE.value:
+        return {ORIGIN_KEY: VOICE_ORIGIN}
+    return {}
+
+
 def persisted_user_metadata_for_event(event: Any) -> dict:
     """The user row's display metadata: ``display_metadata_for_event`` plus the canonical admission's
-    ``submission_id``, which lets a client match a send whose ack it never received to its stored row."""
+    ``submission_id``, which lets a client match a send whose ack it never received to its stored row,
+    plus the ``origin`` the transport knew the input by (``origin_metadata_for_event``)."""
     from gateway.session_display import admission_submission
-    return {**display_metadata_for_event(event), **admission_submission(event)}
+    return {**display_metadata_for_event(event), **admission_submission(event),
+            **origin_metadata_for_event(event)}
 
 
 def is_machinery_display_kind(display_kind: Any) -> bool:

@@ -7,7 +7,8 @@ import {
   listCompletedAppImageBuilds,
   payloadCopyKey,
   type PayloadCopyPlan,
-  preparePayloadCopy
+  preparePayloadCopy,
+  releasePayloadCopy
 } from './appimage-payload'
 import { type PayloadStageHost, stageDownloadedPayload } from './appimage-payload-stage'
 
@@ -140,6 +141,11 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
     expect(await listCompletedAppImageBuilds(store)).toEqual([
       expect.objectContaining({ key, staged: false, appImagePath: active })
     ])
+
+    // `active` does not exist, as after the user moves their AppImage. The copy is still theirs.
+    releasePayloadCopy(path.join(store, key))
+    await stageDownloadedPayload(download('0.26.0'), host)
+    expect(fs.existsSync(path.join(store, key))).toBe(true)
   })
 
   it('replaces an update that was never installed, and keeps every copy that was used', async () => {
@@ -171,6 +177,21 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
     expect(builds()).toEqual([])
   })
 
+  it('keeps a copy the CLI links point into', async () => {
+    const { download, host, store } = installed()
+    const first = download('0.25.0')
+    await stageDownloadedPayload(first, host)
+    const command = path.join(store, keyFor('0.25.0'), 'agent-payload', 'bin', 'hermes')
+    const link = path.join(host.home!, '.local', 'bin', 'hermes')
+    fs.mkdirSync(path.dirname(link), { recursive: true })
+    fs.symlinkSync(command, link)
+    fs.rmSync(first)
+
+    await stageDownloadedPayload(download('0.26.0'), host)
+
+    expect(fs.realpathSync(link)).toBe(command)
+  })
+
   it('keeps a copy whose upgrade was started but cut short', async () => {
     const { download, host, store, builds, usedCopy } = installed()
     usedCopy('unfinished', 0)
@@ -180,6 +201,7 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
         key: 'unfinished',
         appImagePath: '/apps/removed.AppImage',
         staged: true,
+        prestaged: true,
         stagedUpgrade: { previousBuildKey: 'older', previousPayloadDir: null }
       })
     )

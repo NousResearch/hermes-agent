@@ -343,14 +343,11 @@ async function updateCompletedBuildMarker(
       }
     }
   } else if (updates.staged === false) {
-    if ('staged' in parsed) {
-      delete next.staged
-      changed = true
-    }
-
-    if ('stagedUpgrade' in parsed) {
-      delete next.stagedUpgrade
-      changed = true
+    for (const field of ['staged', 'prestaged', 'stagedUpgrade']) {
+      if (field in parsed) {
+        delete next[field]
+        changed = true
+      }
     }
   }
 
@@ -397,28 +394,25 @@ function parseStagedUpgradeMeta(raw: unknown): StagedUpgradeMeta | null {
 
 export async function readStagedBuildMeta(
   buildDir: string
-): Promise<{ staged: boolean; stagedUpgrade: StagedUpgradeMeta | null }> {
+): Promise<{ staged: boolean; prestaged: boolean; stagedUpgrade: StagedUpgradeMeta | null }> {
   try {
     const raw = await fs.promises.readFile(path.join(buildDir, MARKER), 'utf8')
     const data = JSON.parse(raw) as unknown
 
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
-      return { staged: false, stagedUpgrade: null }
+      return { staged: false, prestaged: false, stagedUpgrade: null }
     }
 
     const record = data as Record<string, unknown>
 
     return {
       staged: record.staged === true,
+      prestaged: record.prestaged === true,
       stagedUpgrade: parseStagedUpgradeMeta(record.stagedUpgrade)
     }
   } catch {
-    return { staged: false, stagedUpgrade: null }
+    return { staged: false, prestaged: false, stagedUpgrade: null }
   }
-}
-
-export async function isCompletedBuildStaged(buildDir: string): Promise<boolean> {
-  return (await readStagedBuildMeta(buildDir)).staged
 }
 
 /** The AppImage a staged copy was unpacked from, which leaves the updater's cache once a newer one replaces it. */
@@ -536,8 +530,8 @@ async function expendableBuilds(host: CleanupHost, keepPrevious: boolean): Promi
     }
 
     // The launch guard records an upgrade on the copies it takes over, and they can be in use from then on.
-    const { staged, stagedUpgrade } = await readStagedBuildMeta(dir)
-    const unused: boolean = staged && !stagedUpgrade
+    const { prestaged, stagedUpgrade } = await readStagedBuildMeta(dir)
+    const unused: boolean = prestaged && !stagedUpgrade
     const waiting: boolean = unused && (keepPrevious || Boolean(host.background)) && (await awaitsItsUpdate(dir))
 
     if (waiting || (host.background && !unused)) {
@@ -655,10 +649,7 @@ export async function collectStalePayloadCopies(host: CleanupHost, keepPrevious:
  * Remove ONE specific superseded payload build directory (never touching unrelated channel builds)
  * only after confirming no live process and no user/system systemd gateway unit uses it.
  */
-export async function removeSupersededPayloadCopy(
-  host: CleanupHost,
-  supersededKey: string
-): Promise<boolean> {
+export async function removeSupersededPayloadCopy(host: CleanupHost, supersededKey: string): Promise<boolean> {
   if (!supersededKey || supersededKey === host.plan.key || supersededKey.includes('/') || supersededKey.includes('..')) {
     return false
   }
@@ -730,7 +721,8 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
     ...(host.plan.version ? { version: host.plan.version } : {}),
     ...(host.plan.appimage ? { appImagePath: host.plan.appimage } : {}),
     ...(host.plan.channel ? { channel: host.plan.channel } : {}),
-    ...(host.staged ? { staged: true } : {})
+    ...(host.staged ? { staged: true } : {}),
+    ...(host.background ? { prestaged: true } : {})
   }
 
   await fs.promises.writeFile(path.join(partial, MARKER), `${JSON.stringify(markerPayload, null, 2)}\n`)
@@ -761,12 +753,14 @@ export async function preparePayloadCopy(host: PayloadCopyHost): Promise<string 
   const build: string = path.join(root, key)
 
   if (await holdPayloadCopy(build, key)) {
-    if (await isCompletedBuildStaged(build)) {
+    const { staged, prestaged, stagedUpgrade } = await readStagedBuildMeta(build)
+
+    if (staged) {
       // Preserve staged=true during ordinary reuse so an interrupted upgrade (e.g. primary
       // upgrade-stop-failed continuing boot) still retries on the next launch until explicitly
-      // activated. Only Stable has the launch guard that activates one. The AppImage a copy was
-      // unpacked from ahead of time has moved out of the updater's cache by now.
-      const activate: boolean = !host.staged && (host.plan.channel ?? 'stable') !== 'stable'
+      // activated. An update unpacked ahead of time has no upgrade to retry: Canary has no launch
+      // guard, and Stable gets here after Keep running here. Its AppImage has left the updater's cache.
+      const activate: boolean = !host.staged && prestaged && !stagedUpgrade
       await updateCompletedBuildMarker(build, {
         appImagePath: host.plan.appimage,
         ...(activate ? { staged: false } : {})

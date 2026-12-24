@@ -305,6 +305,34 @@ fill_ref(ref('Pick'), 'x'); print('picked', js("s.value"))
 """)["output"]
         assert "picked x" in out, out
 
+    def test_an_option_goes_by_the_label_the_page_shows(self, page):
+        out = page("""
+js("document.body.innerHTML = `<select id=s aria-label=Plan><option>Choose</option>"
+   "<option label=Free value=free>Basic</option><option label=Basic value=basic>Standard</option></select>`")
+print(page_list())
+fill_ref(ref('Plan'), 'Basic'); print('picked', js('s.value'))
+""")["output"]
+        assert "Choose | Free | Basic" in out and "picked basic" in out, out
+
+    @pytest.mark.parametrize("event", ["onclick", "onmousedown"])
+    def test_a_click_that_closes_its_tab_is_reported_as_done(self, page, event):
+        out = page("""
+js("document.body.innerHTML = `<button onclick=\\"window.open('second.html','w','width=400,height=300')\\">Open</button>`")
+switch_tab(re.search(r'new tab (\\w+)', click_ref(ref('Open')))[1]); wait_for_load()
+js("document.body.innerHTML = `<button EVENT=\\"opener.document.title='Done'; window.close()\\">Finish</button>`")
+print(click_ref(ref('Finish')))
+print([tab['title'] for tab in list_tabs()])
+""".replace("EVENT", event))
+        assert out["success"] and "'Done'" in out["output"] and "clicked" in out["output"], out
+        assert "this tab closed" in out["output"], out
+
+    def test_a_page_element_named_like_the_helper_does_not_stop_it(self, page):
+        out = page("""
+goto_url("data:text/html,<h2 id=H>Letter H</h2><button>Go</button>"); wait_for_load()
+print(page_list())
+""")
+        assert out["success"] and "# Letter H" in out["output"] and '"Go"' in out["output"], out
+
     def test_text_in_a_clickable_or_focusable_wrapper_is_listed(self, page):
         out = page("""
 js("document.body.innerHTML = `<div tabindex=0><p>Total: $42</p><button>Buy</button></div><div onclick=''><p>Tax: $3</p><button>Pay</button></div>`")

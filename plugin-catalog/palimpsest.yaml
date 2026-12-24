@@ -1,0 +1,27 @@
+name: palimpsest
+repo: https://github.com/starhound/palimpsest-memory
+sha: "22b96b6975d15e07159399c02ef1faff728a1b60"
+subdir: integrations/hermes/plugin
+version: "0.20.1"
+description: "Durable memory for a Palimpsest authority you host: vector, lexical, BSC and entity recall with per-revision retention, provenance and conflict review. Talks only to a loopback MCP endpoint configured through Hermes' secret scope; no hosted service, no telemetry, no credential files outside the profile home. Disclosure — sends memory searches and, when the authority's explicit capture consent is active, facts from turns that start with \"remember that\" to the Palimpsest authority you run on a loopback address; owning Hermes' built-in memory store needs an optional core patch from the plugin repo that the catalog install does not apply."
+maintainer: starhound
+tier: community
+category: memory
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/starhound/palimpsest-memory/tree/22b96b6975d15e07159399c02ef1faff728a1b60/integrations/hermes
+image: "https://raw.githubusercontent.com/starhound/palimpsest-memory/22b96b6975d15e07159399c02ef1faff728a1b60/docs/site/assets/hermes-catalog.png"
+capabilities:
+  provides_tools:
+    - memory_health
+    - memory_inspect
+    - memory_search_hybrid
+    - palimpsest_recall
+    - palimpsest_cognition_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - PALIMPSEST_AUTHORITY_ENDPOINT
+    - PALIMPSEST_AUTHORITY_NAMESPACE
+    - PALIMPSEST_AUTHORITY_WORKSPACE
+    - PALIMPSEST_READ_TOKEN
+    - PALIMPSEST_WRITE_TOKEN

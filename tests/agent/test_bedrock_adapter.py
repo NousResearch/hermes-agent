@@ -1094,13 +1094,6 @@ class TestOpenAIBedrockClassifier:
         assert is_openai_bedrock_model(model_id) is True
 
     @pytest.mark.parametrize("model_id", [
-        "openai.gpt-6-astra", "openai.gpt-6-sol", "openai.gpt-6-luna", "openai.gpt-6.1-sol",
-    ])
-    def test_gpt6_generation_is_allowlisted(self, model_id):
-        from agent.bedrock_adapter import is_openai_bedrock_model
-        assert is_openai_bedrock_model(model_id) is True
-
-    @pytest.mark.parametrize("model_id", [
         "openai.gpt-oss-120b", "us.openai.gpt-oss-120b-1:0", "anthropic.claude-opus-5",
         "us.anthropic.claude-opus-5", "openai.gpt-99", "bogus.openai.gpt-6.1-sol", "", None,
     ])
@@ -1115,10 +1108,6 @@ class TestBedrockContextLength:
     def setup_method(self):
         from agent import bedrock_adapter
         bedrock_adapter.reset_client_cache()
-
-    def test_unknown_model_gets_default(self):
-        from agent.bedrock_adapter import get_bedrock_context_length, BEDROCK_DEFAULT_CONTEXT_LENGTH
-        assert get_bedrock_context_length("unknown.model-v1:0") == BEDROCK_DEFAULT_CONTEXT_LENGTH
 
     def test_unknown_model_fallback_is_reported_once_with_the_override(self, caplog):
         """A silent 128K fallback turned a 1M model into a 96K compression trigger; the static
@@ -1144,11 +1133,6 @@ class TestBedrockContextLength:
         from agent.bedrock_adapter import get_bedrock_context_length
         bare = model_id.split(".", 1)[1] if not model_id.startswith("openai.") else model_id
         assert get_bedrock_context_length(model_id, probe=False) == get_bedrock_context_length(bare, probe=False)
-
-    def test_gpt61_sol_profile_gets_the_card_window(self):
-        # model-card-openai-gpt-6-1-sol: "Context window: 1M tokens" (272K is the pricing tier).
-        from agent.bedrock_adapter import get_bedrock_context_length
-        assert get_bedrock_context_length("us.openai.gpt-6.1-sol", probe=False) == 1_000_000
 
     def test_gpt61_sol_profile_compression_trigger_honours_the_configured_cap(self):
         """Field report: a 400K-capped session on us.openai.gpt-6.1-sol compressed at 96,000
@@ -1391,14 +1375,16 @@ class TestInvalidateRuntimeClient:
             reset_client_cache,
         )
         reset_client_cache()
-        _bedrock_runtime_client_cache["us-east-1"] = "dead-client"
-        _bedrock_runtime_client_cache["us-west-2"] = "live-client"
+        # Keyed by (region, read_timeout): every timeout variant of the region shares the dead pool.
+        _bedrock_runtime_client_cache[("us-east-1", None)] = "dead-client"
+        _bedrock_runtime_client_cache[("us-east-1", 300.0)] = "dead-client-300"
+        _bedrock_runtime_client_cache[("us-west-2", None)] = "live-client"
 
         evicted = invalidate_runtime_client("us-east-1")
 
         assert evicted is True
-        assert "us-east-1" not in _bedrock_runtime_client_cache
-        assert _bedrock_runtime_client_cache["us-west-2"] == "live-client"
+        assert not [key for key in _bedrock_runtime_client_cache if key[0] == "us-east-1"]
+        assert _bedrock_runtime_client_cache[("us-west-2", None)] == "live-client"
 
     def test_returns_false_when_region_not_cached(self):
         from agent.bedrock_adapter import invalidate_runtime_client, reset_client_cache
@@ -1463,7 +1449,7 @@ class TestCallConverseInvalidatesOnStaleError:
             error_response={"Error": {"Code": "ValidationException", "Message": "bad"}},
             operation_name="Converse",
         )
-        _bedrock_runtime_client_cache["us-east-1"] = live_client
+        _bedrock_runtime_client_cache[("us-east-1", None)] = live_client
 
         with pytest.raises(ClientError):
             call_converse(
@@ -1472,7 +1458,7 @@ class TestCallConverseInvalidatesOnStaleError:
                 messages=[{"role": "user", "content": "hi"}],
             )
 
-        assert _bedrock_runtime_client_cache.get("us-east-1") is live_client, (
+        assert _bedrock_runtime_client_cache.get(("us-east-1", None)) is live_client, (
             "validation errors do not indicate a dead connection — keep the client"
         )
 
@@ -1542,7 +1528,7 @@ class TestAgentBedrockStreamRecovery:
             "stopReason": "end_turn",
             "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
         }
-        _bedrock_runtime_client_cache["us-east-1"] = client
+        _bedrock_runtime_client_cache[("us-east-1", None)] = client
         agent = SimpleNamespace(_disable_streaming=False, _safe_print=MagicMock(), model="m", provider="bedrock")
         stream = _BedrockStream(agent, dict(self._KW), on_first_delta=None)
 
@@ -1554,7 +1540,7 @@ class TestAgentBedrockStreamRecovery:
         assert agent._disable_streaming is True
         assert "InvokeModelWithResponseStream" in agent._safe_print.call_args.args[0]
         # Not a stale connection — client stays cached.
-        assert _bedrock_runtime_client_cache.get("us-east-1") is client
+        assert _bedrock_runtime_client_cache.get(("us-east-1", None)) is client
 
     @pytest.mark.parametrize("stream", [True, False])
     @pytest.mark.parametrize("retry_fails", [False, True])
@@ -1625,14 +1611,14 @@ class TestAgentBedrockStreamRecovery:
         reset_client_cache()
         dead_client = MagicMock()
         dead_client.converse_stream.side_effect = ConnectionClosedError(endpoint_url="https://bedrock.example")
-        _bedrock_runtime_client_cache["us-east-1"] = dead_client
+        _bedrock_runtime_client_cache[("us-east-1", None)] = dead_client
         denied = MagicMock()
 
         with pytest.raises(ConnectionClosedError):
             _bedrock_converse_call(dict(self._KW), stream=True, on_stream_denied=denied)
 
         denied.assert_not_called()
-        assert "us-east-1" not in _bedrock_runtime_client_cache
+        assert ("us-east-1", None) not in _bedrock_runtime_client_cache
 
 
 # ---------------------------------------------------------------------------

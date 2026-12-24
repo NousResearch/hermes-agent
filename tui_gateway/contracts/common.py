@@ -25,6 +25,49 @@ class PlanGauge(Result):
     resets_at_ms: int | None = None
 
 
+class PromptCacheMissReport(Result):
+    """``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free.
+    ``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` |
+    ``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed."""
+
+    at: float
+    kind: str
+    cause: str
+    confidence: str
+    read_tokens: int
+    write_tokens: int | None = None  # None: the reply named no write counter
+    prompt_tokens: int
+    diverged_at: str
+
+
+class PromptCacheMissChildren(Result):
+    """``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat."""
+
+    expected: int
+    surprises: int
+    written_tokens: int
+    last: PromptCacheMissReport | None = None
+
+
+class PromptCacheMiss(Result):
+    """``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger.
+    ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is
+    ``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported
+    writing on unexpected misses (``writes_unknown`` of them named no write counter), ``recached_tokens``
+    Hermes' estimate of what they did not read."""
+
+    scope: str
+    observed: str
+    requests: int
+    expected: int
+    surprises: int
+    recached_tokens: int
+    written_tokens: int = 0
+    writes_unknown: int = 0
+    last: PromptCacheMissReport | None = None
+    children: PromptCacheMissChildren | None = None
+
+
 class Usage(OpenModel):
     """``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``."""
 
@@ -52,6 +95,10 @@ class Usage(OpenModel):
     cost_usd: float | None = None
     cost_status: str | None = None
     plan_gauge: PlanGauge | None = None
+    # When the prompt cache goes cold, epoch seconds (a past value, 0 included: cold now); absent = unknown.
+    cache_warm_until: float | None = None
+    # Why the latest prompt-cache miss happened; absent until a reply was observed.
+    cache_miss: PromptCacheMiss | None = None
 
 
 class ProjectRef(Result):
@@ -128,6 +175,7 @@ class StoredSessionRow(OpenModel):
     cwd: str | None = None
     git_branch: str | None = None
     git_repo_root: str | None = None
+    project_id: str | None = None
     parent_session_id: str | None = None
     pinned: bool | None = None
     unread: bool | None = None
@@ -187,7 +235,7 @@ class TranscriptMessage(OpenModel):
 
 
 class SubagentStatus(WireEnum):
-    """Lifecycle of one delegated child (``tools/delegate_tool_child_run.py``); ``failed`` /
+    """Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` /
     ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal."""
 
     queued = "queued"
@@ -205,8 +253,48 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 })
 
 
+class ApprovalJob(Result):
+    """One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names."""
+
+    index: int
+    name: str = ""
+    summary: str = ""
+
+
+class ApprovalBoundaryMounts(OpenModel):
+    """What the command's backend can see on disk: ``host``/``device`` (everything there), ``listed``
+    (``paths``: container-side targets only) or ``unknown``."""
+    scope: Literal["host", "device", "listed", "unknown"]
+    source: Literal["verified", "configured", "unknown"]
+    paths: list[str] | None = None
+    host_access: bool | None = None
+
+
+class ApprovalBoundaryNetwork(OpenModel):
+    policy: Literal["unrestricted", "on", "off", "unknown"]
+    source: Literal["verified", "configured", "unknown"]
+
+
+class ApprovalBoundary(OpenModel):
+    """``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it."""
+    host: Literal["tool_host", "device"]
+    availability: Literal["verified", "configured", "unavailable", "unknown"]
+    mounts: ApprovalBoundaryMounts
+    network: ApprovalBoundaryNetwork
+
+
+class RuleProposal(Params):
+    """The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):
+    this profile's ``command_allowlist`` entries for these detector keys. Present only when saving
+    one is safe, so a client offers "save a rule for next time" on an expired card only then."""
+
+    kind: Literal["command_patterns"]
+    scope: Literal["profile"]
+    pattern_keys: list[str]
+
+
 class PendingApproval(OpenModel):
-    """One unresolved ``tools/approval.py`` gateway queue entry as ``server._approval_request_payload``
+    """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
 
     request_id: str | None = None
@@ -219,16 +307,32 @@ class PendingApproval(OpenModel):
     smart_denied: bool | None = None
     choices: list[str] | None = None
     tool_name: str | None = None
+    kind: str | None = None  # ApprovalKind value; absent = command
+    jobs: list[ApprovalJob] | None = None  # a batched schedule card's jobs
+    runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
+    boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
+    why: str | None = None
+    rule_proposal: RuleProposal | None = None
 
 
 class MessageReaction(OpenModel):
-    """One persisted reaction row (``hermes_state_messages.set_message_reaction``); ``seen`` is
+    """One persisted reaction row (``MessageRepository.set_reaction``); ``seen`` is
     stamped once announced."""
 
     emoji: str
     author: str
     at: float | None = None
     seen: bool | None = None
+
+
+class VoiceAside(Params):
+    """Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` /
+    ``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live
+    voice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice
+    Chat, where Hermes still owes the spoken answer."""
+
+    spoken: bool
+    mode: Literal["live", "chained"] | None = None
 
 
 class SessionParams(Params):
@@ -254,6 +358,18 @@ class AccountOwner(Params):
 
 
 ConnectorOwner = Annotated[SessionOwner | AccountOwner, Field(discriminator="type")]
+
+
+class CanonicalClientIdentity(Params):
+    """A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64
+    printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and
+    ``mobile`` are known; another is kept off the label, not refused). Attribution only: on
+    ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello
+    (``client.capabilities`` ``client``)."""
+
+    name: str
+    version: str | None = None
+    kind: str | None = None
 
 
 class OkResult(Result):
@@ -291,8 +407,8 @@ class PlanUsage(Result):
     kind: str
     plan: str | None = None
     gauges: list[PlanUsageGauge] = Field(default_factory=list)
-    # Ids the gateway labels ``top_tier`` (Large).
-    top_tier_model_ids: list[str] = Field(default_factory=list)
+    # Ids billed to a subscription the account holds: in ``usage_free_models`` (never dimmed), no "Free" chip.
+    subscription_model_ids: list[str] = Field(default_factory=list)
     featured_model_ids: list[str] = Field(default_factory=list)
     paused_reason: str | None = None
     # Past a full allowance, top-up credits pay (pay as you go): Keep going on credits on + a balance.
@@ -306,3 +422,11 @@ __all__ = [
     "ProfileParams", "ProjectRef", "SessionLiveInfo", "SessionOwner", "SessionParams", "StatusResult", "StoredSessionRow",
     "SubagentStatus", "ToolLabel", "ToolLabelKind", "TranscriptMessage", "Usage",
 ]
+
+
+class UndoRollbackHint(Result):
+    """``/undo``'s line naming the files the undone turns changed and pointing at ``/rollback``: ``files`` are
+    the changed paths, ``text`` is the rendered line in the backend's language."""
+
+    files: list[str] = Field(default_factory=list)
+    text: str

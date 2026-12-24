@@ -14,8 +14,8 @@ import time
 import pytest
 
 from agent.interrupt_control import InterruptControlMixin
-from tools import interrupt as interrupt_mod
-from tools.process_registry import process_registry
+from tools import context as interrupt_mod
+from terminal_backends.process_registry import process_registry
 from tools.terminal_tool import terminal_tool
 
 pytestmark = pytest.mark.platforms("linux")
@@ -70,7 +70,7 @@ def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_pat
         # The process is alive and tracked: poll/wait/kill and the completion notification work.
         assert os.path.exists(f"/proc/{r['pid']}")
         assert process_registry.poll(r["session_id"])["status"] == "running"
-        assert not interrupt_mod.is_thread_yield_requested(t.ident)
+        assert not interrupt_mod.consume_yield(t.ident)
         descendants = psutil.Process(r["pid"]).children(recursive=True)
         assert descendants, "the yielded shell should still own its sleep child"
     finally:
@@ -85,7 +85,7 @@ def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_pat
 def test_yield_request_without_steer_leaves_foreground_wait_alone():
     """No yield handler (internal env.execute consumers) -> the request is ignored and the
     command runs to completion; an unrelated stale yield bit must not leak into it either."""
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     env = LocalEnvironment()
     try:

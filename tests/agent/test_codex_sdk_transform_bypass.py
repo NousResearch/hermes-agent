@@ -14,9 +14,6 @@ import types
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 from agent.sdk_transform_bypass import (
     _is_plain_json_data,

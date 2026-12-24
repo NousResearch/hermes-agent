@@ -24,14 +24,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
-from agent.shell_hooks import (
-    _TOOL_EVENTS as _TOOL_SCOPED_EVENTS,
-    _ToolMatcherMixin,
-    _forget_home_registrations,
-    _home_key,
-    _payload_fields,
-    _utc_now_iso,
-)
+from agent.deadline import poll_until
+from agent.shell_hooks.registry import _forget_home_registrations, _home_key
+from agent.shell_hooks.spec import _TOOL_EVENTS as _TOOL_SCOPED_EVENTS, _ToolMatcherMixin
+from agent.shell_hooks.wire import _payload_fields, _utc_now_iso
 
 logger = logging.getLogger(__name__)
 
@@ -123,14 +119,11 @@ def iter_configured_targets(cfg: Optional[dict[str, Any]]) -> list[WebhookTarget
 
 def flush(timeout: float = 5.0) -> bool:
     """Block until all queued deliveries are done (or *timeout* elapses); True if drained."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
+    def _drained() -> bool:
         with _delivery_queue.all_tasks_done:
-            if _delivery_queue.unfinished_tasks == 0:
-                return True
-        time.sleep(0.02)
-    with _delivery_queue.all_tasks_done:
-        return _delivery_queue.unfinished_tasks == 0
+            return _delivery_queue.unfinished_tasks == 0
+
+    return poll_until(_drained, timeout, 0.02)
 
 
 def re_register_config_hooks() -> None:
@@ -301,6 +294,7 @@ def _worker_loop() -> None:
             logger.warning("outbound webhook delivery crashed (target=%s)", label, exc_info=True)
         finally:
             _delivery_queue.task_done()
+        del delivery  # a worker waiting for the next delivery must not pin the last payload
 
 
 class _NoRedirectHandler(urlrequest.HTTPRedirectHandler):

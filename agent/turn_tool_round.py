@@ -13,9 +13,9 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import coalesce_tool_call_id, normalize_provider_tool_call_ids
+from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
-from agent.turn_tool_validation import validate_tool_calls
+from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -89,22 +89,26 @@ def run_tool_round(
 
     # Normalize only this unpersisted turn. Each local bridge entry must pass
     # through the same scope, approvals, state and scheduling as a singleton.
-    from agent.tool_call_batches import expand_local_tool_batches
-    assistant_message.tool_calls = expand_local_tool_batches(
-        assistant_message.tool_calls, provider_data=getattr(assistant_message, "provider_data", None))
+    from agent.tool_call_batches import expand_local_tool_batches, prune_native_tool_blocks
+    provider_data = getattr(assistant_message, "provider_data", None)
+    assistant_message.tool_calls = expand_local_tool_batches(assistant_message.tool_calls, provider_data=provider_data)
 
-    # Post-call guardrails.
-    assistant_message.tool_calls = agent._deduplicate_tool_calls(
-        agent._cap_delegate_task_calls(assistant_message.tool_calls)
-    )
+    # Post-call guardrails. A dropped call gets no result, so it must leave the native
+    # replay sidecars too (before the final id repair, while their ids still match).
+    emitted = assistant_message.tool_calls
+    assistant_message.tool_calls = agent._deduplicate_tool_calls(agent._cap_delegate_task_calls(emitted))
+    if provider_data and len(assistant_message.tool_calls) < len(emitted):
+        prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
     # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
     # before it is staged (idempotent for already-normalized ids).
-    normalize_provider_tool_call_ids(assistant_message.tool_calls)
+    repair_turn_tool_ids(agent, assistant_message, messages)
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
     # matching result) while only valid ones dispatch.
+    from agent.transports.video_read import VIDEO_READ_TOOL
+    _valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}  # same set turn_tool_validation accepted
     _invalid_batch_calls = [
-        tc for tc in assistant_message.tool_calls if tc.function.name not in agent.valid_tool_names
+        tc for tc in assistant_message.tool_calls if tc.function.name not in _valid_names
     ] if _tvv.mixed_invalid_batch else []
 
     assistant_msg, duplicate_previous_interim = stage_tool_call_message(
@@ -124,7 +128,7 @@ def run_tool_round(
                 ),
             })
         assistant_message.tool_calls = [
-            tc for tc in assistant_message.tool_calls if tc.function.name in agent.valid_tool_names
+            tc for tc in assistant_message.tool_calls if tc.function.name in _valid_names
         ]
 
     # Persist the tool-call turn before any tool side effects so resume sees the executed
@@ -133,7 +137,7 @@ def run_tool_round(
         _tool_turn_persisted = agent._flush_messages_to_session_db(messages, conversation_history)
     except Exception as exc:
         _tool_turn_persisted = False
-        from hermes_state import classify_persistence_error
+        from storage_errors import classify_persistence_error
         agent._last_persistence_error_cause = classify_persistence_error(exc)
         logger.warning(
             "Incremental tool-call persistence failed before execution "
@@ -147,6 +151,9 @@ def run_tool_round(
         # state; break rather than retry. No recorded cause means genuinely unknown.
         if getattr(agent, "_last_persistence_error_cause", None) is None:
             agent._last_persistence_error_cause = "unknown"
+        # An earlier round may already have acted: the explainer must not recommend a blind retry.
+        from agent.turn_tool_tally import note_unsaved_round
+        note_unsaved_round(agent)
         _turn_exit_reason = "session_persistence_failed"
         final_response = ""
         failed = True
@@ -163,21 +170,27 @@ def run_tool_round(
         with suppress(Exception):
             agent.stream_delta_callback(None)
 
-    # Opt-in (compression.prepare_ahead): when this response put the session near the trigger,
+    # compression.prepare_ahead (default on): when this response put the session near the trigger,
     # write the next compaction summary while the tools run. No-op otherwise; never raises.
     from agent.prepared_compaction import maybe_prepare
     maybe_prepare(agent, messages, origin="tool-batch")
 
-    agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    from agent.tool_attempts import record_tool_attempts
+    with record_tool_attempts(agent, assistant_msg):
+        agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)
 
     if getattr(agent, "_incremental_persistence_failed", False):
-        # Tool result could not be made canonical: never send the in-memory result to
-        # the model or project later events from this turn.
+        # Tool result (or its dispatch record) could not be made canonical: never send the in-memory
+        # result to the model or project later events from this turn. Explain here: an empty reply over
+        # the tool-row tail would be relabelled pending_tool_result, whose copy invites a resend.
+        from agent.turn_finalizer import render_exit_explanation
+        from agent.turn_tool_tally import note_unsaved_round
+        note_unsaved_round(agent)
         _turn_exit_reason = "session_persistence_failed"
-        final_response = ""
+        final_response = render_exit_explanation(agent, _turn_exit_reason)
         failed = True
         return _verdict("break")
 
@@ -292,13 +305,13 @@ def stage_tool_call_message(
                 agent._vprint(f"  ┊ 💬 {clean}")
 
     # Pop thinking-only prefill message(s) before appending (same rationale as the
-    # final-response path). Tool calls after a prefill recovery reset the prefill
-    # counter, so each tool-call success is a fresh start, not a cumulative burn.
+    # final-response path). A landed tool call resets the thinking retry budget even
+    # when recovery used a request-local reminder instead of a legacy prefill row.
     _had_prefill = False
     while messages and isinstance(messages[-1], dict) and messages[-1].get("_thinking_prefill"):
         messages.pop()
         _had_prefill = True
-    if _had_prefill:
+    if _had_prefill or getattr(agent, "_thinking_prefill_retries", 0):
         agent._thinking_prefill_retries = 0
         agent._empty_content_retries = 0
     # Re-arm the post-tool nudge so it can fire on a LATER tool round; a landed tool call

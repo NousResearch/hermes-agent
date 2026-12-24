@@ -17,8 +17,9 @@ import {
 import { ProfileGlyph } from '@/components/ui/profile-glyph'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
+import { hostHas } from '@/lib/host-capabilities'
 import { Loader2 } from '@/lib/icons'
-import { isBrowserHostedDesktop } from '@/lib/platform'
+import { connectionMachineName } from '@/lib/machine-label'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { cn } from '@/lib/utils'
 import {
@@ -28,6 +29,7 @@ import {
   selectConnection
 } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { useMachineRowFactsOf } from '@/store/machine-status'
 import { notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -54,6 +56,7 @@ import { FleetGatewayMenuGroup } from './fleet-gateway-menu-group'
 import { buildRestGroups, type FleetAgent, fleetRouteKey } from './fleet-rail'
 import { useLocalDeviceSwitch } from './local-device-switch'
 import { ProfileLaunchContextMenu } from './profile-launch-menu'
+import { ProfileRowGlyph, UnservedProfileNote, useUnservedProfiles } from './unserved-profiles'
 import { useFleetRoster } from './use-fleet-roster'
 import { useProfilePrewarm } from './use-profile-prewarm'
 import { useProfileRailRefreshOnActive } from './use-profile-rail-refresh-on-active'
@@ -82,13 +85,14 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   const roster = useStore($fleetRoster)
   const [createOpen, setCreateOpen] = useState(false)
   const [pendingRoute, setPendingRoute] = useState<null | string>(null)
-  const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   useFleetRoster(multipleConnections)
+  const unserved = useUnservedProfiles(profiles)
   // The Webapp always takes this dropdown in place of the rail's squares
   // (profile-switcher.tsx), so there it keeps the list fresh the same way and
   // carries the rail's right-click launch menu. Native Desktop's picker is main's.
-  const browserHost = isBrowserHostedDesktop()
+  const browserHost = !hostHas('profileRailSquares')
   useProfileRailRefreshOnActive(browserHost)
 
   // The `profile.create` hotkey bumps this request atom; the rail answers it
@@ -96,7 +100,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   const createRequest = useStore($profileCreateRequest)
   const lastCreateRef = useRef(createRequest)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (createRequest === lastCreateRef.current) {
       return
@@ -107,11 +111,20 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   }, [createRequest])
 
   const connections = registry?.connections
+  const rowFacts = useMachineRowFactsOf()
+  const activeMachineName = connectionMachineName({
+    connectionId: activeConnectionId,
+    connections,
+    isActiveConnection: true,
+    sources: roster?.sources
+  })
 
   const restGroups = useMemo(
     () =>
-      multipleConnections ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster }) : [],
-    [activeConnectionId, connections, multipleConnections, order, roster]
+      multipleConnections
+        ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster, rowFacts })
+        : [],
+    [activeConnectionId, connections, multipleConnections, order, roster, rowFacts]
   )
 
   // Launch actions name the route a pick would dial, as the rail's squares do:
@@ -161,9 +174,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
 
     void requestLocalDevice({
       connectionId: agent.connectionId,
-      label: agent.connectionLabel,
-      profile: agent.profile,
-      replaceCenter: agent.profile === 'default'
+      label: agent.connectionLabel
     }).then(accepted => {
       setPendingRoute(current => (current === key ? null : current))
 
@@ -173,7 +184,11 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
     })
   }
 
-  const triggerLabel = showAll ? p.allProfiles : active ? profileLabel(active) : p.title
+  const triggerLabel = showAll
+    ? p.allProfiles
+    : active
+      ? profileLabel(active, active.is_default ? activeMachineName : null)
+      : p.title
 
   return (
     <div
@@ -222,9 +237,10 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
                 connectionId={profile.is_default ? activeConnectionId : namedConnectionId}
                 isDefault={profile.is_default}
                 key={profile.name}
-                label={profileLabel(profile)}
+                label={profileLabel(profile, profile.is_default ? activeMachineName : null)}
                 launchMenu={browserHost}
                 name={profile.name}
+                unserved={unserved.has(normalizeProfileKey(profile.name))}
               />
             ))}
             {/* Nothing to widen to with one profile: the ALL view only exists
@@ -285,7 +301,6 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
         open={createOpen}
         profiles={profiles}
       />
-      {localDeviceDialog}
     </div>
   )
 }
@@ -298,23 +313,27 @@ interface ProfileItemProps {
   /** Wrap the row in the rail's right-click launch menu (the Webapp's picker). */
   launchMenu: boolean
   name: string
+  /** Listed by its gateway but not served (the Webapp): shown, never picked, since the pick is refused. */
+  unserved: boolean
 }
 
-function ProfileItem({ color, connectionId, isDefault, label, launchMenu, name }: ProfileItemProps) {
+function ProfileItem({ color, connectionId, isDefault, label, launchMenu, name, unserved }: ProfileItemProps) {
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(name, prewarmProfilePick)
 
   const row = (
     <DropdownMenuRadioItem
       className="min-w-0"
+      disabled={unserved}
       onPointerEnter={startPrewarm}
       onPointerLeave={cancelPrewarm}
       onPointerMove={notePointerMove}
       value={name}
     >
       <span className="flex min-w-0 items-center gap-1.5">
-        <ProfileGlyph aria-hidden="true" color={color} isDefault={isDefault} name={name} />
+        <ProfileRowGlyph color={color} isDefault={isDefault} name={name} unserved={unserved} />
         <span className="truncate">{label}</span>
       </span>
+      {unserved && <UnservedProfileNote />}
     </DropdownMenuRadioItem>
   )
 

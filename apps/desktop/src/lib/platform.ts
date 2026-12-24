@@ -21,11 +21,24 @@ export const isWindowsPlatform = (): boolean =>
 export const isLinuxPlatform = (): boolean =>
   typeof navigator !== 'undefined' && /linux/i.test(navigator.platform || navigator.userAgent || '')
 
+/** The OS this window runs on, for telemetry rows measured in the renderer (the backend may run on
+ * another machine). Android reports `Linux` too, so it reads as not known. */
+export function rendererOsFamily(): 'linux' | 'macos' | 'windows' | undefined {
+  if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '')) {
+    return undefined
+  }
+
+  return isWindowsPlatform() ? 'windows' : isMacPlatform() ? 'macos' : isLinuxPlatform() ? 'linux' : undefined
+}
+
 /** Globals the Hermes web server injects into the page it serves. */
 export interface BrowserHostGlobals {
   __HERMES_AUTH_REQUIRED__?: boolean
   __HERMES_BASE_PATH__?: string
   __HERMES_DASHBOARD_PROFILE__?: string
+  /** Where a visitor with no account signs up; its presence means nothing runs until they do
+   *  (lib/visitor-access.ts). Injected by the hosting that serves signed-out visitors. */
+  __HERMES_SIGN_UP_URL__?: string
   __HERMES_UI_SURFACE__?: string
 }
 
@@ -36,6 +49,11 @@ export interface BrowserHostGlobals {
  */
 export function browserLaunchProfile(): string {
   return String((window as Window & BrowserHostGlobals).__HERMES_DASHBOARD_PROFILE__ ?? '').trim()
+}
+
+/** The profile a request that names none reaches: the one the server runs as, else `default`. */
+export function browserLaunchProfileOrDefault(): string {
+  return browserLaunchProfile() || 'default'
 }
 
 /**
@@ -62,4 +80,14 @@ export function isBrowserHostedDesktop() {
   // can classify a browser page as native before the marker is written.
   return document.documentElement.dataset.hermesDesktopHost === 'browser' ||
     (!window.hermesDesktop && hasBrowserHostBootstrap())
+}
+
+/**
+ * The profile the renderer's gateway route starts on, before boot adopts its primary. A browser
+ * host's boot adopts the profile its server runs as, and requests that name the tab's profile can
+ * go out before that: on `default` they would name a profile a gateway launched as another one may
+ * not serve, and it refuses them (`profile_mismatch`). Native Desktop starts on `default`.
+ */
+export function initialGatewayProfile(): string {
+  return isBrowserHostedDesktop() ? browserLaunchProfileOrDefault() : 'default'
 }

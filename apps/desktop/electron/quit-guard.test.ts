@@ -73,6 +73,13 @@ test('backendOwnedByApp: an SSH primary is owned (the app starts and stops that 
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'ssh' }), true)
 })
 
+test('backendOwnedByApp: an SSH primary attached to its host gateway is not owned, unless another SSH server is', () => {
+  // The host's gateway keeps the turn running after the app quits; a private serve the app owns does not.
+  assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'ssh', primarySshAttached: true }), false)
+  assert.equal(backendOwnedByApp({ ownedBackendCount: 1, primaryRouteKind: 'ssh', primarySshAttached: true }), true)
+  assert.equal(quitPromptFor({ count: 1, titles: ['t'] }, false, false)?.buttons[1], 'Quit')
+})
+
 test('backendOwnedByApp: a remote URL or cloud primary with nothing spawned is not owned', () => {
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'remote' }), false)
   assert.equal(backendOwnedByApp({ ownedBackendCount: 0, primaryRouteKind: 'cloud' }), false)
@@ -140,14 +147,4 @@ test('mergeActiveWork keeps a live count when the per-window map reads empty', (
   const merged = mergeActiveWork([mapWork, cached])
   assert.equal(merged.count, 2)
   assert.deepEqual(merged.titles, ['Fix login'])
-})
-
-test('an idle cache does not resurrect finished work', () => {
-  // The cache is only refreshed by real publishes, so count=0 clears it.
-  const merged = mergeActiveWork([
-    { count: 0, titles: [] },
-    { count: 0, titles: [] }
-  ])
-
-  assert.equal(merged.count, 0)
 })

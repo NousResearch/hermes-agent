@@ -21,6 +21,8 @@ export const esNotices = {
   promptNotices: {
     legacySendUnconfirmed:
       'Este servidor no pudo confirmar el envío anterior de este mensaje, así que es posible que ya se haya ejecutado. Revisa la conversación antes de volver a enviarlo.',
+    restoredDraftAttachmentsDropped:
+      'Los adjuntos de tu mensaje no enviado no se restauraron. Vuelve a adjuntarlos antes de enviarlo.',
     mcpReloadDeferred:
       'Este chat está ocupado: el cambio de MCP se aplica cuando termine su turno y MCP se recargue de nuevo, o al volver a abrir el chat',
     mcpReloadUnavailable: servers => `No se conectó: ${servers}`,
@@ -36,6 +38,18 @@ export const esNotices = {
       'Hermes puede mantener tu equipo activo mientras se ejecuta una tarea. La pantalla se sigue apagando, y con batería el equipo aún puede entrar en suspensión.',
     action: 'Mantener activo mientras trabaja'
   },
+  freePlanLimit: {
+    title: 'Has agotado tu cuota gratuita',
+    body: time =>
+      (time ? `Próxima renovación de tu cuota gratuita: ${time}. ` : '') +
+      'Los planes cuestan desde 20 USD al mes e incluyen una cuota que puedes usar con cualquier modelo. Hermes sigue trabajando en la nube aunque apagues el ordenador.',
+    status: time => (time ? `Cuota gratuita agotada · Próxima renovación: ${time}` : 'Cuota gratuita agotada'),
+    viewPlans: 'Ver planes',
+    sendWhenResets: 'Enviar cuando se renueve la cuota',
+    sendsAt: time => `Envío programado: ${time}`,
+    welcomeBack: '¡Hola de nuevo! ¿Quieres que envíe tu mensaje anterior?',
+    sendPrompt: 'Enviar el mensaje anterior'
+  },
   billingBlock: {
     titleNous: 'Sin créditos de Nous',
     titleProvider: provider => `Sin créditos — ${provider}`,
@@ -46,5 +60,5 @@ export const esNotices = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock'
+  'remoteDisplayBanner' | 'butterbar' | 'promptNotices' | 'keepAwakeOffer' | 'billingBlock' | 'freePlanLimit'
 >

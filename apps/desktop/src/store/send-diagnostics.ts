@@ -14,6 +14,7 @@
 // halves in one bundle.
 import { atom } from 'nanostores'
 
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $gateway } from '@/store/gateway'
 
 export interface SendDiagnosticsResult {
@@ -27,8 +28,19 @@ export interface SendDiagnosticsState {
    *  to the bundle as error-context.txt, redacted server-side). */
   errorContext?: string
   error?: string
+  /** Client-side files (label → text) the requesting surface attaches, e.g.
+   *  the update output it showed. Redacted and size-capped server-side. */
+  extraFiles?: Record<string, string>
+  /** The requesting surface renders the flow itself (the update error box
+   *  shows the link where the failure is), so the global modal stays closed. */
+  inline?: boolean
   phase: 'consent' | 'done' | 'error' | 'uploading'
   result?: SendDiagnosticsResult
+}
+
+export interface SendDiagnosticsOptions {
+  extraFiles?: Record<string, string>
+  inline?: boolean
 }
 
 export const $sendDiagnostics = atom<SendDiagnosticsState | null>(null)
@@ -42,9 +54,9 @@ export const $sendDiagnostics = atom<SendDiagnosticsState | null>(null)
 let generation = 0
 
 /** Open the consent modal. No network I/O happens until the user confirms. */
-export function requestSendDiagnostics(errorContext?: string): void {
+export function requestSendDiagnostics(errorContext?: string, options: SendDiagnosticsOptions = {}): void {
   generation += 1
-  $sendDiagnostics.set({ errorContext, phase: 'consent' })
+  $sendDiagnostics.set({ errorContext, phase: 'consent', ...options })
 }
 
 export function dismissSendDiagnostics(): void {
@@ -60,15 +72,16 @@ interface ShareNousResponse {
   view_url?: string
 }
 
-/** Read the LOCAL desktop log via Electron so a remote backend's bundle still
- *  carries the Desktop-side transport evidence. Best-effort: absence of the
- *  IPC (browser dashboard, older shells) just omits the file. */
+/** Read the LOCAL desktop or browser client log so a remote backend's bundle
+ *  still carries the client-side transport and UI evidence. Best-effort:
+ *  absence of the bridge (older shells) or an empty ring buffer omits the file. */
 async function collectLocalExtras(): Promise<Record<string, string>> {
   try {
     const logs = await window.hermesDesktop?.getRecentLogs?.()
     const lines = Array.isArray(logs?.lines) ? logs.lines : []
+    const label = isBrowserHostedDesktop() ? 'browser-client.log' : 'desktop.log'
 
-    return lines.length ? { 'desktop.log': lines.join('\n') } : {}
+    return lines.length ? { [label]: lines.join('\n') } : {}
   } catch {
     return {}
   }
@@ -100,7 +113,7 @@ export async function confirmSendDiagnostics(): Promise<void> {
       throw new Error('Hermes gateway unavailable')
     }
 
-    const extraFiles = await collectLocalExtras()
+    const extraFiles = { ...(await collectLocalExtras()), ...current.extraFiles }
 
     if (!stillCurrent()) {
       return

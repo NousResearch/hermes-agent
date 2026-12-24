@@ -1,7 +1,7 @@
 """CLI-12: the Ctrl+T monitor and dock read the gateway session's subagents.
 
 Rewired, delegate_task children run in the gateway, so the CLI process's own
-``tools.delegate_tool_registry`` is empty. The monitor lists, tails, steers and stops them through
+``agent.subagents.registry`` is empty. The monitor lists, tails, steers and stops them through
 the session's ``subagent.list`` / ``subagent.tail`` / ``subagent.steer`` / ``subagent.interrupt``
 verbs (scripted fake gateway, no live gateway).
 """
@@ -54,7 +54,7 @@ class FakeClient:
 
 @pytest.fixture
 def gateway(monkeypatch):
-    from tools import delegate_tool_registry as registry
+    from agent.subagents import registry
     monkeypatch.setattr(registry, "_active_subagents", {})  # the CLI process runs no children
     client = FakeClient()
 
@@ -172,3 +172,25 @@ def test_detail_view_paints_the_cached_tail_and_only_the_tick_asks_the_gateway(g
     assert view.subagent_tail("sa-0-1", fetch=True) is None
     assert view.subagent_tail("sa-0-1", fetch=True) is None  # the failure is cached for the poll interval
     assert tails() == 2
+
+
+def test_a_failing_tick_keeps_the_spinner_thread_alive(gateway, monkeypatch):
+    """The spinner thread runs ``tick`` in a bare loop: one raise would end it, and with it the
+    spinner and the dock, for the rest of the session. A failed poll skips a beat instead."""
+    from hermes_cli.cli_subagent_monitor import SubagentMonitor
+    agent, _client = gateway
+    repaints = []
+    monitor = SubagentMonitor(SimpleNamespace(agent=agent, _agent_running=True,
+                                              _invalidate=lambda: repaints.append(1)))
+    view = gateway_tools.process_view()
+    real_rows = view.subagent_rows
+
+    def dead(**_kw):
+        raise OSError("socket gone")
+    monkeypatch.setattr(view, "subagent_rows", dead)
+    monitor.tick()  # must not raise
+    assert repaints == []
+    monkeypatch.setattr(view, "subagent_rows", real_rows)
+    monitor._last_poll = 0
+    monitor.tick()
+    assert [r["subagent_id"] for r in monitor.entries] == ["sa-0-1"] and repaints == [1]

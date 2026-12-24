@@ -836,6 +836,9 @@ def _init_openai_client(agent, api_key, base_url, fallback_model, _provider_time
     try:
         _construct_openai_client(agent, client_kwargs, base_url)
     except Exception as e:
+        # A provider policy rejection is not "the primary cannot build": do not route around it.
+        if isinstance(e.__cause__, (ValueError, PermissionError)):
+            raise
         if not _build_on_init_fallback(agent, fallback_model, e):
             raise
 

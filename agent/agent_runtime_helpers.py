@@ -1486,7 +1486,12 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
             for key, value in profile.build_client_kwargs_extras(
                 base_url=client_kwargs.get("base_url", "")
             ).items():
-                client_kwargs.setdefault(key, value)
+                if key == "http_client":
+                    client_kwargs[key] = value
+                else:
+                    client_kwargs.setdefault(key, value)
+    except (ValueError, PermissionError):
+        raise
     except Exception:
         _ra().logger.debug("Provider client-kwargs hook skipped", exc_info=True)
     # The MoA virtual provider has no OpenAI wire endpoint; the facade *is* the client. Rebuild the

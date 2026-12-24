@@ -13,18 +13,34 @@ from hermes_cli.kanban_db_connect import connect
 
 @pytest.fixture
 def github(tmp_path, monkeypatch):
-    state = {"conclusion": "success", "head": "a" * 40, "reads": 0, "requests": []}
+    state = {"conclusion": "success", "head": "a" * 40, "reads": 0, "requests": [],
+             "rules": "ok", "protection": True}
 
     class Handler(BaseHTTPRequestHandler):
+        def _refuse(self, code, message):
+            body = json.dumps({"message": message}).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self):
             state["requests"].append(self.path)
             sha = state["head"]
             if self.path == "/graphql":
+                protection = ({"requiredStatusChecks": [
+                    {"context": "required", "app": {"databaseId": 1}}]}
+                    if state["protection"] else None)
                 value = {"data": {"repository": {"pullRequest": {
                     "headRefOid": sha, "baseRefName": "main", "state": "OPEN",
-                    "baseRef": {"branchProtectionRule": {"requiredStatusChecks": [
-                        {"context": "required", "app": {"databaseId": 1}}]}}}}}}
+                    "baseRef": {"branchProtectionRule": protection}}}}}
             elif "/rules/branches/" in self.path:
+                if state["rules"] != "ok":
+                    # A private repository on the Free plan answers exactly this way; the
+                    # message, not the status code, is what names the plan rather than the login.
+                    self._refuse(403, "Upgrade to GitHub Pro or make this repository public to enable this feature."
+                                 if state["rules"] == "plan_wall" else "Resource not accessible by integration")
+                    return
                 value = [[]]
             elif "/check-runs" in self.path:
                 run = {"id": 42, "name": "required", "head_sha": sha,
@@ -60,9 +76,14 @@ def github(tmp_path, monkeypatch):
     shim = tmp_path / "bin"
     shim.mkdir()
     gh = shim / "gh"
-    gh.write_text(f"#!{sys.executable}\nimport sys,urllib.request\n"
+    gh.write_text(f"#!{sys.executable}\nimport sys,urllib.request,urllib.error\n"
                   f"u='http://127.0.0.1:{server.server_port}/'+sys.argv[2]\n"
-                  "print(urllib.request.urlopen(u).read().decode())\n")
+                  "try:\n"
+                  "    print(urllib.request.urlopen(u).read().decode())\n"
+                  "except urllib.error.HTTPError as exc:\n"
+                  # Same shape as the real client: the API's message plus the status code.
+                  "    sys.stderr.write('gh: ' + exc.read().decode() + ' (HTTP %d)\\n' % exc.code)\n"
+                  "    sys.exit(1)\n")
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", str(shim) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
@@ -347,3 +368,41 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
             "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
+
+
+@pytest.mark.platforms("linux")
+def test_plan_wall_is_not_an_identity_failure(github):
+    """A private repository on GitHub Free has no rules surface at all: its branch answers
+    `403 Upgrade to GitHub Pro`. That is the plan talking, not the login, so the requirement
+    becomes every check that ran on the exact head — and a red or missing head still refuses.
+    An unrelated 403 stays an identity problem."""
+    with connect() as conn:
+        for conclusion, accepted in (("success", True), ("failure", False), ("pending", False)):
+            github.update(protection=False, rules="plan_wall", conclusion=conclusion, head="a" * 40)
+            tid = kb.create_task(conn, title="plan-wall", completion_contract="acme/repo")
+            ok = kb.complete_task(conn, tid, result="done",
+                                  metadata={"published_pr": "https://github.com/acme/repo/pull/7"})
+            receipt = json.loads(conn.execute(
+                "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+                (tid,)).fetchall()[-1][0])
+            assert ok is accepted
+            assert receipt["classification"] != "auth"
+            assert receipt["head_sha"] == "a" * 40
+            if accepted:
+                # The skipped run the fixture also serves is not invented into a requirement.
+                assert receipt["required"] == [{"context": "required", "app_id": 1}]
+                assert "plan" in receipt["basis"]
+        # Nothing ran on the head: there is no evidence to accept, so the card stays open.
+        github.update(conclusion="success", missing=True)
+        tid = kb.create_task(conn, title="plan-wall-empty", completion_contract="acme/repo")
+        assert not kb.complete_task(conn, tid, result="done",
+                                   metadata={"published_pr": "https://github.com/acme/repo/pull/7"})
+        github.pop("missing")
+        # A refusal that is not the plan wall keeps naming the identity to fix.
+        github.update(rules="denied")
+        tid = kb.create_task(conn, title="denied", completion_contract="acme/repo")
+        assert not kb.complete_task(conn, tid, result="done",
+                                   metadata={"published_pr": "https://github.com/acme/repo/pull/7"})
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchall()[-1][0])
+        assert receipt["classification"] == "auth" and "credentials" in receipt["detail"]

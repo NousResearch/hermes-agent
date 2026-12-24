@@ -1511,7 +1511,10 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
             />
           }
         />
-        <div className="min-h-0 flex-1 overflow-auto">
+        {/* Find scope for ⌘F while this preview has focus (#174650). Focusable
+            (not tabbable) so a click lands DOM focus here and Escape from
+            the find bar can hand focus back. */}
+        <div className="min-h-0 flex-1 overflow-auto outline-none" data-find-scope="preview" tabIndex={-1}>
           {mode === 'rendered' ? (
             <MarkdownPreview filePath={filePath} text={state.text} />
           ) : mode === 'diff' ? (

@@ -62,6 +62,78 @@ describe('resolveCurrentFindScope', () => {
   })
 })
 
+describe('resolveCurrentFindScope — focused file preview (#174650)', () => {
+  function plantPreview(groupId: string, html: string, hidden = false): HTMLElement {
+    const zone = document.createElement('div')
+    zone.setAttribute('data-tree-group', groupId)
+
+    const root = document.createElement('div')
+    root.setAttribute('data-find-scope', 'preview')
+    root.tabIndex = -1
+    root.innerHTML = html
+
+    if (hidden) {
+      root.setAttribute('data-pane-hidden', '')
+    }
+
+    zone.appendChild(root)
+    document.body.appendChild(zone)
+
+    return root
+  }
+
+  it('picks the preview when DOM focus is inside it', () => {
+    plantSurface('chat', 'needle')
+    const preview = plantPreview('side', '<p>needle</p>')
+
+    preview.focus()
+
+    expect(resolveCurrentFindScope()).toBe(preview)
+  })
+
+  it('picks the preview in the active zone when nothing holds DOM focus', () => {
+    plantSurface('chat', 'needle')
+    const preview = plantPreview('side', '<p>needle</p>')
+
+    expect(resolveCurrentFindScope({ activeGroupId: 'side' })).toBe(preview)
+    expect(resolveCurrentFindScope({ activeGroupId: 'other' })?.id).toBe('chat')
+    expect(resolveCurrentFindScope()?.id).toBe('chat')
+  })
+
+  it('lets DOM focus in the chat beat a stale active preview zone', () => {
+    const chat = plantSurface('chat', '<textarea></textarea>')
+    plantPreview('side', '<p>needle</p>')
+
+    chat.querySelector('textarea')!.focus()
+
+    expect(resolveCurrentFindScope({ activeGroupId: 'side' })).toBe(chat)
+  })
+
+  it('skips a preview kept alive behind another tab', () => {
+    plantSurface('chat', 'needle')
+    plantPreview('side', '<p>needle</p>', true)
+
+    expect(resolveCurrentFindScope({ activeGroupId: 'side' })?.id).toBe('chat')
+  })
+
+  it('re-resolves when the captured preview root is remounted', () => {
+    const first = plantPreview('side', '<p>needle</p>')
+
+    expect(captureFindScope({ activeGroupId: 'side' })).toBe(first)
+
+    // Switching preview tabs replaces the content root wholesale.
+    const zone = first.parentElement!
+    first.remove()
+    const second = document.createElement('div')
+    second.setAttribute('data-find-scope', 'preview')
+    second.textContent = 'needle'
+    zone.appendChild(second)
+
+    expect(currentFindScope({ activeGroupId: 'side' })).toBe(second)
+    expect(second.hasAttribute('data-find-root')).toBe(true)
+  })
+})
+
 describe('performScopedFind', () => {
   it('wraps every (case-insensitive) match in a <mark> and counts them', () => {
     const surface = plantSurface('surface', '<p>NEEDLE needle Needle</p>')

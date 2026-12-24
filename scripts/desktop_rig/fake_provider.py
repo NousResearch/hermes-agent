@@ -5,6 +5,7 @@ A user message ending in ``[[user-terminal: <command>]]`` is answered instead wi
 on the user's computer (``device: "user"``), so a scenario can drive a remote agent's reach for the
 Desktop's computer; the turn's next request (the tool result) gets "done". A user message containing
 ``[[stream: N]]`` is answered with N lines streamed a few per second, for mid-reply scroll scenarios.
+``[[diagrams: N]]`` is answered with N Mermaid flowcharts, each followed by a "After diagram K." line.
 
 A user message containing ``[[tool-loop: <n>]]`` starts a slow working turn: each request after it is
 answered, after a 3 s "thinking" pause, with a line of text plus one local ``terminal`` call until <n>
@@ -63,6 +64,7 @@ BG_TOOL_LOOP = re.compile(r"\[\[bg-tool-loop: (\d+)\]\]")
 BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
 STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
+DIAGRAMS = re.compile(r"\[\[diagrams: (\d+)\]\]")
 STEPS = re.compile(r"\[\[steps: (.+?)\]\]", re.DOTALL)
 STEP = re.compile(r"\s*(?:\{(?P<thought>[^}]*)\})?\s*(?P<text>[^>]*?)\s*(?:>(?P<commands>.*))?$", re.DOTALL)
 TOOL_CALL_MARK = "rig-tool-call:"
@@ -93,6 +95,15 @@ def scripted_tool_calls(msgs: list) -> list[dict]:
         calls.append({"id": f"call_rig_{len(calls)}", "type": "function",
                       "function": {"name": spec["name"], "arguments": json.dumps(spec.get("arguments", {}))}})
     return calls
+
+
+def _diagrams(count: int) -> str:
+    """``count`` flowcharts, a line of prose after each. Labels are new per reply, so no drawing is cached yet."""
+    stamp = int(time.time())
+    return "\n\n".join(
+        f"```mermaid\nflowchart TD\n  R{k}[Request {stamp}.{k}] --> G{k}{{Allowed?}}\n  G{k} -->|yes| S{k}[Service]\n"
+        f"  G{k} -->|no| X{k}[Refuse]\n  S{k} --> D{k}[(Store)]\n```\n\nAfter diagram {k}."
+        for k in range(1, count + 1))
 
 
 def _call(args: dict) -> dict:
@@ -237,6 +248,9 @@ class Handler(BaseHTTPRequestHandler):
             call, text = scripted
             return self._tool_reply(req, [call], text, usage)
         lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+        diagrams = DIAGRAMS.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
+        if diagrams:
+            return self._tool_reply(req, [], _diagrams(int(diagrams.group(1))), usage)
         if lines and req.get("stream"):
             return self._slow_stream(int(lines.group(1)), usage)
         text, step, first = _last_user(msgs)

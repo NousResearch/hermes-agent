@@ -39,7 +39,9 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
        Matching only that syntax (not ``startswith("custom")``) avoids swallowing
        unconfigured vendors like ``customproxy``.
     2. Model-format normalization for the resolved provider via
-       ``normalize_model_for_provider`` (custom/user providers keep the model verbatim).
+       ``normalize_model_for_provider`` (declared user providers keep the model
+       verbatim, except a ``custom``-bucket pick on an Ollama endpoint, where a
+       matching alias prefix is stripped — see #175788).
     """
     from hermes_cli.config import get_compatible_custom_providers, load_config
     from hermes_cli.models import _AGGREGATOR_PROVIDERS, _KNOWN_PROVIDER_NAMES, normalize_provider
@@ -62,6 +64,24 @@ def normalize_main_model_assignment(provider: str, model: str) -> tuple[str, str
         prov_in, user_providers if isinstance(user_providers, dict) else {}
     ) or resolve_custom_provider(prov_in, get_compatible_custom_providers(cfg))
     if declared is not None:
+        # Declared user providers are not always verbatim (#175788): a
+        # ``("ollama", "ollama/<model>")`` pick for a declared Ollama endpoint
+        # would persist the prefixed id and 404 on the wire. Normalizing only
+        # for the ``custom`` bucket, gated on the declared endpoint's Ollama
+        # signature, keeps proxies serving real ``ollama/<id>`` ids untouched
+        # and leaves every other declared provider exactly as sent.
+        if normalize_provider(declared.id) == "custom" and "/" in model_in:
+            try:
+                model_in = (
+                    normalize_model_for_provider(
+                        model_in, declared.id, base_url=declared.base_url
+                    )
+                    or model_in
+                )
+            except Exception:
+                logger.debug(
+                    "model normalization failed for %s/%s", prov_in, model_in, exc_info=True
+                )
         return declared.id, model_in
 
     is_custom_provider_slug = canonical == "custom" or canonical.startswith("custom:")

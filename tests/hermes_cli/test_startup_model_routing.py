@@ -132,6 +132,53 @@ def test_startup_route_explicit_provider_wins_over_alias_label(monkeypatch):
     assert route.model == "deepseek-chat"
 
 
+def test_startup_route_explicit_ollama_provider_strips_configured_prefix(monkeypatch):
+    """#175788: ``--provider ollama -m ollama/<model>`` with a configured ``ollama``
+    entry must decode the prefix instead of handing ``ollama/<model>`` to the wire."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "ollama/muse-glimmer-1.5:latest",
+        explicit_provider="ollama",
+        user_providers={"ollama": {"api": "http://127.0.0.1:11434/v1"}},
+    )
+    assert route == model_switch.StartupModelRoute(
+        "muse-glimmer-1.5:latest", "ollama", "")
+
+
+def test_startup_route_explicit_custom_provider_strips_ollama_prefix(monkeypatch):
+    """The explicit provider may be the canonical ``custom`` bucket for the
+    configured ``ollama`` alias; the prefix is still redundant on the wire."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    route = model_switch.resolve_startup_model_route(
+        "ollama/qwen3.5:4b",
+        explicit_provider="custom",
+        user_providers={"ollama": {"api": "http://127.0.0.1:11434/v1"}},
+    )
+    assert route == model_switch.StartupModelRoute("qwen3.5:4b", "custom", "")
+
+
+def test_startup_route_explicit_provider_mismatch_keeps_raw_string(monkeypatch):
+    """A configured prefix must not be consumed for a *different* explicit
+    provider: ``ollama/<model>`` is an aggregator-style slug on openrouter."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    assert model_switch.resolve_startup_model_route(
+        "ollama/qwen3.5:4b",
+        explicit_provider="openrouter",
+        user_providers={"ollama": {"api": "http://127.0.0.1:11434/v1"}},
+    ) is None
+
+
+def test_startup_route_explicit_provider_unconfigured_prefix_keeps_raw_string(monkeypatch):
+    """Only configured prefixes are decoded; an unconfigured ``vendor/model``
+    with an explicit provider stays for the downstream pipeline."""
+    monkeypatch.setattr(model_switch, "DIRECT_ALIASES", {})
+    assert model_switch.resolve_startup_model_route(
+        "anthropic/claude-sonnet-4.6",
+        explicit_provider="anthropic",
+        user_providers={},
+    ) is None
+
+
 def test_model_aliases_dict_entries_are_loaded(monkeypatch):
     monkeypatch.setattr(
         "hermes_cli.config.load_config",

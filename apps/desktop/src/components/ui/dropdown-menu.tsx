@@ -10,7 +10,14 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
-import { MenuBackdropScrim, MenuModalContext } from '@/components/ui/menu-scrim'
+import {
+  MenuBackdropScrim,
+  MenuHostedContainerContext,
+  MenuModalContext,
+  useHideSiblingsFromScreenReaders,
+  useReclaimScrimFocus,
+  useScrimModalMode
+} from '@/components/ui/menu-scrim'
 import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
@@ -177,18 +184,28 @@ function useRowSearchHover(props: RowPointerHandlers) {
   return useSearchSafeHover(props, { enter: () => hoverSubmenus?.enterRow() })
 }
 
-function DropdownMenu({ modal = true, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
-  // Inside a Dialog (whose transformed shell creates a `fixed` containing block),
-  // keep Radix's modal lock. At top level, use a transparent portal scrim so
-  // opening a menu does not toggle `body.style.pointerEvents`, `data-scroll-locked`,
-  // or `aria-hidden` on `#root` (which forced full-document style recalcs).
-  const insideDialog = Boolean(React.useContext(DialogPortalContainerContext))
-  const useScrim = modal && !insideDialog
+function DropdownMenu({
+  modal = true,
+  open,
+  portalContainer,
+  ...props
+}: React.ComponentProps<typeof DropdownMenuPrimitive.Root> & {
+  /** Optional explicit portal destination (e.g. a dialog node passed by
+   *  `AppContextMenu`, which lives outside `DialogPortalContainerContext`) so
+   *  the root decides native modal lock vs scrim from the same target as content. */
+  portalContainer?: HTMLElement | null
+}) {
+  const [contentHosted, setContentHosted] = React.useState(false)
+  const inContext = React.useContext(DialogPortalContainerContext) !== null
+  const inExplicitHost = Boolean(portalContainer && (typeof document === 'undefined' || portalContainer !== document.body))
+  const useScrim = useScrimModalMode(modal, open, inContext || inExplicitHost || contentHosted)
 
   return (
-    <MenuModalContext.Provider value={useScrim}>
-      <DropdownMenuPrimitive.Root data-slot="dropdown-menu" modal={useScrim ? false : modal} {...props} />
-    </MenuModalContext.Provider>
+    <MenuHostedContainerContext.Provider value={setContentHosted}>
+      <MenuModalContext.Provider value={useScrim}>
+        <DropdownMenuPrimitive.Root data-slot="dropdown-menu" modal={useScrim ? false : modal} open={open} {...props} />
+      </MenuModalContext.Provider>
+    </MenuHostedContainerContext.Provider>
   )
 }
 
@@ -496,10 +513,26 @@ function DropdownMenuContent({
   // lives outside the dialog's React context. Nested menus still inherit the
   // enclosing dialog; everything else falls back to document.body.
   const container = usePopoverPortalContainer(portalContainer)
-  const modalScrim = React.useContext(MenuModalContext) && (!portalContainer || portalContainer === document.body)
+  const setHostedContainer = React.useContext(MenuHostedContainerContext)
+  const isExplicitNonBody = Boolean(portalContainer && (typeof document === 'undefined' || portalContainer !== document.body))
+
+  React.useLayoutEffect(() => {
+    if (!setHostedContainer) {
+      return undefined
+    }
+
+    setHostedContainer(isExplicitNonBody)
+
+    return () => setHostedContainer(false)
+  }, [isExplicitNonBody, setHostedContainer])
+
+  const modalScrim = React.useContext(MenuModalContext)
   const [hoverSubmenus] = React.useState(createHoverSubmenus)
   const [contentNode, setContentNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setContentNode)
+
+  useHideSiblingsFromScreenReaders(modalScrim, contentNode)
+  useReclaimScrimFocus(modalScrim, contentNode)
   const padding = useWindowChromeCollisionPadding(collisionPadding, contentNode)
 
   React.useEffect(() => hoverSubmenus.dispose, [hoverSubmenus])
@@ -509,7 +542,7 @@ function DropdownMenuContent({
     <>
       {modalScrim && (
         <DropdownMenuPrimitive.Portal container={container}>
-          <MenuBackdropScrim />
+          <MenuBackdropScrim className="z-[calc(var(--z-modal-popover)-1)]" />
         </DropdownMenuPrimitive.Portal>
       )}
       <DropdownMenuPrimitive.Portal container={container}>

@@ -813,6 +813,8 @@ export function AppContextMenu() {
             domSections(open, t, composerSections)
           )
 
+  const dialogPortalContainer = open.kind === 'dom' ? open.target.dialogPortalContainer : undefined
+
   return (
     <DropdownMenu
       onOpenChange={openState => {
@@ -821,6 +823,7 @@ export function AppContextMenu() {
         }
       }}
       open
+      portalContainer={dialogPortalContainer}
     >
       <DropdownMenuTrigger asChild>
         {/* A zero-size anchor at the click point: the menu positions against

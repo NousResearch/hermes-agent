@@ -3,20 +3,36 @@ import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { DialogPortalContainerContext, usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
-import { MenuBackdropScrim, MenuModalContext } from '@/components/ui/menu-scrim'
+import {
+  MenuBackdropScrim,
+  MenuModalContext,
+  useHideSiblingsFromScreenReaders,
+  useReclaimScrimFocus,
+  useScrimModalMode
+} from '@/components/ui/menu-scrim'
 import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
-function ContextMenu({ modal = true, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
-  // Match DropdownMenu: at top level, use a transparent portal scrim instead of
-  // Radix's `modal={true}` body/root mutations (pointer-events, data-scroll-locked,
-  // aria-hidden) to avoid full-document style recalcs on open/close.
+function ContextMenu({ modal = true, onOpenChange, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
+  // Match DropdownMenu: at top level (when no native modal layer is active),
+  // use a transparent portal scrim instead of Radix's `modal={true}` body mutations.
+  const [open, setOpen] = React.useState(false)
   const insideDialog = Boolean(React.useContext(DialogPortalContainerContext))
-  const useScrim = modal && !insideDialog
+  const useScrim = useScrimModalMode(modal, open, insideDialog)
+
+  const handleOpenChange = (next: boolean) => {
+    setOpen(next)
+    onOpenChange?.(next)
+  }
 
   return (
     <MenuModalContext.Provider value={useScrim}>
-      <ContextMenuPrimitive.Root data-slot="context-menu" modal={useScrim ? false : modal} {...props} />
+      <ContextMenuPrimitive.Root
+        data-slot="context-menu"
+        modal={useScrim ? false : modal}
+        onOpenChange={handleOpenChange}
+        {...props}
+      />
     </MenuModalContext.Provider>
   )
 }
@@ -50,14 +66,31 @@ function ContextMenuContent({
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
   const container = usePopoverPortalContainer()
   const modalScrim = React.useContext(MenuModalContext)
+  const [contentNode, setContentNode] = React.useState<HTMLDivElement | null>(null)
   // A right-click near the window top must not open the menu under the window controls.
   const chrome = useWindowChromeCollision(collisionPadding, ref)
+  const chromeRef = chrome.ref
+  const attachRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      setContentNode(node)
+
+      if (typeof chromeRef === 'function') {
+        chromeRef(node)
+      } else if (chromeRef) {
+        ;(chromeRef as React.MutableRefObject<HTMLDivElement | null>).current = node
+      }
+    },
+    [chromeRef]
+  )
+
+  useHideSiblingsFromScreenReaders(modalScrim, contentNode)
+  useReclaimScrimFocus(modalScrim, contentNode)
 
   return (
     <>
       {modalScrim && (
         <ContextMenuPrimitive.Portal container={container}>
-          <MenuBackdropScrim />
+          <MenuBackdropScrim className="z-[calc(var(--z-modal-popover)-1)]" />
         </ContextMenuPrimitive.Portal>
       )}
       <ContextMenuPrimitive.Portal container={container}>
@@ -83,7 +116,7 @@ function ContextMenuContent({
 
           onKeyDown?.(event)
         }}
-        ref={chrome.ref}
+        ref={attachRef}
         {...props}
       />
       </ContextMenuPrimitive.Portal>

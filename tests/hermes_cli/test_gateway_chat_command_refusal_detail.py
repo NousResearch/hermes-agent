@@ -1,0 +1,45 @@
+"""The classic CLI viewer prints a slash.exec refusal's detail instead of the raw reason code."""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from hermes_cli.gateway_client import GatewayRPCError
+
+
+@pytest.mark.asyncio
+async def test_the_owner_hint_is_printed_instead_of_the_bare_refusal(capsys):
+    from hermes_cli.gateway_chat_commands import forward
+
+    hint = '/goal runs in the telegram chat that owns this session, not from this viewer'
+    view = SimpleNamespace(
+        client=SimpleNamespace(rpc=AsyncMock(side_effect=GatewayRPCError(
+            'unsupported_command', data={'reason': 'unsupported_command', 'detail': hint}))),
+        session_id='s')
+    await forward(view, 'goal', 'pause')
+    printed = capsys.readouterr().out
+    assert hint in printed
+    assert 'permission_denied' not in printed
+    assert 'Parity table' not in printed
+
+
+@pytest.mark.asyncio
+async def test_unsupported_command_without_detail_keeps_the_parity_text(capsys):
+    from hermes_cli.gateway_chat_commands import forward, refusal
+
+    view = SimpleNamespace(
+        client=SimpleNamespace(rpc=AsyncMock(side_effect=GatewayRPCError('unsupported_command'))),
+        session_id='s')
+    await forward(view, 'review', 'the PR as a whole')
+    assert refusal('review') in capsys.readouterr().out
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_command_without_detail_still_says_unknown(capsys):
+    from hermes_cli.gateway_chat_commands import forward
+
+    view = SimpleNamespace(
+        client=SimpleNamespace(rpc=AsyncMock(side_effect=GatewayRPCError('unsupported_command'))),
+        session_id='s')
+    await forward(view, 'not-a-real-command', '')
+    assert 'Unknown command: /not-a-real-command' in capsys.readouterr().out

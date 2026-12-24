@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 import re
 import tempfile
 from pathlib import Path
@@ -354,6 +355,32 @@ def _transcribe_xai(
                           lambda body: body.get("text", "").strip(), _log)
 
 
+def _elevenlabs_transcript_text(body: dict[str, Any], threshold: Optional[float]) -> str:
+    """Only annotate word tokens that reproduce the provider's plain transcript exactly."""
+    text = _extract_transcript_text(body)
+    if threshold is None or not text:
+        return text
+    words = body.get("words")
+    if not isinstance(words, list) or not words:
+        return text
+    if any(not isinstance(word, dict) or not isinstance(word.get("text"), str) for word in words):
+        return text
+    # Do not replace the authoritative transcript with incomplete or differently formatted metadata.
+    if "".join(word["text"] for word in words).strip() != text:
+        return text
+    parts = []
+    for word in words:
+        token, score = word["text"], word.get("logprob")
+        if word.get("type") == "word" and token.strip():
+            # Scribe separates spacing from words; padded words cannot be marked reliably.
+            if token != token.strip():
+                return text
+            if type(score) in (int, float) and math.isfinite(score) and score < threshold:
+                token += "[?]"
+        parts.append(token)
+    return "".join(parts).strip()
+
+
 def _transcribe_elevenlabs(
     file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None
 ) -> dict[str, Any]:
@@ -367,6 +394,9 @@ def _transcribe_elevenlabs(
         return _error_result("ELEVENLABS_API_KEY not set")
     stt_config = _load_stt_config()
     elevenlabs_config = stt_config.get("elevenlabs") or {}
+    threshold = elevenlabs_config.get("flag_below_logprob")
+    if threshold is not None and (type(threshold) not in (int, float) or not math.isfinite(threshold)):
+        return _error_result("stt.elevenlabs.flag_below_logprob must be a finite number or null (off)")
     base_url = str(
         elevenlabs_config.get("base_url") or get_env_value("ELEVENLABS_STT_BASE_URL") or ELEVENLABS_STT_BASE_URL
     ).strip().rstrip("/")
@@ -386,7 +416,7 @@ def _transcribe_elevenlabs(
                     Path(file_path).name, model_name, len(transcript_text))
 
     return _rest_provider(file_path, "elevenlabs", stt_provider_label("elevenlabs"), _post, elevenlabs_error_detail,
-                          _extract_transcript_text, _log)
+                          lambda body: _elevenlabs_transcript_text(body, threshold), _log)
 
 
 def _transcribe_deepinfra(

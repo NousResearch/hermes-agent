@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 RETENTION_SECONDS = 600.0
 RECHECK_SECONDS = 5.0  # a passed-over event is judged again this often, for changes no live session shows
+RETRY_SECONDS = 0.5  # ... and this soon when its verdict rests on a store that could not be read
 MAX_PARKED = 16
 MAX_PARKED_PER_KEY = 4
 _parked: list[tuple[float, dict]] = []
@@ -56,10 +57,15 @@ class Passed:
         if scope != self._scope:
             self._scope, self._verdicts = scope, {}
 
-    def add(self, evt: dict) -> None:
-        now = time.monotonic()
-        self._verdicts = {key: verdict for key, verdict in self._verdicts.items() if verdict[1] > now}
-        self._verdicts[id(evt)] = (evt, now + RECHECK_SECONDS)
+    def prune(self) -> None:
+        """Drop expired verdicts, and with them the events they hold."""
+        if self._verdicts:
+            now = time.monotonic()
+            self._verdicts = {key: verdict for key, verdict in self._verdicts.items() if verdict[1] > now}
+
+    def add(self, evt: dict, seconds: float | None = None) -> None:
+        self.prune()
+        self._verdicts[id(evt)] = (evt, time.monotonic() + (RECHECK_SECONDS if seconds is None else seconds))
 
     def __contains__(self, evt: dict) -> bool:
         verdict = self._verdicts.get(id(evt))

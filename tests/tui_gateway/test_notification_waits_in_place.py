@@ -144,3 +144,53 @@ def test_a_waiting_notification_costs_nothing_and_reaches_its_owner_once_in_orde
     assert [text.count(evt["output"]) for evt in events] == [1, 1, 1]
     assert sorted(events, key=lambda evt: text.index(evt["output"])) == events
     assert process_registry.completion_queue.empty() and notification_park.parked() == []
+
+
+def test_judging_a_burst_reads_each_store_once_and_a_failed_read_is_judged_again(monkeypatch, tmp_path):
+    """One pass over many queued results shares its lineage lookups; a verdict that rests on a store that could not be
+    read is not remembered, so the owner takes its result on the next pass after the store is back."""
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        db.sessions.create(NewSession(session_id="parent", source="tui", model="m"))
+        db.sessions.end("parent", "compression")
+        db.sessions.create(NewSession(session_id="tip", source="tui", model="m", parent_session_id="parent"))
+    opens, broken = collections.Counter(), set()
+    session_db = server._session_db
+
+    def counted_db(session):
+        opens[session["session_key"]] += 1
+        if session["session_key"] in broken:
+            raise OSError("store unavailable")
+        return session_db(session)
+
+    def live(key):
+        return {"profile_home": str(tmp_path), "session_key": key, "running": True}
+
+    stale, owner = live("parent"), live("tip")
+    monkeypatch.setattr(server, "_session_db", counted_db)
+    monkeypatch.setattr(server, "_sessions", {"stale": stale, "owner": owner})
+    events = [{"type": "completion", "session_id": f"proc_burst_{i}", "session_key": "parent", "output": str(i)}
+              for i in range(30)]
+    try:
+        judged = {sid: (notification_park.Passed(), notification_park.Passed()) for sid in ("stale", "owner")}
+        assert server._notif_select_queued("stale", stale, events, *judged["stale"]) == []
+        assert server._notif_select_queued("owner", owner, events, *judged["owner"]) == events
+        assert opens == {"parent": 1, "tip": 1}
+
+        broken.add("tip")  # the owner cannot read its store: its raw key matches the stale parent tab
+        foreign, waiting = notification_park.Passed(), notification_park.Passed()
+        assert server._notif_select_queued("owner", owner, events, foreign, waiting) == []
+        deadlines = {deadline for _evt, deadline in foreign._verdicts.values()}
+        assert max(deadlines) - notification_park.time.monotonic() <= notification_park.RETRY_SECONDS
+        broken.clear()
+        foreign._verdicts = {}  # the short retry verdict has run out
+        assert server._notif_select_queued("owner", owner, events, foreign, waiting) == events
+        assert opens["tip"] == 3  # one read per pass, the failed one included
+
+        foreign = judged["stale"][0]
+        assert foreign
+        later = notification_park.time.monotonic() + notification_park.RECHECK_SECONDS
+        monkeypatch.setattr(notification_park.time, "monotonic", lambda: later)
+        foreign.prune()
+        assert foreign._verdicts == {}  # an expired verdict no longer holds its event
+    finally:
+        close_all_stores()

@@ -330,6 +330,7 @@ export class JsonRpcRequestChannel {
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
   private backendReplayPaging = false
+  private readonly answeredRequests = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -441,6 +442,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.backendDeviceAllowlist = false
     this.backendReplayPaging = false
+    this.answeredRequests.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -465,6 +467,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceAllowlist = false
     this.announcedTo = null
     this.backendReplayPaging = false
+    this.answeredRequests.clear()
     this.capabilitiesReady = null
     this.rejectAllPending(error)
   }
@@ -596,11 +599,15 @@ export class JsonRpcRequestChannel {
    * dropped socket.
    */
   deliverRequest(id: string, method: string, params: ServerRequestParams, replayed = false): boolean {
+    if (this.answeredRequests.has(id)) {
+      return true
+    }
+
     let settled = false
 
     // Settles only once a frame reached a transport. With none bound (or a send that throws) the
     // generation is gone and the backend still waits: report it so the caller keeps the card up.
-    const send = (frame: Record<string, unknown>): boolean => {
+    const send = (frame: Record<string, unknown>, markAnswered: boolean): boolean => {
       if (settled) {
         return true
       }
@@ -619,6 +626,10 @@ export class JsonRpcRequestChannel {
 
       settled = true
 
+      if (markAnswered) {
+        this.answeredRequests.add(id)
+      }
+
       return true
     }
 
@@ -627,11 +638,11 @@ export class JsonRpcRequestChannel {
       method,
       params,
       replayed,
-      respond: result => send({ result }),
-      fail: (code, message) => send({ error: { code, message } }),
+      respond: result => send({ result }, true),
+      fail: (code, message) => send({ error: { code, message } }, true),
       decline: message => {
         if (this.backendCountsDeclines) {
-          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
+          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } }, false)
         }
       }
     }

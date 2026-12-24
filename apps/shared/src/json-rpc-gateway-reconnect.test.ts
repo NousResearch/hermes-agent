@@ -82,12 +82,14 @@ async function dropped(offers: object) {
   })
   const seen: string[] = []
   const gaps: string[] = []
+  const gapEvents: GatewayEvent[] = []
   client.onEvent((event: GatewayEvent) => {
     if (event.type === 'message.delta') {
       seen.push(`${event.session_id}:${(event.payload as { text: string }).text}`)
     }
     if (event.type === 'session.replay_gap') {
       gaps.push(String(event.session_id))
+      gapEvents.push(event)
     }
   })
   const before = await open(client, offers)
@@ -98,7 +100,7 @@ async function dropped(offers: object) {
   client.first = 'screen'
   client.invalidate('drop')
 
-  return { client, gaps, seen, socket: await open(client, offers) }
+  return { client, gapEvents, gaps, seen, socket: await open(client, offers) }
 }
 
 describe('a paged reconnect replay', () => {
@@ -167,5 +169,104 @@ describe('a paged reconnect replay', () => {
   it('sends an older server no key it would refuse', async () => {
     const { socket } = await dropped({})
     expect(socket.of('client.hello')[0].params).not.toHaveProperty('replay_budget_bytes')
+  })
+
+  it('does not replay overlapping parked live frames when a follow-up page fails (finding 2)', async () => {
+    const { gaps, seen, socket } = await dropped({ replay_paging: true })
+    seen.length = 0
+    socket.frame({
+      id: socket.of('client.hello')[0].id,
+      result: { per_session_replay: [page('screen', [delta('screen', 2, '2')], true, 7)] }
+    })
+    await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+    // Live frames 3, 4 (overlapping page 2) and 7 (after gap) arrive while page 2 is in flight.
+    socket.frame({ method: 'event', params: delta('screen', 3, '3') })
+    socket.frame({ method: 'event', params: delta('screen', 4, '4') })
+    socket.frame({ method: 'event', params: delta('screen', 7, '7') })
+    socket.frame({
+      id: socket.of('session.events.since')[0].id,
+      result: page('screen', [delta('screen', 3, '3'), delta('screen', 4, '4')], true, 7)
+    })
+    await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(2))
+    socket.frame({ id: socket.of('session.events.since')[1].id, error: { code: 5001, message: 'storage_unavailable' } })
+    await vi.waitFor(() => expect(gaps).toEqual(['screen']))
+    expect(seen).toEqual(['screen:2', 'screen:3', 'screen:4', 'screen:7'])
+  })
+
+  it('includes top-level replay_epoch on session.replay_gap and emits it on not_found follow-up (finding 3)', async () => {
+    const { gapEvents, socket } = await dropped({ replay_paging: true })
+    socket.frame({
+      id: socket.of('client.hello')[0].id,
+      result: { per_session_replay: [page('screen', [delta('screen', 2, '2')], true, 5)] }
+    })
+    await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+    socket.frame({
+      id: socket.of('session.events.since')[0].id,
+      error: { code: -32004, message: 'session not found', data: { code: 'not_found' } }
+    })
+    await vi.waitFor(() => expect(gapEvents).toHaveLength(1))
+    expect(gapEvents[0].replay_epoch).toBe('e-screen')
+    expect((gapEvents[0].payload as { replay_epoch?: string })?.replay_epoch).toBe('e-screen')
+  })
+
+  it('does not re-deliver an already-answered open_request on follow-up pages, but preserves unanswered updates and reconnects (finding 4)', async () => {
+    const { client, socket } = await dropped({ replay_paging: true })
+    const delivered: Array<{ id: string; answers?: unknown; replayed?: boolean }> = []
+    client.onRequest(req => {
+      delivered.push({ id: req.id, answers: req.params.answers, replayed: req.replayed })
+      if (req.id === 'srq-answered' || req.id === 'srq-live-first') {
+        req.respond({ answer: 'yes' })
+      }
+      if (req.id === 'srq-declined') {
+        req.decline?.('not shown')
+      }
+    })
+    socket.frame({
+      id: socket.of('client.hello')[0].id,
+      result: {
+        open_requests: [
+          { id: 'srq-answered', method: 'clarify.ask', params: { session_id: 'screen' } },
+          { id: 'srq-batch', method: 'clarify.ask', params: { session_id: 'screen', answers: { q1: 'a' } } },
+          { id: 'srq-declined', method: 'clarify.ask', params: { session_id: 'screen' } }
+        ],
+        per_session_replay: [page('screen', [delta('screen', 2, '2')], true, 4)]
+      }
+    })
+    await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+    // Follow-up page carries all three open_requests again; srq-batch has updated locked answers.
+    socket.frame({
+      id: socket.of('session.events.since')[0].id,
+      result: {
+        ...page('screen', [delta('screen', 3, '3')], false, 4),
+        open_requests: [
+          { id: 'srq-answered', method: 'clarify.ask', params: { session_id: 'screen' } },
+          { id: 'srq-batch', method: 'clarify.ask', params: { session_id: 'screen', answers: { q1: 'a', q2: 'b' } } },
+          { id: 'srq-declined', method: 'clarify.ask', params: { session_id: 'screen' } }
+        ]
+      }
+    })
+    // Also a late live frame for the already-answered request must not re-deliver.
+    socket.frame({ id: 'srq-answered', method: 'clarify.ask', params: { session_id: 'screen' } })
+    await vi.waitFor(() => expect(client.sessionReplayBarrier('screen')).toBeUndefined())
+    expect(delivered.filter(d => d.id === 'srq-answered')).toHaveLength(1)
+    expect(delivered.filter(d => d.id === 'srq-batch')).toHaveLength(2)
+    expect(delivered.filter(d => d.id === 'srq-batch')[1].answers).toEqual({ q1: 'a', q2: 'b' })
+    expect(delivered.filter(d => d.id === 'srq-declined')).toHaveLength(2)
+    expect(socket.sent.filter(f => (f as unknown as { id?: string; result?: unknown }).id === 'srq-answered' && 'result' in f)).toHaveLength(1)
+
+    // After a reconnect, answeredRequests resets so an unanswered/still-open request returns.
+    client.invalidate('drop-again')
+    const socket2 = await open(client, { replay_paging: true })
+    socket2.frame({
+      id: socket2.of('client.hello')[0].id,
+      result: { open_requests: [{ id: 'srq-batch', method: 'clarify.ask', params: { session_id: 'screen', answers: { q1: 'a', q2: 'b' } } }], per_session_replay: [] }
+    })
+    await vi.waitFor(() => expect(delivered.filter(d => d.id === 'srq-batch')).toHaveLength(3))
+
+    // Reverse order: live frame answered first, then follow-up repeat for the same id is skipped.
+    socket2.frame({ id: 'srq-live-first', method: 'clarify.ask', params: { session_id: 'screen' } })
+    expect(delivered.filter(d => d.id === 'srq-live-first')).toHaveLength(1)
+    socket2.frame({ id: 'srq-live-first', method: 'clarify.ask', params: { session_id: 'screen' } })
+    expect(delivered.filter(d => d.id === 'srq-live-first')).toHaveLength(1)
   })
 })

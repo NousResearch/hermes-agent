@@ -1,17 +1,15 @@
 """Skills that change mid-conversation reach the model without a prompt rebuild.
 
 The ``<available_skills>`` index lives in the system prompt, and a conversation keeps those bytes
-for its whole life so the provider prefix cache stays warm (#104414). A skill installed, created or
-removed after the prompt was built (hub install, ``skill_manage``, the curator, a plugin going
-live, a change made by another process) therefore never reached the index the model routes on
-until compaction rebuilt the prompt. Every turn compares the index the prompt carries with the
-index the session would build now and delivers the difference on the per-turn user-message note
-channel, behind the cached prefix (ported from cloudflare/cloudflare-os#267).
+for its whole life so the provider prefix cache stays warm (#104414). A skill installed, created,
+removed or given a new description after the prompt was built would otherwise leave the routing
+index stale until compaction. Every turn compares the index the prompt carries with the index the
+session would build now and delivers the difference on the per-turn user-message note channel,
+behind the cached prefix (ported from cloudflare/cloudflare-os#267).
 
-Each note states the FULL difference against the prompt, so the prompt plus the newest note is the
-complete record of what the model was told. A fresh agent (the gateway builds one per turn) reads that record back
-from the transcript once; a long-lived agent (CLI, TUI, Desktop) keeps it on itself. A note is sent
-only when the difference changes.
+Each note states the full availability difference against the prompt. Description updates are
+incremental so an unrelated skill change does not repeat them. A fresh agent (the gateway builds
+one per turn) recovers both from the transcript; a long-lived agent keeps them on itself.
 """
 from __future__ import annotations
 
@@ -25,14 +23,16 @@ logger = logging.getLogger("run_agent")
 
 _NOTE_PREFIX = "[System: The skills available in this conversation changed after its system prompt was built."
 _ADDED_HEAD = "Now available (load with skill_view(name) when relevant, like the skills listed in the system prompt):"
+_UPDATED_HEAD = "Updated:"
 _REMOVED_HEAD = "No longer available:"
 _ACCURATE_AGAIN = " The skills listed in the system prompt are accurate again; earlier skill-change notes are superseded."
+_NAMES_ACCURATE_AGAIN = " The skill names listed in the system prompt are accurate again. Earlier description updates still apply."
 _ROW = "    - "
 
 _BLOCK_RE = re.compile(r"<available_skills>\n?(.*?)</available_skills>", re.DOTALL)
 _NAMES_ONLY_RE = re.compile(r"\[names only\]:\s*(.+)$")
 
-_Delta = tuple[frozenset, frozenset]
+_Delta = tuple[frozenset[str], frozenset[str], dict[str, str]]
 
 
 def _row_name(line: str) -> str:
@@ -55,14 +55,21 @@ def index_entries(prompt: Any) -> dict[str, str]:
     return entries
 
 
-def _render(added: dict[str, str], removed: set[str]) -> str:
-    if not added and not removed:
-        return f"{_NOTE_PREFIX}{_ACCURATE_AGAIN}]"
-    parts = [_NOTE_PREFIX]
+def _changed_rows(baseline: dict[str, str], current: dict[str, str]) -> dict[str, str]:
+    # Names-only focus entries have no description to compare. Category layout can reindent a row.
+    return {
+        name: row.lstrip()
+        for name, row in current.items()
+        if row and (previous := baseline.get(name)) and row.lstrip() != previous.lstrip()
+    }
+
+
+def _render(added: dict[str, str], removed: set[str], updated: dict[str, str], restored: str) -> str:
+    parts = [_NOTE_PREFIX + restored]
     if added:
-        # Rows re-indented to _ROW: a one-skill category's row sits at category depth in the index,
-        # and _parse reads names back only from _ROW lines.
         parts += [_ADDED_HEAD, *(_ROW + (added[name].lstrip() or f"- {name}")[2:] for name in sorted(added))]
+    if updated:
+        parts += [_UPDATED_HEAD, *(_ROW + updated[name][2:] for name in sorted(updated))]
     if removed:
         parts.append(f"{_REMOVED_HEAD} {', '.join(sorted(removed))}")
     return "\n".join(parts) + "]"
@@ -70,33 +77,53 @@ def _render(added: dict[str, str], removed: set[str]) -> str:
 
 def _parse(note: str) -> _Delta:
     """Inverse of :func:`_render` for the text that follows ``_NOTE_PREFIX``."""
-    lines = note.split("\n")
+    # Only strip the note's closing bracket, not a bracket in a skill description.
+    lines = note.partition("\n\n")[0].rstrip().removesuffix("]").splitlines()
     added: set[str] = set()
-    if _ADDED_HEAD in lines[1:2]:
-        for line in lines[2:]:
-            if not line.startswith(_ROW):
-                break
-            added.add(_row_name(line.removesuffix("]")))
     removed: set[str] = set()
+    updated: dict[str, str] = {}
+    section = ""
     for line in lines[1:]:
-        if line.startswith(_REMOVED_HEAD):
-            tail = line[len(_REMOVED_HEAD):].removesuffix("]")
+        if line in (_ADDED_HEAD, _UPDATED_HEAD):
+            section = line
+        elif line.startswith(_REMOVED_HEAD):
+            tail = line[len(_REMOVED_HEAD):]
             removed = {n.strip() for n in tail.split(",") if n.strip()}
             break
-    return frozenset(added), frozenset(removed)
+        elif line.startswith(_ROW) and section == _ADDED_HEAD:
+            added.add(_row_name(line))
+        elif line.startswith(_ROW) and section == _UPDATED_HEAD:
+            updated[_row_name(line)] = line.lstrip()
+        else:
+            break
+    return frozenset(added), frozenset(removed), updated
 
 
 def _announced(conversation_history: Any) -> _Delta:
-    """The difference named by the newest skills note anywhere in the transcript: a note far back
-    still describes the current state when nothing changed since it was sent."""
+    """Read availability from the newest note and the newest description per skill."""
+    availability: tuple[frozenset[str], frozenset[str]] | None = None
+    updated: dict[str, str] = {}
+    removed_since: set[str] = set()
     for msg in reversed(conversation_history or []):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             continue
-        sidecar = msg.get("api_content")
-        text = (sidecar if isinstance(sidecar, str) else "") + "\n" + flatten_message_text(msg.get("content"))
-        if _NOTE_PREFIX in text:
-            return _parse(text.rsplit(_NOTE_PREFIX, 1)[1])
-    return frozenset(), frozenset()
+        text = msg.get("api_content")
+        if not isinstance(text, str) or _NOTE_PREFIX not in text:
+            text = flatten_message_text(msg.get("content"))
+        _, prefix, note = text.rpartition(_NOTE_PREFIX)
+        if not prefix:
+            continue
+        added, removed, rows = _parse(note)
+        if availability is None:
+            availability = added, removed
+        if note.startswith(_ACCURATE_AGAIN):
+            break
+        for name, row in rows.items():
+            if name not in removed_since:
+                updated.setdefault(name, row)
+        removed_since.update(removed)
+    added, removed = availability or (frozenset(), frozenset())
+    return added, removed, updated
 
 
 def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) -> bool:
@@ -122,19 +149,31 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
         return False
     told = getattr(agent, "_skills_index_told", None)
     key = hash(prompt)
-    told_added, told_removed = told[1] if isinstance(told, tuple) and told[0] == key else _announced(conversation_history)
-    # What the model believes it can load: the prompt's index as amended by the newest note. A rebuilt
-    # prompt (compaction) that now lists what an earlier note announced needs no further note.
-    if (set(stored) | told_added) - told_removed == set(current):
-        agent._skills_index_told = (key, (told_added, told_removed))
+    told_delta = told[1] if isinstance(told, tuple) and told[0] == key else _announced(conversation_history)
+    told_added, told_removed, told_updated = told_delta
+    # A rebuilt prompt (compaction) that already lists the rows the model was told about needs no note.
+    updated = _changed_rows(stored | told_updated, current)
+    if (set(stored) | told_added) - told_removed == set(current) and not updated:
+        agent._skills_index_told = (key, told_delta)
         return False
     added = {name: row for name, row in current.items() if name not in stored}
     removed = set(stored) - set(current)
-    agent._skills_index_told = (key, (frozenset(added), frozenset(removed)))
-    agent._skills_index_note = _render(added, removed)
+    restored = ""
+    if not added and not removed:
+        if not _changed_rows(stored, current):
+            restored = _ACCURATE_AGAIN
+            updated = {}
+        elif told_added or told_removed:
+            restored = _NAMES_ACCURATE_AGAIN
+    known_updates = (
+        {} if restored == _ACCURATE_AGAIN
+        else {name: row for name, row in (told_updated | updated).items() if name in current}
+    )
+    agent._skills_index_told = (key, (frozenset(added), frozenset(removed), known_updates))
+    agent._skills_index_note = _render(added, removed, updated, restored)
     logger.info(
-        "Session %s: skills changed (+%d/-%d) since the system prompt was built; delivering the "
-        "change as a turn note (prefix cache preserved).",
-        getattr(agent, "session_id", None), len(added), len(removed),
+        "Session %s: skills changed (+%d/-%d, %d updated) since the system prompt was built; "
+        "delivering the change as a turn note (prefix cache preserved).",
+        getattr(agent, "session_id", None), len(added), len(removed), len(updated),
     )
     return True

@@ -722,7 +722,7 @@ def _refresh_oauth_token_result(creds: dict[str, Any]) -> _OAuthRefreshResult:
                 if _keychain_blocked.get() is not None:
                     _keychain_blocked.set(True)
                 return _OAuthRefreshResult(_OAuthRefreshStatus.KEYCHAIN_BLOCKED)
-            except Exception as e:
+            except Exception as e:  # health: allow BLE001 -- refresh failures must retain the resolver fallback
                 if is_terminal_anthropic_refresh_error(e):
                     _DEAD_REFRESH_TOKEN_FINGERPRINTS.add(fingerprint)
                     logger.warning(
@@ -743,7 +743,7 @@ def _refresh_oauth_token_result(creds: dict[str, Any]) -> _OAuthRefreshResult:
                     refreshed["access_token"], refreshed["refresh_token"], refreshed["expires_at_ms"],
                     spent_refresh_token=refresh_token, **granted_scopes_kwargs(refreshed),
                 )
-            except Exception as e:
+            except Exception as e:  # health: allow BLE001 -- a spent single-use grant must be marked consumed on any commit failure
                 logger.error(
                     "Anthropic OAuth refresh rotated the single-use token but could not "
                     "commit it to %s (%s) — treating the refresh as failed; "
@@ -757,7 +757,7 @@ def _refresh_oauth_token_result(creds: dict[str, Any]) -> _OAuthRefreshResult:
                 return _OAuthRefreshResult(_OAuthRefreshStatus.COMMIT_FAILED)
             logger.debug("Successfully refreshed Claude Code OAuth token")
             return _OAuthRefreshResult(_OAuthRefreshStatus.SUCCESS, refreshed["access_token"])
-    except Exception as e:
+    except Exception as e:  # health: allow BLE001 -- lock/read failures must retain the resolver fallback
         # Lock/read failures keep the resolver's fail-soft contract.
         logger.debug("Failed to acquire Claude Code refresh lock: %s", e)
         return _OAuthRefreshResult(_OAuthRefreshStatus.LOCK_OR_READ_FAILURE)

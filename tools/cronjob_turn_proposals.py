@@ -243,7 +243,7 @@ def _settle(proposals: list[_Proposal], session_id: str, agent: Any = None) -> N
     show the chat of *agent*'s turn the same outcome."""
     from cron.routine_offer import remember  # health: allow PLC0415 -- cron.jobs loads at first use
     from cron.session_notes import add_session_note  # health: allow PLC0415 -- cron.jobs loads at first use
-    from hermes_cli.observability.shared_metrics_events import record_routine_offer  # health: allow PLC0415
+    from hermes_cli.observability.shared_metrics_events import record_routine_offer  # health: allow PLC0415 -- read only once a card is shown
     offers = [(i, p) for i, p in enumerate(proposals, 1) if p.job.get(OFFER)]
     for _, p in offers:
         record_routine_offer(event="shown", surface=p.job.get(SURFACE, ""))

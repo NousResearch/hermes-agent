@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
+from agent.retry_utils import unwrap_error_list
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -213,7 +214,7 @@ class ApiErrorSummaryMixin:
             return redact_sensitive_text(raw[:1000])
 
         # JSON body errors from OpenAI/Anthropic SDKs
-        body = getattr(error, "body", None)
+        body = unwrap_error_list(getattr(error, "body", None))
         if isinstance(body, dict):
             msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
             if msg:
@@ -233,7 +234,7 @@ class ApiErrorSummaryMixin:
                 snippet = ""
             if snippet:
                 try:
-                    payload = json.loads(snippet)
+                    payload = unwrap_error_list(json.loads(snippet))
                 except (json.JSONDecodeError, TypeError):
                     payload = None
                 if isinstance(payload, dict):

@@ -10,12 +10,15 @@ contract: when ``body`` is empty, fall back to ``response.text`` (parsing a JSON
 provider error. This is a diagnostic improvement and is platform-agnostic.
 """
 
+import time
 from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import openai
 import pytest
 
+from agent.error_classifier import classify_api_error
 from run_agent import AIAgent
 
 
@@ -93,3 +96,21 @@ def test_unread_streaming_response_does_not_crash_and_falls_back_to_exception_me
     summary = AIAgent._summarize_api_error(err)
     assert "HTTP 429" in summary
     assert "Gemini HTTP 429: quota exceeded" in summary
+
+
+def test_google_list_wrapped_error_reads_like_a_plain_one():
+    """Google's OpenAI-compatible endpoint answers ``[{"error": {...}}]``: the user sees the sentence, not
+    the JSON, and a quota error keeps the wait stated past the first 500 characters."""
+    from agent.agent_runtime_helpers import extract_api_error_context
+
+    message = "You exceeded your current quota. " + "* Quota exceeded for metric: requests. " * 15 + "Please retry in 41.5s."
+    body = [{"error": {"code": 429, "message": message, "status": "RESOURCE_EXHAUSTED"}}]
+    request = httpx.Request("POST", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions")
+    err = openai.RateLimitError(f"Error code: 429 - {body}", response=httpx.Response(429, json=body, request=request), body=body)
+
+    assert AIAgent._summarize_api_error(err).startswith("HTTP 429: You exceeded your current quota.")
+    err.body = None  # the SDK could not parse it: the response text carries the same list
+    assert AIAgent._summarize_api_error(err).startswith("HTTP 429: You exceeded your current quota.")
+    err.body = body
+    assert classify_api_error(err).message.startswith("You exceeded your current quota.")
+    assert extract_api_error_context(err)["reset_at"] > time.time() + 30

@@ -282,8 +282,16 @@ def retry_error_source(error: Any) -> Any:
     return source if _status_of(source) == 429 else error
 
 
+def unwrap_error_list(body: Any) -> Any:
+    """``[{"error": {...}}]`` -> ``{"error": {...}}``: Google's OpenAI-compatible endpoints list-wrap every error."""
+    if isinstance(body, list) and len(body) == 1 and isinstance(body[0], dict) and "error" in body[0]:
+        return body[0]
+    return body
+
+
 def reset_envelope(error: Any, body: Any) -> Any:
     """Recover sibling reset fields when the SDK exposed just the inner error of a 429."""
+    body = unwrap_error_list(body)
     if not isinstance(body, (dict, str)) or getattr(error, "status_code", None) != 429:
         return body
     response = getattr(error, "response", None)

@@ -759,6 +759,7 @@ class CLIAgentSetupMixin:
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
             self.agent.reply_before_card_callback = getattr(self, "_reply_before_card", None)
+            self.agent.inline_diff_callback = self._print_inline_diff  # ty: ignore[missing-attribute]
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.
@@ -772,7 +773,7 @@ class CLIAgentSetupMixin:
             # Route agent status output through prompt_toolkit so ANSI escapes aren't garbled by
             # patch_stdout's StdoutProxy (#2262), holding lines while a response box streams so a
             # subagent/background completion notice never splits the reply mid-paragraph.
-            self.agent._print_fn = self._agent_status_print
+            self.agent._print_fn = self._worker_status_print  # ty: ignore[missing-attribute]
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
             # Only the interactive client knows that -t was typed. A profile default,
             # a resumed chat or a finite query is not permission for a startup image.

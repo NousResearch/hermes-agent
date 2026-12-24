@@ -30,6 +30,7 @@ from agent.prompt_builder import (
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
 from agent.tool_snapshot import undo_tool_refresh
+from persistence.conversation.sessions import TEAMMATE_MESSAGING_KEY
 from tools.skill_revocation import installed_notices, refresh_in_background
 from session_rules.media import spillover_names_in_text
 from tools.results import get_spillover_dir
@@ -435,14 +436,30 @@ def is_bot_chat(agent: Any) -> bool:
     return str(getattr(agent, "_session_title_hint", "") or "").strip() == BOT_CHAT_TITLE
 
 
+def can_message_teammates(agent: Any) -> bool:
+    """The session half of the teammate-messaging gate: the canonical Bot Chat or a granted messaging DM."""
+    return is_bot_chat(agent) or _has_messaging_dm_grant(agent)
+
+
+def _has_messaging_dm_grant(agent: Any) -> bool:
+    """Whether the gateway granted teammate messaging when it created this one-to-one messaging session
+    (``agent.bot_mode_messaging_dms``). A granted session an admin later resumes in a group loses it there."""
+    store = getattr(agent, "persistence", None)
+    sid = getattr(agent, "session_id", None)
+    if not sid or store is None or getattr(agent, "_chat_type", None) not in (None, "", "dm", "private"):
+        return False
+    return store.sessions.get_model_config_value(sid, TEAMMATE_MESSAGING_KEY) is True
+
+
 def _bot_mode_parts(agent: Any) -> list[str]:
-    """Bot Mode teammate protocol — only in a bot's canonical "Bot Chat" session.
-    Marks the prompt timeless (the volatile date line is dropped) since a birth
+    """Bot Mode teammate protocol — only where ``can_message_teammates`` holds.
+    Marks a Bot Chat's prompt timeless (the volatile date line is dropped) since a birth
     date pinned in a months-long session is misinformation."""
     parts: list[str] = []
     try:
         from bots.roster_probe import epoch_line, get_bot_mode_protocol_section
-        agent._bot_chat_prompt_owner = is_bot_chat(agent)
+        bot_chat = is_bot_chat(agent)
+        agent._bot_chat_prompt_owner = bot_chat or _has_messaging_dm_grant(agent)
         if not agent._bot_chat_prompt_owner:
             return parts
         # A fresh build must not stamp a process-cached, pre-rename name with today's epoch.
@@ -452,7 +469,7 @@ def _bot_mode_parts(agent: Any) -> list[str]:
             # Capability epoch lets the restore path rebuild ONCE per
             # user-initiated capability change in an eternal session.
             parts.append(epoch_line(_agent_home(agent)))
-            agent._bot_chat_timeless_prompt = True
+            agent._bot_chat_timeless_prompt = bot_chat
     except Exception:
         pass
     return parts

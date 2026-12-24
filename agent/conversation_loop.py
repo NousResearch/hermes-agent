@@ -689,9 +689,9 @@ def _bot_prompt_belongs_here(agent, prompt: str) -> bool:
 
     if not has_bot_chat_epoch(prompt):
         return True
-    from agent.system_prompt import is_bot_chat
+    from agent.system_prompt import can_message_teammates
     try:
-        return is_bot_chat(agent)
+        return can_message_teammates(agent)
     except Exception:
         logger.debug("Cannot verify Bot Chat membership; rebuilding", exc_info=True)
         return False
@@ -724,8 +724,8 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
             return True
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
-        from agent.system_prompt import is_bot_chat
-        agent._bot_chat_prompt_owner = is_bot_chat(agent)
+        from agent.system_prompt import can_message_teammates
+        agent._bot_chat_prompt_owner = can_message_teammates(agent)
         return agent._bot_chat_prompt_owner and bool(stored_bot_chat_prompt_needs_upgrade(stored_prompt, home))
     except Exception:
         return False

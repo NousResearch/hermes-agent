@@ -801,9 +801,10 @@ def patch_session_model_config(holder: StoreHolder, session_id: str, patch: dict
 
 
 def get_session_model_config_value(holder: StoreHolder, session_id: str, key: str, default: Any = None) -> Any:
-    """Read one key out of a session's model_config JSON (tolerant parse)."""
-    session = get_session(holder, session_id) or {}
-    return _parse_model_config(session.get("model_config")).get(key, default)
+    """Read one key out of a session's model_config JSON (tolerant parse). Reads that column alone, which no
+    usage write touches, so a turn's critical path never waits for the usage writer."""
+    row = holder._read_one("SELECT model_config FROM sessions WHERE id = ?", (session_id,))
+    return _parse_model_config(row["model_config"] if row else None).get(key, default)
 
 
 def update_session_runtime_lock(

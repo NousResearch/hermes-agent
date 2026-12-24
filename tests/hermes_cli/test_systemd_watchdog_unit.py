@@ -229,6 +229,38 @@ def test_own_unit_watchdog_follows_the_gateway_where_only_the_loaders_env_bridge
         assert "WatchdogSec" not in unit and "Type=notify" not in unit
 
 
+def test_own_unit_without_a_watchdog_never_activates_plugins(tmp_path, monkeypatch):
+    """A home that sets no watchdog is the common one; rendering its unit must not import every
+    enabled plugin (plugin discovery is the slow part of ``gateway start``/``restart``)."""
+    from hermes_cli import plugins as plugins_module
+
+    discovered = []
+    monkeypatch.setattr(plugins_module, "discover_plugins", lambda *_a, **_k: discovered.append(1))
+    (tmp_path / "config.yaml").write_text("model: {default: x}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+    unit = gateway_cli.generate_systemd_unit(system=False)
+
+    assert "WatchdogSec" not in unit and "Type=notify" not in unit
+    assert discovered == []
+
+
+def test_own_unit_with_a_watchdog_still_follows_the_gateway_loader(tmp_path, monkeypatch):
+    """A positive value keeps the loader's answer: the unit must be Type=notify only for the value
+    the runner resolves, plugin-step failures included."""
+    from types import SimpleNamespace
+
+    (tmp_path / "config.yaml").write_text("gateway: {systemd_watchdog_seconds: 52}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(gateway_cli, "load_gateway_config",
+                        lambda *_a, **_k: SimpleNamespace(systemd_watchdog_seconds=33))
+
+    unit = gateway_cli.generate_systemd_unit(system=False)
+
+    assert "Type=notify" in unit
+    assert "WatchdogSec=33s" in unit
+
+
 def test_own_unit_has_no_watchdog_when_a_plugin_step_makes_the_gateway_fall_back(tmp_path, monkeypatch):
     """A failure only the loader's plugin activation can hit (no read-only reader runs plugins) falls the
     gateway back to gateway.json, here without a watchdog; this account's own unit must not be Type=notify."""

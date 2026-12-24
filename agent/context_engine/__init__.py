@@ -1,4 +1,10 @@
-from .admission import ADMISSION_SOURCE_VERSION, AdmissionSource, SourceMode, with_route_identity
+from .admission import (
+    ADMISSION_SOURCE_VERSION,
+    AdmissionSource,
+    SourceMode,
+    effective_source_mode,
+    with_route_identity,
+)
 from .contract import (
     MEMORY_CONTEXT_MAX_CHARS,
     CompactionEnded,
@@ -35,6 +41,7 @@ __all__ = [
     "TurnFinalized",
     "TurnSnapshot",
     "automatic_compaction_status_message",
+    "effective_source_mode",
     "message_snapshot",
     "row_snapshot",
     "sanitize_memory_context",

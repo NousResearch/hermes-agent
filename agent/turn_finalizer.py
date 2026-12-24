@@ -963,6 +963,12 @@ def finalize_turn(
         from agent.context_engine.admission import with_route_identity
         from agent.context_engine.contract import TurnSnapshot
         from agent.context_engine.host import confirm_turn_finalization
+        # One-turn binding: the projected capture is CONSUMED here, so it can never
+        # linger into a later unbound or reused finalization on the same agent (the admission
+        # contextvar resets with its scope, but this attribute did not — a turn with no new
+        # surface projection would otherwise re-attach an earlier admission's record).
+        admission_capture = getattr(agent, "_admission_source", None)
+        agent._admission_source = None
         confirm_turn_finalization(
             getattr(agent, "context_compressor", None), turn_id=turn_id,
             eligible=TurnSnapshot(
@@ -971,11 +977,11 @@ def finalize_turn(
             ).is_durable_success,
             settled_user_stop=stopped,
             # The trusted per-admission metadata of THIS turn, when its admission
-            # projected one (``arm_surface_turn`` assigns the capture unconditionally per turn,
-            # so a reused agent never binds an earlier admission's record); the turn's actual
-            # route identity is read here, before ``end_voice_turn_route`` restores the session
-            # route. No capture -> ``None`` -> legacy inline, no job.
-            admission=with_route_identity(getattr(agent, "_admission_source", None), agent),
+            # projected one; the turn's actual route identity is read here, before
+            # ``end_voice_turn_route`` restores the session route. An unsupported version fails
+            # closed to ``None`` inside ``with_route_identity``. No capture -> ``None`` ->
+            # legacy inline, no job.
+            admission=with_route_identity(admission_capture, agent),
         )
     except Exception as exc:
         logger.warning("finalized-turn eligibility confirmation failed: %s", exc)

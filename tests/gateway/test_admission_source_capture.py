@@ -3,15 +3,16 @@ admission identity come ONLY from what the admission authority committed — nev
 text, env, profile, GUI labels, generated ids, or an absent/legacy ``false`` boolean.
 
 Behaviour contracts: native-envelope and committed-surface provenance map to the tri-state;
-unproven is ``unknown`` (legacy inline, no job); the ledger row's store-minted UID/ordinal are
-carried as proven; the execution scope binds the capture for that admission only; the managed
-worker child binds only the facts its owner frame projects; the per-turn agent projection is
-unconditional, so a reused agent never replays an earlier admission's record.
+unproven is ``unknown`` (legacy inline, no job); the claimed row must belong to the executing
+session or the capture denies (``None``); the ledger's raw global ``seq`` is provenance
+(``ledger_seq``), never the session-local ``ordinal``; the execution scope binds the capture for
+that admission only; the managed worker child binds only the facts its owner frame projects, and
+its partial identity is policy fail-closed.
 """
 
 from types import SimpleNamespace
 
-from agent.context_engine import AdmissionSource, SourceMode
+from agent.context_engine import AdmissionSource, SourceMode, effective_source_mode
 from gateway.session_admission_source import (
     admission_source_scope,
     capture_admission_source,
@@ -37,8 +38,8 @@ def _row(payload, *, admission_id="adm-1", seq=7, principal_id="owner", session_
     }
 
 
-def _capture(payload, **row_kwargs):
-    return capture_admission_source(_authority(), _ref(), _row(payload, **row_kwargs))
+def _capture(payload, *, ref_session_id="sess-1", **row_kwargs):
+    return capture_admission_source(_authority(), _ref(ref_session_id), _row(payload, **row_kwargs))
 
 
 # ── tri-state source_mode: committed provenance only ──────────────────────────
@@ -110,20 +111,26 @@ def test_mode_is_never_inferred_from_text_env_or_profile():
 
 
 def test_identity_fields_are_the_proven_ledger_facts():
-    row = _capture({"text": "t"}, admission_id="adm-9", seq=42, principal_id="principal-9",
-                   session_id="sess-9")
-    assert (row.admission_id, row.ordinal) == ("adm-9", 42)
+    authority = _authority()
+    authority.sessions["sess-9"] = authority.sessions["sess-1"]  # the session's own source entry
+    row = capture_admission_source(authority, _ref("sess-9"),
+                                   _row({"text": "t"}, admission_id="adm-9", seq=42,
+                                        principal_id="principal-9", session_id="sess-9"))
+    assert row.admission_id == "adm-9"
     assert (row.principal_id, row.session_id) == ("principal-9", "sess-9")
     assert row.profile_id == "/profiles/owner"
     assert row.host_scope == "local"
     assert row.version == 1
+    # The raw global ledger seq is provenance only — never the session-local ordinal.
+    assert row.ledger_seq == 42 and row.ordinal is None
 
 
-def test_missing_or_non_integer_ordinal_stays_unproven():
+def test_missing_or_non_integer_ledger_seq_stays_unproven():
     row = capture_admission_source(_authority(), _ref(),
                                    {"admission_id": "adm-1", "seq": "not-an-int",
-                                    "payload": {"text": "t"}})
-    assert row.ordinal is None
+                                    "target_session_id": "sess-1", "payload": {"text": "t"}})
+    assert row is not None
+    assert row.ledger_seq is None and row.ordinal is None
     assert row.admission_id == "adm-1"
 
 
@@ -131,14 +138,14 @@ def test_same_row_retry_binds_the_same_uid_and_next_admission_is_distinct():
     row = _row({"text": "t"}, admission_id="adm-1", seq=7)
     first = capture_admission_source(_authority(), _ref(), row)
     retry = capture_admission_source(_authority(), _ref(), row)  # a retry re-runs the SAME row
-    assert retry == first  # immutable value equality: same durable UID/ordinal
+    assert retry == first  # immutable value equality: same durable UID and raw seq provenance
     nxt = capture_admission_source(_authority(), _ref(), _row({"text": "t"}, admission_id="adm-2", seq=8))
-    assert (nxt.admission_id, nxt.ordinal) != (first.admission_id, first.ordinal)
+    assert (nxt.admission_id, nxt.ledger_seq) != (first.admission_id, first.ledger_seq)
 
 
 def test_distinct_sessions_and_principals_stay_distinct():
-    a = capture_admission_source(_authority(), _ref(), _row({"text": "t"}, session_id="s1", principal_id="p1"))
-    b = capture_admission_source(_authority(), _ref(), _row({"text": "t"}, session_id="s2", principal_id="p2"))
+    a = capture_admission_source(_authority(), _ref("s1"), _row({"text": "t"}, session_id="s1", principal_id="p1"))
+    b = capture_admission_source(_authority(), _ref("s2"), _row({"text": "t"}, session_id="s2", principal_id="p2"))
     assert (a.session_id, a.principal_id) != (b.session_id, b.principal_id)
 
 
@@ -169,8 +176,11 @@ def test_worker_capture_binds_only_proven_frame_facts():
     assert row.admission_id == "adm-5"
     assert row.source_mode is SourceMode.VOICE
     assert (row.session_id, row.profile_id) == ("phys-1", "/profiles/owner")
-    # The closed turn_v1 protocol projects no ordinal or principal: unproven stays None.
-    assert row.ordinal is None and row.principal_id is None
+    # The closed turn_v1 protocol projects no ordinal, seq or principal: unproven stays None, and
+    # the partial identity is policy fail-closed even though the surface proved voice.
+    assert row.ordinal is None and row.principal_id is None and row.ledger_seq is None
+    assert row.identity_proven is False
+    assert effective_source_mode(row) is SourceMode.UNKNOWN
 
 
 def test_worker_capture_without_a_proven_admission_id_or_voice_marker():

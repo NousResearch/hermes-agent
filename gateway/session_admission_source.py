@@ -1,8 +1,9 @@
 """Trusted per-admission source metadata capture: the durable admission identity and the
 committed provenance of ONE admitted turn, bound for that admission's own execution only.
 
-The claimed ledger row is the sole authority: ``admission_id``/``seq`` are the store-minted durable
-UID/ordinal, and the ``source_mode`` tri-state is read ONLY from the committed payload sections
+The claimed ledger row is the sole authority and must belong to the executing session:
+``admission_id`` is the store-minted durable UID, the raw ``seq`` is global provenance only (never
+a session-local ordinal), and the ``source_mode`` tri-state is read ONLY from the committed payload sections
 (``surface_v1.voice_turn``, ``native_text_v1.message_type``). Nothing is inferred from message
 text, env, profile, GUI surface labels, generated task/turn ids, or an absent/legacy ``false``
 boolean: unproven is ``unknown``, and consumers treat that (or no capture at all — an unadmitted
@@ -35,20 +36,36 @@ def current_admission_source() -> AdmissionSource | None:
     return _admission_source.get()
 
 
-def capture_admission_source(authority, ref, row) -> AdmissionSource:
-    """The capture of claimed *row*, built at the boundary of its execution.
+def capture_admission_source(authority, ref, row) -> AdmissionSource | None:
+    """The capture of claimed *row*, built at the boundary of its execution — or ``None`` when the
+    row does not belong to this execution (fail closed).
 
-    Identity fields are the ledger's own (store-minted ``admission_id``, durable ``seq`` ordinal,
-    authenticated ``principal_id``, target session). ``profile_id``/``host_scope`` are the
-    execution's actual host profile and source platform — distinct from the mode and never read
-    as it. The mode comes only from committed provenance (module docstring)."""
+    The claimed row must be THIS execution's: ``target_session_id`` must equal ``ref.session_id``
+    and both must be proven. A missing or mismatched session identity denies the capture entirely
+    (``None`` -> legacy inline, no job): a row from another session proves nothing for this one,
+    and its mode/host scope must never be read off the ref instead.
+
+    Identity fields are the ledger's own (store-minted ``admission_id``, authenticated
+    ``principal_id``, target session). ``profile_id``/``host_scope`` are the execution's actual
+    host profile and source platform — distinct from the mode and never read as it. The mode comes
+    only from committed provenance (module docstring).
+
+    The row's raw ``seq`` is the ledger's GLOBAL autoincrement — interleaved across sessions,
+    never contiguous within one — so it is carried only as ``ledger_seq`` provenance and never as
+    the session-local ``ordinal``: no authority here proves a contiguous session-local +1, so
+    ``ordinal`` stays ``None`` and no downstream prepare/attach may run on the raw sequence."""
+    session_id = _text(row.get('target_session_id'))
+    ref_session_id = _text(getattr(ref, 'session_id', None))
+    if session_id is None or ref_session_id is None or session_id != ref_session_id:
+        return None
     payload = row.get('payload') or {}
     return AdmissionSource(
         source_mode=_source_mode(payload),
         admission_id=_text(row.get('admission_id')),
-        ordinal=row.get('seq') if type(row.get('seq')) is int else None,
+        ordinal=None,  # no session-local ordinal authority exists; the raw seq is not one
+        ledger_seq=row.get('seq') if type(row.get('seq')) is int else None,
         principal_id=_text(row.get('principal_id')),
-        session_id=_text(row.get('target_session_id')),
+        session_id=session_id,
         profile_id=_text(getattr(authority, 'profile_id', None)),
         host_scope=_host_scope(authority, ref),
     )
@@ -56,10 +73,15 @@ def capture_admission_source(authority, ref, row) -> AdmissionSource:
 
 def worker_admission_source(frame, surface) -> AdmissionSource:
     """The managed child's capture of the admitted turn it executes: only what the owner's
-    bootstrap frame proves. The closed ``turn_v1`` protocol projects no ledger ordinal or
+    bootstrap frame proves. The closed ``turn_v1`` protocol projects no ledger ordinal, seq or
     principal, so those stay ``None`` — the frame IS the authority projection here, and an
     unprojected field is unproven, never guessed. The frame carries no native envelope, so a
-    voice mode survives only when the committed surface marked it."""
+    voice mode survives only when the committed surface marked it.
+
+    The record is a PARTIAL identity (no ordinal/principal/host_scope): its proved raw facts are
+    preserved, but ``identity_proven`` is ``False`` and ``effective_source_mode`` fails closed to
+    ``UNKNOWN`` — a partial identity authorizes no new policy and no actual job. Managed native
+    voice coverage needs the owner's projection; the wire protocol is not expanded to fake it."""
     scope = frame.get('scope') or {}
     execution_id = scope.get('execution_id')
     admission_id = (execution_id.removeprefix('admission-worker:')

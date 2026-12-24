@@ -1,9 +1,12 @@
 """Trusted per-admission source metadata: the versioned, immutable record of what the
 host's admission authority proved about ONE admitted turn.
 
-The admission ledger row is the only authority for identity: ``admission_id`` and ``ordinal`` are
-the store-minted durable UID/ordinal of the claimed row, bound to the actual session/turn for that
-execution only. The ``source_mode`` tri-state comes only from committed admission provenance
+The admission ledger row is the only authority for identity: ``admission_id`` is the store-minted
+durable UID of the claimed row, bound to the actual session/turn for that execution only. The raw
+ledger ``seq`` is a GLOBAL autoincrement — provenance (``ledger_seq``), never a session-local
+ordinal: ``ordinal`` is set only when an authority proves the row is this session's next
+contiguous admission (+1), which no current authority does, so it stays ``None`` and no prepare/attach
+may run on the raw sequence. The ``source_mode`` tri-state comes only from committed admission provenance
 (the gateway's ``surface_v1`` / ``native_text_v1`` sections) — never from message text, env,
 profile, GUI surface labels, generated ``task_id``/``turn_id``, or an absent/legacy ``false``
 boolean. Unproven is ``unknown`` (and an unadmitted turn carries no record at all): consumers
@@ -49,7 +52,14 @@ class AdmissionSource:
 
     source_mode: SourceMode = SourceMode.UNKNOWN
     admission_id: str | None = None
+    #: The PROVEN session-local ordinal: set only when an authority proves the claimed row is
+    #: this session's next contiguous admission (+1). The ledger's raw ``seq`` is a global
+    #: autoincrement (interleaved across sessions, never contiguous within one), so it never
+    #: fills this field; unproven stays ``None`` — no prepare/attach runs on it.
     ordinal: int | None = None
+    #: The ledger's raw global ``seq`` for the claimed row — provenance for tracing only,
+    #: never a stand-in for ``ordinal`` (see above).
+    ledger_seq: int | None = None
     principal_id: str | None = None
     session_id: str | None = None
     profile_id: str | None = None
@@ -59,14 +69,37 @@ class AdmissionSource:
     api_mode: str | None = None
     version: int = ADMISSION_SOURCE_VERSION
 
+    @property
+    def identity_proven(self) -> bool:
+        """``True`` only when every identity field the host must prove is proven (admission UID,
+        principal, session, profile, host scope). A partial record — a managed child's frame
+        projection, a capture whose environment exposes no platform — preserves its proved raw
+        facts but its incomplete identity authorizes no new policy and no actual job."""
+        return all((self.admission_id, self.principal_id, self.session_id,
+                    self.profile_id, self.host_scope))
+
+
+def effective_source_mode(capture: AdmissionSource | None) -> SourceMode:
+    """The mode a consumer may ACT on: the record's proved ``source_mode`` only when its full
+    identity is proven, ``UNKNOWN`` otherwise (fail closed). True source evidence stays preserved
+    on the record regardless — this is the policy-safe view: unknown/legacy wherever scope or
+    identity is incomplete or mismatched."""
+    if capture is None or not capture.identity_proven:
+        return SourceMode.UNKNOWN
+    return capture.source_mode
+
 
 def with_route_identity(capture: AdmissionSource | None, agent: object) -> AdmissionSource | None:
     """The record delivered to the engine: the boundary capture plus the turn's actual route
     identity, read from the agent at finalization — authoritative for the turn that just ran (a
     voice turn's bound route is still in place; ``end_voice_turn_route`` runs after the
     confirmation). ``None`` stays ``None``: an unadmitted turn carries no metadata, and an
-    unresolved route field stays ``None`` rather than being guessed."""
+    unresolved route field stays ``None`` rather than being guessed. A record at an unsupported
+    version fails closed to ``None`` (legacy inline, no job) at this final-event read rather than
+    being delivered to a reader that cannot interpret it."""
     if capture is None:
+        return None
+    if capture.version != ADMISSION_SOURCE_VERSION:
         return None
 
     def _route_field(name: str) -> str | None:

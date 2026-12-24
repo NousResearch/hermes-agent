@@ -19,17 +19,27 @@ logger = logging.getLogger("hermes_cli.auth")
 _READ_RETRY_DELAYS_S = (0.02, 0.04, 0.08, 0.1, 0.1, 0.1)
 
 
-def read_store_text(path: Path) -> str:
-    """``path.read_text`` (``utf-8-sig``) that rides out a transient Windows sharing hold: the reader-side twin of
-    ``utils.files.atomic_replace``'s rename retry. Any other error, and any error off Windows, raises at once."""
+def _read_with_retry(read):
+    """Run *read* and ride out a transient Windows sharing hold (see :func:`read_store_text`)."""
     for delay in _READ_RETRY_DELAYS_S:
         try:
-            return path.read_text(encoding="utf-8-sig")
+            return read()
         except PermissionError:
             if os_family() != "win32":
                 raise
             time.sleep(delay + random.SystemRandom().uniform(0, 0.5 * delay))  # jitter: concurrent readers decorrelate
-    return path.read_text(encoding="utf-8-sig")
+    return read()
+
+
+def read_store_text(path: Path) -> str:
+    """``path.read_text`` (``utf-8-sig``) that rides out a transient Windows sharing hold: the reader-side twin of
+    ``utils.files.atomic_replace``'s rename retry. Any other error, and any error off Windows, raises at once."""
+    return _read_with_retry(lambda: path.read_text(encoding="utf-8-sig"))
+
+
+def read_store_bytes(path: Path) -> bytes:
+    """``path.read_bytes`` under the same Windows sharing-hold retry as :func:`read_store_text`."""
+    return _read_with_retry(path.read_bytes)
 
 
 def _salvage_auth_store(auth_file: Path) -> Optional[dict[str, Any]]:
@@ -42,7 +52,7 @@ def _salvage_auth_store(auth_file: Path) -> Optional[dict[str, Any]]:
     invalid byte and the document has to parse entirely within that prefix. An unreadable file
     raises OSError like the loader's own read — it is not a corrupt store.
     """
-    data = auth_file.read_bytes()
+    data = read_store_bytes(auth_file)
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as bad:

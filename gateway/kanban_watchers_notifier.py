@@ -577,6 +577,13 @@ class _KanbanNotification:
         self.sub_fail_counts.pop(self.sub_key, None)
         self.sub_rewind_counts.pop(self.sub_key, None)
 
+    def clear_send_failures(self) -> None:
+        """Resolve the send-failure counter after a ping landed. The rewind counter
+        tracks the WAKE leg only — a successful ping says nothing about wake
+        admission, so clearing it here would let a sub that keeps receiving new
+        events mask a wake refused every tick (the stall would never escalate)."""
+        self.sub_fail_counts.pop(self.sub_key, None)
+
     def _note_rewind(self) -> int:
         """Count this sub's consecutive wake rewinds; a success clears it via clear_failures."""
         count = self.sub_rewind_counts.get(self.sub_key, 0) + 1
@@ -779,7 +786,7 @@ class _KanbanNotification:
                     self.runner._kanban_sub_op, self.board_slug, "record_notify_ping", self.sub,
                     event_id=ev.id,
                 ))
-                self.clear_failures()
+                self.clear_send_failures()
             except Exception as exc:
                 await self.delivery_failed(
                     "kanban notifier: send failed for %s on %s (attempt %d/%d): %s", (self.task_id, self.platform_str),

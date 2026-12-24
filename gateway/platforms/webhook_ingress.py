@@ -1,12 +1,16 @@
 """Receipt-only adapter ingress: the authority, not an HTTP/WS task, owns execution."""
 import asyncio
 import json
+import logging
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import asdict
+from functools import partial
 
 from gateway.platforms.api_server_store import authority_store
-from persistence import AuthorityRefusal
+from persistence import STORE_FAILURES, AuthorityRefusal
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -395,6 +399,55 @@ def finalize_webhook(authority, receipt):
     return authority_store(authority).runtime.end_after_settlement(
         authority.epoch, session_id=receipt.ref.session_id, admission_id=receipt.admission_id,
         generation=receipt.execution_generation, admission_epoch=receipt.authority_epoch, reason='webhook_complete')
+
+
+def _resumes(authority, row, source):
+    """``row`` is an internal turn (completion, wake) on a route that opted into ``resume_session``."""
+    from gateway.config import Platform
+    if (source is None or source.platform != Platform.WEBHOOK
+            or not row['payload'].get('native_text_v1', {}).get('automation')):
+        return False
+    # A conversation its chat moved past (/new, reset) is answered by the local adapter, which never resumes.
+    resumes = getattr(authority.runner._adapter_for_source(source), 'resumes_session', None)
+    return resumes is not None and resumes(source)
+
+
+async def resume_closed_webhook(authority, ref, live, first):
+    """Reopen a delivery's finalized session for the internal turn about to claim it, so the turn keeps
+    its history. Only ``webhook_complete`` is undone: a reset or any other end stays closed."""
+    if first is None or not _resumes(authority, first, live.source):
+        return
+    from gateway.session_runtime_workers import tracked_write
+    store = authority_store(authority)
+
+    def reopen():
+        target = authority.physical_target(ref)
+        row = store.sessions.get(target)
+        if row is None or row.ended_at is None or row.end_reason != 'webhook_complete':
+            return
+        store.sessions.reopen(target)
+        logger.info("resuming webhook session %s on route %s", target,
+                    live.source.user_id.removeprefix('webhook:'))
+    await tracked_write(authority, reopen, runner=store.aio.call)
+
+
+async def close_resumed_webhook(authority, ref, row):
+    """Finalize a ``resume_session`` route's session again once an internal turn on it settles; the
+    store keeps it open while admissions are pending. Never raises into the drain."""
+    live = authority.sessions.get(ref.session_id)
+    if live is None or not _resumes(authority, row, live.source):
+        return
+    from gateway.session_runtime_workers import tracked_write
+
+    def close(store):
+        record = store.admissions.get(admission_id=row['admission_id'])
+        if record is not None:
+            finalize_webhook(authority, authority._receipt(asdict(record)))
+    try:
+        store = authority_store(authority)
+        await tracked_write(authority, partial(close, store), runner=store.aio.call)
+    except (*STORE_FAILURES, AuthorityRefusal):
+        logger.warning("Could not close resumed webhook session %s", ref.session_id, exc_info=True)
 
 
 async def recover_webhook_finalizations(authority):

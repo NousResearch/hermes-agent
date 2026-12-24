@@ -1647,6 +1647,8 @@ class SessionAuthority:
                 current = await store.aio.admissions.get(admission_id=first['admission_id'])
                 if current is None or current.status != 'queued':
                     return False, first
+            from gateway.platforms.webhook_ingress import resume_closed_webhook
+            await resume_closed_webhook(self, ref, live, first)
             if first is not None and live.source.platform == Platform.API_SERVER:
                 from gateway.session_api import reopen_api_session
                 from gateway.session_api_turn import check_api_turn

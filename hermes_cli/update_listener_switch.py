@@ -86,7 +86,9 @@ def _blocked(
     )
 
 
-def make_deferred_listener_result(entry: dict[str, Any], *, reason: str) -> ListenerSwitchResult:
+def make_deferred_listener_result(
+    entry: dict[str, Any], *, reason: str, indeterminate: bool = False,
+) -> ListenerSwitchResult:
     """Build a non-mutating deferred status for an isolated owner without contacting its socket."""
     return _blocked(
         "deferred",
@@ -96,6 +98,7 @@ def make_deferred_listener_result(entry: dict[str, Any], *, reason: str) -> List
         old_listener_pid=_positive_int(entry.get("_listener_pid")),
         instance_id=entry.get("_listener_instance_id") if isinstance(entry.get("_listener_instance_id"), str) else None,
         needs_full_restart=False,
+        indeterminate=indeterminate,
     )
 
 
@@ -817,6 +820,13 @@ def switch_isolated_listener_after_update(
     if block is not None or owner is None:
         return block or _blocked("failed", _profile_name(entry.get("home"), entry.get("profile")), entry.get("pid"),
                                  "listener compatibility check failed")
+    pinned, current = _positive_int(entry.get("_listener_pid")), owner["listener_pid"]
+    if pinned is not None and current != pinned:
+        # A completion lost after its switch leaves the parent resuming the pre-switch entry.
+        return make_deferred_listener_result(
+            entry, reason=f"its listener already changed from PID {pinned} to PID {current} during this update",
+            indeterminate=True,
+        )
     return replace_isolated_listener(
         entry["home"],
         expected_pid=entry["pid"],

@@ -1129,6 +1129,8 @@ def _defer_listener_only_isolated(
             if block is None and owner is not None:
                 candidate["_listener_instance_id"] = owner.get("instance_id")
                 candidate["_listener_pid"] = owner.get("listener_pid")
+            elif block is not None:  # may be eligible after the move (still starting): the pin must exist then
+                candidate["_listener_pid"] = block.old_listener_pid
         kept.append(candidate)
     if not kept:
         return supervised, bare, None

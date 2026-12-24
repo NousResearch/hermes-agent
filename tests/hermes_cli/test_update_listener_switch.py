@@ -1138,7 +1138,8 @@ def test_multi_owner_listener_only_retains_each_owner_individually(tmp_path, mon
         assert pause.pause_at_commit_point(listener_only=True) is None
         assert not (home_a / "pause-called").exists()
         assert not (home_b / "pause-called").exists()
-        assert len(token.get("kept_isolated_owners") or []) == 2
+        assert {e["pid"]: e["_listener_pid"] for e in token["kept_isolated_owners"]} == {
+            info["pid"]: info["listener_pid"] for info in (info_a, info_b)}
 
         token["swap_committed"] = True
         pause.resume_paused_set(token)
@@ -1261,7 +1262,10 @@ def test_resume_fenced_emits_deferred_status_to_stderr_for_draining_isolated_own
 
 
 @pytest.mark.platforms("linux")
-def test_real_pull_and_completion_pipeline_switches_accept_only_listener_without_drain(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("completion_lost", [False, True])
+def test_real_pull_and_completion_pipeline_switches_accept_only_listener_without_drain(
+    tmp_path, monkeypatch, capsys, completion_lost,
+):
     home = _short_home(tmp_path, "h")
     origin = tmp_path / "origin.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
@@ -1287,16 +1291,18 @@ def test_real_pull_and_completion_pipeline_switches_accept_only_listener_without
     monkeypatch.setattr(update_cmd, "_write_fleet_restart_pending_marker", lambda **_kw: None)
     monkeypatch.setattr("hermes_cli.update_cancel_gate.claim_commit", lambda: True)
 
-    captured_req: dict = {}
+    switched: list[int] = []
 
     def _fake_run_completion(req: dict):
         wire = json.loads(json.dumps(req))
-        captured_req.update(wire)
         from hermes_cli import default_plugins, update_cmd_maint, update_completion
 
         monkeypatch.setattr(update_cmd_maint, "_invalidate_live_plugin_catalog_caches", lambda: None)
         monkeypatch.setattr(default_plugins, "install_and_record", lambda: None)
         update_completion._resume_paused_before_build(wire)
+        switched.append(control_socket.identify_gateway(home)["listener_pid"])
+        if completion_lost:  # killed after the switch, before it could hand its token back
+            return {"exit_code": 137, "receipt": None, "windows_resume": None}
         return {"exit_code": 0, "receipt": None, "windows_resume": json.loads(json.dumps(wire["windows_resume"]))}
 
     monkeypatch.setattr(update_cmd, "run_completion", _fake_run_completion)
@@ -1319,7 +1325,8 @@ def test_real_pull_and_completion_pipeline_switches_accept_only_listener_without
                 keep_stash=False, _windows_gateway_resume=token, expected_sha=target_sha,
             )
             plan = SimpleNamespace(in_place_update=False, to_dict=dict)
-            req = {"windows_resume": token, "expected_sha": target_sha, "receipt": {"update_id": "test-upd-1"}}
+            req = {"windows_resume": token, "expected_sha": target_sha, "receipt": {"update_id": "test-upd-1"},
+                   "source": str(checkout)}
             update_cmd._apply_pulled_update(
                 ["git"], "main", baseline, plan, _windows_gateway_resume=token, completion_request=req,
             )
@@ -1331,10 +1338,14 @@ def test_real_pull_and_completion_pipeline_switches_accept_only_listener_without
         current = control_socket.identify_gateway(home)
         assert current is not None
         assert current["pid"] == info["pid"] and current["instance_id"] == info["instance_id"]
-        assert current["listener_pid"] != info["listener_pid"]
+        assert switched == [current["listener_pid"]] and switched != [info["listener_pid"]]
         assert current["code_skew"] is None, "a skew here refuses model selection until a manual restart"
         assert pause.is_isolated_kept_live(info["pid"]) is True
-        _ = capsys.readouterr()
+        out = capsys.readouterr().out
+        assert out.count("Webapp listener switched") == 1
+        if completion_lost:
+            assert f"from PID {info['listener_pid']} to PID {switched[0]}" in out
+            assert "gateway status`" in out and "remain running untouched" not in out
 
 
 @pytest.mark.platforms("linux")

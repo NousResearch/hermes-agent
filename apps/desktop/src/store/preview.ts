@@ -32,7 +32,7 @@ import { $browserPages, addressToSave, forgetBrowserPage, forgetReplacedPage, no
 import { recordFeatureUse } from './desktop-metrics'
 import { $rightRailActiveTabId, fileBrowserSide, type RightRailTabId, selectRightRailTab } from './layout'
 import { previewCommentOwner, roomInFront, roomOfOpen } from './preview-comment-owner'
-import { $dirtyPreviewUrls, holdDraftedTabs, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
+import { $dirtyPreviewUrls, holdDraftedTabs, kindKeepingDraft, prunePreviewDrafts, setPreviewDraft } from './preview-edit'
 import { $previewOpening, clearExplicitPreviewOpen, noteExplicitPreviewOpen, PREVIEW_TILE_PREFIX, previewPaneAway } from './preview-explicit'
 import {
   $adoptingDraftId,
@@ -961,6 +961,12 @@ function withRenderMode(target: PreviewTarget, existing?: PreviewTarget): Previe
   return { ...target, renderMode: existing?.renderMode ?? 'preview' }
 }
 
+function withDraftEditor(target: PreviewTarget, tabId?: string): PreviewTarget {
+  const previewKind = kindKeepingDraft(target.previewKind, Boolean(tabId && $dirtyPreviewUrls.get()[tabId]))
+
+  return previewKind === target.previewKind ? target : { ...target, previewKind }
+}
+
 /** An agent hand-over means "show the page": an HTML file opens rendered even
  *  when its tab is sitting in Source, unlike a re-open from the Files pane. */
 export function renderedHtmlTarget(target: PreviewTarget): PreviewTarget {
@@ -1324,7 +1330,7 @@ function retargetSinglePreviewTab(
           dataUrl: undefined,
           language: reclassified.language,
           mimeType: undefined,
-          previewKind: reclassified.previewKind,
+          previewKind: kindKeepingDraft(reclassified.previewKind, keepSourceWhileEditing),
           renderMode: keepSourceWhileEditing || deferRemoteHtml ? ('source' as const) : undefined,
           transient: deferRemoteHtml ? true : undefined
         }
@@ -1499,7 +1505,7 @@ export function openPreview(
     // An artifact is one tab per artifact; opening it from another session
     // re-owns it, or the session that just asked for it would not see it.
     sessionId: (existing?.pinned ? existing.sessionId : owner) ?? undefined,
-    target: withRenderMode(target, existing?.target)
+    target: withRenderMode(withDraftEditor(target, existing?.id), existing?.target)
   }
 
   forgetReplacedPage(existing, target.url)

@@ -63,6 +63,7 @@ import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
   composerInputWidthClass,
+  composerSurfaceMode,
   implicitSlashAcceptIndex,
   liveComposerDraft,
   type QueueEditState,
@@ -146,20 +147,6 @@ import {
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 
-
-/** The Portal/Classic surface split (body, input a11y label, classic-only dictation banner), kept
- *  out of ChatBar's own branch count. `portal` is the simplified composer, not the HUD. */
-function composerSurfaceMode(
-  redesigned: boolean,
-  hudMode: boolean,
-  labels: { classic: string; hermes: string }
-): { label: string; portal: boolean; showClassicVoiceActivity: boolean } {
-  if (redesigned && !hudMode) {
-    return { label: labels.hermes, portal: true, showClassicVoiceActivity: false }
-  }
-
-  return { label: labels.classic, portal: false, showClassicVoiceActivity: true }
-}
 
 /** The composer's layout branch, kept out of ChatBar's own branch count. */
 function composerInputWidthClassFor(redesigned: boolean, stacked: boolean) {
@@ -1841,6 +1828,16 @@ export const ChatBar = memo(function ChatBar({
                   dragActive && COMPOSER_DROP_ACTIVE_CLASS
                 )}
                 data-slot="composer-surface"
+                onBlur={event => {
+                  if (!event.currentTarget.contains(event.relatedTarget)) {
+                    composerDockRef.current?.removeAttribute('data-surface-focused')
+                  }
+                }}
+                onFocus={() => {
+                  if (surfaceMode.portal) {
+                    composerDockRef.current?.setAttribute('data-surface-focused', '')
+                  }
+                }}
                 ref={composerSurfaceRef}
               >
                 <ComposerSurfaceBacking guidedChat={guidedChat} />

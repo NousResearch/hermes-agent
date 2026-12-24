@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from agent import shell_hooks
+from agent.shell_hooks.spawn import spawn_hook
 
 
 # ── helpers ───────────────────────────────────────────────────────────────
@@ -751,7 +752,7 @@ def test_spawn_expands_environment_variables_in_executable_path(tmp_path, monkey
     monkeypatch.setenv("HOOK_HOME", str(tmp_path))
     spec = shell_hooks.ShellHookSpec(event="on_session_start", command="$HOOK_HOME/hook.sh")
 
-    result = shell_hooks.spawn.spawn_hook(spec, "{}")
+    result = spawn_hook(spec, "{}")
 
     assert result["error"] is None
     assert result["returncode"] == 0

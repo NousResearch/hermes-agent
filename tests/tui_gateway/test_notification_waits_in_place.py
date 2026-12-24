@@ -7,6 +7,7 @@ to judge it, put it back and retry 100 ms later. Real poller threads and real pr
 from __future__ import annotations
 
 import collections
+import contextlib
 import threading
 
 import pytest
@@ -193,4 +194,46 @@ def test_judging_a_burst_reads_each_store_once_and_a_failed_read_is_judged_again
         foreign.prune()
         assert foreign._verdicts == {}  # an expired verdict no longer holds its event
     finally:
+        close_all_stores()
+
+
+@pytest.mark.parametrize("failure", ["open yields None", "open raises"])
+def test_routing_reads_a_failed_lineage_again_before_parking_a_live_burst(monkeypatch, tmp_path, failure):
+    """Selection took the burst off the queue; one failed read while routing must not leave every result unowned
+    for the bounded park (four per key) to keep some and drop the rest. A success is still shared by the batch."""
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        db.sessions.create(NewSession(session_id="parent", source="tui", model="m"))
+        db.sessions.end("parent", "compression")
+        db.sessions.create(NewSession(session_id="tip", source="tui", model="m", parent_session_id="parent"))
+    owner = {"profile_home": str(tmp_path), "session_key": "tip"}
+    monkeypatch.setattr(server, "_sessions", {"ui": owner})
+    monkeypatch.setattr(server, "_background_notifications_off", lambda session: False)
+    events = [{"type": "completion", "session_id": f"proc_route_{i}", "session_key": "parent"}
+              for i in range(notification_park.MAX_PARKED_PER_KEY + 2)]
+    emitted = {server._notification_event_dedup_key(evt) for evt in events}
+    routed, opens = [], []
+    session_db = server._session_db
+
+    @contextlib.contextmanager
+    def failing():
+        if failure == "open raises":
+            raise OSError("store unavailable")
+        yield None
+
+    def first_read_fails(session):
+        opens.append(session)
+        return failing() if len(opens) == 1 else session_db(session)
+
+    try:
+        ready = server._notif_select_queued("ui", owner, events, notification_park.Passed(), notification_park.Passed())
+        assert ready == events
+        monkeypatch.setattr(server, "_session_db", first_read_fails)
+        server._notif_handle_ready(
+            "ui", owner, ready, emitted, process_registry, lambda evt: "done", [],
+            dispatch=lambda sid, session, batch, *_: routed.extend(evt for evt, _text in batch))
+        assert routed == events
+        assert len(opens) == 2  # the failed read, then one success every later gate reuses
+        assert not notification_park.parked()
+    finally:
+        notification_park.clear()
         close_all_stores()

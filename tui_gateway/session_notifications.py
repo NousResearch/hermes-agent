@@ -63,7 +63,9 @@ class _NotifLineage:
     """Lineage lookups for ONE judging pass: one lazy store per profile and one lookup per (profile, key), however
     many queued or parked events share them. ``failed`` turns True once a lookup this pass used could not read its
     store, so the caller does not remember a verdict that rests on it. Without a ``stack`` each lookup closes its
-    store again (a routing pass, which goes on to start turns, holds none)."""
+    store again (a routing pass, which goes on to start turns, holds none), and a failed lookup is not reused: the
+    routing pass has the events off the queue, and one unreadable store must not leave every one of them unowned
+    for the bounded park."""
 
     def __init__(self, stack: contextlib.ExitStack | None, session: dict) -> None:
         self._stack, self._session, self._stores, self._tips = stack, session, {}, {}
@@ -88,6 +90,8 @@ class _NotifLineage:
                 logger.debug("Could not resolve notification lineage", exc_info=True)
                 self._tips[home, key] = (key, True)
         tip, failed = self._tips[home, key]
+        if failed and self._stack is None:
+            del self._tips[home, key]
         self.failed = self.failed or failed
         return tip
 

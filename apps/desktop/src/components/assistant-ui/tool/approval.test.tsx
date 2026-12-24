@@ -44,7 +44,13 @@ beforeAll(() => {
 function setRequest(
   command = 'rm -rf /tmp/x',
   allowPermanent?: boolean,
-  extra: { choices?: string[]; requestId?: string; serverRequestId?: string; smartDenied?: boolean } = {}
+  extra: {
+    allowYolo?: boolean
+    choices?: string[]
+    requestId?: string
+    serverRequestId?: string
+    smartDenied?: boolean
+  } = {}
 ) {
   $activeSessionId.set('sess-1')
   setApprovalRequest({ allowPermanent, command, description: 'dangerous command', sessionId: 'sess-1', ...extra })
@@ -392,11 +398,24 @@ describe('PendingApprovalStack', () => {
       method === 'config.set' ? { value: '1' } : { resolved: true }
     )
 
-    setRequest('chmod -R 777 /tmp/x', true, { requestId: 'req-1' })
-    setRequest('rm -rf /tmp/y', true, { requestId: 'req-2' })
+    // As the gateway event becomes a card: only `allow_yolo` tells an `approvals.tools: ask` rule's card
+    // (or one from an older gateway, which never sends it) apart from an ordinary command.
+    const card = (prompt_id: string, wire: object) =>
+      setApprovalRequest({
+        command: 'terminal',
+        description: 'x',
+        requestId: prompt_id,
+        sessionId: 'sess-1',
+        ...approvalKindFields(canonicalPromptParams('approval', 'sess-1', { prompt_id, ...wire }))
+      })
+
+    $activeSessionId.set('sess-1')
+    card('req-1', { allow_yolo: true })
+    card('req-2', { allow_yolo: true })
+    card('ask-rule', {})
     // YOLO does not waive a new scheduled job, and a once/deny card is never widened: both keep asking.
     setApprovalRequest({ command: '', description: 'Daily', kind: 'schedule', requestId: 'job', sessionId: 'sess-1' })
-    setRequest('rm -rf /tmp/z', true, { requestId: 'denied', smartDenied: true })
+    setRequest('rm -rf /tmp/z', true, { allowYolo: true, requestId: 'denied', smartDenied: true })
     render(<PendingApprovalStack />)
 
     fireEvent.keyDown(screen.getAllByRole('button', { name: /More approval options/ })[0]!, { key: 'Enter' })
@@ -407,7 +426,7 @@ describe('PendingApprovalStack', () => {
         sessionApprovalRequests('sess-1')
           .get()
           .map(item => item.requestId)
-      ).toEqual(['job', 'denied'])
+      ).toEqual(['ask-rule', 'job', 'denied'])
     )
     const calls = request.mock.calls.filter(([method]) => method !== 'approval.pending')
     // The bypass is armed BEFORE any card is answered, then each waiting command runs once.
@@ -416,6 +435,11 @@ describe('PendingApprovalStack', () => {
       ['once', 'req-1'],
       ['once', 'req-2']
     ])
+
+    // The card in front now is the ask rule's: its menu has no YOLO item.
+    fireEvent.keyDown(screen.getAllByRole('button', { name: /More approval options/ })[0]!, { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: /Allow this session/ })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /YOLO/ })).toBeNull()
   })
 
   it('still runs the other waiting commands when another window answers the clicked card first', async () => {
@@ -434,8 +458,8 @@ describe('PendingApprovalStack', () => {
       return { resolved: true }
     })
 
-    setRequest('chmod -R 777 /tmp/x', true, { requestId: 'req-1' })
-    setRequest('rm -rf /tmp/y', true, { requestId: 'req-2' })
+    setRequest('chmod -R 777 /tmp/x', true, { allowYolo: true, requestId: 'req-1' })
+    setRequest('rm -rf /tmp/y', true, { allowYolo: true, requestId: 'req-2' })
     render(<PendingApprovalStack />)
 
     fireEvent.keyDown(screen.getAllByRole('button', { name: /More approval options/ })[0]!, { key: 'Enter' })

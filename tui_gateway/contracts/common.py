@@ -259,6 +259,7 @@ class PendingApproval(OpenModel):
     pattern_keys: list[str] | None = None
     allow_permanent: bool | None = None
     allow_session: bool | None = None
+    allow_yolo: bool | None = None  # see ``ApprovalRequestParams.allow_yolo``
     smart_denied: bool | None = None
     choices: list[str] | None = None
     tool_name: str | None = None

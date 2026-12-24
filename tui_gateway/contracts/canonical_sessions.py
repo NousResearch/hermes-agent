@@ -149,6 +149,7 @@ class CanonicalPendingPrompt(Result):
     # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
     # person's next input. Absent from an owner that predates it.
     restored: bool | None = None
+    allow_yolo: bool | None = None  # see ``ApprovalRequestParams.allow_yolo``
     # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
     why: str | None = None
     # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed

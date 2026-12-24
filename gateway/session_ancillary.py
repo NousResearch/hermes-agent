@@ -302,6 +302,7 @@ async def approvals(connection, ref, params, *, ack=False):
     return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
                            'description': prompt['description'], 'choices': list(prompt['choices']),
                            'allow_permanent': 'always' in prompt['choices'],
+                           **({'allow_yolo': True} if prompt.get('allow_yolo') else {}),
                            **({'kind': prompt['approval_kind']} if 'approval_kind' in prompt else {}),
                            **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {})}
                           for _, prompt in pending]}

@@ -70,6 +70,8 @@ class PendingControls:
                 prompt['runs_on'] = data['runs_on']
                 if isinstance(data.get('boundary'), dict):  # approval/boundary.py facts for that machine
                     prompt['boundary'] = deepcopy(data['boundary'])
+            if data.get('allow_yolo') is True:  # the chat's YOLO waives this prompt (approval/gate.py)
+                prompt['allow_yolo'] = True
             if data.get('why'):
                 prompt['why'] = _redact_approval_command(data['why'])
             if (effect := redact_effect(data.get('effect'))) is not None:

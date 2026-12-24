@@ -6047,6 +6047,18 @@
             "default": null,
             "title": "Allow Session"
           },
+          "allow_yolo": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allow Yolo"
+          },
           "smart_denied": {
             "anyOf": [
               {
@@ -11002,6 +11014,18 @@
             ],
             "default": null,
             "title": "Restored"
+          },
+          "allow_yolo": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allow Yolo"
           },
           "why": {
             "anyOf": [
@@ -30125,6 +30149,18 @@
             ],
             "default": null,
             "title": "Allow Session"
+          },
+          "allow_yolo": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Allow Yolo"
           },
           "smart_denied": {
             "anyOf": [

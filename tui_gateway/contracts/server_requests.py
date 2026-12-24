@@ -230,6 +230,9 @@ class ApprovalRequestParams(ServerRequestParams):
     choices: list[ApprovalChoice] = Field(default_factory=list)
     allow_permanent: bool | None = None
     allow_session: bool | None = None
+    # True only when the chat's YOLO waives this prompt. Absent (an older gateway) or false (an
+    # ``approvals.tools: ask`` rule, a job, a one-off consent) a person must answer: offer no YOLO on it.
+    allow_yolo: bool | None = None
     smart_denied: bool | None = None
     tool_name: str | None = None
     session_id_hint: str | None = Field(default=None, alias="gateway_session_id")

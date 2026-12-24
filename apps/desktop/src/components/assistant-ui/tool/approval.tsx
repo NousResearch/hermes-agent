@@ -206,11 +206,11 @@ function ApprovalActivity({ floating, visible }: { floating: boolean; visible: b
   )
 }
 
-/** Whether a card offers "Approve everything in this chat". Commands only: YOLO never waives a
- *  scheduled job, a folder or a site. Same gate as "Allow this session", so a request the gateway
+/** Whether a card offers "Approve everything in this chat". Only when the gateway says YOLO waives
+ *  it: a scheduled job, a folder, a site or an `approvals.tools: ask` rule always needs a person. Same gate as "Allow this session", so a request the gateway
  *  limits to once/deny (a Smart DENY override) is not widened to the whole chat. */
 const offersYolo = (request: ApprovalRequest): boolean =>
-  Boolean(request.sessionId) && isCommandApproval(request) && turnCardChoices(request).allowSession
+  Boolean(request.sessionId) && request.allowYolo === true && turnCardChoices(request).allowSession
 
 function SwitchToYoloItem({ onSelect, request }: { onSelect: () => void; request: ApprovalRequest }) {
   const { t } = useI18n()

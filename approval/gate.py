@@ -53,7 +53,8 @@ from approval.floors import (
 from approval.gateway_wait import _await_gateway_decision
 from approval import preapproved
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
-from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
+from approval.prompt import (
+    _gateway_command_prompt, _present_with_selected_transport, _transport_choice, prompt_dangerous_approval)
 from approval.smart import _smart_verdict
 
 logger = logging.getLogger(__name__)
@@ -1347,35 +1348,12 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
-def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
-                            *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
-                            smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None) -> dict:
-    """Build display fields from already-redacted command and description."""
-    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
-    # permanent or session scope.
-    data = {
-        "command": command, "pattern_key": pattern_key,
-        "pattern_keys": pattern_keys, "description": description,
-        "allow_permanent": allow_permanent,
-        "allow_session": not one_shot,
-        "why": why, "effect": effect,  # effect: what a connector call will do (tools/connectors/effects.py)
-    }
-    if runs_on:
-        data["runs_on"] = runs_on
-        if boundary:
-            data["boundary"] = boundary
-    if smart_denied:
-        data["smart_denied"] = True
-    return data
-
-
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
-               kind: str = "command", jobs: Optional[list] = None) -> dict:
+               kind: str = "command", jobs: Optional[list] = None, yolo_waives: bool = False) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
@@ -1399,6 +1377,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     command (:func:`_saved_choice_context`), built only once a human is asked; every surface shows
     it as one line saying which policy asked. ``once_only`` asks for the same one-call answer from
     the caller (a connector effect whose recipients or account the card could not name).
+
+    ``yolo_waives``: the calling gate skips this prompt while the chat's YOLO is on. The card carries it
+    as ``allow_yolo``, so a client's "approve everything (YOLO)" never answers a prompt YOLO does not waive.
     """
     from agent.redact import redact_approval_display
 
@@ -1487,6 +1468,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
                 why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None,
+                yolo_waives=yolo_waives,
             )
             data.update(_kind_field(kind, [{**job, "name": redact_approval_display(str(job.get("name") or "")),
                                              "summary": redact_approval_display(str(job.get("summary") or ""))}
@@ -1681,7 +1663,7 @@ def _run_approval_gate(
         _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
-        effect=effect, once_only=once_only,
+        effect=effect, once_only=once_only, yolo_waives=not require_human,
     )
 
 
@@ -1882,6 +1864,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
+        yolo_waives=not unread,  # an unread command is refused under a bypass, never approved
     )
 
 
@@ -1992,7 +1975,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
-        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
+        runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access), yolo_waives=True,
     )
 
 

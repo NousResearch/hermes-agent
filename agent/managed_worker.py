@@ -180,7 +180,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
-                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs'})
+                                   'allow_yolo', 'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs'})
 
 
 def activity_interval(wedge_timeout):

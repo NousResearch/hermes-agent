@@ -1,11 +1,12 @@
 """Live words for an STT provider with no live wire: re-transcribe the growing utterance.
 
-A provider without a streaming socket (local faster-whisper, a ``local_command``, batch-only cloud
-APIs) still gets words on screen while the user speaks: :class:`RetranscribeSession` buffers the
-utterance and, at most every ``PREVIEW_INTERVAL_S``, transcribes everything heard so far with the
-configured batch provider and reports it as a partial. The partials are display-only:
-``finalize`` returns a failed envelope on purpose, so the caller keeps the recorded clip and
-transcribes it exactly as it does without a preview. The text sent to the agent never changes.
+A provider without a streaming socket (a ``local_command``, batch-only cloud APIs, or a local
+Whisper install that cannot open the chunked ``local_stream`` session) still gets words on screen
+while the user speaks: :class:`RetranscribeSession` buffers the utterance and, at most every
+``PREVIEW_INTERVAL_S``, transcribes everything heard so far with the configured batch provider and
+reports it as a partial. The partials are display-only: ``finalize`` returns a failed envelope on
+purpose, so the caller keeps the recorded clip and transcribes it exactly as it does without a
+preview. The text sent to the agent never changes.
 
 Runs are serialized on the session's worker (one in flight; the next one takes the newest buffer),
 a run that finishes after cancel is dropped, and past ``PREVIEW_MAX_AUDIO_S`` the preview stops
@@ -19,9 +20,10 @@ cut-off clip's trailing non-word tokens ("// //", "...") are dropped from the sh
 
 Who gets it (:func:`preview_available`), with no new setting:
 
-- never when the purpose already streams over a real wire (that wire's partials are better);
-- local providers (``local``, ``local_command``): on unless ``voice.streaming_stt: off``; the cost is
-  host CPU only;
+- never when the purpose already streams over a real wire (that wire's partials are better; local
+  Whisper normally streams this way through ``local_stream``);
+- local providers (``local_command``, and ``local`` when its chunked session cannot open): on unless
+  ``voice.streaming_stt: off``; the cost is host CPU only;
 - any other provider re-bills the audio on every run, so only when the user opted into streaming
   for that purpose (``voice.streaming_stt: on``, or ``stt.streaming: true`` for dictation).
 """

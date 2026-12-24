@@ -23,13 +23,29 @@ export function rosterWindowIsViewed(): boolean {
   return typeof document === 'undefined' || (document.visibilityState === 'visible' && document.hasFocus())
 }
 
+// TanStack Query retains errorUpdateCount for a query's lifetime across successes.
+const errorsAtLastSuccess = new WeakMap<object, number>()
+
 export function rosterRefetchInterval(basePollMs: false | number) {
   if (basePollMs === false) {
     return false as const
   }
 
-  return (query: { state: { errorUpdateCount: number; status: string } }) =>
-    query.state.status === 'error'
-      ? Math.min(ROSTER_ERROR_BACKOFF_MAX_MS, basePollMs * 2 ** Math.max(0, query.state.errorUpdateCount - 1))
-      : basePollMs
+  return (query: { state: { errorUpdateCount: number; status: string } }) => {
+    const { errorUpdateCount, status } = query.state
+
+    if (status === 'success') {
+      errorsAtLastSuccess.set(query, errorUpdateCount)
+
+      return basePollMs
+    }
+
+    if (status === 'error') {
+      const failures = errorUpdateCount - (errorsAtLastSuccess.get(query) ?? 0)
+
+      return Math.min(ROSTER_ERROR_BACKOFF_MAX_MS, basePollMs * 2 ** Math.max(0, failures - 1))
+    }
+
+    return basePollMs
+  }
 }

@@ -150,7 +150,7 @@ describe('roster polling cadence and event/focus freshness', () => {
     expect(hostMock.request).toHaveBeenCalledTimes(2)
   })
 
-  it('backs off exponentially on error up to ROSTER_ERROR_BACKOFF_MAX_MS and honors pollMs: false', () => {
+  it('backs off exponentially on consecutive errors up to ROSTER_ERROR_BACKOFF_MAX_MS, resets after success, and honors pollMs: false', () => {
     const passive = rosterQueryOptions('local', { pollMs: false })
     expect(passive.refetchInterval).toBe(false)
 
@@ -158,10 +158,28 @@ describe('roster polling cadence and event/focus freshness', () => {
     const interval = active.refetchInterval as (query: {
       state: { errorUpdateCount: number; status: string }
     }) => number
-    expect(interval({ state: { errorUpdateCount: 0, status: 'success' } })).toBe(ROSTER_POLL_VISIBLE_MS)
-    expect(interval({ state: { errorUpdateCount: 1, status: 'error' } })).toBe(ROSTER_POLL_VISIBLE_MS)
-    expect(interval({ state: { errorUpdateCount: 2, status: 'error' } })).toBe(ROSTER_POLL_VISIBLE_MS * 2)
-    expect(interval({ state: { errorUpdateCount: 10, status: 'error' } })).toBe(ROSTER_ERROR_BACKOFF_MAX_MS)
+    const query = { state: { errorUpdateCount: 0, status: 'success' } }
+    expect(interval(query)).toBe(ROSTER_POLL_VISIBLE_MS)
+    query.state = { errorUpdateCount: 1, status: 'error' }
+    expect(interval(query)).toBe(ROSTER_POLL_VISIBLE_MS)
+    query.state = { errorUpdateCount: 2, status: 'error' }
+    expect(interval(query)).toBe(ROSTER_POLL_VISIBLE_MS * 2)
+    query.state = { errorUpdateCount: 5, status: 'error' }
+    expect(interval(query)).toBe(ROSTER_ERROR_BACKOFF_MAX_MS)
+
+    // A successful refresh resets consecutive-failure backoff even though errorUpdateCount stays 5.
+    query.state = { errorUpdateCount: 5, status: 'success' }
+    expect(interval(query)).toBe(ROSTER_POLL_VISIBLE_MS)
+    query.state = { errorUpdateCount: 6, status: 'error' }
+    expect(interval(query)).toBe(ROSTER_POLL_VISIBLE_MS)
+
+    const backstop = rosterQueryOptions('local', { pollMs: ROSTER_POLL_BACKSTOP_MS }).refetchInterval as typeof interval
+    const bgQuery = { state: { errorUpdateCount: 5, status: 'error' } }
+    expect(backstop(bgQuery)).toBe(ROSTER_ERROR_BACKOFF_MAX_MS)
+    bgQuery.state = { errorUpdateCount: 5, status: 'success' }
+    expect(backstop(bgQuery)).toBe(ROSTER_POLL_BACKSTOP_MS)
+    bgQuery.state = { errorUpdateCount: 6, status: 'error' }
+    expect(backstop(bgQuery)).toBe(ROSTER_POLL_BACKSTOP_MS)
   })
 
   it('refreshes on focus past 5 s (inside staleTime) and immediately on power resume', async () => {

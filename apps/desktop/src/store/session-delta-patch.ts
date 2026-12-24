@@ -49,7 +49,7 @@ const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent
 const NON_PROJECT_LOCAL_SOURCES = new Set(['kanban', 'oneshot', 'subagent', 'tool'])
 const MAX_DELTA_FENCE_KEYS = 2048
 const MAX_HIDDEN_SUBAGENT_KEYS = 512
-const HIDDEN_SUBAGENT_TTL_MS = 120_000
+const HIDDEN_SUBAGENT_TTL_MS = 30_000
 const deltaWriteEpochBySession = new Map<string, number>()
 // Bounded short-TTL cache of session IDs recently confirmed to be hidden
 // subagent workers (source === 'subagent', not visible in the sidebar, not
@@ -777,7 +777,8 @@ async function applySingleSessionDelta(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
   activeConnectionId: null | string,
-  bootGeneration: number
+  bootGeneration: number,
+  treeChanged = false
 ): Promise<SessionDeltaPatchResult> {
   const startedAt = beginDeltaFenceRead()
   const stamp: DeltaWriteStamp = {
@@ -791,7 +792,7 @@ async function applySingleSessionDelta(
     const membershipEpoch = captureMembershipWriteEpoch()
     const existing = findExistingRow(owner, sessionId)
 
-    if (!existing && isKnownHiddenSubagentDelta(owner, sessionId, bootGeneration)) {
+    if (!existing && !treeChanged && isKnownHiddenSubagentDelta(owner, sessionId, bootGeneration)) {
       return emptyDeltaPatchResult()
     }
 
@@ -903,7 +904,13 @@ export async function applySessionsChangeDelta(
         return emptyDeltaPatchResult()
       }
 
-      const single = await applySingleSessionDelta(owner, sessionId, activeConnectionId, batchBootGeneration)
+      const single = await applySingleSessionDelta(
+        owner,
+        sessionId,
+        activeConnectionId,
+        batchBootGeneration,
+        entry.treeChanged
+      )
 
       if ($gatewayBootGeneration.get() !== batchBootGeneration) {
         return emptyDeltaPatchResult()

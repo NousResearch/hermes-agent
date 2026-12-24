@@ -23,6 +23,7 @@ import {
   setDefaultReasoningEffort,
   setIntroPersonality
 } from '@/store/session'
+import { clearHiddenSubagentDeltaCache } from '@/store/session-delta-patch'
 import { setShowToolActivityFromConfig } from '@/store/tool-activity'
 import { refreshVoiceLiveStatuses } from '@/store/voice-live'
 import {
@@ -67,6 +68,9 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
       if (force) {
         profileRefreshEpochRef.current += 1
       }
+
+      // Config reload may toggle sessions.show_subagents; drop cached hidden-subagent skips.
+      clearHiddenSubagentDeltaCache()
 
       const profileRefreshEpoch = profileRefreshEpochRef.current
       const selectionGeneration = getComposerSelectionGeneration()

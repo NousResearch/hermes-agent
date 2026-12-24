@@ -315,4 +315,26 @@ describe('applySessionsChangeDelta subagent delegation', () => {
       call: 4
     })
   })
+
+  it('re-fetches a cached hidden subagent when treeChanged is true (e.g. filed into a project)', async () => {
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({ id: 'sub-filed-1', is_internal_child: true, parent_session_id: 'p1', source: 'subagent' }),
+      show_subagents: false
+    })
+    await applySessionsChangeDelta(
+      [{ connectionId: 'local', deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['sub-filed-1']), treeChanged: false }],
+      'local'
+    )
+    expect(getSessionMock).toHaveBeenCalledTimes(1)
+
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({ id: 'sub-filed-1', is_internal_child: true, parent_session_id: 'p1', project_id: 'proj-1', source: 'subagent' }),
+      show_subagents: false
+    })
+    await applySessionsChangeDelta(
+      [{ connectionId: 'local', deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['sub-filed-1']), treeChanged: true }],
+      'local'
+    )
+    expect(getSessionMock).toHaveBeenCalledTimes(2)
+  })
 })

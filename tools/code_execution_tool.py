@@ -911,7 +911,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
     # Session kernels are always on (kernel_mode retired in #96787): persistence is part of the tool's one
     # description, not a bolt-on paragraph behind a dead conditional.
     description = (
-        "Run Python for loops, branching and dependent calls, or to filter, aggregate "
+        "Run Python for loops, branching and dependent calls. Also filter, aggregate "
         "or transform large outputs locally. hermes_tools calls run serially even "
         "in threads. Use direct tools for single calls, user interaction or "
         f"full results{web_hint}.\n\n"

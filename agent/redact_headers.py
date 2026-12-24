@@ -137,6 +137,19 @@ _SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
     rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+)(')",
     re.IGNORECASE,
 )
+_SECRET_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE = re.compile(
+    rf'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
+    rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
+    rf'({_SECRET_HEADER_NAMES}:[ \t]*)'
+    r'((?:\\[^\r\n]|[^"\\\r\n])+(?:\\)?)(?=\r?\n|\Z)',
+    re.IGNORECASE | re.MULTILINE,
+)
+_SECRET_HEADER_SINGLE_QUOTED_UNTERMINATED_RE = re.compile(
+    rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
+    rf"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
+    rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+)(?=\r?\n|\Z)",
+    re.IGNORECASE | re.MULTILINE,
+)
 _SECRET_HEADER_UNQUOTED_CURL_RE = re.compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     rf"|--header(?:(?:[ \t]|\\\r?\n)+|=)){_SECRET_HEADER_NAMES}:)"
@@ -199,6 +212,19 @@ _COOKIE_HEADER_SINGLE_QUOTED_RE = re.compile(
 
 # An unquoted ``-H Cookie:name=value`` argument cannot contain whitespace, so
 # its token boundary is unambiguous and needs no open-ended delimiter search.
+_COOKIE_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE = re.compile(
+    r'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
+    r'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
+    r'((?:Set-)?Cookie:[ \t]*)'
+    r'([!#$%&\'*+\-.^_`|~0-9A-Za-z]+=(?:\\[^\r\n]|[^"\\\r\n])*(?:\\)?)(?=\r?\n|\Z)',
+    re.IGNORECASE | re.MULTILINE,
+)
+_COOKIE_HEADER_SINGLE_QUOTED_UNTERMINATED_RE = re.compile(
+    r"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
+    r"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
+    r"((?:Set-)?Cookie:[ \t]*)([!#$%&'*+\-.^_`|~0-9A-Za-z]+=[^'\r\n]*)(?=\r?\n|\Z)",
+    re.IGNORECASE | re.MULTILINE,
+)
 _COOKIE_HEADER_UNQUOTED_CURL_RE = re.compile(
     r"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     r"|--header(?:(?:[ \t]|\\\r?\n)+|=))"
@@ -280,6 +306,12 @@ def _mask_quoted_header_value(m: re.Match) -> str:
     return m.group(1) + m.group(2) + "***" + m.group(4)
 
 
+def _mask_unterminated_quoted_header_value(m: re.Match) -> str:
+    if is_reference_value(m.group(3)):
+        return m.group(0)
+    return m.group(1) + m.group(2) + "***"
+
+
 def _mask_unquoted_curl_header_value(m: re.Match) -> str:
     if is_reference_value(m.group(2)):
         return m.group(0)
@@ -298,6 +330,11 @@ def redact_header_credentials(text: str) -> str:
         _SECRET_HEADER_SINGLE_QUOTED_RE,
     ):
         text = pattern.sub(_mask_quoted_header_value, text)
+    for pattern in (
+        _SECRET_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE,
+        _SECRET_HEADER_SINGLE_QUOTED_UNTERMINATED_RE,
+    ):
+        text = pattern.sub(_mask_unterminated_quoted_header_value, text)
     text = _SECRET_HEADER_UNQUOTED_CURL_RE.sub(_mask_unquoted_curl_header_value, text)
     text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
 
@@ -309,6 +346,8 @@ def redact_header_credentials(text: str) -> str:
     text = _COOKIE_HEADER_LINE_RE.sub(_redact_header_line_value, text)
     for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
         text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
+    for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE, _COOKIE_HEADER_SINGLE_QUOTED_UNTERMINATED_RE):
+        text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***", text)
     text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
     text = _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
     return text

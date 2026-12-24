@@ -166,3 +166,68 @@ def test_single_line_pages_round_trip_without_backend_io(tmp_path, monkeypatch):
         assert offset < page["next_offset"] <= page["total_lines"]
         offset = page["next_offset"]
     assert "".join(pieces) == text
+
+
+def _make_capture(home, text: str, *, capped: bool = False):
+    from terminal_backends.environment_output import TerminalCapture
+
+    cap = TerminalCapture(home / "cache" / "terminal-output", 5_000_000)
+    cap.write(text)
+    cap.capped = capped
+    return cap
+
+
+def test_artifact_paging_preserves_cr_and_unicode_line_separators(tmp_path, monkeypatch):
+    """P2: paging splits only on \\n, preserving \\r progress updates and U+2028."""
+    from tools.builtin.files.tool import read_file_tool
+    from tools.terminal_output_artifacts import publish_terminal_output
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    cr_line = "\r".join(f"step {i}" for i in range(5))
+    body = f"{cr_line}\nrow_1\npartA\u2028partB\n"
+    ref = publish_terminal_output(_make_capture(tmp_path, body), len(body), "fixture", ())["uri"]
+    page = json.loads(read_file_tool(ref, offset=1, limit=10, task_id="t"))
+    assert page["total_lines"] == 3
+    lines = [ln.partition("|")[2] for ln in page["content"].split("\n")]
+    assert lines == [cr_line, "row_1", "partA\u2028partB"]
+
+
+def test_symlinked_profile_cache_publishes_and_reads_artifacts(tmp_path, monkeypatch):
+    """P2: relocating $HERMES_HOME/cache via symlink keeps publish and read working, while links below cache fail."""
+    import pytest
+    from tools.builtin.files.tool import read_file_tool
+    from tools.terminal_output_artifacts import publish_terminal_output
+
+    home = tmp_path / "home"
+    real_cache = tmp_path / "disk2_cache"
+    home.mkdir()
+    real_cache.mkdir()
+    cache_link = home / "cache"
+    try:
+        cache_link.symlink_to(real_cache, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable on this host")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    body = "\n".join(f"row_{i}" for i in range(20)) + "\n"
+    ref = publish_terminal_output(_make_capture(home, body), len(body), "fixture", ())["uri"]
+    page = json.loads(read_file_tool(ref, offset=11, limit=5, task_id="t"))
+    assert page["total_lines"] == 20 and "11|row_10" in page["content"]
+
+
+def test_capped_capture_redacts_unterminated_pgp_and_quoted_headers(tmp_path, monkeypatch):
+    """P2: secrets cut mid-body by the capture cap (PGP block, quoted headers/cookies) are still masked."""
+    from tools.builtin.files.tool import read_file_tool
+    from tools.terminal_output_artifacts import publish_terminal_output
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    samples = [
+        ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG\n\nlQOYBGX0123456789ABCDEF\nMNOP3456QRST7890UVWXYZ\n", "MNOP3456"),
+        ('curl -H "x-api-key: alpha123 beta456 ', "alpha123"),
+        ("curl -H 'x-api-key: gamma123 delta456 ", "gamma123"),
+        ('curl -H "Cookie: sid=tok111; csrf=tok222 ', "tok111"),
+        ("curl -H 'Set-Cookie: sid=tok333; csrf=tok444 ", "tok333"),
+    ]
+    for raw, leak in samples:
+        ref = publish_terminal_output(_make_capture(tmp_path, raw, capped=True), len(raw), "curl", ())["uri"]
+        text = json.loads(read_file_tool(ref, offset=1, limit=50, task_id="t"))["content"]
+        assert leak not in text, f"leaked {leak!r} in {text!r}"

@@ -28,10 +28,20 @@ _TTL_SECONDS = 7 * 86400
 
 
 def _cache_dir(relative: str) -> Path:
-    root = get_hermes_home().resolve() / "cache" / relative
+    # Allow a profile's relocated ``cache`` symlink, while still refusing links at or below it.
+    base = (get_hermes_home().resolve() / "cache").resolve()
+    root = base / relative
     if root.resolve() != root:
         raise OSError("Terminal output cache uses a linked directory")
     return root
+
+
+def _trim_capped_tail(text: str) -> str:
+    # A token cut by the cap might be too short for the normal credential
+    # matcher. Omit its trailing fragment without dropping a giant line.
+    if fragment := re.match(r"\S+", text[-4096:][::-1]):
+        return text[:-fragment.end()]
+    return text
 
 
 def _read_regular(path: Path, *, cutoff: float = 0) -> bytes:
@@ -90,10 +100,7 @@ def _consume_capture(source: str | TerminalCapture) -> tuple[str, bool]:
                 raise OSError("Terminal output belongs to another profile")
             text = source.getvalue().removeprefix("\ufeff")
             if source.capped:
-                # A token cut by the cap might be too short for the normal credential
-                # matcher. Omit its trailing fragment without dropping a giant line.
-                if fragment := re.match(r"\S+", text[-4096:][::-1]):
-                    text = text[:-fragment.end()]
+                text = _trim_capped_tail(text)
             return text, source.capped
 
     # Older providers return a path. Keep the same profile and regular-file checks.
@@ -102,7 +109,12 @@ def _consume_capture(source: str | TerminalCapture) -> tuple[str, bool]:
         raise OSError("Unrecognized terminal output path")
     try:
         text = _read_regular(raw).decode("utf-8-sig", errors="replace")
-        return text, text.rstrip().endswith("[spill capped at 5,000,000 chars] ...")
+        cap_marker = "[spill capped at 5,000,000 chars] ..."
+        stripped = text.rstrip()
+        capped = stripped.endswith(cap_marker)
+        if capped:
+            text = _trim_capped_tail(stripped[:-len(cap_marker)])
+        return text, capped
     finally:
         with suppress(OSError):
             raw.unlink()

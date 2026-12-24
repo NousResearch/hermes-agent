@@ -483,7 +483,7 @@ def _read_before_resolution(reference: str, offset: int, limit: int, tail: int |
     max_chars = _get_max_read_chars()
     width = max(1, min(get_max_line_length(), max_chars - _ARCHIVE_GUTTER_CHARS))
     rendered, wrapped = pageable_archive_text(data.decode("utf-8", errors="replace"), reference, width)
-    lines = rendered.splitlines()
+    lines = rendered.removesuffix("\n").split("\n") if rendered else []
     offset = tail_start(len(lines), tail, offset)
     page = lines[offset - 1:offset + limit - 1]
     content = "\n".join(f"{index}|{line}" for index, line in enumerate(page, start=offset))

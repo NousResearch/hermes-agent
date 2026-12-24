@@ -863,6 +863,7 @@ gateway:
     expired: "⏳ Cette demande a expiré — veuillez envoyer une nouvelle requête."
     native_stream_placeholder: "💬 En attente de votre choix..."
     skip_hint: 'Répondez « skip » pour passer cette question.'
+    recommended_label: "(Recommandé)"
   errors:
     rate_limited: "⏱️ Le service de modèle IA limite le débit des requêtes. Patientez un instant, puis utilisez /retry."
     auth_failed: "⚠️ La connexion au service de modèle IA a échoué. Utilisez /login pour vous reconnecter, ou demandez à la personne qui gère ce bot de lancer `hermes doctor` sur l'hôte."

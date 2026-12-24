@@ -764,6 +764,7 @@ gateway:
     expired: "⏳ This prompt expired — please send a new request."
     native_stream_placeholder: "💬 Waiting for your choice..."
     skip_hint: 'Reply "skip" to skip this question.'
+    recommended_label: "(Recommended)"
 
   errors:
     rate_limited: "⏱️ The AI model service is rate-limiting requests. Wait a moment, then use /retry."

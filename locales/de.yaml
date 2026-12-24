@@ -757,6 +757,7 @@ gateway:
     expired: "⏳ Diese Abfrage ist abgelaufen — bitte senden Sie eine neue Anfrage."
     native_stream_placeholder: "💬 Warte auf Ihre Auswahl..."
     skip_hint: 'Antworte mit „skip“, um diese Frage zu überspringen.'
+    recommended_label: "(Empfohlen)"
   errors:
     rate_limited: "⏱️ Der KI-Modelldienst begrenzt derzeit die Anfragerate. Warten Sie einen Moment und verwenden Sie dann /retry."
     auth_failed: "⚠️ Die Anmeldung beim KI-Modelldienst ist fehlgeschlagen. Verwenden Sie /login, um sich erneut anzumelden, oder bitten Sie den Betreiber dieses Bots, `hermes doctor` auf dem Host auszuführen."

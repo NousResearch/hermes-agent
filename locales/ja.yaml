@@ -757,6 +757,7 @@ gateway:
     expired: "⏳ このプロンプトは期限切れです — 新しいリクエストを送信してください。"
     native_stream_placeholder: "💬 選択をお待ちしています..."
     skip_hint: 'この質問をスキップするには「skip」と返信してください。'
+    recommended_label: "（推奨）"
   errors:
     rate_limited: "⏱️ AI モデルサービスがリクエストをレート制限しています。少し待ってから /retry を使ってください。"
     auth_failed: "⚠️ AI モデルサービスへのサインインに失敗しました。/login で再度サインインするか、このボットの運用者にホストで `hermes doctor` を実行するよう依頼してください。"

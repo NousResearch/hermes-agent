@@ -42,6 +42,14 @@ export function suspendScrimFocusReclaim(): void {
 
 const SKIP_ARIA_HIDDEN_TAGS = new Set(['LINK', 'SCRIPT', 'STYLE', 'TEMPLATE'])
 const LIVE_REGION_SELECTOR = '[aria-live], [role="status"], [role="alert"]'
+
+function isSiblingMenuOrGuard(element: Element): boolean {
+  if (element.hasAttribute('data-radix-focus-guard')) {
+    return true
+  }
+
+  return element.hasAttribute('data-radix-popper-content-wrapper') && Boolean(element.querySelector('[data-radix-menu-content]'))
+}
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 const ALLOWED_NESTED_LAYER_SELECTOR =
@@ -181,7 +189,7 @@ function hideSiblingsFromAssistiveTech(contentNode: HTMLElement): () => void {
 
   const walk = (parent: Element) => {
     for (const child of Array.from(parent.children)) {
-      if (SKIP_ARIA_HIDDEN_TAGS.has(child.tagName)) {
+      if (SKIP_ARIA_HIDDEN_TAGS.has(child.tagName) || isSiblingMenuOrGuard(child)) {
         continue
       }
 

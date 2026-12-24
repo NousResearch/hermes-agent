@@ -1430,13 +1430,21 @@ function failedProfiles(errors: SessionScanError[]): Record<string, { failed: tr
 // Shared across concurrent all-profiles aggregates (sidebar + cron + project tree + PR scan):
 // per-call concurrency of 4 still launched 4×4 = 16 simultaneous AnyIO workers on startup/reload,
 // saturating Python's single GIL and starving interactive session.resume/config calls.
-const GLOBAL_PROFILE_READ_LIMIT = 2
+// Cap at 4 total, and let interactive sidebar/session reads preempt background aggregate reads
+// so `sessions.first-load` never queues behind hundreds of cron/projects/PR reads.
+const GLOBAL_PROFILE_READ_LIMIT = 4
+type ProfileReadPriority = 'high' | 'normal'
 let globalProfileReadsInFlight = 0
-const globalProfileReadWaiters: Array<() => void> = []
+const globalProfileReadHighWaiters: Array<() => void> = []
+const globalProfileReadNormalWaiters: Array<() => void> = []
 
-async function withGlobalProfileReadSlot<T>(fn: () => Promise<T>): Promise<T> {
+async function withGlobalProfileReadSlot<T>(
+  fn: () => Promise<T>,
+  priority: ProfileReadPriority = 'normal'
+): Promise<T> {
   if (globalProfileReadsInFlight >= GLOBAL_PROFILE_READ_LIMIT) {
-    await new Promise<void>(resolve => globalProfileReadWaiters.push(resolve))
+    const queue = priority === 'high' ? globalProfileReadHighWaiters : globalProfileReadNormalWaiters
+    await new Promise<void>(resolve => queue.push(resolve))
   }
 
   globalProfileReadsInFlight += 1
@@ -1445,7 +1453,7 @@ async function withGlobalProfileReadSlot<T>(fn: () => Promise<T>): Promise<T> {
     return await fn()
   } finally {
     globalProfileReadsInFlight = Math.max(0, globalProfileReadsInFlight - 1)
-    const next = globalProfileReadWaiters.shift()
+    const next = globalProfileReadHighWaiters.shift() ?? globalProfileReadNormalWaiters.shift()
 
     if (next) {
       next()
@@ -1455,7 +1463,8 @@ async function withGlobalProfileReadSlot<T>(fn: () => Promise<T>): Promise<T> {
 
 async function readEachProfile(
   profiles: readonly string[],
-  read: (profile: string) => Promise<unknown>
+  read: (profile: string) => Promise<unknown>,
+  priority: ProfileReadPriority = 'normal'
 ): Promise<ProfileRead[]> {
   // Bounded: a sidebar refresh fans out over every remote profile, and each
   // read holds one of the shared JSON pool's 50 sockets; unbounded, one stalled
@@ -1463,7 +1472,7 @@ async function readEachProfile(
   // profiles order, as `Promise.all` gave.
   return mapWithConcurrency(profiles, PROFILE_READ_CONCURRENCY, async profile => {
     try {
-      return { profile, data: (await withGlobalProfileReadSlot(() => read(profile))) as any }
+      return { profile, data: (await withGlobalProfileReadSlot(() => read(profile), priority)) as any }
     } catch (error) {
       return { profile, error: errorMessage(error) }
     }
@@ -1545,7 +1554,11 @@ async function allProfilesSessionList(url: URL, profiles: readonly string[], fet
   const limit = Math.max(0, Number(url.searchParams.get('limit') ?? 20) || 0)
   const offset = Math.max(0, Number(url.searchParams.get('offset')) || 0)
   const created = url.searchParams.get('order') === 'created'
-  const reads = await readEachProfile(profiles, profile => readProfileSessionRows(url, profile, limit + offset, fetchPage))
+  const reads = await readEachProfile(
+    profiles,
+    profile => readProfileSessionRows(url, profile, limit + offset, fetchPage),
+    'high'
+  )
 
   const rows: unknown[] = []
   const totals: Record<string, number> = {}
@@ -1584,18 +1597,22 @@ async function allProfilesSidebar(url: URL, profiles: readonly string[], fetchPa
 
   const caps = { recents: cap('recents_limit', 20), cron: cap('cron_limit', 50), messaging: cap('messaging_limit', 100) }
 
-  const reads = await readEachProfile(profiles, profile => {
-    const params = new URLSearchParams(url.searchParams)
-    params.set('recents_profile', profile)
+  const reads = await readEachProfile(
+    profiles,
+    profile => {
+      const params = new URLSearchParams(url.searchParams)
+      params.set('recents_profile', profile)
 
-    // A registry-routed request also carries its route's `profile`; the gateway checks every
-    // selector against the grant, so each read names only the profile it reads.
-    if (params.has('profile')) {
-      params.set('profile', profile)
-    }
+      // A registry-routed request also carries its route's `profile`; the gateway checks every
+      // selector against the grant, so each read names only the profile it reads.
+      if (params.has('profile')) {
+        params.set('profile', profile)
+      }
 
-    return fetchPage(profile, `${url.pathname}?${params}`)
-  })
+      return fetchPage(profile, `${url.pathname}?${params}`)
+    },
+    'high'
+  )
 
   const rows: Record<(typeof SIDEBAR_SLICES)[number], unknown[]> = { recents: [], cron: [], messaging: [] }
   const truncated: Record<string, boolean> = {}

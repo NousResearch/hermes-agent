@@ -1978,3 +1978,46 @@ test('global remote without a primary override reuses the primary backend', asyn
 
   assert.deepEqual(calls, ['primary'])
 })
+
+test('high-priority sidebar reads preempt queued background aggregate reads', async () => {
+  const started: string[] = []
+  const releases: Array<() => void> = []
+
+  const hold = (label: string) =>
+    new Promise<unknown>(resolve => {
+      started.push(label)
+      releases.push(() => resolve({ jobs: [], recents: { sessions: [] }, cron: { sessions: [] }, messaging: { sessions: [] } }))
+    })
+
+  // Fill all 4 global slots with normal-priority cron reads and queue 2 more normal reads behind them.
+  const normalProfiles = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6']
+  const normalPromise = fetchAllProfilesAggregatePerProfile('/api/cron/jobs?profile=all', normalProfiles, profile =>
+    hold(`normal:${profile}`)
+  )
+
+  // Queue a high-priority sidebar read while all 4 global slots are saturated.
+  const highPromise = fetchAllProfilesSessionsPerProfile(
+    '/api/profiles/sessions/sidebar?recents_profile=all',
+    ['h1', 'h2'],
+    profile => hold(`high:${profile}`)
+  )
+
+  // Wait a microtask so initial in-flight calls and waiters are registered.
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.deepEqual(started, ['normal:n1', 'normal:n2', 'normal:n3', 'normal:n4'])
+
+  // Release the first 2 in-flight normal reads — high-priority sidebar reads must run BEFORE n5/n6.
+  releases[0]()
+  releases[1]()
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(started[4], 'high:h1')
+  assert.equal(started[5], 'high:h2')
+
+  // Drain the remaining pending reads cleanly.
+  while (releases.length > 0) {
+    releases.shift()!()
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+
+  await Promise.all([normalPromise, highPromise])
+})

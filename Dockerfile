@@ -389,7 +389,8 @@ COPY --link --chmod=a+rX,go-w . .
 # Strip macOS AppleDouble (._*) files from macOS-built contexts: the
 # persistence/sqlite lazy-loader imports every *.py and only skips
 # _-prefixed names, so ._* files break state.db opening (crash-loop).
-RUN find /opt/hermes -name '._*' -type f -delete
+RUN find /opt/hermes -name '._*' -type f -delete && \
+    find /opt/hermes/docker /etc/s6-overlay /etc/cont-init.d -type f -exec sed -i 's/\r$//' {} + 2>/dev/null || true
 
 # The shared assembler binds the prepared environment and frontend products.
 RUN /opt/hermes/.venv/bin/python -m docker.build_agent

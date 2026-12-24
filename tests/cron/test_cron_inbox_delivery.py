@@ -137,6 +137,24 @@ def test_script_inbox_alerts_once_per_failure_without_routing_diagnostics(tmp_pa
         assert len(rows) == 3 and all(row['error'] == generic for row in rows)
 
 
+def test_missing_workdir_at_fire_cannot_become_the_reply_directory(tmp_path, monkeypatch):
+    from cron import delivery_queue, jobs, scheduler
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    project = tmp_path / 'project'
+    project.mkdir()
+    scripts = tmp_path / 'scripts'
+    scripts.mkdir(exist_ok=True)
+    (scripts / 'probe.py').write_text("print('report')", encoding='utf-8')
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job(prompt=None, schedule='every 1h', script='probe.py', no_agent=True,
+                              deliver='inbox', workdir=str(project))
+        project.rmdir()
+        assert scheduler.run_one_job(job)
+        project.mkdir()
+        assert not delivery_queue.claim_next()['job'].get('workdir')
+
+
 def test_script_completion_uses_claim_and_run_even_if_job_disappears(tmp_path, monkeypatch):
     from cron import jobs
     from tools import cronjob_tools as tool

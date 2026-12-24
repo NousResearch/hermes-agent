@@ -532,7 +532,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
-from cron.inbox import script_failure
+from cron.inbox import script_failure, script_inbox, script_workdir
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron import job_args as _job_args, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
@@ -1464,6 +1464,8 @@ def _run_no_agent_job(
 
     # Pass workdir as subprocess cwd; never os.chdir() (leaks into concurrent gateway sessions).
     _job_workdir = _resolve_job_workdir(job, job_id)
+    if script_inbox(job):
+        job['workdir'] = script_workdir(_job_workdir)  # snapshot the actual override before the script runs
     try:
         ok, output = _run_job_script_with_claim_heartbeat(
             job, script_path, workdir=_job_workdir, cancel_event=cancel_event)
@@ -2934,7 +2936,6 @@ def _save_compose_deliver(
         return
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
     execution_id = job.get('execution_id')
-    from cron.inbox import script_inbox
     if execution_id and (not job.get('no_agent') or (d.success and script_inbox(job))):
         from cron.delivery_queue import enqueue
         # Nothing to send: an origin-less job is ``not_configured``, never a queued "delivery".

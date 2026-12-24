@@ -20,31 +20,38 @@ def _operator(owner):
     return _connection(owner, capabilities=('session:read', 'session:control', 'session:submit', 'session:operator'))
 
 
+def _wire_local_adapter(owner):
+    from gateway.config import Platform
+    from gateway.session_local import LocalSessionAdapter
+
+    owner.runner.adapters = {Platform.LOCAL: LocalSessionAdapter(owner)}
+    owner.runner._evict_cached_agent = lambda route: None  # fixture has no agent cache
+    owner.runner._cached_agent_for = lambda route: None
+    owner.runner._adapter_for_source = lambda source: owner.runner.adapters[source.platform]
+
+
 @pytest.mark.asyncio
 async def test_script_report_is_a_finished_continuable_item(owner, tmp_path, monkeypatch):
     import asyncio
     from cron import delivery_queue, executions, jobs, scheduler
     from gateway import session_cron, session_inbox
-    from gateway.config import Platform
-    from gateway.session_local import LocalSessionAdapter
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_contract import SessionRef
     from persistence.core.errors import AuthorityRefusal
 
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
-    owner.runner.adapters = {Platform.LOCAL: LocalSessionAdapter(owner)}
-    owner.runner._evict_cached_agent = lambda route: None  # fixture has no agent cache
-    owner.runner._cached_agent_for = lambda route: None
-    owner.runner._adapter_for_source = lambda source: owner.runner.adapters[source.platform]
+    _wire_local_adapter(owner)
     (tmp_path / 'config.yaml').write_text('terminal:\n  docker_env:\n    DEMO_FLAG: enabled\n', encoding='utf-8')
     (tmp_path / 'scripts').mkdir(exist_ok=True)
+    workdir = tmp_path / 'project'
+    workdir.mkdir()
     (tmp_path / 'scripts' / 'probe.py').write_text("import sys\nprint('private diagnostic', file=sys.stderr)\n"
                                                   "print('Backup complete')\n", encoding='utf-8')
     connection = _operator(owner)
     session_cron.bind_owner(owner)
     try:
         with jobs.use_cron_store(tmp_path):
-            job = jobs.create_job(prompt=None, name='Backup', schedule='every 1h', no_agent=True,
+            job = jobs.create_job(prompt=None, name='Backup', schedule='every 1h', no_agent=True, workdir=str(workdir),
                                   script='probe.py', deliver='inbox', origin={'platform': 'local', 'chat_id': 'other'})
             for count in (1, 2):
                 run = dict(job)
@@ -58,6 +65,7 @@ async def test_script_report_is_a_finished_continuable_item(owner, tmp_path, mon
                     assert await asyncio.to_thread(scheduler._run_external_worker_payload, payload, ack)
                     assert json.loads(ack.read_text(encoding='utf-8-sig'))['execution_id'] == run['execution_id']
                 assert executions.get_execution(run['execution_id'])['delivery_outcome'] == 'queued'
+                jobs.update_job(job['id'], {'workdir': str(tmp_path)})
                 if count == 2:
                     # The session committed but the worker's queue acknowledgement was lost.
                     with monkeypatch.context() as mp:
@@ -71,6 +79,9 @@ async def test_script_report_is_a_finished_continuable_item(owner, tmp_path, mon
                 item = items[0]
                 assert item['preview'] == 'Backup complete' and item['unread'] and not item['running']
                 sid = item['session_id']
+                filed = owner.persistence.bindings.receipt(sid).policy
+                assert filed['cwd'] == str(workdir.resolve())
+                assert json.loads(filed['terminal_json']) == {'TERMINAL_CWD': filed['cwd']}
                 reader = _connection(owner)
                 assert await session_inbox.list_items(reader, None, {}) == {'items': [], 'unread_count': 0}
                 with pytest.raises(AuthorityRefusal, match='not_found'):
@@ -89,6 +100,7 @@ async def test_script_report_is_a_finished_continuable_item(owner, tmp_path, mon
             await session_inbox.continue_if_inbox(connection, SessionRef(owner.profile_id, sid))
             assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
             history = owner.persistence.messages.read_conversation(sid)
+            assert owner.persistence.bindings.receipt(sid).policy['cwd'] == str(workdir.resolve())
             assert [(m.role, m.content) for m in history] == [('assistant', 'Backup complete')]
             receipt = owner.persistence.bindings.receipt(sid)
             owner.persistence.bindings.reset_target(
@@ -96,6 +108,35 @@ async def test_script_report_is_a_finished_continuable_item(owner, tmp_path, mon
             assert await asyncio.to_thread(scheduler._deliver_result, run, 'Backup complete') is None
             assert not owner.persistence.messages.read_conversation('new-chat')
             assert owner.persistence.bindings.receipt(sid).policy['source'] == 'gui'
+    finally:
+        session_cron.unbind_owner(owner)
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('posix')
+async def test_script_reply_refuses_redirected_workdir(owner, tmp_path, monkeypatch):
+    from cron import inbox
+    from gateway import session_cron, session_inbox
+    from gateway.session_contract import SessionRef
+    from gateway.session_local_recovery import restore_local_session
+    from persistence.core.errors import AuthorityRefusal
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    _wire_local_adapter(owner)
+    project = tmp_path.resolve() / 'project'
+    project.mkdir()
+    job = dict(id='probe', execution_id='fire', no_agent=True, deliver='inbox', workdir=str(project))
+    connection = _operator(owner)
+    session_cron.bind_owner(owner)
+    try:
+        assert inbox.file_run(job, 'report') is None
+        sid = (await session_inbox.list_items(connection, None, {}))['items'][0]['session_id']
+        assert restore_local_session(owner, sid).session_id == sid
+        project.rmdir()
+        project.symlink_to(tmp_path, target_is_directory=True)
+        with pytest.raises(AuthorityRefusal, match='invalid_params'):
+            await session_inbox.continue_if_inbox(connection, SessionRef(owner.profile_id, sid))
+        assert owner.persistence.bindings.receipt(sid).policy['source'] == 'cron'
     finally:
         session_cron.unbind_owner(owner)
 

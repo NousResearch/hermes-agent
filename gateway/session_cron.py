@@ -163,7 +163,7 @@ def _script_execution(record):
     return marker.get('script_execution_id') if isinstance(marker, dict) else None
 
 
-def file_script_report(home, job_id, execution_id, report):
+def file_script_report(home, job_id, execution_id, report, *, workdir=None):
     """Gateway drain only. Reserve a finished run without admitting an agent turn."""
     from agent.runtime_cwd import resolve_agent_cwd
     from cron.inbox import OWNER_PENDING
@@ -192,11 +192,12 @@ def file_script_report(home, job_id, execution_id, report):
                 return None
             return 'inbox: conflicting cron reservation'
         # A reply resolves its own interactive policy. Do not freeze script settings or secrets.
-        cwd = str(resolve_agent_cwd())
+        cwd = workdir or str(resolve_agent_cwd())
         policy = LocalSessionPolicy(
             source='cron', platform='cron', cwd=cwd, model=None, toolsets=(),
             config_json='{}', terminal_json=json.dumps({'TERMINAL_CWD': cwd}), request_json=json.dumps({
-                'cron_job': {'id': job_id, 'no_agent': True}, 'extra_prompt': None, 'request_id': request_id}))
+                'cron_job': {'id': job_id, 'no_agent': True, 'workdir': workdir},
+                'extra_prompt': None, 'request_id': request_id}))
         receipt = _cron_receipt(authority, sid, CRON_PRINCIPAL_ID, request_id, policy)
         binding = NewSessionBinding(**receipt, created_source=created_surface('cron'), report=report)
         store.bindings.reserve(epoch=authority.epoch, binding=binding, owner=None)

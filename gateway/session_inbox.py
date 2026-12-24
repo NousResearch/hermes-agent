@@ -24,7 +24,7 @@ from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
 
-from cron.inbox import INBOX_MARKER
+from cron.inbox import INBOX_MARKER, script_workdir
 from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence
 from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
@@ -130,6 +130,11 @@ def _continuable(store, session_id):
     stored = store.bindings.receipt(owner).policy
     if stored.get('source') != 'cron':
         return None
+    if 'script_execution_id' in record.model_config[INBOX_MARKER]:
+        # A folder replaced with a symlink after filing must not redirect a new interactive chat.
+        workdir = json.loads(stored['request_json'])['cron_job'].get('workdir')
+        if workdir and script_workdir(workdir) != stored['cwd']:
+            raise AuthorityRefusal('invalid_params', field='cwd', detail='The script working directory changed.')
     return owner, stored, store.sessions.get(owner).runtime_generation
 
 

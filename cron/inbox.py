@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Optional
 
 from cron.jobs_normalize import _normalize_deliver_value
@@ -116,6 +117,17 @@ def script_failure(job: dict, output: str) -> str:
     return 'Script failed; see local cron output.'
 
 
+def script_workdir(value: object) -> Optional[str]:
+    """Only reuse a canonical job directory, never resolve a relative path or follow a replaced link."""
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        return None
+    path = Path(value)
+    try:
+        return value if path.is_dir() and str(path.resolve(strict=True)) == value else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
 def _marker(job: dict, content: str) -> dict:
     return {INBOX_MARKER: {
         "job_id": job.get("id"), "job_name": job.get("name") or job.get("id"),
@@ -135,7 +147,8 @@ def file_run(job: dict, content: str) -> Optional[str]:
         marker = _marker(job, content)
         marker[INBOX_MARKER]['script_execution_id'] = job['execution_id']
         try:
-            return file_script_report(get_hermes_home(), job['id'], job['execution_id'], FinishedReport(content, marker))
+            return file_script_report(get_hermes_home(), job['id'], job['execution_id'],
+                                      FinishedReport(content, marker), workdir=script_workdir(job.get('workdir')))
         except AuthorityRefusal as exc:
             if exc.reason in {'runtime_retired', 'stale_epoch'}:
                 return OWNER_PENDING

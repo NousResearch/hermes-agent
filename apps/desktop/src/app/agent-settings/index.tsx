@@ -1,3 +1,4 @@
+import '../capabilities/connectors/redesign/connections.css'
 import './agent-settings.css'
 
 import { useStore } from '@nanostores/react'

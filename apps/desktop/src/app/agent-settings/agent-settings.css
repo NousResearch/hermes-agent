@@ -1,4 +1,5 @@
-@import '../capabilities/connectors/redesign/connections.css';
+/* Shared connection primitives live in capabilities/connectors/redesign/connections.css,
+   imported from JS entrypoints so Vite emits one shared CSS chunk instead of duplicating it. */
 
 /* The column is the page stage contract's (portal-pages.css). No bottom padding: the scrollers run
    to the stage's edge and keep their own end space. */

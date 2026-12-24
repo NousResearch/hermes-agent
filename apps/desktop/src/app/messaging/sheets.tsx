@@ -1,3 +1,4 @@
+import '../capabilities/connectors/redesign/connections.css'
 import './messaging.css'
 
 import type * as React from 'react'

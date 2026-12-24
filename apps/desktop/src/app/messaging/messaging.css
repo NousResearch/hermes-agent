@@ -1,4 +1,5 @@
-@import '../capabilities/connectors/redesign/connections.css';
+/* Shared connection primitives live in capabilities/connectors/redesign/connections.css,
+   imported from JS entrypoints so Vite emits one shared CSS chunk instead of duplicating it. */
 
 /* Agent › Settings › Messaging (895:17703); rendered only by the redesign's AgentMessaging. */
 .agent-messaging {

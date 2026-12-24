@@ -32,7 +32,7 @@ def strip_recommended(text: str) -> str:
     """Remove the recommendation label (wire or localized) so presentation never leaks into ``user_response``."""
     stripped = str(text).strip()
     for label in (RECOMMENDED_LABEL, t("gateway.clarify.recommended_label")):
-        if stripped.casefold().endswith(label.casefold()):
+        if label and stripped.casefold().endswith(label.casefold()):
             return stripped[: -len(label)].strip()
     return stripped
 
@@ -42,7 +42,7 @@ def localize_recommended(choices: list[str]) -> list[str]:
     terminal match RECOMMENDED_LABEL themselves, so what they receive must keep it."""
     if not choices or not choices[0].endswith(RECOMMENDED_LABEL):
         return choices
-    return [f"{strip_recommended(choices[0])} {t('gateway.clarify.recommended_label')}"] + list(choices[1:])
+    return [f"{strip_recommended(choices[0])} {t('gateway.clarify.recommended_label')}".strip()] + list(choices[1:])
 
 
 def _clean_answer(raw, multi: bool):

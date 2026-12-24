@@ -207,5 +207,5 @@ def test_skip_hint_and_localized_label_only_on_messaging_platforms(platform, hin
             patch("approval.clarify_gateway.get_clarify_timeout", return_value=0.05):
         runner._clarify_callback_sync([{**_ONE_QUESTION[0], "choices": ["a (Recommended)", "b"]}])
     assert adapter.asked[0].startswith("Pick one")
-    assert ("Recommended" in offered[0][0]) is not hinted, offered
+    assert offered[0][0] == ("a (Empfohlen)" if hinted else "a (Recommended)"), offered
     assert ("skip" in adapter.asked[0]) is hinted, adapter.asked

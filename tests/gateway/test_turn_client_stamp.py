@@ -138,3 +138,15 @@ async def test_a_sibling_profile_turn_on_the_same_socket_carries_the_same_stamp(
     assert _rows(beta)['routed']['surface_v1'] == {'client': DESKTOP}
     assert 'routed' not in _rows(launch)
     assert seen == [('hi', DESKTOP, '')]
+
+
+def test_hud_note_counts_desktop_tools_deferred_behind_tool_call(monkeypatch):
+    from agent import tool_executor
+    from gateway import session_surface
+
+    monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda agent: frozenset({"read_window_below"}))
+
+    with session_surface.surface_turn_scope({"surface": "hud"}):
+        note = session_surface.surface_turn_note(SimpleNamespace(valid_tool_names={"tool_call"}))
+
+    assert "read_window_below" in note and "tool_call" in note

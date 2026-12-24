@@ -730,7 +730,7 @@ class CLIChatTurnMixin:
         except Exception:
             pass
         abandoned = getattr(self, "_abandoned_turn", None)
-        self._flush_stream(blocking=not (abandoned is not None and abandoned.turn is turn))
+        self._flush_stream(**({"blocking": False} if abandoned is not None and abandoned.turn is turn else {}))
         if turn.use_streaming_tts and turn.text_queue is not None:
             turn.text_queue.put(None)  # end-of-text sentinel
             if turn.tts_thread is not None:

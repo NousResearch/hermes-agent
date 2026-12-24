@@ -685,6 +685,35 @@ function resolveOversizedArtifactPage(hasAnchor: boolean, hasPagination: boolean
   throw new Error(UNSAFE_ARTIFACT_PAGE_MESSAGE)
 }
 
+function isRetryableLargePageError(error: unknown): boolean {
+  const message = String(error)
+
+  return (
+    message.includes('Timed out connecting to Hermes backend after') ||
+    message.includes('Response body exceeded maximum JSON size')
+  )
+}
+
+async function loadArtifactPageWithFallback(
+  session: SessionInfo,
+  loadPage: SessionMessagePageLoader,
+  offset: number,
+  pageSize: number
+): Promise<{ page: Awaited<ReturnType<SessionMessagePageLoader>>; pageSize: number }> {
+  try {
+    return { page: await loadPage(session, { limit: pageSize, offset }), pageSize }
+  } catch (error) {
+    if (pageSize <= FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE || !isRetryableLargePageError(error)) {
+      throw error
+    }
+
+    return {
+      page: await loadPage(session, { limit: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE, offset }),
+      pageSize: FALLBACK_ARTIFACT_MESSAGE_PAGE_SIZE
+    }
+  }
+}
+
 async function scanSessionPages(
   session: SessionInfo,
   loadPage: SessionMessagePageLoader,
@@ -699,7 +728,10 @@ async function scanSessionPages(
   let sawPagination = false
 
   while (true) {
-    const page = await loadPage(session, { limit: pageSize, offset })
+    const loaded = await loadArtifactPageWithFallback(session, loadPage, offset, pageSize)
+    const { page } = loaded
+    pageSize = loaded.pageSize
+
     const pageJsonChars = (JSON.stringify(page.messages) ?? '').length
 
     if (pageJsonChars > maxPageJsonChars) {

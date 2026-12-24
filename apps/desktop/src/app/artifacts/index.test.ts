@@ -841,4 +841,53 @@ describe('loadArtifactsForSessions', () => {
     expect(bulky.failures).toEqual([])
     expect(bulky.artifacts.map(a => a.value)).toEqual(['/work/bulky.md'])
   })
+
+  it('steps down 500 to 100 on transport deadline or max JSON size error without losing the tail item, and propagates other errors', async () => {
+    const rows: SessionMessage[] = Array.from({ length: 500 }, (_, idx) => ({
+      content: idx === 499 ? 'MEDIA:/work/tail.md' : 'ok',
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx
+    }))
+    const calls: Array<{ limit: number; offset: number }> = []
+    const timedOut = await loadArtifactsForSessions([makeSession({ id: 'slow' })], async (_s, page) => {
+      calls.push({ limit: page.limit, offset: page.offset })
+      if (page.limit > 100) {
+        throw new Error('Timed out connecting to Hermes backend after 30000ms')
+      }
+      const slice = rows.slice(page.offset, page.offset + page.limit)
+      return { messages: slice, pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: slice.length } }
+    })
+    expect(calls[0]).toEqual({ limit: 500, offset: 0 })
+    expect(calls[1]).toEqual({ limit: 100, offset: 0 })
+    expect(timedOut.failures).toEqual([])
+    expect(timedOut.artifacts.map(a => a.value)).toEqual(['/work/tail.md'])
+
+    const sizeCalls: number[] = []
+    const tooBig = await loadArtifactsForSessions([makeSession({ id: 'big' })], async (_s, page) => {
+      sizeCalls.push(page.limit)
+      if (page.limit > 100) {
+        throw new Error('Response body exceeded maximum JSON size (33554432 bytes)')
+      }
+      return { messages: [rows[499]!], pagination: { limit: page.limit, offset: page.offset, order: 'oldest', returned: 1 } }
+    })
+    expect(sizeCalls).toEqual([500, 100])
+    expect(tooBig.failures).toEqual([])
+
+    const otherCalls: number[] = []
+    const boom = await loadArtifactsForSessions([makeSession({ id: 'err' })], async (_s, page) => {
+      otherCalls.push(page.limit)
+      throw new Error('HTTP 500')
+    })
+    expect(otherCalls).toEqual([500])
+    expect(boom.failures).toHaveLength(1)
+
+    const fallbackCalls: number[] = []
+    const doubleTimeout = await loadArtifactsForSessions([makeSession({ id: 'dead' })], async (_s, page) => {
+      fallbackCalls.push(page.limit)
+      throw new Error('Timed out connecting to Hermes backend after 30000ms')
+    })
+    expect(fallbackCalls).toEqual([500, 100])
+    expect(doubleTimeout.failures).toHaveLength(1)
+  })
 })

@@ -641,3 +641,38 @@ class TestGatewayWsUrl:
         sc_cred = sc.split("internal=")[1].split("&")[0]
         assert gw_cred == sc_cred
 
+
+# ---------------------------------------------------------------------------
+# HERMES_AGENT_PASSWORD (optional remote gate)
+# ---------------------------------------------------------------------------
+
+
+class TestWsAuthPasswordGate:
+    """Password set: remote clients must present it; loopback keeps the token
+    flow and also accepts the password. Gated/OAuth mode is unaffected (the
+    password gate only applies on non-gated binds)."""
+
+    @pytest.fixture
+    def password(self, monkeypatch):
+        monkeypatch.setattr(web_server, "_AGENT_PASSWORD", "test-agent-password")
+
+    def test_remote_password_accepted(self, loopback_app, password):
+        ws = _fake_ws(query={"password": "test-agent-password"}, client_host="203.0.113.9")
+        assert _web_server_chat._ws_auth_ok(ws) is True
+
+    def test_remote_legacy_token_rejected(self, loopback_app, password):
+        ws = _fake_ws(query={"token": web_server._SESSION_TOKEN}, client_host="203.0.113.9")
+        assert _web_server_chat._ws_auth_ok(ws) is False
+
+    def test_remote_wrong_password_rejected(self, loopback_app, password):
+        ws = _fake_ws(query={"password": "wrong"}, client_host="203.0.113.9")
+        assert _web_server_chat._ws_auth_ok(ws) is False
+
+    def test_loopback_password_fallback(self, loopback_app, password):
+        ws = _fake_ws(query={"password": "test-agent-password"}, client_host="127.0.0.1")
+        assert _web_server_chat._ws_auth_ok(ws) is True
+
+    def test_loopback_token_still_accepted(self, loopback_app, password):
+        ws = _fake_ws(query={"token": web_server._SESSION_TOKEN}, client_host="127.0.0.1")
+        assert _web_server_chat._ws_auth_ok(ws) is True
+

@@ -239,7 +239,7 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     in its gateway subprotocol (``redeem_audio_ws``), stamped on ``_hermes_native_grant``.
     """
     from hermes_cli.dashboard_auth.native_http import HEADER, authenticate_native_ws, redeem_audio_ws
-    from hermes_cli.web_server import _SESSION_TOKEN, app
+    from hermes_cli.web_server import _SESSION_TOKEN, app, _AGENT_PASSWORD, _agent_password_matches
     from hermes_cli.web_server_boundary import _PLUGIN_WS_PROTOCOL
     from hermes_cli.browser_credential import generation_of
     from hermes_cli.web_session_sockets import (
@@ -359,6 +359,21 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
             return "token_invalid", "token"
 
         return "no_credential", "none"
+
+    # Optional agent password on non-gated binds. Remote callers must present
+    # it (the legacy session token is deliberately NOT accepted); loopback keeps
+    # the token flow and falls back to the password when no token is sent.
+    if _AGENT_PASSWORD:
+        supplied = ws.query_params.get("password") or ws.query_params.get("token") or ""
+        if ws.client is not None and ws.client.host in _LOOPBACK_HOSTS:
+            if not ws.query_params.get("token") and supplied:
+                if _agent_password_matches(supplied):
+                    return None, "password"
+                return "password_required", "password"
+        else:
+            if supplied and _agent_password_matches(supplied):
+                return None, "password"
+            return "password_required", "password"
 
     # Loopback: on the Webapp a one-use ticket ``/api/webapp/socket-ticket`` minted for the
     # session-token owner (its sockets on this same origin), else the legacy ``?token=``.

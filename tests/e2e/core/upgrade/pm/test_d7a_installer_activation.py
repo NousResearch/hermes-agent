@@ -308,6 +308,7 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "checkout, home, hermes, port = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])\n"
         "sys.path.insert(0, str(checkout))\n"
         "from gateway.control_socket import identify_gateway\n"
+        "from gateway.webapp_listener import browser_session_token\n"
         "from hermes_cli import update_host_obligation, update_pause_record as pause_record\n"
         "log = (home / 'd7a-e2e-gw.log').open('w', encoding='utf-8')\n"
         "up_out = home / 'd7a-e2e-up.out'\n"
@@ -315,6 +316,7 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "up_out.unlink(missing_ok=True); up_err.unlink(missing_ok=True)\n"
         "gw = subprocess.Popen([hermes, 'gateway', 'run'], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)\n"
         "conn = up = before = after = rc = r_final = obligation = rec_str = gw_poll = error = None\n"
+        "models_before = models_after = None\n"
         "pings = 0; rec_exists = False; claims = []\n"
         "def _ping(c, expected_port, expected_fd):\n"
         "    assert c.sock is not None, 'keep-alive socket closed'\n"
@@ -323,6 +325,11 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "    assert resp.status == 200, f'/api/health failed: {resp.status} {body[:200]!r}'\n"
         "    assert c.sock is not None and c.sock.getsockname()[1] == expected_port and c.sock.fileno() == expected_fd\n"
         "    return resp.status\n"
+        "def _model_options():\n"
+        "    with contextlib.closing(http.client.HTTPConnection('127.0.0.1', port, timeout=60.0)) as c:\n"
+        "        c.request('GET', '/api/model/options', headers={'X-Hermes-Session-Token': browser_session_token(home)})\n"
+        "        resp = c.getresponse()\n"
+        "        return [resp.status, resp.read(300).decode('utf-8', 'replace')]\n"
         "def _read_opt(path):\n"
         "    return path.read_text(encoding='utf-8', errors='replace') if path.is_file() else ''\n"
         "try:\n"
@@ -341,6 +348,7 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "    local_port = conn.sock.getsockname()[1]\n"
         "    sock_fd = conn.sock.fileno()\n"
         "    _ping(conn, local_port, sock_fd); pings += 1\n"
+        "    models_before = _model_options()\n"
         "    with up_out.open('w', encoding='utf-8') as fout, up_err.open('w', encoding='utf-8') as ferr:\n"
         "        up = subprocess.Popen([hermes, 'update', '--yes', '--branch', 'main'], stdout=fout, stderr=ferr)\n"
         "        up_deadline = time.monotonic() + 600.0\n"
@@ -351,6 +359,7 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "        rc = up.wait(timeout=30)\n"
         "    after = identify_gateway(home)\n"
         "    r_final = _ping(conn, local_port, sock_fd); pings += 1\n"
+        "    models_after = _model_options()\n"
         "    rec = pause_record.record_path()\n"
         "    rec_str = str(rec); rec_exists = rec.exists()\n"
         "    claims = [p.name for p in rec.parent.glob(f'{pause_record.RECORD_STEM}*.claim')]\n"
@@ -392,6 +401,7 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "        'error': error, 'rc': rc, 'stdout': _read_opt(up_out), 'stderr': _read_opt(up_err),\n"
         "        'gw_log': _read_opt(home / 'd7a-e2e-gw.log'), 'before': before, 'after': after,\n"
         "        'gw_poll': gw_poll, 'r_final': r_final, 'pings': pings, 'obligation': obligation,\n"
+        "        'models_before': models_before, 'models_after': models_after,\n"
         "        'pause_record': rec_str, 'pause_record_exists': rec_exists, 'pause_claims': claims,\n"
         "    }))\n"
         "    log.close()\n"
@@ -428,6 +438,8 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         assert after["instance_id"] == before["instance_id"], diag
         assert after["listener_pid"] != before["listener_pid"], diag
         assert data["r_final"] == 200 and data["pings"] >= 2, diag
+        assert data["models_before"][0] == 200, diag
+        assert data["models_after"][0] == 200, diag
         assert isinstance(data["obligation"], dict), diag
         assert data["obligation"].get("expected_sha") == target, diag
         assert not data["obligation"].get("restarted"), diag

@@ -52,6 +52,42 @@ def test_clipped_line_hint_command_returns_the_next_slice(tmp_path, monkeypatch,
     assert out.rstrip("\n") == line[width:2 * width]
 
 
+@pytest.mark.platforms("posix")  # runs the hint's shell pipeline (tail | head) under bash
+@pytest.mark.parametrize(("on_disk", "typed"), [
+    ("Alex\u2019s export.json", "Alex's export.json"),
+    ("log 3.15\u202fPM.txt", "log 3.15 PM.txt"),  # the narrow no-break space in macOS screenshot names
+])
+def test_clipped_line_hint_command_reads_the_unicode_equivalent_file(tmp_path, on_disk, typed):
+    # read_file resolves the typed spelling to the one name on disk; the command must follow it
+    width = get_max_line_length()
+    line = "".join("abcdefghij"[(i // 997) % 10] for i in range(3 * width))
+    (tmp_path / on_disk).write_text(line + "\n", encoding="utf-8")
+
+    result = json.loads(read_file_tool(str(tmp_path / typed), task_id="clip-hint-variant"))
+
+    out = subprocess.run(["bash", "-c", _hint_command(result)], capture_output=True, encoding="utf-8",
+                         check=True, env={"PATH": os.environ["PATH"]}).stdout
+    assert out.rstrip("\n") == line[width:2 * width]
+
+
+@pytest.mark.parametrize(("name", "token_start"), [
+    (".netrc", None),       # a secret file: the slice has lost the key name its value is recognised by
+    ("app.log", -1),        # the cut falls inside a token's prefix
+    ("keys.jsonl", -14),    # ... or inside its body
+    ("late.jsonl", 1986),   # the slice ends inside a token, so the next one would start there
+])
+def test_no_slice_command_where_it_would_print_a_masked_secret(tmp_path, name, token_start):
+    width, secret = get_max_line_length(), "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    if token_start is None:
+        line = "machine h login u password " + secret * (2 * width // len(secret))
+    else:
+        line = ("x " * width)[:width + token_start - 1] + " ghp_" + secret + " end" + " y" * width
+    (tmp_path / name).write_text(line + "\n", encoding="utf-8")
+    result = json.loads(read_file_tool(str(tmp_path / name), task_id=f"clip-hint-{name}"))
+    assert result["truncated_lines"] is True
+    assert "terminal:" not in result.get("_hint", "")
+
+
 def test_no_slice_command_without_a_clamped_line(tmp_path):
     plain = tmp_path / "plain.txt"
     plain.write_text("one\ntwo\n", encoding="utf-8")

@@ -43,6 +43,10 @@ class ReadResult:
     _too_large: bool = False
     # The path exists but is no regular file: it may be a folder read_file_tool can list instead.
     _not_regular: bool = False
+    # The first few lines cut at max_line_length, as read: more of each than ``content`` shows.
+    _clamped_lines: list[str] = field(default_factory=list)
+    # The unicode-equivalent on-disk spelling read in place of a path absent byte-for-byte.
+    _variant_path: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if not k.startswith("_") and v is not None and v != []}

@@ -240,6 +240,30 @@ describe('guardLinuxAppImageLaunch', () => {
 
       expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
     })
+
+    it('starts without waiting for the old copy to be deleted', async () => {
+      const pruneStalePayloads = vi.fn(() => new Promise<never>(() => undefined))
+      const { deps } = updated('Hermes.AppImage', 'Hermes.AppImage', { pruneStalePayloads })
+
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toEqual({ action: 'continue', reason: 'upgraded' })
+      expect(pruneStalePayloads).toHaveBeenCalledWith(expect.any(String), '/store/new', '0.24.0-oldbuild')
+    })
+
+    it('finishes deleting the old copy before a relaunch ends this process', async () => {
+      const order: string[] = []
+
+      const { deps, at } = updated('Hermes.AppImage', 'Hermes-0.25.0.AppImage', {
+        pruneStalePayloads: async () => {
+          await new Promise(resolve => setImmediate(resolve))
+          order.push('deleted')
+        },
+        relaunchTarget: () => order.push('relaunched')
+      })
+      fs.writeFileSync(at('Hermes.AppImage'), 'old-binary-0.24.0')
+
+      await expect(guardLinuxAppImageLaunch(deps)).resolves.toMatchObject({ action: 'relaunching' })
+      expect(order).toEqual(['deleted', 'relaunched'])
+    })
   })
 
   it('removes a superseded versioned AppImage file after verifying the new payload without relaunching primary launch', async () => {

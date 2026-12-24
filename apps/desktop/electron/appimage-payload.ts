@@ -522,6 +522,21 @@ async function holdPayloadCopy(build: string, key: string): Promise<boolean> {
 const gib = (bytes: number): string => (bytes / 1024 ** 3).toFixed(1)
 
 /**
+ * Delete a copy under a partial name. Quitting partway through would otherwise leave a copy that still
+ * says it is complete; a partial one is finished off by the next launch's cleanup.
+ */
+async function discardPayloadCopy(dir: string): Promise<void> {
+  const doomed: string = path.join(path.dirname(dir), `${PARTIAL_PREFIX}${process.pid}-${randomUUID()}`)
+  await fs.promises.rename(dir, doomed).catch(error => {
+    // Another launch's cleanup got here first.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
+  })
+  await fs.promises.rm(doomed, { recursive: true, force: true })
+}
+
+/**
  * Remove copies of other builds that no live process runs from or holds open (an open Desktop holds
  * its own; see holdPayloadCopy) and no installed gateway unit runs, and partial copies whose writer
  * died. `keepPrevious` keeps the most recently used other build so switching between two
@@ -598,7 +613,7 @@ export async function collectStalePayloadCopies(
   }
 
   for (const dir of doomed) {
-    await fs.promises.rm(dir, { recursive: true, force: true })
+    await discardPayloadCopy(dir)
     host.log(`[payload] removed stale payload copy ${dir}`)
   }
 
@@ -645,7 +660,7 @@ export async function removeSupersededPayloadCopy(
   }
 
   removeBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir)
-  await fs.promises.rm(dir, { recursive: true, force: true })
+  await discardPayloadCopy(dir)
   host.log(`[payload] removed superseded payload copy ${dir}`)
 
   return true

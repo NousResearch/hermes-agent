@@ -623,11 +623,20 @@ async function finalizeLinuxUpgradeAfterSwap(
     }
   }
 
-  if (prepared.payloadRoot && deps.pruneStalePayloads) {
-    await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir, existing.buildKey)
-  }
-
   return null
+}
+
+async function pruneSupersededPayload(
+  deps: LinuxAppImageGuardDeps,
+  env: NodeJS.ProcessEnv,
+  buildDir: string,
+  supersededBuildKey: string | null
+): Promise<void> {
+  try {
+    await deps.pruneStalePayloads?.(payloadCopiesRoot(env, deps.homeDir), buildDir, supersededBuildKey)
+  } catch (error) {
+    deps.log(`[install] could not remove the superseded payload copy: ${String(error)}`)
+  }
 }
 
 /**
@@ -829,7 +838,13 @@ async function performLinuxUpgrade(
     `[install] upgraded Linux AppImage from ${existing.version} to ${runningVersion} (active: ${activeAppImage})`
   )
 
+  const pruned = prepared?.payloadRoot
+    ? pruneSupersededPayload(deps, env, prepared.buildDir, existing.buildKey)
+    : undefined
+
   if ((replacedInPlace || deps.isSecondaryHandoff) && deps.relaunchTarget) {
+    // This process exits now, which would cut the deletion short.
+    await pruned
     deps.relaunchTarget(activeAppImage)
 
     return { action: 'relaunching', target: activeAppImage, upgraded: true }
@@ -902,9 +917,7 @@ async function adoptStagedSoleInstall(
   }
 
   if (stagedUpgrade) {
-    if (deps.pruneStalePayloads) {
-      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), buildDir, stagedUpgrade.previousBuildKey)
-    }
+    void pruneSupersededPayload(deps, env, buildDir, stagedUpgrade.previousBuildKey)
 
     return { action: 'continue', reason: 'upgraded' }
   }

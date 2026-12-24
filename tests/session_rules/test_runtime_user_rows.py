@@ -308,6 +308,16 @@ def test_async_delegation_row_skipped_by_task_snapshot_but_not_runtime_text():
     snapshot = ContextCompressor._latest_user_task_snapshot(turns)
     assert snapshot is not None and "Review the release checklist" in snapshot
     assert "ASYNC DELEGATION" not in snapshot
+    compressor = ContextCompressor(model="m")
+    anchors = compressor._fallback_anchors(turns)
+    assert anchors["user_asks"] == ["Review the release checklist"]
+    assert anchors["last_dropped_turns"][-1] == "INTERNAL CONTEXT: " + async_row["content"]
+    literal = dict(async_row, display_metadata=declare_user_presentation(None, None))
+    assert compressor._fallback_anchors([literal])["user_asks"] == [async_row["content"]]
+    joined = {"role": "user", MERGED_TURN_PREFIX: async_row["content"],
+              "content": async_row["content"] + "\n\nnow deploy it"}
+    assert compressor._fallback_anchors([joined])["user_asks"] == ["now deploy it"]
+    assert "now deploy it" in (compressor._latest_user_task_snapshot([joined]) or "")
 
 
 @given(

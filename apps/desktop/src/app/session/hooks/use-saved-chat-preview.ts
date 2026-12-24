@@ -1,5 +1,7 @@
+import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useEffect, useRef } from 'react'
 
+import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
 import {
   ownerLookupSessionRows,
   sessionMatchesStoredId,
@@ -17,6 +19,11 @@ import { ambientResumeConnectionId } from './use-session-actions/resume-owner'
 
 /** Its saved messages, read under the owner the resume will ask. An unknown owner shows none. */
 function savedMessages(storedSessionId: string) {
+  if ($remoteLaunchActive.get()) {
+    const pic = $remoteLaunchPicture.get()
+    return pic && pic.lastSessionId === storedSessionId ? pic.lastMessages : []
+  }
+
   const owner = rememberedOwnerForResume(storedSessionId)
   const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
   const scope = owner || row?.profile ? transcriptRestScope(owner, row, ambientResumeConnectionId()) : undefined
@@ -47,6 +54,7 @@ export function useSavedChatPreview(
   routedSessionId: null | string,
   selectedStoredSessionIdRef: MutableRefObject<null | string>
 ): void {
+  const remoteLaunchActive = useStore($remoteLaunchActive)
   const connectedRef = useRef(false)
   // What `showReopenedChat` put on screen, if anything.
   const shownRef = useRef(selectedStoredSessionIdRef.current)
@@ -55,7 +63,7 @@ export function useSavedChatPreview(
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot lifecycle latches, not atom mirrors
   useEffect(() => {
     connectedRef.current ||= gatewayState === 'open'
-    const show = connectedRef.current || !launchesOnThisMachine() ? null : routedSessionId
+    const show = connectedRef.current || (!launchesOnThisMachine() && !remoteLaunchActive) ? null : routedSessionId
 
     if (show === shownRef.current) {
       return
@@ -78,5 +86,5 @@ export function useSavedChatPreview(
       showSavedCopy(show)
       selectedStoredSessionIdRef.current = show
     }
-  }, [gatewayState, routedSessionId, selectedStoredSessionIdRef])
+  }, [gatewayState, remoteLaunchActive, routedSessionId, selectedStoredSessionIdRef])
 }

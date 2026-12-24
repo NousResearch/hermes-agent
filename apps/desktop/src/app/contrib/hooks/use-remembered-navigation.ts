@@ -15,6 +15,7 @@ import {
 } from '@/store/last-focused-chat'
 import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
 import { normalizeProfileKey } from '@/store/profile'
+import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
 import {
   $sessionResumeRequest,
   $sessions,
@@ -452,6 +453,17 @@ function savedListNamesLastChat(profile: string, sessions: readonly SessionInfo[
  * Whatever the list cannot settle waits for the live one, below.
  */
 export function reopenLastChatBeforeRender(): void {
+  if ($remoteLaunchActive.get()) {
+    const last = $remoteLaunchPicture.get()?.lastSessionId
+    if (last && liveRoutePath() === NEW_CHAT_ROUTE) {
+      window.history.replaceState(null, '', `#${sessionRoute(last)}`)
+      announceNewSessionDraftKey(null)
+      settleLaunchRestore()
+      showReopenedChat(last)
+    }
+    return
+  }
+
   const activeProfile = normalizeProfileKey(window.hermesDesktop?.localProfile)
   const sessions = $sessions.get()
 

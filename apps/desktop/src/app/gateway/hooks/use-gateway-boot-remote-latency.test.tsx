@@ -252,3 +252,26 @@ it('a reconnect to the same server process defers its config read past the redia
 it('a reconnect to a restarted server process re-reads its config', async () => {
   expect(await bootThenBlip('proc-2')).toEqual({ config: 1, sessions: 1 })
 })
+
+it('initial boot retry revalidates only the failing connectionId via revalidateGatewayDescriptor (#1)', async () => {
+  const peerConn = { ...remote, connectionId: 'peer-b' }
+  const revalidateConnection = vi.fn<(opts?: unknown) => Promise<{ ok: boolean; rebuilt: boolean }>>(async () => ({
+    ok: true,
+    rebuilt: true
+  }))
+  Object.assign(window.hermesDesktop as object, {
+    getConnection: vi.fn(async () => peerConn),
+    revalidateConnection
+  })
+  FakeWebSocket.mode = 'fail'
+  FakeWebSocket.openDelayMs = 1
+
+  bootHarness()
+
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000)
+  })
+
+  expect(revalidateConnection).toHaveBeenCalled()
+  expect(revalidateConnection.mock.calls[0]?.[0]).toMatchObject({ connectionId: 'peer-b', force: true })
+})

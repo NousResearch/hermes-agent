@@ -1,0 +1,274 @@
+// @vitest-environment jsdom
+import { atom } from 'nanostores'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $activeGatewayProfile } from './profile'
+import {
+  $remoteLaunchActive,
+  $remoteLaunchPicture,
+  _resetRemoteLaunchForTests,
+  clearRemoteLaunchPicture,
+  flushRemoteLaunchPicture,
+  installRemoteLaunchBoot,
+  onRemoteLaunchLiveSessions,
+  type RemoteLaunchTarget
+} from './remote-launch'
+import { $connection, $gatewayState, $sessions, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+
+const KEY = 'hermes-desktop-remote-launch-picture-v1'
+
+const mkTarget = (overrides: Partial<RemoteLaunchTarget> = {}): RemoteLaunchTarget => ({
+  authMode: 'token',
+  baseUrl: 'https://r.example',
+  connectionId: 'conn-a',
+  identityFingerprint: 'token:aaa',
+  profile: 'default',
+  remoteKind: 'url',
+  ...overrides
+})
+
+function setupDesktop(target: RemoteLaunchTarget | null, opts: { fresh?: boolean; search?: string; browser?: boolean } = {}) {
+  const listeners: Record<string, Array<() => void>> = { logout: [], changed: [], applied: [] }
+  const reg = (name: string) => (fn: () => void) => { listeners[name].push(fn); return () => {} }
+  window.history.replaceState(null, '', opts.search ? `/${opts.search}` : '/')
+  if (opts.browser) {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+  } else {
+    delete document.documentElement.dataset.hermesDesktopHost
+  }
+  ;(window as unknown as Record<string, unknown>).hermesDesktop = {
+    assumeFreshInstall: Boolean(opts.fresh),
+    connections: { onChanged: reg('changed') },
+    launchId: 'l1',
+    localProfile: null,
+    onConnectionApplied: reg('applied'),
+    onRemoteLogout: reg('logout'),
+    remoteLaunch: target
+  }
+  return listeners
+}
+
+function saveLive(target: RemoteLaunchTarget, sessions: Array<Record<string, unknown>>, selected: string | null, messages: Array<Record<string, unknown>>) {
+  $connection.set({ baseUrl: target.baseUrl, connectionId: target.connectionId ?? undefined, mode: 'remote', remoteHost: target.remoteHost, ssh: target.sshPort ? { port: target.sshPort } : undefined } as never)
+  $activeGatewayProfile.set(target.profile)
+  $gatewayState.set('open')
+  setSessions(sessions as never)
+  setSelectedStoredSessionId(selected)
+  setMessages(messages as never)
+  onRemoteLaunchLiveSessions()
+  flushRemoteLaunchPicture()
+}
+
+describe('remote-launch single picture', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    localStorage.clear()
+    _resetRemoteLaunchForTests()
+    $connection.set(null)
+    $gatewayState.set('idle')
+    $activeGatewayProfile.set('default')
+    setSessions([])
+    setMessages([])
+    setSelectedStoredSessionId(null)
+  })
+
+  afterEach(() => {
+    _resetRemoteLaunchForTests()
+    delete (window as unknown as Record<string, unknown>).hermesDesktop
+    delete document.documentElement.dataset.hermesDesktopHost
+    vi.useRealTimers()
+  })
+
+  it('writes one picture excluding other connections/profiles (IdfG0) and sanitizing pending/interactive messages', () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    const boot = atom({ error: null as null | string, phase: 'init' })
+    expect(installRemoteLaunchBoot(boot)).toBe(false)
+
+    saveLive(target, [
+      { id: 's1', title: 'mine', connection_id: 'conn-a', profile: 'default' },
+      { id: 's2', title: 'other-conn', connection_id: 'conn-b', profile: 'default' },
+      { id: 's3', title: 'other-prof', connection_id: 'conn-a', profile: 'work' }
+    ], 's1', [
+      { id: 'm1', role: 'user', parts: [{ type: 'text', text: 'hi' }], pending: true },
+      { id: 'm2', role: 'assistant', parts: [{ type: 'tool-call', toolName: 'ask_user_question', args: {} }] },
+      { id: 'm3', role: 'assistant', parts: [{ type: 'text', text: 'hello' }], pending: true }
+    ])
+
+    expect(localStorage.length).toBe(1)
+    expect(localStorage.key(0)).toBe(KEY)
+    const saved = JSON.parse(localStorage.getItem(KEY)!)
+    expect(saved.sessions.map((s: { id: string }) => s.id)).toEqual(['s1'])
+    expect(saved.lastSessionId).toBe('s1')
+    expect(saved.lastMessages.map((m: { id: string }) => m.id)).toEqual(['m1', 'm3'])
+    expect(saved.lastMessages.every((m: { pending?: boolean }) => m.pending === false)).toBe(true)
+  })
+
+  it('hydrates only when every identity field matches, adopts named profile (IbMOb), and clears on any mismatch (IbMOX)', () => {
+    const target = mkTarget({ profile: 'work', remoteKind: 'ssh', baseUrl: '', remoteHost: 'u@box', sshPort: 2222, remoteProfile: 'work' })
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 'w1', connection_id: 'conn-a', profile: 'work' }], 'w1', [{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'ok' }] }])
+    const raw = localStorage.getItem(KEY)!
+
+    // Exact match hydrates and adopts profile before render.
+    _resetRemoteLaunchForTests()
+    setSessions([])
+    $activeGatewayProfile.set('default')
+    setupDesktop(target)
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+    expect($remoteLaunchActive.get()).toBe(true)
+    expect($activeGatewayProfile.get()).toBe('work')
+    expect($sessions.get().map(s => s.id)).toEqual(['w1'])
+    expect($remoteLaunchPicture.get()?.lastSessionId).toBe('w1')
+
+    // Any single differing field deletes the picture and fails closed.
+    const mismatches: Array<Partial<RemoteLaunchTarget>> = [
+      { identityFingerprint: 'token:bbb' },
+      { connectionId: 'conn-b' },
+      { connectionId: null },
+      { profile: 'default' },
+      { remoteHost: 'u@other' },
+      { sshPort: 22 },
+      { remoteProfile: 'play' },
+      { remoteKind: 'url', baseUrl: 'https://r.example' }
+    ]
+    for (const diff of mismatches) {
+      localStorage.setItem(KEY, raw)
+      _resetRemoteLaunchForTests()
+      setSessions([])
+      setupDesktop({ ...target, ...diff })
+      expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(false)
+      expect(localStorage.getItem(KEY)).toBeNull()
+      expect($remoteLaunchActive.get()).toBe(false)
+      expect($sessions.get()).toEqual([])
+    }
+  })
+
+  it('local launch (null target) drops old remote picture without blocking later targetless remote (IcOoM)', () => {
+    const target = mkTarget({ connectionId: null, baseUrl: 'https://env.example' })
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 'e1' }], 'e1', [])
+    expect(localStorage.getItem(KEY)).not.toBeNull()
+
+    _resetRemoteLaunchForTests()
+    setupDesktop(null)
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(false)
+    expect(localStorage.getItem(KEY)).toBeNull()
+
+    _resetRemoteLaunchForTests()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 'e2' }], 'e2', [])
+    expect(localStorage.getItem(KEY)).not.toBeNull()
+  })
+
+  it('deletes the whole picture on any logout, connection change, applied event, mismatch, or boot error, and blocks stale re-writes (IbxDG, IbxDQ, Ic3jK)', () => {
+    const target = mkTarget()
+    for (const trigger of ['logout', 'changed', 'applied', 'manual', 'connMismatch', 'bootError'] as const) {
+      localStorage.clear()
+      _resetRemoteLaunchForTests()
+      setupDesktop(target)
+      const boot = atom({ error: null as null | string, phase: 'init' })
+      installRemoteLaunchBoot(boot)
+      saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [{ id: 'm1', role: 'user', parts: [] }])
+      // Relaunch so provisional UI is active.
+      _resetRemoteLaunchForTests()
+      $connection.set(null)
+      $gatewayState.set('idle')
+      setSessions([])
+      const listeners = setupDesktop(target)
+      const boot2 = atom({ error: null as null | string, phase: 'init' })
+      expect(installRemoteLaunchBoot(boot2)).toBe(true)
+
+      if (trigger === 'logout') { listeners.logout.forEach(fn => fn()) }
+      else if (trigger === 'changed') { listeners.changed.forEach(fn => fn()) }
+      else if (trigger === 'applied') { listeners.applied.forEach(fn => fn()) }
+      else if (trigger === 'manual') { clearRemoteLaunchPicture(true) }
+      else if (trigger === 'connMismatch') { $connection.set({ baseUrl: 'https://other.example', connectionId: 'conn-a', mode: 'remote' } as never) }
+      else { boot2.set({ error: 'auth failed', phase: 'renderer.boot.error' }) }
+
+      expect(localStorage.getItem(KEY)).toBeNull()
+      expect($remoteLaunchActive.get()).toBe(false)
+      expect($sessions.get()).toEqual([])
+
+      // Stale preload target cannot save again in this invalidated window.
+      saveLive(target, [{ id: 's2', connection_id: 'conn-a' }], 's2', [])
+      expect(localStorage.getItem(KEY)).toBeNull()
+    }
+  })
+
+  it('retry drops provisional UI and picture without latching invalidation so later connect saves fresh state', () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
+
+    _resetRemoteLaunchForTests()
+    setSessions([])
+    setupDesktop(target)
+    const boot = atom({ error: null as null | string, phase: 'init' })
+    expect(installRemoteLaunchBoot(boot)).toBe(true)
+
+    boot.set({ error: null, phase: 'renderer.boot.retry' })
+    expect($remoteLaunchActive.get()).toBe(false)
+    expect($sessions.get()).toEqual([])
+    expect(localStorage.getItem(KEY)).toBeNull()
+
+    saveLive(target, [{ id: 's2', connection_id: 'conn-a' }], 's2', [])
+    expect(JSON.parse(localStorage.getItem(KEY)!).sessions.map((s: { id: string }) => s.id)).toEqual(['s2'])
+  })
+
+  it('peer, auxiliary, HUD, watch, fresh-install windows and the web app neither read nor write nor delete the picture', async () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
+    const raw = localStorage.getItem(KEY)!
+
+    for (const opts of [{ search: '?peer=1' }, { search: '?win=hud' }, { search: '?win=secondary' }, { search: '?watch=1' }, { browser: true }]) {
+      vi.resetModules()
+      setupDesktop(target, opts)
+      const rl = await import('./remote-launch')
+      const sess = await import('./session')
+      const prof = await import('./profile')
+      expect(rl.installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(false)
+      expect(rl.$remoteLaunchActive.get()).toBe(false)
+      expect(sess.$sessions.get()).toEqual([])
+      rl.clearRemoteLaunchPicture(true)
+      sess.$connection.set({ baseUrl: target.baseUrl, connectionId: 'conn-a', mode: 'remote' } as never)
+      prof.$activeGatewayProfile.set(target.profile)
+      sess.$gatewayState.set('open')
+      sess.setSessions([{ id: 's-new', connection_id: 'conn-a' }] as never)
+      rl.onRemoteLaunchLiveSessions()
+      rl.flushRemoteLaunchPicture()
+      expect(localStorage.getItem(KEY)).toBe(raw)
+    }
+
+    // --fresh-install on main window clears and never writes.
+    vi.resetModules()
+    setupDesktop(target, { fresh: true })
+    const rl = await import('./remote-launch')
+    expect(rl.installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(false)
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+
+  it('live server answer clears provisional state immediately and empty list removes saved picture', () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
+
+    _resetRemoteLaunchForTests()
+    setSessions([])
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    expect($remoteLaunchActive.get()).toBe(true)
+
+    saveLive(target, [], null, [])
+    expect($remoteLaunchActive.get()).toBe(false)
+    expect($remoteLaunchPicture.get()).toBeNull()
+    expect(localStorage.getItem(KEY)).toBeNull()
+  })
+})

@@ -23,6 +23,7 @@ import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $notifications } from '@/store/notifications'
 import { $decideExit, $introStartExit, $introView } from '@/store/onboarding-intro'
 import { $onboardingDecided, onboardingWasNotDue } from '@/store/onboarding-presence'
+import { $remoteLaunchActive } from '@/store/remote-launch'
 import { $gatewayState } from '@/store/session'
 import { $decideExit as $guideDecideExit } from '@/store/setup-guide'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
@@ -239,24 +240,26 @@ function useOnboardingHold(preview: Preview | null, returning: boolean) {
  * the last sidebar page is there and the composer takes a draft (#114122) while its placeholder says
  * Hermes is starting. A start that failed once goes on behind the loading screen.
  */
-function useShellFirst(returning: boolean, boot: DesktopBootState): boolean {
+function useShellFirst(returning: boolean, returningRemote: boolean, boot: DesktopBootState): boolean {
   const failedRef = useRef(false)
 
-  if (boot.error) {
+  if (boot.error || (returningRemote && boot.phase === 'renderer.boot.retry')) {
     failedRef.current = true
   }
 
-  return returning && !failedRef.current
+  return (returning || returningRemote) && !failedRef.current
 }
 
 export function GatewayConnectingOverlay() {
   const gatewayState = useStore($gatewayState)
   const boot = useStore($desktopBoot)
   const gatewaySwitching = useStore($gatewaySwitching)
+  const returningRemote = useStore($remoteLaunchActive)
+  const [startedReturningRemote] = useState(() => $remoteLaunchActive.get())
   const [preview] = useState(forcedPreview)
   // Read once: this launch's own answer is for the next one.
   const [returning] = useState(onboardingWasNotDue)
-  const { holds: onboardingHolds, introStarting, onExit } = useOnboardingHold(preview, returning)
+  const { holds: onboardingHolds, introStarting, onExit } = useOnboardingHold(preview, returning || startedReturningRemote)
   const reduce = prefersReducedMotion()
   const { t } = useI18n()
   const wingApi = useRef<MountedWingBreeze | null>(null)
@@ -283,7 +286,7 @@ export function GatewayConnectingOverlay() {
   // kicks in doesn't unmount us and cause a flash.
   const shownRef = useRef(false)
 
-  const shellFirst = useShellFirst(returning, boot)
+  const shellFirst = useShellFirst(returning, returningRemote, boot)
   const connecting = initialConnect && !shellFirst
 
   // Run onboarding again (Settings) brings the starting screen back over an app that already booted.

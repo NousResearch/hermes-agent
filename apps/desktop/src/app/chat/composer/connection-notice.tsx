@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n'
 import { AlertCircle, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $hermesStarting } from '@/store/boot'
+import { $remoteLaunchActive } from '@/store/remote-launch'
 
 import { SLOW_START_MS } from './portal/portal-placeholder'
 
@@ -65,11 +66,18 @@ export function ComposerConnectionNotice({
  */
 export function ComposerStartingNotice({ visible }: { visible: boolean }) {
   const { t } = useI18n()
+  const remoteLaunchActive = useStore($remoteLaunchActive)
   const slowStart = useDelayedLoading(useStore($hermesStarting), SLOW_START_MS)
 
-  if (!visible || !slowStart) {
+  if (!visible || (!slowStart && !remoteLaunchActive)) {
     return null
   }
 
-  return <ComposerConnectionNotice machine={null} message={t.composer.placeholderStarting} reconnecting />
+  return (
+    <ComposerConnectionNotice
+      machine={null}
+      message={remoteLaunchActive ? t.shell.gatewayMenu.connecting : t.composer.placeholderStarting}
+      reconnecting
+    />
+  )
 }

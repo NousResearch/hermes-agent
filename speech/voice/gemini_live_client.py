@@ -27,7 +27,8 @@ from typing import Any, Callable, Optional
 
 from agent.memory_provider import spawn_context_thread
 from speech.voice import gemini_live
-from speech.voice.live_policy import greeting_text, voice_section
+from speech.voice.live_auth import KeyRejected
+from speech.voice.live_policy import DEFAULT_GREETING, MissingLiveCredential, greeting_text
 from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -37,8 +38,10 @@ OUTPUT_SAMPLE_RATE = 24_000
 SETUP_TIMEOUT_S = 15.0
 RECONNECT_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
 _STABLE_CONNECTION_S = 5.0
+_GO_AWAY_DRAIN_TIMEOUT_S = 4.0
 _MAX_AUDIO_QUEUE = 120  # ~6s of 50ms Discord frames; drops oldest on backpressure
 _WAKE_NAME_ALIASES = {"always": "true", "never": "false", "on": "true", "off": "false"}
+_SILENT_RECEIPT_STATUSES = frozenset({"working", "steered", "cancelled", "ignored"})
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,7 @@ class GeminiVoiceSurfaceConfig:
     require_wake_name: str = "auto"
     wake_names: tuple[str, ...] = ()
     discord_text_mirror: bool = False
+    greeting: str = DEFAULT_GREETING
 
 
 def _normalize_wake_policy(raw: Any) -> str:
@@ -92,6 +96,7 @@ def load_gemini_surface_config(voice_cfg: Any) -> GeminiVoiceSurfaceConfig:
         require_wake_name=_normalize_wake_policy(cfg.get("require_wake_name", "auto")),
         wake_names=_normalize_wake_names(cfg.get("wake_names")),
         discord_text_mirror=is_truthy_value(cfg.get("discord_text_mirror", False)),
+        greeting=greeting_text(voice_dict),
     )
 
 
@@ -138,12 +143,17 @@ class GeminiVoiceSession:
         self._ws_wake: Optional[asyncio.Event] = None
 
         self._call_names: dict[str, str] = {}
+        self._cancelled_calls: set[str] = set()
+        self._call_seq = 0
         self._call_lock = threading.Lock()
         self._utterance_seq = 0
         self._in_utterance = False
         self._input_transcript_parts: list[str] = []
         self._output_transcript_parts: list[str] = []
         self._response_had_audio = False
+        self._model_turn_open = False
+        self._go_away_deadline: Optional[float] = None
+        self._last_spoken_result_at = 0.0
 
     # -- public properties --------------------------------------------------
 
@@ -208,13 +218,20 @@ class GeminiVoiceSession:
         if not self.alive:
             return
         with self._call_lock:
+            if call_id in self._cancelled_calls:
+                self._cancelled_calls.discard(call_id)
+                self._call_names.pop(call_id, None)
+                return
             name = self._call_names.pop(call_id, "ask_hermes")
+        response_obj = payload if isinstance(payload, dict) else {"result": str(payload)}
         resp_entry: dict[str, Any] = {
             "id": call_id,
             "name": name,
-            "response": payload if isinstance(payload, dict) else {"result": str(payload)},
+            "response": response_obj,
         }
-        if not respond:
+        # Hand-off receipts (ask/steer/cancel/ignored) are always SILENT on Gemini Live:
+        # default WHEN_IDLE scheduling makes Gemini take an extra turn on the receipt itself.
+        if not respond or response_obj.get("status") in _SILENT_RECEIPT_STATUSES:
             resp_entry["scheduling"] = "SILENT"
         self._enqueue_ctrl({"toolResponse": {"functionResponses": [resp_entry]}})
 
@@ -251,7 +268,8 @@ class GeminiVoiceSession:
         # and Gemini already saw the [Task result] text we just sent.
         if (
             "the task is finished" in cleaned.lower()
-            and time.monotonic() - getattr(self, "_last_spoken_result_at", 0.0) < 2.0
+            and self._last_spoken_result_at > 0.0
+            and (time.monotonic() - self._last_spoken_result_at) < 2.0
         ):
             return
         self._enqueue_ctrl({
@@ -320,20 +338,65 @@ class GeminiVoiceSession:
             except RuntimeError:
                 logger.debug("Gemini Live event loop close skipped", exc_info=True)
 
+    def _reset_connection_state(self) -> None:
+        self._model_turn_open = False
+        self._go_away_deadline = None
+        self._response_had_audio = False
+        self._output_transcript_parts.clear()
+        self._in_utterance = False
+        self._input_transcript_parts.clear()
+        with self._call_lock:
+            self._call_names.clear()
+            self._cancelled_calls.clear()
+
+    async def _mint_session(self) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            gemini_live.create_gemini_session,
+            model=self._config.model or None,
+            voice=self._config.voice or None,
+            resume_handle=self._resume_handle,
+        )
+
+    async def _backoff_or_die(
+        self,
+        attempt: int,
+        connected_at: float,
+        reason: str,
+    ) -> Optional[int]:
+        if connected_at and (time.monotonic() - connected_at) >= _STABLE_CONNECTION_S:
+            attempt = 0
+        if attempt >= len(RECONNECT_DELAYS):
+            logger.warning("Gemini Live exhausted reconnects: %s", reason)
+            self._alive = False
+            self._emit_state("dead", reason)
+            return None
+        delay = RECONNECT_DELAYS[attempt]
+        attempt += 1
+        logger.warning("Gemini Live connection dropped (%s); reconnecting in %.1fs", reason, delay)
+        self._emit_state("reconnecting", f"{reason}; retry in {delay:.0f}s")
+        await self._sleep_interruptible(delay)
+        return None if self._stop_event.is_set() else attempt
+
     async def _session_loop(self) -> None:
         import websockets
 
         attempt = 0
         while not self._stop_event.is_set():
             connected_at = 0.0
+            self._reset_connection_state()
             try:
                 self._emit_state("connecting", "")
-                minted = await asyncio.to_thread(
-                    gemini_live.create_gemini_session,
-                    model=self._config.model or None,
-                    voice=self._config.voice or None,
-                    resume_handle=self._resume_handle,
-                )
+                try:
+                    minted = await self._mint_session()
+                except (MissingLiveCredential, KeyRejected, ValueError) as exc:
+                    if self._stop_event.is_set():
+                        return
+                    logger.warning("Gemini Live connection failed permanently: %s", exc)
+                    self._alive = False
+                    self._emit_state("dead", str(exc))
+                    return
+                if self._stop_event.is_set():
+                    return
                 ws_url = f"{minted['ws_url']}?access_token={urllib.parse.quote(minted['token'], safe='')}"
                 model_name = str(minted.get("model") or gemini_live.DEFAULT_GEMINI_LIVE_MODEL)
                 model_path = model_name if model_name.startswith("models/") else f"models/{model_name}"
@@ -353,30 +416,38 @@ class GeminiVoiceSession:
 
                     if not self._greeted:
                         self._greeted = True
-                        greet = greeting_text(voice_section())
-                        if greet:
+                        if self._config.greeting:
                             await ws.send(json.dumps({
-                                "realtimeInput": {"text": f"Greet the user briefly: {greet}"},
+                                "realtimeInput": {"text": f"Greet the user briefly: {self._config.greeting}"},
                             }))
 
-                    await self._pump(ws)
+                    rotated = await self._pump(ws)
                     if self._stop_event.is_set():
                         return
+                # A connection that stayed healthy resets the reconnect budget; an immediate
+                # clean close (1000/1001) or immediate goAway counts against backoff so the loop
+                # never spins minting tokens without bound.
+                if connected_at and (time.monotonic() - connected_at) >= _STABLE_CONNECTION_S:
+                    attempt = 0
+                    self._emit_state("reconnecting", "goAway rotation" if rotated else "connection closed")
+                    continue
+                reason = (
+                    "server sent goAway immediately after connect"
+                    if rotated
+                    else "connection closed immediately after connect"
+                )
+                next_attempt = await self._backoff_or_die(attempt, 0.0, reason)
+                if next_attempt is None:
+                    return
+                attempt = next_attempt
             except Exception as exc:
                 if self._stop_event.is_set():
                     return
-                if connected_at and (time.monotonic() - connected_at) >= _STABLE_CONNECTION_S:
-                    attempt = 0
-                if attempt >= len(RECONNECT_DELAYS):
-                    logger.warning("Gemini Live exhausted reconnects: %s", exc, exc_info=True)
-                    self._alive = False
-                    self._emit_state("dead", str(exc))
+                logger.warning("Gemini Live session error: %s", exc, exc_info=True)
+                next_attempt = await self._backoff_or_die(attempt, connected_at, str(exc))
+                if next_attempt is None:
                     return
-                delay = RECONNECT_DELAYS[attempt]
-                attempt += 1
-                logger.warning("Gemini Live connection dropped (%s); reconnecting in %.1fs", exc, delay, exc_info=True)
-                self._emit_state("reconnecting", str(exc))
-                await self._sleep_interruptible(delay)
+                attempt = next_attempt
 
     async def _sleep_interruptible(self, seconds: float) -> None:
         end = time.monotonic() + seconds
@@ -396,7 +467,7 @@ class GeminiVoiceSession:
             if frame:
                 self._handle_frame(frame)
 
-    async def _pump(self, ws: Any) -> None:
+    async def _pump(self, ws: Any) -> bool:
         sender = asyncio.create_task(self._send_loop(ws))
         receiver = asyncio.create_task(self._recv_loop(ws))
         try:
@@ -411,6 +482,9 @@ class GeminiVoiceSession:
                 exc = task.exception()
                 if exc is not None and not isinstance(exc, asyncio.CancelledError):
                     raise exc
+            if receiver in done and not receiver.cancelled():
+                return bool(receiver.result())
+            return False
         finally:
             if not sender.done():
                 sender.cancel()
@@ -472,16 +546,56 @@ class GeminiVoiceSession:
                 except TimeoutError:
                     pass
 
-    async def _recv_loop(self, ws: Any) -> None:
-        async for raw in ws:
+    def _has_pending_playout(self) -> bool:
+        sink = self._sink
+        if sink is None:
+            return False
+        pending_fn = getattr(sink, "pending", None)
+        if not callable(pending_fn):
+            return False
+        try:
+            return bool(pending_fn())
+        except Exception:
+            logger.debug("Gemini Live sink.pending() failed", exc_info=True)
+            return False
+
+    def _go_away_ready(self) -> bool:
+        deadline = self._go_away_deadline
+        if deadline is None:
+            return False
+        if not self._model_turn_open and not self._has_pending_playout():
+            return True
+        return time.monotonic() >= deadline
+
+    async def _recv_loop(self, ws: Any) -> bool:
+        """Read server frames until stop, clean close, or goAway rotation.
+
+        Returns True when rotation was requested via ``goAway``, False on a normal
+        WebSocket close (1000/1001) or stop signal.
+        """
+        from websockets.exceptions import ConnectionClosedOK
+
+        while not self._stop_event.is_set():
+            if self._go_away_ready():
+                return True
+            try:
+                if self._go_away_deadline is not None:
+                    remaining = max(0.01, self._go_away_deadline - time.monotonic())
+                    raw = await asyncio.wait_for(ws.recv(), timeout=min(0.1, remaining))
+                else:
+                    raw = await ws.recv()
+            except TimeoutError:
+                continue
+            except ConnectionClosedOK:
+                return self._go_away_deadline is not None
             if self._stop_event.is_set():
-                return
+                return False
             frame = self._parse_frame(raw)
             if frame is None:
                 continue
             if self._handle_frame(frame):
-                # goAway received: close cleanly so outer loop reconnects with resume_handle
-                return
+                return True
+        return False
 
     @staticmethod
     def _parse_frame(raw: Any) -> Optional[dict[str, Any]]:
@@ -512,16 +626,20 @@ class GeminiVoiceSession:
                 logger.debug("Gemini Live on_transcript failed", exc_info=True)
 
     def _handle_frame(self, frame: dict[str, Any]) -> bool:
-        """Process one server frame. Returns True if caller should rotate/reconnect."""
+        """Process one server frame. Returns True when the caller should rotate/reconnect."""
         resumption = frame.get("sessionResumptionUpdate")
-        if isinstance(resumption, dict):
+        if isinstance(resumption, dict) and resumption.get("resumable", True):
             handle = str(resumption.get("newHandle") or "").strip()
             if handle:
                 self._resume_handle = handle
 
-        if "goAway" in frame:
-            logger.info("Gemini Live goAway received; rotating connection with resume handle")
-            return True
+        if "goAway" in frame and self._go_away_deadline is None:
+            self._go_away_deadline = time.monotonic() + _GO_AWAY_DRAIN_TIMEOUT_S
+            logger.info("Gemini Live goAway received; rotating connection once playout drains")
+
+        cancellation = frame.get("toolCallCancellation")
+        if isinstance(cancellation, dict):
+            self._handle_tool_call_cancellation(cancellation)
 
         server_content = frame.get("serverContent")
         if isinstance(server_content, dict):
@@ -531,12 +649,24 @@ class GeminiVoiceSession:
         if isinstance(tool_call, dict):
             self._handle_tool_call(tool_call)
 
-        return False
+        return self._go_away_ready()
+
+    def _handle_tool_call_cancellation(self, cancellation: dict[str, Any]) -> None:
+        raw_ids = cancellation.get("ids")
+        if not isinstance(raw_ids, list):
+            return
+        with self._call_lock:
+            for raw_id in raw_ids:
+                cid = str(raw_id or "").strip()
+                if cid:
+                    self._cancelled_calls.add(cid)
+                    self._call_names.pop(cid, None)
 
     def _handle_server_content(self, server_content: dict[str, Any]) -> None:
         if server_content.get("interrupted"):
             self.cancel_response()
             self._response_had_audio = False
+            self._model_turn_open = False
 
         in_tr = server_content.get("inputTranscription")
         if isinstance(in_tr, dict):
@@ -568,8 +698,10 @@ class GeminiVoiceSession:
             self._output_transcript_parts.clear()
             self._last_response_spoke = bool(self._response_had_audio or len(out_text.split()) >= 2)
             self._response_had_audio = False
+            self._model_turn_open = False
 
     def _handle_model_turn(self, model_turn: dict[str, Any]) -> None:
+        self._model_turn_open = True
         if self._in_utterance or self._input_transcript_parts:
             self._finish_input_utterance()
         for part in model_turn.get("parts") or []:
@@ -599,11 +731,19 @@ class GeminiVoiceSession:
             name = str(fc.get("name") or "").strip()
             if not name:
                 continue
-            call_id = str(fc.get("id") or f"call_{int(time.time() * 1000)}").strip()
+            raw_id = str(fc.get("id") or "").strip()
+            with self._call_lock:
+                if raw_id and raw_id in self._cancelled_calls:
+                    self._cancelled_calls.discard(raw_id)
+                    continue
+                if raw_id:
+                    call_id = raw_id
+                else:
+                    self._call_seq += 1
+                    call_id = f"call_{self._call_seq}"
+                self._call_names[call_id] = name
             args = fc.get("args")
             args_json = json.dumps(args if isinstance(args, dict) else {})
-            with self._call_lock:
-                self._call_names[call_id] = name
             if self._on_function_call is not None:
                 try:
                     self._on_function_call(name, call_id, args_json)

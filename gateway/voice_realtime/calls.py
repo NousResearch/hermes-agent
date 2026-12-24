@@ -1,4 +1,5 @@
-"""Grok Voice calls in a platform's voice channels: one live session per guild, per adapter.
+"""Realtime voice calls (Gemini Live / Grok Voice) in a platform's voice channels: one live
+session per guild, per adapter.
 
 The gateway injects a ``GrokVoiceCalls`` into each adapter that offers a ``voice_call_transport``
 (``_bind_voice_input_callback``), so the platform plugin never imports the voice engine. The
@@ -13,11 +14,12 @@ grok_voice.py``) and provides:
 - ``human_count(guild_id)``, ``bot_name()``, ``touch(guild_id)`` (reset the inactivity timeout,
   on the loop), ``post_line(guild_id, text)`` (coroutine: the bound text channel), ``forget(guild_id)``.
 
-With ``voice.grok_live.discord: true`` the adapter's ``/voice join`` starts a ``GrokVoiceSession``
-on it. The voice converses in the channel; its hand-off tool calls go to the gateway, which runs
-them as turns in the bound text channel's session (``mixin.py``). In a crowded channel (2+ humans
-by default) a hand-off counts only when the utterance that caused it started or ended with a wake
-name (``speech.voice.wake_gate``).
+With ``voice.gemini_live.discord: true`` or ``voice.grok_live.discord: true`` the adapter's
+``/voice join`` starts a ``GeminiVoiceSession`` or ``GrokVoiceSession`` on it. The voice converses
+in the channel; its hand-off tool calls go to the gateway, which runs them as turns in the bound
+text channel's session (``mixin.py``). In a crowded channel (2+ humans by default) a hand-off counts
+only when the utterance that caused it started or ended with a wake name
+(``speech.voice.wake_gate``).
 
 From Jaaneek's Discord realtime voice in #163685.
 """
@@ -74,7 +76,7 @@ def voice_channel_config(voice_cfg: Any) -> Optional[VoiceChannelSurfaceConfig]:
 
 
 class GrokVoiceCalls:
-    """Per-guild Grok Voice sessions for one adapter (one bot under multiplexing)."""
+    """Per-guild realtime voice sessions (Gemini Live or Grok Voice) for one adapter."""
 
     def __init__(self, transport: Any, on_function_call: FunctionCallSink):
         self.transport = transport

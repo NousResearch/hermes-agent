@@ -147,13 +147,13 @@ export function useTranscriptEdgePaging({
   onNewerRequested
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
-  const pendingEdgeRef = useRef<{ edge: 'earlier' | 'newer' | null }>({ edge: null })
+  const pendingEdgeRef = useRef<{ pending: boolean }>({ pending: false })
   const atLiveBottom = isAtBottom && !isHistorical
 
   useEffect(
     () => () => {
       newerRequestRef.current = null
-      pendingEdgeRef.current.edge = null
+      pendingEdgeRef.current.pending = false
     },
     [paneVisible, sessionKey]
   )
@@ -329,15 +329,15 @@ export function useTranscriptEdgePaging({
       }
     })
 
-    const tryShowEarlier = (wheelDeltaY?: number) => {
+    const tryShowEarlier = (wheelDeltaY?: number): boolean => {
       if (el.hasAttribute('data-timeline-jumping')) {
-        return
+        return false
       }
 
       if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
-        pendingEdgeRef.current.edge = 'earlier'
+        pendingEdgeRef.current.pending = true
 
-        return
+        return false
       }
 
       if (
@@ -351,7 +351,11 @@ export function useTranscriptEdgePaging({
         })
       ) {
         showEarlier()
+
+        return true
       }
+
+      return false
     }
 
     const tryShowNewer = (wheelDeltaY?: number) => {
@@ -360,7 +364,7 @@ export function useTranscriptEdgePaging({
       }
 
       if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
-        pendingEdgeRef.current.edge = 'newer'
+        pendingEdgeRef.current.pending = true
 
         return
       }
@@ -462,12 +466,17 @@ export function useTranscriptEdgePaging({
     }
 
     const stopThumbDrag = onScrollbarThumbDragEnd(el, () => {
-      const { edge } = pendingEdgeRef.current
-      pendingEdgeRef.current.edge = null
+      if (!pendingEdgeRef.current.pending) {
+        return
+      }
 
-      if (edge === 'earlier') {
-        tryShowEarlier()
-      } else if (edge === 'newer') {
+      pendingEdgeRef.current.pending = false
+
+      if (el.scrollTop <= TOP_EDGE_PX && tryShowEarlier()) {
+        return
+      }
+
+      if (el.scrollHeight - el.scrollTop - el.clientHeight <= BOTTOM_EDGE_PX) {
         tryShowNewer()
       }
     })

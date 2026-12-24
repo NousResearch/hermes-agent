@@ -631,4 +631,121 @@ describe('scrollbar thumb drag stability', () => {
     unmount()
     scrollEl.remove()
   })
+
+  it('decides deferred edge paging from final release position even after a small reverse correction', async () => {
+    const showEarlier = vi.fn()
+    const expandNewerWindow = vi.fn().mockResolvedValue(undefined)
+    const scrollEl = window.document.createElement('div')
+    const contentEl = window.document.createElement('div')
+    scrollEl.appendChild(contentEl)
+    setBox(scrollEl, { clientHeight: 800, scrollHeight: 4000, scrollTop: 500 })
+    window.document.body.appendChild(scrollEl)
+    const hold = { active: true, set: vi.fn() }
+    const stick = {
+      scrollRef: { current: scrollEl },
+      contentRef: { current: contentEl },
+      scrollToBottom: vi.fn(),
+      state: { animation: undefined, escapedFromLock: false, ignoreEscapes: false, resizeDifference: 0 }
+    } as unknown as StickToBottomInstance
+
+    function Harness(props: { hiddenCount: number; isHistorical: boolean; newerAvailable: boolean }) {
+      const scrollRef = useRef<HTMLElement | null>(scrollEl)
+      const clearanceRef = useRef<HTMLDivElement | null>(null)
+      const isRunningRef = useRef(false)
+      const liveScrollStateRef = useRef<ThreadScrollState>({ fromBottom: 200, kind: 'offset' })
+      const loadSettledRef = useRef(true)
+      const restoreFromBottomRef = useRef<number | null>(null)
+      const cancelRestoreRef = useRef<(() => void) | null>(null)
+      useThreadResizePin({
+        clearanceRef,
+        hold,
+        isHistorical: props.isHistorical,
+        isRunningRef,
+        isSelecting: () => false,
+        liveScrollStateRef,
+        loadSettledRef,
+        paneVisible: true,
+        stick
+      })
+      useTranscriptEdgePaging({
+        scrollRef,
+        sessionKey: 's-edge',
+        paneVisible: true,
+        hiddenCount: props.hiddenCount,
+        olderAvailable: props.hiddenCount > 0,
+        isAtBottom: false,
+        isHistorical: props.isHistorical,
+        newerAvailable: props.newerAvailable,
+        loadSettledRef,
+        restoreFromBottomRef,
+        cancelRestoreRef,
+        stopScroll: vi.fn(),
+        showEarlier,
+        expandNewerWindow,
+        requestToLatest: vi.fn(),
+        onNewerRequested: vi.fn()
+      })
+      return null
+    }
+
+    const { rerender, unmount } = render(<Harness hiddenCount={20} isHistorical={false} newerAvailable={false} />)
+    await act(async () => {
+      await new Promise(resolve => window.requestAnimationFrame(resolve))
+    })
+
+    // Live chat: drag to top, slip slightly back to 8px (still inside 48px edge), release -> earlier loads.
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      scrollEl.scrollTop = 0
+      scrollEl.dispatchEvent(new Event('scroll'))
+      scrollEl.scrollTop = 8
+      scrollEl.dispatchEvent(new Event('scroll'))
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    expect(showEarlier).toHaveBeenCalledTimes(1)
+
+    // Historical window: drag to bottom, slip up to remaining=10px, release -> newer loads.
+    showEarlier.mockClear()
+    rerender(<Harness hiddenCount={20} isHistorical newerAvailable />)
+    setBox(scrollEl, { clientHeight: 800, scrollHeight: 4000, scrollTop: 500 })
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      scrollEl.scrollTop = 3200
+      scrollEl.dispatchEvent(new Event('scroll'))
+      scrollEl.scrollTop = 3190
+      scrollEl.dispatchEvent(new Event('scroll'))
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    expect(expandNewerWindow).toHaveBeenCalledTimes(1)
+    expect(showEarlier).not.toHaveBeenCalled()
+
+    // Releasing away from both edges loads nothing.
+    expandNewerWindow.mockClear()
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      scrollEl.scrollTop = 0
+      scrollEl.dispatchEvent(new Event('scroll'))
+      scrollEl.scrollTop = 1000
+      scrollEl.dispatchEvent(new Event('scroll'))
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    expect(showEarlier).not.toHaveBeenCalled()
+    expect(expandNewerWindow).not.toHaveBeenCalled()
+
+    // Short historical window within both edges loads only one direction.
+    setBox(scrollEl, { clientHeight: 800, scrollHeight: 820, scrollTop: 10 })
+    act(() => {
+      scrollEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      scrollEl.scrollTop = 0
+      scrollEl.dispatchEvent(new Event('scroll'))
+      scrollEl.scrollTop = 15
+      scrollEl.dispatchEvent(new Event('scroll'))
+      window.document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    expect(showEarlier.mock.calls.length + expandNewerWindow.mock.calls.length).toBe(1)
+
+    unmount()
+    scrollEl.remove()
+  })
+
 })

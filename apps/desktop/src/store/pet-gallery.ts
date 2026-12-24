@@ -6,8 +6,10 @@ import {
   $petInfo,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
+  type PetClickAction,
   type PetInfo,
   type PetInfoMeta,
+  petMetaExtras,
   petProfile,
   setPetInfo
 } from '@/store/pet'
@@ -45,6 +47,10 @@ export interface PetGallery {
   enabled: boolean
   active: string
   pets: GalleryPet[]
+  /** `display.pet.click_action`: what a click on the pet does. */
+  clickAction?: PetClickAction
+  /** `display.pet.terminal`: whether the CLI and TUI render the pet. */
+  terminal?: boolean
 }
 
 export type PetGalleryStatus = 'idle' | 'loading' | 'ready' | 'stale' | 'error'
@@ -79,9 +85,12 @@ export const $petGalleryStatus = atom<PetGalleryStatus>('idle')
 export const $petGalleryError = atom<string | null>(null)
 
 // Which action is in flight, so rows/buttons can show a spinner. A slug for a
-// per-pet mutation; the `TOGGLE_*` sentinels for the on/off switch.
+// per-pet mutation; the `TOGGLE_*` sentinels for the on/off switch and the
+// behavior toggles.
 export const TOGGLE_ON = '\u0000on'
 export const TOGGLE_OFF = '\u0000off'
+export const CLICK_ACTION_BUSY = '\u0000click_action'
+export const TERMINAL_BUSY = '\u0000terminal'
 export const $petBusy = atom<string | null>(null)
 
 // Process-global caches (survive component unmount → instant reopen).
@@ -216,7 +225,7 @@ async function syncInfo(request: GatewayRequest, owner: string = petProfile()): 
     }
 
     if (!meta.enabled) {
-      setPetInfo({ enabled: false })
+      setPetInfo({ enabled: false, ...petMetaExtras(meta) })
 
       return
     }
@@ -378,6 +387,32 @@ export function setPetEnabled(
     }
 
     patchGallery(g => ({ ...g, enabled: on, active: on ? slug : g.active }))
+  })
+}
+
+/**
+ * Persist `display.pet.click_action` — what a click on the pet does: open the
+ * Hermes Desktop window (`app`) or the mini HUD on the last session (`hud`).
+ * Optimistic on the live pet so the very next click follows the new choice.
+ */
+export function setPetClickAction(request: GatewayRequest, action: PetClickAction, fallback: string): Promise<boolean> {
+  return mutate(CLICK_ACTION_BUSY, fallback, request, async () => {
+    await petRpc(request, 'pet.click_action', { action })
+    patchGallery(g => ({ ...g, clickAction: action }))
+    setPetInfo({ ...$petInfo.get(), clickAction: action })
+  })
+}
+
+/**
+ * Persist `display.pet.terminal` — whether the CLI and TUI render the pet. The
+ * desktop mascot is unaffected. Optimistic on the live pet so the settings row
+ * flips immediately.
+ */
+export function setPetTerminal(request: GatewayRequest, on: boolean, fallback: string): Promise<boolean> {
+  return mutate(TERMINAL_BUSY, fallback, request, async () => {
+    await petRpc(request, 'pet.terminal', { enabled: on })
+    patchGallery(g => ({ ...g, terminal: on }))
+    setPetInfo({ ...$petInfo.get(), terminal: on })
   })
 }
 

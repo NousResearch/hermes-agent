@@ -73,4 +73,16 @@ describe('openHud profile targeting (#82285)', () => {
 
     expect(open).toHaveBeenCalledWith({ sessionId: 'unknown-session', profile: 'work' })
   })
+
+  it('asks for the recent-session list only when picking (pet click action `hud`)', () => {
+    openHud('abc', { pick: true })
+
+    expect(open).toHaveBeenCalledWith({ pick: true, sessionId: 'abc', profile: 'default' })
+  })
+
+  it('omits pick for an ordinary HUD toggle', () => {
+    openHud('abc')
+
+    expect(open.mock.calls[0][0]).not.toHaveProperty('pick')
+  })
 })

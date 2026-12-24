@@ -863,7 +863,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   })
 
   // The popped-out pet overlay's bridge back into the app.
-  usePetBridge({ requestGateway, resumeSession, submitText })
+  usePetBridge({ requestGateway, resumeSession })
 
   // The Quick Entry window's captured text, and a message held until sign up (held-prompt-run.ts),
   // ride the SAME submit machinery the normal composer uses (current chat / picked session / new

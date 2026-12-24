@@ -111,6 +111,26 @@ export function openOrAdvanceSwitcher(direction: 1 | -1): string | null {
   return sessions[nextIndex]?.id ?? null
 }
 
+/**
+ * Show the recent-sessions list without a key hold — used by the HUD opened from
+ * the pet's click action, so another recent conversation can be picked in place.
+ * The most recent row starts highlighted; a click switches to it. No-op when
+ * there is nothing to choose between (<2 recent sessions).
+ */
+export function showSwitcherOverlay(): boolean {
+  const sessions = $sessions.get()
+
+  if (sessions.length < 2) {
+    return false
+  }
+
+  $switcherSessions.set(sessions)
+  $switcherIndex.set(0)
+  revealOverlay()
+
+  return true
+}
+
 export const highlightedSessionId = (): string | null => $switcherSessions.get()[$switcherIndex.get()]?.id ?? null
 
 export const slotSessionId = (slot: number): string | null =>

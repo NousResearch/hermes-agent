@@ -104,7 +104,7 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.mdx). |
 | `hermes tools` | Configure enabled tools per platform. |
 | `hermes computer-use` | Install or check the Computer Use (cua-driver) backend (macOS/Windows/Linux). |
-| `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
+| `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `terminal`, `migrate`, `remove`, `doctor`. |
 | `hermes clipboard image` | Write this machine's clipboard image to a file (`--json` for scripts). Device-local: no gateway, no session store. |
 | `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
 | `hermes insights` | Show token/cost/activity analytics. |
@@ -1967,7 +1967,7 @@ subcommand, so it cannot see the host's clipboard and `--out` is a path inside t
 ## `hermes pets`
 
 ```bash
-hermes pets <list|install|select|show|off|scale|remove|doctor>
+hermes pets <list|install|select|show|off|scale|terminal|migrate|remove|doctor>
 ```
 
 [Petdex](https://github.com/crafter-station/petdex) is a public gallery of animated sprite pets for coding agents. Install one and Hermes shows it reacting to agent activity across the CLI, TUI, and desktop app.
@@ -1980,6 +1980,8 @@ hermes pets <list|install|select|show|off|scale|remove|doctor>
 | `show` | Animate the active pet in the terminal. |
 | `off` | Disable the pet display. |
 | `scale` | Resize the pet everywhere (`display.pet.scale`). |
+| `terminal` | Show or hide the pet in the CLI and TUI (`display.pet.terminal on|off`). |
+| `migrate` | Copy pets from old per-profile `pets/` dirs into the shared store. |
 | `remove` | Delete an installed pet. |
 | `doctor` | Check pet setup + terminal graphics support. |
 

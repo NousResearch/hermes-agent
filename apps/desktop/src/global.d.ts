@@ -168,13 +168,15 @@ declare global {
       }
       // The pop-out pet overlay: a transparent always-on-top window hosting only
       // the mascot. The main renderer drives it (open/close/drag + state push);
-      // the overlay sends control messages back (pop-in, composer submit).
+      // the overlay sends control messages back (pop-in, click action).
       petOverlay?: {
         open: (request: PetOverlayOpenRequest) => Promise<{ ok: boolean; bounds?: PetOverlayBounds }>
         close: () => Promise<{ ok: boolean }>
         setBounds: (bounds: PetOverlayBounds) => void
         setIgnoreMouse: (ignore: boolean) => void
         setFocusable: (focusable: boolean) => void
+        /** Surface the main app window (pet click action `app`), no navigation. */
+        focusApp?: () => void
         pushState: (payload: PetOverlayStatePayload) => void
         control: (payload: PetOverlayControl) => void
         onState: (callback: (payload: PetOverlayStatePayload) => void) => () => void
@@ -193,8 +195,17 @@ declare global {
           solid: boolean
           workspaceTransfer: boolean
         }
-        open: (request?: { sessionId?: null | string; profile?: null | string }) => Promise<{ ok: boolean }>
+        open: (request?: {
+          sessionId?: null | string
+          profile?: null | string
+          /** Show the recent-session list on open (pet click action `hud`). */
+          pick?: boolean
+        }) => Promise<{ ok: boolean }>
         close: () => Promise<{ ok: boolean }>
+        /** Main asks a live HUD to show its recent-session list. */
+        onPick?: (callback: () => void) => () => void
+        /** One-shot on mount: was this HUD opened for picking a recent session? */
+        consumePick?: () => Promise<boolean>
         setIgnoreMouse: (ignore: boolean) => void
         beginMove: () => void
         endMove: () => void

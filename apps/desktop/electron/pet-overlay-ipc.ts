@@ -149,7 +149,24 @@ export function registerPetOverlayIpc({
       petOverlayWindow.webContents.send('hermes:pet-overlay:state', payload)
     }
   })
-  // Overlay → main renderer: control messages (pop back in, composer submit).
+  // Pet click with `display.pet.click_action: app` — surface the app window
+  // without navigating it (the mail icon's `open-app` also opens the latest
+  // thread). Pure window control, so it never reaches the renderer.
+  ipcMain.on('hermes:pet-overlay:focus-app', () => {
+    const mainWindow = getMainWindow()
+
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return
+    }
+
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore()
+    }
+
+    mainWindow.show()
+    mainWindow.focus()
+  })
+  // Overlay → main renderer: control messages (pop back in, click action).
   ipcMain.on('hermes:pet-overlay:control', (_event, payload) => {
     const mainWindow = getMainWindow()
 

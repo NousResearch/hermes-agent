@@ -28,10 +28,12 @@ import {
   resetAllBindings,
   resetBinding
 } from '@/store/keybinds'
+import { canUseQuickEntry } from '@/store/quick-entry'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { HudModifierSettings } from './hud-modifier-settings'
 import { SettingsBreadcrumbContext, SettingsContent } from './primitives'
+import { QuickEntrySettings } from './quick-entry-settings'
 import { ScreenshotSettings } from './screenshot-settings'
 import { SettingsCard, SettingsDisclosure, SettingsFooter, SettingsGroup, SettingsOverview } from './settings-card'
 import { SETTING_IDS, settingSearchTargets } from './settings-manifest'
@@ -157,6 +159,13 @@ function ShortcutSettings({ includeScreenshot }: { includeScreenshot: boolean })
 
         {searchState.classicScreenshotMatches && <ScreenshotSettings />}
 
+        {/* A system-wide hotkey with its own settings, not a keybind action: draw its rows on a hit. */}
+        {searchState.quickEntryMatches && (
+          <SettingsCard>
+            <QuickEntrySettings />
+          </SettingsCard>
+        )}
+
         {(!isSearching || searchState.shortcutMatches) && (
           <ShortcutBindings
             collapsed={collapsed}
@@ -277,13 +286,25 @@ function useShortcutSearch({
   const showHud = redesign && Boolean(window.hermesDesktop?.hudModifier)
   const redesignScreenshot = showScreenshot && (!isSearching || gesture.screenshot)
   const classicScreenshotMatches = classicScreenshot && (!isSearching || gesture.screenshot)
+  const quickEntry = t.settings.quickEntry
+  const quickEntryMatches =
+    isSearching &&
+    canUseQuickEntry() &&
+    [quickEntry.enabledTitle, quickEntry.shortcutTitle, 'quick entry', 'global shortcut'].some(text =>
+      text.toLowerCase().includes(needle)
+    )
   const shortcutMatches = matched.primary.length > 0 || matched.actions.length > 0 || matched.readonly.length > 0
   const pageHasMatches =
-    shortcutMatches || redesignScreenshot || classicScreenshotMatches || (showHud && (!isSearching || gesture.hud))
+    shortcutMatches ||
+    quickEntryMatches ||
+    redesignScreenshot ||
+    classicScreenshotMatches ||
+    (showHud && (!isSearching || gesture.hud))
 
   return {
     classicScreenshotMatches,
     pageHasMatches,
+    quickEntryMatches,
     redesignScreenshot,
     shortcutMatches,
     showHud: showHud && (!isSearching || gesture.hud),

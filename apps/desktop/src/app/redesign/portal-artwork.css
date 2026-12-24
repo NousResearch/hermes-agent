@@ -24,6 +24,7 @@
   --artwork-shift: 0;
   --artwork-over: linear-gradient(transparent);
   --artwork-over-blend: normal;
+  --artwork-over-pos: 0 0;
   --artwork-image-blend: normal;
   --artwork-repeat: no-repeat;
   --artwork-pos-x: calc(
@@ -75,11 +76,13 @@
   &:not([data-artwork-dark='none'], [data-artwork-dark='vanilla'], [data-artwork-dark='karborn']) {
     --artwork-over: var(--artwork-ink);
     --artwork-over-blend: var(--artwork-ink-blend);
+    --artwork-over-pos: 0 0, 0 0;
   }
 
   &[data-artwork-dark='angel'] {
     --artwork-over: var(--artwork-angel-veil), var(--artwork-ink);
     --artwork-over-blend: normal, var(--artwork-ink-blend);
+    --artwork-over-pos: 0 0, 0 0, 0 0;
   }
 
   & .discovery-artwork:not([data-artwork='none'], [data-artwork='vanilla'], [data-artwork='karborn']) {
@@ -269,6 +272,7 @@
     linear-gradient(var(--portal-raw-accent-ink-light)), linear-gradient(var(--portal-raw-gray)),
     linear-gradient(color-mix(in srgb, var(--portal-raw-gray) 8%, transparent));
   --artwork-over-blend: lighten, saturation, normal;
+  --artwork-over-pos: 0 0, 0 0, 0 0;
   /* Beside the chat sidebar Figma thickens the new chat's stage to white .90 (03 and 04,
      16292:27689 / 16292:28028) so the figure stays quiet behind the composer; pages keep .80. */
   /* token-exempt: one artwork's own veil, Figma's per-screen value */
@@ -366,7 +370,7 @@
   :root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]) [data-slot='page-toolbar'] {
     --artwork-origin-x: var(--global-nav-width, var(--portal-rail-width));
     background-position:
-      0 0,
+      var(--artwork-over-pos),
       calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
         calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
       0 0;
@@ -469,8 +473,14 @@
 @media (min-width: 640px) {
   :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
     [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']) {
-    --artwork-origin-x: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-sidebar-width, 0px));
-    --artwork-origin-y: var(--portal-workspace-inset-top, 0px);
+    --artwork-origin-x: var(--workspace-left, var(--global-nav-width, var(--portal-rail-width)));
+    --artwork-origin-y: calc(var(--portal-workspace-inset-top, 0px) + 1px);
+  }
+
+  :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+    [data-contrib-shell][data-auxiliary-window]
+    [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']) {
+    --artwork-origin-y: calc(max(var(--portal-workspace-inset-top, 0px), var(--window-native-top, 0px)) + 1px);
   }
 }
 
@@ -487,7 +497,7 @@
   background-position:
     0 0,
     0 0,
-    0 0,
+    var(--artwork-over-pos),
     calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
       calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
     0 0;
@@ -508,7 +518,7 @@
   background-position:
     0 0,
     0 0,
-    0 0,
+    var(--artwork-over-pos),
     calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
       calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
     0 0;
@@ -520,7 +530,7 @@
   background: var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
   background-position:
-    0 0,
+    var(--artwork-over-pos),
     calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
       calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
     0 0;

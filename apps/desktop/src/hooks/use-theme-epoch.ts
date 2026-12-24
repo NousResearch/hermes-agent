@@ -65,6 +65,7 @@ export const GEOMETRY_VARS = new Set([
 const GEOMETRY_NAMES = [
   ...GEOMETRY_VARS,
   '--artwork-origin-x',
+  '--artwork-origin-y',
   '--global-nav-width',
   '--page-stage-gutter',
   '--page-stage-nav',

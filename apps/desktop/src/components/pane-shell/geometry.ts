@@ -240,13 +240,66 @@ const CHAT_SIDEBAR_PANE = 'sessions'
  * measured-var idiom (--composer-measured-height), not per-component JS
  * geometry. Call once from the tree root; returns the disposer.
  */
+const SIDEBAR_GLASS_GROUP_SELECTOR =
+  "[data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions'])"
+
 export function publishWorkspaceGeometry(): () => void {
   const root = document.documentElement
   let el: HTMLElement | null = null
   let lastLeft = NaN
   let lastRight = NaN
+  const groupOrigins = new WeakMap<HTMLElement, string>()
+  const trackedGroups = new Set<HTMLElement>()
 
   const ro = new ResizeObserver(() => measure())
+
+  const clearGroupOrigins = () => {
+    for (const group of trackedGroups) {
+      group.style.removeProperty('--artwork-origin-x')
+      group.style.removeProperty('--artwork-origin-y')
+      groupOrigins.delete(group)
+    }
+
+    trackedGroups.clear()
+  }
+
+  const syncSidebarGlassGroupOrigins = () => {
+    if (!root.matches("[data-hermes-glass][data-hermes-glass-scope='sidebar']")) {
+      if (trackedGroups.size > 0) {
+        clearGroupOrigins()
+      }
+
+      return
+    }
+
+    const groups = Array.from(document.querySelectorAll<HTMLElement>(SIDEBAR_GLASS_GROUP_SELECTOR))
+    // Batch reads before writes to avoid interleaved layout reflow across split panes.
+    const measured = groups.map(group => {
+      const rect = group.getBoundingClientRect()
+      const scale = browserUiScale(group, rect)
+
+      return { group, left: Math.round(rect.left / scale), top: Math.round(rect.top / scale) }
+    })
+
+    const current = new Set(groups)
+    for (const group of trackedGroups) {
+      if (!current.has(group)) {
+        trackedGroups.delete(group)
+      }
+    }
+
+    for (const { group, left, top } of measured) {
+      const sig = `${left},${top}`
+
+      if (groupOrigins.get(group) !== sig) {
+        groupOrigins.set(group, sig)
+        group.style.setProperty('--artwork-origin-x', `${left}px`)
+        group.style.setProperty('--artwork-origin-y', `${top}px`)
+      }
+
+      trackedGroups.add(group)
+    }
+  }
 
   const measure = () => {
     // DEFER during a sash drag (see beginSashDrag above) — republished once on
@@ -289,6 +342,8 @@ export function publishWorkspaceGeometry(): () => void {
       lastRight = right
       root.style.setProperty('--workspace-right', `${right}px`)
     }
+
+    syncSidebarGlassGroupOrigins()
   }
 
   // The chat sidebar's width, as --portal-sidebar-width: the redesign's page panels (Agents,
@@ -327,6 +382,8 @@ export function publishWorkspaceGeometry(): () => void {
       measure()
       publishSidebarWidth()
     })
+  const glassObserver = new MutationObserver(() => measure())
+  glassObserver.observe(root, { attributeFilter: ['data-hermes-glass', 'data-hermes-glass-scope'], attributes: true })
   window.addEventListener('resize', measure)
   measure()
 
@@ -335,9 +392,11 @@ export function publishWorkspaceGeometry(): () => void {
     unsubPanes()
     unsubShell()
     unsubZoom()
+    glassObserver.disconnect()
     onSashDragEnd = null
     window.removeEventListener('resize', measure)
     ro.disconnect()
+    clearGroupOrigins()
     root.style.removeProperty('--workspace-left')
     root.style.removeProperty('--workspace-right')
     root.style.removeProperty('--portal-sidebar-width')

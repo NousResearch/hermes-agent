@@ -144,20 +144,41 @@ interface SplashCoveredRoutesProps {
   pages: ReactNode
 }
 
-// Keep the splash scrollport above the fixed toast stack so persistent errors never cover the last action.
-function reserveToastSpace(layer: HTMLDivElement | null) {
-  const region = document.querySelector<HTMLElement>('.hermes-toast-region')
-
-  if (!layer || !region) {
+// Keep the splash scrollport above the fixed toast stack and keep its scrolled artwork aligned to
+// window coordinates across sidebar collapse/resize, split panes, and inset titlebars.
+function attachSplashLayer(layer: HTMLDivElement | null) {
+  if (!layer) {
     return
   }
 
-  const observer = new ResizeObserver(([entry]) => {
-    layer.style.paddingBlockEnd = entry.contentRect.height ? `calc(${region.offsetHeight}px + 0.75rem)` : ''
-  })
-  observer.observe(region)
+  const syncOrigin = () => {
+    const rect = layer.getBoundingClientRect()
+    layer.style.setProperty('--artwork-origin-x', `${Math.round(rect.left)}px`)
+    layer.style.setProperty('--artwork-origin-y', `${Math.round(rect.top)}px`)
+  }
 
-  return () => observer.disconnect()
+  const region = document.querySelector<HTMLElement>('.hermes-toast-region')
+  const observer = new ResizeObserver(() => {
+    syncOrigin()
+
+    if (region) {
+      layer.style.paddingBlockEnd = region.offsetHeight ? `calc(${region.offsetHeight}px + 0.75rem)` : ''
+    }
+  })
+
+  syncOrigin()
+  observer.observe(layer)
+
+  if (region) {
+    observer.observe(region)
+  }
+
+  window.addEventListener('resize', syncOrigin)
+
+  return () => {
+    observer.disconnect()
+    window.removeEventListener('resize', syncOrigin)
+  }
 }
 
 /**
@@ -178,7 +199,7 @@ export function SplashCoveredRoutes({ chat, pages }: SplashCoveredRoutesProps) {
         chat={chat}
         cover={
           shown && (
-            <div className="discovery-splash-layer" data-slot="discovery-splash-layer" ref={reserveToastSpace}>
+            <div className="discovery-splash-layer" data-slot="discovery-splash-layer" ref={attachSplashLayer}>
               <shown.definition.Splash reopened={shown.reason === 'reopened'} />
             </div>
           )

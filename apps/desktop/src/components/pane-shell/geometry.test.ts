@@ -62,4 +62,61 @@ describe('publishWorkspaceGeometry under Webapp CSS zoom', () => {
       }
     }
   )
+
+  it('publishes per-group artwork origins for sidebar-scoped Window Glass split panes and clears them on dispose', () => {
+    window.document.documentElement.setAttribute('data-hermes-glass', '')
+    window.document.documentElement.setAttribute('data-hermes-glass-scope', 'sidebar')
+    const workspace = window.document.createElement('div')
+    workspace.setAttribute('data-session-anchor', 'workspace')
+    workspace.getBoundingClientRect = () =>
+      ({
+        bottom: 900,
+        height: 890,
+        left: 541,
+        right: 1434,
+        toJSON: () => ({}),
+        top: 7,
+        width: 893,
+        x: 541,
+        y: 7
+      }) as DOMRect
+    const makeGroup = (left: number, top: number) => {
+      const g = window.document.createElement('div')
+      g.setAttribute('data-tree-group', '')
+      g.getBoundingClientRect = () =>
+        ({
+          bottom: top + 400,
+          height: 400,
+          left,
+          right: left + 400,
+          toJSON: () => ({}),
+          top,
+          width: 400,
+          x: left,
+          y: top
+        }) as DOMRect
+      window.document.body.appendChild(g)
+      return g
+    }
+    const leftPane = makeGroup(541, 7)
+    const rightPane = makeGroup(950, 7)
+    const lowerPane = makeGroup(541, 460)
+    window.document.body.appendChild(workspace)
+
+    const stop = publishWorkspaceGeometry()
+    try {
+      expect(leftPane.style.getPropertyValue('--artwork-origin-x')).toBe('541px')
+      expect(leftPane.style.getPropertyValue('--artwork-origin-y')).toBe('7px')
+      expect(rightPane.style.getPropertyValue('--artwork-origin-x')).toBe('950px')
+      expect(rightPane.style.getPropertyValue('--artwork-origin-y')).toBe('7px')
+      expect(lowerPane.style.getPropertyValue('--artwork-origin-x')).toBe('541px')
+      expect(lowerPane.style.getPropertyValue('--artwork-origin-y')).toBe('460px')
+    } finally {
+      stop()
+      window.document.documentElement.removeAttribute('data-hermes-glass')
+      window.document.documentElement.removeAttribute('data-hermes-glass-scope')
+    }
+    expect(rightPane.style.getPropertyValue('--artwork-origin-x')).toBe('')
+    expect(lowerPane.style.getPropertyValue('--artwork-origin-y')).toBe('')
+  })
 })

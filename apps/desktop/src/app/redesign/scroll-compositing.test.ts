@@ -92,4 +92,20 @@ describe('scroll compositing invariants', () => {
     expect(grMatch).not.toBeNull()
     expect(grMatch![1]).not.toMatch(/overflow\s*:\s*(?:clip|hidden)\b/)
   })
+
+  it('uses --artwork-over-pos for offset artwork background-position lists and matches multi-layer --artwork-over counts', () => {
+    const artwork = stripCssComments(fs.readFileSync(path.join(SRC_ROOT, 'app/redesign/portal-artwork.css'), 'utf8'))
+    const discovery = stripCssComments(fs.readFileSync(path.join(SRC_ROOT, 'app/discovery/discovery.css'), 'utf8'))
+    for (const css of [artwork, discovery]) {
+      for (const m of css.matchAll(/background-position\s*:([^;]*--artwork-pos-x[^;]*);/g)) {
+        expect(m[1]).toContain('var(--artwork-over-pos)')
+      }
+    }
+    expect(artwork).toMatch(/--artwork-over-pos\s*:\s*0 0\s*;/)
+    expect(artwork).toMatch(/--artwork-over-pos\s*:\s*0 0,\s*0 0\s*;/)
+    expect(artwork).toMatch(/--artwork-over-pos\s*:\s*0 0,\s*0 0,\s*0 0\s*;/)
+    expect(artwork).not.toMatch(/var\(--portal-sidebar-width,\s*0px\)/)
+    expect(discovery).not.toMatch(/var\(--portal-sidebar-width,\s*0px\)/)
+    expect(discovery).toContain('var(--workspace-left')
+  })
 })

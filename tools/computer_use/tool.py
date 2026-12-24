@@ -1325,8 +1325,15 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
         return {"decision": "verify_fresh_state", "hint": (
             "No input was sent: the element changed since the capture. Capture again and act on the new index; "
             "do not retry at the old coordinates or with another delivery mode.")}
+    meta = res.meta if isinstance(res.meta, dict) else {}
+    # Refused before input because of what is at the target point, so the ladder's coordinate retry would click
+    # whatever is there. Linux shares its code with "no bounds, click by pixel", so only this reason counts.
+    if not res.ok and (res.code == "element_not_visible" or (
+            res.code == "element_bounds_unavailable" and meta.get("reason") == "point_owned_by_another_element")):
+        return {"decision": "verify_fresh_state", "hint": (
+            "No input was sent: the target is covered, moved or out of view. Capture again and clear what the message "
+            "describes first; do not click the old coordinates or only switch delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
-        meta = res.meta if isinstance(res.meta, dict) else {}
         delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")
         if (
             res.action in ("type", "type_text")

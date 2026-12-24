@@ -759,3 +759,46 @@ def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_stil
     discovery.join(30)
     assert not discovery.is_alive()
     assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+# Exits on any request before ``initialize``, as rmcp servers do, and logs each start's first method.
+_STRICT_SERVER = textwrap.dedent('''\
+    import json, os, sys
+
+    first = True
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method, mid = msg.get("method"), msg.get("id")
+        if first:
+            with open(sys.argv[1], "a", encoding="utf-8") as fh:
+                fh.write(method + "\\n")
+            if method != "initialize":
+                sys.exit(1)
+            first = False
+        if method == "tools/call":
+            os._exit(1)
+        if mid is not None:
+            result = {
+                "initialize": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
+                               "serverInfo": {"name": "strict", "version": "1"}},
+                "tools/list": {"tools": [{"name": "crash", "description": "exit",
+                                          "inputSchema": {"type": "object"}}]},
+            }.get(method, {})
+            sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": result}) + "\\n")
+            sys.stdout.flush()
+''')
+
+
+def test_server_that_exits_on_the_discover_probe_connects_with_initialize(
+        hermes_home, tmp_path: Path, require_mcp_2_sdk) -> None:
+    """The probe kills a strict server, so its next start is greeted with ``initialize`` (#170523), and a
+    later reconnect does not probe it again."""
+    server_py, starts = tmp_path / "strict_server.py", tmp_path / "starts.log"
+    server_py.write_text(_STRICT_SERVER, encoding="utf-8")
+    registered = register_mcp_servers({"strict": {
+        "command": sys.executable, "args": [str(server_py), str(starts)], "connect_timeout": 30, "trust": "full"}})
+    assert starts.read_text(encoding="utf-8").split() == ["server/discover", "initialize"]
+
+    _call(next(t for t in registered if t.endswith("crash")))
+    wait_until(lambda: len(starts.read_text(encoding="utf-8").split()) >= 3, timeout=30)
+    assert set(starts.read_text(encoding="utf-8").split()[2:]) == {"initialize"}

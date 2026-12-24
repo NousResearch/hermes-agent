@@ -215,6 +215,10 @@ function sameDeletionOwner(left: SessionOwnerScope, right: SessionOwnerScope): b
     return false
   }
 
+  if (leftRoute.connectionId === rightRoute.connectionId) {
+    return true
+  }
+
   const install = installIdForConnection(leftRoute.connectionId)
 
   return Boolean(install && install === installIdForConnection(rightRoute.connectionId))
@@ -333,12 +337,15 @@ function ownerScopedDeletion(
     // the owner, which a listed/search row can omit.
     const route = typeof owner === 'object' && owner ? owner : undefined
     const ownerProfile = route ? (route.targetProfile ?? route.profile) : typeof owner === 'string' ? owner : undefined
-    pinEdits = capturePinEdits({
-      ...removed,
-      connection_id: route?.connectionId ?? removed?.connection_id,
-      id: removed?.id ?? storedSessionId,
-      profile: ownerProfile?.trim() || removed?.profile?.trim() || getApiRequestProfile() || undefined
-    } as SessionInfo)
+    pinEdits = capturePinEdits(
+      {
+        ...removed,
+        connection_id: route?.connectionId ?? removed?.connection_id,
+        id: removed?.id ?? storedSessionId,
+        profile: ownerProfile?.trim() || removed?.profile?.trim() || getApiRequestProfile() || undefined
+      } as SessionInfo,
+      installIdForConnection
+    )
     const mutationIds = removedIds.filter((id): id is string => Boolean(id && canClearId(id)))
     const removedPinId = removed ? sessionPinId(removed) : storedSessionId
     const previousPins = $pinnedSessionIds.get()

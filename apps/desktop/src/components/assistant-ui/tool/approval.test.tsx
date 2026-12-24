@@ -15,6 +15,7 @@ import {
   approvalKindFields,
   type ApprovalRequest,
   clearAllPrompts,
+  clearApprovalRequest,
   sessionApprovalRequests,
   setApprovalRequest
 } from '@/store/prompts'
@@ -415,6 +416,35 @@ describe('PendingApprovalStack', () => {
       ['once', 'req-1'],
       ['once', 'req-2']
     ])
+  })
+
+  it('still runs the other waiting commands when another window answers the clicked card first', async () => {
+    const request = mockGateway().mockImplementation(async (method: string, params?: { request_id?: string }) => {
+      if (method === 'config.set') {
+        // `approval.settled` lands while YOLO is being turned on.
+        clearApprovalRequest('sess-1', 'req-1')
+
+        return { value: '1' }
+      }
+
+      if (method === 'approval.respond' && params?.request_id === 'req-1') {
+        throw new Error('Prompt is stale or unavailable; reconnect before responding')
+      }
+
+      return { resolved: true }
+    })
+
+    setRequest('chmod -R 777 /tmp/x', true, { requestId: 'req-1' })
+    setRequest('rm -rf /tmp/y', true, { requestId: 'req-2' })
+    render(<PendingApprovalStack />)
+
+    fireEvent.keyDown(screen.getAllByRole('button', { name: /More approval options/ })[0]!, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /YOLO/ }))
+
+    await waitFor(() => expect(sessionApprovalRequests('sess-1').get()).toHaveLength(0))
+    expect(
+      request.mock.calls.filter(([method]) => method === 'approval.respond').map(([, params]) => params.request_id)
+    ).toEqual(['req-2'])
   })
 
   it('hides "Always allow" when the backend disallows a permanent allow', async () => {

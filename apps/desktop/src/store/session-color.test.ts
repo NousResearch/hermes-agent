@@ -6,7 +6,7 @@ import { makeCwdSession } from '../test/session-info'
 
 import { $projects } from './projects'
 import { $sessions } from './session'
-import { $sessionColorById, $sessionColorOverrides, sessionColorFor, setSessionColorOverride } from './session-color'
+import { $sessionColorById, $sessionColorOverrides, sessionColorFor, sessionProjectIdFor, setSessionColorOverride } from './session-color'
 
 function makeProject(id: string, folders: string[], color: null | string): ProjectInfo {
   return {
@@ -54,6 +54,23 @@ describe('$sessionColorById', () => {
 
     $projects.set([makeProject('p_app', ['/www/app'], '#7bc86c')])
     expect($sessionColorById.get()[a.id]).toBe('#7bc86c')
+  })
+})
+
+describe('sessionProjectIdFor', () => {
+  it('names the owning project through the membership the color inherits from, and null when the row cannot be placed', () => {
+    const a = makeCwdSession('/www/app/src', { git_repo_root: '/www/app' })
+    const b = makeCwdSession('/other/place')
+
+    $projects.set([makeProject('p_app', ['/www/app'], null)])
+
+    // An uncolored project still owns its rows: the id is what a skin keys on.
+    expect(sessionProjectIdFor(a)).toBe('p_app')
+    // Outside every project folder the row falls to its folder's auto project, as the sidebar files it.
+    expect(sessionProjectIdFor(b)).toBe('/other/place')
+    // Only a row the sidebar cannot place has no project.
+    expect(sessionProjectIdFor(makeCwdSession('/x', { cwd: '' }))).toBeNull()
+    expect(sessionProjectIdFor(null)).toBeNull()
   })
 })
 

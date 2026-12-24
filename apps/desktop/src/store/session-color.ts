@@ -1,6 +1,6 @@
 import { computed } from 'nanostores'
 
-import { sessionProjectColor } from '@/app/chat/sidebar/projects/workspace-groups'
+import { liveSessionProjectId, sessionProjectColor } from '@/app/chat/sidebar/projects/workspace-groups'
 import { Codecs, persistentAtom } from '@/lib/persisted'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $sessions, sessionPinId } from '@/store/session'
@@ -70,6 +70,19 @@ export const $sessionColorById = computed(
 // that isn't in `$sessions` — e.g. a project-tree session older than the
 // paginated recents page, opened as a tab — misses the map, so fall back to the
 // same resolver the map is built from.
+// The project a session's row sits in, through the SAME membership the sidebar groups by and
+// the color inherits from — an explicit project, the backend tree's owner, or the folder /
+// repo-root auto project — for surfaces that key on the project itself (a skin stamping a row
+// with its project) rather than on a color. null only for rows the sidebar itself cannot place
+// (cwd-less, kanban).
+export function sessionProjectIdFor(session: null | SessionInfo | undefined): null | string {
+  if (!session) {
+    return null
+  }
+
+  return liveSessionProjectId(session, $projects.get(), $projectOwnerBySessionId.get())
+}
+
 export function sessionColorFor(session: null | SessionInfo | undefined): string | undefined {
   if (!session) {
     return undefined

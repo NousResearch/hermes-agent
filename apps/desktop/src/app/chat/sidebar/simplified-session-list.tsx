@@ -2,6 +2,7 @@ import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
+  type CSSProperties,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
@@ -46,7 +47,7 @@ import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
-import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
+import { $sessionColorById, $sessionColorOverrides, sessionColorFor, sessionProjectIdFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
 import { canOpenSessionOwner } from '@/store/session-owner-open'
@@ -918,6 +919,14 @@ function StoredSessionRow({
     </div>
   )
 
+  // Stamped for skins: the row's project (so rows of one project can be treated alike) and its
+  // resolved color. The mark resolves the same color; a skin reads it without touching the dot.
+  const rowProjectId = useStoresSelector([$projects, $projectOwnerBySessionId], () => sessionProjectIdFor(row))
+  const rowColor = useStoresSelector(
+    [$sessionColorById, $projects, $projectOwnerBySessionId, $sessionColorOverrides],
+    () => sessionColorFor(row)
+  )
+
   const item = (
     <div
       className="portal-session-item"
@@ -925,10 +934,11 @@ function StoredSessionRow({
       data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
+      data-project-id={rowProjectId ?? undefined}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
       data-session-key={sessionRowKey(row)}
       ref={sortable?.ref}
-      style={sortable?.style}
+      style={{ ...sortable?.style, ...(rowColor ? { '--session-color': rowColor } : {}) } as CSSProperties}
     >
       {button}
       {!ambiguous && (

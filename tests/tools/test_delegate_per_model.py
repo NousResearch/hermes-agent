@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import patch
 
 from agent.subagents.config import _get_max_concurrent_children, _get_max_concurrent_children_ceiling
-from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 
 
 def _make_mock_parent(depth=0):
@@ -72,6 +71,15 @@ class TestPerModelConcurrency(unittest.TestCase):
         self.assertEqual(_get_max_concurrent_children("bare/model", "custom:Router"), 3)
         self.assertEqual(_get_max_concurrent_children("other/model", "custom:Router"), 2)
         self.assertEqual(_get_max_concurrent_children(), 2)
+
+    @patch("agent.subagents.config._load_config", return_value=CFG)
+    def test_route_provider_skips_bare_custom_parent(self, mock_cfg):
+        from agent.subagents.config import _route_provider
+        parent = types.SimpleNamespace(provider="custom", requested_provider=None)
+        self.assertIsNone(_route_provider({}, parent))
+        self.assertEqual(_route_provider({"provider": "custom"}, parent), "custom")
+        parent2 = types.SimpleNamespace(provider="custom", requested_provider="custom:router")
+        self.assertEqual(_route_provider({}, parent2), "custom:router")
 
     @patch("agent.subagents.config._load_config", return_value=CFG)
     def test_ceiling_uses_largest_entry(self, mock_cfg):

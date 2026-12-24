@@ -959,10 +959,8 @@ def _register_dispatch(
             active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
                             if r.get("status") in _ACTIVE_STATES}
             route_model = record.get("model")
-            route_provider = record.get("provider")
             route_active = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
-                            if r.get("status") in _ACTIVE_STATES
-                            and r.get("model") == route_model and r.get("provider") == route_provider}
+                            if r.get("status") in _ACTIVE_STATES and r.get("model") == route_model}
             if record["slot_key"] not in active_slots and len(route_active) >= max_async_children:
                 return 0, {"status": "rejected", "error": capacity_error}
             _records.update(additions)

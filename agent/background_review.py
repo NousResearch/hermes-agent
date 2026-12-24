@@ -72,6 +72,9 @@ class _BackgroundReviewRun:
         self._lock = threading.Lock()
         self._review_agent = None
         self._request_finished = self._cancel_dispatched = False
+        # The fork's model loop ran to completion: its snapshot was fully examined, so a cancel
+        # that lands afterwards (a live turn during teardown) leaves nothing to redo.
+        self.examined = False
 
     def begin_request(self, review_agent: Any) -> bool:
         """Atomically admit the first provider-capable review phase."""
@@ -1511,7 +1514,7 @@ def _run_review_fork(
     try:
         if review_run is None or review_run.begin_request(st.review_agent):
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
-            st.review_agent.run_conversation(
+            result = st.review_agent.run_conversation(
                 user_message=_review_user_message(st.review_agent, (
                     prompt + "\n\nYou can only call " + memory_phrase_prompt +
                     "management tools. Other tools will be denied "
@@ -1519,6 +1522,8 @@ def _run_review_fork(
                 ), media),
                 conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
             )
+            if review_run is not None and isinstance(result, dict) and result.get("completed"):
+                review_run.examined = True
     finally:
         clear_thread_tool_whitelist()
         # Attribute usage to the PARENT session. Snapshot BEFORE unregister/close so counters

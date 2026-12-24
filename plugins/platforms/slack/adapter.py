@@ -2,6 +2,7 @@
 """Slack platform adapter: slack-bolt Socket Mode (messages, slash commands, threads)."""
 
 import asyncio
+import contextlib
 import functools
 import inspect
 import json
@@ -49,14 +50,16 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
+    MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice,
+    capped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
-    gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt,
+    gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, approval_expired_text, approval_kind_scope, ea_t,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
     is_host_excluded_by_no_proxy, resolve_proxy_url, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
-    cache_document_from_bytes_async, cache_video_from_bytes_async,
+    cache_document_from_bytes_async, cache_video_from_bytes_async, get_inbound_media_max_bytes,
+    read_httpx_body_with_limit,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
@@ -67,7 +70,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
         reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
-    from .adapter_reactions_context import slack_reactions_marker
+    from .adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
@@ -89,7 +92,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
         attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
         reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
-    from adapter_reactions_context import slack_reactions_marker  # type: ignore
+    from adapter_reactions_context import abandon_eyes_reaction, slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
@@ -164,6 +167,29 @@ async def _read_error_text_limited(
         return b"".join(chunks)[:limit].decode("utf-8", errors="replace")
     text = await response.text()
     return str(text)[:limit]
+
+
+class _SlackFileTooLarge(ValueError):
+    """The streaming cap stopped a Slack file; ``limit`` is the cap that was enforced."""
+
+    def __init__(self, exc: ValueError, limit: int):
+        super().__init__(str(exc))
+        self.limit = limit
+
+
+async def _read_slack_download_body(response: Any, html_label: str, max_bytes: Optional[int]) -> bytes:
+    response.raise_for_status()
+    content_type = response.headers.get("content-type", "")
+    if "text/html" in content_type:
+        raise ValueError(
+            f"Slack returned HTML instead of {html_label} (content-type: {content_type}); "
+            "check bot token scopes and file permissions, or a cross-origin "
+            "redirect dropped the token (Enterprise Grid files-origin)")
+    limit = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
+    try:  # the reader's only ValueError is the size cap (a bad Content-Length is ignored)
+        return await read_httpx_body_with_limit(response, media_type="attachment", max_bytes=limit)
+    except ValueError as exc:
+        raise _SlackFileTooLarge(exc, limit) from exc
 
 
 def _slack_response_payload(response: Any) -> dict[str, Any]:
@@ -930,6 +956,15 @@ _SLACK_EXT_TO_AUDIO_MIME = {
 _SLACK_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 
 
+def _slack_attachment_limit(kind: str) -> int:
+    """Byte limit for one inbound file of ``kind``: ``gateway.max_inbound_media_bytes`` (``0`` = no
+    cap), and for documents also Slack's 20 MB bot upload cap."""
+    media_cap = max(0, get_inbound_media_max_bytes())
+    if kind != "document":
+        return media_cap
+    return min(media_cap, _SLACK_MAX_DOCUMENT_BYTES) if media_cap else _SLACK_MAX_DOCUMENT_BYTES
+
+
 def _resolve_slack_audio_ext(file_obj: dict[str, Any], mimetype: str) -> str:
     """Pick a cache extension matching an inbound audio file's bytes.
     Order: STT-accepted filename ext → mimetype lookup → ``.m4a``. Never ``.ogg``: OpenAI rejects
@@ -1067,6 +1102,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Bounded: never-clicked prompts would otherwise leak forever.
         self._approval_resolved: dict[Any, bool] = {}
         self._approval_request_ids: dict[Any, str] = {}  # same key → approval.gate request id
+        self._approval_kinds: dict[Any, str] = {}  # same key → the card's kind
         self._clarify_resolved: dict[Any, bool] = {}
         # clarify_id → (channel_id, message_ts, rendered_question) so the gateway can retire a
         # card whose clarify ended without a click (timeout, reset, superseding prose).
@@ -1424,6 +1460,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             if template:
                 return template.format(file_label=file_label)
         message = str(exc)
+        if isinstance(exc, _SlackFileTooLarge):  # streaming cap: size missing or understated
+            return capped_attachment_notice("Slack", file_label, exc.limit)
         if "Slack returned HTML instead of media" in message or "non-image data" in message:
             return (
                 f"Slack attachment access failed for {file_label}: Slack returned an HTML/login or non-media response. "
@@ -1660,25 +1698,24 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # vars captured as default args (``_cb=_cb``) would be silently clobbered at dispatch.
         def _make_wrapper(cb, plugin_name):
             async def _wrapped(ack, body, action):
+                user, channel = body.get("user") or {}, body.get("channel") or {}
+                team_id = self._event_team_id({}, body, install_set=getattr(self, "_team_clients", None))
+                if not (await authorization_ready(self)) or not self._is_interactive_user_authorized(user.get("id", ""), channel_id=channel.get("id", ""), user_name=user.get("name", "unknown"), team_id=team_id):
+                    logger.warning("[Slack] Unauthorized plugin '%s' click by %s - ignoring", plugin_name, user.get("id"))
+                    return await ack()  # same gate as the built-in buttons; still ack so Slack won't retry
                 try:
                     await cb(ack, body, action)
                 except Exception as exc:  # pragma: no cover - defensive
-                    logger.error(
-                        "[Slack] Plugin '%s' action handler raised: %s", plugin_name, exc,
-                        exc_info=True)
+                    logger.error("[Slack] Plugin '%s' action handler raised: %s", plugin_name, exc, exc_info=True)
                     # Best-effort ack so Slack doesn't retry the click.
-                    try:
+                    with contextlib.suppress(Exception):
                         await ack()
-                    except Exception:
-                        pass
-
             return _wrapped
 
         for _action_id, _cb, _plugin_name in _plugin_handlers:
             self._app.action(_action_id)(_make_wrapper(_cb, _plugin_name))
             self._plugin_actions_wired.add((repr(_action_id), _plugin_name))
-            logger.debug(
-                "[Slack] Registered plugin action handler %s (from %s)", _action_id, _plugin_name)
+            logger.debug("[Slack] Registered plugin action handler %s (from %s)", _action_id, _plugin_name)
         if _plugin_handlers:
             logger.info("[Slack] Wired %d plugin action handler(s)", len(_plugin_handlers))
 
@@ -2951,7 +2988,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         thread_ts = self._resolve_thread_ts(None, metadata)
         CHUNK = 10
         chunks = [images[i : i + CHUNK] for i in range(0, len(images), CHUNK)]
-        delivered = False
+        delivered = linked = False  # linked: a refused image's URL went out as text (no second notice)
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -2960,9 +2997,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 file_uploads, initial_comment_parts, refused = await collect_image_uploads(
                     chunk, _unquote, _is_safe_url, create_ssrf_safe_async_client, safe_url_for_log)
                 for image_url, alt_text in refused:  # already left the reply text: keep the link
-                    await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                    metadata=metadata)
+                    sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                           metadata=metadata)
                     retry.remove((image_url, alt_text))
+                    linked = linked or sent.success
                 if not file_uploads:
                     continue
                 initial_comment = "\n".join(initial_comment_parts) if initial_comment_parts else ""
@@ -2979,8 +3017,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                     "[Slack] Multi-image files_upload_v2 failed (chunk %d/%d), falling back to per-image: %s",
                     chunk_idx + 1, len(chunks), e, exc_info=True)
                 fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+                delivered, linked = delivered or fallback.success, linked or fallback.link_fallback
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+                          link_fallback=linked and not delivered)
 
     def _record_uploaded_file_thread(
         self, chat_id: str, thread_ts: Optional[str], metadata: Optional[dict[str, Any]] = None
@@ -3160,8 +3199,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _react(
         self, channel: str, timestamp: str, emoji: str, team_id: str, *, remove: bool) -> bool:
-        """reactions.add / reactions.remove; True on success. Failures (already reacted,
-        missing scope) are debug-logged only."""
+        """reactions.add/remove; True on success. Failures (already reacted, missing scope) log at debug."""
         if not self._app:
             return False
         try:
@@ -3197,18 +3235,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return (ts, team_id, marker) if ts and marker in self._reacting_message_ids else None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
-        """Add an in-progress reaction when message processing begins, and route the replies of
-        the turn starting here to its own owner: a drain task or an in-band follow-up the runner
-        drains otherwise keeps the previous turn's owner. Skipped only for a sender the runner
-        will not admit, which a channel never answers."""
+        """Add 👀 and route this turn's replies to its own owner (a drain task or in-band follow-up
+        otherwise keeps the previous turn's). Skipped only for a sender the runner will not admit."""
         bind_reply_owner(event)
         target = self._reacting_target(event)
         if target is None:
             return
         ts, team_id, _marker = target
+        self._reaction_loop = asyncio.get_running_loop()  # an abandoned turn retires 👀 here
         channel_id = getattr(event.source, "chat_id", None)
         if channel_id:
             await self._react(channel_id, ts, "eyes", team_id, remove=False)
+
+    on_processing_abandoned = abandon_eyes_reaction
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for a final success/failure reaction."""
@@ -4709,7 +4748,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         sender_is_bot = self._event_declares_bot_sender(event) or bool(
             user_id and not event.get("client_msg_id") and await self._resolve_user_is_bot(
                 user_id, chat_id=channel_id, team_id=team_id))
-        if self._early_reject_unauthorized(
+        if await authorization_ready(self) and self._early_reject_unauthorized(
                 user_id, channel_id, is_dm, thread_id=thread_ts, is_bot=sender_is_bot):
             return
         bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
@@ -4882,7 +4921,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self, kind: str, f: dict[str, Any], url: str, mimetype: str, team_id: str
     ) -> Optional[tuple[str, str, str]]:
         """Download+cache one inbound file; ``(cached_path, media_type, text_injection)``
-        or None when skipped (oversized/unknown-size document)."""
+        or None when its reported size is over the limit (unknown size: documents only) — skipped
+        before the download opens; a missing or understated size is still capped while streaming."""
+        size, limit = f.get("size"), _slack_attachment_limit(kind)
+        known = isinstance(size, int) and not isinstance(size, bool) and size >= 0
+        if (kind == "document" and not size) or (known and limit and size > limit):
+            logger.warning("[Slack] Skipping %s over the %s-byte limit (size: %s)", kind, limit, size)
+            return None
         if kind == "image":
             ext = "." + mimetype.split("/")[-1].split(";")[0]
             if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp"}:
@@ -4918,12 +4963,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not ext and mimetype:
             mime_to_ext = {v: k for k, v in SUPPORTED_DOCUMENT_TYPES.items()}
             ext = mime_to_ext.get(mimetype, "")
-        # Any extension accepted (authorization is the gate); Slack bot upload cap is 20 MB.
-        file_size = f.get("size", 0)
-        if not file_size or file_size > _SLACK_MAX_DOCUMENT_BYTES:
-            logger.warning("[Slack] Document too large or unknown size: %s", file_size)
-            return None
-        raw_bytes = await self._download_slack_file_bytes(url, team_id=team_id)
+        raw_bytes = await self._download_slack_file_bytes(
+            url, team_id=team_id, max_bytes=_slack_attachment_limit("document"))
         cached_path = await cache_document_from_bytes_async(
             raw_bytes, original_filename or f"document{ext or '.bin'}")
         doc_mime = SUPPORTED_DOCUMENT_TYPES.get(ext, mimetype or "application/octet-stream")
@@ -4965,9 +5006,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             kind = self._slack_file_kind(f, mimetype)
             try:
                 cached = await self._cache_slack_file(kind, f, url, mimetype, team_id)
-                if cached is None:  # skipped by the document size gate
+                if cached is None:  # skipped by the size gate
                     notices.append(skipped_attachment_notice(
-                        "Slack", attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
+                        "Slack", attachment_label(f), f.get("size"), _slack_attachment_limit(kind), mimetype))
                     continue
                 cached_path, media_type, injection = cached
                 if not_senders(i, f):  # forwarded, or shared from another member: path note only
@@ -5041,13 +5082,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             logger.error("[Slack] %s failed: %s", label, e, exc_info=True)
             return SendResult(success=False, error=str(e))
 
-    # The fence uses the base's own-line opener/closer: a fence touching the command's own backticks
-    # would merge into one longer run.
-    # Resolved per call (not at class-body time) so the active language applies; the budget
+    # The fence uses the base's own-line opener/closer: a fence touching the command's own backticks would merge into
+    # one longer run. Resolved per call (not at class-body time) so the active language applies; the budget
     # below measures ``len()`` of these resolved strings against the 3000-char section cap.
     @property
     def _EA_HEADER(self) -> str:
-        return f":warning: *{t('gateway.exec_approval.header')}*\n"
+        return f":warning: *{ea_t('gateway.exec_approval.header')}*\n"
 
     @property
     def _EA_SMART_DENY_LINE(self) -> str:
@@ -5071,15 +5111,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             blocks = [
                 {"type": "section", "text": {"type": "mrkdwn", "text": prompt.text}},
                 {"type": "actions", "elements": actions}]
-            return t("platform.slack.approval.fallback_text", command=prompt.command[:100]), blocks
+            return ea_t("platform.slack.approval.fallback_text", command=prompt.command[:100]), blocks
 
         result = await self._send_interactive_prompt(
             prompt.chat_id, prompt.metadata, _build, "send_exec_approval",
             resolved=self._approval_resolved, resolved_max=self._APPROVAL_RESOLVED_MAX)
-        if result.success and prompt.request_id:  # keyed like the double-click guard
+        if result.success:  # keyed like the double-click guard
             key = self._workspace_message_marker(self._metadata_team_id(prompt.metadata), result.message_id)
-            self._approval_request_ids[key] = prompt.request_id
-            self._trim_oldest_dict_entries(self._approval_request_ids, self._APPROVAL_RESOLVED_MAX)
+            for store, value in ((self._approval_request_ids, prompt.request_id), (self._approval_kinds, prompt.kind)):
+                if value:
+                    store[key] = value
+                    self._trim_oldest_dict_entries(store, self._APPROVAL_RESOLVED_MAX)
         return result
 
     async def send_slash_confirm(
@@ -5332,7 +5374,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         user_name = body.get("user", {}).get("name", "unknown")
         user_id = body.get("user", {}).get("id", "")
 
-        if not self._is_interactive_user_authorized(user_id, channel_id=channel_id, user_name=user_name, team_id=team_id):
+        if not (await authorization_ready(self)) or not self._is_interactive_user_authorized(user_id, channel_id=channel_id, user_name=user_name, team_id=team_id):
             logger.warning("[Slack] Unauthorized model picker click by %s - ignoring", user_id)
             return
 
@@ -5623,7 +5665,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         auth_kwargs: dict[str, Any] = {"channel_id": channel_id, "user_name": user_name}
         if team_scoped:
             auth_kwargs["team_id"] = team_id
-        if not self._is_interactive_user_authorized(user_id, **auth_kwargs):
+        if not (await authorization_ready(self)) or not self._is_interactive_user_authorized(user_id, **auth_kwargs):
             logger.warning(
                 "[Slack] Unauthorized %s click by %s - ignoring", kind, user_id)
             return None
@@ -5737,24 +5779,22 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if self._approval_resolved.pop(approval_key, True):  # double-click guard (atomic pop)
             return
         request_id = self._approval_request_ids.pop(approval_key, None)
-        # Resolve FIRST (unblocks the agent); render after so a click past the
-        # timeout (count == 0) shows "expired", not "approved".
+        # Resolve FIRST (unblocks the agent); render after so a click past the timeout (count == 0) shows "expired".
         try:
             from approval.gate import resolve_gateway_approval_card
-            count = resolve_gateway_approval_card(session_key, choice, request_id, actor_id=user_id,
-                                                  extra=self.config.extra)
-            logger.info(
-                "Slack button resolved %d approval(s) for session %s (choice=%s, user=%s)", count,
-                session_key, choice, user_id)
+            count = resolve_gateway_approval_card(session_key, choice, request_id, actor_id=user_id, extra=self.config.extra)
+            logger.info("Slack button resolved %d approval(s) for session %s (choice=%s, user=%s)", count,
+                        session_key, choice, user_id)
         except Exception as exc:
             logger.error("Failed to resolve gateway approval from Slack button: %s", exc)
             count = 0
-        decision_text = t(self._APPROVAL_DECISION_KEYS[choice], user=user_name)
-        if not count:
-            decision_text = t("platform.shared.approval_expired")
+        # The click runs outside the send's binding: rebuild the card as it was sent.
+        with approval_kind_scope(self._approval_kinds.pop(approval_key, "command")):
+            decision_text = (t(self._APPROVAL_DECISION_KEYS[choice], user=user_name) if count
+                             else approval_expired_text("platform.shared.approval_expired"))
+            body = self._section_text(message).replace(self._ea_deadline_line(), "")
         await self._finalize_interactive_message(
-            channel_id, msg_ts, self._section_text(message).replace(self._ea_deadline_line(), ""), decision_text,
-            "Command approval request", "approval", team_id or None)
+            channel_id, msg_ts, body, decision_text, "Command approval request", "approval", team_id or None)
 
     async def _update_clarify_message(
         self, channel_id: str, msg_ts: str, question_text: str, decision_text: str) -> None:
@@ -6072,7 +6112,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             display_user = msg.get("username") or "bot"
         trust_tag = ""
         if not is_bot and msg_user:
-            is_authorized = self._is_sender_authorized(
+            is_authorized = await authorization_ready(self) and self._is_sender_authorized(
                 msg_user, chat_type=chat_type, chat_id=channel_id, thread_id=thread_ts or None)
             if is_authorized is False:
                 trust_tag = "[unverified] "
@@ -6150,8 +6190,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 if not mimetype.startswith("image/") or not url:
                     continue
                 try:
-                    cached_path, media_type, _ = await self._cache_slack_file(
-                        "image", f, url, mimetype, team_id)
+                    cached = await self._cache_slack_file("image", f, url, mimetype, team_id)
+                    if cached is None:  # over the size limit; the root's text marker remains
+                        continue
+                    cached_path, media_type, _ = cached
                     media_urls.append(cached_path)
                     media_types.append(media_type)
                 except Exception as exc:
@@ -6203,7 +6245,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # A sender the gateway rejects must not cost Slack lookups first (the message path's rule).
         # In a channel the runner only drops them; in a DM it answers per unauthorized_dm_behavior
         # (pairing code or decline), so it still gets the event, without names.
-        rejected = self._early_reject_unauthorized(user_id, channel_id, is_dm, thread_id=thread_id)
+        rejected = await authorization_ready(self) and self._early_reject_unauthorized(user_id, channel_id, is_dm, thread_id=thread_id)
         if rejected and not is_dm:
             return
         source = self.build_source(
@@ -6381,10 +6423,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return self.config.token or ""
 
     async def _download_slack_file_bytes(
-        self, url: str, team_id: str = "", *, html_label: str = "file bytes") -> bytes:
+        self, url: str, team_id: str = "", *, html_label: str = "file bytes",
+        max_bytes: Optional[int] = None) -> bytes:
         """Download a Slack file with the bot token (3 attempts on 429/5xx/timeout). URL must pass
         ``is_safe_url`` AND the Slack-CDN allowlist (token exfiltration); redirects are
-        re-validated; an HTML body (sign-in page) is rejected so bogus bytes are never cached."""
+        re-validated; an HTML body (sign-in page) is rejected so bogus bytes are never cached.
+        Stream under ``max_bytes`` (default: the inbound media cap) before the cache helpers run."""
         import httpx
         from utils.url_safety import (
             create_ssrf_safe_async_client, is_safe_url, redirect_target_from_response,
@@ -6407,13 +6451,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                     while True:
                         # httpx drops Authorization across origins. Enterprise Grid
                         # needs it on files-origin, but never send it off Slack's CDN.
-                        response = await client.get(
-                            download_url, headers={"Authorization": f"Bearer {bot_token}"})
-                        if response.status_code not in (301, 302, 303, 307, 308):
-                            break
-                        target = redirect_target_from_response(response)
-                        if not target:
-                            break  # raise_for_status reports the malformed redirect.
+                        async with client.stream(
+                            "GET", download_url, headers={"Authorization": f"Bearer {bot_token}"},
+                        ) as response:
+                            if response.status_code not in (301, 302, 303, 307, 308):
+                                return await _read_slack_download_body(response, html_label, max_bytes)
+                            target = redirect_target_from_response(response)
+                            if not target:
+                                return await _read_slack_download_body(response, html_label, max_bytes)
                         if not is_safe_url(target):
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
@@ -6430,14 +6475,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                             raise ValueError("Too many Slack file redirects (maximum 3)")
                         download_url = target
                         redirect_count += 1
-                    response.raise_for_status()
-                    ct = response.headers.get("content-type", "")
-                    if "text/html" in ct:
-                        raise ValueError(
-                            f"Slack returned HTML instead of {html_label} (content-type: {ct}); "
-                            "check bot token scopes and file permissions, or a cross-origin "
-                            "redirect dropped the token (Enterprise Grid files-origin)")
-                    return response.content
                 except (httpx.TimeoutException, httpx.HTTPStatusError) as exc:
                     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 429:
                         raise
@@ -6447,6 +6484,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                         await asyncio.sleep(1.5 * (attempt + 1))
                         continue
                     raise
+        raise AssertionError("unreachable: the last attempt returns or re-raises")
 
     async def _download_slack_file(
         self, url: str, ext: str, audio: bool = False, team_id: str = "") -> str:

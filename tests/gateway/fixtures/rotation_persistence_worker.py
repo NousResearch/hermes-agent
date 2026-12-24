@@ -75,7 +75,7 @@ def main():
             adopted = rpc('worker.adopt', **assigned)
             restart_proof = {'before_epoch': store.scope['epoch'], 'after_epoch': adopted['owner_epoch'],
                              'pid': os.getpid(), 'pending_sequence': store.journal['pending'][0]['sequence']}
-            store.adopt(adopted['owner_epoch'])
+            store.adopt(adopted)
             assert len(store.retry_pending()) == 1
         result = agent.run_conversation('AFTER_FULL_ROTATION', conversation_history=compressed)
         assert not result.get('failed'), result

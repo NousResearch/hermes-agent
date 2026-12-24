@@ -39,8 +39,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
-from tools.code_execution_rpc import dispatch_sandbox_call
+from hermes_cli._subprocess_compat import agent_job_prefix
+from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
+from tools.results import truncation_notice
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -202,6 +204,8 @@ def run_cell(request, execution_count):
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
+    if stderr_clipped:
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) - _CAPTURE_LIMIT)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,
@@ -407,21 +411,25 @@ class CellAuthority:
 
 
 class _BoundedBuffer:
-    """Byte chunks capped at a total size; ``drain`` returns text and resets."""
+    """Raw fd bytes: the first *cap*, then a notice counting the rest. Head only: these bytes are redacted
+    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped."""
 
     def __init__(self):
-        self.chunks: list[bytes] = []
-        self.total = 0
+        self.lock = threading.Lock()
+        self.head, self.omitted = bytearray(), 0
 
     def append(self, data: bytes, cap: int) -> None:
-        keep = data[: max(0, cap - self.total)]
-        if keep:
-            self.chunks.append(keep)
-            self.total += len(keep)
+        with self.lock:
+            kept = data[:max(0, cap - len(self.head))]
+            self.head += kept
+            self.omitted += len(data) - len(kept)
 
     def drain(self) -> str:
-        chunks, self.chunks, self.total = self.chunks, [], 0
-        return b"".join(chunks).decode("utf-8", errors="replace")
+        with self.lock:
+            head, omitted = self.head, self.omitted
+            self.head, self.omitted = bytearray(), 0
+        notice = truncation_notice(omitted, omitted + len(head), unit="bytes") if omitted else ""
+        return head.decode("utf-8", errors="replace") + notice
 
 
 def _kill_process_group(proc) -> None:
@@ -454,7 +462,7 @@ class SessionKernel:
         self.sock_path: Optional[str] = None
         self.server_sock: Optional[socket.socket] = None
         self.stop_event = threading.Event()
-        self.tool_call_log: list = []
+        self.tool_call_log = RpcLog()
         self.cell_log_start = 0
         self.tool_call_counter: list[int] = [0]
         # Cells currently attached (bumped under the registry lock on selection, dropped when the
@@ -701,13 +709,14 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
 
 def _stdout_reader(kernel: SessionKernel) -> None:
     """Split the child's stdout into protocol frames and raw passthrough."""
-    from tools.code_execution_tool import MAX_STDOUT_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
     read1 = getattr(stream, "read1", stream.read)
     marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
     def raw(data: bytes) -> None:
-        kernel.raw.append(data, MAX_STDOUT_BYTES)
+        # The spill cap, not the inline one: _truncate_stdout_text then sees the real size, says so
+        # and saves the full text.
+        kernel.raw.append(data, _RUNNER_SPILL_CHARS)
     buf = b""
     while True:
         # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader
@@ -841,7 +850,7 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     from hermes_cli.process_identity import spawn_owned
     try:
         kernel.proc = spawn_owned(
-            [child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], purpose="code-kernel",
+            [*agent_job_prefix(program=child_python), child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], purpose="code-kernel",
             # Strict mode passes an empty cwd: the kernel's staging dir plays the per-call tmpdir's role.
             cwd=child_cwd or kernel.tmpdir, env=child_env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE,
@@ -1151,7 +1160,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     elif status == "error":
         _REGISTRY.discard(key, kernel)
         result.update(exit_code=-1, error="The session kernel died while running the cell"
-                      + (": " + stderr_raw.strip() if stderr_raw.strip() else "."))
+                      + (": " + clean(stderr_raw).strip() if stderr_raw.strip() else "."))
     elif cell_stderr:
         result["output"] = _with_stderr(stdout_text, cell_stderr)
     return result
@@ -1225,6 +1234,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             staging_dir = kernel.tmpdir  # read before the result is assembled: a timeout tears the kernel down
             # Per-cell tool budget: the RPC loop enforces counter < max; reset without restarting.
             kernel.tool_call_counter[0] = 0
+            kernel.tool_call_log.limit_error = None
             kernel.cell_log_start = len(kernel.tool_call_log)
             kernel.raw.drain(), kernel.stderr.drain()  # raw output leaked between cells belongs to no cell
             kernel.cell_authority = authority

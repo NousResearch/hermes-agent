@@ -259,12 +259,19 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
         value = js_str(entry.get(field)).strip()
         if kind == "cloud" and value:
             clean[field] = value
-    clean.update(_cloud_machine_fields(entry))
+    # Light's Portal pick identifies the agent, but isn't a machine-sync link
+    # and must never create a disconnect tombstone. A complete sync link wins.
+    link = _cloud_machine_fields(entry)
+    agent = entry.get("portalAgentId")
+    if link:
+        clean.update(link)
+    elif kind == "cloud" and isinstance(agent, str) and agent.strip():
+        clean["portalAgentId"] = agent.strip()
     return None
 
 
 def _cloud_machine_fields(entry: dict) -> dict:
-    """``cloudMachineFields``: the Desktop's machine-sync link, kept only as a complete pair. Only
+    """The Desktop's machine-sync link, kept only as a complete pair. Only
     stored rows reach this: a client's save never carries these (``gateway_connections.SERVER_FIELDS``)."""
     account = js_str(entry.get("cloudAccountId")).strip()
     machine = js_str(entry.get("cloudMachineId")).strip()
@@ -272,6 +279,15 @@ def _cloud_machine_fields(entry: dict) -> dict:
         return {}
     auto = {"autoDiscovered": True} if entry.get("autoDiscovered") is True else {}
     return {"cloudAccountId": account, "cloudMachineId": machine, **auto}
+
+
+def _cloud_self_fields(entry: dict) -> dict:
+    """Server-owned auto-label provenance stored atomically on the ``local`` row."""
+    account = js_str(entry.get("cloudSelfAccountId")).strip()
+    label = js_str(entry.get("cloudSelfLabel")).strip()
+    if not account or not label:
+        return {}
+    return {"cloudSelfAccountId": account, "cloudSelfLabel": label}
 
 
 def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
@@ -370,7 +386,9 @@ class _Normalizer:
         self.ids.add(cid)
         clean = {"id": cid, "kind": kind, "label": label}
         reason = None
-        if kind in ("remote", "cloud"):
+        if kind == "local":
+            clean.update(_cloud_self_fields(entry))
+        elif kind in ("remote", "cloud"):
             reason = _remote_like_clean(clean, entry, kind)
         elif kind == "ssh":
             reason = _ssh_clean(clean, entry)

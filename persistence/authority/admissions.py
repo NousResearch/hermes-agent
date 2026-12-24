@@ -21,8 +21,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ANY_HEAD",
+    "WAIT_ROUTE_UNREACHABLE",
     "ActiveReplace",
     "AdmissionGate",
+    "AdmissionHold",
     "AdmissionId",
     "AdmissionIntent",
     "AdmissionOutcome",
@@ -30,6 +32,7 @@ __all__ = [
     "AdmissionRepository",
     "AdmissionResult",
     "AdmissionStatus",
+    "AdmissionWait",
     "AnyHead",
     "ApiTargetClaim",
     "CapturedResult",
@@ -39,15 +42,25 @@ __all__ = [
     "QueuedFold",
     "QueuedReplacement",
     "RetryRewriteRefused",
+    "SteerEvidence",
+    "SteerTransfers",
     "TranscriptRewrite",
     "TurnBoundary",
     "UnheldMedia",
+    "merged_wait",
     "raise_gate",
     "steer_replayed",
+    "wait_values",
+    "wait_view",
 ]
 
 #: Opaque identity of one admission row (the SQLite backend mints ``uuid4().hex``).
 AdmissionId = NewType("AdmissionId", str)
+
+
+# False returns an unread correction to the queue. True is a legacy delivery without finer evidence.
+SteerEvidence = Literal["consumed", "needs_confirmation", "unknown"]
+SteerTransfers = Mapping[str, bool | SteerEvidence]
 
 
 class AdmissionIntent(StrEnum):
@@ -132,6 +145,56 @@ class AdmissionResult:
     result: Mapping[str, Any] | None
 
 
+#: The reason every wait record carries: the route's first hop refused or never answered a connection before any
+#: HTTP exchange. A refused route is not proof the host is offline, nor that the step is safe to replay.
+WAIT_ROUTE_UNREACHABLE = "route_unreachable"
+
+
+@dataclass(frozen=True, slots=True)
+class AdmissionWait:
+    """Read-only evidence that a started admission's turn was waiting for its route (``record_wait``).
+
+    ``claim_status`` describes the admission, not current connectivity. A failed cleanup can leave a record
+    after the route recovers. Times are wall-clock seconds: ``first_observed_at`` when the wait was recognised, ``deadline_at``
+    the original bound, neither ever moved later by a repeat record. This grants nothing: no resume, no replay."""
+
+    admission_id: str
+    owner_epoch: int
+    generation: int
+    reason: str
+    first_observed_at: float
+    deadline_at: float
+    claim_status: Literal["started", "unknown"]
+
+
+def wait_values(first_observed_at: Any, deadline_at: Any) -> tuple[float, float]:
+    """``record_wait``'s value checks, shared by every backend: ``invalid_params`` unless valid."""
+    import math
+    times = (first_observed_at, deadline_at)
+    if any(type(v) not in (int, float) or not math.isfinite(v) for v in times) or deadline_at < first_observed_at:
+        raise AuthorityRefusal("invalid_params")
+    return float(first_observed_at), float(deadline_at)
+
+
+def merged_wait(held: Mapping[str, Any] | None, *, epoch: int, generation: int, first: float, deadline: float) -> dict[str, Any]:
+    """The record to store: a held record at this fence keeps its earlier times (a repeat never widens them)."""
+    if held is not None and held.get("epoch") == epoch and held.get("generation") == generation:
+        first, deadline = min(first, held["first_observed_at"]), min(deadline, held["deadline_at"])
+    return {"epoch": epoch, "generation": generation, "reason": WAIT_ROUTE_UNREACHABLE,
+            "first_observed_at": first, "deadline_at": deadline}
+
+
+def wait_view(admission_id: str, held: Mapping[str, Any] | None, status: str, owner_epoch: Any, generation: Any) -> AdmissionWait | None:
+    """The read of a stored record against its row's current claim (``AdmissionRepository.wait``)."""
+    if held is None or owner_epoch != held.get("epoch") or generation != held.get("generation"):
+        return None
+    if status not in ("started", "unknown"):
+        return None
+    return AdmissionWait(admission_id=admission_id, owner_epoch=held["epoch"], generation=held["generation"],
+                         reason=held["reason"], first_observed_at=held["first_observed_at"],
+                         deadline_at=held["deadline_at"], claim_status=status)
+
+
 @dataclass(frozen=True, slots=True)
 class GateRefusal:
     """An owner check the caller decided before the call: the verb that takes it raises its refusal at the point it checks the gate."""
@@ -202,6 +265,14 @@ class QueuedReplacement:
     admission_id: str
 
 
+@dataclass(slots=True)
+class AdmissionHold:
+    """The queue-hold outcome of the ``admit`` write that creates the row, stamped inside that write (an exact replay leaves both False): ``held`` when the session's hold names this request id after it (a held row it replaces, folds or moves from), ``kept`` when an ``unknown`` turn or worker fencing the FIFO kept its ``resumes_hold`` from releasing the hold (whether or not a hold was stored: a Stop whose write failed holds only in its owner's view). The caller reads it only once ``admit`` returned: no second read can interleave a later write."""
+
+    held: bool = False
+    kept: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class QueuedFold:
     """``admit`` folds the still-queued completion ``admission_id`` into this batch: it must be the FIFO tail but for ``skip_ids`` (the finishing process's ticks, withdrawn right after)."""
@@ -230,7 +301,7 @@ class CarrierRewind:
 
 @dataclass(frozen=True, slots=True)
 class ActiveReplace:
-    """The ``/retry`` replacement of the active transcript: the active rows become ``messages``, when the active ids are still ``expected_active_ids``."""
+    """The ``/retry`` replacement of the active transcript: the active rows become ``messages`` and the rows it drops are marked removed, when the active ids are still ``expected_active_ids``."""
 
     session_id: str
     messages: tuple[Mapping[str, Any], ...]
@@ -273,8 +344,10 @@ class AdmissionRepository(Protocol):
 
     # Writes
 
-    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+    def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue', gate: AdmissionGate = None, replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None, hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None, resumes_hold: bool = False, inherits_hold_from: str | None = None, hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
         """Admit one input; the bool is ``created``.
+
+        The session's queue hold (:meth:`hold_queue`) changes only in the write that creates the row: a ``replaces``, ``supersedes`` or ``fold`` of a held request holds this request too, as does ``inherits_hold_from`` (a session whose queue hold names this request id: a route wake moved here), and ``resumes_hold`` (a person's new input) releases the hold unless an ``unknown`` admission is pending on the session or an ``unknown`` worker on its runtime lineage. An exact replay changes neither. ``hold_result`` (:class:`AdmissionHold`) receives that write's hold outcome.
 
         The digest covers the target, the payload without the owner's ``surface_v1.client`` stamp (``vocabulary.retry_input``) and the intent; the stored payload keeps the stamp.
 
@@ -286,7 +359,7 @@ class AdmissionRepository(Protocol):
         """Start a redirect alone before ordinary FIFO input and its ``batch`` siblings.
 
         ``batch`` is the exact ordered ids of the queued admissions right after ``head`` that this execution takes too; a non-empty ``batch`` needs ``head`` to name an admission, distinct ids and no ``head`` among them, else ``invalid_params`` (checked before the epoch).
-        Order: epoch, ``gate`` (its refusal is raised when given; a callable is answered here, on every attempt), session (``not_found``); an ``unknown`` admission or worker on the session is ``unknown_execution``; a started admission or a live worker is ``None``; ``head`` other than :data:`ANY_HEAD` must name the current head (``None``: none queued) else ``False``; the queued rows after it must begin with exactly ``batch`` in order (a cancelled, steered or missing sibling) else ``False``, claiming nothing; an empty queue is ``None``. The claim bumps ``runtime_generation`` once and starts the head and every sibling under ``epoch`` at that generation.
+        Order: epoch, ``gate`` (its refusal is raised when given; a callable is answered here, on every attempt), session (``not_found``); an ``unknown`` admission or worker on the session is ``unknown_execution``; a started admission or a live worker is ``None``; ``head`` other than :data:`ANY_HEAD` must name the current head (``None``: none queued) else ``False``; the queued rows after it must begin with exactly ``batch`` in order (a cancelled, steered or missing sibling) else ``False``, claiming nothing; an empty queue is ``None``; a head or sibling whose request id the session's queue hold names refuses ``queue_held``, claiming nothing. The claim bumps ``runtime_generation`` once and starts the head and every sibling under ``epoch`` at that generation.
         """
         ...
 
@@ -297,7 +370,7 @@ class AdmissionRepository(Protocol):
         """
         ...
 
-    def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: Literal['completed', 'interrupted', 'rejected', 'failed'], result: Mapping[str, Any] | None = None, transfers: Mapping[str, bool] | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
+    def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: Literal['completed', 'interrupted', 'rejected', 'failed'], result: Mapping[str, Any] | None = None, transfers: SteerTransfers | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
         """Settle a started admission.
 
         Order: outcome (``invalid_params``); epoch; the row (``not_found``); its session (``not_found``); the composite fence (started, owned by ``epoch``, at ``generation``, the session at ``generation``; else ``stale_generation``); then: its workers retire, ``boundary`` closes the turn on the current physical transcript, ``result`` is stored compacted and encoded, the row goes terminal, the steering ``transfers`` settle (delivered ones ``steered`` on ``completed`` else ``interrupted``, undelivered ones queued again), the session revision bumps. Every member of the row's execution settles identically in the same write: ``boundary`` closes the turn once, ``result`` is stored for each member (compacted against that member's own text), every member goes terminal with ``outcome``.
@@ -305,7 +378,15 @@ class AdmissionRepository(Protocol):
         ...
 
     def cancel(self, *, epoch: int, admission_id: str) -> AdmissionRecord:
-        """Cancel a queued admission: ``unknown`` refuses ``unknown_execution``; ``started`` or an in-flight steer refuses ``stale_generation``; a queued row goes terminal ``cancelled``; a terminal row is returned unchanged."""
+        """Cancel a queued admission: ``unknown`` refuses ``unknown_execution``; ``started`` or an in-flight steer refuses ``stale_generation``; a queued row goes terminal ``cancelled``; a terminal row is returned unchanged. The session's queue hold is unchanged: the other held rows stay held."""
+        ...
+
+    def hold_queue(self, *, epoch: int, session_id: str, request_ids: Iterable[str]) -> frozenset[str]:
+        """Add ``request_ids`` to the session's durable queue hold (a person's Stop): :meth:`claim` refuses ``queue_held`` for a head or sibling it names, across owner restarts, until :meth:`release_queue_hold` or an ``admit`` with ``resumes_hold``. Order: each id (``invalid_params``), epoch, session (``not_found``). Returns the whole hold."""
+        ...
+
+    def release_queue_hold(self, *, epoch: int, session_id: str) -> bool:
+        """Clear the session's queue hold (a person's Resume); epoch first. True when a hold was cleared."""
         ...
 
     def steer(self, *, epoch: int, admission_id: str, generation: int) -> tuple[AdmissionRecord, bool]:
@@ -316,12 +397,12 @@ class AdmissionRepository(Protocol):
         """Queue a transfer whose text never reached the claim's agent again at its original ``seq``; False when the claim's settlement already decided it."""
         ...
 
-    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: Mapping[str, bool] | None = None) -> Literal['unknown', 'terminal']:
+    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> Literal['unknown', 'terminal']:
         """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row and every other started member of its execution go ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
         ...
 
     def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
-        """Move the old owner's queued ``principal_prefix*`` admissions to ``new_session_id``, keeping ids, request ids and ``seq``, re-keying their digests; nothing moves behind an ``unknown`` row; both revisions bump when any moved. Returns the moved ids in FIFO order."""
+        """Move the old owner's queued ``principal_prefix*`` admissions to ``new_session_id``, keeping ids, request ids and ``seq``, re-keying their digests; a moved row in the old session's queue hold (:meth:`queue_hold`) joins the new session's hold in the same write; nothing moves behind an ``unknown`` row; both revisions bump when any moved. Returns the moved ids in FIFO order."""
         ...
 
     def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str], new_target: str) -> builtins.list[str]:
@@ -332,11 +413,24 @@ class AdmissionRepository(Protocol):
         """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, foreign-epoch in-flight steers settle ``interrupted``, and foreign-epoch started admissions go ``unknown`` (a grouped execution's members all share its epoch, so they go together); returns how many admissions it marked."""
         ...
 
-    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:
+    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
         """The operator's resolution of an ``unknown`` admission.
 
         A row already terminal at ``generation`` (``interrupted``, or with a stored result) replays; a row not ``unknown`` at ``generation`` refuses ``stale_generation``. ``captured`` commits (outcome and stored result) when the row's ``owner_epoch`` is ``epoch``; then the discarded-turn closer runs, with ``notice`` unless ``captured`` committed; the workers retire, the row goes terminal and the revision bumps. Every ``unknown`` member of the row's execution resolves identically in the same write (one closer, ``captured`` stored for each member, each terminal with the same outcome).
+
+        ``owner_settle`` (the owner settling a lost chat turn itself, never an operator's Discard): an already-terminal row refuses ``stale_generation`` instead of replaying, so exactly one caller wins the transition and may announce it.
         """
+        ...
+
+    def record_wait(self, *, epoch: int, admission_id: str, generation: int, first_observed_at: float, deadline_at: float) -> AdmissionWait:
+        """Record that this claim's turn is waiting for its route (evidence only; grants no resume or replay). The record's ``reason`` is :data:`WAIT_ROUTE_UNREACHABLE`.
+
+        Order: values (times finite, ``deadline_at >= first_observed_at``, else ``invalid_params``); epoch; the row (``not_found``); the composite fence of ``settle`` (``stale_generation``). A record already held at this fence keeps its earlier ``first_observed_at`` and earlier ``deadline_at``; a record of another fence is replaced. Answers the stored wait, ``claim_status`` set to ``started``.
+        """
+        ...
+
+    def clear_wait(self, *, epoch: int, admission_id: str, generation: int) -> bool:
+        """Drop this claim's wait before its turn continues or stops: epoch (``stale_epoch``); True when a record at ``(epoch, generation)`` was deleted, False when none was (a record of another fence is left alone). ``claim``, ``return_claim``, ``settle`` and ``resolve_unknown`` drop the row's record in their own writes (a returned claim's generation is reused; a resolved row leaves no stale record)."""
         ...
 
     def compact_api_payloads(self, *, admission_ids: Sequence[str]) -> int:
@@ -373,12 +467,24 @@ class AdmissionRepository(Protocol):
         """The live row, else its terminal tombstone, else ``None``."""
         ...
 
+    def queue_hold(self, *, session_id: str) -> frozenset[str]:
+        """The request ids of the session's queue hold (:meth:`hold_queue`); empty when nothing is held."""
+        ...
+
+    def steer_evidence(self, *, admission_id: str) -> SteerEvidence | None:
+        """The delivery evidence a transfer that reached the claim's agent and then ended ``interrupted`` settled with (``settle``/``mark_unknown`` take it as the truthy ``transfers`` value; a bare ``True`` is ``unknown``): ``consumed`` when a model response came back from a request carrying it, ``needs_confirmation`` when it was sent and none came back. ``None`` for any other admission. It never changes the outcome."""
+        ...
+
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         """The session's newest row by ``seq``, of any status, whose decoded payload holds the top-level key ``payload_marker``; ``None`` when no row does."""
         ...
 
     def settled_result(self, *, admission_id: str, epoch: int | None = None, generation: int | None = None) -> AdmissionResult | None:
         """The row and its stored result. Without ``epoch``: the row (``not_found``), ``None`` unless it is terminal with a stored result. With ``epoch`` and ``generation``: epoch, the row (``not_found``), its owner (``stale_generation``); a row not terminal answers with result ``None``; a terminal row without a stored result refuses ``storage_unavailable``."""
+        ...
+
+    def wait(self, *, admission_id: str) -> AdmissionWait | None:
+        """The recorded wait of a matching ``started`` or ``unknown`` claim, otherwise ``None``. Writes nothing."""
         ...
 
     def retired_replay(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: Literal['queue', 'steer', 'redirect'] = 'queue') -> AdmissionRecord | None:

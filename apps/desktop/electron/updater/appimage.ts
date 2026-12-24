@@ -3,6 +3,12 @@ import path from 'node:path'
 
 import type { AppUpdater, UpdateInfo } from 'electron-updater'
 
+import {
+  formatStateCompatBlockSummary,
+  type StateCompatCheckResult,
+  unverifiedStateCompat
+} from '../state-compat-guard'
+
 import { applyPackagedHandoff } from './packaged-handoff'
 
 import type { UpdaterApplyResultWire, UpdaterStatusWire, UpdaterStrategy } from './index'
@@ -16,6 +22,8 @@ export interface AppImageStrategyDeps {
   /** The feed directory, to name the new AppImage when this one cannot be replaced. */
   feedUrl: string | null
   canReplace?: (appImage: string) => boolean
+  /** Fail-closed D7b saved-state compatibility check on the downloaded AppImage before teardown/swap. */
+  verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   beforeInstall: () => Promise<void>
   onInstallFailure: () => Promise<void>
   emitProgress: (payload: { stage: string; message: string; percent: number | null }) => void
@@ -50,7 +58,7 @@ export class AppImageStrategy implements UpdaterStrategy {
   readonly mechanism = 'electron-updater' as const
   readonly canPrestage = true
   private applying = false
-  private prepared: { version: string } | null = null
+  private prepared: { version: string; files: string[] } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
 
   constructor(private readonly deps: AppImageStrategyDeps) {}
@@ -96,7 +104,9 @@ export class AppImageStrategy implements UpdaterStrategy {
   }
 
   private async prepareRelease(): Promise<
-    { kind: 'ready'; version: string } | { kind: 'up-to-date' } | { kind: 'not-replaceable'; info: UpdateInfo }
+    | { kind: 'ready'; version: string; files: string[] }
+    | { kind: 'up-to-date' }
+    | { kind: 'not-replaceable'; info: UpdateInfo }
   > {
     const { info, status } = await this.checkRelease()
 
@@ -112,11 +122,11 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== info.version) {
       this.prepared = null
-      await this.deps.updater.downloadUpdate()
-      this.prepared = { version: info.version }
+      const files = await this.deps.updater.downloadUpdate()
+      this.prepared = { version: info.version, files }
     }
 
-    return { kind: 'ready', version: info.version }
+    return { kind: 'ready', version: info.version, files: this.prepared.files }
   }
 
   private async checkRelease(): Promise<{ status: UpdaterStatusWire; info: UpdateInfo }> {
@@ -186,6 +196,42 @@ export class AppImageStrategy implements UpdaterStrategy {
             return this.notReplaceable(outcome.info)
           }
 
+          this.deps.emitProgress({
+            stage: 'prepare',
+            message: 'Checking saved-state compatibility.',
+            percent: null
+          })
+
+          let compat: StateCompatCheckResult
+
+          try {
+            compat = this.deps.verifyStateCompat
+              ? await this.deps.verifyStateCompat(outcome.files)
+              : unverifiedStateCompat('saved-state compatibility check is not configured')
+          } catch (error) {
+            compat = unverifiedStateCompat(
+              `saved-state compatibility check failed: ${error instanceof Error ? error.message : String(error)}`
+            )
+          }
+
+          if (!compat.ok) {
+            if (
+              compat.stopClass === 'state_compat_unverified' &&
+              outcome.files.length > 0 &&
+              outcome.files.some(file => !fs.existsSync(file))
+            ) {
+              this.prepared = null
+            }
+
+            return {
+              ok: false,
+              mechanism: this.mechanism,
+              error: compat.stopClass,
+              stopClass: compat.stopClass,
+              message: formatStateCompatBlockSummary(compat)
+            }
+          }
+
           await stop()
           this.deps.emitProgress({
             stage: 'restart',
@@ -215,11 +261,15 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     try {
       this.deps.updater.quitAndInstall()
+    } catch (error) {
+      this.prepared = null
+      throw error
     } finally {
       this.deps.updater.removeListener('error', failed)
     }
 
     if (failure) {
+      this.prepared = null
       throw failure
     }
   }

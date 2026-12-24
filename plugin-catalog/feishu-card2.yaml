@@ -1,32 +1,38 @@
 name: feishu-card2
 repo: https://github.com/HateYouLittle/hermes-feishu-card2
-sha: aa8e8d1a4891920bee0ad7eaa7a905c889f44f82
+sha: 2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4
 title: Feishu Card 2.0
-description: "Feishu/Lark Card JSON 2.0 and CardKit v1 streaming gateway platform adapter (`feishu_card2`) for Hermes Agent, with typewriter streaming, on-demand collapsible thinking and tool timelines, synchronous approval/clarify/model-picker interactive cards, and budget-aware markdown rollover. Disclosure — opens a background lark-oapi WebSocket listener and persistent HTTPS connections to open.feishu.cn or open.larksuite.com (or a configured domain), reads its FEISHU_CARD2_* credentials through Hermes' secret scope, downloads inbound media and uploads reply attachments, and runs in-process as a platform adapter; no telemetry or self-updating code."
+description: "Feishu/Lark Card JSON 2.0 and CardKit v1 streaming gateway platform adapter (`feishu_card2`) for Hermes Agent, with typewriter streaming, Stop button, on-demand collapsible thinking/tool/subagent timelines, responsive approval/clarify/model-picker/slash-confirm/vault-code/update-prompt cards, native Opus voice and MP4 video bubbles, processing reactions, runtime footer stats, and budget-aware markdown rollover. Disclosure — stays connected to Feishu or Lark (or the https address you set) and sends your agent's replies there, including its reasoning, tool activity and commands awaiting approval when those are shown. Only people you allow can talk to it, press its buttons or have attachments downloaded; the \"allow all users\" setting opens it to everyone. When a website asks Hermes for a one-time sign-in code, you can type it into a Feishu card, so the code passes through Feishu. Files the agent attaches to a reply are uploaded."
 maintainer: HateYouLittle
 tier: community
 category: platform
-requires_hermes: ">=0.23.2"
+requires_hermes: ">=1.0.0"
 docs_url: https://github.com/HateYouLittle/hermes-feishu-card2#readme
-version: "0.1.6"
-image: https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aa8e8d1a4891920bee0ad7eaa7a905c889f44f82/docs/media/banner.png
+version: "0.2.0"
+image: https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4/docs/media/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aa8e8d1a4891920bee0ad7eaa7a905c889f44f82/docs/media/01-tool-timeline.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aa8e8d1a4891920bee0ad7eaa7a905c889f44f82/docs/media/02-approval-card.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aa8e8d1a4891920bee0ad7eaa7a905c889f44f82/docs/media/03-approval-flow.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aa8e8d1a4891920bee0ad7eaa7a905c889f44f82/docs/media/04-model-picker.png
-  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/aa8e8d1a4891920bee0ad7eaa7a905c889f44f82/docs/media/05-model-switched.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4/docs/media/01-tool-timeline.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4/docs/media/02-approval-card.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4/docs/media/03-approval-flow.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4/docs/media/04-model-picker.png
+  - https://raw.githubusercontent.com/HateYouLittle/hermes-feishu-card2/2f9d8d97c10a8ce8320cfd91edf739b28fe8e0b4/docs/media/05-model-switched.png
 readme: true
 platforms: []
 capabilities:
   provides_tools: []
   provides_hooks:
     - pre_llm_call
-    - pre_tool_call
+    - on_tool_start
     - post_tool_call
     - on_stream_start
     - on_stream_delta
     - on_stream_end
+    - subagent_start
+    - subagent_stop
+    - post_compaction
+    - pre_approval_request
+    - post_approval_response
+    - agent_loop_stopped
   provides_middleware: []
   requires_env:
     - FEISHU_CARD2_APP_ID

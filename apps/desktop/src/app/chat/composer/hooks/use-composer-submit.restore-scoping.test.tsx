@@ -16,7 +16,9 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
+import { getQueuedPrompts } from '@/store/composer-queue'
 import { requestGatewayForAgent, requestGatewayForProfile } from '@/store/gateway'
+import { reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { $newChatRoute } from '@/store/profile'
 import {
   $activeSessionId,
@@ -31,6 +33,7 @@ import {
   setYoloActive
 } from '@/store/session'
 import { $sessionStates, _resetSessionOwnerHoldsForTests } from '@/store/session-states'
+import { pageStorage } from '@/test/page-storage'
 
 import { composerPlainText } from '../rich-editor'
 import type { ChatBarProps } from '../types'
@@ -600,4 +603,67 @@ it('a new identical message never adopts an unconfirmed send; the restored draft
   await act(async () => handles.submit.submitDraft())
   await waitFor(() => expect(ids()).toHaveLength(4))
   expect(ids()[3]).toBe(ids()[2])
+})
+
+it('keeps one execution per unchanged draft and never revives a verified hold under storage faults', async () => {
+  let state = 1035
+  const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  const executions = new Set<string>()
+  let loseAck = true
+  vi.mocked(requestGatewayForProfile).mockImplementation(async (_profile, method, params) => {
+    if (method !== 'prompt.submit') { throw new Error(`unexpected ${method}`) }
+    const id = String((params as Record<string, unknown>).submission_id)
+    executions.add(id)
+    if (loseAck) { throw new Error('connection closed') }
+    return { admission_id: id, status: 'terminal' }
+  })
+  stashSessionDraft('stored-B', 'continue', [])
+  seed()
+  const storage = window.localStorage
+  const read = storage.getItem.bind(storage)
+  const write = storage.setItem.bind(storage)
+  const enumerate = storage.key.bind(storage)
+  const keyAt = vi.spyOn(pageStorage(), 'key').mockImplementation(index => {
+    if (random() < 0.2) { throw new DOMException('blocked', 'SecurityError') }
+    return enumerate(index)
+  })
+  const denied = new DOMException('blocked', 'SecurityError')
+  const full = new DOMException('full', 'QuotaExceededError')
+  const get = vi.spyOn(pageStorage(), 'getItem').mockImplementation(key => {
+    if (/Submissions|draft-retry|composer-outbox/.test(key) && random() < 0.5) { throw denied }
+    return read(key)
+  })
+  const set = vi.spyOn(pageStorage(), 'setItem').mockImplementation((key, value) => {
+    if (key.includes('draft-retry') || random() < 0.5) { throw full }
+    write(key, value)
+  })
+  try {
+    for (let turn = 0; turn < 8; turn++) {
+      loseAck = turn !== 7
+      await act(async () => handles.submit.submitDraft())
+      await waitFor(() => expect(requestGatewayForProfile).toHaveBeenCalledTimes(turn + 1))
+      expect(executions.size).toBe(1)
+      if (!loseAck) { break }
+      await waitFor(() => expect(editorText()).toBe('continue'))
+      for (let hops = 1 + Math.floor(random() * 3); hops > 0; hops--) {
+        await act(async () => { navigate('A') })
+        await act(async () => { navigate('B') })
+      }
+      const chat = `receipt-${turn}`
+      const held = { admission_id: 'u', user: 'message', status: 'unknown',
+        detached_hold: { first_detected_at: 100, check_deadline_at: 130, remaining_s: 0 } }
+      const fence = (sequence: number) => ({ epoch: 'e', sequence })
+      reconcilePendingSubmissions(chat, [held], fence(3))
+      expect(getQueuedPrompts(chat)).toHaveLength(1)
+      reconcilePendingSubmissions(chat, [{ admission_id: 'u', status: 'started' }], fence(4))
+      for (let replay = 1 + Math.floor(random() * 4); replay > 0; replay--) {
+        reconcilePendingSubmissions(chat, [held], fence(3))
+        expect(getQueuedPrompts(chat)).toEqual([])
+      }
+    }
+  } finally {
+    get.mockRestore()
+    set.mockRestore()
+    keyAt.mockRestore()
+  }
 })

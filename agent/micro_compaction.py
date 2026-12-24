@@ -14,7 +14,10 @@ from typing import Any, Dict, List, Optional
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
-from session_rules.turns import _content_text_for_contains, record_absorbed_message
+from session_rules.turns import (
+    COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY,
+    MODEL_ONLY_DISPLAY_METADATA_KEY, _content_text_for_contains, record_absorbed_message,
+)
 from agent.message_metadata import data_use_requirement, stamp_data_use, typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
@@ -33,12 +36,12 @@ def _cc():
 
 
 def _is_summary_marker(entry: Any) -> bool:
-    return isinstance(entry, dict) and bool(entry.get(_cc().COMPRESSED_SUMMARY_METADATA_KEY))
+    return isinstance(entry, dict) and bool(entry.get(COMPRESSED_SUMMARY_METADATA_KEY))
 
 
 def _is_micro_marker(entry: Any) -> bool:
     """True for a summary marker provably absorbed into the rolling summary (micro, not batch)."""
-    return _is_summary_marker(entry) and bool(entry.get(_cc().MICRO_COMPACT_MARKER_KEY))
+    return _is_summary_marker(entry) and bool(entry.get(MICRO_COMPACT_MARKER_KEY))
 
 
 class MicroCompactionMixin:
@@ -62,7 +65,7 @@ class MicroCompactionMixin:
                 self._micro_compact_rolling_summary = recovered
                 # Rehydration proves containment: this marker (batch or micro) becomes
                 # supersede/defrag-eligible; unabsorbed markers never get the key.
-                messages[last][_cc().MICRO_COMPACT_MARKER_KEY] = True
+                messages[last][MICRO_COMPACT_MARKER_KEY] = True
                 logger.info("Micro-compaction: recovered rolling summary from transcript (%d chars)", len(recovered))
         self._micro_compact_cursor = cursor
         return cursor
@@ -511,18 +514,17 @@ class MicroCompactionMixin:
     ) -> list[dict[str, Any]]:
         """Replace *messages[splice_start:splice_end]* with an assistant-role summary marker.
         Merges user turns left adjacent by a superseded marker so the result is alternation-valid."""
-        cc = _cc()
         summary_text = self._micro_compact_rolling_summary
         if not summary_text.strip():
             return messages
 
         summary_msg = {
             "role": "assistant", "content": self._render_micro_marker_content(summary_text),
-            cc.COMPRESSED_SUMMARY_METADATA_KEY: True,
+            COMPRESSED_SUMMARY_METADATA_KEY: True,
             # Micro marker: eligible for supersede/defrag; batch markers never carry this key.
-            cc.MICRO_COMPACT_MARKER_KEY: True,
+            MICRO_COMPACT_MARKER_KEY: True,
             # Micro markers absorb only assistant/tool content; user turns stay in the transcript.
-            cc.COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: False,
+            COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: False,
         }
         # The marker carries the requirement of the rows it absorbs, earlier markers included.
         stamp_data_use(summary_msg, sorted(data_use_requirement(
@@ -550,6 +552,7 @@ class MicroCompactionMixin:
         ``repair_message_sequence`` pass 2, done here so the marker and cursor are never collateral
         damage of the downstream repair. Lists untouched."""
         from session_rules.turns import drop_stale_api_content
+        from session_rules.user_provenance import can_fold_user_sources
 
         def _plain_user(m: Any) -> bool:
             return (
@@ -560,13 +563,13 @@ class MicroCompactionMixin:
         merged: list[dict[str, Any]] = []
         for msg in result:
             prev = merged[-1] if merged else None
-            if prev is not None and _plain_user(msg) and _plain_user(prev):
+            if prev is not None and _plain_user(msg) and _plain_user(prev) and can_fold_user_sources(prev, msg):
                 prev["content"] = "\n\n".join(c for c in (prev["content"], msg["content"]) if c)
                 drop_stale_api_content(prev)  # merged content invalidates the api_content sidecar
                 # The originals stay in display history as compacted rows; showing the join too
                 # would paint every merged input twice on resume.
                 prev["display_metadata"] = {**(prev.get("display_metadata") or {}),
-                                            _cc().MODEL_ONLY_DISPLAY_METADATA_KEY: True}
+                                            MODEL_ONLY_DISPLAY_METADATA_KEY: True}
                 # The merge rewrites a live dict that may carry _db_persisted: pop the stamp
                 # and flag the finalizer to invalidate the bounded flush-scan cursor, or the
                 # merged text is identity-skipped and never reaches state.db. Same contract

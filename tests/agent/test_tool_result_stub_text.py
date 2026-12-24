@@ -9,6 +9,58 @@ def _summary(name, args, body):
     return _summarize_tool_result(name, json.dumps(args), body)
 
 
+def test_search_page_preserves_lower_bound():
+    args = {"pattern": "needle", "path": "src"}
+    result = {"total_count": 2, "matches": [{"content": "needle"}]}
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> 2 matches")
+    result.update(truncated=True, total_count_is_lower_bound=True)
+    assert _summary("search_files", args, json.dumps(result)).endswith(" -> at least 2 matches (truncated)")
+
+
+def test_search_count_survives_hints_and_spillover():
+    from tools.builtin.files.models import SearchMatch, SearchResult
+    from tools.results import _build_persisted_message, _pageable_text, generate_preview
+
+    hint = '\n\n[Subdirectory context discovered: src/AGENTS.md]\n{"total_count": 99}'
+    assert _summary("search_files", {}, '{"total_count": 1}' + hint).endswith(" -> 1 matches")
+    result = SearchResult(matches=[SearchMatch("src/file", i, "needle" * 10) for i in range(1, 2001)],
+                          total_count=2001, truncated=True)
+    body = _pageable_text(json.dumps(result.to_dict(densify=True))).content
+    preview, more = generate_preview(body)
+    assert more
+    stored = _build_persisted_message(preview, more, len(body), "results.txt")
+    for content in (stored + hint, preview):
+        assert _summary("search_files", {}, content).endswith(" -> at least 2001 matches (truncated)")
+    assert _summary("search_files", {}, "unknown" + hint).endswith(" -> ? matches")
+
+
+def test_search_collection_spills_keep_exact_and_bounded_counts():
+    from agent.context_compressor_prune import unread_excerpt_stub
+    from tools.builtin.files.models import SearchResult
+    from tools.results import maybe_persist_tool_result
+
+    paths = [f"src/{'x' * 180}{i}" for i in range(600)]
+    for result, expected in (
+        (SearchResult(files=paths, total_count=600), " -> 600 matches"),
+        (SearchResult(counts=dict.fromkeys(paths, 1), total_count=601, truncated=True),
+         " -> at least 601 matches (truncated)"),
+    ):
+        body = maybe_persist_tool_result(json.dumps(result.to_dict()), "search_files", "search-page")
+        assert body.startswith("<persisted-output>")
+        summary = _summary("search_files", {}, body)
+        assert summary.endswith(expected)
+        assert unread_excerpt_stub("search_files", "{}", body).startswith(summary)
+
+
+def test_non_search_large_text_with_total_count_still_unwraps():
+    from tools.results import _pageable_text
+
+    output = "\n".join(f"line {i}" for i in range(2000))
+    page = _pageable_text(json.dumps({"total_count": 3, "matches": ["a"], "output": output}))
+    assert page.content.count("\n") >= 2000 and not page.preview_lead
+    assert "line 1999" in page.content and '"text_field": "output"' in page.content
+
+
 def test_failing_terminal_uses_decoded_lines_and_last_nonempty_line():
     last = "FAILED tests/test_example.py::test_x - AssertionError"
     output = "\n".join([f"progress {i}" for i in range(37)] + [last]) + "\n"

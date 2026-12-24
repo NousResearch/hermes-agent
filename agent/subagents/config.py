@@ -6,7 +6,7 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional
-from utils import base_url_hostname, is_truthy_value
+from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.fallback_config import scoped_fallback_chain
 
@@ -48,6 +48,10 @@ def _subagent_auto_approve(command: str, description: str, **kwargs) -> str:
     logger.warning("Subagent auto-approved dangerous command: %s (%s)", command, description)
     return "once"
 
+# No person answers this callback, so approval/gate.py refuses it for a ``require_human`` prompt (an explicit
+# ``approvals.tools: ask`` rule) instead of letting it stand in for the human.
+_subagent_auto_approve._is_auto_approve = True  # ty: ignore[missing-attribute] -- marker read via getattr in approval/gate.py
+
 def _get_subagent_approval_callback():
     """Callback for subagent worker threads per delegation.subagent_auto_approve (default False)."""
     if is_truthy_value(_load_config().get("subagent_auto_approve", False)):
@@ -87,8 +91,8 @@ def _get_oneshot_max_children() -> int:
 
 
 def _get_prefix_stagger_seconds() -> float:
-    """delegation.prefix_stagger_seconds: longest a batch sibling waits for the first child's response to start so
-    its request reads the shared prompt cache (0 = off, the default). See agent/subagents/prefix_gate.py."""
+    """delegation.prefix_stagger_seconds: longest a batch sibling waits for its cache group's first child's
+    response to start so its request reads the shared prompt cache (0 = off, the default). See agent/subagents/prefix_gate.py."""
     return _knob(
         "prefix_stagger_seconds", lambda v: min(60.0, max(0.0, float(v))), 0.0,
         "delegation.prefix_stagger_seconds=%r is not a number; the prompt-cache warm-up wait is off",
@@ -239,13 +243,21 @@ def _inherit_parent_capabilities(parent_agent, override_provider, override_base_
         return None
     return {key: value for key, value in parent_caps.items() if isinstance(key, str) and isinstance(value, bool)}
 
-def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surface_api_key: Any) -> tuple:
+def _inherit_parent_endpoint(parent_agent, surface_base_url: Optional[str], surface_api_key: Any, *,
+                             for_pin: bool = False) -> tuple:
     """``(base_url, api_key)`` the parent is actually calling, taken from ONE source. ``parent_agent.base_url`` /
     ``api_key`` can lag the live client (old OpenRouter URL vs local Ollama; a fallback runtime the surface attributes
     have not caught up with), and pairing the live endpoint with the surface key hands the child a (base_url, key)
     pair that was never valid anywhere — an instant, non-retryable 401 (#90009). The live client's key travels with
-    its URL; the surface attributes are used only when there is no live OpenAI-wire client (native Anthropic/Bedrock
-    runtimes keep ``client=None``)."""
+    its URL. Compare pins against the native SDK URL, but preserve the implicit URL on pure inheritance:
+    previously saved children identify the SDK default by None, not a URL digest."""
+    if (for_pin and getattr(parent_agent, "provider", None) == "anthropic"
+            and getattr(parent_agent, "api_mode", None) == "anthropic_messages"):
+        native = getattr(parent_agent, "_anthropic_client", None)
+        url = _normalized_runtime_url(getattr(native, "base_url", None))
+        key = getattr(parent_agent, "_anthropic_api_key", None)
+        if url.startswith(("http://", "https://")) and key:
+            return url, key
     client_kwargs = getattr(parent_agent, "_client_kwargs", None)
     client = getattr(parent_agent, "client", None)
     live_candidates = (
@@ -388,8 +400,10 @@ def _credential_bundle(model, provider, base_url, api_key, api_mode, request_ove
         "request_overrides": request_overrides, **extra,
     }
 
-def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
-    """``delegation.base_url`` branch: provider/api_mode from URL heuristics."""
+def _direct_endpoint_credentials(v: dict, explicit_request_overrides, parent_base_url: str = "",
+                                 parent_model: Optional[str] = None) -> dict:
+    """``delegation.base_url`` branch: provider/api_mode from URL heuristics. Without ``api_key`` the parent's key is
+    inherited only on the parent's own origin; any other origin resolves its own key."""
     # Shared URL-based api_mode detector so Anthropic-compatible direct endpoints (/anthropic suffix: Azure AI
     # Foundry, MiniMax, Zhipu, LiteLLM) get the Messages transport instead of 404ing on chat_completions.
     # Without this, subagents would default to chat_completions and hit 404s on endpoints that only speak
@@ -422,9 +436,21 @@ def _direct_endpoint_credentials(v: dict, explicit_request_overrides) -> dict:
                 "delegation.base_url: runtime resolution for provider '%s' failed; proceeding without request_overrides: %s",
                 v["provider"], exc,
             )
-    # api_key None → inherited from parent in _build_child_agent
+    # api_key None → inherited from parent in _resolve_child_runtime, which allows it only on the parent's origin.
+    api_key = v["api_key"]
+    if not api_key and not same_base_url_origin(parent_base_url, v["base_url"]):
+        # The parent's key was issued for the parent's endpoint: another origin gets the key the main agent would
+        # use there (custom_providers entry, host-gated env key, the built-in provider's own credential).
+        from hermes_cli.runtime_provider import resolve_runtime_provider  # health: allow PLC0415 -- model_tools imports this module; a top-level import adds ~150 ms
+        try:
+            runtime = resolve_runtime_provider(requested=provider, explicit_base_url=v["base_url"],
+                                               target_model=v["model"] or parent_model)
+            api_key = runtime.get("api_key") or ""
+        except Exception as exc:
+            raise ValueError(f"Cannot resolve a key for delegation.base_url ({v['base_url']}): {exc}. "
+                             f"Set delegation.api_key for this endpoint.") from exc
     return _credential_bundle(
-        v["model"], provider, v["base_url"], v["api_key"], api_mode,
+        v["model"], provider, v["base_url"], api_key, api_mode,
         _merge_request_overrides(request_overrides, explicit_request_overrides),
     )
 
@@ -433,9 +459,14 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
     to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it."""
     configured_provider = v["provider"]
     try:
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        endpoint = {"explicit_base_url": explicit_base_url} if explicit_base_url else {}
-        runtime = resolve_runtime_provider(requested=configured_provider, target_model=v["model"], **endpoint)
+        from hermes_cli.runtime_provider import resolve_runtime_with_fallback  # health: allow PLC0415 -- keep model_tools startup lazy (~150 ms)
+        runtime, backup = resolve_runtime_with_fallback(
+            {"fallback_providers": v.get("fallback_providers")}, requested=configured_provider,
+            target_model=v["model"], explicit_base_url=explicit_base_url)
+        if backup:
+            configured_provider = backup["provider"]
+            v = backup
+            explicit_request_overrides = None  # the primary route's options do not belong to the backup
     except Exception as exc:
         raise ValueError(
             f"Cannot resolve delegation provider '{configured_provider}': {exc}. "
@@ -469,13 +500,30 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
             f"Refusing to build a subagent with an incomplete credential bundle — check the provider's "
             f"configuration / auth, or set delegation.base_url for a direct endpoint."
         )
-    return _credential_bundle(
+    named = _credential_bundle(
         v["model"] or runtime.get("model") or None,
         configured_provider if runtime.get("provider") == _RUNTIME_PROVIDER_CUSTOM else runtime.get("provider"),
         runtime.get("base_url"), api_key, runtime.get("api_mode"),
         _merge_request_overrides(runtime.get("request_overrides"), explicit_request_overrides) or {},
         command=pinned_command, args=list(runtime.get("args") or []),
     )
+
+    if explicit_base_url and not backup:
+        _apply_primary_endpoint(named, v)
+    return named
+
+
+def _apply_primary_endpoint(named: dict, values: dict) -> None:
+    """Check the primary's URL and apply its wire override only if it actually won."""
+    if not _resolver_kept_endpoint(named, values["base_url"]):
+        raise ValueError(
+            f"Delegation provider '{values['provider']}' does not accept delegation.base_url "
+            f"({values['base_url']}); it resolved to {named['base_url']}. Remove delegation.base_url, "
+            f"or set delegation.api_key for a direct endpoint."
+        )
+    if values.get("api_mode"):
+        named["api_mode"] = values["api_mode"]
+
 
 def _resolver_kept_endpoint(named: dict, configured_url: str) -> bool:
     """Whether the runtime resolver used ``configured_url``, allowing for its own path normalisation (OpenCode
@@ -497,23 +545,17 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
     values = {k: str(cfg.get(k) or "").strip() or None for k in ("model", "provider", "base_url", "api_key")}
     values["api_mode"] = str(cfg.get("api_mode") or "").strip().lower() or None
     explicit_request_overrides = cfg.get("request_overrides") if isinstance(cfg.get("request_overrides"), dict) else None
+    values["fallback_providers"] = cfg.get("fallback_providers")
     is_native_sdk_provider = (values["provider"] or "").strip().lower() in _NATIVE_SDK_PROVIDERS
 
     if values["base_url"] and not is_native_sdk_provider:
         if (values["provider"] or "").lower() not in ("", "custom", "auto") and not values["api_key"]:
             # The parent's key belongs to the parent's provider: a named provider resolves its own key for this URL.
-            named = _runtime_provider_credentials(values, explicit_request_overrides, values["base_url"])
-            if not _resolver_kept_endpoint(named, values["base_url"]):
-                # The resolver ignored the override (provider without a base_url knob): don't silently reroute.
-                raise ValueError(
-                    f"Delegation provider '{values['provider']}' does not accept delegation.base_url "
-                    f"({values['base_url']}); it resolved to {named['base_url']}. Remove delegation.base_url, "
-                    f"or set delegation.api_key for a direct endpoint."
-                )
-            if values["api_mode"]:
-                named["api_mode"] = values["api_mode"]
-            return named
-        return _direct_endpoint_credentials(values, explicit_request_overrides)
+            return _runtime_provider_credentials(values, explicit_request_overrides, values["base_url"])
+        parent_base_url = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None),
+                                                   None, for_pin=True)[0]
+        return _direct_endpoint_credentials(values, explicit_request_overrides, parent_base_url or "",
+                                            getattr(parent_agent, "model", None))
     if not values["provider"]:
         # Pure inherit; explicit request_overrides still merge OVER the parent's.
         return _credential_bundle(
@@ -586,6 +628,15 @@ def _child_reasoning(parent_agent, delegation_cfg: dict, route_effort: Any) -> A
     return child_reasoning
 
 
+def _complete_url_override(parent, model, provider, url, key, mode):
+    """A bare URL must not trigger a second lookup on the parent's provider during client init."""
+    if url and not provider and not key:
+        route = _resolve_delegation_credentials({"base_url": url, "model": model, "api_mode": mode}, parent)
+        if route["api_key"] is not None:  # None means same-origin inheritance
+            return route["provider"], route["api_key"], route["api_mode"]
+    return provider, key, mode
+
+
 def _resolve_child_runtime(
     parent_agent, delegation_cfg: dict, parent_api_key: Any, *, model: Optional[str], override_provider: Optional[str],
     override_base_url: Optional[str], override_api_key: Optional[str], override_api_mode: Optional[str],
@@ -598,6 +649,8 @@ def _resolve_child_runtime(
     ``override_provider`` clears the parent's ACP transport, fallback chain and OpenRouter routing filters so the
     pinned provider is actually honoured."""
     effective_model = model or parent_agent.model
+    override_provider, override_api_key, override_api_mode = _complete_url_override(
+        parent_agent, effective_model, override_provider, override_base_url, override_api_key, override_api_mode)
     # provider/base_url are one bundle: all from the override, or all from the parent. Per-field fallback built
     # children like an override provider pointed at the PARENT's endpoint (e.g. one provider's credentials on the
     # parent's Codex URL), which 404s on every request and can't be rescued by the fallback chain, whose dedup
@@ -659,6 +712,14 @@ def _resolve_child_runtime(
     # Reasoning: the task route's effort (delegation provider) > delegation.reasoning_effort > parent.
     child_reasoning = _child_reasoning(parent_agent, delegation_cfg, override_reasoning_effort)
 
+    # A pinned route carries its own key; the parent's key may follow only to the origin it is used on.
+    if override_provider or override_base_url:
+        # getattr like the other pin-path reads: a parent without base_url compares from its live client (or no
+        # origin, so its key stays home) instead of crashing the pinned child build.
+        parent_url, parent_api_key = _inherit_parent_endpoint(parent_agent, getattr(parent_agent, "base_url", None),
+                                                             parent_api_key, for_pin=True)
+        if not same_base_url_origin(parent_url or "", effective_base_url or ""):
+            parent_api_key = None
     kwargs: dict[str, Any] = {
         "base_url": effective_base_url, "api_key": override_api_key or parent_api_key, "model": effective_model,
         "provider": effective_provider, "requested_provider": effective_requested_provider,

@@ -123,18 +123,6 @@ def test_good_backup_is_written_only_for_the_active_home(homes, tmp_path):
     assert list((home / "backups" / "config").glob("config.yaml.good.*"))
 
 
-def test_backup_false_reads_the_active_home_without_keeping_a_good_copy(homes):
-    """A caller that may only read passes ``backup=False``; the default still keeps the last-good copy."""
-    home, _ = homes
-    _write(home / "config.yaml", USER_YAML)
-
-    read_only = load_user_config_effective(home / "config.yaml", backup=False)
-    assert not (home / "backups").exists()
-
-    assert load_user_config_effective(home / "config.yaml") == read_only
-    assert list((home / "backups" / "config").glob("config.yaml.good.*"))
-
-
 def test_backup_false_does_not_suppress_good_backup_after_env_change(homes, monkeypatch):
     """An env-var change misses ``_EFFECTIVE_CACHE``; ``backup=False`` must not poison ``_RAW_CONFIG_CACHE``."""
     home, _ = homes

@@ -2,6 +2,8 @@
 import re
 from contextvars import ContextVar
 
+from persistence.authority.admissions import SteerTransfers
+
 execution_result: ContextVar[dict | None] = ContextVar("execution_result", default=None)
 
 
@@ -82,7 +84,7 @@ def prepare_result(row, response, outcome, result=None):
     return outcome, _redacted(compact_result(result, user_message=row['payload'].get('text')))
 
 
-def finish_result(store, *, epoch, row, response, outcome, result=None, prepared=None, transfers=None):
+def finish_result(store, *, epoch, row, response, outcome, result=None, prepared=None, transfers: SteerTransfers | None = None):
     """Delivery failure cannot rewrite an already committed execution outcome.
 
     `store` is the profile's storage interface handle.

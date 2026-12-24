@@ -5,7 +5,7 @@
 every member of the gateway. A driver that calls `submit` without it raises
 `TypeError`, marks the attempt ambiguous and leaves the task `running`. The
 shared `FakeSessionRPC` defaults `member_id` to `""`, which is how a submit
-that never names the member stayed green here.
+that never names the member stayed green here, so the driver is exercised through the real RPC.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from gateway import hosted_room_driver as state
 from gateway import hosted_rooms
 from tests.tui_gateway.test_hosted_room_driver_runtime import (
     BINDING,
-    FakeSessionRPC,
     PROFILE,
     ROOM_ID,
     _identity,
@@ -50,62 +49,6 @@ def db(tmp_path: Path, store) -> Path:
         now=time.time(),
     )
     return path
-
-
-class MemberIdRequiringRPC(FakeSessionRPC):
-    """`FakeSessionRPC` behind the real in-process RPC's required keyword."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.member_ids: list[str] = []
-
-    def submit(  # type: ignore[override]  # the real RPC has no default for member_id
-        self,
-        *,
-        profile: str,
-        session_id: str,
-        prompt: str,
-        source: str,
-        task,
-        execution_generation: int,
-        on_terminal,
-        member_id: str,
-        attachments=None,
-    ):
-        self.member_ids.append(member_id)
-        return super().submit(
-            profile=profile,
-            session_id=session_id,
-            prompt=prompt,
-            source=source,
-            task=task,
-            execution_generation=execution_generation,
-            on_terminal=on_terminal,
-        )
-
-
-def test_submit_carries_the_target_member_id_the_transport_requires(db: Path, store):
-    identity = _identity()
-    state.admit_task(
-        store,
-        identity, placement="profile",
-        payload={
-            "target_profile": PROFILE,
-            "target_member_id": "member-ops",
-            "prompt": "Inspect the release candidate.",
-            "source_event_seq": 1,
-        },
-        clock=time.time,
-    )
-    rpc = MemberIdRequiringRPC()
-    runtime = _runtime(store, rpc)
-
-    runtime.start()
-    _wait_for(lambda: state.get_task(store, identity, placement="profile")["status"] == "settled")
-    assert runtime.stop(timeout=5.0)
-
-    assert rpc.member_ids == ["member-ops"]
-    assert state.get_task(store, identity, placement="profile")["result"]["text"] == "Finished once."
 
 
 def test_driver_submit_settles_through_the_real_in_process_rpc(db: Path, store):

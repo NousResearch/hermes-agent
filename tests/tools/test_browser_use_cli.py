@@ -1342,3 +1342,24 @@ class TestBrowserExecApprovalGate:
             assert "the workspace .env the harness read is not the one that was approved" in proc.stdout, proc.stdout
         else:
             assert "/approved/json/version" in requests, proc.stdout + proc.stderr
+
+
+class TestHelpersDigest:
+    """#145386: the digest is the only place the model learns the tab helpers;
+    it must not send the model to new_tab() for the first navigation and must
+    name close_tab(), or every persisted session leaks tabs."""
+
+    def test_digest_leads_with_goto_url_and_documents_close_tab(self):
+        digest = bu_cli._HELPERS_DIGEST
+        assert "close_tab()" in digest
+        assert "list_tabs()" in digest
+        assert "use for the FIRST navigation" not in digest
+        assert digest.index("goto_url(url)") < digest.index("new_tab(url)")
+
+    def test_digest_reaches_the_served_schema_description(self):
+        assert "close_tab()" in bu_cli.BROWSER_EXEC_SCHEMA["description"]
+
+    def test_lightpanda_header_keeps_its_own_navigation_wording(self):
+        # Lightpanda holds one page per session; its header deliberately keeps
+        # "new_tab(url) exactly once, then goto_url" (#145386 is digest-only).
+        assert "new_tab(url) exactly once" in bu_cli._HEADER_LIGHTPANDA

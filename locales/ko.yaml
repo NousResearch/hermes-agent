@@ -3707,7 +3707,7 @@ tips:
   t015: "/yolo는 세션이 끝날 때까지 위험한 명령에 대한 승인 요청을 모두 건너뛰어요."
   t016: "/model로 세션 중에 모델을 바꿀 수 있어요 — /model sonnet이나 /model gpt-5를 시도해 보세요."
   t017: "/model --global은 기본 모델을 영구적으로 변경해요."
-  t018: "/personality pirate는 재미있는 성격을 설정해요 — kawaii부터 shakespeare까지 14가지 내장 옵션이 있어요."
+  t018: "/personality pirate는 재미있는 성격을 설정해요 — kawaii부터 shakespeare까지 15가지 내장 옵션이 있어요."
   t019: "/skin은 CLI 테마를 바꿔요 — ares, mono, slate, poseidon, charizard를 시도해 보세요."
   t020: "/statusbar는 모델, 토큰, 컨텍스트 사용률 %, 비용, 경과 시간을 보여주는 고정 표시줄을 전환해요."
   t021: "/tools disable browser는 현재 세션에서 브라우저 도구를 일시적으로 제거해요."

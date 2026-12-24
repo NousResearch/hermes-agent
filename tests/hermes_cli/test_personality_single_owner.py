@@ -62,6 +62,18 @@ def test_resolve_personality_neutral_and_case_insensitive():
     assert prompt == KAWAII
 
 
+def test_every_builtin_personality_resolves():
+    for name, prompt in BUILTIN_PERSONALITIES.items():
+        assert resolve_personality(name, {}) == (name, prompt)
+        assert prompt.strip()
+
+
+def test_femboy_personality_is_available_case_insensitively():
+    name, prompt = resolve_personality("  FEMBOY ", {})
+    assert name == "femboy"
+    assert prompt == BUILTIN_PERSONALITIES["femboy"]
+
+
 def test_resolve_personality_unknown_raises():
     with pytest.raises(ValueError):
         resolve_personality("doesnotexist", {})

@@ -3707,7 +3707,7 @@ tips:
   t015: "Léimeann /yolo thar gach leid ceadaithe d'orduithe contúirteacha don chuid eile den seisiún."
   t016: "Ligeann /model duit samhlacha a athrú i lár seisiúin — bain triail as /model sonnet nó /model gpt-5."
   t017: "Athraíonn /model --global do shamhail réamhshocraithe go buan."
-  t018: "Socraíonn /personality pirate pearsantacht spraíúil — 14 rogha ionsuite ó kawaii go shakespeare."
+  t018: "Socraíonn /personality pirate pearsantacht spraíúil — 15 rogha ionsuite ó kawaii go shakespeare."
   t019: "Athraíonn /skin téama an CLI — bain triail as ares, mono, slate, poseidon, nó charizard."
   t020: "Scoránaíonn /statusbar barra buan a thaispeánann an tsamhail, comharthaí, % líonta an chomhthéacs, costas, agus fad."
   t021: "Baineann /tools disable browser uirlisí brabhsálaí go sealadach don seisiún reatha."

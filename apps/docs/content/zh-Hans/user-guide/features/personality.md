@@ -190,6 +190,7 @@ Hermes 内置了多种个性，可通过 `/personality` 切换。
 | **uwu** | 极致可爱的 uwu 语气 |
 | **philosopher** | 对每个问题深度沉思 |
 | **hype** | 最大能量与热情！！！ |
+| **femboy** | 甜美俏皮的 femboy，软萌颜文字与亲昵语气 ♡ |
 
 ## 使用命令切换个性
 

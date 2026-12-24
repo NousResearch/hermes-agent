@@ -3707,7 +3707,7 @@ tips:
   t015: "/yolo oturumun geri kalanında tüm tehlikeli komut onay istemlerini atlar."
   t016: "/model oturum ortasında model değiştirmenizi sağlar — /model sonnet veya /model gpt-5 deneyin."
   t017: "/model --global varsayılan modelinizi kalıcı olarak değiştirir."
-  t018: "/personality pirate eğlenceli bir kişilik ayarlar — kawaii'den shakespeare'e 14 yerleşik seçenek."
+  t018: "/personality pirate eğlenceli bir kişilik ayarlar — kawaii'den shakespeare'e 15 yerleşik seçenek."
   t019: "/skin CLI temasını değiştirir — ares, mono, slate, poseidon veya charizard deneyin."
   t020: "/statusbar model, token, bağlam doluluk yüzdesi, maliyet ve süreyi gösteren kalıcı bir çubuğu açar/kapatır."
   t021: "/tools disable browser tarayıcı araçlarını mevcut oturum için geçici olarak kaldırır."

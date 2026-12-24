@@ -15,7 +15,8 @@ export const BUILTIN_PERSONALITIES = [
   'noir',
   'uwu',
   'philosopher',
-  'hype'
+  'hype',
+  'femboy'
 ]
 
 // Spellings the runtime treats as "no personality" — mirrors

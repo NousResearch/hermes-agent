@@ -101,6 +101,13 @@ export const introDe: Translations['intro'] = {
       'Beschreib die Aufgabe. Ich fege durch die Dateien, zerlege fehlschlagende Tests und hinterlasse einen Commit, der KNALLT. Los, los, los.',
       'Winziger Tippfehler oder riesiges Refactoring – egal. Heute liefere ich sauberen Code. Nenn die Aufgabe und dann wird GEARBEITET.'
     ],
+    femboy: [
+      'füg eine datei ein oder sag mir deine aufgabe, babe. ich lese den code, führe deine tests aus und hinterlasse alles ordentlich für dich~',
+      'beschreib, was du brauchst, sweetie. ich patche, teste und committe es mit einem lächeln – und lobe dich vielleicht auch ein bisschen ♡',
+      'gib mir ein ziel und ich folge ihm durch die codebasis. lesen, bearbeiten, testen – alles ordentlich und sanft, nur für dich~',
+      'füg einen bug oder einen plan ein und ich kümmere mich darum. ich debugge sorgfältig, schreibe einen sauberen fix und prüfe ihn zweimal, damit du es nicht musst~',
+      'sag mir die aufgabe und ich lese deine dateien, führe deine befehle aus und gebe dir einen ordentlichen diff mit einem lächeln. du schaffst das, babe~'
+    ],
     none: [
       'Stellen Sie eine Frage, fügen Sie einen Fehler ein oder zeigen Sie mir ein Repo. Ich kann Code lesen, Tools ausführen und Ihnen beim Ausliefern helfen.',
       'Beschreiben Sie die Aufgabe in eigenen Worten. Ich wähle die passenden Tools, erkläre meinen Plan und frage vor riskanten Schritten nach.',

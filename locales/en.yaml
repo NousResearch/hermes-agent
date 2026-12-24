@@ -3818,7 +3818,7 @@ tips:
   t015: "/yolo skips all dangerous command approval prompts for the rest of the session."
   t016: "/model lets you switch models mid-session — try /model sonnet or /model gpt-5."
   t017: "/model --global changes your default model permanently."
-  t018: "/personality pirate sets a fun personality — 14 built-in options from kawaii to shakespeare."
+  t018: "/personality pirate sets a fun personality — 15 built-in options from kawaii to shakespeare."
   t019: "/skin changes the CLI theme — try ares, mono, slate, poseidon, or charizard."
   t020: "/statusbar toggles a persistent bar showing model, tokens, context fill %, cost, and duration."
   t021: "/tools disable browser temporarily removes browser tools for the current session."

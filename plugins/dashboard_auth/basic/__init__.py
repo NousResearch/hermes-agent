@@ -405,4 +405,11 @@ def register(ctx) -> None:
     LAST_SKIP_REASON = ""
     kwargs, LAST_SKIP_REASON = register_provider(ctx, logger, _TAG, BasicAuthProvider, _settings)
     if kwargs is not None:
-        logger.info("dashboard-auth-basic: registered password provider (username=%s)", kwargs["username"])
+        # Never interpolate the username into the log: deployments may provision it from the
+        # same credential file as the password, and secret sweeps register every line of those
+        # credential files as match needles — a logged "username=<value>" line then contaminates
+        # the app log with a credential-sourced string on every registration burst. Log only a
+        # stable low-entropy fingerprint.
+        logger.info(
+            "dashboard-auth-basic: registered password provider (username-sha12=%s)",
+            hashlib.sha256(kwargs["username"].encode("utf-8")).hexdigest()[:12])

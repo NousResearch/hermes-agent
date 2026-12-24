@@ -9,6 +9,8 @@ import path as a package) and exercises the provider behaviour + the
 from __future__ import annotations
 
 import base64
+import hashlib
+import logging
 import secrets
 import sys
 from types import SimpleNamespace
@@ -162,6 +164,27 @@ class TestRegister:
         basic.register(ctx)
         ctx.register_dashboard_auth_provider.assert_not_called()
         assert "username" in basic.LAST_SKIP_REASON
+
+    def test_registration_log_never_contains_raw_username(self, basic, monkeypatch, caplog):
+        # Regression for #169557: deployments may provision the username from the
+        # same credential file as the password, so echoing it into the log on every
+        # registration burst reproduces a line of the credential file in agent.log.
+        # The line must carry only a stable low-entropy fingerprint.
+        monkeypatch.setattr(basic, "_load_config_basic_auth_section", dict)
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "sensitive-identity")
+        monkeypatch.setenv("HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "hunter2")
+        with caplog.at_level(logging.INFO, logger=basic.logger.name):
+            basic.register(MagicMock())
+        assert basic.LAST_SKIP_REASON == ""
+        lines = [
+            r.getMessage()
+            for r in caplog.records
+            if "registered password provider" in r.getMessage()
+        ]
+        assert lines, "expected a registration log line"
+        assert all("sensitive-identity" not in line for line in lines)
+        fingerprint = hashlib.sha256(b"sensitive-identity").hexdigest()[:12]
+        assert all(fingerprint in line for line in lines)
 
 
     def test_registers_with_env_plaintext_password(self, basic, monkeypatch):

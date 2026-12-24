@@ -141,14 +141,15 @@ def safe_cache_miss(agent) -> dict | None:
     return None
 
 
-def held_cache_miss(authority, ref) -> dict | None:
+def held_cache_miss(authority, ref, tip: str | None = None) -> dict | None:
     """:func:`safe_cache_miss` for a session no agent holds: the ledger this owner holds for the transcript the
-    session's context lives in now (its compression tip). Never the logical id's: after /new that still names the
-    ended conversation's ledger, so the fresh chat shows nothing until its first reply. Never raises."""
+    session's context lives in now (its compression tip; *tip* when the caller already resolved it for the same
+    read). Never the logical id's: after /new that still names the ended conversation's ledger, so the fresh chat
+    shows nothing until its first reply. Never raises."""
     with contextlib.suppress(Exception):
         from agent.prompt_cache_lifecycle.miss import held_payload
         from gateway.session_tui_reads import _context_id
-        return held_payload(authority.profile_id, _context_id(authority, ref))
+        return held_payload(authority.profile_id, tip or _context_id(authority, ref))
     return None
 
 

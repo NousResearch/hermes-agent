@@ -416,20 +416,16 @@ def _new_message(row: dict[str, Any]) -> NewMessage:
 
 
 def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
-    # A commit can outlive its acknowledgement. The request is written alone before its tools run, or
-    # together with its results; a retry that does not carry the IDs of that first write inserts a
-    # second request, and later results pair with only one of the two.
+    # A commit can outlive its acknowledgement, whatever the batch holds: a retry that does not carry the
+    # IDs of that first write inserts every row again (a second request whose later results pair with only
+    # one of the two, or a second input and answer on a tool-free turn).
     tool_batch = any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows)
     staged_user = getattr(agent, "_issued_turn_user_uid", None)
-    # Turn start can flush accepted input alone, before the first tool request. Only reserve
-    # those user rows we own (a minted uid or a supplied one the turn adopted from
-    # ``persist_user_message_uid``): a row carrying some other caller-supplied uid alone does
-    # not establish a retry.
-    for row, msg in zip(rows, messages):
+    # Only uids we mint or own may mark a retry: a user row's supplied uid counts when the turn adopted
+    # it from ``persist_user_message_uid``; any other caller-supplied uid alone does not establish one.
+    for row in rows:
         uid = row.get(MESSAGE_UID)
         owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)
-        if not tool_batch and not (owned_user or (row["role"] == "user" and msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT))):
-            return
         if uid and not row.get(RESTORED_FROM_STORE) and not owned_user:
             return
     issued, pending = _db_flush_uid_sets(agent)

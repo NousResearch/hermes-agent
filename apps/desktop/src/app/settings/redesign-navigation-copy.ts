@@ -12,7 +12,7 @@ export interface RedesignNavigationCopy {
   agentSettingsDescription: string
 }
 
-const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
+const COPY: { en: RedesignNavigationCopy } & Partial<Record<BundledLocale, RedesignNavigationCopy>> = {
   en: {
     accountPlan: 'Account & Plan',
     models: 'Models',

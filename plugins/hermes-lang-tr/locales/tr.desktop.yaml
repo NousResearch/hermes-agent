@@ -1,0 +1,921 @@
+agents.ageDays: '{0}g önce'
+agents.done: Bitti
+agents.durationSeconds: '{0}sn'
+agents.failed: Başarısız
+agents.files: Dosya
+agents.running: Çalışıyor
+agents.title: Başlatma ağacı
+agents.tokens: '{0} tok'
+appTour.messaging.title: Mesajlaşma
+artifactCard.open: Aç
+artifactPreview.latest: En son
+artifacts.chat: Sohbet
+artifacts.colLocationFile: Yol
+artifacts.colSession: Oturum
+artifacts.colTitleFile: Ad
+artifacts.itemsFile: dosyalar
+artifacts.itemsImage: görseller
+artifacts.kindFile: dosya
+artifacts.kindImage: görsel
+artifacts.tabAll: Tümü
+artifacts.tabFiles: Dosya
+assistant.approval.allowSession: Bu oturum için izin ver
+assistant.approval.alwaysAllow: Her zaman izin ver
+assistant.approval.deny: Reddet
+assistant.approval.reconnect: Yeniden bağlan
+assistant.catalogInstall.failed: Başarısız
+assistant.catalogInstall.install: Yükle
+assistant.catalogInstall.installing: Kuruluyor…
+assistant.catalogInstall.kind.skill: skill
+assistant.catalogInstall.securityHeading: Güvenlik
+assistant.catalogInstall.skip: Atla
+assistant.clarify.other: Diğer (yanıtınızı yazın)
+assistant.clarify.skip: Atla
+assistant.mcpSetup.authorizeAction: Yetkilendir
+assistant.mcpSetup.disableAction: Devre dışı bırak
+assistant.mcpSetup.enableAction: Etkinleştir
+assistant.mcpSetup.installAction: Yükle
+assistant.mcpSetup.launchCommand: 'Çalıştırır: {0}'
+assistant.mcpSetup.launchCwd: 'Çalışma dizini: {0}'
+assistant.mcpSetup.launchEnv: 'Ortam: {0}'
+assistant.mcpSetup.launchPrevious: 'Önceki: {0}'
+assistant.mcpSetup.launchRemote: 'Bağlanır: {0}'
+assistant.mcpSetup.removeAction: Kaldır
+assistant.mcpSetup.updateAction: Güncelle
+assistant.thread.copy: Kopyala
+assistant.thread.errorContinue: Devam
+assistant.thread.errorRetry: Yeniden dene
+assistant.thread.errorRetryScheduledCancel: İptal
+assistant.thread.errorSwitchProvider: Sağlayıcı değiştir
+assistant.thread.refresh: Yenile
+assistant.thread.replyTargetAgent: Hermes
+assistant.thread.thinking: Düşünüyor
+assistant.thread.thought: Düşündü
+assistant.tool.actions.reading: Okuyor
+assistant.tool.actions.running: Çalışıyor
+assistant.tool.copyCode: Kodu kopyala
+assistant.tool.loadingFullOutput: Yükleniyor…
+assistant.tool.prefixes.browser: Tarayıcı
+assistant.tool.retryLoadFullOutput: Yeniden dene
+assistant.tool.skillActivity.listing: Skill'leri listeliyor
+assistant.tool.statusDone: Bitti
+assistant.tool.statusError: Hata
+assistant.tool.statusRunning: Çalışıyor
+assistant.tool.titles.browser_click.pendingAction: Tıklıyor
+assistant.tool.titles.browser_type.pendingAction: Metin giriyor
+assistant.tool.titles.clarify.pendingAction: Soruyor
+assistant.tool.titles.cronjob.pendingAction: Zamanlıyor
+assistant.tool.titles.edit_file.pendingAction: Düzenliyor
+assistant.tool.titles.image_generate.pending: Görsel oluşturuyor
+assistant.tool.titles.read_file.pendingAction: Okuyor
+assistant.tool.titles.search_files.pending: Dosyalarda arıyor
+assistant.tool.titles.terminal.pendingAction: Çalışıyor
+assistant.tool.titles.web_extract.pendingAction: Okuyor
+assistant.tool.titles.write_file.pendingAction: Düzenliyor
+billingBlock.dismiss: Kapat
+billingBlock.titleNous: Nous kredisi bitti
+boot.failure.back: Geri
+boot.failure.retry: Yeniden dene
+catalog.add: Ekle
+catalog.alphabetical: Ad
+catalog.category: Kategori
+catalog.documentation: Dokümantasyon
+catalog.filters: Filtreler
+catalog.install: Yükle
+catalog.installing: Kuruluyor…
+catalog.more: Daha fazla göster
+catalog.retry: Yeniden dene
+catalog.source: Kaynak
+catalog.tierLabels.official: Resmî
+catalog.tierLabels.verified: Doğrulanmış
+catalog.tools: Araçlar
+catalog.updateAvailable: Güncelle
+catalog.version: Sürüm
+commandCenter.actionDone: bitti
+commandCenter.actionFailed: başarısız
+commandCenter.actionRunning: çalışıyor
+commandCenter.agentLabel: Ajan
+commandCenter.back: Geri
+commandCenter.deleteSession: Oturumu sil
+commandCenter.generatePet.retry: Yeniden dene
+commandCenter.installTheme.install: Yükle
+commandCenter.logLevel: Seviye
+commandCenter.logs: Günlükler
+commandCenter.maintenance.copyLink: Bağlantıyı kopyala
+commandCenter.maintenance.pause: Duraklat
+commandCenter.maintenance.resume: Devam ettir
+commandCenter.maintenance.runOps: Tanılama
+commandCenter.nav.messaging.title: Mesajlaşma
+commandCenter.pets.title: Evcil Hayvanlar
+commandCenter.pets.turnOff: Kapat
+commandCenter.pets.turnOn: Aç
+commandCenter.providerSessions: Oturumlar
+commandCenter.refresh: Yenile
+commandCenter.retry: Yeniden dene
+commandCenter.sections.sessions: Oturumlar
+commandCenter.sections.system: Sistem
+commandCenter.sections.usage: Kullanım
+commandCenter.statApiCalls: API çağrıları
+commandCenter.statSessions: Oturumlar
+commandCenter.status: Durum
+commandCenter.updateHermes: Hermes'i Güncelle
+commandCenter.versionLabel: Sürüm
+common.apply: Uygula
+common.back: Geri
+common.cancel: İptal
+common.choose: Seçin
+common.clear: Temizle
+common.close: Kapat
+common.collapse: Daralt
+common.confirm: Onayla
+common.connect: Bağlan
+common.continue: Devam
+common.copied: Kopyalandı
+common.copy: Kopyala
+common.delete: Sil
+common.done: Bitti
+common.error: Hata
+common.expand: Genişlet
+common.failed: Başarısız
+common.free: Ücretsiz
+common.loading: Yükleniyor…
+common.notSet: Ayarlanmadı
+common.off: Kapalı
+common.refresh: Yenile
+common.remove: Kaldır
+common.replace: Değiştir
+common.retry: Yeniden dene
+common.save: Kaydet
+common.set: Ayarla
+common.skip: Atla
+common.update: Güncelle
+composer.commandDescs./agents: Aktif ajanları ve çalışan görevleri göster
+composer.commandDescs./approvals: Kalıcı tehlikeli komut onay modunu göster veya ayarla
+composer.commandDescs./bg: Bir istemi ayrı bir arka plan oturumunda çalıştır
+composer.commandDescs./blueprint: Bir blueprint şablonundan otomasyon kur
+composer.commandDescs./bundles: Skill paketlerini listele (birden çok skill için /<name> takma adları)
+composer.commandDescs./clear: yeni bir oturum başlat
+composer.commandDescs./context: Kullanım göstergesi, kategori dağılımı, sıkıştırma istatistikleri ve aktarım hızıyla ayrıntılı bağlam penceresi görünümünü göster
+composer.commandDescs./copy: seçimi veya son asistan mesajını kopyala
+composer.commandDescs./debug: 'Hata ayıklama raporu (sürümler, yapılandırma anahtarları, hata sayıları; günlük metni yok): önce gizlilik bildirimini gösterir; /debug upload bağlantı paylaşır'
+composer.commandDescs./details: döküm ayrıntı düzeyini ayarla
+composer.commandDescs./diff: Çalışma dizinindeki git değişikliklerini göster
+composer.commandDescs./goal: Hermes'in ulaşılana dek turlar boyunca çalışacağı kalıcı bir hedef belirle
+composer.commandDescs./init: Depo taramasından AGENTS.md proje yönergelerini oluştur veya güncelle
+composer.commandDescs./learn: Tarif ettiğiniz her şeyden (dizinler, URL'ler, bu sohbet, notlar) yeniden kullanılabilir bir skill öğren
+composer.commandDescs./loop: Bir istemi bu oturumda yinelenen aralıklarla yeniden çalıştır
+composer.commandDescs./memory: Bekleyen bellek yazımlarını incele / onay kapısını aç/kapat
+composer.commandDescs./moa: Bir istemi varsayılan Mixture of Agents ön ayarıyla çalıştır, sonra modelinize geri dön
+composer.commandDescs./palette: Bulanık eşleşmeli komut paletini aç (Ctrl+P ile de)
+composer.commandDescs./pause: Yeni işleri genel olarak duraklat (acil durdurma); '/pause off' devam ettirir
+composer.commandDescs./personality: Önceden tanımlı bir kişilik ayarla
+composer.commandDescs./plan: .hermes/plans/ altına hiçbir şey çalıştırmadan markdown uygulama planı yaz
+composer.commandDescs./prompt: Sonraki isteminizi $EDITOR içinde (markdown) yazıp gönderin
+composer.commandDescs./queue: Sonraki tur için bir istem kuyruğa al veya kuyruktakileri list/edit/rm/move/clear ile yönet
+composer.commandDescs./quit: hermes'ten çık
+composer.commandDescs./refine: Bu konuşmayı şimdi incele ve dersleri bellek/skill'lere kaydet
+composer.commandDescs./retry: Son mesajı yeniden dene (ajana yeniden gönder)
+composer.commandDescs./review: Az önce konuşulan işi (PR, kod, belge) incelemek için bağımsız bir alt ajan başlat
+composer.commandDescs./rollback: Dosya sistemi kontrol noktalarını listele veya geri yükle (geri yükleme elle düzenlemelerinizi korur; --all bunu geçersiz kılar)
+composer.commandDescs./start: Platform başlangıç ping'lerini yanıt vermeden kabul et
+composer.commandDescs./steer: Sonraki araç çağrısından sonra kesintisiz bir mesaj ekle
+composer.commandDescs./suggestions: Önerilen otomasyonları incele (kabul et/yoksay)
+composer.commandDescs./timestamps: Mesajlarda ve /history içinde [HH:MM] zaman damgalarını aç/kapat
+composer.commandDescs./tools: 'Araçları yönet: /tools [list|disable|enable] [name...]'
+composer.commandDescs./topic: Telegram DM konu oturumlarını etkinleştir veya incele
+composer.commandDescs./undo: N kullanıcı turu geri git ve yeniden istem gir (varsayılan 1)
+composer.commandDescs./usage: Token kullanımını ve hız sınırlarını göster; `reset` biriktirilmiş Codex sınır sıfırlamasını kullanır
+composer.commandDescs./version: Hermes Agent sürümünü göster
+composer.commandDescs./whoami: Slash komutu erişiminizi göster (yönetici / kullanıcı)
+composer.commandDescs./worktree: Yalıtılmış git worktree'lerini göster, listele, oluştur veya temizle
+composer.commonCommands: Sık kullanılan komutlar
+composer.hermesWorking: Hermes çalışıyor
+composer.hotkeys: Kısayollar
+composer.openDirective: Aç
+composer.queueCollapse: Daralt
+composer.queueDelete: Sil
+composer.queueExpand: Genişlet
+composer.queueResume: Devam ettir
+composer.queueSendNext: Sonraki
+composer.stopAnnouncement: Durduruldu
+composer.thinking: Düşünüyor
+composer.voiceControls: Ses
+connectors.authorizedToolsUnavailable: Yetkilendirildi. Araçlar kullanılamıyor.
+connectors.connect: Bağlan
+connectors.connected: Bağlandı
+connectors.grant: Yeniden bağlan
+connectors.renameAccount: Yeniden adlandır
+connectors.retry: Yeniden dene
+connectors.setupCancel: İptal
+connectors.skip: Şimdi değil
+connectors.waiting: Tarayıcınız bekleniyor…
+connectorsPage.accounts.add: Bağlan
+connectorsPage.accounts.aliasTaken: Bu ad zaten kullanılıyor.
+connectorsPage.accounts.remove: Kaldır
+connectorsPage.accounts.rename: Yeniden adlandır
+connectorsPage.add.authNone: Yok
+connectorsPage.add.name: Ad
+connectorsPage.add.nameTaken: Bu ad zaten kullanılıyor.
+connectorsPage.card.state.connected: Bağlandı
+connectorsPage.card.state.serverError: Hata
+connectorsPage.card.state.serverOff: Kapalı
+connectorsPage.card.verb.connect: Bağlan
+connectorsPage.card.verb.reconnect: Yeniden bağlan
+connectorsPage.card.verb.tryAgain: Yeniden dene
+connectorsPage.dialog.disconnect: Bağlantıyı kes
+connectorsPage.dialog.disconnectTitle: '{0} bağlantısı kesilsin mi?'
+connectorsPage.filterCategory: Kategori
+connectorsPage.group.connected: Bağlandı
+connectorsPage.page.retry: Yeniden dene
+connectorsPage.segment.all: Tümü
+connectorsPage.segment.connected: Bağlandı
+connectorsPage.tools.remove: Kaldır
+connectorsPage.tools.retry: Yeniden dene
+connectorsPage.tools.saving: Kaydediliyor...
+connectorsPage.tools.summaryOff: kapalı
+connectorsPage.tools.summaryOther: Diğer
+connectorsPage.tools.title: Araçlar
+connectorsPage.tools.toolList: '{0} araç'
+contextMenu.image.copyImage: Görseli kopyala
+cron.deliverLabel: Şuraya teslim et
+cron.modelLabel: Model
+cron.nameLabel: Ad
+cron.pauseTitle: Duraklat
+cron.promptLabel: İstem
+cron.resumeTitle: Devam ettir
+cron.runHistory: Çalıştırma geçmişi
+cron.scheduleLabels.daily: Günlük
+cron.scheduleLabels.monthly: Aylık
+cron.scheduleLabels.weekly: Haftalık
+cron.states.completed: tamamlandı
+cron.states.disabled: devre dışı
+cron.states.enabled: etkin
+cron.states.paused: duraklatıldı
+cron.states.running: çalışıyor
+cron.triggerNow: Şimdi tetikle
+desktop.archived: Arşivlendi
+desktop.modelSwitchConfirmLabel: Yine de değiştir
+desktop.resumeRetry: Yeniden dene
+desktop.stopRetry: Yeniden dene
+desktop.warningLine: 'uyarı: {0}'
+externalOpenFailed.close: Kapat
+externalOpenFailed.copyUrl: Bağlantıyı kopyala
+fileMenu.delete: Sil
+fileMenu.renameTitle: Yeniden adlandır
+firstRun.beats.name: Ad
+firstRun.beats.plugins: Eklentiler
+firstRun.guide.back: Geri
+firstRun.install: Yükle
+firstRun.loading: Yükleniyor…
+firstRun.localModel.notNow: Şimdi değil
+firstRun.noneChosen: Yok
+freeTier.dismiss: Kapat
+freeTier.done: Bitti
+freeTier.notNow: Şimdi değil
+freeTier.offer.notNow: Şimdi değil
+freeTier.reconnect: Yeniden bağlan
+freeTier.setupFailed.tryAgain: Yeniden dene
+freeTier.tryAgain: Yeniden dene
+githubPrLink.stateOpen: Aç
+inbox.refresh: Yenile
+inbox.running: Çalışıyor
+install.backToSetup: Geri
+install.connected: Bağlandı
+install.error: Hata
+install.noOutput: Henüz çıktı yok.
+install.stageStates.failed: Başarısız
+install.stageStates.succeeded: Bitti
+keybinds.actions.nav.back: Geri dön
+keybinds.categories.navigation: Gezinti
+keybinds.categories.profiles: 'profiller : çoklu agent'
+keybinds.categories.session: Oturum
+keybinds.clear: Temizle
+language.switchTo: Dil değiştir
+linearIssueLink.assignee: Atanan kişi
+linearIssueLink.priority: Öncelik
+linearIssueLink.stateCompleted: Bitti
+linearIssueLink.stateStarted: Sürüyor
+linearIssueLink.stateTriage: Triyaj
+linearIssueLink.stateUnstarted: Yapılacak
+messaging.catalog.badges.official: Resmî
+messaging.catalog.badges.verified: Doğrulanmış
+messaging.catalog.disclosure: 'Açıklama:'
+messaging.catalog.install: Yükle
+messaging.catalog.installing: Kuruluyor…
+messaging.catalog.sectionTitle: Kurulabilir
+messaging.enabled: Etkin
+messaging.filterShow: Göster
+messaging.recommended: Önerilen
+messaging.relayLink.copied: Kopyalandı
+messaging.removeListEntry: Kaldır
+messaging.saving: Kaydediliyor...
+messaging.states.connected: Bağlandı
+messaging.states.fatal: Hata
+messaging.statusFilter.all: Tümü
+messaging.statusFilter.good: Bağlandı
+messaging.telegramQr.add: Ekle
+messaging.telegramQr.expired: Süresi doldu
+messaging.telegramQr.recommended: Önerilen
+messaging.telegramQr.starting: Başlatılıyor…
+modelAssignment.confirmAction: Onayla
+modelPicker.free: Ücretsiz
+modelPicker.limitNames.day: Günlük
+modelPicker.limitNames.month: Aylık
+modelPicker.limitNames.top_tier: Aylık büyük model
+modelPicker.limitNames.week: Haftalık
+modelPicker.limitThenCredits: ücretli modeller artık kredilerini kullanıyor (kullandıkça öde)
+modelPicker.limitThenCreditsLarge: büyük modeller artık kredilerini kullanıyor (kullandıkça öde)
+modelPicker.limitThenWait: o zamana kadar yalnızca ücretsiz modeller
+modelPicker.limitThenWaitLarge: büyük modeller o zamana kadar duraklatıldı
+modelPicker.localDownloadsHeading: Yerel
+modelPicker.pausedOther: duraklatıldı
+modelPicker.resetsIn: '{0} sonra sıfırlanır'
+modelPicker.sectionOther: Diğer modeller
+modelPicker.sectionRecommended: Önerilen
+modelPicker.unknown: (bilinmeyen)
+modelPicker.usageBasis: 1× = {0} fiyatı
+modelPicker.usageFree: Ücretsiz
+modelVisibility.resetToDefaults: Varsayılanlara sıfırla
+modelVisibility.title: Modeller
+notifications.errors.gatewayConnectionChanged: Bu işlem sürerken Hermes yeniden bağlandı. Tekrar deneyin.
+notifications.hide: Gizle
+notifications.mcp.disable: Devre dışı bırak
+notifications.native.creditsTitle: Kredi
+notifications.native.denyAction: Reddet
+notifications.show: Göster
+notifications.updateHermes: Hermes'i Güncelle
+notifications.voice.ackDefault: Bir saniye.
+onboarding.cliSignIn.stateReady: Hazır
+onboarding.cliSignIn.waiting: Tarayıcıda işlemi bitirmeniz bekleniyor…
+onboarding.collapse: Daralt
+onboarding.connected: Bağlandı
+onboarding.copy: Kopyala
+onboarding.free: Ücretsiz
+onboarding.recommended: Önerilen
+onboarding.reopenVerification: Doğrulama sayfasını yeniden aç
+onboarding.tryAgain: Yeniden dene
+onboarding.update: Güncelle
+preview.console.clear: Temizle
+preview.console.copy: Kopyala
+preview.editing: Düzenliyor
+preview.hide: Gizle
+preview.reportExport.doneMessage: '{0} ({1})'
+preview.tab: Önizleme
+preview.web.fallbackTitle: Önizleme
+preview.web.goBack: Geri
+preview.web.saveComment: Kaydet
+preview.web.tryAgain: Yeniden dene
+preview.web.unknownError: bilinmeyen hata
+profiles.actions: İşlemler
+profiles.allProfiles: Tüm profiller
+profiles.cloneFromNone: Hiçbiri (boş)
+profiles.creating: Oluşturuluyor...
+profiles.default: varsayılan
+profiles.defaultBadge: Varsayılan
+profiles.deleteTitle: Profil silinsin mi?
+profiles.displayNameLabel: Görünen ad
+profiles.fleet.onGateway: '{0} · {1}'
+profiles.modelLabel: Model
+profiles.nameLabel: Ad
+profiles.notSet: Ayarlanmadı
+profiles.remoteOverride.confirmBack: Geri
+profiles.remoteOverride.connect: Bağlan
+profiles.rename: Yeniden adlandır
+profiles.saving: Kaydediliyor...
+profiles.skillsLabel: Yetenekler
+profiles.soulSaved: SOUL.md kaydedildi
+profiles.switchToConnection: '{0} modeline geç'
+profiles.switchToProfile: '{0} modeline geç'
+profiles.title: 'profiller : çoklu agent'
+promptNotices.desktopCommands.error: 'hata: {0}'
+promptNotices.desktopCommands.historyHermes: Hermes
+promptNotices.desktopCommands.statusRunning: çalışıyor
+promptNotices.desktopCommands.subagentFallback: alt ajan
+promptNotices.desktopCommands.unknownError: bilinmeyen hata
+promptNotices.sessionCommands.busy: oturum meşgul — Hermes hâlâ yanıt veriyor. Önce geçerli yanıtı durdurun (Durdur düğmesi veya terminalde Ctrl+C), ardından /{0} komutunu çalıştırın.
+promptNotices.sessionCommands.busyCompressing: oturum meşgul — bir /compress çalışıyor; bittiğinde /{0} komutunu çalıştırın.
+promptNotices.sessionCommands.countOne: kuyrukta {0} mesaj
+promptNotices.sessionCommands.countOther: kuyrukta {0} mesaj
+promptNotices.sessionCommands.queued: 'sıraya alındı: "{0}"'
+promptNotices.sessionCommands.retryNothing: yeniden denenecek bir şey yok
+promptNotices.sessionCommands.retryUnsupported: '/retry: yeniden deneme medya veya bilinmeyen içerik parçalarını desteklemiyor'
+promptNotices.sessionCommands.steerNoActiveTurn: 'aktif tur yok — sonraki tur için sıraya alındı: "{0}"'
+promptNotices.sessionCommands.steerQueued: 'yönlendirme sıraya alındı — sonraki araç çağrısından sonra ulaşır: "{0}"'
+promptNotices.sessionCommands.steerRejected: yönlendirme reddedildi — aktif tur yok, sonraki tur için sıraya alındı
+promptNotices.sessionCommands.steerUsage: 'kullanım: /steer <prompt>'
+promptNotices.sessionCommands.undoNothing: geri alınacak bir şey yok
+prompts.reconnect: Yeniden bağlan
+prompts.sudoPlaceholder: sudo parolası
+prompts.vaultCodeConfirm: Kodu gir
+prompts.vaultCodeSkip: Atla
+prompts.vaultCodeTitle: '{0} için doğrulama kodu'
+redesign.agentCapability.tools.otherKeys: Diğer
+redesign.agentOverview.actions: Eylemler
+redesign.agentOverview.defaultOption: Varsayılan
+redesign.agentOverview.failed: Başarısız
+redesign.agentOverview.memory: Bellek
+redesign.agentOverview.off: Kapalı
+redesign.agentOverview.plugins: Eklentiler
+redesign.agentOverview.pluginsNone: Yok
+redesign.agentOverview.retry: Yeniden dene
+redesign.agentOverview.skills: Skill'ler
+redesign.agentOverview.tryAgain: Yeniden dene
+redesign.agentOverview.usage: Kullanım
+redesign.agentOverview.voice: Ses
+redesign.agentSettings.connected: Bağlandı
+redesign.agentSettings.disconnected: Bağlantı kesildi
+redesign.agentSettings.history: Geçmiş
+redesign.agentSettings.memory: Bellek
+redesign.agentSettings.model: Model
+redesign.agentSettings.overview: Genel bakış
+redesign.agentSettings.provider: Sağlayıcı
+redesign.agentSettings.retry: Yeniden dene
+redesign.agentSettings.skills: Skill'ler
+redesign.agentSettings.tools: Araçlar
+redesign.agentSettings.voice: Ses
+redesign.agentSettingsEditor.general: Genel
+redesign.agentSettingsEditor.generalPage.profile: Dosya
+redesign.agentSettingsEditor.voiceGroups.conversation: Konuşma
+redesign.agentSettingsLayout.groups.memory: Bellek
+redesign.agentSettingsLayout.rows.context.engine.0: Bağlam motoru
+redesign.agentSettingsLayout.rows.memory.provider.0: Bellek sağlayıcısı
+redesign.agentSettingsLayout.rows.memory.user_profile_enabled.0: Kullanıcı profili
+redesign.appearanceAdvanced.groups.chat: Sohbet
+redesign.appearanceAdvanced.toolCalls.0: Araç çağrıları
+redesign.appearanceOverview.defaultBadge: Varsayılan
+redesign.appearanceTheme.sidebarViews.cards.0: Varsayılan
+redesign.catalog.artifacts.colSession: Sohbet
+redesign.catalog.commandCenter.nav.artifacts.title: Kitaplık
+redesign.catalog.commandCenter.nav.newChat.title: Yeni sohbet
+redesign.catalog.commandCenter.providerSessions: Sohbetler
+redesign.catalog.commandCenter.sections.sessions: Sohbetler
+redesign.catalog.commandCenter.statSessions: Sohbetler
+redesign.catalog.common.bots: Ajanlar
+redesign.catalog.keybinds.actions.session.new: Yeni sohbet
+redesign.catalog.keybinds.categories.profiles: Ajanlar
+redesign.catalog.keybinds.categories.session: Sohbet
+redesign.catalog.profiles.title: Ajanlar
+redesign.catalog.promptNotices.desktopCommands.historyHermes: Ajan
+redesign.catalog.settings.backup.replaces.0: Bellek
+redesign.catalog.settings.backup.replaces.2: Skill'ler
+redesign.catalog.settings.nav.sessions: Sohbetler
+redesign.catalog.sidebar.filter.profile: Ajan
+redesign.catalog.sidebar.nav.artifacts: Kitaplık
+redesign.catalog.sidebar.nav.new-session: Yeni sohbet
+redesign.catalog.sidebar.sessions: Sohbetler
+redesign.catalog.sidebar.showSessions: Sohbetleri göster
+redesign.catalog.skills.openAgentSettings: Ajan ayarları
+redesign.chatItems.close: Kapat
+redesign.chatItems.tabs.all: Tümü
+redesign.chatItems.tabs.artifacts: Kitaplık
+redesign.chatItems.tabs.files: Dosya
+redesign.cloudMachines.disconnect: Bağlantıyı kes
+redesign.cloudMachines.disconnected: Bağlantı kesildi
+redesign.cloudMachines.reconnect: Yeniden bağlan
+redesign.cloudMachines.refresh: Yenile
+redesign.cloudMachines.retry: Yeniden dene
+redesign.cloudMachines.status.error: Hata
+redesign.cloudMachines.status.running: Çalıştırıyor
+redesign.cloudMachines.status.starting: Başlatılıyor
+redesign.cloudMachines.status.stopped: Durduruldu
+redesign.connections.badges.off: Kapalı
+redesign.connections.card.add: Ekle
+redesign.connections.card.connect: Bağlan
+redesign.connections.card.connected: Bağlandı
+redesign.connections.card.disconnect: Bağlantıyı kes
+redesign.connections.card.reconnect: Yeniden bağlan
+redesign.connections.card.remove: Kaldır
+redesign.connections.card.rename: Yeniden adlandır
+redesign.connections.disconnect.cancel: İptal
+redesign.connections.disconnect.confirm: Bağlantıyı kes
+redesign.connections.disconnect.title: '{0} bağlantısı kesilsin mi?'
+redesign.connections.errors.dismiss: Kapat
+redesign.connections.errors.tryAgain: Yeniden dene
+redesign.connections.filters.all: Tümü
+redesign.connections.filters.button: Filtreler
+redesign.connections.filters.categories: Kategoriler
+redesign.connections.filters.categoryChipLabel: Kategori
+redesign.connections.filters.close: Kapat
+redesign.connections.filters.status: Durum
+redesign.connections.filters.statusAny: Tümü
+redesign.connections.filters.statusChipLabel: Durum
+redesign.connections.filters.statusConnected: Bağlandı
+redesign.connections.filters.title: Filtreler
+redesign.connections.provider.models: Modeller
+redesign.connections.removeAccount.cancel: İptal
+redesign.connections.removeAccount.confirm: Kaldır
+redesign.connections.sections.connected: Bağlandı
+redesign.connections.sheet.close: Kapat
+redesign.connections.sheet.connected: Bağlandı
+redesign.connections.sheet.numberedAccount: '{0} ({1})'
+redesign.connections.sheet.tools: Araçlar
+redesign.connections.toolFilters.all: Tümü
+redesign.connections.toolFilters.close: Kapat
+redesign.connections.toolFilters.status: Durum
+redesign.connections.tools.filter: Filtreler
+redesign.connections.tools.off: Kapalı
+redesign.designSystem.groups.actions: Eylemler
+redesign.designSystem.preview: Önizleme
+redesign.designSystem.tokens: Token
+redesign.discovery.classicNames.profiles: 'profiller : çoklu agent'
+redesign.discovery.classicNames.sessions: Oturumlar
+redesign.discovery.renameItem.action: Aç
+redesign.discovery.routineResult.action: Aç
+redesign.discovery.tray.dismiss: Kapat
+redesign.discovery.updateItem.action: Güncelle
+redesign.firstTime.checkIn.dismiss: Kapat
+redesign.firstTime.checkIn.open: Aç
+redesign.firstTime.developerView.notNow: Şimdi değil
+redesign.firstTime.held.hermes: Hermes
+redesign.firstTime.recovery.tryAgain: Yeniden dene
+redesign.firstTime.splash.eyebrow: Hermes Agent
+redesign.firstTime.splash.theme.back: Geri
+redesign.firstTime.splash.webApp.dismiss: Kapat
+redesign.firstTime.tray.checkIn.action: Aç
+redesign.firstTime.tray.meet.action: Aç
+redesign.hiddenAgent.failed: Başarısız
+redesign.hiddenAgent.running: Çalıştırıyor
+redesign.hiddenAgent.show: Göster
+redesign.library.close: Kapat
+redesign.library.columns.chat: Sohbet
+redesign.library.columns.name: Ad
+redesign.library.columns.path: Yol
+redesign.library.meta.chat: Sohbet
+redesign.library.meta.created: Oluşturuldu
+redesign.library.meta.path: Yol
+redesign.library.nextPage: Sonraki sayfa
+redesign.library.previousPage: Önceki sayfa
+redesign.library.refresh: Yenile
+redesign.library.retry: Yeniden dene
+redesign.library.tabs.all: Tümü
+redesign.library.tabs.file: Dosya
+redesign.machineVersions.update: Güncelle
+redesign.machineVersions.updateAll: Tümünü güncelle
+redesign.portalProjects.creating: Oluşturuluyor…
+redesign.portalProjects.importDismiss: Kapat
+redesign.portalProjects.nameLabel: Ad
+redesign.portalProjects.newChat: Yeni sohbet
+redesign.routines.actions.delete: Sil
+redesign.routines.actions.retry: Yeniden dene
+redesign.routines.agent: Ajan
+redesign.routines.frequencies.once: Bir kez
+redesign.routines.groups.finished: Tamamlandı
+redesign.routines.groups.scheduled: Zamanlandı
+redesign.routines.model: Model
+redesign.routines.name: Ad
+redesign.routines.optional: (isteğe bağlı)
+redesign.routines.runChips.failed: Başarısız
+redesign.routines.runChips.running: Çalıştırıyor
+redesign.routines.runChips.stopped: Durduruldu
+redesign.routines.runs: Çalıştırma geçmişi
+redesign.routines.status.failed: Başarısız
+redesign.routines.status.finished: Tamamlandı
+redesign.routines.status.running: Çalıştırıyor
+redesign.routines.templateCategories.daily: Günlük
+redesign.routines.templateCategories.general: Genel
+redesign.routines.templateCategories.weekly: Haftalık
+redesign.settingsHome.sections.models.title: Modeller
+redesign.settingsNavigation.agentSettings: Ajan ayarları
+redesign.settingsNavigation.models: Modeller
+redesign.settingsPages.archive: Arşivle
+redesign.settingsPages.configuration.title: Yapılandırma
+redesign.settingsPages.messaging.reconnect: Yeniden bağlan
+redesign.settingsPages.schedules.scheduled: Zamanlandı
+redesign.usageStats.dialog.notNow: Şimdi değil
+redesign.usageStats.tray.clear: Temizle
+redesign.voiceKinds.ready: Hazır
+rightSidebar.terminal: Terminal
+rightSidebar.tryAgain: Yeniden dene
+sendDiagnostics.cancel: İptal
+sendDiagnostics.close: Kapat
+sendDiagnostics.copyLink: Bağlantıyı kopyala
+sessionImport.all: Tümü
+settings.appearance.chatFontPreview: Önizleme
+settings.appearance.embedsOff: Kapalı
+settings.appearance.installButton: Yükle
+settings.appearance.installing: Kuruluyor…
+settings.appearance.pet.deleteConfirm: Sil
+settings.appearance.pet.renameSave: Kaydet
+settings.appearance.pet.scaleTitle: Boyut
+settings.appearance.pet.title: Evcil hayvan
+settings.appearance.redesign.toolViewTitle: Araç çağrıları
+settings.appearance.themeTitle: Tema
+settings.appearance.translucencyModeClear: Temizle
+settings.backup.cancel: İptal
+settings.backup.doneTitle: Kopyalandı
+settings.backup.replaces.0: Bellek
+settings.backup.replaces.2: Skill'ler
+settings.backup.retry: Yeniden dene
+settings.billing.amountValidation.greaterThanThreshold: Yükleme tutarı eşikten büyük olmalıdır.
+settings.billing.autoReload.cancel: İptal
+settings.billing.autoReload.disable: Devre dışı bırak
+settings.billing.autoReload.save: Kaydet
+settings.billing.autoReload.turnOff: Kapat
+settings.billing.buyCredits.retry: Yeniden dene
+settings.billing.errors.cliBillingDisabled.message: Uzaktan harcama bu hesap için kapalı — bir faturalandırma yöneticisi portaldaki Hermes Agent sayfasından açabilir.
+settings.billing.errors.default.message: Faturalandırma isteği başarısız oldu.
+settings.billing.errors.idempotencyConflict.message: 🔴 Bu ücret anahtarı farklı bir tutar için zaten kullanıldı. Yeni bir bakiye yükleme başlatın.
+settings.billing.errors.insufficientScope.message: Bunun için Uzaktan Harcamaya izin verilmesi gerekiyor. İzin vermek için bir bakiye yükleme başlatın, ardından yeniden deneyin.
+settings.billing.errors.monthlyCapExceeded.messageHeadroom: 🔴 Aylık harcama üst sınırına ulaşıldı — ${0} pay kaldı.
+settings.billing.errors.monthlyCapExceeded.messageReached: 🔴 Aylık harcama üst sınırına ulaşıldı.
+settings.billing.errors.noPaymentMethod.message: 💳 Terminalden ücret almak için henüz kayıtlı kart yok. Portalda bir kart tanımlayın (tek seferlik kredi alımları yeniden kullanılabilir kart kaydetmez).
+settings.billing.errors.remoteSpendingRevoked.messageByAdmin: Bir yönetici bu terminal için uzaktan harcamayı durdurdu.
+settings.billing.errors.remoteSpendingRevoked.messageBySelf: Bu terminal için uzaktan harcamayı siz durdurdunuz.
+settings.billing.errors.roleRequired.message: Para eklemek için kuruluş yöneticisi/sahibi olmanız gerekir. Bir yöneticiye başvurun veya portalda yönetin.
+settings.billing.freeTier.model: Model
+settings.billing.keepGoingOnCredits.cancel: İptal
+settings.billing.keepGoingOnCredits.description: 'Dahil kullanım bittiğinde kredilerinizi kullanın. Kapalı: Hermes sıfırlanmayı bekler.'
+settings.billing.keepGoingOnCredits.title: Kredilerle devam et
+settings.billing.keepGoingOnCredits.tryAgain: Yeniden dene
+settings.billing.plan.alreadyOn: Zaten {0} planındasınız — değiştirilecek bir şey yok.
+settings.billing.plan.cancel: İptal
+settings.billing.plan.changePlan: Planı değiştir
+settings.billing.plan.scheduled: Zamanlandı
+settings.billing.plan.tryAgain: Yeniden dene
+settings.billing.state.autoRefill.distinctCardFallback: farklı bir kart
+settings.billing.state.autoRefill.enabledPill: Etkin
+settings.billing.state.autoRefill.offPill: Kapalı
+settings.billing.state.paymentMethod.updateAction: Güncelle
+settings.billing.state.planCard.freeTier: Ücretsiz
+settings.billing.stepUp.dismiss: Kapat
+settings.billing.summary.balance: Bakiye
+settings.config.keepAwakeOff: Kapalı
+settings.config.none: Yok
+settings.config.noneParen: (yok)
+settings.config.notSet: Ayarlanmadı
+settings.connections.cancel: İptal
+settings.connections.headerRemove: Kaldır
+settings.connections.kindLocal: Yerel
+settings.connections.labelTitle: Ad
+settings.connections.removeConnection: Kaldır
+settings.credentials.remove: Kaldır
+settings.customEndpoints.fields.context: Bağlam
+settings.customEndpoints.fields.name: Ad
+settings.customEndpoints.save: Kaydet
+settings.envActions.actions: İşlemler
+settings.envActions.clear: Temizle
+settings.envActions.hideValue: Değeri gizle
+settings.envActions.replace: Değiştir
+settings.envActions.set: Ayarla
+settings.gateway.diagnostics: Tanılama
+settings.gateway.sshConnect: Bağlan
+settings.gateway.sshUserTitle: Kullanıcı
+settings.gateway.userDevice.status: '{0} · {1}'
+settings.gateway.webAccess.running: Çalışıyor
+settings.gateway.webAccess.starting: Başlatılıyor
+settings.gateway.webAccess.stopped: Durduruldu
+settings.keys.add: Ekle
+settings.keys.addCustomKey: Özel anahtar ekle
+settings.keys.customKeyName: Değişken adı
+settings.keys.customKeyNamePlaceholder: örn. MY_SERVICE_API_KEY
+settings.keys.customTitle: Özel Anahtarlar
+settings.keys.invalidKeyName: Yalnızca harf, rakam ve alt çizgi kullanın (bir harf veya alt çizgi ile başlamalıdır).
+settings.localModels.activating: Başlatılıyor…
+settings.localModels.activePill: Varsayılan
+settings.localModels.browseRefresh: Yenile
+settings.localModels.downloadPauseAction: Duraklat
+settings.localModels.downloadResumeAction: Devam ettir
+settings.localModels.loadingPill: Yükleniyor…
+settings.localModels.modelsTitle: Modeller
+settings.localModels.quickstartStageModel: Model
+settings.localModels.recommended: Önerilen
+settings.localModels.serverRunning: Çalışıyor
+settings.localModels.startServer: Aç
+settings.localModels.stopServer: Kapat
+settings.managedUpdates.update: Güncelle
+settings.mcp.disabled: devre dışı
+settings.mcp.name: Ad
+settings.mcp.noOutput: Henüz çıktı yok.
+settings.mcp.remove: Kaldır
+settings.mcp.statusError: Hata
+settings.mcp.statusOff: Kapalı
+settings.memoryLayers.activeProvider: Etkin bellek sağlayıcısı
+settings.memoryLayers.builtinLayer: Yerleşik katman
+settings.memoryLayers.off: Kapalı
+settings.memoryLayers.retry: Yeniden dene
+settings.memoryLayers.status.ready: hazır
+settings.memoryLayers.status.unavailable: kullanılamıyor
+settings.model.moaEnabled: Etkin
+settings.model.model: Model
+settings.model.provider: Sağlayıcı
+settings.model.reasoning: Akıl yürütme
+settings.model.reasoningOff: Kapalı
+settings.model.subagents.routing.blockedPill: Çalışmıyor
+settings.model.subagents.routing.contextLabel: Bağlam
+settings.model.subagents.routing.daybreakOff: Kapalı
+settings.model.subagents.routing.defaultBadge: Varsayılan
+settings.model.subagents.routing.deleteRoute: Sil
+settings.model.subagents.routing.enablePlugin: Aç
+settings.model.subagents.routing.modelLabel: Model
+settings.model.subagents.routing.modes.default.label: Varsayılan
+settings.model.subagents.routing.nameLabel: Ad
+settings.model.subagents.routing.profileDefault: Varsayılan
+settings.model.subagents.routing.providerLabel: Sağlayıcı
+settings.model.tasks.approval.label: Onay
+settings.model.tasks.compression.label: Sıkıştırma
+settings.model.tasks.mcp.label: MCP
+settings.nav.keysTools: Araçlar
+settings.nav.mcp: MCP
+settings.nav.plugins: Eklentiler
+settings.nav.sessions: Oturumlar
+settings.nav.system: Sistem
+settings.nav.usage: Kullanım
+settings.notifications.completionSoundPreview: Önizleme
+settings.notifications.testTitle: Hermes
+settings.personalities.cancel: İptal
+settings.personalities.create: Oluştur
+settings.personalities.delete: Sil
+settings.personalities.description: Açıklama
+settings.personalities.name: Ad
+settings.personalities.save: Kaydet
+settings.personalities.systemPrompt: Sistem istemi
+settings.pluginPages.agentSettings: Ajan ayarları
+settings.plugins.failed: başarısız
+settings.plugins.installModal.install: Yükle
+settings.plugins.installModal.installing: Kuruluyor…
+settings.plugins.installModal.verified: Doğrulanmış
+settings.plugins.installModal.versionLabel: Sürüm
+settings.plugins.rescan: Yeniden tara
+settings.providers.collapse: Daralt
+settings.providers.connected: Bağlandı
+settings.providers.disconnect: Bağlantıyı kes
+settings.quickEntry.newSession: Yeni sohbet
+settings.resetToDefaults: Varsayılanlara sıfırla
+settings.screenshot.retry: Yeniden dene
+settings.search.agentPrefix: Ajan
+settings.search.pill: Ara
+settings.sections.chat: Sohbet
+settings.sections.model: Model
+settings.sections.voice: Ses
+settings.sessions.choose: Seçin
+settings.sessions.clear: Temizle
+settings.sessions.notSet: Ayarlanmadı
+settings.subpages.advancedDelegation: Alt ajanlar
+settings.subpages.appearanceGeneral: Genel
+settings.subpages.appearancePet: Evcil hayvan
+settings.subpages.appearanceTheme: Tema
+settings.subpages.billingOverview: Genel bakış
+settings.subpages.safetyApprovals: Onaylar
+settings.toolsets.browserRealProfile.prompt.notNow: Şimdi değil
+settings.toolsets.modelDefault: varsayılan
+settings.toolsets.modelSectionTitle: Model
+settings.toolsets.notSet: Ayarlanmadı
+settings.toolsets.nousAuthTryAgain: Yeniden dene
+settings.toolsets.postSetupRunning: Kuruluyor…
+settings.toolsets.postSetupStarting: Başlatılıyor…
+settings.toolsets.ready: Hazır
+settings.toolsets.set: Ayarla
+settings.toolsets.terminalBackend.ready: Hazır
+settings.toolsets.webCapabilityUnset: ayarlanmamış
+settings.toolsets.webSearchActive: 'Arama: {0}'
+settings.vault.add: Ekle
+settings.vault.addConfirm: Kaydet
+settings.vault.deleteConfirm: Sil
+settings.vault.kinds.login: Giriş
+settings.vault.labelField: Etiket
+settings.vault.optional: (isteğe bağlı)
+settings.vault.sources.statusOff: Kapalı
+settings.vault.sources.statusUnlocked: Açıldı
+shell.approvalMode.off: Kapalı
+shell.gatewayMenu.connected: Bağlandı
+shell.gatewayMenu.disconnected: Bağlantı kesildi
+shell.gatewayMenu.gateway: Ağ Geçidi
+shell.modelMenu.usageUnavailable: Kullanım geçici olarak kullanılamıyor
+shell.modelOptions.options: Seçenekler
+shell.modelOptions.thinking: Düşünüyor
+shell.statusbar.agents: Ajanlar
+shell.statusbar.compressions: 'Sıkıştırmalar: {0}'
+shell.statusbar.contextUsagePanel.allowance.resetsIn: '{0} sonra sıfırlanır'
+shell.statusbar.contextUsagePanel.categories.conversation: Konuşma
+shell.statusbar.contextUsagePanel.categories.mcp: MCP
+shell.statusbar.contextUsagePanel.categories.memory: Bellek
+shell.statusbar.contextUsagePanel.categories.rules: Kurallar
+shell.statusbar.contextUsagePanel.categories.skills: Yetenekler
+shell.statusbar.contextUsagePanel.categories.subagent_definitions: Alt ajan tanımları
+shell.statusbar.contextUsagePanel.categories.system_prompt: Sistem istemi
+shell.statusbar.contextUsagePanel.categories.tool_definitions: Araç tanımları
+shell.statusbar.gateway: Ağ Geçidi
+shell.statusbar.gatewayConnecting: bağlanıyor
+shell.statusbar.gatewayReady: hazır
+shell.statusbar.gatewayRestarting: yeniden başlatılıyor…
+shell.statusbar.gatewayTitle: Ağ Geçidi
+shell.statusbar.modelNone: yok
+shell.statusbar.providerModelTitle: '{0} · {1}'
+shell.statusbar.resetStatusbar: Varsayılanlara sıfırla
+shell.statusbar.running: '{0} çalışıyor'
+shell.statusbar.toggleApprovalMode: Onaylar
+shell.statusbar.toggleTerminal: Terminal
+shell.statusbar.turnRunning: Çalışıyor
+shell.statusbar.unknown: bilinmiyor
+sidebar.files: Dosya
+sidebar.filter.archived: Arşivlendi
+sidebar.filter.created: Oluşturuldu
+sidebar.filter.filters: Filtreler
+sidebar.filter.open: Aç
+sidebar.filter.preview: Önizleme
+sidebar.filter.resetToDefaults: Varsayılanlara sıfırla
+sidebar.filter.show: Göster
+sidebar.filter.source: Kaynak
+sidebar.filter.status: Durum
+sidebar.filter.tokens: Token
+sidebar.gatewayGroups.aliasLabel: Görünen ad
+sidebar.loading: Yükleniyor…
+sidebar.logs: Günlükler
+sidebar.nav.messaging: Mesajlaşma
+sidebar.noSessions: Henüz oturum yok
+sidebar.projectEmpty: Henüz oturum yok
+sidebar.projects.create: Oluştur
+sidebar.projects.lowDiskCreating: Oluşturuluyor…
+sidebar.projects.lowDiskFree: Ücretsiz
+sidebar.projects.menu: İşlemler
+sidebar.projects.menuDelete: Sil
+sidebar.projects.removeFolder: Kaldır
+sidebar.projects.removeFromSidebar: Kenar çubuğundan gizle
+sidebar.projects.shareAgentsSave: Kaydet
+sidebar.row.archive: Arşivle
+sidebar.row.deleteTitle: Oturum silinsin mi?
+sidebar.row.deleted: Oturum silindi
+sidebar.row.renamed: Yeniden adlandırıldı
+sidebar.row.rollupRunning: '{0} çalışıyor'
+sidebar.row.statusBackgroundSimple: Çalışıyor
+sidebar.row.statusDelegatingSimple: '{0} çalışıyor'
+sidebar.row.taskStatusDone: Bitti
+sidebar.row.taskStatusRunning: Çalışıyor
+sidebar.row.untitledPlaceholder: Adsız oturum
+sidebar.sessions: Oturumlar
+sidebar.statusDivider.done: Bitti
+sidebar.terminal: Terminal
+simplifiedAgents.agents: Ajanlar
+simplifiedAgents.chats: Sohbetler
+simplifiedAgents.description: Yeni gezinme, kenar çubuğu ve sohbet düzenini kullanın. Klasik arayüze dönmek için kapatın.
+simplifiedAgents.hideChats: Sohbetleri gizle
+simplifiedAgents.hidePanel: Paneli gizle
+simplifiedAgents.library: Kitaplık
+simplifiedAgents.settings: Ajan ayarları
+simplifiedAgents.showChats: Sohbetleri göster
+simplifiedAgents.showFewerChats: Daha az göster
+simplifiedAgents.showMoreChats: Daha fazla göster
+simplifiedAgents.title: Yeniden tasarlanan arayüz
+skillDeepLink.installing: Kuruluyor…
+skillDeepLink.source: Kaynak
+skills.all: Tümü
+skills.archive: Arşivle
+skills.configureToolset: '{0} yapılandırması'
+skills.hub.close: Kapat
+skills.hub.files: Dosya
+skills.hub.install: Yükle
+skills.hub.preview: Önizleme
+skills.hub.search: Ara
+skills.officialCatalog: Kurulabilir
+skills.officialPill: Resmî
+skills.plugins.autoUpdate: Otomatik güncelleme
+skills.plugins.halfAgent: Ajan
+skills.plugins.kindAgent: Ajan
+skills.plugins.serverStates.connected: bağlı
+skills.plugins.settingsForm.optional: (isteğe bağlı)
+skills.plugins.updateAll: Tümünü güncelle
+skills.tabPlugins: Eklentiler
+skills.tabSkills: Yetenekler
+skills.tabToolsets: Araçlar
+starmap.filterAll: Tümü
+starmap.loading: Yükleniyor…
+starmap.memory: Bellek
+starmap.refresh: Yenile
+statusStack.agents: Ajanlar
+statusStack.coding.close: Kapat
+statusStack.coding.scopeLastTurn: Son tur
+statusStack.coding.staged: Hazırlanmış
+statusStack.coding.switchTo: '{0} modeline geç'
+statusStack.control.add: Ekle
+statusStack.control.loopPromptLabel: İstem
+statusStack.control.objectiveLabel: Amaç
+statusStack.dismiss: Kapat
+statusStack.running: Çalışıyor
+titlebar.search: Ara
+ui.pagination.next: Sonraki
+updates.appName: Hermes
+updates.copied: Kopyalandı
+updates.copy: Kopyala
+updates.daysAgo: '{0}g önce'
+updates.done: Bitti
+updates.justNow: az önce
+updates.notNow: Şimdi değil
+updates.stages.update: Hermes güncelleniyor…
+updates.tryAgain: Yeniden dene
+updates.versionDetailsDistributionSource: Kaynak
+updates.versionDetailsVersion: Sürüm
+webhooks.copy: Kopyala
+webhooks.create: Oluştur
+webhooks.created: Oluşturuldu
+webhooks.creating: Oluşturuluyor...
+webhooks.delete: Sil
+webhooks.disableRow: Devre dışı bırak
+webhooks.done: Bitti
+webhooks.enableRow: Etkinleştir
+webhooks.fieldDeliver: Şuraya teslim et
+webhooks.fieldDescription: Açıklama
+webhooks.fieldEvents: Olaylar
+webhooks.fieldName: Ad
+webhooks.fieldPrompt: İstem
+webhooks.fieldSkills: Yetenekler
+zones.templatePriority: Öncelik

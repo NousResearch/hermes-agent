@@ -1600,7 +1600,7 @@ const ar: FirstTimeCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: FirstTimeCopy } & Partial<Record<BundledLocale, FirstTimeCopy>> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const firstTimeCopy = redesignCopy('firstTime', COPY)
 

@@ -1521,7 +1521,7 @@ const ar: RoutinesCopy = {
   openRoutines: 'فتح المهام الروتينية'
 }
 
-const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: RoutinesCopy } & Partial<Record<BundledLocale, RoutinesCopy>> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const routinesCopy = redesignCopy('routines', COPY)
 

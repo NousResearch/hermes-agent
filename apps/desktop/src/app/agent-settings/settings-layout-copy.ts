@@ -15,7 +15,7 @@ export interface AgentSettingsLayoutCopy {
   rows: Record<string, Row>
 }
 
-const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
+const COPY: { en: AgentSettingsLayoutCopy } & Partial<Record<BundledLocale, AgentSettingsLayoutCopy>> = {
   en: {
     groups: {
       responses: 'Responses',

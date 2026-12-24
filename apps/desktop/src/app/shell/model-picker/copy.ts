@@ -1,4 +1,4 @@
-export type ModelPickerLocale = 'ar' | 'de' | 'en' | 'es' | 'fr' | 'ja' | 'ko' | 'pt' | 'ru' | 'zh-CN' | 'zh-TW'
+export type ModelPickerLocale = 'ar' | 'de' | 'en' | 'es' | 'fr' | 'ja' | 'ko' | 'pt' | 'ru' | 'tr' | 'zh-CN' | 'zh-TW'
 
 export interface ModelPickerCopy {
   allProviders: string
@@ -282,6 +282,34 @@ const copy: Record<ModelPickerLocale, ModelPickerCopy> = {
     taskRankingsBody: 'Сортировка по результатам тестов. Результаты могут зависеть от задачи.',
     viewBench: 'Открыть Hermes Bench'
   },
+  tr: {
+    aboutTaskRankings: 'Hazırlıklar Hakkında',
+    allProviders: 'Tüm sağlayıcılar',
+    alphabetical: 'Alphabetik Sıra',
+    bestFor: 'En Uygun',
+    codingTasks: 'Programlama Görevleri',
+    compactProviders: 'Sağlayıcılar',
+    compactSearchPlaceholder: 'Ara',
+    effortForModel: 'Effort · {model}',
+    everydayTasks: 'Günlük Görevler',
+    favoritesOnly: 'Sadeki Favorit',
+    filter: 'Filtre',
+    filterMenuLabel: 'Modelleri Filtrele',
+    filterResults: 'Sonuçları Filtrele',
+    mostRecentlyUsed: 'Son Yüklenen',
+    opensInNewTab: ' (Yeni Sekmede Aç)',
+    providerFilterActive: 'Sağlayıcı Filtre: {provider}',
+    providerFilterAll: 'Sağlayıcı Filtre: Tüm Sağlayıcılar',
+    providerMenuLabel: 'Sağlayıcı Seç',
+    show: 'Göster',
+    sortBy: 'Sırala',
+    taskFilterFavorites: 'Görev Filtre: Sadeki Favorit',
+    taskFilterFavoritesAndSort: 'Görev Filtre: Sadeki Favorit, {sort} ile',
+    taskFilterNone: 'Görev Filtre: Yok',
+    taskFilterSort: 'Görev Filtre: {sort} ile',
+    taskRankingsBody: 'Taban Puanlar Üzerine Sıralama. Sonuçlar görevlere göre değişebilir.',
+    viewBench: 'Hermes Bench Görüntüle'
+  },
   'zh-CN': {
     aboutTaskRankings: '关于任务排名',
     allProviders: '所有提供商',
@@ -364,6 +392,7 @@ const aliases: Record<string, ModelPickerLocale> = {
   'ko-kr': 'ko',
   pt: 'pt',
   ru: 'ru',
+  tr: 'tr',
   'ru-ru': 'ru',
   'pt-br': 'pt',
   'pt-pt': 'pt',

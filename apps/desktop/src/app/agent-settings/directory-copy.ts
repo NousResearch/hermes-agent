@@ -12,9 +12,14 @@ interface AgentDirectoryCopy {
     name: string
     title: string
   }
+  yourAgents?: string
+  allAgents?: string
+  aiAccountsKeys?: string
+  sharedByAllAgents?: string
+  openInSettings?: string
 }
 
-const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
+const COPY: { en: AgentDirectoryCopy } & Partial<Record<BundledLocale, AgentDirectoryCopy>> = {
   en: {
     addSection: 'Add section',
     importAgent: 'Import agent from file…',
@@ -25,7 +30,12 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
       create: 'Create section',
       helper:
         "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
-    }
+    },
+    yourAgents: 'Your agents',
+    allAgents: 'All agents',
+    aiAccountsKeys: 'AI accounts & keys',
+    sharedByAllAgents: 'Shared by all your agents. Managed in Settings.',
+    openInSettings: 'Open in Settings'
   },
   fr: {
     addSection: 'Ajouter une section',
@@ -119,6 +129,23 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
       create: 'إنشاء قسم',
       helper: 'نظّم الوكلاء تحت عنوان مثل العملاء. بعد إنشائه، استخدم قائمة الوكيل لنقله إلى هنا.'
     }
+  },
+  tr: {
+    addSection: 'Bölüm ekle',
+    importAgent: 'Ajanı dosyadan içe aktar…',
+    createAgent: 'Ajan oluştur',
+    sectionDialog: {
+      title: 'Bölüm ekle',
+      name: 'Bölüm adı',
+      create: 'Bölüm oluştur',
+      helper:
+        'Ajanları “Müşteriler” gibi bir başlık altına yerleştirin. Oluşturduktan sonra bir ajanın menüsünden buraya taşıyabilirsiniz.'
+    },
+    yourAgents: 'Ajanlarınız',
+    allAgents: 'Tüm ajanlar',
+    aiAccountsKeys: 'Yapay zeka hesapları ve anahtarları',
+    sharedByAllAgents: "Tüm ajanlarınız tarafından paylaşılır. Ayarlar'dan yönetilir.",
+    openInSettings: "Ayarlar'da aç"
   }
 }
 

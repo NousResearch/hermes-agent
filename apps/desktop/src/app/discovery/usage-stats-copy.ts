@@ -273,7 +273,7 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: { en: UsageStatsCopy } & Partial<Record<BundledLocale, UsageStatsCopy>> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const usageStatsCopy = redesignCopy('usageStats', COPY)
 

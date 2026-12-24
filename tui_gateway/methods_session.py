@@ -2059,7 +2059,7 @@ def _(rid, params: dict) -> dict:
     from agent.subagents import spawn as dt
     return _ok(rid, {"active": dt.list_active_subagents(), "paused": dt.is_spawn_paused(),
                      "max_spawn_depth": dt._get_max_spawn_depth(),
-                     "max_concurrent_children": dt._get_max_concurrent_children()})
+                     "max_concurrent_children": dt._get_max_concurrent_children_ceiling()})
 
 
 @method("delegation.pause")

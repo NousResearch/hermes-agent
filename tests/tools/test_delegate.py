@@ -1601,12 +1601,8 @@ class TestAsyncCapUnified(unittest.TestCase):
            return_value={"max_concurrent_children": 15, "max_async_children": 3})
     def test_stale_max_async_children_ignored(self, mock_cfg):
         """A leftover max_async_children in config must not shrink the cap."""
-        from agent.subagents.config import _get_max_async_children
-        self.assertEqual(_get_max_async_children(), 15)
+        self.assertEqual(_get_max_concurrent_children(), 15)
 
-# =========================================================================
-# max_spawn_depth clamping
-# =========================================================================
 
 class TestMaxSpawnDepth(unittest.TestCase):
     """Tests for _get_max_spawn_depth clamping and fallback behavior."""

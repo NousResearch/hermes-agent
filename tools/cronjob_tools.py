@@ -69,7 +69,7 @@ from cron.job_args import (
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
 from cron import scheduler_preflight, scheduler_provider
-from agent.subagents.config import _get_max_async_children
+from agent.subagents.config import _get_max_concurrent_children_ceiling
 from tools.registry import registry, tool_error
 
 
@@ -664,7 +664,7 @@ def _try_dispatch_background_run(
         return result
 
     try:
-        max_async = _get_max_async_children()
+        max_async = _get_max_concurrent_children_ceiling()
     except Exception:
         max_async = 3
 

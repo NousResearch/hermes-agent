@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from agent.subagents import config as delegate_tool_config
-from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth
+from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _route_provider
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -248,7 +248,10 @@ def _start(
                 return None, cancelled
     batch = _Batch(
         task_list, [(0, task_list[0], children[0][2])], parent_agent, route.creds, None, "leaf",
-        _get_max_concurrent_children(), live_id, writers, paths, *origin, time.monotonic(), live_home=live_home,
+        _get_max_concurrent_children(
+            route.creds.get("model") or getattr(parent_agent, "model", None),
+            _route_provider(route.creds, parent_agent),
+        ), live_id, writers, paths, *origin, time.monotonic(), live_home=live_home,
         detached_only=run_origin == "auto",
     )
     result = _run_batch(batch, background)

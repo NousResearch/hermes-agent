@@ -48,7 +48,6 @@ def harness(monkeypatch):
     state: dict[str, Any] = {"dispatches": [], "hand_backs": [], "telemetry": [], "inline": []}
     monkeypatch.setattr(batch_mod, "_resolve_async_wake_sid", lambda *_a, **_k: "")
     monkeypatch.setattr(batch_mod, "_resolve_async_session_key", lambda _p, origin: ("session-key", origin))
-    monkeypatch.setattr(batch_mod, "_get_max_async_children", lambda: 3)
     monkeypatch.setattr(config_mod, "_get_independent_completions", lambda: True)
     monkeypatch.setattr(resumable, "_hand_back_pending", lambda pending: state["hand_backs"].append(pending) or True)
     monkeypatch.setattr(batch_mod, "finish_delegation_unit",

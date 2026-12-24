@@ -16,6 +16,7 @@ from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
+from agent.subagents.config import _effective_provider, _load_config
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -96,7 +97,11 @@ def run_tool_round(
     # Post-call guardrails. A dropped call gets no result, so it must leave the native
     # replay sidecars too (before the final id repair, while their ids still match).
     emitted = assistant_message.tool_calls
-    assistant_message.tool_calls = agent._deduplicate_tool_calls(agent._cap_delegate_task_calls(emitted))
+    _pin = _load_config()
+    assistant_message.tool_calls = agent._deduplicate_tool_calls(agent._cap_delegate_task_calls(
+        emitted, model=str(_pin.get("model") or "").strip() or getattr(agent, "model", None),
+        provider=str(_pin.get("provider") or "").strip() or _effective_provider(agent),
+    ))
     if provider_data and len(assistant_message.tool_calls) < len(emitted):
         prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
     # Filtering can turn a mixed batch into an all-provider one; re-check the final batch

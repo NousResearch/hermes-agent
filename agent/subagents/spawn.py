@@ -33,7 +33,10 @@ from agent.subagents.child_run import (
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
 )
 from agent.subagents.config import (
+    _effective_provider,
     _get_max_concurrent_children,
+    _get_max_concurrent_children_ceiling,
+    _route_provider,
     _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
     _resolve_child_runtime,
@@ -704,7 +707,9 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
             "delegate_task: ignoring caller-supplied max_iterations=%s; using delegation.max_iterations=%s from config",
             max_iterations, default_max_iter,
         )
-    max_children = _get_max_concurrent_children()
+    # Pre-route gate: the ceiling, not the parent/pin cap, so routing (and the
+    # post-route minimum over runnable routes) is the authoritative enforcement.
+    max_children = _get_max_concurrent_children_ceiling()
     task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
     if not err:
         task_schemas, err = _coerce_task_schemas(task_list, output_schema)
@@ -724,6 +729,23 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     runnable = [r for r in routes if not r.error]
     if not runnable:
         return tool_error(" ".join(dict.fromkeys(r.error for r in routes)))
+    # Per-model caps are route-specific: a mixed batch may not exceed the
+    # tightest runnable route's cap. Refused routes never build a child, so they
+    # do not count against the cap.
+    route_caps = [
+        _get_max_concurrent_children(
+            r.creds.get("model") or getattr(parent_agent, "model", None),
+            _route_provider(r.creds, parent_agent),
+        )
+        for r in runnable
+    ]
+    max_children = min(route_caps)
+    if len(runnable) > max_children:
+        return tool_error(
+            f"Too many tasks: {len(runnable)} runnable, but max_concurrent_children is {max_children}. "
+            "Split into smaller batches or raise delegation.max_concurrent_children / "
+            "delegation.max_concurrent_children_by_model in config.yaml."
+        )
     refused = [r.refused_entry(i) for i, r in enumerate(routes) if r.error]
     # Batch-level model/provider labels (transcript headers, completion block): blank when tasks took different
     # routes, so each child reports what it actually runs on.

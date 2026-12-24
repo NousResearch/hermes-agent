@@ -22,7 +22,6 @@ _DEFAULT_MAX_CONCURRENT_CHILDREN = 10
 _HIGH_CONCURRENCY_WARNED = False
 MAX_DEPTH = 1  # flat by default: parent (0) -> child (1); deeper needs max_spawn_depth
 _MIN_SPAWN_DEPTH = 1  # floor for the configurable cap; MAX_DEPTH stays the default
-_LEGACY_MAX_ASYNC_WARNED = False
 # No default wall-clock cap on children: legitimate heavy work (deep reviews, research fan-outs, slow reasoning
 # models) was being killed mid-task. Stuck-child detection is the heartbeat staleness monitor;
 # delegation.child_timeout_seconds opts back in.
@@ -99,22 +98,119 @@ def _get_prefix_stagger_seconds() -> float:
     )
 
 
-def _get_max_concurrent_children() -> int:
-    """delegation.max_concurrent_children, default 10.
+def _parse_concurrency_value(value: Any) -> Optional[int]:
+    """A concurrency value as an int floored at 1, or None when not numeric."""
+    if isinstance(value, bool):
+        return None
+    try:
+        return max(1, int(value))
+    except (TypeError, ValueError):
+        return None
 
-    Floor of 1 is the only bound enforced; there is no ceiling.
+
+def _effective_provider(parent_agent: Any) -> Optional[str]:
+    """The provider identity a child inherits: the named custom provider lives in
+    ``requested_provider`` (``agent.provider`` is the bare runtime class ``custom``).
+    The ``auto`` sentinel is not a provider identity, so it is skipped."""
+    for attr in ("requested_provider", "provider"):
+        value = str(getattr(parent_agent, attr, "") or "").strip()
+        if value and value.lower() != "auto":
+            return value
+    return None
+
+
+def _route_provider(creds: dict, parent_agent: Any) -> Optional[str]:
+    """Route provider identity for cap lookups. A direct-endpoint route carries ``provider="custom"``
+    and keeps it (keys may be written ``custom:<model>``); only an inherited route with no creds
+    falls back to the parent's effective provider. The bare ``custom`` runtime class on the parent
+    is not an identity either, so it is skipped like the ``auto`` sentinel."""
+    provider = str((creds or {}).get("provider") or "").strip()
+    if provider:
+        return provider
+    effective = _effective_provider(parent_agent)
+    if effective and effective.lower() == _RUNTIME_PROVIDER_CUSTOM:
+        return None
+    return effective
+
+
+def _per_model_concurrency(config: dict, model: Optional[str], provider: Optional[str]) -> Optional[int]:
+    """``delegation.max_concurrent_children_by_model`` for a route, or None.
+
+    Keys are tried as ``provider:model``, then ``provider`` without a leading
+    ``custom:`` prefix, then bare ``model``; matching is case-insensitive.
+    Invalid entries are ignored.
     """
-    result = _knob(
-        "max_concurrent_children", lambda v: max(1, int(v)),
-        _DEFAULT_MAX_CONCURRENT_CHILDREN,
-        f"delegation.max_concurrent_children=%r is not a valid integer; using default {_DEFAULT_MAX_CONCURRENT_CHILDREN}",
-    )
+    mapping = config.get("max_concurrent_children_by_model")
+    if not isinstance(mapping, dict) or not model:
+        return None
+    lowered = {str(k).lower(): v for k, v in mapping.items()}
+    candidates: list[str] = []
+    if provider:
+        candidates.append(f"{provider}:{model}")
+        if provider.lower().startswith("custom:"):
+            candidates.append(f"{provider[7:]}:{model}")
+        elif provider.lower() != _RUNTIME_PROVIDER_CUSTOM:
+            candidates.append(f"custom:{provider}:{model}")
+    candidates.append(model)
+    for key in candidates:
+        if key.lower() in lowered:
+            parsed = _parse_concurrency_value(lowered[key.lower()])
+            if parsed is None:
+                logger.warning(
+                    "delegation.max_concurrent_children_by_model[%r]=%r is not a valid integer; ignoring it",
+                    key, lowered[key.lower()],
+                )
+            else:
+                return parsed
+    return None
+
+
+def _global_max_concurrent_children(config: dict) -> int:
+    """``delegation.max_concurrent_children`` from an already-loaded config, default 10."""
+    raw = config.get("max_concurrent_children")
+    if raw is None:
+        return _DEFAULT_MAX_CONCURRENT_CHILDREN
+    parsed = _parse_concurrency_value(raw)
+    if parsed is None:
+        logger.warning(
+            "delegation.max_concurrent_children=%r is not a valid integer; using default %d",
+            raw, _DEFAULT_MAX_CONCURRENT_CHILDREN,
+        )
+        return _DEFAULT_MAX_CONCURRENT_CHILDREN
+    return parsed
+
+
+def _get_max_concurrent_children(model: Optional[str] = None, provider: Optional[str] = None, *, config: Optional[dict] = None) -> int:
+    """Concurrency cap for a child route, default 10.
+
+    A ``delegation.max_concurrent_children_by_model`` entry for the route wins
+    over the global ``delegation.max_concurrent_children``; no route (or no
+    matching entry) falls back to the global value. Floor of 1 is the only
+    bound enforced; there is no ceiling.
+    """
+    cfg = _load_config() if config is None else config
+    result = _per_model_concurrency(cfg, model, provider)
+    if result is None:
+        result = _global_max_concurrent_children(cfg)
     if result > 10:
         _warn_once(
-            "_HIGH_CONCURRENCY_WARNED", "delegation.max_concurrent_children=%d: each child consumes API tokens "
+            "_HIGH_CONCURRENCY_WARNED", "delegation concurrency cap=%d: each child consumes API tokens "
             "independently. High values multiply cost linearly.", result,
         )
     return result
+
+
+def _get_max_concurrent_children_ceiling(*, config: Optional[dict] = None) -> int:
+    """Largest cap in the global value or any per-model entry (schema advisory only)."""
+    cfg = _load_config() if config is None else config
+    ceiling = _global_max_concurrent_children(cfg)
+    mapping = cfg.get("max_concurrent_children_by_model")
+    if isinstance(mapping, dict):
+        for value in mapping.values():
+            parsed = _parse_concurrency_value(value)
+            if parsed is not None:
+                ceiling = max(ceiling, parsed)
+    return ceiling
 
 def _get_independent_completions() -> bool:
     """delegation.independent_completions (bool, default False): split a background call into per-task / per-group
@@ -168,18 +264,6 @@ def _get_worktree_isolation() -> bool:
     git worktree off the parent's HEAD so parallel children never contend for one
     working copy. Git-only and local-backend-only; otherwise silently ignored."""
     return bool(_load_config().get("worktree_isolation", False))
-
-def _get_max_async_children() -> int:
-    """Concurrency cap for background delegations == delegation.max_concurrent_children. At capacity a new async
-    dispatch is REJECTED (not queued) so a runaway model can't pile up unbounded background work; the caller then
-    runs synchronously. A leftover ``delegation.max_async_children`` key is ignored with a one-time warning."""
-    if _load_config().get("max_async_children") is not None:
-        _warn_once(
-            "_LEGACY_MAX_ASYNC_WARNED", "delegation.max_async_children is deprecated and ignored; "
-            "delegation.max_concurrent_children now caps background "
-            "delegations too. Remove the stale key from config.yaml.",
-        )
-    return _get_max_concurrent_children()
 
 def _parse_timeout(raw: Any) -> Optional[float]:
     """Seconds → None (<= 0 disables) or max(30, value). Raises on non-numeric."""

@@ -133,11 +133,11 @@ def _profile_homes(runner: Any) -> list[tuple[str, Path]]:
 
 
 def _capacity() -> int:
-    """The bound profile's ``delegation.max_concurrent_children`` minus the units THIS profile has running."""
+    """Advisory capacity: the largest configured delegation cap minus the units THIS profile has running."""
     from hermes_constants import get_hermes_home
     from agent.subagents.background import active_count
-    from agent.subagents.config import _get_max_concurrent_children
-    return _get_max_concurrent_children() - active_count(home=get_hermes_home())
+    from agent.subagents.config import _get_max_concurrent_children_ceiling
+    return _get_max_concurrent_children_ceiling() - active_count(home=get_hermes_home())
 
 
 def tick_profiles(runner: Any) -> list[str]:

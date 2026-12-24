@@ -958,7 +958,10 @@ def _register_dispatch(
                 return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
             active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
                             if r.get("status") in _ACTIVE_STATES}
-            if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
+            route_model = record.get("model")
+            route_active = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
+                            if r.get("status") in _ACTIVE_STATES and r.get("model") == route_model}
+            if record["slot_key"] not in active_slots and len(route_active) >= max_async_children:
                 return 0, {"status": "rejected", "error": capacity_error}
             _records.update(additions)
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)

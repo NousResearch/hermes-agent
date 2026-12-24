@@ -32,8 +32,15 @@ _VALUE_ONLY_WRAPPERS = (
     r"|ionice(?:\s+-[cn]\s*\d+)*)\s+)*")
 _CONSUMER_PREFIX = (r"^\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*(?:env\s+)?" + _VALUE_ONLY_WRAPPERS
                     + r"(?:[A-Za-z0-9_./-]+/)?")
+# uv run passes stdin to its command. Recognize only value/flag options, and only in the
+# permissive view: the strict lifecycle scan must still inspect interpreter code.
+_UV_RUN_PREFIX = (
+    r"(?:uv\s+run\s+"
+    r"(?:(?:--with(?:-requirements|-editable)?|-p|--python)(?:=|\s+)\S+\s+"
+    r"|(?:-q|--quiet|--no-project|--isolated|--offline|--frozen|--no-sync)\s+)*"
+    r"(?:[A-Za-z0-9_./-]+/)?)?")
 _INERT_HEREDOC_CONSUMER_RE = re.compile(
-    _CONSUMER_PREFIX + r"(?:python(?:3(?:\.\d+)*)?|osascript|cat)(?=\s|$)", re.IGNORECASE)
+    _CONSUMER_PREFIX + _UV_RUN_PREFIX + r"(?:python(?:3(?:\.\d+)*)?|osascript|cat)(?=\s|$)", re.IGNORECASE)
 _STRICT_INERT_HEREDOC_CONSUMER_RE = re.compile(_CONSUMER_PREFIX + r"cat(?=\s|$)", re.IGNORECASE)
 # Commands a heredoc owner's stdout may be piped into without the body reaching a shell: they
 # print or count text and have no option that runs a command. Anything else downstream (``| bash``,

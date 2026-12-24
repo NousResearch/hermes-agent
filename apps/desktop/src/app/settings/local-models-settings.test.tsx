@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
+import { deferred } from '@/test/deferred'
 import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
 import { LocalModelsSettings } from './local-models-settings'
@@ -598,6 +599,64 @@ describe('BrowseSection', () => {
       expect(mocked.activateLocalModel).toHaveBeenCalledWith(stagedId, { connectionId: null, profile: 'default' })
     })
     expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+  })
+
+  it('ignores a search that finishes after the query is cleared', async () => {
+    const search = deferred<{ hits: hermes.HFSearchHit[] }>()
+    mocked.searchHFModels.mockReturnValueOnce(search.promise)
+    await renderFullPane()
+    const box = screen.getByPlaceholderText(/search models/i)
+    fireEvent.change(box, { target: { value: 'qwen' } })
+    await waitFor(() => expect(mocked.searchHFModels).toHaveBeenCalled())
+    fireEvent.change(box, { target: { value: '' } })
+    await act(async () => {
+      search.resolve({ hits: [{ downloads: 1, gated: false, likes: 0, repo: 'org/qwen', updated: '' }] })
+    })
+    expect(screen.queryByText('org/qwen')).toBeNull()
+  })
+
+  it('downloads from the selected repo when an earlier file listing finishes last', async () => {
+    mocked.searchHFModels.mockResolvedValueOnce({
+      hits: ['org/first', 'org/second'].map(repo => ({ downloads: 1, gated: false, likes: 0, repo, updated: '' }))
+    })
+    const first = deferred<{ files: hermes.HFFileGroup[] }>()
+    mocked.listHFRepoFiles.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
+      files: [{ fit: 'fits-gpu', label: 'Q4', paths: ['second.gguf'], total_bytes: 1024 }]
+    })
+    mocked.downloadBrowsedModel.mockResolvedValueOnce({ already_downloaded: true, job_id: null, model_id: 'second' })
+    await renderFullPane()
+    fireEvent.change(screen.getByPlaceholderText(/search models/i), { target: { value: 'model' } })
+    const buttons = await screen.findAllByRole('button', { name: /show files/i })
+    fireEvent.click(buttons[0])
+    fireEvent.click(buttons[1])
+    await screen.findByRole('button', { name: 'Download Q4' })
+    await act(async () => {
+      first.resolve({ files: [{ fit: 'fits-gpu', label: 'Q4', paths: ['first.gguf'], total_bytes: 1024 }] })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Download Q4' }))
+    expect(mocked.downloadBrowsedModel).toHaveBeenCalledWith('org/second', ['second.gguf'], expect.anything())
+  })
+
+  it('keeps a refresh pending when the previous listing fails', async () => {
+    mocked.searchHFModels.mockResolvedValueOnce({
+      hits: [{ downloads: 1, gated: false, likes: 0, repo: 'org/model', updated: '' }]
+    })
+    const first = deferred<{ files: hermes.HFFileGroup[] }>()
+    const refresh = deferred<{ files: hermes.HFFileGroup[] }>()
+    mocked.listHFRepoFiles.mockReturnValueOnce(first.promise).mockReturnValueOnce(refresh.promise)
+    await renderFullPane()
+    fireEvent.change(screen.getByPlaceholderText(/search models/i), { target: { value: 'model' } })
+    fireEvent.click(await screen.findByRole('button', { name: /show files/i }))
+    fireEvent.click(screen.getByRole('button', { name: /^refresh$/i }))
+    await act(async () => {
+      first.reject(new Error('stale listing failed'))
+    })
+    expect(screen.queryByText('stale listing failed')).toBeNull()
+    expect(screen.getByText('Reading model files')).toBeTruthy()
+    await act(async () => {
+      refresh.resolve({ files: [] })
+    })
+    expect(screen.getByText(/no compatible model files/i)).toBeTruthy()
   })
 
   it('searches HF after a pause and shows fit-priced files on demand', async () => {

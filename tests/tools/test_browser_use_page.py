@@ -14,13 +14,14 @@ import shutil
 import subprocess
 import sys
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
 
 import tools.browser_use_cli as bu_cli
+from agent import vault_login_classifier as classifier
 from agent.redact_browser_input import _TYPING_CALLS
+from tests.waiting import wait_until
 from tools import browser_use_page
 
 
@@ -36,11 +37,18 @@ def test_a_workspace_helper_of_the_same_name_is_kept():
 
 def test_refs_of_two_documents_do_not_share_a_prefix():
     tags = {browser_use_page._document_tag(f"LOADER{i}") for i in range(50)}
-    assert len(tags) == 50 and all(re.fullmatch("[a-z]{3}", tag) for tag in tags)
+    assert len(tags) == 50 and all(re.fullmatch("[a-z]{5}", tag) for tag in tags)
 
 
 def test_text_typed_by_fill_ref_is_masked_like_fill_input():
     assert _TYPING_CALLS["fill_ref"] == _TYPING_CALLS["fill_input"]
+
+
+def test_a_field_browser_vault_fills_with_a_card_or_code_is_recognised_by_the_same_words():
+    """The helper runs where agent/ can't be imported, so it carries copies."""
+    secret = {"cc-number", "cc-csc", "cc-exp", "cc-exp-month", "cc-exp-year"}
+    words = {p.pattern for p, token in classifier._CHECKOUT_HEURISTICS if token in secret} | {classifier._RE_OTP.pattern}
+    assert len(words) == 6 and words <= set(browser_use_page._SECRET_WORDS)
 
 
 _PAGE = """<!doctype html><title>Form</title>
@@ -87,15 +95,14 @@ class TestLivePage:
                                  f"--user-data-dir={profile}", "about:blank"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            port_file, deadline = profile / "DevToolsActivePort", time.monotonic() + 20
-            while not (port_file.exists() and port_file.read_text().strip()) and time.monotonic() < deadline:
-                time.sleep(0.1)
+            port_file = profile / "DevToolsActivePort"
+            wait_until(lambda: port_file.exists() and port_file.read_text().strip(), timeout=20, what="Chrome's port")
             monkeypatch.setenv("BU_CDP_URL", f"http://127.0.0.1:{port_file.read_text().splitlines()[0]}")
             monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
 
             def run(code: str) -> dict:
                 prelude = ("import re\ndef ref(text):\n"
-                           "    return re.search(r'^([a-z]{3}\\d+) .*' + text, page_list(), re.MULTILINE)[1]\n")
+                           "    return re.search(r'^([a-z]{5}\\d+) .*' + text, page_list(), re.MULTILINE)[1]\n")
                 return json.loads(bu_cli.browser_exec(prelude + code, task_id="t", timeout_s=60))
 
             opened = run(f"new_tab('http://127.0.0.1:{web.server_port}/index.html'); wait_for_load(); print(page_list())")
@@ -133,12 +140,107 @@ class TestLivePage:
         stale = page(f"click_ref(open({kept!r}).read())")
         assert not stale["success"] and "is gone" in stale["stderr"]
 
-    def test_a_redrawn_control_keeps_its_ref_unless_another_has_its_name(self, page):
-        """An app that rebuilds its list: the refs of "Delete" buttons must not slide to other rows."""
-        out = page("refs = lambda text: re.findall(r'^([a-z]{3}\\d+) button \"' + text, page_list(), re.MULTILINE)\n"
-                   "one, many = refs('Only one'), refs('Delete')\nclick_ref(ref('Redraw'))\n"
-                   "print(refs('Only one') == one, len(many), len(refs('Delete')), set(many) & set(refs('Delete')))")
-        assert out["output"].split("\n")[0] == "True 3 2 set()", out
+    def test_a_ref_never_moves_to_a_redrawn_control(self, page):
+        """Record A's only "Delete" becomes record B's: the old ref must not delete B."""
+        out = page("""
+js("document.body.innerHTML = `<button onclick=\\"this.outerHTML=this.outerHTML\\">Redraw</button><p id=log></p>"
+   "<div id=rec><button onclick=\\"log.textContent+='A'\\">Delete</button></div>`")
+old = ref('Delete')
+js("history.pushState(0, '', '#b'); rec.innerHTML = `<button onclick=\\"log.textContent+='B'\\">Delete</button>`")
+try: click_ref(old)
+except RuntimeError as e: print(e)
+print('log:', js("log.textContent"), '.')
+print(click_ref(ref('Redraw')))
+click_ref(ref('Delete')); print('then:', js("log.textContent"))
+""")["output"]
+        assert "is gone" in out and "log:  ." in out and "then: B" in out, out
+        assert re.search(r'new ref: [a-z]{5}\d+ button "Redraw"', out) and "\ngone: " not in out, out
+
+    @pytest.mark.parametrize("html, why", [
+        ("<input id=a value=Alice><input id=b value=old aria-label=B style='display:none'>", "not visible"),
+        ("<input id=a value=Alice><input id=b value=old aria-label=B onfocus='a.focus()'>", "did not keep the focus"),
+        ("<input id=a value=Alice><input id=b value=old aria-label=B onfocus='setTimeout(()=>a.focus())'>", "did not keep"),
+        ("<input id=a value=Alice><input id=b value=old aria-label=B onfocus='this.readOnly=true'>", "read-only"),
+        ("<input id=a value=Alice><input id=b value=old aria-label=B><div style='position:fixed;inset:0'>Cover</div>", "covered"),
+        ("<input id=a value=Alice><input id=b type=date aria-label=B style='visibility:hidden'>", "not visible"),
+    ])
+    def test_text_never_goes_to_another_field(self, page, html, why):
+        shown = re.sub(r" (style|onfocus)='[^']*'|<div.*", "", html)
+        out = page(f"""
+js({json.dumps("document.body.innerHTML = " + json.dumps(shown))})
+kept = ref('"B"')
+js({json.dumps("(() => { const t = document.createElement('template'); t.innerHTML = " + json.dumps(html)
+               + "; for (const n of [...t.content.querySelectorAll('#b')]) for (const x of n.attributes) b.setAttribute(x.name, x.value);"
+               + " const d = t.content.querySelector('div'); if (d) document.body.append(d); })()")})
+before = js("a.value + '|' + b.value")
+try: print(fill_ref(kept, '2026-12-31'))
+except RuntimeError as e: print('refused:', e)
+print(before == js("a.value + '|' + b.value"))
+""")["output"]
+        assert "refused:" in out and why in out and "\nTrue" in out, out
+
+    def test_a_click_in_a_frame_lands_on_its_control_or_not_at_all(self, page):
+        out = page("""
+js("document.body.innerHTML = `<iframe id=f style='width:400px;height:200px;transform:scale(.5);transform-origin:0 0;padding:20px'></iframe>"
+   "<div id=lid style='display:none;position:fixed;inset:0'>Lid</div><p id=log></p>`")
+js("f.contentDocument.body.innerHTML = '<button onclick=\\"parent.log.textContent+=1\\">One</button>"
+   "<br><br><button onclick=\\"parent.log.textContent+=2\\">Two</button>'")
+two = ref('"Two"'); click_ref(two); print('log', js("log.textContent"))
+js("lid.style.display='block'")
+try: click_ref(two)
+except RuntimeError as e: print(e)
+print('log', js("log.textContent"))
+""")["output"]
+        assert out.count("log 2") == 2 and "covered" in out, out
+
+    def test_a_control_that_ignores_the_mouse_does_not_click_what_contains_it(self, page):
+        out = page("""
+js("document.body.innerHTML = `<div onclick=\\"log.textContent='hit'\\"><button style='pointer-events:none'>Inert</button></div><p id=log></p>`")
+try: click_ref(ref('Inert'))
+except RuntimeError as e: print(e)
+print('log', js("log.textContent"), '.')
+""")["output"]
+        assert "covered" in out and "log  ." in out, out
+
+    def test_a_dialog_a_fill_opens_is_reported(self, page):
+        out = page("""
+js("document.body.innerHTML = `<select aria-label=Plan onchange=\\"confirm('Sure?')\\"><option>Free<option>Pro</select>`")
+print(fill_ref(ref('Plan'), 'pro'))
+""")
+        assert out["success"] and "Sure?" in out["output"], out.get("stderr")
+        done = page("""
+cdp('Page.handleJavaScriptDialog', accept=True)
+js("document.body.innerHTML = `<input aria-label=Note oninput=\\"alert('Typed')\\">`")
+print(fill_ref(ref('Note'), 'x'))
+""")
+        assert done["success"] and "Typed" in done["output"], done["stderr"]
+        page("cdp('Page.handleJavaScriptDialog', accept=True)")
+
+    def test_an_option_is_looked_up_in_the_list_the_select_shows_once_focused(self, page):
+        out = page("""
+js("document.body.innerHTML = `<select id=s aria-label=Pick onfocus=\\"this.innerHTML='<option>new<option>old<option>x'\\"><option>old<option>x</select>`")
+fill_ref(ref('Pick'), 'x'); print('picked', js("s.value"))
+""")["output"]
+        assert "picked x" in out, out
+
+    def test_text_in_a_clickable_or_focusable_wrapper_is_listed(self, page):
+        out = page("""
+js("document.body.innerHTML = `<div tabindex=0><p>Total: $42</p><button>Buy</button></div><div onclick=''><p>Tax: $3</p><button>Pay</button></div>`")
+print(page_list())
+""")["output"]
+        assert "Total: $42" in out and "Tax: $3" in out and out.count("Buy") == 1, out
+
+    def test_card_and_code_fields_show_no_value_whatever_part_of_the_label_says_so(self, page):
+        out = page("""
+js("document.body.innerHTML = `<label>Valid until<input placeholder='MM/YY' value='07/29'></label>"
+   "<input aria-label=Digits title='Card number' value='4111 1111 1111 1111'><input name=pan value=5500>"
+   "<input aria-label='Enter digits' placeholder='Verification code' value=918273><input name=totp value=112233>"
+   "<select name=exp_month><option>01<option selected>07</select><input aria-label=City value=Rome>`")
+print(page_list())
+""")["output"]
+        for value in ("07/29", "4111", "5500", "918273", "112233", '= "07"'):
+            assert value not in out, (value, out)
+        assert out.count("filled") == 6 and '= "Rome"' in out, out
 
     def test_the_list_reads_the_page_and_keeps_usable_controls_under_its_limit(self, page):
         out = page("print(page_list(max_items=9))")["output"]

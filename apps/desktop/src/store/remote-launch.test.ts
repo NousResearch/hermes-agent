@@ -13,7 +13,7 @@ import {
   onRemoteLaunchLiveSessions,
   type RemoteLaunchTarget
 } from './remote-launch'
-import { $connection, $gatewayState, $sessions, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import { $connection, $gatewayState, $sessions, _resetSessionOwnerHintsForTests, requestSessionResume, setMessages, setSelectedStoredSessionId, setSessions } from './session'
 import { isSidebarSnapshotRow } from './sidebar-snapshot'
 
 const KEY = 'hermes-desktop-remote-launch-picture-v1'
@@ -103,6 +103,71 @@ describe('remote-launch single picture', () => {
     expect(saved.lastSessionId).toBe('s1')
     expect(saved.lastMessages.map((m: { id: string }) => m.id)).toEqual(['m1', 'm3'])
     expect(saved.lastMessages.every((m: { pending?: boolean }) => m.pending === false)).toBe(true)
+  })
+
+  it('does not save the focused twin from a different connection under the primary row (M1)', () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    try {
+      requestSessionResume('twin', { connectionId: 'conn-b', profile: 'default' })
+      saveLive(target, [
+        { id: 'twin', connection_id: 'conn-a', profile: 'default' },
+        { id: 'twin', connection_id: 'conn-b', profile: 'default' }
+      ], 'twin', [{ id: 'from-b', role: 'user', parts: [{ type: 'text', text: 'B' }] }])
+      const saved = JSON.parse(localStorage.getItem(KEY)!)
+      expect(saved.sessions.map((row: { connection_id: string }) => row.connection_id)).toEqual(['conn-a'])
+      expect(saved.lastMessages).toEqual([])
+      expect(saved.lastSessionId).toBeNull()
+
+      // Unique matching chat with matching owner hint saves selection and messages.
+      _resetSessionOwnerHintsForTests({ storage: true })
+      requestSessionResume('only-a', { connectionId: 'conn-a', profile: 'default' })
+      saveLive(target, [{ id: 'only-a', connection_id: 'conn-a', profile: 'default' }], 'only-a', [
+        { id: 'from-a', role: 'user', parts: [{ type: 'text', text: 'A' }] }
+      ])
+      const ok = JSON.parse(localStorage.getItem(KEY)!)
+      expect(ok.lastSessionId).toBe('only-a')
+      expect(ok.lastMessages.map((m: { id: string }) => m.id)).toEqual(['from-a'])
+
+      // Conflicting profile or unknown owner hint on a unique row skips selection and messages.
+      requestSessionResume('only-a', { connectionId: 'conn-a', profile: 'work' })
+      saveLive(target, [{ id: 'only-a', connection_id: 'conn-a', profile: 'default' }], 'only-a', [
+        { id: 'from-work', role: 'user', parts: [{ type: 'text', text: 'W' }] }
+      ])
+      const conflict = JSON.parse(localStorage.getItem(KEY)!)
+      expect(conflict.lastSessionId).toBeNull()
+      expect(conflict.lastMessages).toEqual([])
+
+      // Competing row from another connection matching only via lineage alias skips selection and messages.
+      _resetSessionOwnerHintsForTests({ storage: true })
+      saveLive(target, [
+        { id: 'only-a', connection_id: 'conn-a', profile: 'default' },
+        { id: 'alias-b', _lineage_root_id: 'only-a', connection_id: 'conn-b', profile: 'default' }
+      ], 'only-a', [{ id: 'from-alias', role: 'user', parts: [{ type: 'text', text: 'X' }] }])
+      const lineage = JSON.parse(localStorage.getItem(KEY)!)
+      expect(lineage.lastSessionId).toBeNull()
+      expect(lineage.lastMessages).toEqual([])
+    } finally {
+      _resetSessionOwnerHintsForTests({ storage: true })
+    }
+  })
+
+  it('caps saved picture at 256 KiB: drops messages first, then drops whole picture (m1)', () => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    const huge = 'x'.repeat(300 * 1024)
+    saveLive(target, [{ id: 's1', title: 'small', connection_id: 'conn-a' }], 's1', [
+      { id: 'm1', role: 'assistant', parts: [{ type: 'text', text: huge }] }
+    ])
+    const rowsOnly = JSON.parse(localStorage.getItem(KEY)!)
+    expect(rowsOnly.sessions.map((s: { id: string }) => s.id)).toEqual(['s1'])
+    expect(rowsOnly.lastSessionId).toBe('s1')
+    expect(rowsOnly.lastMessages).toEqual([])
+
+    saveLive(target, [{ id: 's1', title: huge, connection_id: 'conn-a' }], 's1', [])
+    expect(localStorage.getItem(KEY)).toBeNull()
   })
 
   it('hydrates only when every identity field matches, adopts named profile (IbMOb), and clears on any mismatch (IbMOX)', () => {

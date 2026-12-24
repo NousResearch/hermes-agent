@@ -159,12 +159,24 @@ def test_a_unit_finishing_between_the_outcome_queries_keeps_its_call(monkeypatch
 
 # ── prompt-cache followers vs the call's slots ───────────────────────────────────────────────────────────────
 def test_cache_followers_wait_for_their_leader_without_holding_its_slot(monkeypatch):
-    """Two groups, two slots, a 1.5 s stagger, leaders reaching the slot gate late: followers must not take both
-    slots and leave the leaders to wait out the stagger."""
+    """Two groups, two slots, a prompt-cache stagger, and both followers reaching the cache wait before their leaders
+    ask for a slot: while the followers wait they hold no slot, each leader takes a free slot and starts while its
+    follower is still waiting (never after the stagger lets the follower go), and a follower starts only after its
+    leader. Ordering is forced with events, not wall-clock; the stagger only bounds a broken run."""
+    from agent.subagents.prefix_gate import PrefixCacheGate
     from agent.subagents.waves import WaveGate
     from tests.tools.test_async_delegation import _drain_one
 
-    t0, started = time.monotonic(), {}
+    leaders, followers = {0, 1}, {2, 3}
+    lock, followers_parked = threading.Lock(), threading.Event()
+    gates, index_of, waiting, started, log = [], {}, set(), [], []
+
+    def owners():  # children holding one of the call's slots right now (read under each gate's own lock)
+        held = set()
+        for g in gates:
+            with g._cond:
+                held |= {i for unit in g._running.values() for i in unit} | set(g._held)
+        return sorted(held)
 
     def build(**kw):
         i = kw["task_index"]
@@ -172,30 +184,56 @@ def test_cache_followers_wait_for_their_leader_without_holding_its_slot(monkeypa
         child._use_prompt_caching, child._credential_pool = True, None
         child.provider, child.base_url, child.api_mode, child.tools, child.api_key = "p", "u", "chat", None, None
         child.ephemeral_system_prompt = f"group {i % 2}"
+        index_of[id(child)] = i
         return child
 
     def run(task_index, **kw):
-        started[task_index] = time.monotonic() - t0
+        with lock:
+            started.append(task_index)
+            log.append(("start", task_index, owners(), sorted(waiting)))
         return _entry(task_index)
 
-    acquire = WaveGate._acquire
+    real_wait, real_acquire = PrefixCacheGate._wait, WaveGate._acquire
 
-    def late_leaders(self, unit, i, child, parent):
-        if i in (0, 1):
-            time.sleep(0.3)  # health: allow HX013 -- the scenario: leaders reach the slot gate after their followers
-        return acquire(self, unit, i, child, parent)
+    def follower_waits(self, child, leader, parent):
+        i = index_of[id(child)]
+        with lock:
+            waiting.add(i)
+            log.append(("wait", i, owners(), sorted(waiting)))
+            if followers <= waiting:
+                followers_parked.set()
+        try:
+            return real_wait(self, child, leader, parent)
+        finally:
+            with lock:
+                waiting.discard(i)
 
-    monkeypatch.setattr(WaveGate, "_acquire", late_leaders)
+    def leaders_after_followers(self, unit, i, child, parent):
+        with lock:
+            if self not in gates:
+                gates.append(self)
+        if i in leaders:  # leaders reach the slot gate only once both followers are in their cache wait
+            log.append(("leader-released", i, followers_parked.wait(30)))  # bound: hang protection only
+        return real_acquire(self, unit, i, child, parent)
+
+    monkeypatch.setattr(PrefixCacheGate, "_wait", follower_waits)
+    monkeypatch.setattr(WaveGate, "_acquire", leaders_after_followers)
     _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 4, "independent_completions": True,
-                           "prefix_stagger_seconds": 1.5}, run)
+                           "prefix_stagger_seconds": 10}, run)
     monkeypatch.setattr(dt, "_build_child_agent", build)
     tasks = [{**t, "group": "ab"[i % 2]} for i, t in enumerate(_tasks(4))]
     handle = json.loads(dt.delegate_task(tasks=tasks, background=True, parent_agent=_parent()))
     assert handle["status"] == "dispatched", handle
-    results = [_drain_one(timeout=30), _drain_one(timeout=30)]
+    results = [_drain_one(timeout=60), _drain_one(timeout=60)]
     assert all(r is not None for r in results)
-    assert sorted(started) == [0, 1, 2, 3]
-    assert started[0] < 1.0 and started[1] < 1.0, started  # leaders never wait out the stagger cap
+    assert sorted(started) == [0, 1, 2, 3], log
+    assert [e for e in log if e[0] == "leader-released"] and all(e[2] for e in log if e[0] == "leader-released"), log
+    for kind, i, held, still_waiting in [e for e in log if e[0] in ("wait", "start")]:
+        if kind == "wait":  # a follower waiting for its cache leader holds no slot
+            assert not set(held) & followers, log
+        elif i in leaders:  # a leader starts in a free slot while its own follower still waits for it
+            assert not set(held) & followers and (i + 2) in still_waiting, log
+    assert started.index(0) < started.index(2) and started.index(1) < started.index(3), log
 
 
 def test_a_stopped_queued_leader_still_opens_its_cohort(monkeypatch):

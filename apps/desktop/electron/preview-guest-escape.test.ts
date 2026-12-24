@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { hasClosePreviewFlag, previewGuestInputAction } from './preview-guest-escape'
+import { FOCUS_GRACE_MS } from './window-accelerator'
 
 const MAC = true
 const NOT_MAC = false
@@ -71,6 +72,72 @@ describe('previewGuestInputAction', () => {
     expect(previewGuestInputAction({ control: true, shift: true, key: 'W', type: 'keyDown' }, false, NOT_MAC)).toBe(
       'close-preview'
     )
+  })
+
+  // #105498: a plain chord landing as the owning window gains focus belongs to
+  // the app that just closed — the same grace the host's own ⌘W applies.
+  it('swallows plain Cmd/Ctrl+W within FOCUS_GRACE_MS of the owner gaining focus', () => {
+    expect(previewGuestInputAction({ meta: true, key: 'w', type: 'keyDown' }, false, MAC, 0)).toBe('swallow')
+    expect(previewGuestInputAction({ control: true, key: 'w', type: 'keyDown' }, false, NOT_MAC, 199)).toBe('swallow')
+    expect(previewGuestInputAction({ control: true, key: 'w', type: 'keyDown' }, false, NOT_MAC, FOCUS_GRACE_MS)).toBe(
+      'close-preview'
+    )
+    // No focus timestamp (default) is outside any grace period.
+    expect(previewGuestInputAction({ meta: true, key: 'w', type: 'keyDown' }, false, MAC)).toBe('close-preview')
+  })
+
+  it('never grace-swallows the Shift+W escape hatch or Escape', () => {
+    expect(previewGuestInputAction({ meta: true, shift: true, key: 'W', type: 'keyDown' }, true, MAC, 0)).toBe(
+      'close-preview'
+    )
+    expect(previewGuestInputAction({ control: true, shift: true, key: 'W', type: 'keyDown' }, false, NOT_MAC, 0)).toBe(
+      'close-preview'
+    )
+    expect(previewGuestInputAction({ key: 'Escape', type: 'keyDown' }, true, NOT_MAC, 0)).toBe('exit-fullscreen')
+  })
+
+  it('does not claim a non-W chord inside the grace period', () => {
+    expect(previewGuestInputAction({ control: true, key: 'a', type: 'keyDown' }, false, NOT_MAC, 0)).toBeNull()
+  })
+
+  // Russian layout: Ctrl+W arrives as key 'ц', code 'KeyW'. Mirrors the
+  // renderer's comboFromEvent fallback, which a guest's keys never reach.
+  it('closes on a non-Latin layout via the physical KeyW code', () => {
+    expect(previewGuestInputAction({ control: true, code: 'KeyW', key: 'ц', type: 'keyDown' }, false, NOT_MAC)).toBe(
+      'close-preview'
+    )
+    expect(previewGuestInputAction({ meta: true, code: 'KeyW', key: 'ц', type: 'keyDown' }, false, MAC)).toBe(
+      'close-preview'
+    )
+    expect(
+      previewGuestInputAction({ control: true, code: 'KeyW', key: 'Ц', shift: true, type: 'keyDown' }, false, NOT_MAC)
+    ).toBe('close-preview')
+  })
+
+  it('keeps Latin layouts on the typed character, not the physical key', () => {
+    // AZERTY's KeyW types 'z'; Dvorak's KeyW types ',' and its W sits on KeyComma.
+    expect(
+      previewGuestInputAction({ control: true, code: 'KeyW', key: 'z', type: 'keyDown' }, false, NOT_MAC)
+    ).toBeNull()
+    expect(
+      previewGuestInputAction({ control: true, code: 'KeyW', key: ',', type: 'keyDown' }, false, NOT_MAC)
+    ).toBeNull()
+    expect(previewGuestInputAction({ control: true, code: 'KeyZ', key: 'w', type: 'keyDown' }, false, NOT_MAC)).toBe(
+      'close-preview'
+    )
+  })
+
+  it('ignores the physical KeyW during IME composition', () => {
+    expect(
+      previewGuestInputAction(
+        { control: true, code: 'KeyW', isComposing: true, key: 'ц', type: 'keyDown' },
+        false,
+        NOT_MAC
+      )
+    ).toBeNull()
+    expect(
+      previewGuestInputAction({ control: true, code: 'KeyW', key: 'Process', type: 'keyDown' }, false, NOT_MAC)
+    ).toBeNull()
   })
 
   it('leaves every other key for the page', () => {

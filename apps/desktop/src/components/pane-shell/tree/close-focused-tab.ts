@@ -3,6 +3,7 @@ import { registry } from '@/contrib/registry'
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../edit-mode'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
+import { focusedGuestGroupId } from './focused-guest'
 import { collectGroups, findGroup, type GroupNode } from './model'
 import { resolveDisplayedGroupPanes } from './renderer/strip-visibility'
 import {
@@ -60,23 +61,14 @@ function isCloseableFocusedTab(paneId: string): boolean {
   return !paneData(paneId)?.uncloseable || $panesWithCloser.get().has(paneId)
 }
 
-/** The zone hosting a keyboard-focused `<webview>` guest, if any. While a
- *  guest holds focus the host can only see the `<webview>` element as
- *  `document.activeElement`, and its keys reach the host solely through
- *  main's guest `before-input-event` hook (preview-guest-escape.ts) — so a ⌘W
+/** The zone hosting a keyboard-focused `<webview>` guest, if any: a ⌘W
  *  arriving now was typed INSIDE that page and must close its tab, not the
- *  zone the pointer happens to rest over (#163609). */
+ *  zone the pointer happens to rest over (#163609, see focused-guest.ts). */
 function focusedGuestGroup(): GroupNode | null {
-  const focused = typeof document === 'undefined' ? null : document.activeElement
   const tree = $layoutTree.get()
+  const groupId = focusedGuestGroupId()
 
-  if (!tree || focused?.tagName !== 'WEBVIEW') {
-    return null
-  }
-
-  const groupId = focused.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup
-
-  return groupId ? findGroup(tree, groupId) : null
+  return tree && groupId ? findGroup(tree, groupId) : null
 }
 
 /** ⌘W target resolver — single owner across every pane zone (chat strips,

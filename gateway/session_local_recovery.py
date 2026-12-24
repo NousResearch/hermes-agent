@@ -564,6 +564,14 @@ def restore_completion_route(runner, session_key):
     authority, parsed = active_authority(runner), parse_session_key(session_key) or {}
     if authority is None or parsed.get('platform') != Platform.LOCAL.value or parsed['chat_id'] in authority.sessions:
         return
+    # A purged session has no row: delete retired its receipt and routes together with the
+    # transcript, so every restore attempt refuses (storage_unavailable at local_receipt) and logs
+    # the refusal. A durable subscription still naming the dead id — a kanban wake for a purged
+    # session — re-attempts it on every delivery tick, flooding the journal (the t_2cbe150f zombie
+    # loop). The delivery's own checks refuse the dead id anyway; skip the restore so a stale sub
+    # costs one indexed lookup per tick and no log line.
+    if authority_persistence(authority).sessions.get(parsed['chat_id']) is None:
+        return
     with contextlib.suppress(AuthorityRefusal):
         restore_local_session(authority, parsed['chat_id'])
 

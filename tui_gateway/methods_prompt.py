@@ -4,12 +4,20 @@ Bodies are rebound onto server.py's globals at install time (see
 method_ctx.bind_module), so they reference server.py globals bare.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import contextlib
 
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+
+    _ok: Callable[[Any, dict], dict]
+    _err: Callable[..., dict]
+    _sess: Callable[[dict, Any], tuple[Any, Any]]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -569,15 +577,17 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                     if durable_rebind_history is None:
                         raise RuntimeError("could not load durable row identities for truncation")
                     old_active_row_ids.update(_row_ids_of(durable_rebind_history))
-                old_survivor_row_ids = [_message_row_id(message) for message in truncated]
+                from session_rules.recovery import without_projected_orphans
+                durable = without_projected_orphans(truncated)
+                old_survivor_row_ids = [_message_row_id(message) for message in durable]
                 # Only the live rows: a bare replace would DELETE the compaction archive (active=0
                 # rows) on every edit.  Archived, not deleted: a mis-aimed cut stays recoverable.
                 replaced = persistence.messages.replace_transcript(
-                    truncation_key, [_new_message(message) for message in truncated], ReplaceMode.ARCHIVE_DROPPED,
+                    truncation_key, [_new_message(message) for message in durable], ReplaceMode.ARCHIVE_DROPPED,
                     reject_active_turn_lease=True)
                 # The row state the write gave each message: a kept row only its id and uid, an inserted row
                 # its stored timestamp, ownership version and tool-call uids as well.
-                for message, row in zip(truncated, replaced.rows):
+                for message, row in zip(durable, replaced.rows):
                     message["_row_id"] = int(row.id)
                     if row.message_uid:
                         message["message_uid"] = row.message_uid
@@ -603,7 +613,7 @@ def _truncate_history_for_submit(rid, sid, session, params, requested_rebind_ids
                 fields["survivor_row_id_map"] = row_id_map = {
                     str(old_row_id): new_row_id
                     for old_row_id, new_row_id in zip(
-                        old_survivor_row_ids, (_message_row_id(message) for message in truncated))
+                        old_survivor_row_ids, (_message_row_id(message) for message in durable))
                     if isinstance(old_row_id, int) and isinstance(new_row_id, int)
                     and old_row_id in requested_rebind_ids}
                 for dropped_row_id in requested_rebind_ids.intersection(old_active_row_ids):
@@ -913,11 +923,9 @@ def _(rid, params: dict) -> dict:
         return _slot_refusal(rid, sid, session, text, params, limit_message, internal_hosted_submit)
     # Rewritten every submit: a session alternates app window / HUD / live voice; a stale value misinforms.
     session["client_surface"] = params.get("surface") if params.get("surface") in _CLIENT_SURFACES else ""
-    # Live-voice delegations carry the recent spoken transcript for the MODEL INPUT only (the persisted
-    # user row stays the words the user said); anything else clears it.
-    voice_context = params.get("voice_context")
-    session["voice_live_context"] = (
-        voice_context[-6000:] if session["client_surface"] == "voice-live" and isinstance(voice_context, str) else "")
+    # A live-voice delegation's spoken transcript rides THIS turn's envelope (session_notifications).
+    from tui_gateway.session_notifications import bind_voice_live_turn  # bodies run on server.py's globals
+    display_metadata = bind_voice_live_turn(session, params.get("voice_context"), display_metadata)
     session["voice_turn"] = params.get("voice_turn") is True
     # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
     from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
@@ -1239,7 +1247,8 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {
             "attached": True, "filename": display_name, "pages_attached": len(attached_pages),
             "pages": attached_pages, "count": len(session["attached_images"]),
-            "text": f"[User attached PDF: {display_name} ({len(attached_pages)} page(s))]"})
+            "text": f"[User attached PDF: {display_name} "
+                    f"({_pdf_pages_note(session, pdf_path, display_name, attached_pages)})]"})
 
 
 @method("file.attach")
@@ -1461,7 +1470,7 @@ def _(rid, params: dict) -> dict:
     # on `_wait_agent` (up to 30 s) while a cold agent build is still in flight (#164776).
     if (session.get("agent") is None and session.get("agent_ready") is not None
             and not session.get("_compute_host_active")):
-        return _ok(rid, {"approvals": []})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        return _ok(rid, {"approvals": []})
     return _approval_reply(
         rid, "approvals", lambda a: a.list_gateway_approvals(session["session_key"]))
 
@@ -1487,11 +1496,25 @@ def _(rid, params: dict) -> dict:
         session = _approval_respond_session_fallback(params)
         if session is None:
             return err
-    return _approval_reply(
-        rid, "resolved",
-        lambda a: a.resolve_gateway_approval(
+    def settle(gate) -> int:  # a malformed or out-of-range job selection settles nothing (5004)
+        return gate.resolve_gateway_approval(  # it checks the selection against the card it settles
             session["session_key"], params.get("choice", "deny"),
-            resolve_all=params.get("all", False), request_id=params.get("request_id")))
+            resolve_all=params.get("all", False), request_id=params.get("request_id"),
+            **_approval_contract.approval_answer(params))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    return _approval_reply(rid, "resolved", settle)
+
+
+@method("approval.save_rule")
+def _(rid, params: dict) -> dict:
+    """Turn an expired approval's proposed rule into this profile's saved rule for next time. The
+    expired action stays refused: this writes the rule and nothing else."""
+    session, err = _sess(params, rid)
+    if err:
+        return err
+    if not isinstance(request_id := params.get("request_id"), str) or not request_id:
+        return _err(rid, 4006, "request_id required")
+    from approval.expired_rules import save_rule
+    return _ok(rid, save_rule(session["session_key"], request_id))
 
 
 # ── attachments ─────────────────────────────────────────────────────────────
@@ -1537,6 +1560,36 @@ def _pdf_attach_source(rid, params, td_path, raw_path, raw_b64):
         mb = _PDF_ATTACH_MAX_BYTES // (1024 * 1024)
         return None, None, _err(rid, 4018, f"PDF too large; cap is {mb} MB")
     return pdf, pdf.name, None
+
+
+def _pdf_pages_note(session, pdf_path, display_name, attached_pages) -> str:
+    """``3 page(s)``, or which pages of how many when some were left out, plus where the agent can
+    read the rest."""
+    import importlib
+    import re
+    import subprocess
+    from hermes_cli._subprocess_compat import windows_hide_flags
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+    srv: Any = importlib.import_module("tui_gateway.server")  # attachment helpers are published there
+    count = f"{len(attached_pages)} page(s)"
+    try:
+        info = subprocess.run(
+            ["pdfinfo", str(pdf_path)], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+            encoding="utf-8", errors="replace", creationflags=windows_hide_flags(), check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return count  # poppler without pdfinfo: the total is unknown
+    total = re.search(r"^Pages:\s+(\d+)", info, re.MULTILINE)
+    if total is None or int(total[1]) <= len(attached_pages):
+        return count
+    note = f"pages {attached_pages[0]['page']}-{attached_pages[-1]['page']} of {total[1]} attached as images"
+    root = srv._session_home_dir(session, "attachments")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        stored = srv.stage_image_bytes(root, pdf_path.read_bytes(), ".pdf", prefix="pdf")
+    except OSError:
+        return note
+    visible = to_agent_visible_cache_path(str(stored), host_spill=True)
+    return f"{note}; read_file the full PDF at {visible}" if visible else note
 
 
 def _pdf_page_range(rid, params):

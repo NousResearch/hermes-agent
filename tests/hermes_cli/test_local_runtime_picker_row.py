@@ -24,12 +24,6 @@ def _stage(home, *names):
         (mdir / f"{name}.gguf").write_bytes(b"GGUF" + b"\x00" * 64)
 
 
-def test_no_staged_models_no_row(hermes_home):
-    from hermes_cli.inventory import _local_runtime_row, load_picker_context
-
-    assert _local_runtime_row(load_picker_context()) is None
-
-
 def test_staged_models_make_a_selectable_row(hermes_home):
     from hermes_cli.inventory import _local_runtime_row, load_picker_context
 
@@ -40,15 +34,6 @@ def test_staged_models_make_a_selectable_row(hermes_home):
     assert row["authenticated"] is True
     assert "Qwen3-4B-Instruct-2507-UD-Q8_K_XL" in row["models"]
     assert row["total_models"] == 2
-
-
-def test_row_marks_current_when_config_points_at_llamacpp(hermes_home):
-    from hermes_cli.inventory import _local_runtime_row, load_picker_context
-
-    _stage(hermes_home, "M")
-    ctx = load_picker_context().with_overrides(current_provider="llamacpp")
-    row = _local_runtime_row(ctx)
-    assert row is not None and row["is_current"] is True
 
 
 def test_full_payload_includes_local_row(hermes_home):

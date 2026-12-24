@@ -395,6 +395,73 @@ def should_require_dashboard_auth(
     return should_require_auth(host) or public_hosts_engage_gate(trusted_public_hosts)
 
 
+# Compress finite JSON/text payloads >= 1 KiB when the client negotiates gzip (RFC 9110 q-values).
+# Registered BEFORE all ``@app.middleware("http")`` (BaseHTTPMiddleware) layers so it runs
+# closest to the route handlers where single-shot responses still carry exact Content-Length
+# and ``more_body=False`` (otherwise BaseHTTPMiddleware turns every response into a stream,
+# bypassing minimum_size). Excludes Range requests, Content-Disposition downloads, Accept-Ranges
+# media, text/event-stream, WebSockets, and already-compressed types; offloads >= 128 KiB to a worker.
+from fastapi.middleware.gzip import GZipMiddleware
+from starlette.datastructures import Headers as _StarletteHeaders
+from starlette.middleware.gzip import GZipResponder as _GZipResponder, IdentityResponder as _IdentityResponder
+
+_GZIP_CODING_RE = re.compile(r"^(?:x-)?gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$", re.IGNORECASE)
+
+
+def _offers_gzip(accept_encoding: str) -> bool:
+    """True iff Accept-Encoding explicitly permits gzip/x-gzip with q > 0 (RFC 9110 §12.5.3)."""
+    for item in accept_encoding.split(","):
+        match = _GZIP_CODING_RE.fullmatch(item.strip())
+        if match and float(match.group(1) or 1) > 0:
+            return True
+    return False
+
+
+class _NegotiatedGZipResponder(_GZipResponder):
+    async def send_with_compression(self, message):
+        if message["type"] == "http.response.start":
+            headers = _StarletteHeaders(raw=message.setdefault("headers", []))
+            if "content-disposition" in headers or "accept-ranges" in headers:
+                self.initial_message = message
+                # Mark started and set both flags so Starlette 1.3.1/1.6.0 and 1.10+
+                # all forward exactly one response start and pass bodies uncompressed.
+                self.started = True
+                self.content_encoding_set = True
+                self.content_type_is_excluded = True
+                await self.send(self.initial_message)
+                return
+        await super().send_with_compression(message)
+
+
+class _NegotiatedGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = _StarletteHeaders(scope=scope)
+        if "range" in headers:
+            await self.app(scope, receive, send)
+            return
+        if _offers_gzip(headers.get("accept-encoding", "")):
+            scope["hermes.gzip_minimum"] = self.minimum_size
+            gzip_kwargs = {
+                key: getattr(self, key)
+                for key in ("thread_minimum_size", "exclude_content_types")
+                if hasattr(self, key)
+            }
+            responder = _NegotiatedGZipResponder(
+                self.app, self.minimum_size, compresslevel=self.compresslevel, **gzip_kwargs
+            )
+        else:
+            id_kwargs = (
+                {"exclude_content_types": self.exclude_content_types}
+                if hasattr(self, "exclude_content_types")
+                else {}
+            )
+            responder = _IdentityResponder(self.app, self.minimum_size, **id_kwargs)
+        await responder(scope, receive, send)
+app.add_middleware(_NegotiatedGZipMiddleware, minimum_size=1024, compresslevel=5)
+
 @app.middleware("http")
 async def _requested_profile_secrets(request: Request, call_next):
     """Registered before the auth middlewares (runs after every auth gate): an authenticated
@@ -1130,7 +1197,7 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
     # (#165247); an explicit null/0 turns it off for a local-only 0.0.0.0 bind
     # (#88617). Both rules live in web_server_keepalive, shared with
     # web_server_lifecycle.build_listener_server.
-    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
+    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
 
     _is_loopback = host in _LOOPBACK_HOST_VALUES
     try:
@@ -1167,9 +1234,10 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(_dash_cfg),
         # Two-strike policy (web_server_keepalive): fails a non-ponging peer only after two
-        # consecutive missed cycles when that still detects inside the tunnel idle cap; "auto"
-        # otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its budget).
-        ws=strike_keepalive_protocol((ping_interval, ping_timeout)),
+        # consecutive missed cycles when that still detects inside the tunnel idle cap; uvicorn's
+        # own transport otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its
+        # budget). Either way the drain guard aborts a peer that stopped reading.
+        ws=listener_ws_protocol((ping_interval, ping_timeout)),
         ws_ping_interval=ping_interval,
         ws_ping_timeout=ping_timeout,
         # Per-frame zlib on the loop buys nothing for a local client (build_listener_server); a peer

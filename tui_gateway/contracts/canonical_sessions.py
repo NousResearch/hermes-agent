@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
+from .common import ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -131,7 +131,11 @@ class CanonicalPendingPrompt(Result):
     choices: list[str]
     command: str | None = None
     description: str | None = None
+    # Which approval card (``ApprovalKind``); absent = command. Not ``kind``: that names the prompt type.
+    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit'] | None = None
     edit: dict[str, JsonValue] | None = None
+    # A batched schedule card's jobs ({index, name, summary}); ``include`` on the answer names those kept.
+    jobs: list[ApprovalJob] | None = None
     question: str | None = None
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
@@ -145,6 +149,11 @@ class CanonicalPendingPrompt(Result):
     # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
     # person's next input. Absent from an owner that predates it.
     restored: bool | None = None
+    # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
+    why: str | None = None
+    # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
+    # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
+    effect: dict[str, JsonValue] | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):
@@ -315,6 +324,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     # The submitter answers the clarify tool's whole batch in one ``clarify`` server request (main's
     # batch panel); without it the turn's viewers get one ``clarify.request`` card per question.
     clarify_batch: bool = False
+    # Interactive CLI with explicitly selected computer_use only; never a grant of input permission.
+    observe_computer: bool = False
 
 
 class CanonicalVoiceStopped(Result):
@@ -374,6 +385,8 @@ class CanonicalCorrectionAck(Result):
     # Only on a 'rejected' no agent ever saw (none was live): safe to admit as the next prompt. A plain
     # 'rejected' may follow delivery (a Codex steer whose ACK timed out), so clients never re-send it.
     delivered: Literal[False] | None = None
+    # Accepted: the id the stored row carries (``display_metadata.submission_id``).
+    submission_id: str | None = None
 
 
 class CanonicalCorrectionResult(RootModel):
@@ -386,6 +399,9 @@ class CanonicalCorrectionResult(RootModel):
 class CanonicalApprovalParams(CanonicalControlParams):
     prompt_id: str
     choice: str
+    # Only for a prompt that lists ``jobs``, and then required on an allow: without it the allow is
+    # refused (invalid_params), never read as every job.
+    include: list[int] | None = None
 
 
 class CanonicalEventsParams(CanonicalSessionParams):
@@ -437,7 +453,9 @@ canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, resul
                      "turn completes with its text, else 'interrupted' (its completion frame says "
                      "'cancelled', as an interrupted turn's does); a text the turn never consumed "
                      "goes back to its queue place. "
-                     "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
+                     "Refusals: admission_started (after a delivered transfer ended 'interrupted': "
+                     "field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt "
+                     "answers it), session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
 canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
                  doc="Release the queued input a Stop held (session.interrupt hold_queue) and let the "

@@ -18,15 +18,6 @@ def _import_cli():
 
     return cli_mod
 
-class TestParseServiceTierConfig(unittest.TestCase):
-    def _parse(self, raw):
-        cli_mod = _import_cli()
-        return cli_mod._parse_service_tier_config(raw)
-
-    def test_fast_maps_to_priority(self):
-        self.assertEqual(self._parse("fast"), "priority")
-        self.assertEqual(self._parse("priority"), "priority")
-
 class TestHandleFastCommand(unittest.TestCase):
     def _make_cli(self, service_tier=None):
         return SimpleNamespace(

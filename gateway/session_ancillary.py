@@ -4,6 +4,7 @@ No legacy server, manager construction, process recovery, or execution on reads.
 and ``process.kill`` stop only processes ``process.list`` projects for the session; ``reload.mcp``
 reconciles only the requesting profile's MCP servers; ``file.attach`` stages for one owned session.
 """
+from copy import deepcopy
 import asyncio
 from functools import partial
 from pathlib import Path
@@ -11,6 +12,7 @@ import sys
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
+from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import AuthorityRefusal
 
 
@@ -296,11 +298,16 @@ async def approvals(connection, ref, params, *, ack=False):
         from approval.gate import ack_gateway_approval
         route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
         return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
+    # The replay redraws the card in place: without its kind a schedule card comes back as a command card.
     return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
                            'description': prompt['description'], 'choices': list(prompt['choices']),
-                           'allow_permanent': 'always' in prompt['choices']} for _, prompt in pending]}
+                           'allow_permanent': 'always' in prompt['choices'],
+                           **({'kind': prompt['approval_kind']} if 'approval_kind' in prompt else {}),
+                           **({'jobs': deepcopy(prompt['jobs'])} if 'jobs' in prompt else {})}
+                          for _, prompt in pending]}
 
 
+@answers_client
 async def read(connection, ref, params, *, kind):
     fields = {'session_id', 'profile'} | ({'subagent_id'} if kind == 'tail' else set())
     if (set(params) - fields or not isinstance(ref.session_id, str) or not ref.session_id
@@ -336,7 +343,7 @@ async def read(connection, ref, params, *, kind):
             return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
 
         return _while_live(authority, live, ref, run)
-    return await asyncio.to_thread(project)
+    return await to_thread(project)
 
 
 def _while_live(authority, live, ref, fn):
@@ -536,6 +543,7 @@ def _session_servers(authority, sid, ready):
     return sorted(set(policy.toolsets) & enabled_mcp_server_names(json.loads(policy.config_json)) & set(ready))
 
 
+@answers_client
 async def _commit_session_mcp(connection, ref, params):
     """The calling local session's MCP servers as a gateway-committed generation (``commit_refresh``):
     never a running or queued turn's, never another session's."""

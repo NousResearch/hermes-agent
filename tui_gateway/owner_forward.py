@@ -219,6 +219,14 @@ class _Relay:
                     payload = _payload_for(event_type, params.get("payload"))
                     if payload is None:
                         continue
+                    if event_type == "message.start":
+                        for key in ("user_text", "user_attachment_refs", "user_submission_id", "user_prompt_deferred"):
+                            payload.pop(key, None)
+                    elif event_type == "message.complete" and isinstance(payload.get("persisted_turn"), dict):
+                        if payload["persisted_turn"].get("submission_id") == self.request_id:
+                            payload["persisted_turn"] = {
+                                k: v for k, v in payload["persisted_turn"].items() if k != "submission_id"
+                            }
                     self.emit(event_type, self.sid, payload)
                     settled = event_type == "message.complete"
         finally:

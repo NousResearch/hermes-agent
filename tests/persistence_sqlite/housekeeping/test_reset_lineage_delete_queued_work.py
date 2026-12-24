@@ -76,7 +76,5 @@ def test_segment_delete_or_sweep_keeps_a_conversation_with_queued_work(store, tm
 @pytest.mark.parametrize('operation', ['single', 'bulk', 'prune-all'])
 def test_idle_conversation_deletes_whole_from_its_current_segment(store, tmp_path, operation):
     db, s0, s1, _ = _conversation(store, tmp_path, operation, queued=False)
-    if operation == 'never-active':
-        assert s1 in [r.session_id for r in store.routing.never_active_keyed_sessions(older_than_days=30)]
     OPERATIONS[operation](db, store, s0, s1)
     assert _state(db, s0, s1) == {'s0': False, 's1': False, 'policy': False}, operation

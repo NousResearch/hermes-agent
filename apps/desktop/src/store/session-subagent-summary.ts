@@ -12,7 +12,13 @@ import {
 import { $portalProjectSessions } from './portal-projects'
 import { $sessions, lineageAliases } from './session'
 import { $storedIdByRuntime } from './stored-id-by-runtime'
-import { $subagentsBySession, activeSubagentCount, type SubagentProgress, type SubagentStatus } from './subagents'
+import {
+  $subagentsBySession,
+  activeSubagentCount,
+  subagentListHeardAt,
+  type SubagentProgress,
+  type SubagentStatus
+} from './subagents'
 
 export interface SubagentPopoverTask {
   goal: string
@@ -149,7 +155,9 @@ export const $sessionSubagentSummaryById = computed(
     const lineageRows = sessionsWithHydratedProjects(sessions, projectSessions)
 
     for (const [runtimeId, items] of Object.entries(bySession)) {
-      if (items.length === 0) {
+      const heardAt = subagentListHeardAt(items)
+
+      if (items.length === 0 && heardAt <= 0) {
         continue
       }
 
@@ -161,7 +169,6 @@ export const $sessionSubagentSummaryById = computed(
         continue
       }
 
-      const heardAt = Math.max(...items.map(item => item.updatedAt || 0))
       noteEventFed(eventFedAt, aliases, heardAt)
 
       const count = activeSubagentCount(items)

@@ -1,24 +1,24 @@
 name: competitor-tools
 title: Competitor Tools
 repo: https://github.com/Tuik-AI/hermes-competitor-tools
-sha: "3585ab9a2281d8d00d445d8db8c5a305b7bb9761"
-version: "1.0.1"
-description: "Competitive intelligence toolkit for Hermes Agent with 6 tools and 5 bundled skills: 3-brand focus workspace with 5-step undo history, SSRF-hardened live website/pricing/CTA/technographics teardown, and 1080x1080 Pillow 2x2 competitive positioning charts. Optional treg.to and Context.dev integrations unlock competitor discovery, LinkedIn/X social & channel teardowns, and G2/Trustpilot/ProductHunt/Google Maps/Reddit review mining with built-in 20-minute response caching and a per-turn paid-call cap. Disclosure — brand/competitor state and generated 2x2 PNG charts are stored in the active profile's plugin-data/competitor-tools folder; competitor_analyze_website fetches public http(s) competitor pages (homepage and discovered pricing page) with private/loopback/metadata addresses blocked; when the optional TREG_TOKEN or CONTEXT_DEV_API_KEY is set, competitor names, domains, LinkedIn/X handles and search queries are sent to treg.to (which relays them to third-party data providers) or api.context.dev, and those lookups spend the user's paid credits on those services (capped per turn by COMP_MAX_PAID_CALLS_PER_TURN, default 16)."
+sha: "1044276763e3667bfefdb530eae851d65bc32806"
+version: "1.0.2"
+description: "Turn Hermes Agent into a competitor research partner with zero API keys needed to start. Save up to 3 of your own brands (with 5-step undo), break down rival websites, pricing plans, messaging, and public site tools, and draw crisp 2x2 market positioning charts right in chat. Connect optional treg.to and Context.dev accounts anytime to add competitor discovery, LinkedIn and X post breakdowns, and real customer reviews from G2, Trustpilot, ProductHunt, Google Maps, and Reddit, with built-in 20-minute caching and per-turn lookup caps. Disclosure — brand lists, competitor notes, and generated 2x2 PNG charts are stored locally inside your active profile's plugin-data/competitor-tools folder. Website analysis fetches public competitor web pages (homepage and pricing page) while blocking internal and private network addresses. When optional TREG_TOKEN or CONTEXT_DEV_API_KEY keys are set, competitor names, domains, social handles, and search queries are sent to treg.to (which calls third-party data providers) or api.context.dev, spending your credits on those services (capped per turn by COMP_MAX_PAID_CALLS_PER_TURN, default 16). No tracking, no self-updating."
 maintainer: Tuik-AI
 tier: community
 category: tools
 requires_hermes: ">=0.23.0"
-docs_url: https://github.com/Tuik-AI/hermes-competitor-tools/blob/3585ab9a2281d8d00d445d8db8c5a305b7bb9761/README.md
-image: https://raw.githubusercontent.com/Tuik-AI/hermes-competitor-tools/3585ab9a2281d8d00d445d8db8c5a305b7bb9761/assets/banner.png
+docs_url: https://github.com/Tuik-AI/hermes-competitor-tools/blob/1044276763e3667bfefdb530eae851d65bc32806/README.md
+image: https://raw.githubusercontent.com/Tuik-AI/hermes-competitor-tools/1044276763e3667bfefdb530eae851d65bc32806/assets/banner.png
 readme: true
 capabilities:
   provides_tools:
-    - competitor_brand_focus
-    - competitor_discover
-    - competitor_analyze_website
-    - competitor_social_and_channels
-    - competitor_fetch_reviews
-    - competitor_render_matrix
+  - competitor_brand_focus
+  - competitor_discover
+  - competitor_analyze_website
+  - competitor_social_and_channels
+  - competitor_fetch_reviews
+  - competitor_render_matrix
   provides_hooks: []
   provides_middleware: []
   requires_env: []

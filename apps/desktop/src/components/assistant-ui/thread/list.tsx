@@ -39,6 +39,7 @@ import {
   saveThreadScrollPosition,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  threadScrollEndTolerance,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
   threadScrollStorageKey,
@@ -49,6 +50,7 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
+import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { prependLandingFromBottom, shouldAnchorBeforePrepend } from './prepend-anchor'
@@ -815,6 +817,25 @@ function useRunningRestore(
   }, [cancelRestoreRef, hasGroups, isRunning, restoringReply, sessionKey])
 }
 
+// A window request owns no position while in flight. Capture at application
+// time, when the reader may be somewhere else. A session/visibility change
+// invalidates the callback, including an old promise resolving after reveal.
+function useWindowRequestReset(
+  windowRequestRef: RefObject<object | null>,
+  windowCommitRef: RefObject<string | null>,
+  paneVisible: boolean,
+  scrollStorageKey: unknown,
+  sessionKey: unknown
+) {
+  useLayoutEffect(
+    () => () => {
+      windowRequestRef.current = null
+      windowCommitRef.current = null
+    },
+    [paneVisible, scrollStorageKey, sessionKey, windowCommitRef, windowRequestRef]
+  )
+}
+
 function useThreadLoadingMask(scrollRef: RefObject<HTMLElement | null>, paneVisible: boolean, sessionLoading: boolean) {
   // The load phase of a switch: the route names a session whose transcript
   // has not arrived. The restore loop above takes over the marker when it does.
@@ -1123,12 +1144,29 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     : 'pt-[calc(var(--titlebar-height)-0.5rem)]'
 
   const scrollSessionId = useThreadSessionScrollId(sessionId)
+  const requestFromComposer = useCallback((source?: 'submit') => {
+    if (source !== 'submit') {
+      requestToLatest()
+      return
+    }
+
+    // A local send resumes a brief look back. Never treat new output, a
+    // background run, a restored position or a trip into history as a send.
+    const el = scrollRef.current
+    if (
+      paneVisible && !isHistorical && el && hold.readerScroll &&
+      shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop) &&
+      !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
+    ) {
+      startJump('instant')
+    }
+  }, [hold, isHistorical, paneVisible, requestToLatest, scrollRef, startJump])
   useThreadBottomFollow({
     contentRef,
     isAtBottom,
     isHistorical,
     paneVisible,
-    requestToLatest,
+    requestToLatest: requestFromComposer,
     scrollRef,
     scrollSessionId,
     scrollToBottomUnlessSelecting
@@ -1431,7 +1469,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         const appliedTop = applyTarget(el, next)
         liveScrollStateRef.current = threadScrollStateFromMetrics(
           { ...next, scrollTop: appliedTop ?? el.scrollTop },
-          hold.active ? 1 : undefined,
+          hold.active ? threadScrollEndTolerance() : undefined,
           target
         )
       }
@@ -1460,7 +1498,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // Input wins even at a clamped top, where no scroll event fires.
       stopScroll()
       loadSettledRef.current = true
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? threadScrollEndTolerance() : undefined)
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 
@@ -1626,19 +1664,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     stopScroll
   ])
 
+  useFirstPaintFill(paneVisible && hiddenCount > 0 && structuralSignature, {
+    loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget
+  })
   useThreadLoadingMask(scrollRef, paneVisible, sessionLoading)
   useRunningRestore(isRunning, hasGroups, sessionKey, restoringReply, cancelRestoreRef)
 
-  // A window request owns no position while in flight. Capture at application
-  // time, when the reader may be somewhere else. A session/visibility change
-  // invalidates the callback, including an old promise resolving after reveal.
-  useLayoutEffect(
-    () => () => {
-      windowRequestRef.current = null
-      windowCommitRef.current = null
-    },
-    [paneVisible, scrollStorageKey, sessionKey]
-  )
+  useWindowRequestReset(windowRequestRef, windowCommitRef, paneVisible, scrollStorageKey, sessionKey)
 
   const releaseParkedRestore = useCallback(() => {
     if (!loadSettledRef.current && restoreFromBottomRef.current != null) {

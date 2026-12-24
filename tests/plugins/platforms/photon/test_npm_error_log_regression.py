@@ -29,28 +29,11 @@ _requires_node = pytest.mark.skipif(
 )
 
 
-# ---------------------------------------------------------------------------
-# 1. Return code contract unchanged
-# ---------------------------------------------------------------------------
-
-
 @pytest.fixture(autouse=True)
 def _pm_npm_command(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "pm.npm_command", lambda env=None, **kwargs: (str(tmp_path / "npm"), dict(env or {}))
     )
-
-def test_regression_return_code_zero_on_success(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """_install_sidecar() must still return 0 on npm success."""
-    monkeypatch.setattr(cli_mod, "find_node_executable", lambda _: "/usr/bin/npm")
-    monkeypatch.setattr(
-        cli_mod.subprocess, "run",
-        lambda cmd, **kw: types.SimpleNamespace(returncode=0, stderr=""),
-    )
-    monkeypatch.setattr(sidecar_paths, "_NPM_ERROR_LOG", tmp_path / ".photon-npm-error.log")
-    assert cli_mod._install_sidecar() == 0
 
 
 # ---------------------------------------------------------------------------

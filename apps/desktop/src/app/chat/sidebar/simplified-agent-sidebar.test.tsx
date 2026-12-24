@@ -348,7 +348,7 @@ describe('Portal sidebar', () => {
       act(() => setSidebarOpen(initiallyOpen))
       const sidebar = mount()
       act(() => requestSessionSearchFocus())
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')))
+      await waitFor(() => expect(globalThis.document.activeElement).toBe(screen.getByRole('textbox')))
       expect($sidebarOpen.get()).toBe(true)
       sidebar.unmount()
     }
@@ -362,12 +362,12 @@ describe('Portal sidebar', () => {
 
     fireEvent.click(toggle)
     const field = screen.getByRole('textbox', { name: 'Search sessions' })
-    await waitFor(() => expect(document.activeElement).toBe(field))
+    await waitFor(() => expect(globalThis.document.activeElement).toBe(field))
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
 
     fireEvent.keyDown(field, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Search sessions' })).toBeNull()
-    expect(document.activeElement).toBe(toggle)
+    expect(globalThis.document.activeElement).toBe(toggle)
 
     // Putting the search away ends it: it comes back empty.
     searchFor('missing')

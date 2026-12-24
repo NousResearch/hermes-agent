@@ -86,7 +86,31 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   // The twin guard and the merged search rows read the ambient owner at render; subscribing
   // here keys their memos on it, so a connection switch cannot leave them on the old machine.
   const ambientOwner = useAmbientOwnerConnectionId()
-  const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions)
+  const connectionsRegistry = useStore($connectionsRegistry)
+  const fleetRoster = useStore($fleetRoster)
+  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
+  // the registry recorded. Two connections to one gateway share it, so they name one owner — a chat
+  // listed through both is one chat, not a twin of itself. Reads before the pin slice so its owner
+  // checks fold the same pairs, and stays separate from the open-route rule below (which is fed by
+  // the pin slice itself).
+  const installIdOf = useMemo(() => {
+    const ids = new Map<string, string>()
+
+    for (const connection of connectionsRegistry?.connections ?? []) {
+      if (connection.installId) {
+        ids.set(connection.id, connection.installId)
+      }
+    }
+
+    for (const source of fleetRoster?.sources ?? []) {
+      if (source.installId) {
+        ids.set(source.connectionId, source.installId)
+      }
+    }
+
+    return (connectionId: string) => ids.get(connectionId)
+  }, [connectionsRegistry, fleetRoster])
+  const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions, installIdOf)
   const sessions = useStore($sessions)
   const sessionsLimit = useStore($sessionsLimit)
   const sessionWindows = useStore($sessionWindows)
@@ -147,8 +171,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [query, setQuery] = useState('')
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
-  const connectionsRegistry = useStore($connectionsRegistry)
-  const fleetRoster = useStore($fleetRoster)
   // The open tiles and the main chat decide which copy of a pinned chat the click guard accepts.
   const sessionTiles = useStore($sessionTiles)
 
@@ -165,27 +187,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const turnActivity =
     effectivePortalOrdering(ordering) === 'updated' && !isSearching && !showArchived ? liveActivity : undefined
 
-  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
-  // the registry recorded. Two connections to one gateway share it, so they name one owner — a chat
-  // listed through both is one chat, not a twin of itself. Kept apart from the open-route guard
-  // below, whose `selectedPinnedId` depends on the pins that read this (HADESK-1258).
-  const installIdOf = useMemo(() => {
-    const ids = new Map<string, string>()
-
-    for (const connection of connectionsRegistry?.connections ?? []) {
-      if (connection.installId) {
-        ids.set(connection.id, connection.installId)
-      }
-    }
-
-    for (const source of fleetRoster?.sources ?? []) {
-      if (source.installId) {
-        ids.set(source.connectionId, source.installId)
-      }
-    }
-
-    return (connectionId: string) => ids.get(connectionId)
-  }, [connectionsRegistry, fleetRoster])
+  // The open-route guard below is fed by the pins that already fold these install ids (HADESK-1258).
 
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))

@@ -90,7 +90,7 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
-import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
@@ -689,14 +689,8 @@ type RowActionProps = Omit<ComponentProps<typeof SessionActionsMenu>, 'children'
 /** A row's ⋯ menu. A genuine twin only offers Unpin: the pin write names the row's own
  *  `connection_id`/`profile`, so it can never reach the other machine's twin (HADESK-1258). Every
  *  other verb resolves a bare id and stands down; an unpinned twin has no menu at all. */
-function unpinOnlyItems(unpinLabel: string, onPin: (() => void) | undefined) {
-  return (kit: MenuKit) =>
-    renderActionItem(kit, {
-      disabled: !onPin,
-      icon: 'pin',
-      label: unpinLabel,
-      onSelect: () => onPin?.()
-    })
+function unpinOnlyItems(labels: { pin: string; unpin: string }, onPin: (() => void) | undefined) {
+  return (kit: MenuKit) => renderActionItem(kit, buildSessionPinActionItem({ labels, onPin, pinned: true }))
 }
 
 function SessionRowActionsButton({
@@ -738,7 +732,7 @@ function SessionRowActionsButton({
         <ActionsMenu
           {...menu.placement}
           ariaLabel={t.sidebar.row.sessionActions}
-          items={unpinOnlyItems(t.sidebar.row.unpin, actions.onPin)}
+          items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
           onOpenChange={menu.onOpenChange}
         >
           {trigger}
@@ -779,7 +773,7 @@ function SessionRowMenuWrapper({
   return (
     <ActionsContextMenu
       ariaLabel={t.sidebar.row.sessionActions}
-      items={unpinOnlyItems(t.sidebar.row.unpin, actions.onPin)}
+      items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
     >
       {children}
     </ActionsContextMenu>

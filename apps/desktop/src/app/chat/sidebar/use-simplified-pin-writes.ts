@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import type { ProfileScope } from '@/api/client'
 import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { captureIaRecorder } from '@/store/ia-metrics'
@@ -36,21 +37,57 @@ function pinRowWasRemoved(pin: CachedPin) {
  *  the ambient default, activating a kept remote gateway turned every untagged local row's key into
  *  that gateway's, so the local copy collided with its same-id remote twin (and a later gateway
  *  switch stranded an entry under the old key). */
-const pinRowKey = (row: SessionInfo) => sessionOwnerKey(row, sessionPinId(row), 'local')
+const pinRowKey = (row: SessionInfo, installIdOf?: (connectionId: string) => string | undefined) =>
+  sessionOwnerKey(row, sessionPinId(row), 'local', installIdOf)
 
 /** The write key a shared pin intent names, normalized exactly like the rows it must supersede. A
  *  non-sidebar unpin stamps `connectionId: 'local'` from `ambientOwnerConnectionId()`, while the
  *  sidebar's bare local row serializes as `""`; both fold to `local` here, so the newer intent
  *  matches the in-flight write and the retained row. */
-const pinIntentKey = (intent: { id: string; profile: string; connectionId: string | null }) =>
+const pinIntentKey = (
+  intent: { id: string; profile: string; connectionId: string | null },
+  installIdOf?: (connectionId: string) => string | undefined
+) =>
   sessionOwnerKey(
     { connection_id: intent.connectionId ?? undefined, id: intent.id, profile: intent.profile },
     intent.id,
-    'local'
+    'local',
+    installIdOf
   )
 
-/** Keep acknowledged pins visible while older list requests finish. */
-export function useSimplifiedPinWrites(owner: string | null, refresh: () => void | Promise<void>) {
+const pinScopeForRow = (
+  row: { connection_id?: null | string; profile?: null | string },
+  requestConnection: string | undefined
+): ProfileScope => {
+  const profile = row.profile || 'default'
+  const connectionId = String(row.connection_id ?? '').trim()
+
+  // A tagged row names its own machine; keep the exact route it carried.
+  if (connectionId) {
+    return { connectionId, profile }
+  }
+
+  // An untagged row is the window's PRIMARY row. Freeze the route the list
+  // resolved it under before the write leaves: with `pinnedRoute` the shared
+  // owner resolver can never substitute a same-ID remote tile's route, which
+  // used to unpin the other machine's twin (HADESK-1258). `null` keeps the v1
+  // route (this machine or its per-profile remote override) exactly as the
+  // unpinned list fetched it; a local-mode request names `local` explicitly.
+  return { connectionId: requestConnection ?? null, pinnedRoute: true, profile }
+}
+
+/** Keep acknowledged pins visible while older list requests finish. `installIdOf` folds two
+ *  connections that reach one gateway, so a pin written through either clears the same chat. */
+export function useSimplifiedPinWrites(
+  owner: string | null,
+  refresh: () => void | Promise<void>,
+  installIdOf?: (connectionId: string) => string | undefined
+) {
+  const rowKey = useCallback((row: SessionInfo) => pinRowKey(row, installIdOf), [installIdOf])
+  const intentKey = useCallback(
+    (intent: { id: string; profile: string; connectionId: string | null }) => pinIntentKey(intent, installIdOf),
+    [installIdOf]
+  )
   const retained = useStore($simplifiedPinnedRows)
   const removed = useStore($removedSessionIds)
   const sessions = useStore($sessions)
@@ -86,17 +123,17 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     () =>
       $sessionPinWriteIntent.listen(intent => {
         if (intent) {
-          supersede(pinIntentKey(intent))
+          supersede(intentKey(intent))
         }
       }),
-    [supersede]
+    [intentKey, supersede]
   )
 
   useEffect(() => {
     const next = new Map(retained)
 
     for (const row of [...sessions, ...cron, ...messaging]) {
-      const key = pinRowKey(row)
+      const key = rowKey(row)
 
       if (!writes.has(key) && (row.pinned === false || row.hidden || row.archived)) {
         next.delete(key)
@@ -106,7 +143,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     if (next.size !== retained.size) {
       $simplifiedPinnedRows.set(next)
     }
-  }, [sessions, cron, messaging, writes, retained])
+  }, [sessions, cron, messaging, writes, retained, rowKey])
 
   const rows = useMemo(
     () =>
@@ -158,14 +195,14 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
   }, [writes])
 
   async function setPinned(row: SessionInfo, value: boolean) {
-    const key = pinRowKey(row)
+    const key = rowKey(row)
 
     if (inflight.current.has(key)) {
       return
     }
 
     const stopIntent = $sessionPinWriteIntent.listen(intent => {
-      if (intent && pinIntentKey(intent) === key) {
+      if (intent && intentKey(intent) === key) {
         superseded.current.add(key)
       }
     })
@@ -186,10 +223,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
         row.id,
         'PATCH',
         { pinned: value },
-        {
-          connectionId: row.connection_id || undefined,
-          profile: row.profile || 'default'
-        }
+        pinScopeForRow(row, requestConnection)
       )
       record(value ? 'ia.pin.pinned' : 'ia.pin.unpinned')
     } catch (error) {
@@ -231,7 +265,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
       }
 
       // The local pin set follows, or a stale id there re-pins an older chat when it next loads.
-      settleRemotePinWrite(capturedRow, value, edits)
+      settleRemotePinWrite(capturedRow, value, edits, installIdOf)
 
       $simplifiedPinnedRows.set(retained)
       setWrites(current =>
@@ -243,8 +277,8 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
   }
 
   // Stable identities: the sidebar's derived pin list memo keys on these instead of missing every render.
-  const value = useCallback((row: SessionInfo) => writes.get(pinRowKey(row))?.value, [writes])
-  const pending = useCallback((row: SessionInfo) => writes.get(pinRowKey(row))?.expiresAt === null, [writes])
+  const value = useCallback((row: SessionInfo) => writes.get(rowKey(row))?.value, [rowKey, writes])
+  const pending = useCallback((row: SessionInfo) => writes.get(rowKey(row))?.expiresAt === null, [rowKey, writes])
 
   return { rows, setPinned, value, pending }
 }

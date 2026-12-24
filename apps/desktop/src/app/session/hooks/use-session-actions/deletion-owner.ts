@@ -7,13 +7,15 @@ import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { clearQueuedPrompts } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { clearSessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications } from '@/store/notifications'
 import { dropPendingSubmissions } from '@/store/pending-submissions'
 import { withoutPinIntent } from '@/store/pinned-sessions'
 import { prunePreviewTabsForSession } from '@/store/preview'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
 import {
   $connection,
@@ -32,7 +34,9 @@ import { clearSessionControl } from '@/store/session-control'
 import { type CapturedPinSync, capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
 import { beginSessionMutation, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import {
+  isSessionOwnerRoute,
   profileScopeForSessionOwner,
+  type SessionOwnerRoute,
   sessionOwnerRouteFromRow,
   type SessionOwnerScope
 } from '@/store/session-request-router'
@@ -137,6 +141,56 @@ function rowOwner(row: SessionInfo): SessionOwnerScope {
   return sessionOwnerRouteFromRow(row) ?? (row.profile?.trim() || undefined)
 }
 
+/** The install id a registry connection reaches, when the roster or the registry knows it. */
+function installIdForConnection(connectionId: string): string | undefined {
+  const id = connectionId.trim()
+
+  if (!id) {
+    return undefined
+  }
+
+  const live = $fleetRoster
+    .get()
+    ?.sources.find(source => source.connectionId === id)
+    ?.installId?.trim()
+
+  if (live) {
+    return live
+  }
+
+  return (
+    $connectionsRegistry
+      .get()
+      ?.connections.find(connection => connection.id === id)
+      ?.installId?.trim() || undefined
+  )
+}
+
+/** Owner equality for deletion. Two connections saved for ONE gateway (a direct address and an
+ *  SSH route sharing an install id) are the same machine, so deleting through one must also clear
+ *  the other's copy. An unknown install id, or two different ones, stay strictly separate — a
+ *  genuine same-id twin on another gateway must survive. */
+function sameDeletionOwner(left: SessionOwnerScope, right: SessionOwnerScope): boolean {
+  if (sameSessionOwner(left, right)) {
+    return true
+  }
+  if (!isSessionOwnerRoute(left) || !isSessionOwnerRoute(right)) {
+    return false
+  }
+
+  const sameProfile = (a: SessionOwnerRoute, b: SessionOwnerRoute) =>
+    normalizeProfileKey(a.profile) === normalizeProfileKey(b.profile) &&
+    normalizeProfileKey(a.targetProfile ?? a.profile) === normalizeProfileKey(b.targetProfile ?? b.profile)
+
+  if (!sameProfile(left, right)) {
+    return false
+  }
+
+  const install = installIdForConnection(left.connectionId)
+
+  return Boolean(install && install === installIdForConnection(right.connectionId))
+}
+
 function projectRows(): SessionInfo[] {
   return $projectTree
     .get()
@@ -189,7 +243,7 @@ function ownerScopedDeletion(
   let pinEdits: CapturedPinSync | undefined
   // Every id a compressed chat has had: a send is journaled under the tip of its time.
   let lineageIds: readonly string[] = []
-  const conflicts = (candidate: SessionOwnerScope) => Boolean(candidate && !sameSessionOwner(owner, candidate))
+  const conflicts = (candidate: SessionOwnerScope) => Boolean(candidate && !sameDeletionOwner(owner, candidate))
 
   const canClearId = (id: string): boolean => {
     if (getSessionOwnerHints(id).some(conflicts) || conflicts(runtimeSessionOwner(id))) {
@@ -222,7 +276,7 @@ function ownerScopedDeletion(
   const ownsRow = (row: SessionInfo): boolean => {
     const candidate = rowOwner(row)
 
-    return candidate ? sameSessionOwner(owner, candidate) : canClearId(row.id)
+    return candidate ? sameDeletionOwner(owner, candidate) : canClearId(row.id)
   }
 
   const ownsRuntime = (runtimeId: string | null | undefined, storedId: string): boolean => {
@@ -237,7 +291,7 @@ function ownerScopedDeletion(
     const candidate =
       runtimeSessionOwner(runtimeId) ?? tile?.ownerRoute ?? tile?.ownerProfile ?? getSessionOwnerHint(storedId)
 
-    return candidate ? sameSessionOwner(owner, candidate) : canClearId(storedId)
+    return candidate ? sameDeletionOwner(owner, candidate) : canClearId(storedId)
   }
 
   const removeRows = (storedSessionId: string, removed: SessionInfo | undefined): SessionRemoval => {
@@ -364,7 +418,7 @@ function ownerScopedDeletion(
       tiles.every(tile => {
         const tileOwner = tile.ownerRoute ?? tile.ownerProfile
 
-        return tileOwner ? sameSessionOwner(owner, tileOwner) : ownsRuntime(tile.runtimeId, storedSessionId)
+        return tileOwner ? sameDeletionOwner(owner, tileOwner) : ownsRuntime(tile.runtimeId, storedSessionId)
       })
     ) {
       closeSessionTile(storedSessionId)

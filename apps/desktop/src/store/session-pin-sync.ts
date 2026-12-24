@@ -408,19 +408,32 @@ function applyRowPinned(
   pinned: boolean,
   profile?: null | string,
   markMatching = false,
-  connectionId?: null | string
+  connectionId?: null | string,
+  installIdOf?: (connectionId: string) => string | undefined
 ): void {
   // Session ids are only unique per profile; when the write names its owner,
   // leave a same-id twin in another profile carrying its own server flag.
   const owner = profile == null ? null : normalizeProfileKey(profile)
   // A named owner fences the paint to that machine: the same chat can be cached
   // for the local pool and for a remote gateway, and one gateway's write must
-  // never flip the other's copy.
+  // never flip the other's copy. Two connections that reach ONE gateway (a
+  // direct address and an SSH route sharing an install id) are that same
+  // machine, so both copies learn the value (#HADESK-1258).
   const connection = connectionId?.trim()
     ? connectionId.trim() === 'local'
       ? 'local'
       : connectionId.trim()
     : undefined
+  const install = connection ? installIdOf?.(connection) : undefined
+  const matchesPinnedConnection = (row: SessionInfo, portalOwner?: string) => {
+    if (!connection) {
+      return ownedByPinScope(row, portalOwner)
+    }
+
+    const rowConnection = rowConnectionId(row, portalOwner)
+
+    return rowConnection === connection || Boolean(install && installIdOf?.(rowConnection) === install)
+  }
 
   const patchRows = (rows: SessionInfo[], portalOwner?: PortalSessionOwner): SessionInfo[] => {
     let changed = false
@@ -430,9 +443,7 @@ function applyRowPinned(
         typeof row.pinned !== 'boolean' ||
         (row.pinned === pinned && (!markMatching || (row as OptimisticSessionRow)[optimisticPin])) ||
         !sessionMatchesStoredId(row, pinId) ||
-        !(connection
-          ? rowConnectionId(row, portalOwner?.connectionId) === connection
-          : ownedByPinScope(row, portalOwner?.connectionId)) ||
+        !matchesPinnedConnection(row, portalOwner?.connectionId) ||
         (owner != null && normalizeProfileKey(row.profile) !== owner)
       ) {
         return row
@@ -1032,7 +1043,8 @@ export function forgetPinSyncState(id: string, captured?: CapturedPinSync): void
 export function settleRemotePinWrite(
   row: SessionInfo,
   pinned: boolean,
-  captured?: Pick<CapturedPinEdits, 'intents' | 'matches'>
+  captured?: Pick<CapturedPinEdits, 'intents' | 'matches'>,
+  installIdOf?: (connectionId: string) => string | undefined
 ): void {
   const pinId = sessionPinId(row)
   const profile = normalizeProfileKey(row.profile)
@@ -1053,7 +1065,7 @@ export function settleRemotePinWrite(
   // Pinned the moment the caller's 10 s guard expires. Paint strictly under the
   // row's own (connection, profile) and touch no bookkeeping.
   if (!ownedByPinScope(row) || !ownedHere(pinId)) {
-    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
+    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row), installIdOf)
 
     return
   }
@@ -1085,7 +1097,7 @@ export function settleRemotePinWrite(
     // Loaded rows already showing the value are marked too: a row cached
     // before this write is no confirmation of it, so only a later real page
     // releases the guard.
-    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
+    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row), installIdOf)
 
     // The mirror matches what the backend now has, so the push pass sends
     // nothing, now or once the row loads.

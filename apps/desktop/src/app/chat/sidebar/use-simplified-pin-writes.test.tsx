@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import * as apiClient from '@/api/client'
 import { $apiRequestScope } from '@/api/client'
 import * as sessionsApi from '@/api/sessions'
 import * as iaMetrics from '@/store/ia-metrics'
@@ -9,6 +10,7 @@ import { $portalProjectSessions } from '@/store/portal-projects'
 import { $sessions } from '@/store/session'
 import { $sessionPinWriteIntent, resetSessionPinMirror } from '@/store/session-pin-sync'
 import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
+import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { simplifiedPins } from './simplified-session-model'
@@ -22,6 +24,7 @@ afterEach(() => {
   $simplifiedPinnedRows.set(new Map())
   $portalProjectSessions.set({})
   $sessions.set([])
+  $sessionTiles.set([])
   // A settled write records module-global pin-sync state.
   $pinnedSessionIds.set([])
   resetSessionPinMirror()
@@ -81,7 +84,8 @@ it('keeps a rapid unpin from being undone by a late pin page and expires the wri
     await result.current.setPinned(row, false)
   })
   expect(simplifiedPins([{ ...row, pinned: true }], ['chat'], new Set(['chat']), result.current.value)).toEqual([])
-  act(() => vi.advanceTimersByTime(10_000))
+  // act() returns a thenable; the assertions below are synchronous.
+  void act(() => vi.advanceTimersByTime(10_000))
   expect(result.current.value(row)).toBeUndefined()
 })
 
@@ -156,9 +160,60 @@ it('does not assign the foreground registry owner to a legacy untagged row', asy
   const { result } = renderHook(() => useSimplifiedPinWrites('gateway-b', vi.fn()))
   await act(async () => { await result.current.setPinned(legacy, true) })
   expect(write).toHaveBeenCalledWith('chat', 'PATCH', { pinned: true }, {
-    connectionId: undefined, profile: 'research'
+    connectionId: null, pinnedRoute: true, profile: 'research'
   })
   expect(result.current.value({ ...legacy, connection_id: 'gateway-b' })).toBeUndefined()
+})
+
+it('unpins an untagged primary row instead of its remote same-ID twin open in a tile', async () => {
+  const requests: Array<{ connectionId?: null | string; method?: string; path: string }> = []
+  vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => {
+    requests.push({ connectionId: request.connectionId, method: request.method, path: request.path })
+
+    return (request.method === 'PATCH'
+      ? { ok: true }
+      : { exists: true, runtime_generation: 1, runtime_revision: 1 }) as never
+  })
+  // The twin is open in a tile on the remote machine, so the real owner lookup
+  // resolves that route first. The clicked sidebar row, however, is the
+  // untagged primary row: its unpin must never travel to the tile's machine.
+  $sessionTiles.set([{ storedSessionId: 'twin', ownerRoute: { connectionId: 'remote-b', profile: 'default' } }])
+  expect(knownOwnerForSession('twin')).toMatchObject({ connectionId: 'remote-b' })
+
+  const primary = makeSessionInfo({ id: 'twin', profile: 'default', pinned: true, title: 'Home plan' })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn()))
+  await act(async () => {
+    await result.current.setPinned(primary, false)
+  })
+
+  expect(requests.map(request => request.path)).toContain('/api/sessions/twin')
+  expect(requests.some(request => request.connectionId === 'remote-b')).toBe(false)
+  expect(requests.find(request => request.method === 'PATCH')).toMatchObject({
+    connectionId: null,
+    path: '/api/sessions/twin'
+  })
+})
+
+it('clears every connection to one gateway when one route unpins the shared pin', async () => {
+  const write = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  const installIdOf = (connectionId: string) =>
+    connectionId === 'direct' || connectionId === 'ssh' ? 'gw-shared' : undefined
+  const direct = makeSessionInfo({ connection_id: 'direct', id: 'chat', profile: 'default', pinned: true })
+  const ssh = makeSessionInfo({ connection_id: 'ssh', id: 'chat', profile: 'default', pinned: true })
+  $sessions.set([direct, ssh])
+
+  const { result: hook } = renderHook(() => useSimplifiedPinWrites('direct', vi.fn(), installIdOf))
+  await act(async () => {
+    await hook.current.setPinned(direct, false)
+  })
+
+  // Both routes reach ONE gateway, so the write and its paint cover the chat, not just `direct`.
+  expect(write).toHaveBeenCalledWith('chat', 'PATCH', { pinned: false }, {
+    connectionId: 'direct', profile: 'default'
+  })
+  expect($sessions.get().every(row => row.pinned === false)).toBe(true)
+  expect(hook.current.value(ssh)).toBe(false)
+  expect(simplifiedPins($sessions.get(), ['chat'], new Set(), hook.current.value, 'direct', installIdOf)).toEqual([])
 })
 
 it('restores the last acknowledged pin if a quick unpin fails before the list catches up', async () => {
@@ -195,7 +250,7 @@ it('retains a confirmed remote search pin after the guard expires and the sideba
   await act(async () => {
     await first.result.current.setPinned(remote, true)
   })
-  act(() => vi.advanceTimersByTime(10_001))
+  void act(() => vi.advanceTimersByTime(10_001))
   expect(first.result.current.value(remote)).toBeUndefined()
   expect(first.result.current.rows).toContainEqual(
     expect.objectContaining({ connection_id: 'gateway-b', pinned: true })
@@ -305,8 +360,7 @@ it('pins an untagged research FTS hit through the research profile scope', async
   })
 
   expect(mutate).toHaveBeenCalledWith('older-research', 'PATCH', { pinned: true }, {
-    connectionId: undefined,
-    profile: 'research'
+    connectionId: null, pinnedRoute: true, profile: 'research'
   })
 })
 

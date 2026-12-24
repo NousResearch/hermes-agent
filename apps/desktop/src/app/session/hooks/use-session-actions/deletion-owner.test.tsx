@@ -7,6 +7,7 @@ import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearQueuedPrompts, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
 import { $backgroundStatusBySession } from '@/store/composer-status'
+import { $fleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $notifications, clearNotifications, notify } from '@/store/notifications'
@@ -181,6 +182,7 @@ afterEach(() => {
   clearQueuedPrompts(runtimeId)
   $backgroundStatusBySession.set({})
   $pinnedSessionIds.set([])
+  $fleetRoster.set(null)
   $removedSessionIds.set(new Set())
   $sessionMutationsInFlight.set(new Set())
   _resetSessionOwnerHintsForTests({ storage: true })
@@ -279,6 +281,37 @@ it('removes only the matching owner from listed and archived same-id rows', asyn
   expect($archivedSessions.get()).toEqual([kept])
   expect(view.navigate).not.toHaveBeenCalled()
   expect(getQueuedPrompts(id)).toHaveLength(1)
+})
+
+it('deletes both connections that reach one gateway and preserves a distinct twin', async () => {
+  $shellChoice.set(true)
+  $fleetRoster.set({
+    sources: [
+      { connectionId: 'direct', installId: 'gw-shared', kind: 'ssh', label: 'direct', reachable: true },
+      { connectionId: 'ssh', installId: 'gw-shared', kind: 'ssh', label: 'ssh', reachable: true },
+      { connectionId: 'other', installId: 'gw-other', kind: 'ssh', label: 'other', reachable: true }
+    ],
+    agents: []
+  } as never)
+  const direct = row({ connectionId: 'direct', profile: 'default' })
+  const ssh = row({ connectionId: 'ssh', profile: 'default' })
+  const twin = row({ connectionId: 'other', profile: 'default' })
+  setSessions([direct, ssh, twin])
+  const view = mountDeletion({ connectionId: 'direct', profile: 'default' })
+  view.selectedStoredSessionIdRef.current = null
+  view.activeSessionIdRef.current = null
+  view.runtimeIdByStoredSessionIdRef.current.clear()
+  $sessionTiles.set([])
+  $sessionStates.set({})
+
+  try {
+    await act(() => view.result.current.removeSession(id, ssh))
+
+    expect(deleteSession).toHaveBeenCalledWith(id, { connectionId: 'ssh', profile: 'default' })
+    expect($sessions.get()).toEqual([twin])
+  } finally {
+    $shellChoice.set(null)
+  }
 })
 
 it.each([true, false])('cleans up a primary-local project session (listed=%s)', async listed => {

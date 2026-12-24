@@ -2,19 +2,19 @@ name: hermes-dev
 title: Hermes Dev
 repo: https://github.com/culfin/hermes-dev
 subdir: skills/hermes-dev
-sha: "43fb40f56498114cccb4e9756b88a29276f8454f"
-version: "3.1.0"
+sha: "615f5035fe32d7d8a2f774e741f5a8b183220778"
+version: "3.2.0"
 maintainer: culfin
 tier: community
 category: automation
 platforms: [macos]
 requires_hermes: ">=1.1.0"
 description: Route Hermes Kanban work by risk and require an independent Claude review of the current Git changes before completion.
-docs_url: https://github.com/culfin/hermes-dev/blob/43fb40f56498114cccb4e9756b88a29276f8454f/docs/operations.md
+docs_url: https://github.com/culfin/hermes-dev/blob/615f5035fe32d7d8a2f774e741f5a8b183220778/docs/operations.md
 readme: true
 known_issues:
   - Requires a dedicated named profile, matching board, local Hermes 1.1 schema and dispatcher admission. English workflow.
-  - Requires an operator-configured test runner. PR work also requires GitHub CLI and required checks.
+  - Requires a trusted per-criterion verifier and interactive approval per review run. PR work also requires GitHub CLI and required checks.
   - Approved diffs can leave the machine via Claude Code and consume subscription quota.
 capabilities:
   provides_tools: [hermes_review, hermes_status, hermes_verify]

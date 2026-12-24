@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { firstPaintFillBudget } from './first-paint-fill'
 import { threadJumpAnimation } from './jump-scroll'
 import {
   buildGroups,
@@ -491,5 +492,21 @@ describe('threadJumpAnimation', () => {
         Reflect.deleteProperty(window, 'matchMedia')
       }
     }
+  })
+})
+
+describe('firstPaintFillBudget', () => {
+  it('keeps growing the opening paint until the pane is covered up to the target, then stops', () => {
+    const bottom = { kind: 'bottom' } as const
+    const reading = { fromBottom: 1_500, kind: 'offset' } as const
+
+    // Two short turns in an 800px pane: painted as is, they hang from the top.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 790 }, bottom, 8, 60)).toBe(16)
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 1_010 }, bottom, 16, 60)).toBeNull()
+    // The same rows do not reach a remembered place further up.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 1_010 }, reading, 16, 60)).toBe(32)
+    // A short chat ends at the pane's own budget; a hidden pane never measures.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 300 }, bottom, 60, 60)).toBeNull()
+    expect(firstPaintFillBudget({ paneHeight: 0, scrollHeight: 0 }, bottom, 8, 60)).toBeNull()
   })
 })

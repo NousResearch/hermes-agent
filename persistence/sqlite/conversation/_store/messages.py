@@ -26,6 +26,7 @@ from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
 )
+from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
     _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies,
@@ -883,8 +884,7 @@ def _archive_and_compact_on_conn(
         holder: StoreHolder, conn, session_id: str, compacted_messages: list[dict[str, Any]], *,
         model_config_patch: Optional[dict[str, Any]] = None, watermark: Optional[int] = None,
         lock_holder: Optional[str] = None, tail_count: int = 0,
-        carried_messages: Optional[list[dict[str, Any]]] = None,
-        covered_ids: Optional[list[int]] = None, unresolved_held: Optional[list[dict[str, Any]]] = None,
+        carried_messages: Optional[list[dict[str, Any]]] = None, covered_ids: Optional[list[int]] = None, unresolved_held: Optional[list[dict[str, Any]]] = None,
         held_for_cas: Optional[list[dict[str, Any]]] = None, system_prompt: Optional[str] = None) -> int:
     """:meth:`archive_and_compact` on the caller's write transaction (never commits). The owner
     and the worker/canonical-mutation verbs share this one body so they cannot drift."""
@@ -1134,11 +1134,9 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
 
     *drop_removed*: *rows* also hold the removed rows (``active=0, compacted=0``: rewound, or replaced by a
     newer copy) and ``compacted``. A message whose newest copy is removed is not shown, so a rewind in a
-    compression child never brings back the parent's copy. Copies share the display key or ``message_uid``
-    (a micro-compaction merge also stands for the rows it absorbed). *first_ids* gets each kept row's id ->
-    its message's first durable row id, a removed copy's included (a carried tail's superseded original):
-    the key no compaction or rotation moves. *members* gets, per logical message (a hidden one included), the
-    ids of every row folded into it."""
+    compression child never brings back the parent's copy. Copies share the ``message_uid`` or, across
+    segments, the display key (``DigestCopies``). *first_ids* maps each shown id to its earliest copy,
+    including removed ones. *members* records all folded row ids, including for hidden messages."""
     seen: dict[tuple[Any, ...], Any] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     uid_key: dict[Any, tuple[Any, ...]] = {}  # message_uid -> the display key of its first copy
@@ -1148,13 +1146,15 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     removed_first: dict[Any, int] = {}  # copy identity -> its first removed row (rows come in id order)
     rows = rows if isinstance(rows, list) else list(rows)
     later_copies = later_copy_ids(holder, rows, display=drop_removed)
-    uid_groups = UidGroups(rows, later_copies)
+    uid_groups, digest_copies = UidGroups(rows, later_copies), DigestCopies(removed)
     if drop_removed:
         # Every display key carries the row's timestamp third, so a live row can share a removed row's identity
         # only at one of the removed rows' timestamps; hash just those (a sha256 per live row cost a warm
         # 30k-row resume ~0.17 s, RT-39). No removed row at all: nothing can hide a copy.
         removed_ts = {row["timestamp"] for row in rows if not row["active"] and not row["compacted"]}
         drop_removed = bool(removed_ts)
+        if drop_removed and uid_groups.lineage:
+            digest_copies.reserve_carried(rows, uid_groups.key, removed_ts)
     for row in rows:
         copies, key = None, None
         if drop_removed:
@@ -1165,8 +1165,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
             key = None if stored else _display_dedupe_key(holder, row)
             hashed = stored or (_display_identity(key) if key is not None and (
                 gone or row["timestamp"] in removed_ts) else None)
-            legacy = hashed and (uid_groups.lineage or not row["message_uid"])
-            copies = [*((hashed,) if legacy else ()), *(
+            legacy = uid_groups.lineage or not row["message_uid"]
+            copies = [*(digest_copies(hashed, uid_groups.key(row)[0], row["message_uid"], gone) if hashed and legacy else ()), *(
                 ("uid", uid) for uid in (row["message_uid"], *_uid_list(row["absorbed_message_uids"])) if uid)]
             removed.update(dict.fromkeys(copies, gone))
             if gone:

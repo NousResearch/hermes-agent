@@ -339,16 +339,16 @@ The inverse configuration advertises only `memory` and rejects `USER.md` writes.
 ### External recall size
 
 External memory providers return their full prefetched context by default,
-up to a safety ceiling of 10× `hooks.output_spill.max_chars` (at least 100,000
-characters); recall above that still spills so a runaway provider can't overflow
+up to a safety ceiling of 100,000 characters, or 10× `hooks.output_spill.max_chars`
+when you set that and it is more; recall above that still spills so a runaway provider can't overflow
 the context window.
 `memory.prefetch_spill_enabled: true` opts the active agent into replacing
 oversized recall with a head/tail preview and a file path. This can reduce
 replayed context, but the relevance-ranked middle is no longer immediately
 visible to the model. Prefer your provider's own recall budget when available.
 
-The opt-in uses the shared `hooks.output_spill` threshold, preview lengths, and
-directory; `hooks.output_spill.enabled: false` still disables it. Normal plugin
+The opt-in spills recall over 10,000 characters, or over `hooks.output_spill.max_chars`
+when you set it, and shares that block's preview lengths and directory; `hooks.output_spill.enabled: false` still disables it. Normal plugin
 hooks continue to spill by default, independently of the memory opt-in. Settings
 are captured at provider registration: restart Hermes after changing them.
 See [oversized prefetch results](../../developer-guide/memory-provider-plugin.md#oversized-prefetch-results)

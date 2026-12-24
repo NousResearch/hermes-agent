@@ -119,7 +119,7 @@ function persistedMediaRefs(text: string) {
 
 /** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
  *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
-function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
+export function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
   const clips = liftMediaHints(text, formatRefValue)
   const images = persistedImageRefs(clips.text)
   const media = keepMediaLines ? null : persistedMediaRefs(images.cleanedText)
@@ -499,6 +499,16 @@ function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside
     : {}
 }
 
+function messageUidField(message: SessionMessage): Pick<ChatMessage, 'messageUid'> {
+  const uid = message.message_uid
+
+  if (typeof uid === 'string' && uid) {
+    return { messageUid: uid }
+  }
+
+  return {}
+}
+
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
@@ -599,7 +609,7 @@ function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatM
   return message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
     ? {
         asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)),
-        ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {})
+        asyncResultKind: message.display_kind === 'process_complete' ? ('process' as const) : ('delegation' as const)
       }
     : {}
 }
@@ -1013,6 +1023,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
+      ...messageUidField(message),
       ...promptSubmission(message),
       ...replyToField(message),
       ...voiceAsideField(message),

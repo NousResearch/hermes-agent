@@ -50,6 +50,7 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
+import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { prependLandingFromBottom, shouldAnchorBeforePrepend } from './prepend-anchor'
@@ -844,6 +845,25 @@ function useRunningRestore(
       cancelRestoreRef.current?.()
     }
   }, [cancelRestoreRef, hasGroups, isRunning, restoringReply, sessionKey])
+}
+
+// A window request owns no position while in flight. Capture at application
+// time, when the reader may be somewhere else. A session/visibility change
+// invalidates the callback, including an old promise resolving after reveal.
+function useWindowRequestReset(
+  windowRequestRef: RefObject<object | null>,
+  windowCommitRef: RefObject<string | null>,
+  paneVisible: boolean,
+  scrollStorageKey: unknown,
+  sessionKey: unknown
+) {
+  useLayoutEffect(
+    () => () => {
+      windowRequestRef.current = null
+      windowCommitRef.current = null
+    },
+    [paneVisible, scrollStorageKey, sessionKey, windowCommitRef, windowRequestRef]
+  )
 }
 
 function useThreadLoadingMask(scrollRef: RefObject<HTMLElement | null>, paneVisible: boolean, sessionLoading: boolean) {
@@ -1667,19 +1687,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     stopScroll
   ])
 
+  useFirstPaintFill(paneVisible && hiddenCount > 0 && structuralSignature, {
+    loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget
+  })
   useThreadLoadingMask(scrollRef, paneVisible, sessionLoading)
   useRunningRestore(isRunning, hasGroups, sessionKey, restoringReply, cancelRestoreRef)
 
-  // A window request owns no position while in flight. Capture at application
-  // time, when the reader may be somewhere else. A session/visibility change
-  // invalidates the callback, including an old promise resolving after reveal.
-  useLayoutEffect(
-    () => () => {
-      windowRequestRef.current = null
-      windowCommitRef.current = null
-    },
-    [paneVisible, scrollStorageKey, sessionKey]
-  )
+  useWindowRequestReset(windowRequestRef, windowCommitRef, paneVisible, scrollStorageKey, sessionKey)
 
   const releaseParkedRestore = useCallback(() => {
     if (!loadSettledRef.current && restoreFromBottomRef.current != null) {

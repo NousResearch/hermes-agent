@@ -823,6 +823,20 @@ function userPromptAt(messages: ChatMessage[], index: number): ChatMessage | und
 }
 
 /** The user turn to re-run for a reload from `parentId` (or the last turn). */
+function reloadSubmissionId(
+  targetAssistant: ChatMessage | undefined,
+  messages: ChatMessage[],
+  userIndex: number,
+  isFailedTurn: boolean
+): string | undefined {
+  const replacesFailure =
+    (isFailedTurn && Boolean(messages[userIndex]?.submissionId)) ||
+    targetAssistant?.errorSurface?.code === 'free_plan_limit' ||
+    isAdmittedFailedTurn(messages, userIndex)
+
+  return replacesFailure ? randomUuid() : undefined
+}
+
 export function planReload(messages: ChatMessage[], parentId: null | string): null | ReloadPlan {
   const parentIndex = parentId ? messages.findIndex(m => m.id === parentId) : messages.length - 1
 
@@ -856,10 +870,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   // Failed turn: the user msg never reached the gateway, so any truncation
   // address would mis-aim (#86573/#86623) — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, userIndex)
-  // A stored prompt whose turn failed (free-plan refusal, rejected key, ...): the
-  // retry is a new admission that replaces it, not another candidate answer.
-  const replacesFailure =
-    targetAssistant?.errorSurface?.code === 'free_plan_limit' || isAdmittedFailedTurn(messages, userIndex)
+  const submissionId = reloadSubmissionId(targetAssistant, messages, userIndex, isFailedTurn)
 
   return {
     branchGroupId: targetAssistant?.branchGroupId ?? branchGroupForUser(userMessage),
@@ -868,7 +879,7 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     // the hydrated bubble carries them in `attachmentRefs`. Rebuild that wire
     // text so an attachment-only turn still has a durable content key.
     sourceText: retryWireText(text, attachmentRefs, false),
-    ...(replacesFailure ? { submissionId: randomUuid() } : {}),
+    ...(submissionId ? { submissionId } : {}),
     text,
     ...(attachmentRefs.length ? { attachmentRefs } : {}),
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
@@ -942,12 +953,15 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
       submissionId: plan.submissionId
     }
   } else {
+    const target = messages[plan.userIndex]
+    if (target && target.rowId === undefined && target.submissionId) {
+      messages[plan.userIndex] = { ...target, submissionId: undefined }
+    }
     for (let i = plan.userIndex + 1; i < end; i++) {
       const m = state.messages[i]
       messages.push(m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m)
     }
   }
-
   return {
     ...state,
     awaitingResponse: true,
@@ -977,9 +991,11 @@ export interface RestoreTarget {
 export interface RestorePlan {
   /** The turn's `@file:` / `@image:` refs, resent with its text (an image is staged again). */
   attachmentRefs?: string[]
+  restoredMessage?: ChatMessage
   sourceIndex: number
   /** Original persisted text of the turn — the durable-row-id content key. */
   sourceText: string
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -1023,8 +1039,13 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
       ? visibleUserOrdinal(messages, sourceIndex)
       : target.userOrdinal
 
+  const submissionId = source.rowId === undefined && source.submissionId ? randomUuid() : undefined
+
   return {
     ...sourceAttachmentRefs(source),
+    ...(submissionId
+      ? { restoredMessage: { ...source, id: `user-${submissionId}`, submissionId }, submissionId }
+      : {}),
     sourceIndex,
     sourceText: sourceText || text,
     text,
@@ -1046,6 +1067,7 @@ export interface EditPlan {
   sourceIndex: number
   /** Original persisted text of the edited turn — the durable-row-id content key. */
   sourceText: string
+  submissionId?: string
   text: string
   truncateOrdinal: number | undefined
   truncateMessageId?: string
@@ -1076,13 +1098,19 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   // Failed turn: the optimistic user msg never reached the gateway, so a
   // truncate-by-ordinal would 422 — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, sourceIndex)
+  const submissionId = source.rowId === undefined && source.submissionId ? randomUuid() : undefined
 
   return {
     ...sourceAttachmentRefs(source),
-    editedMessage: { ...source, parts: [textPart(text)] },
+    editedMessage: {
+      ...source,
+      ...(submissionId ? { id: `user-${submissionId}`, submissionId } : {}),
+      parts: [textPart(text)]
+    },
     isFailedTurn,
     sourceIndex,
     sourceText: chatMessageText(source).trim(),
+    ...(submissionId ? { submissionId } : {}),
     text,
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, sourceIndex),
     truncateMessageId: isFailedTurn ? undefined : source.id,

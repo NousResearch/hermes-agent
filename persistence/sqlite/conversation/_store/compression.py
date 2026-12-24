@@ -794,3 +794,21 @@ def get_tool_rotation_root(holder: ReadHolder, session_id: str) -> str:
         seen.add(parent_id)
         row = parent
     return row["id"] if row else session_id
+
+
+def get_rotation_lineage(holder: ReadHolder, session_id: str) -> list[str]:
+    """``get_compression_lineage``, with a ``--source tool`` run's rotations joined by ``get_tool_rotation_root``'s rule."""
+    from persistence.sqlite.conversation._store.sessions import get_session
+    session = get_session(holder, session_id)
+    if not session or session.get("source") != "tool":
+        return get_compression_lineage(holder, session_id)
+    current = get_session(holder, get_tool_rotation_root(holder, session_id))
+    lineage: list[str] = []
+    while current and current["id"] not in lineage:
+        lineage.append(current["id"])
+        if current.get("end_reason") != "compression":
+            break
+        rows = holder._read_all(
+            "SELECT * FROM sessions WHERE parent_session_id = ? AND source = 'tool' ORDER BY started_at ASC", (current["id"],))
+        current = next((row for row in map(dict, rows) if _is_compression_child_row(holder, {**row, "source": None})), None)
+    return lineage if session_id in lineage else [session_id]

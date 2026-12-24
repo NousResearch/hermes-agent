@@ -85,7 +85,7 @@ class Inbound:
     text: str
     message_id: str | None = None
     thread_id: str | None = None
-    chat_type: Literal["dm", "group", "channel"] = "dm"
+    chat_type: Literal["dm", "group", "channel", "forum"] = "dm"
     chat_name: str | None = None
     user_name: str | None = None
     is_bot: bool = False
@@ -104,6 +104,9 @@ class Inbound:
     reply_to_author_id: str | None = None
     is_own_message: bool = False
     """Whether `reply_to` names a message this bot sent."""
+    acl_chat_id: str | None = None
+    """The ID `access_policy` looks up in `group_allow_from` instead of `chat_id`, such as the server that
+    holds a channel. The gateway's own group allowlist still compares `chat_id`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +154,12 @@ class Outbound:
     """The platform whose session is sending, or `None` outside a session."""
     interim: bool = False
     """Whether the turn is still running, so more messages follow."""
+    plain_text: bool = False
+    """Whether to send the text without markup, because the platform refused the formatted message."""
+    origin_session_id: str | None = None
+    """The session that is sending, or `None` outside a session."""
+    delegated: bool = False
+    """Whether a delegated child agent, or a process it started, is sending."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +174,9 @@ class Receipt:
     `delivered_text`. A streamed reply then continues right after it. Without `delivered_text`, Hermes
     cannot tell where to continue: it treats a new message as shown in full and leaves the rest to
     delivery recovery, and after an edit it sends everything the last successful update did not show.
+
+    A `ResumeTransport` can name a `resume_token` with such a partial failure. Hermes then asks it to
+    send the rest instead of giving up on the message.
     """
 
     success: bool
@@ -183,6 +195,12 @@ class Receipt:
     """Whether a file went out as a link instead of an upload."""
     delivered_text: str | None = None
     """The start of the text that is certainly visible after a failure, exactly as Hermes passed it."""
+    permanent: bool = False
+    """Whether the platform refused for good, for example a blocked chat. Hermes then neither retries the
+    send, now or later, nor repeats it as plain text. After a refused preview or edit of a streamed reply it
+    still sends the whole reply once."""
+    resume_token: str | None = None
+    """What `ResumeTransport.resume` needs to send the missing rest without repeating the start."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +208,7 @@ class ChatInfo:
     """A chat's display name and kind."""
 
     name: str
-    kind: Literal["dm", "group", "channel"]
+    kind: Literal["dm", "group", "channel", "forum"]
 
 
 Dispatch = Callable[[Inbound], Awaitable[None]]
@@ -221,12 +239,26 @@ class Authorized(Protocol):
         ...
 
 
+class IntakeAllowed(Protocol):
+    """Asks whether `access_policy` lets a message in, before the transport downloads its files.
+
+    Unlike `Authorized`, this admits a direct message from an unknown sender who may still pair.
+    `dispatch` runs the same check, so a transport that never asks loses no protection.
+    """
+
+    async def __call__(self, user_id: str, chat_type: str = "dm", chat_id: str | None = None) -> bool:
+        """`chat_id` is what the message would carry as `acl_chat_id`, else its `chat_id`. `True` without an
+        `access_policy`, and `False` once the connection has closed."""
+        ...
+
+
 @runtime_checkable
 class PlatformAdapter(Protocol):
     """The transport a messaging platform plugin implements.
 
-    `connect` can also declare the keyword arguments `report_status` (`ReportStatus`) and
-    `authorized` (`Authorized`). Hermes passes each one only to a transport that names it.
+    `connect` can also declare the keyword arguments `report_status` (`ReportStatus`), `authorized`
+    (`Authorized`) and `intake_allowed` (`IntakeAllowed`). Hermes passes each one only to a transport
+    that names it.
     """
 
     async def connect(self, dispatch: Dispatch, *, report_failure: ReportFailure, is_reconnect: bool) -> bool:
@@ -269,14 +301,33 @@ class VoiceTransport(PlatformAdapter, Protocol):
 
 @runtime_checkable
 class EditTransport(PlatformAdapter, Protocol):
-    """Changes and removes messages it sent. Hermes finds these methods on the transport."""
+    """Changes messages it sent. Hermes finds this method on the transport."""
 
     async def edit(self, chat_id: str, message_id: str, text: str, *, final: bool) -> Receipt:
         """Replace a message's text. `final` marks the last edit of a streamed reply."""
         ...
 
+
+@runtime_checkable
+class DeleteTransport(PlatformAdapter, Protocol):
+    """Removes messages it sent, with or without `EditTransport`. Hermes finds this method on the transport."""
+
     async def delete(self, chat_id: str, message_id: str) -> bool:
         """Remove a message. Return whether it is gone."""
+        ...
+
+
+@runtime_checkable
+class ResumeTransport(PlatformAdapter, Protocol):
+    """Finishes a message that was only partly sent. Hermes finds this method on the transport."""
+
+    async def resume(self, chat_id: str, token: str, *, reply_to: str | None) -> Receipt | None:
+        """Send what the failed `Receipt` with this `resume_token` left out.
+
+        The receipt covers only this attempt: Hermes adds its IDs and `delivered_text` to the earlier
+        ones. To be asked again, fail with a `resume_token`. Return `None` when the rest cannot be sent
+        safely; Hermes then keeps the partial failure, as it does when this raises.
+        """
         ...
 
 
@@ -339,13 +390,16 @@ class RouteResponse:
 
 @dataclass(frozen=True, slots=True)
 class PolicyEnv:
-    """Environment names an ``access_policy`` adapter reads for a setting ``platforms.<name>`` leaves out."""
+    """Environment names an ``access_policy`` adapter reads for a setting ``platforms.<name>`` leaves out, and
+    how it compares an allowlist entry with an ID."""
 
     dm_policy: str = ""
     group_policy: str = ""
     allow_from: str = ""
     group_allow_from: str = ""
     allow_all: str = ""
+    case_insensitive: bool = False
+    wildcard: bool = False
 
 
 @dataclass(frozen=True, slots=True)

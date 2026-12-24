@@ -44,6 +44,12 @@ function fold(messages: { id: string; role: string; content: unknown }[]): null 
 }
 
 describe('a response fold across background deliveries', () => {
+  it('respects a settled turn receipt even if the background start was missed', () => {
+    const first = { ...reply('a', [call('t1'), said('ANSWER A')]), metadata: { custom: { turnRowIds: [1, 2] } } }
+
+    expect(fold([first, reply('b', [call('t2'), said('ANSWER B')])])?.cutoffs).toEqual({ a: 0, b: 0 })
+  })
+
   it('keeps the answer written before a delegation result visible, and folds the turn it woke', () => {
     const result = fold([
       reply('a', [thought, call('t1'), said('ANSWER A')]),

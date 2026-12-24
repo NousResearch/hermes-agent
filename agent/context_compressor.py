@@ -4228,17 +4228,17 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         last_visible_role = _last_template_visible_role(compressed)
         from agent.message_metadata import MESSAGE_UID, mark_inflight_restatement, typed_ask_fields
-        from session_rules.turns import message_uid_or_none, record_absorbed_message
+        from session_rules.turns import message_uid_or_none, record_absorbed_message, submission_fields
         if self._has_merged_inflight_replay(inflight):
-            # Never copy a summary carrier (its metadata marks it synthetic): a plain user row, keeping only the ask stamp.
-            replay = {"role": "user", "content": task_text, "display_metadata": typed_ask_fields(inflight)}
+            # Never copy a summary carrier (its metadata marks it synthetic): a user row with its ask stamp and send ids.
+            replay = {"role": "user", "content": task_text, "display_metadata": {
+                **(typed_ask_fields(inflight) or {}), **submission_fields(inflight)} or None}
         else:
             replay = _fresh_compaction_message_copy(inflight)
         replay.pop(_COMPACTION_TAIL_MARKER, None)
-        # A restated row is NEW at the compaction boundary: never persist the
-        # in-flight turn's original timestamp, or timestamp-ordered views show
-        # the question after its own answer (#121064). Dropping it lets the
-        # store stamp compaction time (its monotonic now_ts orders it last).
+        # A restated row is NEW at the compaction boundary: never persist the in-flight turn's original
+        # timestamp, or timestamp-ordered views show the question after its own answer (#121064). Dropping
+        # it lets the store stamp compaction time (its monotonic now_ts orders it last).
         replay.pop("timestamp", None)
         if isinstance(replay.get("content"), str):
             # Plain text: rebuild from the header-stripped task text so a

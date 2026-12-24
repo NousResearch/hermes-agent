@@ -3756,7 +3756,7 @@ tips:
   t064: "hermes sessions browse arama özellikli etkileşimli bir oturum seçici açar."
   t065: "hermes sessions stats platforma göre oturum sayılarını ve veritabanı boyutunu gösterir."
   t066: "hermes sessions prune --older-than 30 eski oturumları temizler."
-  t067: "hermes skills search react --source skills-sh skills.sh genel dizininde arama yapar."
+  t067: "hermes skills search airbnb --source browse-sh browse.sh genel dizininde arama yapar."
   t068: "hermes skills check kurulu hub skill'lerini yukarı akış güncellemeleri için tarar."
   t069: "hermes skills tap add myorg/skills-repo özel bir GitHub skill kaynağı ekler."
   t070: "hermes skills snapshot export setup.json skill yapılandırmanızı yedekleme veya paylaşım için dışa aktarır."

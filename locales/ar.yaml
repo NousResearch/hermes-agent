@@ -3756,7 +3756,7 @@ tips:
   t064: "hermes sessions browse يفتح منتقي جلسات تفاعليًا مع بحث."
   t065: "hermes sessions stats يعرض عدد الجلسات حسب المنصة وحجم قاعدة البيانات."
   t066: "hermes sessions prune --older-than 30 ينظّف الجلسات القديمة."
-  t067: "hermes skills search react --source skills-sh يبحث في دليل skills.sh العام."
+  t067: "hermes skills search airbnb --source browse-sh يبحث في دليل browse.sh العام."
   t068: "hermes skills check يفحص مهارات المركز المثبّتة بحثًا عن تحديثات من المصدر."
   t069: "hermes skills tap add myorg/skills-repo يضيف مصدر مهارات مخصصًا من GitHub."
   t070: "hermes skills snapshot export setup.json يصدّر إعدادات مهاراتك للنسخ الاحتياطي أو المشاركة."

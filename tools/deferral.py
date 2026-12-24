@@ -26,7 +26,7 @@ import re
 import threading
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -738,9 +738,20 @@ def _search_group(query: str, result: Resolution, degraded: tuple[str, ...],
     return group
 
 
+def _note_down_servers(payload: dict[str, Any], down_servers: Optional[Callable[[], list[dict[str, str]]]]) -> None:
+    """Name the session's MCP servers that are configured but down, on a lookup that missed. Never in the
+    bridge tool's description: that sits in the cached prompt prefix, and a server's state changes."""
+    if down_servers is not None and (rows := down_servers()):
+        payload["unavailable_mcp_servers"] = {
+            "servers": rows,
+            "hint": "Configured, but their tools cannot be called right now. If the request needs one, "
+                    "tell the user which server is down and why."}
+
+
 def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                          config: Optional[ToolSearchConfig] = None,
-                         connector_search: Optional[Any] = None, call: Optional[Any] = None) -> str:
+                         connector_search: Optional[Any] = None, call: Optional[Any] = None,
+                         down_servers: Optional[Callable[[], list[dict[str, str]]]] = None) -> str:
     config = config or load_config()
     queries, err = _string_list_arg(args, "queries", dedupe=False, max_items=_MAX_QUERIES_PER_CALL,
                                     retry_hint="Retry with fewer, more targeted queries.")
@@ -781,6 +792,10 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
                                "results": results, "tools": tools_map}
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
+    # A hosted app that matches is not the user's own server: "create ticket" finds Linear while `tickets` is down.
+    if any(not group.get("loaded") and (group["outcome"] in {"none", "partial"}
+                                        or all(map(is_connector_name, group["matches"]))) for group in results):
+        _note_down_servers(payload, down_servers)
     _record_search_metric(current_tool_defs, catalog=catalog, hits=len(tools_map),
                           outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits")
     return json.dumps(payload, ensure_ascii=False)
@@ -799,7 +814,8 @@ def _record_search_metric(current_tool_defs: list[dict[str, Any]], *, hits: int,
 
 def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict[str, Any]],
                            config: Optional[ToolSearchConfig] = None,
-                           connector_describe: Optional[Any] = None, call: Optional[Any] = None) -> str:
+                           connector_describe: Optional[Any] = None, call: Optional[Any] = None,
+                           down_servers: Optional[Callable[[], list[dict[str, str]]]] = None) -> str:
     config = config or load_config_readonly()
     names, err = _string_list_arg(
         args, "names", dedupe=True, max_items=_MAX_DESCRIBE_NAMES_PER_CALL,
@@ -839,6 +855,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
     if not_found:
         result["not_found"] = not_found
         result["hint"] = "Names in not_found are not currently available. Re-run tool_search to refresh."
+        _note_down_servers(result, down_servers)
     if errors:
         result["errors"] = errors
     if hosted_failure:

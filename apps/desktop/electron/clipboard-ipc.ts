@@ -5,7 +5,8 @@ import type { Clipboard, IpcMain, IpcMainInvokeEvent } from 'electron'
 
 export function registerClipboardTextIpc(
   ipcMain: Pick<IpcMain, 'handle'>,
-  clipboard: Pick<Clipboard, 'readText' | 'writeText'>
+  clipboard: Pick<Clipboard, 'has' | 'readText' | 'writeText'>,
+  platform: NodeJS.Platform = process.platform
 ): void {
   ipcMain.handle('hermes:writeClipboard', async (_event: IpcMainInvokeEvent, text: unknown): Promise<boolean> => {
     await clipboard.writeText(String(text || ''))
@@ -18,4 +19,13 @@ export function registerClipboardTextIpc(
   // portaled overlay has focus, and there's no way to route a read through the
   // canvas. The main process has no such gate.
   ipcMain.handle('hermes:readClipboard', (): Promise<string> => clipboard.readText())
+
+  // macOS dictation apps (Wispr Flow, …) paste their transcript through the
+  // clipboard tagged with the nspasteboard.org ConcealedType marker, then restore
+  // the previous clipboard ~1 s later. A user's own copy carries no such marker.
+  ipcMain.handle('hermes:clipboardIsDictation', async (): Promise<boolean> =>
+    platform === 'darwin' ? clipboard.has(CONCEALED_PASTEBOARD_TYPE).catch(() => false) : false
+  )
 }
+
+export const CONCEALED_PASTEBOARD_TYPE = 'electron application/osclipboard;format="org.nspasteboard.ConcealedType"'

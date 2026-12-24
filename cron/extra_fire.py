@@ -76,6 +76,8 @@ def claim_slot(job: dict[str, Any], now: datetime, manual_fire: bool, *, save_ma
         job.pop(RESTORE_KEY, None)
         if handed_off is None:  # a run-now: there is no slot to keep, but it is still an extra fire
             job["fire_claim"][_CLAIM_KEY] = after_trigger.KIND
+        else:
+            job["fire_claim"][after_trigger.HANDED_OFF] = handed_off
     return undo
 
 

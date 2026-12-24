@@ -2129,6 +2129,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         _apply_schedule_update(updated, updates, job_id)
         if updated["schedule"] != job.get("schedule"):
             after_trigger.validate(job_id, updated["schedule"])
+        elif after_trigger.is_after(updated) and updated.get("state") != "paused":
+            updated["next_run_at"] = job.get("next_run_at")  # the same schedule sent back: keep a waiting run
         # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
         # the record from the stale-error re-arm while no longer describing where it is
         # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
@@ -2528,6 +2530,7 @@ def mark_job_run(
     quota_hold_seconds: Optional[float] = None,
     recover_consumed_fire: bool = False,
     silent: bool = False,
+    output_file: Any = None,
 ) -> bool:
     """Mark a job as run: update last_run_at/last_status, bump completed, recompute next_run_at,
     and retire the record as a terminal completion when the repeat limit is reached. A manual run
@@ -2549,7 +2552,8 @@ def mark_job_run(
     ``retry after <N>s``). Recurring jobs are parked through the window instead of re-firing into
     it on every tick. ``recover_consumed_fire`` lets a scheduled sparse cron recover its
     consumed fire when the provider reopens; manual runs retain the natural schedule
-    (cron/quota_hold.py, #89376).
+    (cron/quota_hold.py, #89376). ``output_file``: the name of this run's saved output, for the jobs
+    that run after this one.
     """
     def apply(jobs, _i, job):
         if execution_id is not None and execution_id in job.get("canonical_completions", []):
@@ -2590,7 +2594,8 @@ def mark_job_run(
         for stored_job in jobs:
             jobs_error_text.scrub_retained_stamps(stored_job)
         chained.append(after_trigger.queue_children(
-            jobs, job, success=success, status=status, previous_status=previous_status, silent=silent))
+            jobs, job, success=success, status=status, previous_status=previous_status, silent=silent,
+            output_file=output_file))
         save_jobs(jobs)
         return True
 

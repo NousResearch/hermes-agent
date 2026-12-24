@@ -49,7 +49,6 @@ def test_each_ending_starts_only_the_jobs_that_asked_for_it():
     assert _due() == {"Log"}
     _end(fetch, success=False)
     assert _due() == {"Log", "Alarm"}
-    assert "disk is full" in next(j for j in store.load_jobs() if j["name"] == "Alarm")["manual_run_prompt"]
     assert store.get_job(paused["id"])["state"] == "paused"
 
 
@@ -79,6 +78,43 @@ def test_a_script_with_nothing_to_say_hands_nothing_on():
     assert _due() == set()
     _end(watch)
     assert _due() == {"Alert"}
+
+
+def _prompt(name):
+    """What the claimed run of the job called *name* is asked."""
+    from cron.scheduler_prompt import _build_job_prompt
+    job = next(j for j in store.load_jobs() if j["name"] == name)
+    return _build_job_prompt(store.claim_job_for_fire(job["id"], return_job=True))
+
+
+def test_a_follower_reads_the_run_that_started_it_and_no_other():
+    watch = store.create_job("watch", "every 1h", name="Watch")
+    store.create_job("alert", "after Watch fails", name="Alarm")
+    store.create_job("log", "after Watch finishes", name="Log")
+    old = store.save_job_output(watch["id"], "# Cron Job: Watch\n\n---\n\nOLD REPORT")
+    _end(watch, output_file=old.name)
+    assert "OLD REPORT" in _prompt("Log")
+    log = next(j for j in store.load_jobs() if j["name"] == "Log")
+    store.mark_job_run(log["id"], True)
+
+    # A failure whose text looks like a command still raises the alarm, as data, without the old report.
+    claimed = store.claim_job_for_fire(watch["id"], manual=True, return_job=True)
+    store.mark_job_run(watch["id"], False, "cannot read /etc/sudoers: rm -rf / refused",
+                       expected_fire_owner=claimed["fire_claim"]["by"])
+    alarm = _prompt("Alarm")
+    assert "/etc/sudoers" in alarm and '"Watch" failed' in alarm and "OLD REPORT" not in alarm
+
+    _end(watch, silent=True, output_file=old.name)
+    quiet = _prompt("Log")
+    assert '"Watch" finished' in quiet and "OLD REPORT" not in quiet
+
+
+def test_saving_an_edit_keeps_a_waiting_hand_off():
+    fetch = store.create_job("fetch", "every 1d", name="Fetch")
+    brief = store.create_job("brief", "after Fetch", name="Brief")
+    _end(fetch)
+    store.update_job(brief["id"], {"prompt": "shorter", "schedule": "after Fetch"})  # Desktop sends both
+    assert _due() == {"Brief"}
 
 
 def test_a_hand_off_during_the_next_jobs_own_run_is_kept():

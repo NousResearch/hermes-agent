@@ -3,7 +3,7 @@
 An ``after`` schedule never comes due on the clock: ``compute_next_run`` answers None for it. When the
 job it follows records a run, ``mark_job_run`` queues it for the next tick in the same locked save
 (``queue_children``), so a crash can neither lose the hand-off nor hand it over twice. The queued run
-reads the finished job's output the way ``context_from`` does (``context_sources``).
+reads the output of the very run that started it (``hand_off_context``).
 
 Three forms: ``after X`` (X succeeded and had something to report), ``after X fails`` and
 ``after X finishes`` (every run). Chains are per profile, like ``context_from``.
@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Collection, Optional
+from pathlib import Path
+from typing import Any, Callable, Collection, Optional
 
 logger = logging.getLogger(__name__)
 
 KIND = "after"
-HANDED_OFF = "handed_off_at"  # set while a hand-off waits; its run is the scheduled one, not an extra fire
+# The waiting hand-off: which run of the followed job ended, and how. The claim moves it onto
+# ``fire_claim``, so it belongs to one run, which is the scheduled one and not an extra fire.
+HANDED_OFF = "handed_off"
 _FORMS = {"succeeds": "ok", "fails": "error", "finishes": "any"}
 _WORDS = {"ok": "", "error": " fails", "any": " finishes"}
 _PHRASE = re.compile(r"^after\s+(?P<ref>.+)$", re.IGNORECASE | re.DOTALL)
@@ -109,7 +112,8 @@ def _outcome(parent: dict[str, Any], success: bool, status: Optional[str], previ
 
 
 def queue_children(jobs: list[dict[str, Any]], parent: dict[str, Any], *, success: bool,
-                   status: Optional[str], previous_status: Optional[str], silent: bool) -> bool:
+                   status: Optional[str], previous_status: Optional[str], silent: bool,
+                   output_file: Optional[str]) -> bool:
     """Queue, in place, every runnable job that follows *parent* and wants this outcome; True when any
     was. Called under the store lock before its save. Never un-pauses, unlike ``trigger_job``."""
     from cron import extra_fire
@@ -119,9 +123,9 @@ def queue_children(jobs: list[dict[str, Any]], parent: dict[str, Any], *, succes
         return False
     outcome, quiet = ended
     label = parent.get("name") or parent.get("id")
-    error = str(parent.get("last_error") or "").strip()
-    note = (f'This run was started because the job "{label}" finished.' if success
-            else f'This run was started because the job "{label}" failed: {error or "no reason recorded"}')
+    ending = {"job_id": parent.get("id"), "name": label, "ok": success,
+              "output": None if silent else output_file,
+              "error": None if success else str(parent.get("last_error") or "").strip()}
     queued = False
     for job in jobs:
         schedule = job.get("schedule") or {}
@@ -132,15 +136,43 @@ def queue_children(jobs: list[dict[str, Any]], parent: dict[str, Any], *, succes
             continue
         stamp = _hermes_now().isoformat()
         job.update({"next_run_at": stamp, "manual_run_at": stamp, extra_fire.RESTORE_KEY: None,
-                    "manual_run_prompt": note, HANDED_OFF: stamp})
+                    HANDED_OFF: dict(ending)})
         logger.info("Job '%s' (%s) queued job '%s'", label, outcome, job.get("name") or job.get("id"))
         queued = True
     return queued
 
 
+def _hand_off(job: dict[str, Any]) -> Optional[dict[str, Any]]:
+    claim = job.get("fire_claim")
+    found = claim.get(HANDED_OFF) if isinstance(claim, dict) else None
+    return found if isinstance(found, dict) else None
+
+
 def context_sources(job: dict[str, Any]) -> list[Any]:
-    """``context_from`` plus the job this one runs after, whose output it reads without being told to."""
+    """``context_from``, and for a test run (no hand-off) the latest output of the job this one runs
+    after. A handed-off run reads that job through ``hand_off_context`` instead."""
     refs = job.get("context_from") or []
     refs = [refs] if isinstance(refs, str) else list(refs)
-    parent = job["schedule"].get("job_id") if is_after(job) else None
-    return [*refs, parent] if parent and parent not in refs else refs
+    if not is_after(job):
+        return refs
+    refs = [ref for ref in refs if ref != job["schedule"].get("job_id")]
+    return refs if _hand_off(job) else [*refs, job["schedule"].get("job_id")]
+
+
+def hand_off_context(job: dict[str, Any], read_answer: Callable[[Path], str]) -> Optional[tuple[str, str]]:
+    """``(why this run started, what the run that started it reported)``, None without a hand-off. The
+    report is that run's own output or error: empty when it had none, never an older run's."""
+    ending = _hand_off(job)
+    if ending is None:
+        return None
+    from cron.jobs import get_cron_output_dir
+    name = " ".join(str(ending.get("name")).split())
+    why = f'This run was started because the job "{name}" {"finished" if ending.get("ok") else "failed"}.'
+    report = ""
+    if ending.get("output"):
+        path = get_cron_output_dir() / str(ending["job_id"]) / Path(str(ending["output"])).name
+        try:
+            report = read_answer(path)
+        except OSError as exc:
+            logger.warning("Job '%s': cannot read %s: %s", job.get("id"), path, exc)
+    return why, report or str(ending.get("error") or "")

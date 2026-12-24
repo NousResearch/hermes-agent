@@ -1490,7 +1490,7 @@ after Morning fetch fails      → Each time it fails
 after Morning fetch finishes   → Each time it ends, whatever the result
 ```
 
-Name the other job by its name or ID. The job starts on the scheduler's next tick after the other one ends, and its prompt already holds that job's latest output, so you don't also need `context_from`. In Desktop, pick **After another routine** under Frequency.
+Name the other job by its name or ID. The job starts on the scheduler's next tick after the other one ends, and its prompt already holds what that run reported (or its error), so you don't also need `context_from`. In Desktop, pick **After another routine** under Frequency.
 
 ```bash
 hermes cron create "0 7 * * *" "Collect today's AI news" --name "Morning fetch"
@@ -1499,6 +1499,7 @@ hermes cron create "after Morning fetch fails" "Say what broke and how to fix it
 ```
 
 - A run that stays silent (`[SILENT]`, a monitor with no change) has nothing to hand on, so plain `after` skips it. The same goes for a [script-only job](#no-agent-mode-script-only-jobs) that prints nothing: use `finishes` for a script that works quietly, such as a backup.
+- If the first job ends again before the second one starts, the second runs once, with the newest result.
 - **Run now** on the second job is a test run: it does not use up its `repeat` count.
 - A failure that Hermes is about to retry by itself, and a run you stopped, start nothing.
 - Pausing the second job wins: a paused job is never started by the first.

@@ -17,7 +17,7 @@ from typing import Optional
 
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
-from cron.after_trigger import context_sources
+from cron.after_trigger import context_sources, hand_off_context
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -170,7 +170,23 @@ def _bound_script_output(job: dict, output: str) -> str:
 
 
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
-    """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
+    """Prepend the latest output of each ``context_from`` job, then what the run that started this one
+    reported; returns ``(prompt, injected)``."""
+    prompt, injected = _inject_latest_outputs(job, prompt)
+
+    def read_answer(path: Path) -> str:
+        answer = _archive_answer(path.read_text(encoding="utf-8-sig"))
+        return _clip_to_context_budget(answer, path, DEFAULT_RESULT_SIZE_CHARS) if answer else ""
+
+    if (hand_off := hand_off_context(job, read_answer)) is None:
+        return prompt, injected
+    why, report = hand_off
+    if not report:
+        return f"## Why this run started\n{why} It had nothing to report.\n\n{prompt}", True
+    return _prepend_context_block(prompt, "Why this run started", f"{why} What it reported:", report), True
+
+
+def _inject_latest_outputs(job: dict, prompt: str) -> tuple[str, bool]:
     context_from = context_sources(job)
     if not context_from:
         return prompt, False

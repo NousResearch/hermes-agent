@@ -757,7 +757,18 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                raw = resp.read()
+                # Some providers (api.kimi.com) honor the profile's
+                # ``Accept-Encoding: gzip`` header, but urllib never decompresses:
+                # the JSON decode then fails on the 0x8b gzip magic and the live
+                # catalog silently falls back to the static list. Decompress when
+                # Content-Encoding says gzip or the body starts with the gzip magic.
+                headers = getattr(resp, "headers", None)
+                content_encoding = str(headers.get("Content-Encoding") or "").strip().lower() if headers else ""
+                if content_encoding == "gzip" or raw[:2] == b"\x1f\x8b":
+                    import gzip
+                    raw = gzip.decompress(raw)
+                data = json.loads(raw.decode())
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

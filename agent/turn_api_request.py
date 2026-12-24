@@ -282,13 +282,13 @@ def _output_reserve(agent: Any, payload: dict[str, Any]) -> int:
 
 
 def _fit_message(message: Any) -> Any:
-    # Local replay sends the same thought under two names for servers that read
-    # different keys. Price it once without removing either key from the request.
-    if not isinstance(message, dict) or message.get("role") != "assistant":
-        return message
-    text = message.get("reasoning")
-    if isinstance(text, str) and text and text == message.get("reasoning_content"):
-        return {key: value for key, value in message.items() if key != "reasoning"}
+    # Price identical local replay aliases once without changing the request.
+    if isinstance(message, dict) and message.get("role") == "assistant":
+        text = message.get("reasoning")
+        if isinstance(text, str) and text and text == message.get("reasoning_content"):
+            item = dict(message)
+            del item["reasoning"]
+            return item
     return message
 
 
@@ -303,10 +303,10 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     if not isinstance(payload, dict) or type(pressure) is not int or pressure < 0:
         return False
     body = sent_body(payload)
-    messages = body.get("messages")
-    if isinstance(messages, list):
-        body = dict(body, messages=[_fit_message(message) for message in messages])
-    wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])
+    # sent_body returns a fresh mapping. Stream normalized rows to the estimator.
+    rows = map(_fit_message, body.pop("messages")) if isinstance(body.get("messages"), list) else ()
+    inputs = [body[key] for key in _INPUT_KEYS if key in body]
+    wire = estimate_request_context_tokens(inputs, nested_messages=rows)
     reserve = _output_reserve(agent, payload)
     fits = wire > 0 and request_exceeds_model_window(agent, max(pressure, wire) + reserve) is False
     if not fits:

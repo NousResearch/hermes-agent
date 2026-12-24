@@ -37,6 +37,20 @@ def test_fit_counts_local_replay_aliases_once_without_changing_the_request():
     assert not deferred_request_fits(agent, dict(payload, extra_body={"messages": [different]}), 100)
 
 
+def test_streamed_fit_matches_materialized_request_at_exact_limit():
+    from agent.chat_completion_helpers import estimate_request_context_tokens
+
+    rows = [{"role": "assistant", "reasoning_content": "thought", "content": "ok"}] * 37
+    replay = [dict(row, reasoning="thought") for row in rows]
+    tools = [{"name": "lookup", "description": "abc"}]
+    payload = {"messages": replay, "tools": tools, "max_tokens": 100}
+    limit = estimate_request_context_tokens([rows, tools]) + 100
+    assert deferred_request_fits(_fit_agent(limit), payload, 0)
+    assert not deferred_request_fits(_fit_agent(limit - 1), payload, 0)
+    assert payload["messages"] is replay and all("reasoning" in row for row in replay)
+    assert estimate_request_context_tokens([replay, tools]) > limit - 100
+
+
 def test_fit_refusal_logs_only_counts(caplog):
     agent = _fit_agent(1000, stale_reserve=800)
     payload = {"messages": [{"role": "user", "content": "private-canary"}],

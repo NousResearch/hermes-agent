@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -168,6 +170,53 @@ def _ps_single_quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
 
+def _parse_schtasks_task_xml(raw: bytes):
+    """Parse ``schtasks /XML`` bytes into a task element.
+
+    Some Windows builds (seen on zh-CN) print single-byte text while still
+    declaring ``encoding="UTF-16"``; ElementTree then rejects the declaration
+    as incorrect and a healthy task reads as unregistered. Decode by BOM when
+    present, else by the platform code page, and drop the stale declaration.
+    """
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        text = raw.decode("utf-8-sig")
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("mbcs" if os.name == "nt" else "latin-1", errors="replace")
+    text = re.sub(r"^\s*<\?xml[^>]*\?>", "", text, count=1)
+    from defusedxml import ElementTree as SafeET  # call-time: an old process's env may predate the dependency
+    return SafeET.fromstring(text)
+
+
+def _exec_targets_binary(exec_node, binary: str) -> bool:
+    """True when a task ``<Exec>`` action runs ``binary`` — directly or wrapped.
+
+    cua-driver's Windows logon task wraps the driver in a console host:
+    ``<Command>conhost.exe</Command>`` with
+    ``<Arguments>--headless "<binary>" serve</Arguments>``. Reading only
+    ``<Command>`` would call that healthy task unregistered and send every
+    install through a pointless UAC repair.
+    """
+    target = os.path.normcase(os.path.normpath(binary.strip().strip('"')))
+    command = (exec_node.findtext("{*}Command") or "").strip().strip('"')
+    if os.path.normcase(os.path.normpath(command)) == target:
+        return True
+    arguments = (exec_node.findtext("{*}Arguments") or "").strip()
+    if not arguments:
+        return False
+    try:
+        tokens = shlex.split(arguments, posix=False)
+    except ValueError:
+        tokens = arguments.split()
+    return any(
+        os.path.normcase(os.path.normpath(token.strip().strip('"'))) == target
+        for token in tokens)
+
+
 def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bool:
     """A task targeting a previous PM version is not a ready registration."""
     if sys.platform != "win32":
@@ -184,11 +233,11 @@ def _cua_driver_autostart_registered_windows(binary: Optional[str] = None) -> bo
             capture_output=True, timeout=10, creationflags=_post_setup_no_window_flags(), check=False)
         if result.returncode:
             return False
-        # Parse bytes: schtasks' XML declaration carries the output encoding.
-        task = SafeET.fromstring(result.stdout)
-        commands = task.findall(".//{*}Exec/{*}Command")
-        return any(os.path.normcase((node.text or "").strip().strip('"')) == os.path.normcase(binary)
-                   for node in commands)
+        # schtasks' XML declaration is not always trustworthy on Windows —
+        # decode defensively before parsing.
+        task = _parse_schtasks_task_xml(result.stdout)
+        return any(_exec_targets_binary(node, binary)
+                   for node in task.findall(".//{*}Exec"))
     except (OSError, subprocess.SubprocessError, SafeET.ParseError, DefusedXmlException):
         return False
 

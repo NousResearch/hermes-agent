@@ -108,11 +108,17 @@ def _stamp_event(obj: dict, *, replay_key: str | None = None) -> str | None:
     return None
 
 
+_OPEN_TEXT_DELTA_TYPES = frozenset({"message.delta", "reasoning.delta"})
+_OPEN_TEXT_CLOSING_TYPES = frozenset({"message.complete"})
+_TERMINAL_OUTPUT_TYPE = "agent.terminal.output"
+
+
 def _record_event(sid: str, params: dict, payload: bytes) -> None:
     size = len(payload)
+    etype = str(params.get("type") or "")
     # Built outside the lock, like the frozen payload: one large chunk cannot stall other threads' frames.
     key = delta_key(params) if _coalesce_deltas else None
-    fresh_run = DeltaRun.start(key) if key is not None else None
+    fresh_run = DeltaRun.start(key, etype) if key is not None else None
     with _replay_lock:
         global _replay_total_bytes
         _drain_released_locked()
@@ -131,18 +137,18 @@ def _record_event(sid: str, params: dict, payload: bytes) -> None:
         if size > _REPLAY_BUFFER_BYTES_MAX or size > _REPLAY_PROCESS_BYTES_MAX:
             _replay_evicted_through[sid] = seq
             return
-        size = _admit_locked(buf, seq, params, payload, size, key, fresh_run)
+        size = _admit_locked(buf, seq, params, payload, size, key, fresh_run, etype)
         _replay_buffer_bytes[sid] += size
         _replay_total_bytes += size
         while len(buf) > _REPLAY_BUFFER_MAX or _replay_buffer_bytes[sid] > _REPLAY_BUFFER_BYTES_MAX:
-            evicted_seq, _event, evicted_size = buf.popleft()
+            evicted_seq, _event, evicted_size, _etype = buf.popleft()
             _replay_buffer_bytes[sid] -= evicted_size
             _replay_total_bytes -= evicted_size
             _replay_evicted_through[sid] = max(_replay_evicted_through.get(sid, 0), evicted_seq)
         while _replay_total_bytes > _REPLAY_PROCESS_BYTES_MAX:
             for evict_sid, evict_buf in _replay_buffers.items():
                 if evict_buf:
-                    evicted_seq, _event, evicted_size = evict_buf.popleft()
+                    evicted_seq, _event, evicted_size, _etype = evict_buf.popleft()
                     _replay_buffer_bytes[evict_sid] -= evicted_size
                     _replay_total_bytes -= evicted_size
                     _replay_evicted_through[evict_sid] = max(
@@ -152,21 +158,21 @@ def _record_event(sid: str, params: dict, payload: bytes) -> None:
 
 
 def _admit_locked(buf: deque, seq: int, params: dict, payload: bytes, size: int,
-                  key: str | None, fresh_run: DeltaRun | None) -> int:
+                  key: str | None, fresh_run: DeltaRun | None, etype: str) -> int:
     """Append one stamped frame to *buf*; returns the retained bytes it added. A delta that
     continues the newest entry's run folds into it; any other frame (records) closes that run."""
     if fresh_run is None:
-        buf.append((seq, payload, size))
+        buf.append((seq, payload, size, etype))
         return size
     last = buf[-1] if buf else None
     if last is not None and isinstance(last[1], DeltaRun) and last[1].key == key \
             and last[1].continues(params):
         run = last[1]
         grown = run.add(seq, params)
-        buf[-1] = (seq, run, last[2] + grown)
+        buf[-1] = (seq, run, last[2] + grown, etype)
         return grown
     fresh_run.add(seq, params)
-    buf.append((seq, fresh_run, fresh_run.size))
+    buf.append((seq, fresh_run, fresh_run.size, etype))
     return fresh_run.size
 
 
@@ -242,8 +248,8 @@ def events_since(sid: str, last_seen: int) -> list[dict]:
     return read_since(sid, last_seen)[0]
 
 
-def _wire_size(entry: bytes | DeltaRun, size: int) -> int:
-    return entry.wire_bytes if isinstance(entry, DeltaRun) else size
+def _wire_size(entry: bytes | DeltaRun, size: int, last_seen: int) -> int:
+    return entry.unseen_wire_bytes(last_seen) if isinstance(entry, DeltaRun) else size
 
 
 def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[list[dict], bool]:
@@ -257,10 +263,10 @@ def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[
     with _replay_lock:
         buf = _replay_buffers.get(sid or "")
         snapshots = []
-        for seq, entry, size in buf or ():
+        for seq, entry, size, _etype in buf or ():
             if seq <= last_seen:
                 continue
-            entry_bytes = _wire_size(entry, size)
+            entry_bytes = _wire_size(entry, size, last_seen)
             if max_bytes is not None and (max_bytes <= 0 or (snapshots and taken + entry_bytes > max_bytes)):
                 more = True
                 break
@@ -277,10 +283,36 @@ def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[
 
 
 def unseen_bytes(sid: str, last_seen: int) -> int:
-    """Approximate wire bytes of retained entries newer than *last_seen* (a half-seen run counts whole)."""
+    """Compact UTF-8 JSON bytes of retained entries (and unseen suffixes of delta runs) newer than *last_seen*."""
     with _replay_lock:
-        return sum(_wire_size(entry, size) for seq, entry, size in _replay_buffers.get(sid or "") or ()
+        return sum(_wire_size(entry, size, last_seen) for seq, entry, size, _etype in _replay_buffers.get(sid or "") or ()
                    if seq > last_seen)
+
+
+def reload_state(sid: str, last_seen: int) -> tuple[int, bool]:
+    """Return ``(unseen_wire_bytes, has_unrestorable)`` for entries newer than *last_seen*.
+
+    A transcript reload restores stored messages and finished tool calls, not an open
+    ``message.delta``/``reasoning.delta`` block (no subsequent ``message.complete``) or
+    ``agent.terminal.output`` (which lives outside the transcript and only keeps 32 KiB in the
+    process snapshot). Callers must not replace a replay with ``snapshot_required`` solely on byte
+    size when ``has_unrestorable`` is True.
+    """
+    total = 0
+    open_text = False
+    has_terminal = False
+    with _replay_lock:
+        for seq, entry, size, etype in _replay_buffers.get(sid or "") or ():
+            if seq <= last_seen:
+                continue
+            total += _wire_size(entry, size, last_seen)
+            if etype in _OPEN_TEXT_DELTA_TYPES:
+                open_text = True
+            elif etype in _OPEN_TEXT_CLOSING_TYPES:
+                open_text = False
+            elif etype == _TERMINAL_OUTPUT_TYPE:
+                has_terminal = True
+    return total, open_text or has_terminal
 
 
 def is_truncated(sid: str, last_seen: int) -> bool:

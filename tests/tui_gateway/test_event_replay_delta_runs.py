@@ -64,14 +64,16 @@ def test_a_long_streamed_turn_replays_whole_with_one_catch_up_delta_per_block():
     assert event_replay.replay_stats()["events"] == 6
 
 
-def test_an_agent_terminal_run_keeps_only_its_last_four_kib():
+def test_an_agent_terminal_run_splits_without_dropping_or_repeating_output():
+    expected = "".join(f"line {index:04d}\n" * 4 for index in range(400))
     for index in range(400):
         _stamp("s", "agent.terminal.output", {"process_id": "p1", "chunk": f"line {index:04d}\n" * 4})
 
-    [catch_up] = event_replay.events_since("s", 0)
-    chunk = catch_up["payload"]["chunk"]
-    assert catch_up["payload"]["process_id"] == "p1"
-    assert len(chunk.encode()) <= event_replay_tail_bytes() and chunk.endswith("line 0399\n")
+    replayed = event_replay.events_since("s", 0)
+    assert len(replayed) > 1
+    assert all(ev["payload"]["process_id"] == "p1" for ev in replayed)
+    assert all(len(ev["payload"]["chunk"].encode()) <= event_replay_tail_bytes() for ev in replayed)
+    assert "".join(ev["payload"]["chunk"] for ev in replayed) == expected
     assert not event_replay.is_truncated("s", 0)
 
 
@@ -107,3 +109,32 @@ def test_a_segment_streamed_again_is_not_joined_to_its_first_copy():
 
     replayed = [(event["payload"]["offset"], event["payload"]["text"]) for event in event_replay.events_since("s", 0)]
     assert replayed == [(0, "\U0001f600 two"), (0, "\U0001f600 two")]
+
+
+def test_unseen_bytes_counts_only_unseen_suffix_and_json_escaping():
+    from gateway.session_events import REPLAY_MAX_BYTES
+
+    offset = 0
+    for _ in range(160):
+        chunk = "\\" * 1024
+        last = _stamp("esc", "message.delta", {"text": chunk, "turn_id": "t1", "segment": 0, "offset": offset})
+        offset += len(chunk)
+    offset = 0
+    for _ in range(160):
+        chunk = "x" * 1024
+        last_plain = _stamp("plain", "message.delta", {"text": chunk, "turn_id": "t1", "segment": 0, "offset": offset})
+        offset += len(chunk)
+
+    assert event_replay.unseen_bytes("esc", 0) > REPLAY_MAX_BYTES
+    assert event_replay.unseen_bytes("plain", 0) < REPLAY_MAX_BYTES
+    # Fully seen run costs zero bytes.
+    assert event_replay.unseen_bytes("esc", last) == 0
+    assert event_replay.unseen_bytes("plain", last_plain) == 0
+
+    # Appending 100 unseen bytes onto a >300 KB already-seen run charges only the unseen suffix.
+    offset = 0
+    for _ in range(300):
+        last_seen = _stamp("tail", "message.delta", {"text": "x" * 1024, "turn_id": "t1", "segment": 0, "offset": offset})
+        offset += 1024
+    _stamp("tail", "message.delta", {"text": "y" * 100, "turn_id": "t1", "segment": 0, "offset": offset})
+    assert event_replay.unseen_bytes("tail", last_seen) < 1024

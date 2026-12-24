@@ -12,8 +12,9 @@ stamped with the seq of its last chunk and the ``offset`` of its first: exactly 
 would have received chunk by chunk, so append-only clients (Ink) and the desktop's upsert by
 ``turn_id``/``segment``/``offset`` both see the same reply. Every text run is closed by a record
 carrying the full text (``message.interim`` / ``message.complete``), so a client that never saw a
-delta still ends with the complete reply. An agent terminal's run keeps only its last
-:data:`TOOL_TAIL_BYTES`; the desktop re-seeds the rest from the process snapshot.
+delta still ends with the complete reply. An agent terminal's stream splits into runs of at most
+:data:`TOOL_TAIL_BYTES` without discarding older chunks; earlier runs stay in the ring until normal
+eviction raises the truncation watermark.
 """
 
 from __future__ import annotations
@@ -29,9 +30,9 @@ TEXT_FIELDS: dict[str, str] = {
     "reasoning.delta": "text",
     "agent.terminal.output": "chunk",
 }
-#: Tool output runs keep this much of their tail; a reply's text runs keep everything.
+#: Tool output runs split into a new entry once adding a chunk would exceed this byte size.
 TOOL_TAIL_BYTES = 4096
-_TAIL_TRIMMED = frozenset({"agent.terminal.output"})
+_SPLIT_BY_BYTES = frozenset({"agent.terminal.output"})
 # Per-chunk fields that describe the chunk, not the block: they never decide run identity.
 _CHUNK_FIELDS = ("rendered", "offset")
 # Retained cost of one chunk beyond its text (tuple, seq int, str headers): counted against the ring's
@@ -41,6 +42,11 @@ CHUNK_OVERHEAD_BYTES = 128
 
 def _utf8_len(text: str) -> int:
     return len(text.encode("utf-8", errors="surrogatepass"))
+
+
+def _json_str_utf8_len(text: str) -> int:
+    """Compact UTF-8 byte length of *text*'s JSON-encoded body (excluding surrounding quotes)."""
+    return _utf8_len(json.dumps(text, ensure_ascii=False)) - 2
 
 
 def delta_key(params: dict) -> str | None:
@@ -73,45 +79,69 @@ class DeltaRun:
     key: str
     chunks: list[tuple[int, str, str | None, int | None]] = field(default_factory=list)
     size: int = 0
-    #: Text bytes of a tail-trimmed run (what TOOL_TAIL_BYTES bounds, separate from accounted ``size``).
+    #: Raw UTF-8 text bytes accumulated in this run (caps per-run splitting for ``_SPLIT_BY_BYTES``).
     tail_bytes: int = 0
+    #: Fixed compact-JSON envelope bytes for a non-empty catch-up frame (key + wrapper + optional keys).
+    base_wire: int = 0
+    #: Prefix sums of compact-JSON escaped UTF-8 text/rendered bytes per chunk (``len == len(chunks) + 1``).
+    wire_prefix: list[int] = field(default_factory=lambda: [0])
+    has_rendered: bool = False
+    has_offset: bool = False
     #: Where the next chunk of this text must start (UTF-16 units, as the wire counts); None = unnumbered.
     next_offset: int | None = None
 
     @classmethod
-    def start(cls, key: str) -> DeltaRun:
-        return cls(key=key, size=_utf8_len(key))
+    def start(cls, key: str, event_type: str = "") -> DeltaRun:
+        key_bytes = _utf8_len(key)
+        field_len = len(TEXT_FIELDS.get(event_type, "text"))
+        # Account for compact envelope keys added by catch_up (``payload``, ``field_name``, ``seq``).
+        return cls(key=key, size=key_bytes, base_wire=key_bytes + field_len + 32)
+
+    def unseen_wire_bytes(self, last_seen: int) -> int:
+        """Compact UTF-8 JSON bytes of the coalesced frame for chunks with ``seq > last_seen``."""
+        if not self.chunks:
+            return 0
+        idx = bisect.bisect_right(self.chunks, last_seen, key=lambda chunk: chunk[0])
+        if idx >= len(self.chunks):
+            return 0
+        return self.base_wire + (self.wire_prefix[-1] - self.wire_prefix[idx])
 
     @property
     def wire_bytes(self) -> int:
-        """Approximate UTF-8 bytes of the coalesced replay frame (excludes per-chunk ring overhead)."""
-        return self.size - CHUNK_OVERHEAD_BYTES * len(self.chunks)
+        """Compact UTF-8 JSON bytes of the whole coalesced replay frame."""
+        return self.unseen_wire_bytes(0)
 
     def continues(self, params: dict) -> bool:
-        """Whether this chunk starts where the run ends. One that does not (a superseded attempt that
-        streams its segment again) must stay its own frame: joined, a client could not drop the copy."""
-        return _chunk_offset(params["payload"]) == self.next_offset
+        """Whether this chunk continues this run. A repeated offset stays its own frame so clients can
+        dedupe it; a terminal run splits once adding this chunk would exceed ``TOOL_TAIL_BYTES``."""
+        if _chunk_offset(params["payload"]) != self.next_offset:
+            return False
+        if params["type"] in _SPLIT_BY_BYTES:
+            text = params["payload"][TEXT_FIELDS[params["type"]]]
+            return self.tail_bytes + _utf8_len(text) <= TOOL_TAIL_BYTES
+        return True
 
     def add(self, seq: int, params: dict) -> int:
-        """Append one chunk; returns the change in retained bytes (negative when a tail trim wins)."""
+        """Append one chunk; returns the change in retained memory bytes."""
         payload = params["payload"]
         text = payload[TEXT_FIELDS[params["type"]]]
         rendered = payload.get("rendered") if isinstance(payload.get("rendered"), str) else None
         offset = _chunk_offset(payload)
         self.next_offset = None if offset is None else offset + _utf16_len(text)
-        grown = CHUNK_OVERHEAD_BYTES + _utf8_len(text) + (_utf8_len(rendered) if rendered else 0)
+        text_bytes = _utf8_len(text)
+        grown = CHUNK_OVERHEAD_BYTES + text_bytes + (_utf8_len(rendered) if rendered else 0)
         self.chunks.append((seq, text, rendered, offset))
         self.size += grown
-        if params["type"] not in _TAIL_TRIMMED:
-            return grown
-        self.tail_bytes += _utf8_len(text)
-        dropped = 0
-        while len(self.chunks) > 1 and self.tail_bytes > TOOL_TAIL_BYTES:
-            _seq, old_text, old_rendered, _offset = self.chunks.pop(0)
-            self.tail_bytes -= _utf8_len(old_text)
-            dropped += CHUNK_OVERHEAD_BYTES + _utf8_len(old_text) + (_utf8_len(old_rendered) if old_rendered else 0)
-        self.size -= dropped
-        return grown - dropped
+        self.tail_bytes += text_bytes
+        if rendered is not None and not self.has_rendered:
+            self.base_wire += 14  # ,"rendered":""
+            self.has_rendered = True
+        if offset is not None and not self.has_offset:
+            self.base_wire += 16  # ,"offset":<digits>
+            self.has_offset = True
+        wire_delta = _json_str_utf8_len(text) + (_json_str_utf8_len(rendered) if rendered is not None else 0)
+        self.wire_prefix.append(self.wire_prefix[-1] + wire_delta)
+        return grown
 
     def unseen(self, last_seen: int) -> tuple[str, list]:
         """The block's key and its chunks newer than *last_seen* (a slice of immutable tuples). Cheap

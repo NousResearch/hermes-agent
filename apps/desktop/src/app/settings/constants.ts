@@ -317,7 +317,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   ],
   // OpenAI TTS voices — the union across models (per the OpenAI TTS API
   // docs). Model-specific narrowing happens in enumOptionsFor():
-  // tts-1 / tts-1-hd support 9 voices; gpt-4o-mini-tts supports all 13.
+  // tts-1 / tts-1-hd support 9 voices, gpt-realtime-* 10; gpt-4o-mini-tts supports all 13.
   // Free-input field — the list is suggestions, not a gate (FREE_INPUT_KEYS).
   'tts.openai.voice': [
     'alloy',
@@ -386,7 +386,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.xai.model': ['grok-voice-transcribe-2.0', 'grok-voice-transcribe-1.0'],
   'stt.gemini.model': ['gemini-transcribe-1'],
   'stt.gemini.mode': ['verbatim', 'smart'],
-  'tts.openai.model': ['gpt-4o-mini-tts', 'tts-1', 'tts-1-hd'],
+  'tts.openai.model': ['gpt-4o-mini-tts', 'gpt-realtime-2.1-mini', 'tts-1', 'tts-1-hd'],
   'tts.elevenlabs.model_id': [
     'eleven_v3',
     'eleven_ttv_v3',

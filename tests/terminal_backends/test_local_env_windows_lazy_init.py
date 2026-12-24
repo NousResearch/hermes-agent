@@ -161,3 +161,46 @@ def test_startup_is_not_charged_to_a_short_command_timeout(tmp_path, monkeypatch
         assert waits == [(True, env._snapshot_timeout), (False, 1), (False, 1)]
     finally:
         env.cleanup()
+
+
+def test_worker_thread_stop_via_acting_for_tid_interrupts_deferred_startup(tmp_path, monkeypatch):
+    """A plugin/middleware worker thread with acting_for_tid honors parent /stop during startup."""
+    from tools import context as tool_ctx
+
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=30)
+    parent_tid = threading.get_ident()
+    observed = {}
+
+    def fake_init_impl(self, *, move_session=True):
+        observed["acting_for_tid"] = tool_ctx.acting_for_tid.get()
+        observed["is_interrupted"] = tool_ctx.is_interrupted()
+        self._init_session_transient_result = (
+            {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True}
+            if observed["is_interrupted"] else None
+        )
+
+    monkeypatch.setattr(LocalEnvironment, "_init_session_impl", fake_init_impl)
+    worker_result = {}
+
+    def worker():
+        token = tool_ctx.acting_for_tid.set(parent_tid)
+        try:
+            worker_result["res"] = env._run_deferred_init()
+        finally:
+            tool_ctx.acting_for_tid.reset(token)
+
+    tool_ctx.set_interrupt(True, thread_id=parent_tid)
+    try:
+        t = threading.Thread(target=worker)
+        t.start()
+        t.join(timeout=10)
+        assert not t.is_alive()
+    finally:
+        tool_ctx.set_interrupt(False, thread_id=parent_tid)
+        env.cleanup()
+
+    assert observed["acting_for_tid"] == parent_tid
+    assert observed["is_interrupted"] is True
+    assert worker_result["res"] is not None
+    assert worker_result["res"]["returncode"] == 130
+    assert worker_result["res"].get("hermes_interrupted") is True

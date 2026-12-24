@@ -100,18 +100,10 @@ def _current_scope_key() -> str:
     return current_sandbox_key() or ""
 
 
-_STAT_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-_PATH_IDENTITY_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+def _host_version_for_compat(resolved: str) -> Version | None:
+    """Stat + hash *resolved* on the host for legacy module-level wrappers.
 
-
-def host_file_snapshot(resolved: str) -> tuple | None:
-    """Return ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` for a local regular file.
-
-    Uses ``os.fstat`` before and after hashing to detect mid-read mutations on the open
-    handle, then compares ``os.stat(resolved)`` on ``(dev, ino, size, mtime_ns)`` so a
-    concurrent rename/replace is rejected without tripping over Windows CPython's
-    ``fstat().st_ctime_ns`` (ChangeTime) vs ``stat().st_ctime_ns`` (CreationTime) split.
-    Returns ``os.stat``'s metadata tuple so prefixes match ``os.stat`` fast-path probes.
+    Returns None when hosted or absent so compat callers stay host-only.
     """
     if hosted_scope() is not None:
         return None
@@ -121,32 +113,18 @@ def host_file_snapshot(resolved: str) -> tuple | None:
             return None
         fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(fd, "rb") as stream:
-            before_fd = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before_fd.st_mode):
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
-            after_fd = os.fstat(stream.fileno())
-            after_path = os.stat(resolved)
-        if tuple(getattr(before_fd, name) for name in _STAT_FIELDS) != tuple(
-            getattr(after_fd, name) for name in _STAT_FIELDS
-        ):
-            return None
-        if tuple(getattr(after_fd, name) for name in _PATH_IDENTITY_FIELDS) != tuple(
-            getattr(after_path, name) for name in _PATH_IDENTITY_FIELDS
-        ):
-            return None
-        return (*(getattr(after_path, name) for name in _STAT_FIELDS), digest)
+            after = os.stat(resolved)
+        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+        snap = tuple(getattr(before, name) for name in fields)
+        if snap == tuple(getattr(after, name) for name in fields):
+            return version_from_snapshot((*snap, digest))
+        return None
     except OSError:
         return None
-
-
-def _host_version_for_compat(resolved: str) -> Version | None:
-    """Stat + hash *resolved* on the host for legacy module-level wrappers.
-
-    Returns None when hosted or absent so compat callers stay host-only.
-    """
-    snap = host_file_snapshot(resolved)
-    return version_from_snapshot(snap) if snap is not None else None
 
 
 class FileLedger:

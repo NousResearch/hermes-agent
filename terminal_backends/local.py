@@ -24,7 +24,7 @@ from agent.runtime_cwd import process_cwd
 from agent.runtime_scope import bind_state, scope_for_profile
 from agent.secret_scope import current_secret_scope, current_secret_scope_home
 from agent.terminal_env_provider import HostLaunch
-from tools.context import is_interrupted
+from tools.context import acting_for_tid, is_interrupted
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
@@ -1598,7 +1598,11 @@ class LocalEnvironment(HostEnvShell):
     def _run_deferred_init(self) -> dict | None:
         ctx = getattr(self, "_init_context", None)
         if ctx is not None:
-            ctx.run(self._init_session_impl, move_session=False)
+            run_ctx = ctx.copy()
+            caller_tid = acting_for_tid.get()
+            if caller_tid is not None:
+                run_ctx.run(acting_for_tid.set, caller_tid)
+            run_ctx.run(self._init_session_impl, move_session=False)
         else:
             self._init_session_impl(move_session=False)
         return getattr(self, "_init_session_transient_result", None)

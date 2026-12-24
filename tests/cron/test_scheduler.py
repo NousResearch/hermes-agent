@@ -2551,3 +2551,18 @@ class TestBuildJobPromptExtraPrompt:
         job = {"prompt": "original"}
         _build_job_prompt(job, extra_prompt="transient context")
         assert job["prompt"] == "original"
+
+
+def test_job_max_turns_budget_beats_global_cap(monkeypatch):
+    """A job's own max_turns is its budget; global agent.max_turns is the fallback."""
+    from cron import scheduler as sched
+
+    monkeypatch.setattr(sched, "_preflight_or_block", lambda *args, **kwargs: "blocked")
+    jc = SimpleNamespace(cfg={"agent": {"max_turns": 50}}, model="test-model")
+
+    def budget(job):
+        return sched._resolve_cron_agent_setup(job, "job-1", "job", jc).max_iterations
+
+    assert budget({"max_turns": 200}) == 200
+    assert budget({"max_turns": True}) == 50
+    assert budget({}) == 50

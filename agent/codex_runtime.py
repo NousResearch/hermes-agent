@@ -596,10 +596,14 @@ def _codex_model_provider(agent) -> str | None:
     """codex's ``[model_providers.<id>]`` for a named custom provider (``providers.<name>``); None means codex's
     own provider. Only the stable id is sent and codex resolves base_url/env_key itself, so Hermes' credential
     never enters the JSON-RPC payload (#75186)."""
-    if str(getattr(agent, "provider", "") or "").strip().lower() != "custom":
+    provider = str(getattr(agent, "provider", "") or "").strip().lower()
+    if provider in {"", "openai", "openai-api", "openai-codex"}:
         return None
     from hermes_cli.runtime_provider_custom import codex_model_provider_id
-    return codex_model_provider_id(str(getattr(agent, "requested_provider", "") or ""))
+    # Restored gateway routes can already carry the named provider as their runtime label.
+    # Omitting it on thread/resume lets Codex keep the old thread's provider.
+    label = str(getattr(agent, "requested_provider", "") or "") if provider == "custom" else provider
+    return codex_model_provider_id(label, base_url=getattr(agent, "base_url", None), require_configured=True)
 
 
 def _codex_wire_model(agent, model_provider: str | None) -> str | None:
@@ -832,8 +836,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         from agent.conversation_compression_checkpoint import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
-    _ensure_codex_session(agent, messages)
     try:
+        _ensure_codex_session(agent, messages)
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
         turn = agent._codex_session.run_turn(

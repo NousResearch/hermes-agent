@@ -721,7 +721,9 @@ def _bedrock_reasoning_stale_floor(model_id: object) -> float | None:
     return next((f for f in map(get_reasoning_stale_timeout_floor, candidates) if f is not None), None)
 
 
-def _bedrock_converse_call(api_kwargs: dict, *, stream: bool, on_stream_denied=None, stale: float | None = None):
+def _bedrock_converse_call(
+    api_kwargs: dict, *, stream: bool, on_stream_denied=None, stale: float | None = None, agent=None,
+):
     """Pop the Hermes routing keys and call ``converse`` / ``converse_stream`` (boto3 directly) with the
     adapter's shared recovery: a cachePoint rejection (Nova: toolConfig.tools, #97281) or a replayed sealed
     reasoning rejection resends once without the offending blocks inside the same attempt; a streaming IAM
@@ -741,6 +743,8 @@ def _bedrock_converse_call(api_kwargs: dict, *, stream: bool, on_stream_denied=N
         retry_kwargs = (recover_from_cache_point_rejection(exc, api_kwargs)
                         or recover_from_redacted_reasoning_rejection(exc, api_kwargs))
         if retry_kwargs is not None:
+            if agent is not None:
+                start_job_call(agent)
             return finish(method(**retry_kwargs))
         if on_stream_denied is not None and is_streaming_access_denied_error(exc):
             return on_stream_denied(client, api_kwargs, exc)
@@ -788,7 +792,7 @@ def _dispatch_nonstreaming_api_request(agent, api_kwargs: dict, *, make_client, 
         response = agent._anthropic_messages_create(api_kwargs, client=request_client)
     elif agent.api_mode == "bedrock_converse":
         _commit_send()
-        response = _bedrock_converse_call(api_kwargs, stream=False)
+        response = _bedrock_converse_call(api_kwargs, stream=False, agent=agent)
     elif agent.provider == "moa":
         # MoA is a virtual provider backed by the in-process MoAClient facade — never
         # rebuild a request-local client from the virtual metadata. After a client
@@ -2490,7 +2494,7 @@ class _BedrockStream:
         return _on
 
     def _open_stream(self, next_api_kwargs: dict[str, Any]):
-        return api_timed_open(self.agent, _bedrock_converse_call, dict(next_api_kwargs), stream=True, stale=self.stale_timeout, on_stream_denied=self._fall_back_to_converse)
+        return api_timed_open(self.agent, _bedrock_converse_call, dict(next_api_kwargs), stream=True, stale=self.stale_timeout, on_stream_denied=self._fall_back_to_converse, agent=self.agent)
 
     def _fall_back_to_converse(self, client, final_kwargs: dict, exc: Exception):
         # InvokeModel-only IAM policies cannot stream; fall back inside the same Relay
@@ -2502,6 +2506,7 @@ class _BedrockStream:
             "   Grant that action to restore streaming output.\n", diagnostic=True)
         logger.info("bedrock: converse_stream denied by IAM (%s) — "
             "using non-streaming converse() on this route.", type(exc).__name__)
+        start_job_call(self.agent)
         return normalize_converse_response(client.converse(**final_kwargs))
 
     def _worker(self):
@@ -3660,7 +3665,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 stream_attempt_id = self._start_stream_attempt()
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
                 self._check_retry_dispatch_allowed()
-                if _stream_attempt > 1:
+                if _stream_attempt > 0:
                     start_job_call(self.agent)
                 try:
                     self.result["response"] = _with_stream_emitters(

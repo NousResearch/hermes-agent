@@ -63,6 +63,44 @@ async def test_budgeted_job_interactive_resume_restores_normal_followups(tmp_pat
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
+@pytest.mark.asyncio
+async def test_budgeted_job_finite_resume_does_not_rearm_deadline_or_suppress_followups(tmp_path, monkeypatch):
+    """P2: --resume <id> -q submits a second finite turn, which must NOT re-arm the job deadline."""
+    from gateway.session_finite import budgeted_job_turn
+
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        authority.sessions[ref.session_id].subscribers["viewer"] = object()
+        armed_flags = []
+
+        async def _capture(event):
+            armed_flags.append(budgeted_job_turn())
+            return "ok"
+
+        runner._handle_message = _capture
+        # 1. Original one-shot budgeted launch turn (finite=True) owns the job.
+        authority.persistence.admissions.admit(
+            epoch=authority.epoch, principal_id="test-owner", session_id=ref.session_id,
+            request_id="launch-1", payload={"text": "run job", "finite": True},
+        )
+        await authority._drain(ref)
+        assert armed_flags == [True]
+        # 2. Resuming with ``-q`` (a second finite=True turn) consumes/ends the job and does NOT re-arm.
+        authority.persistence.admissions.admit(
+            epoch=authority.epoch, principal_id="test-owner", session_id=ref.session_id,
+            request_id="resume-q-2", payload={"text": "finish this", "finite": True},
+        )
+        await authority._drain(ref)
+        assert armed_flags == [True, False]
+        # 3. Background completion after the resumed -q turn runs normally instead of becoming a note.
+        await _deliver(runner, authority, ref, ('completion', 'proc_after_q_resume', 1700000002.0))
+        await authority._drain(ref)
+        assert len(armed_flags) == 3 and len(_notes(authority, target)) == 0
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def _human(authority, ref, request_id, text):
     return admission_row(authority.persistence.admissions.admit(
         epoch=authority.epoch, principal_id='test-owner', session_id=ref.session_id, request_id=request_id,

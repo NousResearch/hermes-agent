@@ -153,10 +153,10 @@ class TurnContext:
     native_tool_complete_callback: Optional[Callable] = None
 
     def arm_job(self, runner) -> None:
-        from gateway.session_finite import finite_turn_required
+        from gateway.session_finite import budgeted_job_turn, finite_turn_required
         from gateway.session_policy import policy_for_source
 
-        if finite_turn_required() is not True:
+        if finite_turn_required() is not True or budgeted_job_turn() is False:
             return
         policy = policy_for_source(runner, self.source)
         if policy and policy.budgeted_job and (budget := policy.run_budget_seconds) is not None:

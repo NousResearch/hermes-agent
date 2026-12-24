@@ -1827,6 +1827,8 @@ def main(
         if not query:
             raise ValueError("--format stream-json requires -q/--query")
         quiet = True
+    if unattended and not (query or image):
+        raise ValueError("--unattended requires -q/--query")
     cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
                                verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
 

@@ -280,6 +280,8 @@ def book_moa_advisor_usage(
                         completion_tokens=usage.output_tokens,
                         total_tokens=usage.total_tokens,
                     )
+                    if (progress := job_progress_for(agent)) is not None:
+                        progress.record_reported(usage)
                 if cost_delta is not None:
                     agent.session_estimated_cost_usd += cost_delta
                     agent.session_cost_status = cost_status

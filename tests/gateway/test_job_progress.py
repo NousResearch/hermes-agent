@@ -311,3 +311,82 @@ def test_codex_runtime_reports_calls_usage_and_tool_items(monkeypatch):
     assert fin["usage_incomplete"] is False
     assert (fin["input_tokens"], fin["output_tokens"], fin["total_tokens"]) == (120, 30, 150)
     assert any(m["role"] == "tool" and "hi" in m["content"] for m in fin["messages"])
+
+
+def test_codex_app_server_accumulates_distinct_multi_request_usage():
+    """P2: multiple per-request usage notifications in one Codex turn sum instead of keeping only the last."""
+    from agent.codex_runtime import _record_codex_app_server_usage
+    from agent.transports.codex_app_server_session import TurnResult, _apply_accounting_notification
+    from agent.turn_usage import job_capture, start_job_call
+
+    turn = TurnResult()
+    _apply_accounting_notification(turn, {
+        "method": "thread/tokenUsage/updated",
+        "params": {"tokenUsage": {"last": {"inputTokens": 90, "outputTokens": 20, "totalTokens": 110}, "total": {"totalTokens": 110}}},
+    })
+    # Duplicate notification with same cumulative total must not double-count.
+    _apply_accounting_notification(turn, {
+        "method": "thread/tokenUsage/updated",
+        "params": {"tokenUsage": {"last": {"inputTokens": 90, "outputTokens": 20, "totalTokens": 110}, "total": {"totalTokens": 110}}},
+    })
+    _apply_accounting_notification(turn, {
+        "method": "thread/tokenUsage/updated",
+        "params": {"tokenUsage": {"last": {"inputTokens": 150, "outputTokens": 20, "totalTokens": 170}, "total": {"totalTokens": 280}}},
+    })
+    assert len(turn.token_usage_samples) == 2 and turn.token_usage_last["totalTokens"] == 170
+
+    agent = SimpleNamespace(
+        model="gpt-5.3-codex", provider="openai-codex", base_url="https://codex.local",
+        api_mode="codex_app_server", session_id=None, _session_db=None, session_api_calls=0,
+        session_prompt_tokens=0, session_completion_tokens=0, session_total_tokens=0,
+        session_input_tokens=0, session_output_tokens=0, session_cache_read_tokens=0,
+        session_cache_write_tokens=0, session_reasoning_tokens=0,
+        session_estimated_cost_usd=0.0, session_cost_status="unknown", session_cost_source="none",
+        context_compressor=None,
+    )
+    progress = JobProgress()
+    tok = job_capture.set((agent, progress))
+    try:
+        start_job_call(agent)
+        _record_codex_app_server_usage(agent, turn, report_job_usage=True)
+        fin = progress.finish()
+    finally:
+        job_capture.reset(tok)
+    assert fin["api_calls"] == 2
+    assert fin["usage_incomplete"] is False
+    assert (fin["input_tokens"], fin["output_tokens"], fin["total_tokens"]) == (240, 40, 280)
+
+
+def test_branch_drops_budgeted_job_and_cli_rejects_unattended_without_query():
+    """P2: branching drops budgeted_job from child policy, and cli.main refuses --unattended without -q."""
+    import json as _json
+    import cli
+    from persistence.sqlite.authority._mutation_publish import _child_policy
+
+    child = _child_policy({"request_json": _json.dumps({"budgeted_job": True, "source": "oneshot"})}, "c1", None)
+    assert "budgeted_job" not in _json.loads(child["request_json"])
+    with pytest.raises(ValueError, match="--unattended requires -q/--query"):
+        cli.main(unattended=True, run_budget=30)
+
+
+def test_moa_advisor_usage_reports_to_job_progress():
+    """P2: MoA advisor calls count as requests and report tokens into JobProgress before timeout."""
+    from agent.turn_usage import book_moa_advisor_usage, job_capture
+    from agent.usage_pricing import CanonicalUsage
+
+    agent = SimpleNamespace(
+        session_id="s1", _session_db=None, _session_db_created=False, _session_reset_epoch=0,
+        session_prompt_tokens=0, session_completion_tokens=0, session_total_tokens=0,
+        session_input_tokens=0, session_output_tokens=0, session_cache_read_tokens=0,
+        session_cache_write_tokens=0, session_reasoning_tokens=0,
+        session_estimated_cost_usd=0.0, session_cost_status="unknown", session_cost_source="none",
+    )
+    progress = JobProgress()
+    tok = job_capture.set((agent, progress))
+    try:
+        progress.start_call()
+        book_moa_advisor_usage(agent, CanonicalUsage(input_tokens=30, output_tokens=19, request_count=1), None, session_id="s1")
+        fin = progress.finish()
+    finally:
+        job_capture.reset(tok)
+    assert fin["api_calls"] == 1 and fin["total_tokens"] == 49 and fin["usage_incomplete"] is False

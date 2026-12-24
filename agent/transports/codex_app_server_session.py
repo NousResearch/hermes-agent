@@ -54,6 +54,8 @@ class TurnResult:
     # Exact turn/start text distinguishes the input echo from a new user event.
     submitted_user_text: Optional[str] = None
     token_usage_last: Optional[dict[str, Any]] = None
+    token_usage_samples: list[dict[str, Any]] = field(default_factory=list)
+    _last_usage_total: Optional[dict[str, Any]] = field(default=None, repr=False)
     model_context_window: Optional[int] = None
     compacted: bool = False
     # Codex likely wedged (turn timeout, dead subprocess, token refresh failure): caller respawns next turn.
@@ -820,9 +822,18 @@ def _apply_accounting_notification(result: TurnResult, note: dict) -> None:
     if method == "thread/tokenUsage/updated":
         token_usage = params.get("tokenUsage") or {}
         if isinstance(token_usage, dict):
-            last, window = token_usage.get("last"), token_usage.get("modelContextWindow")
-            if isinstance(last, dict):
+            last, total, window = token_usage.get("last"), token_usage.get("total"), token_usage.get("modelContextWindow")
+            if isinstance(last, dict) and last:
+                prev_total = result._last_usage_total
+                is_dup = (
+                    (isinstance(total, dict) and prev_total is not None and total == prev_total)
+                    or (not isinstance(total, dict) and result.token_usage_samples and result.token_usage_samples[-1] == last)
+                )
                 result.token_usage_last = dict(last)
+                if isinstance(total, dict):
+                    result._last_usage_total = dict(total)
+                if not is_dup:
+                    result.token_usage_samples.append(dict(last))
             if isinstance(window, int) and window > 0:
                 result.model_context_window = window
         return

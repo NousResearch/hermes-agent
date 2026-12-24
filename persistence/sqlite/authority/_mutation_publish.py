@@ -145,6 +145,11 @@ def _child_policy(policy, child, prepared):
     A branch starts at Default (``ask``), as main's ACP ``fork_session`` did."""
     if 'edit_approval_policy' in policy:
         policy = {**policy, 'edit_approval_policy': 'ask'}
+    if policy.get('request_json'):
+        req = json.loads(policy['request_json'])
+        if 'budgeted_job' in req:
+            req = {k: v for k, v in req.items() if k != 'budgeted_job'}
+            policy = {**policy, 'request_json': json.dumps(req, sort_keys=True)}
     if prepared is None:
         if policy.get('editor_mcp_json'):
             raise AuthorityRefusal('runtime_coordination_required')

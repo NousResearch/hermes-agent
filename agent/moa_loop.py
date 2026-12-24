@@ -708,6 +708,9 @@ def _run_references_parallel(
             if slot.get("provider") == "moa":
                 results[idx] = _placeholder_output(slot, "[skipped: MoA presets cannot recursively reference MoA]")
                 continue
+            from agent.turn_usage import job_capture
+            if (bound := job_capture.get()) is not None:
+                bound[1].start_call()
             futures[
                 executor.submit(
                     propagate_context_to_thread(_run_reference),

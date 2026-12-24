@@ -50,6 +50,13 @@ class JobProgress:
                 if final:
                     self._final_reports += 1
 
+    def record_reported(self, value: CanonicalUsage) -> None:
+        """Add completed usage from an independent request (e.g. a MoA advisor)."""
+        with self._lock:
+            if not self._closed:
+                self._reported += value
+                self._final_reports += max(1, int(value.request_count or 1))
+
     def delta(self, text: str) -> None:
         with self._lock:
             if not self._closed:

@@ -301,6 +301,8 @@ def _extract_event_type(headers, payload: Any, route_config: Optional[dict]) -> 
             cur = cur[part]
         if isinstance(cur, str) and cur.strip():
             return cur.strip()
+        if isinstance(cur, int):
+            return cur
     # Verbatim, never coerced: a route may list a provider's numeric event codes in ``events``.
     body = payload if isinstance(payload, dict) else {}
     return (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "") or body.get("event_type")

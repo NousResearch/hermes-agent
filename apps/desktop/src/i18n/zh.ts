@@ -3759,6 +3759,8 @@ export const zhOverrides = {
     attach: '附加',
     queued: count => `${count} 条排队`,
     queuedPaused: count => `${count} 条排队 — 已暂停`,
+    queuedAutomatic: count => `${count} 条自动`,
+    queueAutomaticNote: '自动添加，并非由你发送',
     attachmentOnly: '仅附件回合',
     emptyTurn: '空回合',
     attachments: count => `${count} 个附件`,

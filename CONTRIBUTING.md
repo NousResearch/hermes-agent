@@ -983,6 +983,32 @@ Hermes has terminal access. Security matters.
 
 If your PR affects security, note it explicitly in the description.
 
+### Revoking a published skill
+
+`hermes_cli/data/revoked-skills.json` lists the skills Hermes refuses to install, update or load. A merge to
+`main` publishes it to installed clients. Add an entry in a reviewed PR:
+
+```json
+{"repo": "owner/name", "reason": "Short, factual, shown to users.", "action": "What to do if it ran.", "date": "2026-12-23"}
+{"hash": "sha256:0123456789abcdef", "reason": "Short, factual, shown to users.", "date": "2026-12-23"}
+```
+
+- `repo` covers every skill from that GitHub repository, through any registry and in any letter case. Use it
+  when the owner or the whole repository is malicious.
+- `hash` covers one exact version. It is the `content_hash` that `skills/.hub/lock.json` records at install, and
+  one changed byte gives a different hash. ClawHub, LobeHub and other skills with no GitHub repository can only be
+  listed this way.
+- An entry never matches on a skill's name. The reason may link a public report.
+- `action` is optional. Write full sentences saying what someone who already has the skill must do, for example change
+  their passwords from a clean device. Hermes shows it only for an installed skill, before the removal command, and
+  never when it refuses an install, because then nothing ran. Set it whenever the skill could have run harmful code:
+  removing the skill does not undo that.
+- To withdraw an entry, delete it. Online clients pick that up only after they also update Hermes, because the
+  copy shipped with their version still applies.
+
+`node --test apps/docs/tests/validate-feeds.test.mjs` and `tests/tools/test_skill_revocation.py` check the file.
+Do not install a listed skill to compute its hash; take the hash from a report or an isolated machine.
+
 ### Dependency pinning policy (supply chain hardening)
 
 After the [litellm supply chain compromise](https://github.com/BerriAI/litellm/issues/24512) in March 2026 and the [Mini Shai-Hulud worm campaign](https://socket.dev/blog/tanstack-npm-packages-compromised-mini-shai-hulud-supply-chain-attack) in May 2026, all dependencies must follow these rules:

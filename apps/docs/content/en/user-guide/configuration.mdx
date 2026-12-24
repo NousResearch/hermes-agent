@@ -395,6 +395,27 @@ the operating system account home. This setting only controls the environment
 passed to subprocesses that Hermes launches through tools such as `terminal`,
 background terminal processes, `execute_code`, and ACP helper processes.
 
+#### Agent commands yield the CPU to Hermes
+
+On Linux and macOS, commands the agent runs on this machine (`terminal`, background
+commands, `execute_code`, file search, and cron scripts) start with `nice -n 10`. When
+builds or tests keep every core busy, the gateway that answers your chats is scheduled
+first. This is a lower share, not a limit: a command still uses every idle core.
+
+- Other programs you run at normal priority also go ahead of agent commands while the
+  machine is saturated.
+- A command cannot raise its own priority again. A `terminal` command that runs a Hermes
+  server itself (`hermes gateway`, `update`, `serve`, `dashboard`, `proxy`, a profile alias
+  such as `worker dashboard`, or `python -m gateway.run`) therefore starts at normal
+  priority.
+- A gateway installed as a systemd or launchd service is started by the service manager, not
+  by the command, so it does not inherit the lower priority.
+- Without a service, a gateway started or restarted from inside a cron script, an
+  `execute_code` cell or a shell script (`bash start.sh`) keeps the lower priority until it is
+  next started another way. Install the service (`hermes gateway install`), or restart the
+  gateway from your own shell.
+- Containers and remote backends are not affected, and neither is Windows.
+
 #### Foreground command isolation (systemd gateways)
 
 On Linux, when the gateway runs as a systemd service and the gateway user has a

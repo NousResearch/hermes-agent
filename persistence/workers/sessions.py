@@ -31,7 +31,7 @@ __all__ = [
     "WorkerTitleResult",
 ]
 
-#: A ``tools[]`` freeze pin: ``{"version", "tools"[, "delegation_backend"]}`` or a legacy list of tool names.
+#: A ``tools[]`` freeze pin: ``{"version", "tools"[, "delegation_backend"][, "memory_provider_tool_names"]}`` or a legacy list of tool names.
 ToolPin = Mapping[str, JsonValue] | list[str]
 
 #: One transcript row on the worker wire: a message dict whose keys lie in :data:`persistence.workers.vocabulary.HANDOFF_MESSAGE_FIELDS` (``_compressed_summary_has_user_turn`` only on compaction handoffs).
@@ -191,7 +191,7 @@ class WorkerSessionVerbs(Protocol):
         ...
 
     def set_session_tool_pin(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, tool_pin: ToolPin | None) -> None:
-        """``session.tools`` with ``{"tool_names"}``: ``None`` clears; a list of 1..256-character names, or a mapping with ``version`` (str) and ``tools`` (list) and an optional ``delegation_backend`` (str of at most 64), encoding to at most 4 MiB."""
+        """``session.tools`` with ``{"tool_names"}``: ``None`` clears; a list of 1..256-character names, or a mapping with ``version`` (str) and ``tools`` (list), optional ``delegation_backend`` (str of at most 64), and optional ``memory_provider_tool_names`` (list of 1..256-character names), encoding to at most 4 MiB."""
         ...
 
     def latest_conversation_role(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> str | None:

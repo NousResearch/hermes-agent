@@ -3282,6 +3282,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attach: string
     queued: (count: number) => string
     queuedPaused: (count: number) => string
+    queuedAutomatic: (count: number) => string
+    queueAutomaticNote: string
     attachmentOnly: string
     emptyTurn: string
     hiddenQueued: string

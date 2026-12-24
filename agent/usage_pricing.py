@@ -856,6 +856,9 @@ def estimate_usage_cost(
     from providers import get_provider_profile
     profile = get_provider_profile(provider or '')
     reported = profile.get_usage_cost(model_name, usage) if profile else None
+    if isinstance(reported, Mapping):  # a hermes_sdk UsageCost
+        from providers.model import cost_result
+        return cost_result(reported)
     if reported is not None:
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)

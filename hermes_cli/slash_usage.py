@@ -22,7 +22,7 @@ def _path() -> Path:
 def counts() -> dict[str, int]:
     """``{canonical name: times run}`` for the active home; empty when unread or damaged."""
     try:
-        raw = json.loads(_path().read_text(encoding="utf-8"))
+        raw = json.loads(_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return {k: v for k, v in raw.items() if isinstance(v, int)} if isinstance(raw, dict) else {}

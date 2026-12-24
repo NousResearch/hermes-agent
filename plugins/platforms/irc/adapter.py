@@ -21,7 +21,7 @@ from gateway.platforms._shared import (
 )
 from agent.i18n import t
 from gateway.platforms.base import BasePlatformAdapter, SendResult
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import EMPHASIS_RULES, cancel_task, strip_prose_markdown
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 
@@ -31,12 +31,8 @@ logger = logging.getLogger(__name__)
 _TRUTHY = {"1", "true", "yes"}
 _EOF = object()  # _standalone_send: server closed the connection
 _MARKDOWN_RULES = (
-    (r"\*\*(.+?)\*\*", r"\1"),  # bold
-    (r"__(.+?)__", r"\1"),
-    (r"\*(.+?)\*", r"\1"),  # italic
-    (r"(?<!\w)_(.+?)_(?!\w)", r"\1"),
-    (r"`(.+?)`", r"\1"),  # inline code
-    (r"```\w*\n?", ""),  # code fences
+    *EMPHASIS_RULES,
+    (r"```\w*\n?", ""),  # stray code fences
     (r"!\[([^\]]*)\]\(([^)]+)\)", r"\2"),  # images → url (must precede links)
     (r"\[([^\]]+)\]\(([^)]+)\)", r"\1 (\2)"),  # links → text (url)
 )
@@ -237,10 +233,14 @@ class IRCAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _strip_markdown(text: str) -> str:
-        """Convert basic markdown to plain text for IRC."""
-        for pattern, repl in _MARKDOWN_RULES:
-            text = re.sub(pattern, repl, text)
-        return text
+        """Convert basic markdown to plain text for IRC; code stays as written."""
+
+        def strip(prose: str) -> str:
+            for pattern, repl in _MARKDOWN_RULES:
+                prose = re.sub(pattern, repl, prose)
+            return prose
+
+        return strip_prose_markdown(text, strip)
 
     async def _send_raw(self, line: str) -> None:
         """Send a raw IRC protocol line."""

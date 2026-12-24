@@ -357,4 +357,80 @@ describe('a paged reconnect replay', () => {
     await activated
     expect(shownNoHandler).toBe(1)
   })
+
+  it('keeps cursor moved by held live frames when a follow-up page fails so the next drop replays seq 4 once', async () => {
+    const { client, gaps, seen, socket } = await dropped({ replay_paging: true })
+    socket.frame({
+      id: socket.of('client.hello')[0].id,
+      result: { per_session_replay: [page('screen', [delta('screen', 2, '2')], true, 3)] }
+    })
+    await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+    const barrier = client.sessionReplayBarrier('screen')
+    // Held live frame moves cursor from 2 -> 3 while the follow-up page is in flight.
+    socket.frame({ method: 'event', params: delta('screen', 3, '3') })
+    socket.frame({ id: socket.of('session.events.since')[0].id, error: { code: 5001, message: 'storage_unavailable' } })
+    await barrier
+    expect(gaps).toEqual(['screen'])
+
+    // Second drop: next hello must announce screen: 3 with e-screen, keep barrier, and deliver seq 4 once.
+    client.invalidate('drop-2')
+    const socket2 = await open(client, { replay_paging: true })
+    const [hello2] = socket2.of('client.hello')
+    expect(hello2.params.watermarks).toMatchObject({ screen: 3 })
+    expect((hello2.params as { session_epochs?: Record<string, string> }).session_epochs?.screen).toBe('e-screen')
+    expect(client.sessionReplayBarrier('screen')).toBeDefined()
+    socket2.frame({
+      id: hello2.id,
+      result: { per_session_replay: [page('screen', [delta('screen', 4, '4')], false, 4)] }
+    })
+    await vi.waitFor(() => expect(seen.filter(s => s === 'screen:4')).toHaveLength(1))
+    expect(seen.filter(s => s.startsWith('screen:'))).toEqual(['screen:1', 'screen:2', 'screen:3', 'screen:4'])
+  })
+
+  it.each(['not_found', 'stalled'] as const)('retires cursor on %s follow-up when held frames do not move it', async kind => {
+    const { client, gaps, socket } = await dropped({ replay_paging: true })
+    socket.frame({
+      id: socket.of('client.hello')[0].id,
+      result: { per_session_replay: [page('screen', [delta('screen', 2, '2')], true, 4)] }
+    })
+    await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+    const barrier = client.sessionReplayBarrier('screen')
+    // Stale duplicate frame (seq 2) must not move the cursor or prevent retirement.
+    socket.frame({ method: 'event', params: delta('screen', 2, '2') })
+    const req = socket.of('session.events.since')[0]
+    socket.frame(
+      kind === 'not_found'
+        ? { id: req.id, error: { code: -32004, message: 'session not found', data: { code: 'not_found' } } }
+        : { id: req.id, result: page('screen', [], true, 4) }
+    )
+    await barrier
+    expect(gaps).toEqual(['screen'])
+
+    client.invalidate('drop-2')
+    const socket2 = await open(client, { replay_paging: true })
+    expect(socket2.of('client.hello')[0].params.watermarks).not.toHaveProperty('screen')
+    expect((socket2.of('client.hello')[0].params as { session_epochs?: Record<string, string> }).session_epochs?.screen).toBeUndefined()
+  })
+
+  it.each(['hello', 'page'] as const)('preserves held live frame cursor across snapshot_required on %s', async where => {
+    const { client, socket } = await dropped({ replay_paging: true })
+    const snapshot = { events: [], latest_seq: 5, more: false, replay_epoch: 'e-screen-2', session_id: 'screen', snapshot_required: true }
+    if (where === 'hello') {
+      socket.frame({ method: 'event', params: { ...delta('screen', 6, '6'), replay_epoch: 'e-screen-2' } })
+      socket.frame({ id: socket.of('client.hello')[0].id, result: { per_session_replay: [snapshot] } })
+    } else {
+      socket.frame({
+        id: socket.of('client.hello')[0].id,
+        result: { per_session_replay: [page('screen', [delta('screen', 2, '2')], true, 5)] }
+      })
+      await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+      socket.frame({ method: 'event', params: { ...delta('screen', 6, '6'), replay_epoch: 'e-screen-2' } })
+      socket.frame({ id: socket.of('session.events.since')[0].id, result: snapshot })
+    }
+    await vi.waitFor(() => expect(client.getSeqWatermarks().screen).toBe(6))
+    client.invalidate('drop-2')
+    const socket2 = await open(client, { replay_paging: true })
+    expect(socket2.of('client.hello')[0].params.watermarks).toMatchObject({ screen: 6 })
+    expect((socket2.of('client.hello')[0].params as { session_epochs?: Record<string, string> }).session_epochs?.screen).toBe('e-screen-2')
+  })
 })

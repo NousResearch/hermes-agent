@@ -1177,15 +1177,27 @@ export class JsonRpcGatewayClient {
         retireCursor = true
       }
     } finally {
-      if (this.replayGeneration === replayGeneration) {
-        try {
-          this.flushReplayHold(sid, replayGeneration)
-        } finally {
-          if (retireCursor && this.replayGeneration === replayGeneration) {
-            this.lastSeenSeq.delete(sid)
-            this.replayEpochBySession.delete(sid)
-          }
-        }
+      this.finishSessionReplay(sid, replayGeneration, retireCursor)
+    }
+  }
+
+  /** Flush held frames for *sid*, retiring the cursor only if neither seq nor epoch moved. */
+  private finishSessionReplay(sid: string, replayGeneration: number, retireCursor: boolean): void {
+    if (this.replayGeneration !== replayGeneration) {
+      return
+    }
+
+    const seqBefore = this.lastSeenSeq.get(sid)
+    const epochBefore = this.replayEpochBySession.get(sid)
+
+    try {
+      this.flushReplayHold(sid, replayGeneration)
+    } finally {
+      const unchanged = this.lastSeenSeq.get(sid) === seqBefore && this.replayEpochBySession.get(sid) === epochBefore
+
+      if (retireCursor && this.replayGeneration === replayGeneration && unchanged) {
+        this.lastSeenSeq.delete(sid)
+        this.replayEpochBySession.delete(sid)
       }
     }
   }

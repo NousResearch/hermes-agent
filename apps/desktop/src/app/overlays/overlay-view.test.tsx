@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
@@ -245,4 +245,37 @@ it('defers overlay container focus until passive effects with preventScroll', ()
   expect(globalThis.document.activeElement).toBe(surface)
   expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true })
   focusSpy.mockRestore()
+})
+
+it('returns focus to the rail opener before a covered region restores composer focus in useLayoutEffect', () => {
+  $shellChoice.set(true)
+
+  function Shell({ open }: { open: boolean }) {
+    const composerRef = useRef<HTMLInputElement>(null)
+    // Mirrors useFocusReturn in route-cover.tsx:45-56: on uncover, grabs focus if activeElement is body.
+    useLayoutEffect(() => {
+      const active = globalThis.document.activeElement
+      if (!open && composerRef.current && (!active || active === globalThis.document.body)) {
+        composerRef.current.focus({ preventScroll: true })
+      }
+    }, [open])
+
+    return (
+      <>
+        <button type="button">Routines</button>
+        <input aria-label="Composer" ref={composerRef} />
+        {open && <OverlayView onClose={() => undefined}>Routines page</OverlayView>}
+      </>
+    )
+  }
+
+  const { rerender } = render(<Shell open={false} />)
+  const rail = screen.getByRole('button', { name: 'Routines' })
+  rail.focus()
+
+  rerender(<Shell open />)
+  expect(globalThis.document.activeElement?.hasAttribute('data-overlay-surface')).toBe(true)
+
+  rerender(<Shell open={false} />)
+  expect(globalThis.document.activeElement).toBe(rail)
 })

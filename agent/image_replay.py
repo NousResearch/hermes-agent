@@ -437,7 +437,7 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
         for _, _, kind, path, saved in clips:
             parts = None
             if restore and path in attached:
-                if saved not in earlier:
+                if saved not in earlier or not Path(path).is_file():  # the kept copy may have expired since
                     earlier[saved] = _rebuild_clip(kind, path, saved)
                 parts = held["parts"][saved] = earlier[saved]
             rebuilt[saved] = parts or [(audio_marker if kind == "audio" else video_marker)(_NOT_VISIBLE, path)]

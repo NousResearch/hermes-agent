@@ -1,11 +1,11 @@
 name: pstack
 repo: https://github.com/Cloeille/pstack
-sha: d9454cc1ecba5f28b136deacdfe2df959cf7cdec
-description: "Engineering rigor stack: poteto-mode orchestrator with 17 playbooks, plus how, architect, interrogate, swarm, unslop, and 46 other skills and principles. Disclosure — skills only, no tools or network calls of their own; when the user asks, the setup-pstack skill changes Hermes `delegation` model/provider/reasoning settings via `hermes config set`, the autopilot, shipping and babysit playbooks push and force-push the agent's own branches, squash-merge pull requests and arm hourly Hermes cron jobs to watch them, and the reflect skill files backlog issues in your team's tracker without asking per item."
+sha: 42c60ec50d91fe343ffa083260dce9a4a935bdf0
+description: "Engineering rigor stack: poteto-mode orchestrator with 23 playbooks, plus how, architect, interrogate, swarm, unslop, and 54 other skills and principles. Disclosure — registers skills only, no tools, hooks or network calls of its own. When the user asks: setup-pstack changes Hermes `delegation` model/provider/reasoning settings via `hermes config set`; the autopilot, shipping and babysit playbooks push and force-push the agent's own branches, squash-merge pull requests and arm hourly Hermes cron jobs to watch them; the worktree-cleanup playbook force-removes clean, merged git worktrees and deletes their leftover build folders without asking per worktree; the reflect skill files backlog issues in your team's tracker without asking per item; the bundled watch-pr and statechart TypeScript helpers run `bun install --frozen-lockfile`, fetch Java, TLA+ tools and the Lean v4.34.1 toolchain via mise (pinned by checksum) on first use, and Lean runs write a `.lake/` folder in the target package."
 maintainer: Cloeille
 tier: community
 category: tools
-version: "0.3.1"
+version: "0.7.3"
 docs_url: https://github.com/Cloeille/pstack
 platforms: []
 capabilities:

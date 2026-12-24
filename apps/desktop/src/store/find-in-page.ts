@@ -3,10 +3,12 @@ import { atom } from 'nanostores'
 import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
 import {
   captureFindScope,
-  currentFindScope,
+  findInCurrentScope,
   type FindScopeHint,
-  performScopedFind,
-  releaseFindScope
+  type FindScopeListener,
+  recaptureFindScope,
+  releaseFindScope,
+  type ScopedFindResult
 } from '@/lib/find-in-page-scope'
 
 export interface FindInPageState {
@@ -29,8 +31,43 @@ export const $findInPage = atom<FindInPageState>({ ...EMPTY })
 const scopeHint = (): FindScopeHint => ({ activeGroupId: $activeTreeGroup.get() })
 
 /** The element that owned focus when the bar opened, so closing it hands focus
- *  back (the preview pane / composer the user was in) instead of to <body>. */
+ *  back (the preview pane / composer the user was in) instead of to <body>.
+ *  Moves together with the search scope whenever that changes pane. */
 let returnFocusTo: HTMLElement | null = null
+
+const PREVIEW_SCOPE_SELECTOR = '[data-find-scope="preview"]'
+
+/** Where Escape returns focus for a search scoped to `scope`: the element the
+ *  user pressed ⌘F from, or — with nothing focused (they clicked a preview's
+ *  read view, which scoped the search via the active zone) — the preview's
+ *  own focusable root. */
+function returnTargetFor(focused: Element | null, scope: HTMLElement | null): HTMLElement | null {
+  if (focused instanceof HTMLElement && focused !== document.body) {
+    return focused
+  }
+
+  return scope?.matches(PREVIEW_SCOPE_SELECTOR) ? scope : null
+}
+
+function publishResult(result: ScopedFindResult): void {
+  const prev = $findInPage.get()
+
+  if (!prev.active || (prev.matchCount === result.count && prev.matchOrdinal === result.activeOrdinal)) {
+    return
+  }
+
+  $findInPage.set({ ...prev, matchCount: result.count, matchOrdinal: result.activeOrdinal })
+}
+
+/** Passive updates from the walker while the bar is open: a reload / view
+ *  switch / re-render re-counted, or the scope moved to another root (a
+ *  preview tab switch) — Escape must follow it, not return to the old tab. */
+const scopeListener: FindScopeListener = {
+  onResult: publishResult,
+  onRetarget: root => {
+    returnFocusTo = root.matches(PREVIEW_SCOPE_SELECTOR) ? root : null
+  }
+}
 
 /**
  * Open the find bar and capture the CURRENT VIEW as the search scope.
@@ -45,28 +82,33 @@ let returnFocusTo: HTMLElement | null = null
  */
 export function openFindBar(): void {
   const prev = $findInPage.get()
+  const focused = document.activeElement
 
   if (prev.active) {
-    // Already visible: keep the typed query and the captured scope. A fresh
-    // EMPTY write would clear the query, and captureFindScope() would tear
-    // down the highlight observer.
-    $findInPage.set({ ...prev, focusRequest: prev.focusRequest + 1 })
+    // Already visible: keep the typed query (a fresh EMPTY write would clear
+    // it). The user may have moved to another pane since, so re-resolve the
+    // scope — unless focus is in the bar itself, where only a possibly stale
+    // $activeTreeGroup would decide and could split the highlights from the
+    // Escape target. An unchanged scope keeps its highlights and watchers.
+    const moved = focused?.closest('[data-slot="find-bar"]') ? null : recaptureFindScope(scopeHint(), prev.query)
+    const next = { ...$findInPage.get(), focusRequest: prev.focusRequest + 1 }
+
+    if (moved) {
+      // Scope and Escape target move together.
+      returnFocusTo = returnTargetFor(focused, moved.root)
+      next.matchCount = moved.result.count
+      next.matchOrdinal = moved.result.activeOrdinal
+    }
+
+    $findInPage.set(next)
 
     return
   }
 
-  const focused = document.activeElement
   $findInPage.set({ ...EMPTY, active: true })
-  const scope = captureFindScope(scopeHint())
+  const scope = captureFindScope(scopeHint(), scopeListener)
 
-  // Nothing focused (the user clicked a preview's read view, which scoped the
-  // search via the active zone): return to the preview's own focusable root.
-  returnFocusTo =
-    focused instanceof HTMLElement && focused !== document.body
-      ? focused
-      : scope?.matches('[data-find-scope="preview"]')
-        ? scope
-        : null
+  returnFocusTo = returnTargetFor(focused, scope)
 }
 
 /** Return focus to where it was before the bar opened — but only when focus is
@@ -110,34 +152,14 @@ export async function setFindQuery(query: string): Promise<void> {
     return
   }
 
-  if (!query) {
-    $findInPage.set({ ...prev, query: '', matchOrdinal: 0, matchCount: 0 })
-    const scope = currentFindScope()
+  // An empty query runs the same path: it strips highlights and zeroes the
+  // counter. With nothing to search — no chat surface (settings, command
+  // center), or the captured preview mid-reload — the result is 0/0 and the
+  // walker keeps the query, searching the zone's preview once it mounts
+  // (never the chat) and publishing through the scope listener.
+  const result = findInCurrentScope(query, { forward: true, findNext: false })
 
-    if (scope) {
-      // Re-run the scoped walker with an empty query — same code path,
-      // strips highlights + zeroes the counter without special-casing.
-      performScopedFind(scope, '', { forward: true, findNext: false })
-    }
-
-    return
-  }
-
-  const scope = currentFindScope()
-
-  if (!scope) {
-    // Nothing to search: no chat surface (settings page, command center), or
-    // the captured preview is mid-reload — its scope re-resolves to the same
-    // zone's preview on the next query / step, never to the chat. The bar
-    // still accepts a query, but matches are zero until then.
-    $findInPage.set({ ...prev, query, matchOrdinal: 0, matchCount: 0 })
-
-    return
-  }
-
-  const result = performScopedFind(scope, query, { forward: true, findNext: false })
-
-  $findInPage.set({ ...prev, query, matchOrdinal: result.activeOrdinal, matchCount: result.count })
+  $findInPage.set({ ...$findInPage.get(), query, matchOrdinal: result.activeOrdinal, matchCount: result.count })
 }
 
 export function findNext(): void {
@@ -155,13 +177,7 @@ function step(forward: boolean): void {
     return
   }
 
-  const scope = currentFindScope()
-
-  if (!scope) {
-    return
-  }
-
-  const result = performScopedFind(scope, query, { forward, findNext: true })
+  const result = findInCurrentScope(query, { forward, findNext: true })
 
   $findInPage.set({ ...$findInPage.get(), matchOrdinal: result.activeOrdinal, matchCount: result.count })
 }

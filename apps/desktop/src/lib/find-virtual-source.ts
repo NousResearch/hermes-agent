@@ -27,17 +27,37 @@ export interface FoundVirtualSource {
 }
 
 const sources = new WeakMap<Element, FindVirtualSource>()
+const changeListeners = new Set<() => void>()
 
-/** Register `element` (the view's scroller). Returns the unregister fn. */
+function notifyChange(): void {
+  for (const listener of [...changeListeners]) {
+    listener()
+  }
+}
+
+/** Register `element` (the view's scroller). Returns the unregister fn. A new
+ *  registration (new backing rows after a reload or view switch) notifies
+ *  `onFindVirtualSourceChange` listeners so an open search can refresh. */
 export function registerFindVirtualSource(element: HTMLElement, source: FindVirtualSource): () => void {
   sources.set(element, source)
   element.setAttribute(FIND_VIRTUAL_ATTR, '')
+  notifyChange()
 
   return () => {
     if (sources.get(element) === source) {
       sources.delete(element)
       element.removeAttribute(FIND_VIRTUAL_ATTR)
+      notifyChange()
     }
+  }
+}
+
+/** Listen for any (un)registration. Returns the unsubscribe fn. */
+export function onFindVirtualSourceChange(listener: () => void): () => void {
+  changeListeners.add(listener)
+
+  return () => {
+    changeListeners.delete(listener)
   }
 }
 

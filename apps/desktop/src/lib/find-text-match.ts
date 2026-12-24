@@ -126,8 +126,14 @@ function isSkipped(el: Element): boolean {
   return tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || el.matches('[role="search"]')
 }
 
+/** Inline elements that still render as their own line: a windowed row, or a
+ *  phrasing tag made block-level by a layout utility (a Shiki chunk's
+ *  `<code class="block">`, a `<span class="flex">` row). Adjacent ones have no
+ *  newline text between them, so joining them would invent cross-line hits. */
+const BLOCK_BOUNDARY_SELECTOR = `[${FIND_ROW_ATTR}], .block, .flex, .grid`
+
 function isInline(el: Element): boolean {
-  return INLINE_TAGS.has(el.tagName) && !el.hasAttribute(FIND_ROW_ATTR)
+  return INLINE_TAGS.has(el.tagName) && !el.matches(BLOCK_BOUNDARY_SELECTOR)
 }
 
 function isHighlight(el: Element): boolean {
@@ -260,6 +266,11 @@ export function highlightMatches(root: Element, query: string): MatchGroup[] {
 
     // Map preserves first-insertion order = document order of the nodes.
     const wraps = new Map<Text, PendingWrap[]>()
+    const { segments } = block
+    // Starts and segments are both ascending and matches never overlap, so one
+    // forward-only cursor visits each segment O(1) times per match touching it
+    // — O(matches + segments) per block, not their product.
+    let cursor = 0
 
     for (const start of starts) {
       const end = start + foldedQuery.length
@@ -268,11 +279,12 @@ export function highlightMatches(root: Element, query: string): MatchGroup[] {
 
       groups.push(group)
 
-      for (const segment of block.segments) {
-        if (segment.end <= start || segment.start >= end) {
-          continue
-        }
+      while (cursor < segments.length && segments[cursor]!.end <= start) {
+        cursor++
+      }
 
+      for (let index = cursor; index < segments.length && segments[index]!.start < end; index++) {
+        const segment = segments[index]!
         const list = wraps.get(segment.node) ?? []
 
         list.push({
@@ -326,12 +338,21 @@ export function hasUnmarkedMatch(root: Element, query: string): boolean {
     return false
   }
 
-  for (const block of collectTextBlocks(root)) {
-    for (const start of findOccurrences(block.text, foldedQuery)) {
+  for (const { segments, text } of collectTextBlocks(root)) {
+    // Same forward-only walk as highlightMatches.
+    let cursor = 0
+
+    for (const start of findOccurrences(text, foldedQuery)) {
       const end = start + foldedQuery.length
 
-      if (block.segments.some(segment => segment.start < end && segment.end > start && !segment.marked)) {
-        return true
+      while (cursor < segments.length && segments[cursor]!.end <= start) {
+        cursor++
+      }
+
+      for (let index = cursor; index < segments.length && segments[index]!.start < end; index++) {
+        if (!segments[index]!.marked) {
+          return true
+        }
       }
     }
   }

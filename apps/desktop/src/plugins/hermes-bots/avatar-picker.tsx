@@ -39,6 +39,12 @@ const formatOrbShape = typeof sdk !== 'undefined' && 'formatOrbShape' in sdk ? s
 const parseOrbShape = typeof sdk !== 'undefined' && 'parseOrbShape' in sdk ? sdk.parseOrbShape : undefined
 const usePortalShell = typeof sdk !== 'undefined' && 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
 
+/** The 256-artwork grid is a sprite sheet, not a fluid wall: its 8 columns fill
+ *  the picker's width, so the picker is capped at the narrow dialog's width
+ *  (~32px cells). A wider dialog (Advanced open) adds space around it instead
+ *  of blowing each orb up. */
+const ORB_PICKER_MAX_WIDTH = '19rem'
+
 export interface AvatarEditorPreviewProps {
   color: null | string
   image: null | string
@@ -85,21 +91,23 @@ function AvatarStyleTab({
     const orbInverted = parsedOrb?.inverted ?? false
 
     return (
-      <AgentOrbPicker
-        color={color ?? avatarColor(null, pickerName)}
-        index={orbIndex}
-        inverted={orbInverted}
-        onColor={nextColor => onColor(nextColor)}
-        onIndex={nextIndex => {
-          onImage(null)
-          onShape(formatOrbShape(nextIndex, orbInverted))
-        }}
-        onInverted={nextInverted => {
-          onImage(null)
-          onShape(formatOrbShape(orbIndex, nextInverted))
-        }}
-        profile={pickerName}
-      />
+      <div className="w-full" data-slot="bot-orb-picker-frame" style={{ maxWidth: ORB_PICKER_MAX_WIDTH }}>
+        <AgentOrbPicker
+          color={color ?? avatarColor(null, pickerName)}
+          index={orbIndex}
+          inverted={orbInverted}
+          onColor={nextColor => onColor(nextColor)}
+          onIndex={nextIndex => {
+            onImage(null)
+            onShape(formatOrbShape(nextIndex, orbInverted))
+          }}
+          onInverted={nextInverted => {
+            onImage(null)
+            onShape(formatOrbShape(orbIndex, nextInverted))
+          }}
+          profile={pickerName}
+        />
+      </div>
     )
   }
 
@@ -135,6 +143,10 @@ interface AvatarPickerProps {
   /** Feeds the Generate tab when the user leaves the description blank. */
   generateSeed?: { description?: string; name?: string; title?: string } | null
   image: null | string
+  /** What the automatic orb and colour are drawn from; defaults to the
+   *  Generate seed's name. New agent passes a seed fixed for the dialog, so
+   *  typing the name does not re-roll the look. */
+  lookName?: string
   onColor: (color: null | string) => void
   onImage: (image: null | string) => void
   onShape: (shape: string) => void
@@ -142,9 +154,18 @@ interface AvatarPickerProps {
 }
 
 /** Streamlined Style / Upload / Generate avatar picker with legible 14px typography. */
-export function AvatarPicker({ shape, color, image, onShape, onColor, onImage, generateSeed }: AvatarPickerProps) {
+export function AvatarPicker({
+  shape,
+  color,
+  image,
+  lookName,
+  onShape,
+  onColor,
+  onImage,
+  generateSeed
+}: AvatarPickerProps) {
   const b = useBots()
-  const pickerName = generateSeed?.name || 'agent'
+  const pickerName = lookName || generateSeed?.name || 'agent'
   const imagen = useValue($imagenAvailable)
   const [tab, setTab] = useState('bot')
   const [describe, setDescribe] = useState('')

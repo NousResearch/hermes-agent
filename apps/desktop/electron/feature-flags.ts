@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
+import { isLightVariant } from './install-stamp'
+
 const featureFlags = {
   /** Local-models GUI surfaces (settings pane, pickers, statusbar, tips). */
   localModels: ({ argv }) =>
@@ -10,6 +12,13 @@ const featureFlags = {
 } satisfies Record<string, (args: FeatureFlagInput) => boolean>
 
 export type FeatureFlags = { [K in keyof typeof featureFlags]: boolean }
+
+/** Desktop's SSH connections attach to the remote host's own gateway (`hermes gateway attach`,
+ *  ssh-gateway-attach.ts) instead of starting a private `serve --isolated` there. On unless the
+ *  launch argv carries `--no-ssh-gateway-attach`; main reads it once at startup. */
+export function sshGatewayAttachEnabled(argv: readonly string[]): boolean {
+  return !argv.includes('--no-ssh-gateway-attach')
+}
 
 /** A canary tag: canary.<UTC stamp>-vX.Y.Z (hermes_cli/update_channel.py _CANARY_TAG_RE). */
 export function isCanaryTag(tag: string | null | undefined): boolean {
@@ -47,12 +56,14 @@ const LAUNCH_ID = randomUUID()
 export interface LaunchFacts extends FeatureFlags {
   assumeFreshInstall: boolean
   launchId: string
+  remoteOnlyBackend: boolean
 }
 
 /** What `hermes:feature-flags` answers each window's preload before its first paint. */
 export function resolveLaunchFacts(input: FeatureFlagInput & { packaged: boolean }): LaunchFacts {
   return {
     ...resolveFeatureFlags(input),
+    remoteOnlyBackend: isLightVariant(),
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh install.
     assumeFreshInstall: !input.packaged && input.argv.includes('--fresh-install'),
     launchId: LAUNCH_ID

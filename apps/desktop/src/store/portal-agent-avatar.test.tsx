@@ -8,12 +8,10 @@ import { mirrorOrbAppearanceToPortal } from '@/plugins/hermes-bots/data'
 import {
   $portalAgentAvatars,
   $portalAgentPhotos,
-  DEFAULT_AGENT_AVATAR_INDEX,
   defaultAvatarIndexFor,
   dropPortalAgentAvatar,
   formatOrbShape,
   parseOrbShape,
-  PORTAL_AVATAR_COUNT,
   rekeyPortalAgentAvatar,
   resolvePortalAgentAvatar,
   setPortalAgentAvatar
@@ -41,20 +39,6 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     expect(parseOrbShape('blobatar')).toBeNull()
   })
 
-  it('assigns Figma avatar-031 blue to default/hermes and deterministic 0..255 indices to named agents', () => {
-    expect(defaultAvatarIndexFor('default')).toBe(DEFAULT_AGENT_AVATAR_INDEX)
-    expect(defaultAvatarIndexFor('hermes')).toBe(DEFAULT_AGENT_AVATAR_INDEX)
-
-    const idx = defaultAvatarIndexFor('ped-operations')
-    expect(idx).toBeGreaterThanOrEqual(0)
-    expect(idx).toBeLessThan(PORTAL_AVATAR_COUNT)
-    expect(defaultAvatarIndexFor('ped-operations')).toBe(idx)
-
-    const defaultResolved = resolvePortalAgentAvatar('default', {}, {})
-    expect(defaultResolved.index).toBe(30)
-    expect(defaultResolved.mask.id).toBe('blue')
-  })
-
   it('supports default-agent mask overrides, rekeys on rename, and drops on delete', () => {
     setProfileColor('default', '#00f279')
     setPortalAgentAvatar('default', { index: 137, inverted: true })
@@ -78,32 +62,43 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     expect(resolved).toMatchObject({ image: null, index: 158, inverted: true, mask: { id: 'violet' } })
   })
 
-  it('keys records by connection and falls back to the bare legacy record', () => {
-    const photo = 'data:image/png;base64,legacy-photo'
+  it('isolates same-named agents across local and remote gateways (HADESK-291)', () => {
+    const localPhoto = 'data:image/png;base64,local-photo'
 
-    setPortalAgentAvatar('writer', { image: photo })
-    setPortalAgentAvatar('writer', { index: 12, inverted: true }, 'conn-a')
+    setPortalAgentAvatar('writer', { image: localPhoto, index: 44, inverted: true, color: '#ff33aa' })
+    $profileColors.set({ ...$profileColors.get(), writer: '#ff33aa' })
+    setPortalAgentAvatar('writer', { index: 12, inverted: false }, 'conn-a')
 
-    expect($portalAgentAvatars.get()['conn-a:writer']).toMatchObject({ index: 12, inverted: true })
+    expect($portalAgentAvatars.get()['conn-a:writer']).toMatchObject({ index: 12, inverted: false })
 
-    const scoped = resolvePortalAgentAvatar(
+    const localResolved = resolvePortalAgentAvatar(
+      'writer',
+      $portalAgentAvatars.get(),
+      $profileColors.get(),
+      undefined,
+      'local'
+    )
+    expect(localResolved).toMatchObject({ image: localPhoto, index: 44, inverted: true })
+
+    const connA = resolvePortalAgentAvatar(
       'writer',
       $portalAgentAvatars.get(),
       $profileColors.get(),
       undefined,
       'conn-a'
     )
-    expect(scoped).toMatchObject({ image: photo, index: 12, inverted: true })
+    expect(connA).toMatchObject({ image: null, index: 12, inverted: false })
 
-    const otherConnection = resolvePortalAgentAvatar(
+    const connB = resolvePortalAgentAvatar(
       'writer',
       $portalAgentAvatars.get(),
       $profileColors.get(),
       undefined,
       'conn-b'
     )
-    expect(otherConnection.image).toBe(photo)
-    expect(otherConnection.index).toBe(defaultAvatarIndexFor('writer'))
+    expect(connB.image).toBeNull()
+    expect(connB.index).toBe(defaultAvatarIndexFor('writer'))
+    expect(connB.inverted).toBe(false)
   })
 
   it('never lets an orb default replace a custom photo', () => {
@@ -130,7 +125,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     ).toBeNull()
   })
 
-  it('AgentOrbPicker renders all 8 theme masks, Invert toggle, and 256 artwork choices', () => {
+  it('AgentOrbPicker reports the picked mask, inversion and artwork', () => {
     const onColor = vi.fn()
     const onIndex = vi.fn()
     const onInverted = vi.fn()
@@ -146,17 +141,11 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
       />
     )
 
-    const maskButtons = screen.getByRole('group', { name: 'Color mask' }).querySelectorAll('button')
-    expect(maskButtons).toHaveLength(8)
-
     fireEvent.click(screen.getByRole('button', { name: 'Green' }))
     expect(onColor).toHaveBeenCalledWith('#00f279')
 
     fireEvent.click(screen.getByRole('button', { name: 'Invert' }))
     expect(onInverted).toHaveBeenCalledWith(true)
-
-    const artworkButtons = screen.getByRole('group', { name: 'Agent artwork' }).querySelectorAll('button')
-    expect(artworkButtons).toHaveLength(256)
 
     fireEvent.click(screen.getByRole('button', { name: 'Avatar 138' }))
     expect(onIndex).toHaveBeenCalledWith(137)

@@ -1,3 +1,5 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { $apiRequestScope, resolveOwnerNow } from '@/api/client'
 import { getHermesConfigRecord, getProfileSoul, getSkills, getToolsets } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
@@ -16,7 +18,6 @@ import {
   agentSettingsKey,
   type AgentSettingsOwner,
   getAgentMessaging,
-  getAgentRecentSessions,
   getAgentRoutines
 } from './data'
 import { $lastViewedAgent, agentMachine } from './landing'
@@ -31,10 +32,6 @@ export const agentOverviewQueries = {
   messaging: (owner: AgentSettingsOwner) => ({
     queryKey: [...agentSettingsKey(owner), 'messaging'],
     queryFn: () => getAgentMessaging(owner)
-  }),
-  recent: (owner: AgentSettingsOwner) => ({
-    queryKey: [...agentSettingsKey(owner), 'recent', 5],
-    queryFn: () => getAgentRecentSessions(owner)
   }),
   soul: (owner: AgentSettingsOwner) => ({
     queryKey: [...agentSettingsKey(owner), 'soul'],
@@ -86,7 +83,8 @@ const PREFETCH_STALE_MS = 30_000
 export async function prefetchLandingAgentOverview(): Promise<void> {
   const owner = $portalShell.get() ? landingOwner() : null
 
-  if (!owner) {
+  // A URL override need not have a registry id. Do not warm This device for it.
+  if (!owner || (owner.connectionId === LOCAL_CONNECTION_ID && globalThis.window?.hermesDesktop?.remoteOnlyBackend)) {
     return
   }
 

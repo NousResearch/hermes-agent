@@ -6,6 +6,8 @@ import { Skeleton } from '@/components/ui/skeleton'
 import type { CronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
 
+import { PageCard, PageSection } from '../redesign/page-section'
+
 import { filterRoutines, groupRoutines, ROUTINE_GROUPS, routineStatus, routineTitle } from './routine-model'
 import { AgentTag, StatusChip, useAgentLabel } from './routine-parts'
 import { describeSchedule } from './routine-schedule'
@@ -38,11 +40,11 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
   if (source.loading) {
     return (
       <div aria-hidden className="routines-sections">
-        <div className="routines-surface routines-panel-skeleton">
+        <PageCard className="routines-panel-skeleton">
           {Array.from({ length: 4 }, (_, index) => (
             <Skeleton className="h-4 w-56 max-w-full" key={index} />
           ))}
-        </div>
+        </PageCard>
       </div>
     )
   }
@@ -65,12 +67,8 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
       )}
       {ROUTINE_GROUPS.map(group =>
         groups[group].length ? (
-          <section className="routines-section" key={group}>
-            <div className="routines-section-head">
-              <h2>{copy.groups[group]}</h2>
-              <span className="routines-section-count">{groups[group].length}</span>
-            </div>
-            <div className="routines-surface">
+          <PageSection className="routines-section" key={group} meta={groups[group].length} title={copy.groups[group]}>
+            <PageCard className="routines-surface-card">
               {groups[group].map(job => {
                 const status = routineStatus(job, actions.isLive(job))
                 const schedule = describeSchedule(job.schedule, words, job.next_run_at)
@@ -80,7 +78,7 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                 return (
                   <button
                     aria-current={sameRoutine(job, shown && refOf(shown)) ? 'page' : undefined}
-                    className="routines-row"
+                    className="routines-row portal-row-bleed-hover"
                     key={routineKey(job)}
                     onClick={() => selectRoutine(refOf(job))}
                     type="button"
@@ -90,15 +88,19 @@ export function RoutineGroups({ actions, shown, source }: RoutineGroupsProps) {
                       {schedule && <span className="routines-row-schedule">{schedule}</span>}
                     </span>
                     <span className="routines-row-meta">
-                      {showChip ? <StatusChip status={status} /> : <span className="sr-only">{copy.status[status]}</span>}
+                      {showChip ? (
+                        <StatusChip status={status} />
+                      ) : (
+                        <span className="sr-only">{copy.status[status]}</span>
+                      )}
                       <AgentTag label={agentLabel(job.profile ?? '')} />
                       <Codicon aria-hidden className="routines-row-chevron" name="chevron-right" />
                     </span>
                   </button>
                 )
               })}
-            </div>
-          </section>
+            </PageCard>
+          </PageSection>
         ) : null
       )}
     </div>

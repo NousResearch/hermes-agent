@@ -26,7 +26,12 @@ a context-note prepend into the agent's prompt — both wrong for an explicit
 /new or /reset.
 """
 
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
 from gateway.config import GatewayConfig, Platform
+from gateway.run import GatewayRunner
 from gateway.session import SessionEntry, SessionSource, SessionStore
 
 
@@ -42,63 +47,24 @@ def _make_source(chat_id="123", user_id="u1"):
     )
 
 
-def _is_new_session(entry) -> bool:
-    """Mirror of the predicate in ``_handle_message_with_agent``.
-
-    Kept in-sync with the production check so this test fails loudly if the
-    upstream logic regresses.
-    """
-    return (
-        entry.created_at == entry.updated_at
-        or getattr(entry, "was_auto_reset", False)
-        or getattr(entry, "is_fresh_reset", False)
-    )
+def _open(entry) -> bool:
+    """The turn's own new-session verdict, which gates topic/channel skill injection."""
+    runner = object.__new__(GatewayRunner)
+    runner.hooks = SimpleNamespace(emit=AsyncMock())
+    return asyncio.run(runner._hmwa_open_session(entry, entry.session_key, _make_source()))[1]
 
 
-# ---------------------------------------------------------------------------
-# reset_session stamps is_fresh_reset=True
-# ---------------------------------------------------------------------------
+def test_only_the_first_message_after_reset_opens_a_new_session(tmp_path):
+    """The actual bug: the message after /reset was not treated as a new session, because
+    get_or_create_session bumps updated_at past created_at."""
+    store = _make_store(tmp_path)
+    source = _make_source()
+    entry = store.get_or_create_session(source)
+    assert _open(store.get_or_create_session(source)) is False  # an ongoing session
 
-
-
-# ---------------------------------------------------------------------------
-# Core regression: _is_new_session stays True after updated_at bump
-# ---------------------------------------------------------------------------
-
-class TestIsNewSessionSurvivesUpdatedAtBump:
-    def test_is_new_session_true_after_reset_then_next_message(self, tmp_path):
-        """The actual bug: _is_new_session was False on message after /reset."""
-        store = _make_store(tmp_path)
-        source = _make_source()
-        store.get_or_create_session(source)
-        session_key = store._generate_session_key(source)
-
-        # User sends /reset
-        store.reset_session(session_key)
-
-        # Next inbound message — get_or_create_session bumps updated_at
-        entry = store.get_or_create_session(source)
-
-        # Before the fix: created_at != updated_at, was_auto_reset=False → False
-        # After the fix: is_fresh_reset=True carries the signal through the bump
-        assert _is_new_session(entry) is True
-
-
-# ---------------------------------------------------------------------------
-# Vanilla-session behavior is unchanged
-# ---------------------------------------------------------------------------
-
-class TestVanillaBehaviorUnaffected:
-    def test_ongoing_session_not_flagged_as_new(self, tmp_path):
-        store = _make_store(tmp_path)
-        source = _make_source()
-        store.get_or_create_session(source)
-
-        # Second message on the same session — updated_at bumps,
-        # is_fresh_reset was never set
-        entry = store.get_or_create_session(source)
-        assert entry.is_fresh_reset is False
-        assert _is_new_session(entry) is False
+    store.reset_session(entry.session_key)
+    assert _open(store.get_or_create_session(source)) is True
+    assert _open(store.get_or_create_session(source)) is False  # the flag is consumed
 
 
 # ---------------------------------------------------------------------------

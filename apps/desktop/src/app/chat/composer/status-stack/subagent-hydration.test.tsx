@@ -47,7 +47,7 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
   setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
 
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="parent" />
     </MemoryRouter>
   )
@@ -64,7 +64,7 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
     subagent_id: 'worker'
   })
   view.rerender(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="other" />
     </MemoryRouter>
   )
@@ -85,7 +85,7 @@ it('does not resurrect a child completed while the roster snapshot was in flight
   setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
   upsertSubagent('parent', { subagent_id: 'worker', goal: 'Finishing work' })
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="parent" />
     </MemoryRouter>
   )
@@ -96,4 +96,32 @@ it('does not resurrect a child completed while the roster snapshot was in flight
   )
   expect(screen.queryByText('Finishing work')).toBeNull()
   expect($subagentsBySession.get().parent[0].status).toBe('completed')
+})
+
+it('drops an in-flight timed snapshot of an earlier delegation that straddles a live continued start', async () => {
+  let resolve!: (value: unknown) => void
+  vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(async (_c, _p, method) =>
+    method === 'subagent.list'
+      ? ((await new Promise<unknown>(r => {
+          resolve = r
+        })) as never)
+      : ({} as never)
+  )
+  setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <ComposerStatusStack queue={null} sessionId="parent" />
+    </MemoryRouter>
+  )
+  await waitFor(() => expect(resolve).toBeTypeOf('function'))
+  act(() =>
+    upsertSubagent('parent', { subagent_id: 'sa-1', delegation_id: 'd2', status: 'running' }, true, 'subagent.start')
+  )
+  await act(async () =>
+    resolve({
+      subagents: [{ subagent_id: 'sa-1', delegation_id: 'd1', status: 'running', started_at: 100 }],
+      delegations: []
+    })
+  )
+  expect($subagentsBySession.get().parent).toMatchObject([{ id: 'sa-1', delegationId: 'd2', status: 'running' }])
 })

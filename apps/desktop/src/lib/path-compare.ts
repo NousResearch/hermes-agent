@@ -18,6 +18,10 @@ export const cleanPath = (path: string): string => path.trim().replace(/\\/g, '/
 export const comparisonPath = (path: string): string =>
   /^[A-Za-z]:(?:\/|$)/.test(path) || path.startsWith('//') ? path.toLowerCase() : path
 
+/** True when `a` and `b` name the same folder. */
+export const isSamePath = (a: string, b: string): boolean =>
+  comparisonPath(cleanPath(a)) === comparisonPath(cleanPath(b))
+
 /** True when `child` IS `parent` or lives underneath it. */
 export const isUnderPath = (parent: string, child: string): boolean => {
   const p = comparisonPath(cleanPath(parent))
@@ -25,3 +29,10 @@ export const isUnderPath = (parent: string, child: string): boolean => {
 
   return c === p || c.startsWith(`${p}/`)
 }
+
+/** isUnderPath for an unnormalized `child`: a `.` or `..` segment counts as
+ *  outside, since the prefix test cannot tell where it ends up. A POSIX root
+ *  `parent` holds every absolute POSIX child. */
+export const isContainedPath = (parent: string, child: string): boolean =>
+  !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(child) &&
+  (cleanPath(parent) === '/' ? cleanPath(child).startsWith('/') : isUnderPath(parent, child))

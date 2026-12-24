@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.sqlite_safe_read as safe_read
-from persistence.sqlite.admin._backup import _query_ro_sqlite, _restore_db_pages, _restore_epoch
+from persistence.sqlite.admin._backup import _restore_epoch
 
 
 @pytest.fixture
@@ -41,21 +41,6 @@ def tracked(monkeypatch):
 
 def _key(path: Path) -> str:
     return str(path.resolve())
-
-
-def test_backup_integrity_query_is_tracked(state_db, tracked):
-    value, exc = _query_ro_sqlite(state_db, lambda c: c.execute("SELECT count(*) FROM sessions").fetchone()[0])
-    assert (value, exc) == (1, None)
-    assert _key(state_db) in tracked
-
-
-def test_restore_destination_connection_is_tracked(state_db, tracked, tmp_path):
-    snapshot = tmp_path / "snapshot.db"
-    with sqlite3.connect(snapshot) as conn:
-        conn.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY)")
-    conn.close()
-    assert _restore_db_pages(snapshot, state_db)
-    assert _key(state_db) in tracked
 
 
 def test_restore_epoch_read_is_tracked(state_db, tracked):

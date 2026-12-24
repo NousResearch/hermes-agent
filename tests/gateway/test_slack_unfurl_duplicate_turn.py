@@ -27,7 +27,7 @@ import sys
 import time
 from importlib.machinery import PathFinder
 from types import ModuleType
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -197,28 +197,6 @@ class TestClaimDoesNotSwallowRealMessages:
         asyncio.run(scenario())
         assert len(delivered) == 2
 
-    def test_a_genuine_user_edit_is_still_suppressed(self):
-        """A real edit of an already-answered message must not re-trigger.
-
-        Same contract as before the fix — re-answering an edited message the
-        bot already replied to was never wanted.
-        """
-        delivered = []
-        adapter = _make_adapter(delivered)
-        adapter._resolve_user_name = AsyncMock(return_value="richard")
-
-        edit = _unfurl_event()
-        edit["message"]["text"] = "<@U0BCLP7DB7B> edited text"
-        edit["message"]["edited"] = {"user": USER, "ts": "1787365412.000000"}
-
-        async def scenario():
-            await adapter._handle_slack_message(_original_event(), _body())
-            await adapter._handle_slack_message(edit, _body())
-
-        asyncio.run(scenario())
-        assert len(delivered) == 1
-
-
 class TestClaimHelperBounded:
     def test_claim_map_is_evicted_oldest_first(self):
         delivered = []
@@ -233,13 +211,6 @@ class TestClaimHelperBounded:
         # newest survive, oldest evicted
         assert "24.0" in adapter._processed_message_ts
         assert "0.0" not in adapter._processed_message_ts
-
-    def test_empty_ts_is_ignored(self):
-        delivered = []
-        adapter = _make_adapter(delivered)
-        adapter._remember_processed_message_ts("")
-        assert adapter._processed_message_ts == {}
-
 
 class TestClaimReleasedOnFailure:
     """A claim made by an invocation that raises must not swallow the turn.

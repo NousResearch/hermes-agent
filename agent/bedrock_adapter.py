@@ -10,6 +10,7 @@ import base64
 import importlib
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -190,14 +191,18 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
     return client
 
 
-def _get_bedrock_runtime_client(region: str, model: Optional[str] = None):
+def _get_bedrock_runtime_client(region: str, model: Optional[str] = None, stream_stale: Optional[float] = None):
     """The ``bedrock-runtime`` client for *region* whose read timeout is *model*'s configured
     request timeout (``providers.bedrock.models.<model>.timeout_seconds`` over
     ``providers.bedrock.request_timeout_seconds``). Resolved per call, so a model switch or a
-    fallback to another Bedrock model gets that model's budget, not the one the session started with."""
-    from hermes_cli.timeouts import get_provider_request_timeout
-    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region,
-                          read_timeout=get_provider_request_timeout("bedrock", model))
+    fallback to another Bedrock model gets that model's budget, not the one the session started with.
+    A stream passes its stale deadline as *stream_stale*: a profile's default never ends it sooner."""
+    from hermes_cli.timeouts import get_provider_request_timeout, get_stream_read_timeout
+    read = get_provider_request_timeout("bedrock", model)
+    if read is not None and stream_stale is not None and math.isfinite(stream_stale):
+        # Whole 5-minute steps: a run budget moves the deadline on every call, and each timeout is a cached client.
+        read = get_stream_read_timeout("bedrock", model, read, stale=math.ceil(stream_stale / 300) * 300.0, local=False)
+    return _cached_client(_bedrock_runtime_client_cache, "bedrock-runtime", region, read_timeout=read)
 
 
 def _get_bedrock_control_client(region: str):
@@ -512,8 +517,8 @@ def has_aws_credentials(env: Optional[dict[str, str]] = None, *, instance_metada
 
 def resolve_bedrock_region(env: Optional[dict[str, str]] = None) -> str:
     """AWS_REGION → AWS_DEFAULT_REGION → botocore configured region (~/.aws/config profiles) → us-east-1."""
-    env = env if env is not None else os.environ
-    explicit = env.get("AWS_REGION", "").strip() or env.get("AWS_DEFAULT_REGION", "").strip()
+    env_map = env if env is not None else os.environ
+    explicit = env_map.get("AWS_REGION", "").strip() or env_map.get("AWS_DEFAULT_REGION", "").strip()
     if explicit:
         return explicit
     with suppress(Exception):
@@ -1700,6 +1705,16 @@ def bedrock_static_context_length(model_id: str) -> Optional[int]:
     from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, _longest_key_match
     hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, family.group(1))
     return hit[1] if hit else None
+
+
+def bedrock_table_context_length(model_id: str) -> int:
+    """The static window, else the marked default, with no AWS call (an application-profile ARN stays
+    unresolved) and no warning: for a reader that must not reach AWS (an idle status-bar meter)."""
+    if known := bedrock_static_context_length(model_id):
+        return known
+    from agent.context_default_record import mark_context_defaulted
+    mark_context_defaulted()
+    return BEDROCK_DEFAULT_CONTEXT_LENGTH
 
 
 def get_bedrock_context_length(model_id: str, region: str = "", probe: bool = True) -> int:

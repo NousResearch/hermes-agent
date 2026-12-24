@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
@@ -18,7 +19,6 @@ import {
   clearFirstTimeSplashPlace,
   closeFirstTimeSplash,
   considerFirstTimeSplash,
-  FIRST_TIME_PLACES,
   noteFirstTimeSplashRow,
   reopenFirstTimeSplash
 } from './first-time-splash'
@@ -95,9 +95,7 @@ describe('who gets which splash', () => {
 })
 
 describe('the first-time splash', () => {
-  it('opens at rest: the four rail places, no row lit, and nothing left lit after a close', () => {
-    expect(FIRST_TIME_PLACES).toEqual(['chats', 'agents', 'connections', 'routines'])
-
+  it('opens at rest: no row lit, and nothing left lit after a close', () => {
     settle('fresh')
     expect($firstTimeSplash.get()).toBe('shown')
     expect($firstTimeSplashPlace.get()).toBeNull()

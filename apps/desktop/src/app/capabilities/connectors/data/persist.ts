@@ -157,7 +157,6 @@ interface ReadTarget {
   slug: string | undefined
 }
 
-/* oxlint-disable anti-slop/no-runtime-typeof -- SAFETY: a react-query key is typed `readonly unknown[]`; this function is the one boundary that parses one into a ReadTarget. */
 function targetOf(queryKey: readonly unknown[]): null | ReadTarget {
   const [root, scopeKey, read, slug] = queryKey
 
@@ -172,7 +171,6 @@ function targetOf(queryKey: readonly unknown[]): null | ReadTarget {
   // SAFETY: READS holds exactly the CONNECTOR_LIFETIMES keys, and `read` is one of them by the check above.
   return { read: read as ConnectorRead, scopeKey, slug: typeof slug === 'string' ? slug : undefined }
 }
-/* oxlint-enable anti-slop/no-runtime-typeof */
 
 const WRITE_DELAY_MS = 500
 
@@ -250,7 +248,6 @@ function isSeed(value: PersistedValue): value is ServerSeed {
   // SAFETY: an object here; the two field checks below are what make it a ServerSeed.
   const seed = value as Partial<ServerSeed>
 
-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- SAFETY: `seed` is a value read back from localStorage; this line is where it becomes a ServerSeed.
   return typeof seed.name === 'string' && typeof seed.enabled === 'boolean'
 }
 

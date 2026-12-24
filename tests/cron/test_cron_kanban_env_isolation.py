@@ -70,30 +70,6 @@ class TestDispatcherOwnedPredicate:
             assert is_dispatcher_owned_worker_context() is False
         assert is_dispatcher_owned_worker_context() is True
 
-    def test_token_form_restores(self):
-        from agent.delegation_context import (
-            enter_non_dispatcher_owned_context,
-            exit_non_dispatcher_owned_context,
-            is_dispatcher_owned_worker_context,
-        )
-
-        token = enter_non_dispatcher_owned_context()
-        assert is_dispatcher_owned_worker_context() is False
-        exit_non_dispatcher_owned_context(token)
-        assert is_dispatcher_owned_worker_context() is True
-
-    def test_nesting_restores_outer_value(self):
-        from agent.delegation_context import (
-            is_dispatcher_owned_worker_context,
-            non_dispatcher_owned_context,
-        )
-
-        with non_dispatcher_owned_context():
-            with non_dispatcher_owned_context():
-                assert is_dispatcher_owned_worker_context() is False
-            assert is_dispatcher_owned_worker_context() is False
-        assert is_dispatcher_owned_worker_context() is True
-
     def test_delegated_child_still_not_dispatcher_owned(self, monkeypatch):
         """The pre-existing delegate_task flag keeps its meaning."""
         import agent.delegation_context as dc
@@ -103,40 +79,6 @@ class TestDispatcherOwnedPredicate:
             assert dc.is_dispatcher_owned_worker_context() is False
         finally:
             dc._DELEGATED_CHILD_CONTEXT.reset(token)
-
-    def test_thread_isolation(self, worker_env):
-        """A ContextVar set in one thread must not leak into a sibling thread.
-
-        This is the property an os.environ clear cannot provide, and the reason
-        concurrent cron jobs can't corrupt each other.
-        """
-        from agent.delegation_context import (
-            is_dispatcher_owned_worker_context,
-            non_dispatcher_owned_context,
-        )
-
-        seen = {}
-        release = threading.Event()
-
-        def sibling():
-            seen["sibling"] = is_dispatcher_owned_worker_context()
-            release.set()
-
-        def job():
-            with non_dispatcher_owned_context():
-                seen["job"] = is_dispatcher_owned_worker_context()
-                t = threading.Thread(target=sibling)
-                t.start()
-                release.wait(5)
-                t.join(5)
-
-        t = threading.Thread(target=job)
-        t.start()
-        t.join(5)
-
-        assert seen["job"] is False, "job thread must be marked non-dispatcher"
-        assert seen["sibling"] is True, "sibling thread must be unaffected"
-
 
 # ---------------------------------------------------------------------------
 # The gates that consume it

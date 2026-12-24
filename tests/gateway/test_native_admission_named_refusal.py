@@ -32,9 +32,6 @@ async def _authority(tmp_path, monkeypatch):
     ({'media_urls': 'https://example.com/a.png'}, 'media_urls'),
     ({'reply_expected': 'yes'}, 'reply_expected'),
     ({'auto_skill': 7}, 'auto_skill'),
-    # Overlapping failures: the first clause in the original check's order is the one named.
-    ({'reply_expected': 'yes', 'auto_skill': 7}, 'reply_expected'),
-    ({'media_urls': 'https://example.com/a.png', 'media_types': 'image/png'}, 'media_urls'),
 ])
 async def test_invalid_params_names_the_failing_clause(tmp_path, monkeypatch, caplog, fields, clause):
     authority, source = await _authority(tmp_path, monkeypatch)

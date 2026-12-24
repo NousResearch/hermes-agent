@@ -114,6 +114,20 @@ def test_windows_timezone_prefix_is_not_double_stamped_on_rerender():
     assert rendered_dot.count("[") == 1
 
 
+@pytest.mark.parametrize("notice", [
+    {"content": "[IMPORTANT: Background process proc_9 exited with code 1] build failed"},
+    {"content": "delegated build failed", "display_metadata": notice_presentation()},
+])
+def test_fallback_keeps_results_as_internal_context_not_requests(notice):
+    compressor = ContextCompressor(model="m")
+    rows = [{"role": "user", "content": "run tests"}, {"role": "user", **notice}]
+    anchors = compressor._fallback_anchors(rows)
+    assert anchors["user_asks"] == ["run tests"]
+    result = "INTERNAL CONTEXT: " + notice["content"]
+    assert anchors["last_dropped_turns"] == ["USER: run tests", result]
+    assert result in compressor._build_static_fallback_summary(rows)
+
+
 def test_hidden_desktop_goal_control_is_preserved_as_real_user():
     """Case hidden-desktop-goal: display_kind='hidden' without notice provenance stays a real user turn."""
     row = {

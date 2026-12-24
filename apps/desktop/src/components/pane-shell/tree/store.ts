@@ -6,11 +6,8 @@
 
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
-import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
-import { $widthClass, BELOW_WIDE_QUERY, type WidthClass } from '@/app/redesign/breakpoints'
 import { setPluginEnabled } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
-import { matchesQuery } from '@/hooks/use-media-query'
 import { translateNow } from '@/i18n'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { Codecs } from '@/lib/persisted'
@@ -18,7 +15,7 @@ import { writeKey } from '@/lib/storage'
 import { type InterfaceMode, modeLayout } from '@/store/interface-mode'
 import { notify } from '@/store/notifications'
 import { clearAllPaneSizeOverrides } from '@/store/panes'
-import { $portalShell, $shellChoice, rendersPortalShell } from '@/store/shell-variant'
+import { $portalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
@@ -51,15 +48,24 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
-import { $panesWithCloser, paneCloser, paneOpener, registerPaneCloser, registerPaneOpener } from './pane-handlers'
+import {
+  $panesWithCloser,
+  paneCloser,
+  paneOpener,
+  registerPaneCloser,
+  registerPaneIntent,
+  registerPaneOpener
+} from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
+import { isNarrowViewport } from './store-narrow-viewport'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
 import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
 import { followTabOpeners } from './tab-opener'
 
-export { $panesWithCloser, registerPaneCloser, registerPaneOpener }
+export { $panesWithCloser, registerPaneCloser, registerPaneIntent, registerPaneOpener }
+export { $narrowViewport, isNarrowViewport, narrowViewportFor } from './store-narrow-viewport'
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
@@ -1240,33 +1246,6 @@ export function revealTreePane(paneId: string) {
     }
   }
 }
-
-/**
- * Narrow viewport: panes whose contribution declares `collapsible: true` leave the grid and become
- * edge overlays (see NarrowOverlays in renderer.tsx). Classic collapses them below its sidebar dock
- * point; the redesign keeps them docked only on a wide window (app/redesign/breakpoints.ts), so a
- * medium window gets a full-width stage with the sidebar as a sheet. This is the pane tree's layout
- * posture, not the plugin contract: `host.state.viewport.narrow` (sdk/viewport.ts) stays the dock
- * point in both shells.
- */
-export function narrowViewportFor(portal: boolean, width: WidthClass): boolean {
-  return portal ? width !== 'wide' : width === 'compact'
-}
-
-/** Read at call time (event handlers, toggles), so it agrees with the media queries right now. */
-export function isNarrowViewport(): boolean {
-  return $portalShell.get() ? matchesQuery(BELOW_WIDE_QUERY) : matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)
-}
-
-// Read from the stored choice (`$portalShell` derives from it), so loading this module needs only
-// plain atoms.
-const narrowNow = () => narrowViewportFor(rendersPortalShell($shellChoice.get()), $widthClass.get())
-
-export const $narrowViewport = atom(narrowNow())
-
-const syncNarrowViewport = () => $narrowViewport.set(narrowNow())
-$shellChoice.listen(syncNarrowViewport)
-$widthClass.listen(syncNarrowViewport)
 
 /** The titlebar flip toggle (⌘\): mirror the whole layout left↔right. */
 export function mirrorLayoutTree() {

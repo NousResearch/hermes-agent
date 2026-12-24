@@ -260,6 +260,20 @@ def _stamp_typed_ask_once(agent: Any, turn_user_msg: dict) -> None:
         stamp_typed_ask(turn_user_msg, _memory_query_text(_strip_stale_todo_snapshot(view.get("content"))))
 
 
+def consume_native_memory_freshness_context(agent: Any) -> str:
+    """Read changed native memory for this turn without rebuilding the system prompt."""
+    store = getattr(agent, "_memory_store", None)
+    consume = getattr(store, "consume_freshness_context", None)
+    if not callable(consume):
+        return ""
+    try:
+        note = consume()
+        return note if isinstance(note, str) else ""
+    except Exception as exc:
+        logger.warning("Native memory freshness check failed: %s", exc)
+        return ""
+
+
 def append_notes_to_multimodal_content(content: Any, notes: Optional[str]) -> bool:
     """Append must-deliver notes as a durable text part on a multimodal (list) user
     message (the sidecar path returns ``None`` for non-string content)."""
@@ -1171,12 +1185,13 @@ def _merge_gateway_notes(
     turn_start_session_id: str = ""
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
-    ephemeral system prompt stays byte-stable: the spoken-turn note, the gateway's staged notes, plugin go-live notices no
+    ephemeral system prompt stays byte-stable: the spoken-turn note, changed native memory, the gateway's staged notes, plugin go-live notices no
     tool result carried, then the surface-switch correction. Multimodal (list) content can't take the
     string sidecar — append a durable text part instead."""
     forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
     _turn_notes = "\n\n".join(
-        part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
+        part for part in (spoken_note, consume_native_memory_freshness_context(agent),
+                          consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent), consume_skills_index_note(agent),
                           consume_cron_session_notes(agent, turn_start_session_id)) if part
     )

@@ -57,6 +57,12 @@ function meaningfulNextSibling(node: ChildNode | null): ChildNode | null {
  *  read here was hundreds of milliseconds. Call only when a removal would
  *  delete the caret's own container — never for a placeholder break. */
 function composerCollapsedSelectionContainer(editor: HTMLElement): Node | null {
+  // Selection.isCollapsed can force Chromium to lay out the whole document.
+  // A background composer cannot own the caret that cleanup must preserve.
+  if (editor.ownerDocument.activeElement !== editor) {
+    return null
+  }
+
   const selection = window.getSelection()
 
   if (!selection?.isCollapsed || selection.rangeCount === 0) {

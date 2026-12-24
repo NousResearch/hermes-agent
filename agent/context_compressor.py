@@ -3139,10 +3139,14 @@ class ContextCompressor(
                     _collect_paths_from_jsonish(parsed, relevant_files)
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
-            content = _turns.extract_human_user_text(msg) if role == "user" else msg.get("content")
-            text = _compact_fallback_turn(_voice_transcripts.user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
+            source = _turns.user_row_provenance(msg) if role == "user" else None
+            synthetic_user = source is not None and source.is_synthetic
+            content = msg.get("content")
+            if source is not None and not synthetic_user:
+                content = _voice_transcripts.user_row_content(msg, _typed_user_text(source.human_text))
+            # Keep results as internal evidence, but do not recursively embed old summaries.
+            text = "" if source and source.is_summary else _compact_fallback_turn(content)
             _collect_path_mentions(text, relevant_files)
-            synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []
             turn_text = text
             if tool_names:

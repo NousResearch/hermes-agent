@@ -570,6 +570,15 @@ def _neutralize_git_safe_directory_read(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _neutralize_choom_check(monkeypatch):
+    """Skip the one ``choom`` spawn that ``unscoped_oom_prefix()`` makes to see if it works: many
+    tests fake ``subprocess.run``/``Popen``. A test of the prefix itself sets the value to None."""
+    from gateway import systemd_scope
+
+    monkeypatch.setattr(systemd_scope, "_unscoped_oom_prefix", [], raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _close_leaked_session_dbs():
     """Close every store holder a test constructed but forgot to close.
 

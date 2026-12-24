@@ -12,6 +12,7 @@ import sys
 import time
 from pathlib import Path
 
+from gateway.systemd_scope import drop_inherited_oom_preference
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
@@ -58,6 +59,7 @@ def _cmd_tail(args: argparse.Namespace) -> int:
 
 
 def _cmd_dispatch(args: argparse.Namespace) -> int:
+    drop_inherited_oom_preference()  # its workers outlive the agent's command that runs it
     # Same kanban.* caps as the gateway ticker; CLI --max beats kanban.max_spawn.
     caps = kbd.resolve_dispatch_caps(getattr(args, "max", None))
     with kbc.connect_closing() as conn:
@@ -153,6 +155,7 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
     dispatchers against the same kanban.db."""
     if not getattr(args, "force", False):
         return _err(_DAEMON_DEPRECATED, 2)
+    drop_inherited_oom_preference()
 
     # Init before printing "started" so the DB path is right and init errors
     # surface immediately.

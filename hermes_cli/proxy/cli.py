@@ -133,6 +133,9 @@ def cmd_proxy_start(args: Any) -> int:
             f"Press Ctrl+C to stop."
         )
 
+    from gateway.systemd_scope import drop_inherited_oom_preference
+
+    drop_inherited_oom_preference()  # `hermes proxy start` in a script that an agent's command runs
     try:
         asyncio.run(run_server(adapter, host=host, port=port, proxy_token=proxy_token, on_listening=publish))
     except KeyboardInterrupt:

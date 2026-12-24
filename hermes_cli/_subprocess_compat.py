@@ -241,9 +241,10 @@ _AGENT_JOB_NICE = 10
 def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
     """argv prefix running an agent's own command (terminal, execute_code, cron script) at a lower
     CPU priority than the Hermes process that started it, so a busy build cannot keep that process
-    from answering chats. It is a share, not a cap: an idle core is still used in full.
+    from answering chats. It is a share, not a cap: an idle core is still used in full. On Linux the
+    command is also the first to be killed when memory runs out (``unscoped_oom_prefix``).
 
-    ``nice`` execs in place (same pid, exit code, stdio) and the whole process tree inherits it.
+    ``nice`` and ``choom`` exec in place (same pid, exit code, stdio) and the whole process tree inherits it.
     Not ``preexec_fn``, unsafe in a threaded process. Not ``SCHED_IDLE``: a job holding the
     state.db write lock would then be descheduled for long. Hermes's own processes are never
     lowered, nor is a shell ``command`` that starts a Hermes server: it serves every chat, and an
@@ -261,8 +262,10 @@ def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
 
         if starts_hermes_server(command):
             return []
+    from gateway.systemd_scope import unscoped_oom_prefix  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
     nice = locate_command("nice", known_dirs=("/usr/bin", "/bin")).command
-    return [*nice, "-n", str(_AGENT_JOB_NICE)] if nice else []
+    return [*unscoped_oom_prefix(), *([*nice, "-n", str(_AGENT_JOB_NICE)] if nice else [])]
 
 
 

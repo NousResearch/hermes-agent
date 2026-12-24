@@ -19,6 +19,51 @@ from approval import gate as approval_gate
 # Pattern detection
 # -------------------------------------------------------------------------
 
+@pytest.mark.parametrize("label", ["shutdown unmounted", "reboot hint"])
+def test_python_literal_diagnostic_is_not_power_control(label):
+    command = f"python3 -IBu - <<'PY'\nprint('{label}')\nPY"
+    assert detect_hardline_command(command) == (False, None)
+    assert detect_dangerous_command(command)[:2] == (True, "script execution via heredoc")
+
+
+@pytest.mark.parametrize("body", [
+    "print('reboot hint')\nrun_task()",
+    "print('shutdown unmounted', file=stream)",
+    "print('reboot hint' + suffix)",
+    "print('shutdown unmounted') # unknown",
+])
+def test_python_diagnostic_ambiguous_body_stays_blocked(body):
+    assert detect_hardline_command(f"python3 -IBu - <<'PY'\n{body}\nPY")[0]
+
+
+def test_python_diagnostic_must_be_the_entire_command():
+    command = "python3 -IBu - <<'PY'\nprint('reboot hint')\nPY"
+    for other in (command + "\nreboot", "reboot\n" + command, command.replace("'PY'", "PY")):
+        assert detect_hardline_command(other)[0]
+
+
+@pytest.mark.parametrize("setup", [
+    "print('start')",
+    "tables = ['sample']\nrows = {'sample': 12}\nassert all(rows[t] > 0 for t in tables)",
+    "packages = [('sample', '1', '2')]\npending = [name for name, old, new in packages if old != new]\nprint(len(pending))",
+])
+@pytest.mark.parametrize("label", ["shutdown unmounted", "reboot hint"])
+def test_multiline_literal_diagnostics(setup, label):
+    command = f"python3 -IBu - <<'PY'\n{setup}\nprint('{label}')\nPY"
+    assert detect_hardline_command(command) == (False, None)
+    assert detect_dangerous_command(command)[:2] == (True, "script execution via heredoc")
+
+
+@pytest.mark.parametrize("extra", [
+    "print = other", "import os", "run_task()", "value.method()", "print(name)",
+    "if True:", "print(f'{value}')", "PY\nreboot", "assert False # comment",
+    "data = 'reboot hint'", "x = 1; run_task()", "x = 1\n" * 1000,
+])
+def test_uncertain_diagnostics_keep_power_finding(extra):
+    command = f"python3 -IBu - <<'PY'\n{extra}\nprint('reboot hint')\nPY"
+    assert detect_hardline_command(command)[0]
+
+
 # Commands that MUST be hardline-blocked.
 _HARDLINE_BLOCK = [
     # rm -rf targeting root / system dirs / home

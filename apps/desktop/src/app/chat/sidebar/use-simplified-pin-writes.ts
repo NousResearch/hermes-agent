@@ -256,20 +256,41 @@ export function useSimplifiedPinWrites(
       return
     }
 
+    const liveInstallIdOf = (connectionId: string) => installIdOfRef.current?.(connectionId)
+    const latestRowKey = (target: SessionInfo) =>
+      sessionOwnerKey(target, sessionPinId(target), 'local', installIdOfRef.current)
+    const latestIntentKey = (intent: { id: string; profile: string; connectionId: string | null }) =>
+      sessionOwnerKey(
+        { connection_id: intent.connectionId ?? undefined, id: intent.id, profile: intent.profile },
+        intent.id,
+        'local',
+        installIdOfRef.current
+      )
+    const matchingKeys = <T extends { row: SessionInfo }>(map: ReadonlyMap<string, T>, currentKey: string): string[] => {
+      const matches: string[] = []
+
+      for (const [storedKey, entry] of map) {
+        if (storedKey === key || storedKey === currentKey || latestRowKey(entry.row) === currentKey) {
+          matches.push(storedKey)
+        }
+      }
+
+      return matches
+    }
+    const capturedRow = row
     const stopIntent = $sessionPinWriteIntent.listen(intent => {
-      if (intent && intentKey(intent) === key) {
+      if (intent && (latestIntentKey(intent) === latestRowKey(capturedRow) || intentKey(intent) === key)) {
         superseded.current.add(key)
       }
     })
     // A pin or unpin of this chat made elsewhere in the app while the write is out is newer intent too. It
     // may publish no write intent (an unloaded row waits as pending), or name the owner differently.
-    const edits = capturePinEdits(row, installIdOfRef.current)
+    const edits = capturePinEdits(row, liveInstallIdOf)
 
     const record = captureIaRecorder()
     const previous = previousKeys
       .map(staleKey => writes.get(staleKey))
       .find((write): write is PinWrite => write !== undefined)
-    const capturedRow = row
     const removal = captureSessionTombstoneGenerations()
     superseded.current.delete(key)
     inflight.current.set(key, capturedRow)
@@ -291,13 +312,14 @@ export function useSimplifiedPinWrites(
           return current
         }
 
+        const currentKey = latestRowKey(capturedRow)
         const next = new Map(current)
-        for (const staleKey of heldKeys(next, key)) {
+        for (const staleKey of matchingKeys(next, currentKey)) {
           next.delete(staleKey)
         }
 
         if (previous && (previous.expiresAt === null || previous.expiresAt > Date.now())) {
-          next.set(key, previous)
+          next.set(currentKey, previous)
         }
 
         return next
@@ -307,7 +329,8 @@ export function useSimplifiedPinWrites(
       stopIntent()
 
       if (edits.superseded()) {
-        supersede(key)
+        superseded.current.add(key)
+        supersede(latestRowKey(capturedRow))
       }
 
       inflight.current.delete(key)
@@ -315,16 +338,17 @@ export function useSimplifiedPinWrites(
 
     // Hold through late list pages, then let server state win (same 10s window as classic pins).
     if (!superseded.current.has(key)) {
+      const currentKey = latestRowKey(capturedRow)
       const retained = new Map($simplifiedPinnedRows.get())
 
       // A copy kept under the pre-roster identity must not outlive this settle: it would resurrect
       // the old value once the 10 s guard lapses.
-      for (const staleKey of heldKeys(retained, key)) {
+      for (const staleKey of matchingKeys(retained, currentKey)) {
         retained.delete(staleKey)
       }
 
       if (value) {
-        retained.set(key, { row: { ...capturedRow, pinned: true }, removal })
+        retained.set(currentKey, { row: { ...capturedRow, pinned: true }, removal })
       }
 
       // The local pin set follows, or a stale id there re-pins an older chat when it next loads.
@@ -333,13 +357,12 @@ export function useSimplifiedPinWrites(
       $simplifiedPinnedRows.set(retained)
       setWrites(current => {
         const next = new Map(current)
-        for (const staleKey of heldKeys(next, key)) {
+        for (const staleKey of matchingKeys(next, currentKey)) {
           next.delete(staleKey)
         }
-        return next.set(key, { row: capturedRow, removal, value, expiresAt: Date.now() + 10_000 })
+        return next.set(currentKey, { row: capturedRow, removal, value, expiresAt: Date.now() + 10_000 })
       })
     }
-
     await refresh()
   }
 

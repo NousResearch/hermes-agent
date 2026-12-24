@@ -229,6 +229,7 @@ export function capturePinEdits(
   installIdOf?: (connectionId: string) => string | undefined
 ): CapturedPinEdits {
   const generation = scopeGeneration
+  const baseOwned = ownedByPinScope(row)
   const owned = ownedByPinScopeForInstall(row, installIdOf)
   const scope = activeGatewayScopeSuffix()
   const owner = effectiveSidebarOwner(row)
@@ -238,14 +239,13 @@ export function capturePinEdits(
   const intents = readPinIntents(scope)
 
   function superseded(): boolean {
-    if (generation !== scopeGeneration || owned !== ownedByPinScopeForInstall(row, installIdOf)) {
+    if (generation !== scopeGeneration || baseOwned !== ownedByPinScope(row)) {
       return true
     }
 
-    if (!owned) {
+    if (!ownedByPinScopeForInstall(row, installIdOf)) {
       return false
     }
-
     const current = readPinIntents()
 
     return ids.some((id, i) => {
@@ -1106,8 +1106,8 @@ export function settleRemotePinWrite(
   const pinId = sessionPinId(row)
   const profile = normalizeProfileKey(row.profile)
   const intents = captured?.intents ?? readPinIntents()
-  const matches =
-    captured?.matches ?? ((edit: PinIntent) => matchesPinOwner(edit, effectiveSidebarOwner(row), installIdOf))
+  const matches = (edit: PinIntent) =>
+    matchesPinOwner(edit, effectiveSidebarOwner(row), installIdOf) || Boolean(captured?.matches(edit))
   // Pins omit the profile: an id that resolves to a same-id chat in another
   // profile is that chat's pin, not this one's.
   const ownedHere = (id: string) => {

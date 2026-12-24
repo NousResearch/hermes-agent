@@ -50,7 +50,6 @@ from hermes_cli.auth_device_flow import (
     _print_login_success, _print_loopback_ssh_hint, _prompt_yes_no, _request_device_code,
     _resolve_verify, _ssh_user_at_host)
 default_httpx_verify = _default_verify
-from hermes_cli.secret_snapshot import bypass_scoped_auth, invalidate_scoped_auth, scoped_auth_reader
 from hermes_cli.auth_oauth_grants import (
     SINGLE_USE_REFRESH_POOL_PROVIDERS, _oauth_heal_clean_marks, _oauth_heal_notices,
     consume_oauth_heal_notices, heal_forked_single_use_oauth_grants,
@@ -62,7 +61,8 @@ from hermes_cli.auth_nous import (
     _login_nous, _merge_shared_nous_oauth_state, _migrate_stale_nous_portal_url,
     _nous_device_code_login, _nous_inference_env_override, _nous_invoke_jwt_is_usable,
     _nous_http_client, _nous_invoke_jwt_status, _nous_portal_base_url, _nous_portal_env_override,
-    _nous_shared_store_lock, _nous_shared_store_path, _pool_first_oauth_status, _quarantine_nous_oauth_state,
+    _nous_shared_store_lock,
+    _nous_shared_store_path, _pool_first_oauth_status, _quarantine_nous_oauth_state,
     _quarantine_nous_pool_entries, _read_shared_nous_state, _refresh_access_token,
     _refresh_nous_or_quarantine, _select_nous_invoke_jwt, _sync_nous_pool_from_auth_store,
     _token_fingerprint, _try_import_shared_nous_state, _validate_nous_inference_url_from_network,
@@ -505,9 +505,9 @@ def _global_auth_file_path() -> Optional[Path]:
     return None if same_dir(get_hermes_home(), global_root) else global_root / "auth.json"
 
 
-@scoped_auth_reader(lambda: ("global", str(get_hermes_home())))
 def _load_global_auth_store() -> dict[str, Any]:
-    """Load the global-root auth store (read-only fallback, mtime-memoised); ``{}`` when absent or unreadable."""
+    """Load the global-root auth store (read-only fallback, mtime-memoised); ``{}`` when absent or
+    unreadable — a malformed global store must never break profile reads."""
     global _global_auth_store_cache
     global_path = _global_auth_file_path()
     if global_path is None or not global_path.exists():
@@ -706,7 +706,7 @@ def _auth_store_lock(
     lock_path = store_lock_path(auth_path)
     with _file_lock(
         lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
-        f"Timed out waiting for auth store lock ({lock_path})"), bypass_scoped_auth():
+        f"Timed out waiting for auth store lock ({lock_path})"):
         yield
 
 
@@ -714,7 +714,6 @@ def _empty_auth_store() -> dict[str, Any]:
     return {"version": AUTH_STORE_VERSION, "providers": {}}
 
 
-@scoped_auth_reader(lambda auth_file=None: ("file", str(auth_file or _auth_file_path())))
 def _load_auth_store(auth_file: Optional[Path] = None) -> dict[str, Any]:
     auth_file = auth_file or _auth_file_path()
     if not auth_file.exists():
@@ -772,14 +771,15 @@ def _save_private_json(target: Path, data: Any, *, fsync_dir: bool = False, **du
 
 
 def _save_auth_store(auth_store: dict[str, Any], target_path: Optional[Path] = None) -> Path:
-    """Atomically persist *auth_store* (0o600, parent 0o700) to the active store or explicit *target_path*."""
+    """Atomically persist *auth_store* (0o600, parent tightened to 0o700) to the active store, or to
+    an explicit *target_path* (e.g. the global-root write-through for rotating xAI OAuth grants)."""
     auth_file = target_path if target_path is not None else _auth_file_path()
     auth_store["version"] = AUTH_STORE_VERSION
     auth_store["updated_at"] = datetime.now(UTC).isoformat()
     _save_private_json(auth_file, auth_store, fsync_dir=True)
-    invalidate_scoped_auth()
     if target_path is not None:
-        # Clear mtime memo on global-root write-through so coarse-mtime read-after-write sees the save.
+        # A write-through to the global root must not be masked by the mtime memo: on coarse-mtime
+        # filesystems a read-after-write in the same tick would keep serving the pre-write store.
         global _global_auth_store_cache
         _global_auth_store_cache = None
     return auth_file

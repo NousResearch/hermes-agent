@@ -20,123 +20,13 @@ process loaded from them is already in the launch env a caller passes.
 """
 from __future__ import annotations
 
-import contextlib
-import contextvars
-import copy
 import enum
-import functools
-import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Callable, Collection, Mapping, Optional
+from typing import Callable, Collection, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
-
-_CREDENTIAL_READ_SCOPE: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
-    "_CREDENTIAL_READ_SCOPE", default=None,
-)
-
-
-def _active_scope() -> Optional[dict[str, Any]]:
-    """Return the active credential read scope only on its owning thread while still open."""
-    scope = _CREDENTIAL_READ_SCOPE.get()
-    if scope is None or not scope["active"] or scope["owner"] != threading.get_ident():
-        return None
-    return scope
-
-
-@contextlib.contextmanager
-def credential_read_scope():
-    """Memoize unlocked auth-store and profile secret-snapshot reads for one call; keep nothing afterward.
-
-    Re-entrant on the owning thread so nested callers share the same snapshot. Workers started via
-    ``copy_context()`` on another thread never read or mutate this scope, locked auth-store reads
-    bypass it via :func:`bypass_scoped_auth`, and ``finally`` marks it inactive and clears every
-    container before resetting the ContextVar.
-    """
-    if _active_scope() is not None:
-        yield
-        return
-    scope: dict[str, Any] = {
-        "owner": threading.get_ident(),
-        "active": True,
-        "auth_bypass": 0,
-        "auth": {},
-        "snapshots": {},
-        "env_loaded": set(),
-    }
-    token = _CREDENTIAL_READ_SCOPE.set(scope)
-    try:
-        yield
-    finally:
-        scope["active"] = False
-        scope["owner"] = None
-        scope["auth"].clear()
-        scope["snapshots"].clear()
-        scope["env_loaded"].clear()
-        _CREDENTIAL_READ_SCOPE.reset(token)
-
-
-@contextlib.contextmanager
-def bypass_scoped_auth():
-    """Drop memoized auth-store reads and bypass the memo while an auth-store lock is held."""
-    scope = _active_scope()
-    if scope is None:
-        yield
-        return
-    scope["auth"].clear()
-    scope["auth_bypass"] += 1
-    try:
-        yield
-    finally:
-        scope["auth_bypass"] -= 1
-
-
-def scoped_auth_get(key: Any, loader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """Return a defensive copy of a scoped auth-store read, or call *loader* directly outside/under lock."""
-    scope = _active_scope()
-    if scope is None or scope["auth_bypass"]:
-        return loader()
-    auth_memo = scope["auth"]
-    cached = auth_memo.get(key)
-    if cached is not None:
-        return copy.deepcopy(cached)
-    value = loader()
-    auth_memo[key] = copy.deepcopy(value)
-    return value
-
-
-def scoped_auth_reader(key_fn: Callable[..., Any]):
-    """Decorator memoizing an unlocked auth-store reader inside ``credential_read_scope()``."""
-    def _decorate(fn: Callable[..., dict[str, Any]]):
-        @functools.wraps(fn)
-        def _wrapped(*args: Any, **kwargs: Any) -> dict[str, Any]:
-            scope = _active_scope()
-            if scope is None or scope["auth_bypass"]:
-                return fn(*args, **kwargs)
-            return scoped_auth_get(key_fn(*args, **kwargs), lambda: fn(*args, **kwargs))
-        return _wrapped
-    return _decorate
-
-
-def invalidate_scoped_auth() -> None:
-    """Drop memoized auth-store reads in the current call after a write."""
-    scope = _active_scope()
-    if scope is not None:
-        scope["auth"].clear()
-
-
-def should_load_scoped_env(env_path: str) -> bool:
-    """True outside a scope, or the first time *env_path* is noted inside the current scope."""
-    scope = _active_scope()
-    if scope is None:
-        return True
-    loaded = scope["env_loaded"]
-    if env_path in loaded:
-        return False
-    loaded.add(env_path)
-    return True
 
 
 class Layer(str, enum.Enum):
@@ -236,23 +126,12 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     home = Path(current_secret_scope_home() or get_hermes_home())
     if worker_config_snapshot() is not None:
         return ProfileSecretSnapshot(home, {}, {})
-    mux_unbound = is_multiplex_active() and current_secret_scope() is None
-    owned = False if mux_unbound else _owns(home, None)
-    scope = _active_scope()
-    snap_key = (str(home), mux_unbound, owned) if scope is not None else None
-    if scope is not None:
-        cached = scope["snapshots"].get(snap_key)
-        if cached is not None:
-            return cached
-    if mux_unbound:
+    if is_multiplex_active() and current_secret_scope() is None:
         own = profile_env.load_env_file(home / ".env")
-        snap = ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
-    else:
-        layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
-        snap = _walk(home, layers, process_home=owned, template_env=None)
-    if scope is not None:
-        scope["snapshots"][snap_key] = snap
-    return snap
+        return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
+    owned = _owns(home, None)
+    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+    return _walk(home, layers, process_home=owned, template_env=None)
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],

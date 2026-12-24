@@ -102,6 +102,9 @@ class DispatchResult:
     """Task ids whose workers exceeded ``max_runtime_seconds``."""
     stale: list[str] = field(default_factory=list)
     """Task ids reclaimed for no heartbeat within ``dispatch_stale_timeout_seconds``."""
+    dod_gate_reclaimed: list[str] = field(default_factory=list)
+    """Task ids requeued promptly because the DoD gate blocked completion and the
+    worker exited (t_f36a9daf) — reclaimed on the same tick, not after the stale timeout."""
     respawn_guarded: list[tuple[str, str]] = field(default_factory=list)
     """``(task_id, reason)`` skipped by the respawn guard: ``"blocker_auth"``
     (quota/auth error — also auto-blocked), ``"recent_success"`` (completed run
@@ -887,6 +890,69 @@ def reconcile_orphaned_running(conn: sqlite3.Connection) -> list[str]:
             "(claim_lock=%r, worker_pid=%r)", tid, row["claim_lock"], pid,
         )
     return reconciled
+
+
+def reclaim_dod_gate_returned(conn: sqlite3.Connection) -> list[str]:
+    """Requeue ``running`` cards whose DoD gate blocked completion and whose
+    worker is gone — within one dispatcher tick, not after the 4h stale timeout
+    (t_f36a9daf: ≈384h of card idle time from this wait).
+
+    A card is eligible when: status='running', the host-local worker PID is
+    dead/absent, and a ``dod_gate_comment`` or ``dod_gate_returned`` event
+    exists after the run started. The card goes back to ``ready`` (or ``todo``
+    when open parents gate it), the run closes ``outcome='reclaimed'``.
+    """
+    now = int(time.time())
+    reclaimed: list[str] = []
+    rows = conn.execute(
+        "SELECT t.id, t.worker_pid, t.worker_started_at, t.claim_lock, "
+        "       COALESCE(r.started_at, t.started_at) AS active_started_at "
+        "FROM tasks t "
+        "LEFT JOIN task_runs r ON r.id = t.current_run_id "
+        "WHERE t.status = 'running'"
+    ).fetchall()
+    from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked
+    for row in rows:
+        tid = row["id"]
+        if owner_reclaim_blocked(conn, tid):
+            continue
+        started = _kb._to_epoch(row["active_started_at"]) or 0
+        # DoD-gate evidence after the run started?
+        ev = conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id = ? AND created_at >= ? "
+            "AND kind IN ('dod_gate_comment', 'dod_gate_returned') LIMIT 1",
+            (tid, started),
+        ).fetchone()
+        if ev is None:
+            continue
+        pid = row["worker_pid"]
+        if pid and _worker_alive(pid, _kb._row_get(row, "worker_started_at")):
+            continue  # worker still alive — in-run retry still possible
+        with _kb.write_txn(conn):
+            if owner_reclaim_blocked(conn, tid):
+                continue
+            retry_status = _kb._retry_status_for_run(conn, tid)
+            cur = conn.execute(
+                "UPDATE tasks SET status = ?, claim_lock = NULL, "
+                "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
+                "last_heartbeat_at = NULL "
+                "WHERE id = ? AND status = 'running' AND claim_lock IS ?",
+                (retry_status, tid, row["claim_lock"]),
+            )
+            if cur.rowcount != 1:
+                continue
+            run_id = _kb._end_run(
+                conn, tid,
+                outcome="reclaimed", status="reclaimed",
+                error="dod-gate blocked completion and worker exited — requeued promptly",
+                metadata={"reason": "dod_gate_returned", "now": now},
+            )
+            _kb._append_event(conn, tid, "dod_gate_returned", {
+                "to": retry_status, "reason": "dod_gate_incomplete",
+                "by": "dispatcher reclaim_dod_gate_returned",
+            }, run_id=run_id)
+            reclaimed.append(tid)
+    return reclaimed
 
 
 def _error_fingerprint(error_text: str) -> str:
@@ -1916,15 +1982,28 @@ def _dispatch_lane_task(
     if guard_reason is not None:
         result.respawn_guarded.append((task_id, guard_reason))
         # Event so ``hermes kanban tail`` shows why the task looks stuck.
-        # Honour kanban.default_assignee: when the dispatcher hits an unassigned ready task and an
-        # operator-configured fallback exists, persist the assignment and proceed. This removes the
-        # dashboard footgun where a task created without an assignee parks in 'ready' forever even though
-        # the operator's intent ("default") was perfectly clear (#27145). Mutating the row (not just the
-        # in-memory view) keeps diagnostics and the board state consistent: the task is now legitimately
-        # owned by ``kanban.default_assignee``, not "unassigned but secretly routed".
+        # Dedupe (t_f36a9daf): append only when the guard reason CHANGED or the
+        # last respawn_guarded write is older than the dedupe window — not on
+        # every dispatcher tick (5,168 events in 7d on 30 cards before this).
         if not dry_run:
             with _kb.write_txn(conn):
-                _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
+                last = conn.execute(
+                    "SELECT payload, created_at FROM task_events "
+                    "WHERE task_id = ? AND kind = 'respawn_guarded' "
+                    "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
+                skip = False
+                if last is not None:
+                    last_ts = _kb._to_epoch(last["created_at"]) or 0
+                    try:
+                        last_reason = (_kb._json_or(last["payload"], {}) or {}).get("reason")
+                    except Exception:
+                        last_reason = None
+                    from hermes_cli import kanban_db_respawn_guard as _rg
+                    if (last_reason == guard_reason
+                            and (int(time.time()) - last_ts) < _rg._RESPAWN_GUARD_EVENT_DEDUPE_SECONDS):
+                        skip = True
+                if not skip:
+                    _kb._append_event(conn, task_id, "respawn_guarded", {"reason": guard_reason})
         return False
 
     def _count_spawn(name: str) -> None:
@@ -2009,6 +2088,9 @@ def _run_reclaim_phase(
         result.reconciled_orphans = reconcile_orphaned_running(conn)
     result.stale = detect_stale_running(conn, stale_timeout_seconds=stale_timeout_seconds)
     result.crashed = detect_crashed_workers(conn, board=board)
+    # DoD-gate blocks requeue promptly (t_f36a9daf): a card the gate bounced and
+    # whose worker exited goes back to ready on THIS tick, not after 4h stale.
+    result.dod_gate_reclaimed = reclaim_dod_gate_returned(conn)
     # Side-channel attributes (see detect_crashed_workers); rate-limited tasks
     # went back to ``ready`` and the respawn guard defers them until quota clears.
     result.auto_blocked.extend(getattr(detect_crashed_workers, "_last_auto_blocked", []))

@@ -390,6 +390,9 @@ def _build_child_agent(
         child._delegate_parent_ref = weakref.ref(parent_agent)
     except TypeError:
         child._delegate_parent_ref = None  # non-weakref-able test doubles
+    # The parent session this child's spend belongs to: a reused parent agent that resets (/new) before a late
+    # settlement must not take the old child's cost (``settle_child_cost``).
+    child._delegate_parent_epoch = session_reset_epoch(parent_agent)  # ty: ignore[missing-attribute] -- delegation marker read via getattr (results.settle_child_cost)
     # A late background reply folds its cache miss into the chat it was spawned for, not a later session.
     bind_child_root(child, parent_agent)
     # Sidebar marker: subagent sessions stay out of session pickers even when a

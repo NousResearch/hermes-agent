@@ -77,6 +77,22 @@ def test_size_prune_does_not_count_a_file_the_kept_snapshots_share(tmp_path, mon
     assert all([row["reason"] for row in manager.list_checkpoints(str(project))] == ["s4"] for project in dirs)
 
 
+def test_size_prune_without_no_object_names_stops_before_a_drop(tmp_path, monkeypatch):
+    """Git before 2.24 lacks ``--no-object-names``; the prune finds out before it drops anything."""
+    base, dirs, manager = _many_small_snapshots(tmp_path)
+    original = checkpoint_maintenance._run_git
+
+    def old_git(args, *rest, **kwargs):
+        if "--no-object-names" in args:
+            return False, "", "fatal: unrecognized argument: --no-object-names"
+        return original(args, *rest, **kwargs)
+
+    monkeypatch.setattr(checkpoint_maintenance, "_run_git", old_git)
+    result = checkpoint_maintenance.prune_checkpoints(retention_days=0, checkpoint_base=base, max_total_size_mb=1)
+    assert result["errors"] > 0
+    assert all(len(manager.list_checkpoints(str(project))) == 5 for project in dirs)
+
+
 def test_size_prune_stops_when_the_estimate_cannot_be_read(tmp_path, monkeypatch):
     """The estimate is a Git step like the rest: if it fails, the prune stops before a drop."""
     base, dirs, manager = _many_small_snapshots(tmp_path)
@@ -156,7 +172,7 @@ def test_size_prune_that_fails_after_a_drop_loses_only_that_snapshot(tmp_path, m
     original = checkpoint_maintenance._run_git
 
     def fail_walk(args, *rest, **kwargs):
-        if args[:2] == ["rev-list", "--objects"] and "--all" in args:
+        if args[:2] == ["rev-list", "--objects"] and "--all" in args and "--max-count=1" not in args:
             return False, "", "injected Git failure"
         return original(args, *rest, **kwargs)
 

@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 from typing import Callable
 
 
@@ -174,6 +175,8 @@ class Pruner:
         holds in the files a gc writes beside the pack: pack and reverse indexes per object, the
         commit-graph per commit. Left out, those made the estimate fall short, and a prune
         dropped more history than a gc per drop would have."""
+        # Git before 2.24 has no --no-object-names: fail here, before the first drop.
+        self._git(["rev-list", "--objects", "--no-object-names", "--max-count=1", "--all"])
         listing = self._git(["cat-file", "--batch-all-objects",
                              "--batch-check=%(objectname) %(objecttype) %(objectsize:disk)"],
                             timeout=self.timeout * 3)
@@ -197,9 +200,8 @@ class Pruner:
         any more, as a set difference, because ``rev-list --objects <c> --not --all`` subtracts
         only the trees of boundary commits and the rewritten ref starts a new root."""
         # A whole-store walk, as long as a gc's: give it the gc's time.
-        live = {line.split(" ", 1)[0] for line in
-                self._git(["rev-list", "--objects", "--all"], timeout=self.timeout * 3).splitlines()}
-        freed = {line.split(" ", 1)[0] for line in self._git(["rev-list", "--objects", dropped]).splitlines()} - live
+        live = self._oids(["rev-list", "--objects", "--no-object-names", "--all"], timeout=self.timeout * 3)
+        freed = self._oids(["rev-list", "--objects", "--no-object-names", dropped]) - live
         total = _DROP_MARGIN
         for name in freed:
             size = sizes.objects.get(name)
@@ -212,6 +214,12 @@ class Pruner:
             total += size + sizes.per_object + (sizes.per_commit if commit else 0)
         return round(total)
 
+    def _oids(self, args: list[str], **kwargs) -> set[str]:
+        """Object ids only: with names, a path holding a newline could add a line of its own."""
+        return {token for token in self._git(args, **kwargs).split() if _OID.fullmatch(token)}
+
+
+_OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 # Per drop, on top of the counted bytes: rounding and per-file trailers. An estimate that runs
 # high costs at most an early gc; one that runs low drops history the old gc per drop kept.

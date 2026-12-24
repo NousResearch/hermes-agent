@@ -374,7 +374,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.helpers import cancel_task, chat_ordered_work, spoken_mention_clips, voice_mention_gate_enabled
 from gateway.platforms.helpers import bypasses_chat_order
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import caption_is_command
 from utils import env_int
 
@@ -702,6 +702,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         rr = extra.get("send_read_receipts", False)
         self._send_read_receipts = rr if isinstance(rr, bool) else str(rr or "").strip().lower() in {"1", "true", "yes", "on"}
         self._mention_patterns = self._compile_mention_patterns()
+        self._last_inbound_by_chat: dict[str, tuple[str, Optional[dict[str, Any]]]] = {}
         self._message_queue: asyncio.Queue = asyncio.Queue()
         self._bridge_log_fh = self._bridge_log = self._poll_task = self._http_session = None
         self._bridge_token = ""  # loaded in connect(); the session dir may not exist yet
@@ -1352,6 +1353,106 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                             reply_to: Optional[str] = None, **kwargs) -> SendResult:
         return await self._send_media_to_bridge(chat_id, file_path, "document", caption, file_name or os.path.basename(file_path))
 
+    _ACK_EMOJI = "\U0001f440"
+    _OK_EMOJI = "\u2705"
+    _FAIL_EMOJI = "\u274c"
+
+    def _reactions_enabled(self) -> bool:
+        """Whether automatic processing reactions (👀/✅/❌) are enabled via ``extra.reactions`` (default: True)."""
+        configured = self.config.extra.get("reactions", True)
+        if isinstance(configured, bool):
+            return configured
+        return str(configured).strip().lower() not in {"false", "0", "no", "off"}
+
+    @staticmethod
+    def _reaction_key_from_event(event: MessageEvent) -> Optional[dict[str, Any]]:
+        raw = getattr(event, "raw_message", None)
+        key = raw.get("readReceiptKey") if isinstance(raw, dict) else None
+        return dict(key) if isinstance(key, dict) else None
+
+    @_needs_bridge
+    async def send_reaction(
+        self,
+        chat_id: str,
+        message_id: str,
+        emoji: str,
+        *,
+        from_me: Optional[bool] = None,
+        participant: Optional[str] = None,
+        key: Optional[dict[str, Any]] = None,
+    ) -> SendResult:
+        """Send or remove (``emoji=""``) an emoji reaction on a WhatsApp message via the bridge."""
+        payload: dict[str, Any] = {
+            "chatId": to_whatsapp_jid(chat_id),
+            "messageId": str(message_id),
+            "emoji": "" if emoji is None else str(emoji),
+        }
+        if from_me is not None:
+            payload["fromMe"] = bool(from_me)
+        if participant:
+            payload["participant"] = str(participant)
+        if isinstance(key, dict):
+            payload["key"] = key
+        return await self._post_bridge_message("react", payload, timeout=15)
+
+    async def _add_reaction(
+        self, chat_id: str, message_id: str, emoji: str, *, key: Optional[dict[str, Any]] = None
+    ) -> bool:
+        """Best-effort emoji reaction onto a message. Soft-fails (False), never raises."""
+        result = await self.send_reaction(chat_id, message_id, emoji, key=key)
+        if not result.success:
+            logger.debug("[%s] reaction (%s) failed for %s: %s", self.name, emoji or "clear", message_id, result.error)
+        return result.success
+
+    async def _remove_reaction(
+        self, chat_id: str, message_id: str, *, key: Optional[dict[str, Any]] = None
+    ) -> bool:
+        """Best-effort retraction of the bot's reaction on a message."""
+        return await self._add_reaction(chat_id, message_id, "", key=key)
+
+    async def add_reaction(self, chat_id: str, emoji: str, message_id: Optional[str] = None) -> dict[str, Any]:
+        """React with ``emoji`` to a message (default: the chat's latest inbound message)."""
+        jid = to_whatsapp_jid(chat_id)
+        last_inbound = getattr(self, "_last_inbound_by_chat", {})
+        stored_id, stored_key = last_inbound.get(jid, (None, None))
+        target_id = str(message_id) if message_id else stored_id
+        if not target_id:
+            return {"success": False, "error": "no message to react to — pass message_id"}
+        key = stored_key if target_id == stored_id else None
+        result = await self.send_reaction(jid, target_id, emoji, key=key)
+        if not result.success:
+            return {"success": False, "error": result.error or "reaction failed"}
+        return {"success": True, "message_id": target_id}
+
+    async def remove_reaction(self, chat_id: str, message_id: Optional[str] = None) -> dict[str, Any]:
+        """Remove the bot's reaction from a message (default: the chat's latest inbound message)."""
+        return await self.add_reaction(chat_id, "", message_id=message_id)
+
+    async def on_processing_start(self, event: MessageEvent) -> None:
+        """React with 👀 on the incoming message/command when processing begins."""
+        if not self._reactions_enabled():
+            return
+        chat_id = getattr(event.source, "chat_id", None)
+        message_id = getattr(event, "message_id", None)
+        if chat_id and message_id:
+            await self._add_reaction(chat_id, str(message_id), self._ACK_EMOJI, key=self._reaction_key_from_event(event))
+
+    async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
+        """Swap 👀 for ✅/❌ on completion (WhatsApp replaces the sender's previous reaction atomically);
+        CANCELLED removes the 👀 reaction."""
+        if not self._reactions_enabled():
+            return
+        chat_id = getattr(event.source, "chat_id", None)
+        message_id = getattr(event, "message_id", None)
+        if not (chat_id and message_id):
+            return
+        key = self._reaction_key_from_event(event)
+        if outcome == ProcessingOutcome.CANCELLED:
+            await self._remove_reaction(chat_id, str(message_id), key=key)
+        else:
+            emoji = self._OK_EMOJI if outcome == ProcessingOutcome.SUCCESS else self._FAIL_EMOJI
+            await self._add_reaction(chat_id, str(message_id), emoji, key=key)
+
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         if await self._bridge_unavailable():
             return
@@ -1626,6 +1727,15 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                 metadata["whatsapp_from_owner"] = True
                 if not body.startswith(_OWNER_REPLY_PREFIX):
                     body = f"{_OWNER_REPLY_PREFIX}{body}"
+            inbound_chat_id = data.get("chatId", "")
+            inbound_msg_id = data.get("messageId")
+            if inbound_chat_id and inbound_msg_id:
+                raw_key = data.get("readReceiptKey")
+                if not hasattr(self, "_last_inbound_by_chat"):
+                    self._last_inbound_by_chat = {}
+                self._last_inbound_by_chat[to_whatsapp_jid(inbound_chat_id)] = (
+                    str(inbound_msg_id), dict(raw_key) if isinstance(raw_key, dict) else None
+                )
             return MessageEvent(
                 text=body, message_type=msg_type, source=source, raw_message=data, message_id=data.get("messageId"),
                 media_urls=cached_urls, media_types=media_types, media_text_inlined=media_text_inlined, metadata=metadata,

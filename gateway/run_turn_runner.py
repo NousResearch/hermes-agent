@@ -719,7 +719,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.notice_clear_callback = self._local_notice_clear_callback_sync if local_viewer_turn(self) else None
         agent.event_callback = ctx._event_callback_sync
         from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
-        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None
+        # Every turn keeps its cache deadline current: a messaging chat opened in a local viewer
+        # reads the same keep-alive frame a local route's own viewer does.
+        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent)
         agent.reasoning_config, agent.service_tier = reasoning_config, turn_route.get("service_tier")
         _load_daybreak = getattr(runner, "_load_daybreak", None)  # absent on minimal test runners
         agent.daybreak = callable(_load_daybreak) and _load_daybreak(ctx.source) is True
@@ -1754,13 +1756,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)
         from gateway.run_turn_progress import local_viewer_turn
+        from gateway.session_usage import TURN_BASE_ATTR
+        # This turn's own output-token mark (``last_turn_tokens``), for every turn's usage frames.
+        setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:
             # Per turn on the shared cached agent: installed here, restored when the run returns.
             from gateway import local_viewer_events
             local_sinks = local_viewer_events.wire(self, agent)
-            from gateway.session_usage import TURN_BASE_ATTR
-            setattr(agent, TURN_BASE_ATTR, int(getattr(agent, "session_output_tokens", 0) or 0))
         from gateway import user_device_bridge
         device_token = user_device_bridge.bind_turn(self)  # device="user" calls of this turn reach the session's device
         try:
@@ -1778,11 +1781,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
             user_device_bridge.release_turn(device_token)
+            from gateway.session_usage import publish_usage
+            publish_usage(self, agent, record=True)  # turn end: the final API call's counters
             if local_sinks is not None:
                 from gateway import local_viewer_events
                 local_viewer_events.restore(agent, local_sinks)
-                from gateway.session_usage import publish_usage
-                publish_usage(self, agent, record=True)  # turn end: the final API call's counters
                 from gateway.session_local_inventory import publish_settled_info
                 publish_settled_info(self, agent)
         persisted_turn = _persisted_turn(agent, agent_history, result, compressions)

@@ -12,6 +12,7 @@ import os
 import time
 import threading as _threading
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, List, Optional
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
@@ -840,6 +841,7 @@ class _PickerBuild:
     builtin_endpoints: set = field(default_factory=set)
     # (display_name, base_url) pairs from section 3 so section 4 skips overlapping rows.
     section3_pairs: set = field(default_factory=set)
+    provider_config: dict = field(default_factory=dict)
 
     @property
     def current_provider_norm(self) -> str:
@@ -848,6 +850,44 @@ class _PickerBuild:
     @property
     def current_base_url_norm(self) -> str:
         return self.current_base_url.rstrip("/").lower()
+
+    def custom_alias_path(self, provider: str) -> tuple | None:
+        """Return the config path owning a local alias, or None for other providers.
+
+        The runtime tries named endpoints before local aliases. The matching row may be
+        rendered later, so the slugs seen so far cannot tell us who owns the name.
+        """
+        from hermes_cli.config import is_provider_enabled
+        from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
+        from hermes_cli.runtime_provider import _resolves_to_custom
+        from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+
+        p = provider.strip().lower()
+        if not p or p in LLAMACPP_ALIASES or (p != "custom" and not _resolves_to_custom(p)):
+            return None
+        if not is_provider_enabled(self.provider_config.get("providers", {}).get(p)):
+            # A disabled block reserves its name but never produces a picker row.
+            return ("providers", p)
+        return named_custom_provider_config_path(p, self.provider_config) or ("model",)
+
+    @cached_property
+    def current_custom_path(self) -> tuple | None:
+        return self.custom_alias_path(self.current_provider_norm)
+
+    def unique_current_url(self, groups: dict) -> bool:
+        """A shared URL alone cannot identify which account or API mode is active."""
+        url = self.current_base_url_norm
+        if not url or self.current_custom_path != ("model",):
+            return False
+        matching = [g for g in groups.values() if _norm_url(g["api_url"]) == url]
+        if len(matching) != 1:
+            return False
+        # The compatibility list includes projections of providers: entries. Only
+        # a different name on this URL introduces an additional legacy route.
+        return not any(
+            isinstance(cp, dict) and _norm_url(_entry_base_url(cp)) == url
+            and str(cp.get("name") or "").strip().lower() not in matching[0]["aliases"]
+            for cp in self.provider_config.get("custom_providers") or [])
 
     @property
     def resolved_fast_custom_probe(self) -> bool:
@@ -919,14 +959,14 @@ class _PickerBuild:
         self.section3_pairs.add(pair)
         return True
 
-    def endpoint_is_current(self, slug: str, aliases: set, url_norm: str, *, url_match_ok: bool = True) -> bool:
-        """Row is current by slug/alias, or (bare ``custom`` provider) by matching base_url."""
-        return (
-            str(slug).strip().lower() == self.current_provider_norm
-            or self.current_provider_norm in aliases
-            or (
-                self.current_provider_norm == "custom" and bool(self.current_base_url_norm)
-                and url_norm == self.current_base_url_norm and url_match_ok))
+    def endpoint_is_current(self, group: dict, url_norm: str, *, url_match_ok: bool) -> bool:
+        """Resolve a named route before using an unambiguous URL for a bare endpoint."""
+        if self.current_custom_path == ("model",):
+            return url_match_ok and url_norm == self.current_base_url_norm
+        if self.current_custom_path is not None:
+            return group.get("owns_current", False)
+        return (str(group["slug"]).strip().lower() == self.current_provider_norm
+                or self.current_provider_norm in group["aliases"])
 
     def discover_endpoint(
         self, api_key: Any, api_url: str, native_provider: str, has_explicit_models: bool, *,
@@ -1150,11 +1190,14 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
                 "headers": headers, "api_mode": ep_cfg.get("api_mode"),
                 "discovery_allowed": bool(api_url) and _discover_flag(ep_cfg), "raw_names": [], "aliases": set()}
         grp = ep_groups[group_key]
+        if b.current_custom_path == ("providers", ep_name):
+            grp["owns_current"] = True
         # ``default_model`` is the legacy key; ``model`` matches custom_providers.
         _absorb_entry_models(grp, ep_cfg, ep_cfg.get("default_model", "") or ep_cfg.get("model", ""))
         grp["raw_names"].append(display_name)
         grp["aliases"].update(custom_provider_aliases(display_name, str(ep_name)))
 
+    url_match_ok = b.unique_current_url(ep_groups)
     for grp in ep_groups.values():
         ep_name, display_name, api_url = grp["slug"], grp["name"], grp["api_url"]
         models_list = list(grp["models"])
@@ -1163,8 +1206,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             models_list = list(b.curated.get("openai") or [])
 
         ep_url_norm = _norm_url(api_url)
-        ep_aliases = {str(alias).lower() for alias in grp["aliases"]}
-        is_current = b.endpoint_is_current(ep_name, ep_aliases, ep_url_norm)
+        is_current = b.endpoint_is_current(grp, ep_url_norm, url_match_ok=url_match_ok)
         discovered, native_catalog_empty, _ = b.discover_endpoint(
             grp["api_key"], api_url,
             ep_name if str(ep_name).strip().lower() in {"ollama", "custom:ollama"} else "custom",
@@ -1176,7 +1218,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             b.incomplete_catalogs.add(ep_name)
 
         b.add_endpoint_row(ep_name, display_name, api_url, models_list, is_current, native_catalog_empty)
-        b.seen_slugs.update(ep_aliases)
+        b.seen_slugs.update(grp["aliases"])
         # Record every raw member name so section 4 can match per-model custom_providers rows
         # even though the group label was collapsed.
         for raw_name in grp["raw_names"] or [display_name]:
@@ -1198,7 +1240,8 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
     if "custom" in b.seen_slugs:
         return
     base_url = default_model = ""
-    if b.current_provider_norm == "custom" and b.current_base_url:
+    current_is_bare = b.current_custom_path == ("model",)
+    if current_is_bare and b.current_base_url:
         base_url = b.current_base_url
         default_model = b.current_model
     else:
@@ -1212,15 +1255,18 @@ def _lap_bare_custom_row(b: _PickerBuild, custom_providers: list | None) -> None
         if not isinstance(cfg_model, dict):
             return
         base_url = str(cfg_model.get("base_url") or "").strip()
-        if str(cfg_model.get("provider") or "").strip().lower() != "custom" or not base_url:
+        if not base_url or b.custom_alias_path(str(cfg_model.get("provider") or "")) != ("model",):
             return
         default_model = str(cfg_model.get("default", cfg_model.get("name", "")) or "").strip()
+    url_norm = _norm_url(base_url)
+    if any(url == url_norm for _, url in b.section3_pairs):
+        return
     if any(
-        isinstance(cp, dict) and _norm_url(_entry_base_url(cp)) == _norm_url(base_url)
+        isinstance(cp, dict) and _norm_url(_entry_base_url(cp)) == url_norm
         for cp in (custom_providers or [])):
         return
     api_url = base_url.strip().rstrip("/")
-    is_current = b.current_provider_norm == "custom" and b.current_base_url_norm == _norm_url(api_url)
+    is_current = current_is_bare and b.current_base_url_norm == _norm_url(api_url)
     models = [default_model] if default_model else []
     native_catalog_empty = False
     discovered = None
@@ -1253,7 +1299,7 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
     from hermes_cli.model_switch import _scoped_key_env
     from hermes_cli.config import coerce_provider_id
     groups: dict[tuple, dict] = {}
-    for entry in custom_providers:
+    for index, entry in enumerate(custom_providers):
         if not isinstance(entry, dict):
             continue
         raw_name = coerce_provider_id(entry.get("name"))
@@ -1275,15 +1321,16 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
             "discover_models": True, "api_mode": api_mode, "extra_headers": entry_extra_headers,
             "aliases": set()})
         grp["api_key"] = grp["api_key"] or api_key  # first member with a key wins
+        if b.current_custom_path == ("custom_providers", index):
+            grp["owns_current"] = True
         grp["discover_models"] = grp["discover_models"] and discover  # one opt-out pins the whole row
         grp["aliases"].update(custom_provider_aliases(raw_name, provider_key))
         # ``model:`` is only the active selection; every configured model lives under ``models:``.
         _absorb_entry_models(grp, entry, (entry.get("model") or "").strip())
 
     section4_slugs: set = set()
-    current_url_group_count = sum(
-        1 for grp in groups.values()
-        if b.current_base_url_norm and _norm_url(grp["api_url"]) == b.current_base_url_norm)
+    url_match_ok = b.unique_current_url(groups) and not any(
+        url == b.current_base_url_norm for _, url in b.section3_pairs)
     for grp in groups.values():
         api_url, api_key, slug = grp["api_url"], grp.get("api_key", ""), grp["slug"]
         # Slug claimed by a built-in/overlay/providers: row -> skip (don't shadow).
@@ -1304,9 +1351,7 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         # alibaba-coding-plan row): keep the built-in, hide the shadow.
         if grp_url_norm and grp_url_norm in b.builtin_endpoints:
             continue
-        is_current = b.endpoint_is_current(
-            slug, {str(alias).lower() for alias in grp["aliases"]}, grp_url_norm,
-            url_match_ok=current_url_group_count == 1)
+        is_current = b.endpoint_is_current(grp, grp_url_norm, url_match_ok=url_match_ok)
         discovered, native_catalog_empty, probe_live = b.discover_endpoint(
             api_key, api_url,
             "ollama" if "ollama" in {str(slug).strip().lower(), str(grp.get("name") or "").strip().lower()} else "custom",
@@ -1430,6 +1475,7 @@ def list_authenticated_providers(
     # as (hermes_id / mdev_id / canonical slug).
     b = _PickerBuild(
         current_provider=current_provider, current_base_url=current_base_url, current_model=current_model,
+        provider_config={"providers": user_providers, "custom_providers": custom_providers},
         max_models=max_models, for_picker=for_picker, force_fresh_nous_tier=force_fresh_nous_tier,
         expired=expired_oauth_pools(),
         probe_custom_providers=probe_custom_providers, probe_current_custom_provider=probe_current_custom_provider,

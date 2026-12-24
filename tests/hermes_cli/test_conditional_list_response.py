@@ -98,6 +98,24 @@ def test_non_json_payload_falls_back_to_jsonable_encoder_identically():
     assert resp.headers["etag"] == f'"{hashlib.sha256(expected).hexdigest()}"'
 
 
+def test_sa_prefixed_keys_are_stripped_like_jsonable_encoder():
+    from hermes_cli.web_routers import sessions as sessions_mod
+
+    payload = {
+        "messages": [
+            {"id": "m1", "display_metadata": {"_saved": True, "visible": "ok"}},
+            {"id": "m2", "nested": [{"_sa_instance_state": "internal", "keep": 1}]},
+        ],
+        "_sa_top": "drop",
+    }
+    expected = _reference_body(payload)
+    resp = sessions_mod._conditional_list_response(_make_request(), payload)
+    assert resp.status_code == 200
+    assert resp.body == expected
+    assert b"_saved" not in resp.body and b"_sa_instance_state" not in resp.body and b"_sa_top" not in resp.body
+    assert resp.headers["etag"] == f'"{hashlib.sha256(expected).hexdigest()}"'
+
+
 def _seed_one_session(monkeypatch, tmp_path, sid: str = "s-offloop"):
     import hermes_state
     from hermes_state import SessionDB

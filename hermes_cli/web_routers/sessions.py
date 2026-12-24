@@ -174,6 +174,10 @@ def _encode_conditional_list(payload: dict) -> tuple[bytes, str]:
     try:
         encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"))
     except TypeError:
+        encoded = ""
+    # jsonable_encoder defaults to sqlalchemy_safe=True and strips dict keys starting with "_sa".
+    # Scan the encoded text in C; fall back only when `"_sa` appears (matches nested keys verbatim).
+    if not encoded or '"_sa' in encoded:
         encoded = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
                              indent=None, separators=(",", ":"))
     body = encoded.encode("utf-8")

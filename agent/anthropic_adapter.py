@@ -1106,3 +1106,24 @@ def create_anthropic_message(
                 "%sAnthropic Messages stream unavailable; falling back to messages.create(): %s", log_prefix, exc
             )
     return messages_api.create(**{k: v for k, v in api_kwargs.items() if k != "stream"})
+
+
+def openai_shaped_usage(native: Any) -> Any:
+    """A Messages API ``usage`` for an OpenAI-shaped response: the OpenAI aliases plus the native fields.
+
+    ``normalize_usage`` reads the Anthropic shape (``input_tokens``, ``output_tokens``,
+    ``cache_*_input_tokens`` and the ``cache_creation`` TTL tiers) for provider ``anthropic``, so a usage
+    carrying only ``prompt_tokens`` / ``completion_tokens`` normalized to zero and went unbilled.
+    """
+    from types import SimpleNamespace
+
+    input_tokens = getattr(native, "input_tokens", 0) or 0
+    output_tokens = getattr(native, "output_tokens", 0) or 0
+    return SimpleNamespace(
+        input_tokens=input_tokens, output_tokens=output_tokens,
+        cache_read_input_tokens=getattr(native, "cache_read_input_tokens", 0) or 0,
+        cache_creation_input_tokens=getattr(native, "cache_creation_input_tokens", 0) or 0,
+        cache_creation=getattr(native, "cache_creation", None),
+        prompt_tokens=input_tokens, completion_tokens=output_tokens,
+        total_tokens=getattr(native, "total_tokens", 0) or (input_tokens + output_tokens),
+    )

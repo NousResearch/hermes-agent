@@ -359,8 +359,8 @@ def typing_pause_key(chat_id: Any, metadata: Optional[dict]) -> tuple:
 # underscore, code fence markers, inline code, headings. Links and the newline
 # squeeze run after these, in that order (see ``strip_markdown``).
 _STRIP_RULES = (
-    (re.compile(r"\*\*(.+?)\*\*", re.DOTALL), r"\1"),
-    (re.compile(r"\*(.+?)\*", re.DOTALL), r"\1"),
+    (re.compile(r"\*\*(?![\s*])(.+?)(?<![\s*])\*\*", re.DOTALL), r"\1"),
+    (re.compile(r"\*(?![\s*])(.+?)(?<![\s*])\*", re.DOTALL), r"\1"),
     (re.compile(r"\b__(?![\s_])(.+?)(?<![\s_])__\b", re.DOTALL), r"\1"),
     (re.compile(r"\b_(?![\s_])(.+?)(?<![\s_])_\b", re.DOTALL), r"\1"),
     (re.compile(r"```[a-zA-Z0-9_+-]*\n?"), ""),

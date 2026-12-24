@@ -171,11 +171,15 @@ _BILLING_ERROR_CODES = frozenset({
     "insufficient_quota", "billing_not_active", "payment_required", "insufficient_credits",
     "no_usable_credits", "balance_depleted", "model_not_supported_on_free_tier",
     "member_spend_cap_exceeded", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
-    # OpenAI(-compatible) spend/usage-limit family: balance or org/project cap exhausted until raised.
+    # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family:
+    # a credit balance or an org/project spend or usage cap is exhausted —
+    # terminal for this credential until limits are raised.
     "credit_balance_exhausted", "organization_spend_limit_exceeded",
     "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
-    # Nous paid model on an empty balance: 404 (#115702). Spent LiteLLM key budget: 422 (#166122).
-    "insufficient_credits_for_paid_model", "budget_exceeded"})
+    # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
+    # LiteLLM spent key budget arrives as a 422 with type "budget_exceeded" (#166122).
+    "insufficient_credits_for_paid_model", "budget_exceeded",
+})
 
 # Transient rate limiting. Bedrock "Throttling error: Too many tokens" also
 # contains an overflow phrase; rate limit is matched first so throttle wins.

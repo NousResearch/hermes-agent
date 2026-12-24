@@ -63,10 +63,11 @@ def normalize_gemini_base_url(base_url: Optional[str]) -> str:
     base as a host root and appends the version itself, so users configure ``GEMINI_BASE_URL`` (or a
     proxy root like ``http://localhost:4000/gemini``) that way; our request builders expect
     ``{base}/models/{model}:generateContent`` — without ``/v1beta`` that is a guaranteed 404. Trailing
-    slashes and an ``/openai`` suffix are stripped; an existing version segment (``v1``, ``v1beta``,
-    ``v1alpha``, ...) is kept; empty input returns ``DEFAULT_GEMINI_BASE_URL``. Only the LAST path
-    segment is inspected, so ``.../v1beta/extra`` still gets ``/v1beta`` appended; this does not
-    decide routing (see ``is_native_gemini_base_url``).
+    slashes and an ``/openai`` suffix are stripped, as is a trailing ``/interactions`` suffix when
+    it immediately follows an API version segment; an existing version segment (``v1``, ``v1beta``,
+    ``v1alpha``, ...) is kept; empty input returns ``DEFAULT_GEMINI_BASE_URL``. Otherwise only the
+    LAST path segment is inspected, so unversioned ``.../interactions`` and ``.../v1beta/extra``
+    still get ``/v1beta`` appended; this does not decide routing (see ``is_native_gemini_base_url``).
 
     A Vertex express base (``aiplatform.googleapis.com``, ``…/v1beta1`` or the full
     ``…/v1beta1/publishers/google``) is completed to the ``publishers/google`` form. The key never
@@ -84,6 +85,13 @@ def normalize_gemini_base_url(base_url: Optional[str]) -> str:
         return f"{trimmed}/publishers/google"
     if _API_VERSION_SEGMENT.match(trimmed.rsplit("/", 1)[-1]):
         return trimmed
+    without_interactions = re.sub(
+        r"/interactions\Z", "", trimmed, flags=re.IGNORECASE
+    ).rstrip("/")
+    if without_interactions != trimmed and _API_VERSION_SEGMENT.match(
+        without_interactions.rsplit("/", 1)[-1]
+    ):
+        return without_interactions
     return f"{trimmed}/v1beta"
 
 

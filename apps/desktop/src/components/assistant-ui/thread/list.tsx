@@ -26,7 +26,7 @@ import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
-import { messagePaintWeight } from '@/lib/render-weight'
+import { messageHeightWeight, messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 import {
@@ -936,6 +936,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const weightSignature = useAuiState(s =>
     s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
   )
+  const heightSignature = useAuiState(s =>
+    s.thread.messages.map(message => messageHeightWeight(message.content)).join(',')
+  )
 
   const { t } = useI18n()
   // Row structure is memoized on the STRUCTURAL signature only, so streaming
@@ -1037,15 +1040,12 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // sum — not the row JSX. Settled content hits messagePaintWeight's WeakMap.
   const weightedGroups = useMemo(() => {
     const weights = weightSignature.split(',').map(w => Number(w) || 1)
+    const heights = heightSignature.split(',').map(w => Number(w) || 1)
+    const sum = (arr: number[], group: (typeof groups)[number]) =>
+      group.kind === 'turn' ? group.indices.reduce((acc, index) => acc + (arr[index] ?? 1), 0) : (arr[group.index] ?? 1)
 
-    return groups.map(group => ({
-      ...group,
-      weight:
-        group.kind === 'turn'
-          ? group.indices.reduce((sum, index) => sum + (weights[index] ?? 1), 0)
-          : (weights[group.index] ?? 1)
-    }))
-  }, [groups, weightSignature])
+    return groups.map(group => ({ ...group, heightWeight: sum(heights, group), weight: sum(weights, group) }))
+  }, [groups, heightSignature, weightSignature])
 
   // The turn floor and the newest-turn exemption apply to a real page only.
   // During the first-paint budget the point is a small synchronous commit;
@@ -1769,8 +1769,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   useLayoutEffect(() => {
     const el = scrollRef.current
+    const capturedAnchor = restoreFromBottomRef.current
     const restoreFromBottom = prependLandingFromBottom(
-      restoreFromBottomRef.current,
+      capturedAnchor,
       liveScrollStateRef.current,
       el?.clientHeight ?? 0,
       { settled: loadSettledRef.current, target: loadTargetRef.current }
@@ -1795,6 +1796,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     ) {
       return applyOrDeferPrependRestore({
         applyRestoreRef,
+        capturedAnchor,
         el,
         loadSettledRef,
         restoreFromBottom,
@@ -1875,12 +1877,12 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       const key = groupRowKey(group, rowKeys)
       keys.push(key)
       const measuringPrepend = prependBaselineKeys !== null && !prependBaselineKeys.has(key)
-      const weight = weightedGroupsRef.current[hiddenCountRef.current + indexInVisible]?.weight ?? group.weight
+      const heightWeight = weightedGroupsRef.current[hiddenCountRef.current + indexInVisible]?.heightWeight ?? group.weight
 
       return (
         <TurnRow
           components={components}
-          estimatedHeightPx={estimateGroupIntrinsicHeightPx(weight)}
+          estimatedHeightPx={estimateGroupIntrinsicHeightPx(heightWeight)}
           group={group}
           key={key}
           resetKey={structuralSignature}

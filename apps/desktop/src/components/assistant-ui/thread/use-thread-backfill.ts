@@ -2,10 +2,10 @@ import { type Dispatch, type RefObject, type SetStateAction, startTransition, us
 
 import { isScrollbarThumbDragging, onScrollbarThumbDragEnd } from './use-thread-resize-pin'
 
-/** Estimate an unrendered turn's intrinsic height from its mounted paint weight
- *  (RENDER_WEIGHT_CHARS = 512 chars/unit; 75 px/unit fits measured desktop turns
- *  within ~10-21% across both ordinary ~930-char turns and huge 89k-char turns).
- *  Once rendered, `auto` lets Chromium keep the exact measured height. */
+/** Estimate an unrendered settled turn's intrinsic height from its visual height
+ *  weight (`messageHeightWeight`: folded file edits count as one row, image/file
+ *  attachments as a fixed card, base64 data URLs ignored). Once rendered, `auto`
+ *  lets Chromium keep the exact measured height. */
 export const estimateGroupIntrinsicHeightPx = (weight: number): number =>
   Math.max(120, Math.min(30_000, Math.round(weight * 75)))
 
@@ -29,6 +29,8 @@ export function onceScrollbarThumbDragEnd(el: HTMLElement, onEnd: () => void): (
 
 interface PrependRestoreOptions {
   applyRestoreRef: RefObject<(() => void) | null>
+  /** Original value of `restoreFromBottomRef.current` captured before `prependLandingFromBottom`. */
+  capturedAnchor?: number | null
   el: HTMLElement
   loadSettledRef: RefObject<boolean>
   restoreFromBottom: number
@@ -36,15 +38,18 @@ interface PrependRestoreOptions {
 }
 
 /** Apply a prepend scroll-anchor immediately, or defer until thumb release if
- *  the user is dragging (applying only when scrollTop stayed still so a real
- *  drag is never yanked back). */
+ *  the user is dragging (applying only when the reader stayed at the original
+ *  anchor and scrollTop stayed still, while always clearing the pending ref on
+ *  release so automatic edge paging cannot stay blocked). */
 export function applyOrDeferPrependRestore({
   applyRestoreRef,
+  capturedAnchor,
   el,
   loadSettledRef,
   restoreFromBottom,
   restoreFromBottomRef
 }: PrependRestoreOptions): (() => void) | undefined {
+  const anchor = capturedAnchor === undefined ? restoreFromBottomRef.current : capturedAnchor
   const apply = () => {
     if (applyRestoreRef.current) {
       applyRestoreRef.current()
@@ -57,22 +62,28 @@ export function applyOrDeferPrependRestore({
     const scrollTopAtPrepend = el.scrollTop
 
     return onceScrollbarThumbDragEnd(el, () => {
-      if (restoreFromBottomRef.current !== restoreFromBottom) {
-        return
+      try {
+        if (
+          anchor !== null &&
+          restoreFromBottomRef.current === anchor &&
+          Math.abs(restoreFromBottom - anchor) <= 1 &&
+          el.scrollTop === scrollTopAtPrepend
+        ) {
+          apply()
+        }
+      } finally {
+        restoreFromBottomRef.current = null
+        loadSettledRef.current = true
       }
-
-      if (el.scrollTop === scrollTopAtPrepend) {
-        apply()
-      }
-
-      restoreFromBottomRef.current = null
-      loadSettledRef.current = true
     })
   }
 
-  apply()
-  restoreFromBottomRef.current = null
-  loadSettledRef.current = true
+  try {
+    apply()
+  } finally {
+    restoreFromBottomRef.current = null
+    loadSettledRef.current = true
+  }
 
   return undefined
 }

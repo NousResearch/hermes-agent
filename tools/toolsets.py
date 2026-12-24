@@ -956,7 +956,8 @@ def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_conf
     all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
     default_off = _default_off_toolsets(platform, explicitly_configured)
-    if _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
+    # A list naming no native toolsets (``[no_mcp]``, MCP servers only) has nothing for x_search to join.
+    if enabled and _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
         enabled.add("x_search")
         default_off.discard("x_search")
     return enabled - default_off
@@ -1015,6 +1016,12 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     # Track whether the user explicitly saved a toolset list for this platform (vs. falling back to the
     # platform default). See #35527.
     explicitly_configured = isinstance(toolset_names, list)
+    # A saved EMPTY list is an explicit "no tools on this surface" choice: it must stay empty
+    # through every later union below (native recovery, plugin toolsets, context engine, MCP
+    # merge) — each of those already honours it individually, and this early return makes the
+    # contract hold in one place instead of depending on every stage remembering it.
+    if explicitly_configured and not toolset_names:
+        return set()
     if not explicitly_configured:
         toolset_names = [_platform_default_toolset(platform)]
     # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.

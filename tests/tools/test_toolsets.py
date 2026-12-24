@@ -1,5 +1,7 @@
 """Tests for toolsets.py — toolset resolution, validation, and composition."""
 
+import pytest
+
 import tools.toolsets as toolsets_mod
 from tools.registry import ToolRegistry
 from tools.toolsets import (
@@ -246,3 +248,28 @@ class TestResolveToolsetMemo:
         assert get_toolset_calls["n"] == 2, (
             "generation bump must invalidate the memo and re-resolve"
         )
+
+
+class TestExplicitEmptyPlatformToolsets:
+    """A saved EMPTY list is an explicit zero-tool state (#82010): nothing may be
+    unioned back in afterwards — not the x_search injection, not plugin toolsets,
+    not native recovery, not MCP servers."""
+
+    def test_empty_saved_list_stays_empty(self, monkeypatch):
+        monkeypatch.setattr(toolsets_mod, "_xai_credentials_present", lambda: True)
+        cfg = {
+            "platform_toolsets": {"cli": []},
+            "known_builtin_toolsets": {"cli": []},
+        }
+        assert toolsets_mod._get_platform_tools(cfg, "cli", include_default_mcp_servers=False) == set()
+
+    def test_absent_key_keeps_the_platform_default(self, monkeypatch):
+        monkeypatch.setattr(toolsets_mod, "_xai_credentials_present", lambda: True)
+        cfg = {"known_builtin_toolsets": {"cli": []}}
+        assert toolsets_mod._get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
+
+    @pytest.mark.parametrize("selection", [["no_mcp"], ["myserver"]])
+    def test_list_without_native_toolsets_gets_no_x_search(self, monkeypatch, selection):
+        monkeypatch.setattr(toolsets_mod, "_xai_credentials_present", lambda: True)
+        cfg = {"platform_toolsets": {"cli": selection}, "mcp_servers": {"myserver": {"command": "true"}}}
+        assert "x_search" not in toolsets_mod._get_platform_tools(cfg, "cli", include_default_mcp_servers=False)

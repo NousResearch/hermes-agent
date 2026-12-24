@@ -279,19 +279,27 @@ _PARSED: dict[str, tuple[tuple[Any, ...], Any]] = {}  # path -> (file_cache_vers
 
 
 def _parsed(path: Path) -> Any:
-    """*path* parsed, re-parsed only when its :func:`utils.file_cache_version` changes. Shared: never
-    mutate it. Parse errors propagate and are not cached; a missing file raises ``FileNotFoundError``."""
+    """*path* parsed, re-parsed only when its signature changes, or its bytes while the
+    signature is racy (:func:`utils.file_cache_version`'s rule). Shared: never mutate it.
+    Parse errors propagate and are not cached; a missing file raises ``FileNotFoundError``."""
     st = path.stat()  # before the import: a missing file must not need the utils stack (PM runtime)
-    from utils import fast_safe_load, file_cache_version
-    version = file_cache_version(path, st)
-    key = str(path)
+    from utils import fast_safe_load
+    from utils.files import content_digest, file_signature, mtime_is_racy
+    sig, key = file_signature(st), str(path)
     # Lock-free, as utils.load_yaml_file_readonly: two racers parse the same content for one version.
     hit = _PARSED.get(key)
-    if hit is not None and hit[0] == version:
+    racy = mtime_is_racy(max(st.st_mtime_ns, st.st_ctime_ns))
+    if not racy and hit is not None and hit[0] == (*sig, ""):
         return hit[1]
     with open(path, encoding="utf-8-sig") as f:
+        digest = ""
+        if racy:  # the bytes tell same-tick writes apart; one open serves the check and the parse
+            digest = content_digest(bytes(f.buffer.read()))
+            if hit is not None and hit[0] == (*sig, digest):
+                return hit[1]
+            f.seek(0)
         data = fast_safe_load(f)
-    _PARSED[key] = (version, data)
+    _PARSED[key] = ((*sig, digest), data)
     return data
 
 

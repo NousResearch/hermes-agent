@@ -60,6 +60,7 @@ _FTS5_SPECIAL_CHARS = '+{}():"^@/#&|~[]<>,;!?$=\\\''
 
 
 _FTS5_SPECIAL_RE = re.compile(f"[{re.escape(_FTS5_SPECIAL_CHARS)}]")
+_FTS5_HYPHEN_EXCLUSION_RE = re.compile(r"[./\\]|(?<![\w-])-+\w|\w-+(?![\w-])")
 
 
 _FTS_OPERATORS = frozenset({"AND", "OR", "NOT"})
@@ -378,7 +379,7 @@ def get_anchored_view(
     }
 
 
-def _sanitize_fts5_query(query: str) -> str:
+def _sanitize_fts5_query(query: str, *, repair_hyphens: bool = True) -> str:
     """Sanitize user input for FTS5 MATCH (raw special characters raise): preserve paired
     quoted phrases, strip unmatched special characters, and quote hyphenated/dotted
     terms so FTS5 matches them as phrases (``chat-send``, ``P2.2``, ``my-app.config.ts``)."""
@@ -394,6 +395,18 @@ def _sanitize_fts5_query(query: str) -> str:
         return f"\x00Q{len(_quoted_parts) - 1}\x00"
 
     sanitized = _QUOTED_PHRASE_RE.sub(_hold, query).replace('"', " ")
+
+    # 1b. Word-index input only: a hyphen run inside a word (``a--b``) and a hyphen-only token
+    # between two word terms (``a - b``). Any query with a path, a dotted term or an edge hyphen,
+    # inside quotes or not, keeps its previous parse, and so does a hyphen next to punctuation.
+    if (
+        repair_hyphens
+        and "-" in sanitized
+        and not _contains_cjk(query)
+        and not _FTS5_HYPHEN_EXCLUSION_RE.search(query)
+    ):
+        sanitized = re.sub(r"(?<=\w)-{2,}(?=\w)", "-", sanitized)
+        sanitized = re.sub(r"(?<=\w)(?:\s+-+)+\s+(?=\w)", " ", sanitized)
 
     # 2. Strip FTS5-special characters (an unquoted ``TODO: fix`` parses as
     # ``column:term``). ``%`` is only spared for the CJK LIKE fallback.
@@ -463,7 +476,7 @@ def _describe_search_path(holder: StoreHolder, query: str) -> str:
     try:
         if holder._fts_stale:
             return "like_scan_fts_stale"
-        sanitized = _sanitize_fts5_query(query or "")
+        sanitized = _sanitize_fts5_query(query or "", repair_hyphens=False)
         if not sanitized:
             return "empty"
         if not _contains_cjk(sanitized):
@@ -799,7 +812,8 @@ def _search_messages_impl(
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
         return []
-    query = _sanitize_fts5_query(query)
+    original_query = query
+    query = _sanitize_fts5_query(query, repair_hyphens=False)
     if not query:
         return []
     filters: _SearchFilters = {
@@ -856,11 +870,15 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
     wants_unindexed_rows = (bool(role_filter) and "tool" in role_filter) or (
         bool(source_filter) and any(src in FTS_TRIGRAM_EXCLUDED_SOURCES for src in source_filter))
     is_cjk = _contains_cjk(query)
+    fts_query = query
     if is_cjk:
         matches = _search_cjk(holder, query, wants_unindexed_rows, route)
     else:
+        if "-" in query:
+            # Substring routes below still need the original literal separators.
+            fts_query = _sanitize_fts5_query(original_query)
         try:
-            matches = _fts_match_read(holder, "messages_fts", query, **route)
+            matches = _fts_match_read(holder, "messages_fts", fts_query, **route)
         except sqlite3.OperationalError:
             return []  # FTS5 syntax error despite sanitization
         except sqlite3.DatabaseError as exc:
@@ -892,7 +910,7 @@ def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> lis
     # zero-result miss so hits keep exact-match semantics; explicit OR/NOT, single-term and
     # CJK-routed queries are left alone.
     if not matches and not is_cjk and not holder._fts_stale:
-        relaxed = _or_relaxed_query(query)
+        relaxed = _or_relaxed_query(fts_query)
         if relaxed is not None:
             matches = _match_rows(holder, "messages_fts", relaxed, fail_open="OR-relaxed",
                                        operational_debug="OR-relaxed FTS retry failed; keeping empty result",

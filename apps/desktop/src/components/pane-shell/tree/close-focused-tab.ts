@@ -1,6 +1,6 @@
 import { registry } from '@/contrib/registry'
 
-import { $layoutEditMode, $layoutEditRevealsHidden } from '../edit-mode'
+import { $layoutEditRevealsHidden } from '../edit-mode'
 import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
 
 import { focusedGuestGroupId } from './focused-guest'
@@ -18,6 +18,7 @@ import {
   treeSideOfPane
 } from './store'
 import { $routeCollapsedPanes } from './store-route-collapse'
+import { isTreeZoneVisible } from './tab-zone-target'
 
 const paneData = (paneId: string): { placement?: string; uncloseable?: boolean } | undefined =>
   registry.getArea('panes').find(c => c.id === paneId)?.data as
@@ -35,20 +36,6 @@ function displayedForClose(group: { active?: string; panes: readonly string[] })
     revealsHidden: $layoutEditRevealsHidden.get(),
     routeCollapsed: $routeCollapsedPanes.get()
   })
-}
-
-function isGroupVisibleForClose(group: GroupNode, shown: readonly string[], displayed: string): boolean {
-  if (group.minimized || shown.length === 0) {
-    return false
-  }
-
-  if ($layoutEditMode.get()) {
-    return true
-  }
-
-  const side = treeSideOfPane(displayed)
-
-  return !(side && $collapsedTreeSides.get().has(side))
 }
 
 function isCloseableFocusedTab(paneId: string): boolean {
@@ -86,7 +73,7 @@ export function closeFocusedTreeTab(): boolean {
   const eligible = (candidate: GroupNode) => {
     const { activeId, shown } = displayedForClose(candidate)
 
-    if (!isGroupVisibleForClose(candidate, shown, activeId)) {
+    if (!isTreeZoneVisible(candidate, shown, activeId)) {
       return false
     }
 

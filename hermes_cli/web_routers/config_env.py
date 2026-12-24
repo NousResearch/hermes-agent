@@ -26,7 +26,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge, _normalize_root_model_keys
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -208,8 +208,9 @@ async def update_config(
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
                 incoming = _denormalize_config_from_web(body.config)
-                merged = _deep_merge(_without_paths(existing, body.unset), incoming)
-                _drop_carried_route_state(existing, merged)
+                # One layout on both sides: the form's model block has ``api_base``/root ``base_url`` moved already.
+                merged = _normalize_root_model_keys(_deep_merge(_without_paths(existing, body.unset), incoming))
+                _drop_carried_route_state(_normalize_root_model_keys(existing), merged)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
                 # PUTs the defaulted GET record while disk holds sparse YAML (a

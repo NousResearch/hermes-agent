@@ -120,6 +120,23 @@ def test_load_gemini_surface_config_defaults_and_parsing():
     assert parsed.discord_text_mirror is True
     assert parsed.greeting == ""
 
+    # Malformed numeric / explicit None values fall back to safe defaults without raising
+    malformed = load_gemini_surface_config({
+        "gemini_live": {
+            "full_duplex": None,
+            "idle_pause_seconds": "not-a-number",
+            "discord": None,
+        }
+    })
+    assert malformed.full_duplex is True
+    assert malformed.idle_pause_seconds == 0.0
+    assert malformed.discord is False
+
+    negative_or_bool = load_gemini_surface_config({
+        "gemini_live": {"idle_pause_seconds": True}
+    })
+    assert negative_or_bool.idle_pause_seconds == 0.0
+
 
 def test_voice_channel_config_precedence():
     assert voice_channel_config({}) is None
@@ -422,6 +439,8 @@ def test_immediate_go_away_counts_against_reconnect_budget(monkeypatch: pytest.M
     [
         gemini_live.MissingGeminiApiKeyError("no Gemini API key"),
         KeyRejected("Gemini Live", "Gemini", 401, "API key not valid", "GEMINI_API_KEY"),
+        RuntimeError("Gemini Live API request failed (403): Generative Language API disabled"),
+        RuntimeError("Gemini Live API request failed (404): model not found"),
     ],
 )
 def test_permanent_credential_failure_goes_dead_immediately(monkeypatch: pytest.MonkeyPatch, exc: Exception):
@@ -630,3 +649,73 @@ def test_grok_voice_calls_starts_and_stops_gemini_session(monkeypatch: pytest.Mo
 
     asyncio.run(_exercise())
     assert opened == {"mic": 1, "speaker": 1, "forgot": 1}
+
+
+def test_reset_connection_state_drains_stale_audio_and_tool_responses_only():
+    session = GeminiVoiceSession(GeminiVoiceSurfaceConfig(discord=True))
+    session._alive = True
+    session.set_armed(True)
+    session._on_mic_frame(b"\x01\x02" * 80)
+    session.send_function_output("old-call", {"status": "working"})
+    session.speak_verbatim("Final answer to keep.")
+    session.system_note("Status (do not read out): still working.")
+
+    session._reset_connection_state()
+
+    assert session._audio_queue.empty()
+    remaining = []
+    while not session._ctrl_queue.empty():
+        remaining.append(session._ctrl_queue.get_nowait())
+    assert len(remaining) == 2
+    assert "realtimeInput" in remaining[0]
+    assert "clientContent" in remaining[1]
+
+
+def test_stop_during_wait_setup_complete_exits_promptly(monkeypatch: pytest.MonkeyPatch):
+    setup_received = threading.Event()
+    states: list[str] = []
+
+    async def handler(ws: Any) -> None:
+        await ws.recv()  # setup frame; intentionally never send setupComplete
+        setup_received.set()
+        await ws.wait_closed()
+
+    with _LocalWsServer(handler) as srv:
+        monkeypatch.setattr(
+            gemini_live,
+            "create_gemini_session",
+            lambda **_kw: {
+                "token": "tok",
+                "ws_url": f"ws://127.0.0.1:{srv.port}",
+                "model": "gemini-3.8-live",
+                "voice": "Kore",
+            },
+        )
+        session = GeminiVoiceSession(
+            GeminiVoiceSurfaceConfig(discord=True, greeting=""),
+            on_state=lambda s, _d: states.append(s),
+        )
+        session.start()
+        assert setup_received.wait(timeout=3.0)
+        session.stop()
+
+    assert session._thread is None
+    assert "connected" not in states
+
+
+def test_mixin_voice_realtime_config_fallback_honors_gemini_text_mirror(monkeypatch: pytest.MonkeyPatch):
+    from gateway.voice_realtime import mixin as mixin_mod
+
+    monkeypatch.setattr(
+        mixin_mod,
+        "load_config_readonly",
+        lambda: {
+            "voice": {
+                "gemini_live": {"discord": True, "discord_text_mirror": True},
+                "grok_live": {"discord": False, "discord_text_mirror": False},
+            }
+        },
+    )
+    cfg = mixin_mod.GatewayVoiceRealtimeMixin._voice_realtime_config()
+    assert isinstance(cfg, GeminiVoiceSurfaceConfig)
+    assert cfg.discord_text_mirror is True

@@ -116,36 +116,22 @@ class GrokVoiceCalls:
             # first or its threads, socket and callbacks keep running for this guild.
             if guild_id in self._sessions:
                 self.stop(guild_id)
-            if isinstance(cfg, GeminiVoiceSurfaceConfig):
-                label = "Gemini Live"
-                session: Any = GeminiVoiceSession(
-                    cfg,
-                    on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
-                        self._on_transcript(guild_id, text, utterance), loop),
-                    on_speech_started=lambda: self._on_speech_started(guild_id, loop),
-                    on_speech_stopped=lambda utterance: self._on_speech_stopped(guild_id, utterance),
-                    on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop, label=label),
-                    on_function_call=lambda name, call_id, args: self._gate_function_call(
-                        guild_id, name, call_id, args, loop),
-                    mic_factory=lambda on_frame: transport.open_mic(guild_id, on_frame),
-                    playout_sink_factory=lambda: transport.open_speaker(guild_id),
-                    require_local_audio=False,
-                )
-            else:
-                label = "Grok Voice"
-                session = GrokVoiceSession(
-                    cfg,
-                    on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
-                        self._on_transcript(guild_id, text, utterance), loop),
-                    on_speech_started=lambda: self._on_speech_started(guild_id, loop),
-                    on_speech_stopped=lambda utterance: self._on_speech_stopped(guild_id, utterance),
-                    on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop, label=label),
-                    on_function_call=lambda name, call_id, args: self._gate_function_call(
-                        guild_id, name, call_id, args, loop),
-                    mic_factory=lambda on_frame: transport.open_mic(guild_id, on_frame),
-                    playout_sink_factory=lambda: transport.open_speaker(guild_id),
-                    require_local_audio=False,
-                )
+            is_gemini = isinstance(cfg, GeminiVoiceSurfaceConfig)
+            label = "Gemini Live" if is_gemini else "Grok Voice"
+            session_cls: Any = GeminiVoiceSession if is_gemini else GrokVoiceSession
+            session = session_cls(
+                cfg,
+                on_transcript=lambda text, utterance: asyncio.run_coroutine_threadsafe(
+                    self._on_transcript(guild_id, text, utterance), loop),
+                on_speech_started=lambda: self._on_speech_started(guild_id, loop),
+                on_speech_stopped=lambda utterance: self._on_speech_stopped(guild_id, utterance),
+                on_state=lambda state, detail: self._on_state(guild_id, state, detail, loop, label=label),
+                on_function_call=lambda name, call_id, args: self._gate_function_call(
+                    guild_id, name, call_id, args, loop),
+                mic_factory=lambda on_frame: transport.open_mic(guild_id, on_frame),
+                playout_sink_factory=lambda: transport.open_speaker(guild_id),
+                require_local_audio=False,
+            )
             self._sessions[guild_id] = session
             session.start()
             session.set_armed(True)
@@ -173,7 +159,7 @@ class GrokVoiceCalls:
             try:
                 session.stop()
             except Exception:
-                logger.debug("Grok Voice session stop failed", exc_info=True)
+                logger.debug("Realtime voice session stop failed", exc_info=True)
 
     def speaker_id(self, guild_id: int) -> int:
         """Who a hand-off's turn is attributed to: the speaker of the utterance that caused it
@@ -235,7 +221,7 @@ class GrokVoiceCalls:
         try:
             self._on_function_call(guild_id, name, call_id, args_json)
         except Exception:
-            logger.warning("Grok Voice hand-off dispatch failed", exc_info=True)
+            logger.warning("Realtime voice hand-off dispatch failed", exc_info=True)
         finally:
             self._dispatch_speaker.pop(guild_id, None)
 
@@ -294,7 +280,7 @@ class GrokVoiceCalls:
             self._wake_decisions[(guild_id, utterance)] = (accepted, now)
             pending = self._pending_asks.pop((guild_id, utterance), None)
         if not accepted:
-            logger.info("Grok Voice ignored an utterance without a wake name (guild=%d, %d chars)",
+            logger.info("Realtime voice ignored an utterance without a wake name (guild=%d, %d chars)",
                         guild_id, len(transcript))
             session = self.session(guild_id)
             # Only the latest utterance's reply is the one in flight: a late transcript of an
@@ -308,4 +294,4 @@ class GrokVoiceCalls:
             self._fire(guild_id, *pending)
 
 
-__all__ = ["GrokVoiceCalls", "voice_channel_config"]
+__all__ = ["GrokVoiceCalls", "VoiceChannelSurfaceConfig", "voice_channel_config"]

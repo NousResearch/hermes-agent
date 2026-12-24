@@ -18,7 +18,9 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import queue
+import re
 import threading
 import time
 import urllib.parse
@@ -42,6 +44,25 @@ _GO_AWAY_DRAIN_TIMEOUT_S = 4.0
 _MAX_AUDIO_QUEUE = 120  # ~6s of 50ms Discord frames; drops oldest on backpressure
 _WAKE_NAME_ALIASES = {"always": "true", "never": "false", "on": "true", "off": "false"}
 _SILENT_RECEIPT_STATUSES = frozenset({"working", "steered", "cancelled", "ignored"})
+_RETRYABLE_CLIENT_STATUSES = frozenset({408, 429})
+
+
+def _non_negative_number(raw: Any, default: float) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return default
+    value = float(raw)
+    return value if math.isfinite(value) and value >= 0.0 else default
+
+
+def _is_permanent_mint_error(exc: BaseException) -> bool:
+    if isinstance(exc, (MissingLiveCredential, KeyRejected, ValueError)):
+        return True
+    if isinstance(exc, RuntimeError):
+        match = re.search(r"\((\d{3})\)", str(exc))
+        if match:
+            status = int(match.group(1))
+            return 400 <= status < 500 and status not in _RETRYABLE_CLIENT_STATUSES
+    return False
 
 
 @dataclass(frozen=True)
@@ -86,16 +107,16 @@ def load_gemini_surface_config(voice_cfg: Any) -> GeminiVoiceSurfaceConfig:
     section = voice_dict.get("gemini_live")
     cfg = section if isinstance(section, dict) else {}
     return GeminiVoiceSurfaceConfig(
-        discord=is_truthy_value(cfg.get("discord", False)),
+        discord=is_truthy_value(cfg.get("discord"), default=False),
         model=str(cfg.get("model") or "").strip(),
         voice=str(cfg.get("voice") or gemini_live.DEFAULT_GEMINI_LIVE_VOICE).strip()
         or gemini_live.DEFAULT_GEMINI_LIVE_VOICE,
         turn_detection=str(cfg.get("turn_detection") or "balanced").strip().lower() or "balanced",
-        full_duplex=is_truthy_value(cfg.get("full_duplex", True)),
-        idle_pause_seconds=float(cfg.get("idle_pause_seconds") or 0.0),
+        full_duplex=is_truthy_value(cfg.get("full_duplex"), default=True),
+        idle_pause_seconds=_non_negative_number(cfg.get("idle_pause_seconds"), 0.0),
         require_wake_name=_normalize_wake_policy(cfg.get("require_wake_name", "auto")),
         wake_names=_normalize_wake_names(cfg.get("wake_names")),
-        discord_text_mirror=is_truthy_value(cfg.get("discord_text_mirror", False)),
+        discord_text_mirror=is_truthy_value(cfg.get("discord_text_mirror"), default=False),
         greeting=greeting_text(voice_dict),
     )
 
@@ -348,6 +369,24 @@ class GeminiVoiceSession:
         with self._call_lock:
             self._call_names.clear()
             self._cancelled_calls.clear()
+        # Discard stale mic audio from the prior connection or reconnect backoff, and drop
+        # toolResponse frames whose call IDs belonged to the closed socket (while keeping
+        # speak_verbatim / system_note frames so completed results survive goAway rotation).
+        while True:
+            try:
+                self._audio_queue.get_nowait()
+            except queue.Empty:
+                break
+        kept: list[dict[str, Any]] = []
+        while True:
+            try:
+                frame = self._ctrl_queue.get_nowait()
+            except queue.Empty:
+                break
+            if "toolResponse" not in frame:
+                kept.append(frame)
+        for frame in kept:
+            self._ctrl_queue.put(frame)
 
     async def _mint_session(self) -> dict[str, Any]:
         return await asyncio.to_thread(
@@ -388,7 +427,9 @@ class GeminiVoiceSession:
                 self._emit_state("connecting", "")
                 try:
                     minted = await self._mint_session()
-                except (MissingLiveCredential, KeyRejected, ValueError) as exc:
+                except (MissingLiveCredential, KeyRejected, ValueError, RuntimeError) as exc:
+                    if not _is_permanent_mint_error(exc):
+                        raise
                     if self._stop_event.is_set():
                         return
                     logger.warning("Gemini Live connection failed permanently: %s", exc)
@@ -411,6 +452,8 @@ class GeminiVoiceSession:
                 ) as ws:
                     await ws.send(json.dumps({"setup": {"model": model_path}}))
                     await self._wait_setup_complete(ws)
+                    if self._stop_event.is_set():
+                        return
                     connected_at = time.monotonic()
                     self._emit_state("connected", f"model={model_name} voice={minted.get('voice', '')}")
 
@@ -460,7 +503,10 @@ class GeminiVoiceSession:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("Gemini Live setupComplete timed out")
-            raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+            try:
+                raw = await asyncio.wait_for(ws.recv(), timeout=min(0.25, remaining))
+            except TimeoutError:
+                continue
             frame = self._parse_frame(raw)
             if frame and "setupComplete" in frame:
                 return

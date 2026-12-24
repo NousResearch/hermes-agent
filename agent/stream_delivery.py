@@ -12,7 +12,7 @@ from agent.memory_context import fence_recalled_context
 from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
-from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
+from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, progress_updates, visible_commentary
 from agent.stream_diag import note_first_output
 
 # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
@@ -119,10 +119,22 @@ def settle_handoff_hold(agent: Any, *, deliver: bool) -> None:
     agent._enqueue_stream_hook("on_stream_delta", delta=text, kind="text")
 
 
+def thinking_is_progress(agent: Any, api_kwargs: dict[str, Any]) -> bool:
+    """True when ``thinking`` text in Claude's reply to this request is a note to the user, shown as commentary.
+
+    Both settings return the notes and no reasoning. With ``display.show_commentary`` off they count as reasoning."""
+    thinking = api_kwargs.get("thinking")
+    return bool(getattr(agent, "show_commentary", True)) and isinstance(thinking, dict) and (
+        thinking.get("display") == "updates" or thinking.get("type") == "between_tools")
+
+
 def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
-    """Raw text of each non-empty ``phase=commentary`` item, before think stripping and fencing."""
-    items = assistant_msg.get("codex_message_items") if getattr(agent, "show_commentary", True) else None
-    texts: list[str] = []
+    """Raw text of each Claude progress update or non-empty ``phase=commentary`` item, before think stripping
+    and fencing."""
+    if not getattr(agent, "show_commentary", True):
+        return []
+    items = assistant_msg.get("codex_message_items")
+    texts = progress_updates(assistant_msg)
     for item in items if isinstance(items, list) else ():
         if not isinstance(item, dict) or item.get("type") != "message":
             continue
@@ -142,6 +154,12 @@ def _codex_commentary_texts(agent, assistant_msg: dict[str, Any]) -> list[str]:
 
 class StreamDeliveryMixin:
     """Stream ownership, delta/reasoning hook fan-out and interim-text dedup (see module docstring)."""
+
+    # Claude's notes to the user ("progress updates"), which arrive as ``thinking`` blocks.
+    reasoning_shown: Any = None  # ``() -> bool``, set by a surface with its own reasoning switch
+    _progress_updates_rejected = False  # this route refused to send them without the reasoning
+    _thinking_is_progress = False  # thinking text in the reply to the current request is a note
+    _progress_note = ""  # the one being streamed
 
     @staticmethod
     def _call_quietly(cb, *args) -> bool:
@@ -313,7 +331,7 @@ class StreamDeliveryMixin:
             logger.debug("interim_assistant_callback error", exc_info=True)
 
     def _fire_streamed_codex_commentary(self, text: str) -> None:
-        """Deliver a completed live Codex commentary message immediately."""
+        """Deliver a completed live commentary message (Codex, or a Claude progress update) immediately."""
         if self._stream_writer_superseded():
             self._note_dropped_stream_writer("_fire_streamed_codex_commentary")
             return
@@ -388,6 +406,7 @@ class StreamDeliveryMixin:
         # A new attempt replaces the old one's response: text the old attempt's hold kept back dies with it.
         if (hold := _handoff_hold(self)) is not None:
             hold.reset()
+        self._progress_note = ""
         with self._stream_writer_lock:
             self._stream_writer_token = token = self._stream_writer_token + 1
         self._stream_writer_tls.token = token
@@ -491,6 +510,9 @@ class StreamDeliveryMixin:
             # ``<think>`` forwarding.
             self._note_dropped_stream_writer("_fire_reasoning_delta")
             return
+        if self._thinking_is_progress and not inline:
+            self._progress_note += text  # ``_start_stream_block`` shows it
+            return
         if not inline:
             self._native_reasoning_streamed = True
         if not inline or getattr(self, "reasoning_callback", None) is not None:  # inline <think>: only where shown
@@ -510,6 +532,34 @@ class StreamDeliveryMixin:
             self._stream_reasoning_hooks_enabled = enabled
         if enabled:
             self._enqueue_stream_hook("on_stream_delta", label="reasoning on_stream_delta", delta=text, kind="reasoning")
+
+    def _start_stream_block(self, block: Any) -> Any:
+        """A content block opened in a Claude stream; returns it. A note sits right before the call it introduces
+        and shows now, because writing that call's arguments can take minutes."""
+        if self._progress_note and not self._stream_writer_superseded():
+            note, self._progress_note = self._progress_note, ""
+            if getattr(block, "type", None) in ("tool_use", "server_tool_use"):
+                self._fire_streamed_codex_commentary(note)
+        return block
+
+    def _wants_progress_updates(self) -> bool:
+        """Whether to ask Claude for its notes to the user without the reasoning (``thinking.display: "updates"``).
+
+        They are commentary, so ``display.show_commentary`` governs them. The reasoning blocks come back empty with
+        them, so a turn whose reasoning is shown keeps the summary, where the notes are mixed into the reasoning."""
+        if not getattr(self, "show_commentary", True) or self._progress_updates_rejected:
+            return False
+        if self.reasoning_shown is not None:
+            shown = self.reasoning_shown()
+        elif getattr(self, "reasoning_callback", None) is not None:
+            shown = True
+        else:
+            from hermes_cli.config import cfg_get, load_config_readonly
+            shown = cfg_get(load_config_readonly(), "display", "show_reasoning", default=True)
+        if shown:
+            return False
+        from agent.plugin_stream_hooks import has_reasoning_stream_observer_hooks
+        return not has_reasoning_stream_observer_hooks()
 
     def _fire_tool_gen_started(self, tool_name: str) -> None:
         """Notify the display layer that the model is generating tool call arguments (spinner for large payloads)."""

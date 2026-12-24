@@ -698,6 +698,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.status_callback, agent.notice_callback = ctx._status_callback_sync, (
             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
         agent.reasoning_callback = None  # per turn: a reused agent never keeps an earlier API turn's sink
+        # Messaging shows reasoning as a block above the reply, so no callback says that it is on.
+        shows_reasoning = getattr(runner, "_show_reasoning_for_source", None)
+        agent.reasoning_shown = (lambda: shows_reasoning(ctx.source)) if callable(shows_reasoning) else None
         if self._approval_owner is not None:
             from gateway.session_api_turn import api_execution, wire_api_observers
             if api_execution.get() is not None:

@@ -1,4 +1,4 @@
-"""Display-only Codex commentary projection shared by REST and gateway history.
+"""Display-only commentary projection (Codex, Claude progress updates) shared by REST and gateway history.
 
 Provider items and the stored reasoning string remain untouched for model replay.
 Only the projected fields may be used for public transcript text.
@@ -26,6 +26,26 @@ def _owning_home(home):
 # display_metadata flag on a ``hold_stream`` turn's published reply: its commentary items stay for
 # model replay, but the transform never saw them, so no history projection shows them.
 COMMENTARY_WITHHELD = "commentary_withheld"
+# display_metadata key of a Claude tool step: its notes to the user. The model reads them back from the
+# signed ``thinking`` blocks they came in; this copy records which of that text the user may see.
+PROGRESS_UPDATES = "progress_updates"
+
+
+def stamp_progress_updates(message: dict, reply) -> None:
+    """Record the notes to the user in a Claude ``reply`` on the row stored for it."""
+    notes = getattr(reply, "progress_updates", None)
+    if isinstance(notes, list) and notes:
+        from agent.message_sanitization import _sanitize_surrogates
+        message["display_metadata"] = {
+            **(message.get("display_metadata") or {}),
+            PROGRESS_UPDATES: [redact_sensitive_text(_sanitize_surrogates(note)) for note in notes]}
+
+
+def progress_updates(message: dict) -> list[str]:
+    """The Claude notes recorded on a row."""
+    metadata = message.get("display_metadata")
+    notes = metadata.get(PROGRESS_UPDATES) if isinstance(metadata, dict) else None
+    return [note for note in notes if isinstance(note, str) and note] if isinstance(notes, list) else []
 
 
 def visible_commentary(text: str, *, strip_thinking=None) -> str:
@@ -78,7 +98,7 @@ def _phase_message_items(message: dict, phases: frozenset[str | None]) -> list[s
 
 
 def commentary_items(message: dict) -> list[str]:
-    return _phase_message_items(message, frozenset({"commentary"}))
+    return [*progress_updates(message), *_phase_message_items(message, frozenset({"commentary"}))]
 
 
 def _final_items(message: dict) -> list[str]:
@@ -135,7 +155,9 @@ def _project_one(message: dict, *, enabled: bool) -> dict:
         or message.get("reasoning_details")
         or ""
     )
-    if isinstance(reasoning, str):
+    if progress_updates(message):
+        projected["display_reasoning"] = ""  # the reply was asked for these notes and no reasoning text
+    elif isinstance(reasoning, str):
         projected["display_reasoning"] = _without_flattened_commentary(reasoning, raw)
 
     # A nonempty canonical answer can also be filled by stream recovery after
@@ -159,7 +181,7 @@ def _project_one(message: dict, *, enabled: bool) -> dict:
 def project_history_commentary(messages: list[dict], *, home: Any = None) -> list[dict]:
     """Project a batch inside the owning profile's config and redaction scope."""
     if not any(
-        isinstance(message, dict) and message.get("codex_message_items")
+        isinstance(message, dict) and (message.get("codex_message_items") or progress_updates(message))
         for message in messages
     ):
         return messages

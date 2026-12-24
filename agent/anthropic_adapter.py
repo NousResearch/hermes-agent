@@ -112,6 +112,14 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = (
 # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
 # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
 _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
+# Families that write their notes to the user between tool calls as ``thinking`` blocks ("progress
+# updates") where older Claude wrote ``text``. ``display: "summarized"`` fills those blocks and the
+# reasoning blocks alike, with nothing to tell them apart; ``"updates"`` fills only the notes.
+_PROGRESS_UPDATE_CLAUDE_SUBSTRINGS = (
+    "claude-fable-5", "claude-mythos-5-1", "claude-mythos-5.1", "claude-mythos-5-2", "claude-mythos-5.2",
+    "claude-opus-5-5", "claude-opus-5.5", "claude-opus-5-6", "claude-opus-5.6",
+    "claude-sonnet-5-5", "claude-sonnet-5.5", "claude-sonnet-5-6", "claude-sonnet-5.6",
+)
 
 
 def _is_claude_model(model: str | None) -> bool:
@@ -242,6 +250,7 @@ _TOOL_STREAMING_BETA = "fine-grained-tool-streaming-2025-05-14"
 _COMMON_BETAS = ["interleaved-thinking-2025-05-14", _TOOL_STREAMING_BETA]
 _CONTEXT_1M_BETA = "context-1m-2025-08-07"
 _FAST_MODE_BETA = "fast-mode-2026-02-01"
+_PROGRESS_UPDATES_BETA = "thinking-display-updates-2026-08-18"  # ``thinking.display: "updates"`` 400s without it
 # Required for OAuth/subscription auth; matches Claude Code / pi-ai / OpenCode.
 _OAUTH_ONLY_BETAS = ["claude-code-20250219", "oauth-2025-04-20"]
 
@@ -790,6 +799,7 @@ def build_anthropic_kwargs(
     reasoning_config: Optional[dict[str, Any]], tool_choice: Optional[str] = None,
     is_oauth: bool = False, preserve_dots: bool = False, context_length: Optional[int] = None,
     base_url: str | None = None, fast_mode: bool = False, drop_context_1m_beta: bool = False,
+    progress_updates: bool = False,
 ) -> dict[str, Any]:
     """Build kwargs for anthropic.messages.create(). ``max_tokens`` is the OUTPUT cap for one
     response; ``context_length`` is the TOTAL window (input + output). ``max_tokens=None`` uses the
@@ -798,7 +808,8 @@ def build_anthropic_kwargs(
     "max_tokens too large given prompt" and retry smaller (parse_available_output_tokens_from_error).
     ``is_oauth`` applies Claude Code compatibility transforms; ``preserve_dots`` keeps model-name
     dots (DashScope: qwen3.5-plus); a third-party ``base_url`` strips thinking signatures;
-    ``fast_mode`` adds ``extra_body.speed="fast"`` plus the fast-mode beta on native Anthropic only."""
+    ``fast_mode`` adds ``extra_body.speed="fast"`` plus the fast-mode beta on native Anthropic only;
+    ``progress_updates`` asks for Claude's notes to the user without the reasoning, there too."""
     # tool_use/tool_result blocks without ``tools`` are a hard 400: a tools-free request sends that history as text.
     messages = tool_history_for_request(messages, tools, tool_choice)
     system, anthropic_messages = convert_messages_to_anthropic(messages, base_url=base_url, model=model)
@@ -845,14 +856,29 @@ def build_anthropic_kwargs(
     if _forbids_sampling_params(model):
         for key in ("temperature", "top_p", "top_k"):
             kwargs.pop(key, None)
+    request_betas = []
+    if progress_updates and is_native_anthropic_host(base_url) and _model_matches(model, _PROGRESS_UPDATE_CLAUDE_SUBSTRINGS):
+        # These families think adaptively when the field is left out, so naming the type changes nothing.
+        thinking = kwargs.setdefault("thinking", {"type": "adaptive"})
+        if thinking["type"] == "adaptive":  # ``between_tools`` returns the notes with no display value
+            thinking["display"] = "updates"
+            request_betas.append(_PROGRESS_UPDATES_BETA)
     # Fast mode: native Anthropic only — third-party providers reject the unknown beta/param and
-    # Anthropic scopes it to the Claude API (not Bedrock/Vertex/Foundry). Per-request extra_headers
-    # OVERRIDE the client-level anthropic-beta header, so rebuild the full beta list.
+    # Anthropic scopes it to the Claude API (not Bedrock/Vertex/Foundry).
     if fast_mode and not _is_third_party_anthropic_endpoint(base_url) and _supports_fast_mode(model):
         kwargs.setdefault("extra_body", {})["speed"] = "fast"
+        request_betas.append(_FAST_MODE_BETA)
+    if request_betas:  # per-request extra_headers OVERRIDE the client-level beta header: rebuild the full list
         betas = _common_betas_for_base_url(base_url, drop_context_1m_beta=drop_context_1m_beta)
-        kwargs["extra_headers"] = _beta_header(betas + (_OAUTH_ONLY_BETAS if is_oauth else []) + [_FAST_MODE_BETA])
+        kwargs["extra_headers"] = _beta_header(betas + (_OAUTH_ONLY_BETAS if is_oauth else []) + request_betas)
     return kwargs
+
+
+def rejects_progress_updates(error: Any) -> bool:
+    """True for the 400 an endpoint or account without ``_PROGRESS_UPDATES_BETA`` answers with."""
+    text = str(error or "").lower()
+    return getattr(error, "status_code", None) == 400 and (
+        _PROGRESS_UPDATES_BETA in text or ("thinking" in text and "display" in text))
 
 
 # Keys exclusive to the OpenAI Responses / Codex shape; the Messages SDK raises ``TypeError: ...

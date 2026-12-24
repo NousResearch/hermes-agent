@@ -568,7 +568,6 @@ async function runPendingUpgradeRefresh(
 
 async function finalizeLinuxUpgradeAfterSwap(
   deps: LinuxAppImageGuardDeps,
-  env: NodeJS.ProcessEnv,
   opts: {
     existing: ExistingLinuxBundleInfo
     runningVersion: string
@@ -819,7 +818,7 @@ async function performLinuxUpgrade(
     : await swapPreviousAppImage(deps, runningAppImage, existing.appImagePath, runningVersion)
 
   if (prepared) {
-    const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, env, {
+    const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, {
       existing,
       runningVersion,
       activeAppImage,

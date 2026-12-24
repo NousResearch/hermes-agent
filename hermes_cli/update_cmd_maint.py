@@ -629,8 +629,15 @@ def _verify_and_restore_one_state_db(home: Path, *, label: str, snapshot_id: str
         state_path = store_location(profile_scope(home=home))
         if state_path is None or not state_path.exists():
             return
+        # A full scan can take minutes on slow storage. A closed output pipe
+        # must not prevent the integrity check or any subsequent recovery.
+        with suppress(OSError, ValueError):
+            print(f"  Checking state.db ({label})... Large databases may take a while.", flush=True)
+        started = _time.monotonic()
         ok = verify_sqlite_integrity(state_path, check_header=True, run_pragma=True)
         if ok.get("valid"):
+            with suppress(OSError, ValueError):
+                print(f"  state.db check passed ({label}) in {_time.monotonic() - started:.1f}s", flush=True)
             logger.debug("Post-update state.db integrity OK (%s): %s", label, ok.get("message"))
             return
         # size=None: the live file's stat() failed after exists() passed (it moved or its parent

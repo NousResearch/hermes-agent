@@ -525,6 +525,10 @@ declare global {
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
       onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
+      /** Tell main whether focus sits in a file preview body that owns Edit → Select All. */
+      setPreviewSelectAllActive?: (active: boolean) => void
+      /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
+      onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean

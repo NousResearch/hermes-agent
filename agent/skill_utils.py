@@ -88,6 +88,15 @@ def _frontmatter_end(content: str) -> Optional[re.Match]:
     return re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
 
 
+def frontmatter_block(content: str) -> str:
+    """*content* up to and including its closing frontmatter fence, ``""`` without frontmatter.
+    ``parse_frontmatter`` and ``may_declare_name`` answer the same frontmatter and verdict for the
+    block as for the whole text, so a cache can keep the block instead of the skill body."""
+    content = content.removeprefix("\ufeff")
+    end_match = _frontmatter_end(content)
+    return content[: end_match.end() + 3] if end_match else ""
+
+
 def may_declare_name(content: str, name: str) -> bool:
     """False only when the frontmatter provably cannot parse to ``name: <name>``, so a lookup over a
     whole library parses YAML for plausible matches alone. A string scalar holds its value verbatim

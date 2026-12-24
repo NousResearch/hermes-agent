@@ -98,7 +98,7 @@ class _AskedOnPortal:
             status = self._client.grant_status(self._request_id).status
         except (GatewayAuthError, GatewayUnavailable) as exc:
             logger.warning("access request %s cannot be read: %s", self._request_id, type(exc).__name__)
-            card.change(state=CardState.withdrawn)
+            card.give_up()
         except ToolGatewayError as exc:
             logger.info("access request %s: status read failed (HTTP %s)", self._request_id, exc.status)
         else:

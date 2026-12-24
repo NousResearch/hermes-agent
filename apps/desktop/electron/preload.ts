@@ -653,7 +653,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     read: requestId => ipcRenderer.invoke('hermes:portal-grants:read', requestId),
     approve: approval => ipcRenderer.invoke('hermes:portal-grants:approve', approval),
     deny: requestId => ipcRenderer.invoke('hermes:portal-grants:deny', requestId),
-    openPage: requestId => ipcRenderer.invoke('hermes:portal-grants:open-page', requestId)
+    openPage: (requestId, agentAddress) =>
+      ipcRenderer.invoke('hermes:portal-grants:open-page', requestId, agentAddress)
   },
   userDevice: {
     ...(launchFlags?.remoteOnlyBackend === true

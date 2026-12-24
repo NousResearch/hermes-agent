@@ -58,6 +58,26 @@ async def test_a_button_the_platform_refuses_leaves_the_message_with_its_link():
     adapter.send.assert_awaited_once_with(chat_id="12345", content=TEXT, metadata={"is_approval_prompt": True})
 
 
+class _Flood(Exception):
+    retry_after = 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["Message thread not found", "Retry after 0"])
+async def test_telegram_retries_a_link_in_its_topic_like_any_message(monkeypatch, problem):
+    from tests.gateway.test_telegram_thread_fallback import FakeBadRequest, FakeNetworkError, FakeTimedOut
+
+    adapter = telegram_adapter()
+    monkeypatch.setattr(adapter, "_telegram_error_types", lambda: (FakeNetworkError, FakeBadRequest, FakeTimedOut))
+    error = _Flood(problem) if problem.startswith("Retry") else FakeBadRequest(problem)
+    adapter._bot.send_message = AsyncMock(side_effect=[error, MagicMock(message_id=1, chat_id=-100123, message_thread_id=42)])
+    sent = await adapter.send_card_link("-100123", TEXT, label="Review", url=URL, metadata={"thread_id": "42"})
+    assert sent.success
+    calls = [call.kwargs for call in adapter._bot.send_message.await_args_list]
+    assert [call["message_thread_id"] for call in calls] == [42, 42]
+    assert all(call.get("reply_markup") is not None for call in calls)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("make, method", [(telegram_adapter, "send_message"), (slack_adapter, "chat_postMessage")])
 async def test_a_message_that_may_have_arrived_is_not_sent_twice(make, method):

@@ -211,9 +211,6 @@ def chat():
             messages.append((text, metadata))
             return SimpleNamespace(success=delivered[0])
 
-        def pause_typing_for_chat(self, chat_id):
-            steps.append(("hold", chat_id))
-
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
     adapter = Adapter()
@@ -245,19 +242,67 @@ def test_a_card_nobody_would_see_is_not_waited_for(chat, where):
     assert messaging_card_channel(chat.turn) is None
 
 
-def test_a_card_in_another_thread_keeps_the_typing_box_free_when_one_ends(chat):
-    """Slack threads share one pause, kept by chat."""
+def _types(adapter, chat_id="42"):
+    """Whether a turn's typing loop shows typing in the chat now."""
+    async def tick():
+        shown = AsyncMock()
+        adapter.send_typing, adapter._stop_typing_quietly = shown, AsyncMock()
+        held = set(adapter._typing_paused)
+        loop = asyncio.create_task(adapter._keep_typing(chat_id, interval=0.3))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        loop.cancel()
+        await loop
+        adapter._typing_paused.update(held)  # the end of a loop clears the chat's shared pause
+        return shown.await_count > 0
+    return asyncio.run(tick())
+
+
+@pytest.mark.parametrize("still_waits", ["another card", "an approval", "nothing"])
+def test_a_card_that_ends_shows_typing_again_only_when_nothing_else_waits(chat, still_waits):
+    """Slack locks the reply box of every thread in a chat while the agent types."""
+    from tests.gateway.test_slack_clarify_buttons import _make_adapter
+
+    adapter = chat.turn._ctx._status_adapter = _make_adapter()
+    adapter.send_card_link = AsyncMock(return_value=SimpleNamespace(success=True))
     other = SimpleNamespace(**{**vars(chat.turn), "_ctx": SimpleNamespace(**{**vars(chat.turn._ctx), "session_key": "telegram:42:2"})})
     second = messaging_card_channel(other)
+    typing = {}
 
-    def second_ends(card):
-        if len(chat.messages) == 1:
-            _run(second, LINK, observe=lambda inner: inner.change(state=CardState.done))
-            assert chat.steps[-2:] == [("resume", 2), ("hold", "42")]
-            card.change(state=CardState.done)
+    def first_ends(card):
+        typing["while it waits"] = _types(adapter)
+        if still_waits == "an approval":
+            adapter.pause_typing_for_chat("42")
+        card.change(state=CardState.done)
 
-    _run(chat.channel, LINK, observe=second_ends)
-    assert chat.steps[-1] == ("resume", 2), "nothing waits any more"
+    def second_waits(card):
+        _run(chat.channel, LINK, observe=first_ends)
+        typing["after it ended"] = _types(adapter)
+        card.change(state=CardState.done)
+
+    if still_waits == "another card":
+        _run(second, LINK, observe=second_waits)
+    else:
+        _run(chat.channel, LINK, observe=first_ends)
+        typing["after it ended"] = _types(adapter)
+    assert typing == {"while it waits": False, "after it ended": still_waits == "nothing"}
+
+
+def test_an_approval_answered_in_another_thread_leaves_the_card_its_typing_box(chat):
+    from tests.gateway.test_slack_clarify_buttons import _make_adapter
+
+    adapter = chat.turn._ctx._status_adapter = _make_adapter()
+    adapter.send_card_link = AsyncMock(return_value=SimpleNamespace(success=True))
+    typing = []
+
+    def approval_ends(card):
+        adapter.pause_typing_for_chat("42")
+        adapter.resume_typing_for_chat("42")
+        typing.append(_types(adapter))
+        card.change(state=CardState.done)
+
+    _run(chat.channel, LINK, observe=approval_ends)
+    assert typing == [False]
 
 
 def test_an_adapter_a_plugin_built_on_its_own_gets_the_link_through_the_agent(chat):

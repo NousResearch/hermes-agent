@@ -48,6 +48,8 @@ export interface GrantCardTranslations {
   answered: string
   /** After the Portal page was opened from the card. */
   waiting: string
+  /** The request is on a Portal this app does not use, so it opened nothing. */
+  otherPortal: (address: string) => string
   failed: string
 }
 

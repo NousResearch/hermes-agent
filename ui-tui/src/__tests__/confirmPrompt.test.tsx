@@ -20,31 +20,38 @@ class FakeInput extends PassThrough {
 const settle = () => new Promise(resolve => setTimeout(resolve, 80))
 const LINK = `https://portal.nousresearch.com/grants/${'0123456789'.repeat(9)}`
 
-async function press(keys: string, req: Partial<ConfirmReq>) {
+async function press(keys: string, req: Partial<ConfirmReq>, replacedBy?: Partial<ConfirmReq>) {
   const stdin = new FakeInput()
   const stdout = Object.assign(new PassThrough(), { columns: 60, isTTY: false, rows: 24 })
   const frames: string[] = []
   stdout.on('data', chunk => frames.push(chunk.toString()))
   const pressed: string[] = []
 
-  const instance = renderSync(
+  const prompt = (asked: Partial<ConfirmReq>) => (
     <ConfirmPrompt
       onCancel={() => pressed.push('cancel')}
       onConfirm={() => pressed.push('confirm')}
       onDismiss={() => pressed.push('dismiss')}
-      req={{ onConfirm: () => undefined, title: 'Sure?', ...req }}
+      req={{ onConfirm: () => undefined, title: 'Sure?', ...asked }}
       t={DEFAULT_THEME}
-    />,
-    {
-      exitOnCtrlC: false,
-      patchConsole: false,
-      // SAFETY: the parts of a terminal Ink uses.
-      stdin: stdin as unknown as NodeJS.ReadStream,
-      stdout: stdout as unknown as NodeJS.WriteStream
-    }
+    />
   )
 
+  const instance = renderSync(prompt(req), {
+    exitOnCtrlC: false,
+    patchConsole: false,
+    // SAFETY: the parts of a terminal Ink uses.
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
+  })
+
   await settle()
+
+  if (replacedBy) {
+    instance.rerender(prompt(replacedBy))
+    await settle()
+  }
+
   const text = stripAnsi(frames.join(''))
   stdin.write(keys)
   await settle()
@@ -67,6 +74,13 @@ describe('ConfirmPrompt', () => {
     ['\x1b', 'dismiss']
   ])('tells a no from closing the prompt (%j)', async (key, meaning) => {
     expect((await press(key, { link: LINK })).pressed).toEqual([meaning])
+  })
+
+  it.each([
+    ['a page, then a dangerous question', { link: LINK }, { danger: true }, 'cancel'],
+    ['a question, then a page', {}, { link: LINK }, 'confirm']
+  ])('starts afresh when another question takes its place: %s', async (_when, first, second, meaning) => {
+    expect((await press('\r', first, second)).pressed).toEqual([meaning])
   })
 
   it('shows a link longer than the terminal whole, to copy it over SSH', async () => {

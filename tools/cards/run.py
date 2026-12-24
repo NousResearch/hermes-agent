@@ -31,13 +31,15 @@ logger = logging.getLogger(__name__)
 
 # The interrupt flag has no wake hook, so a wait is cut into slices that read it.
 _WAIT_SLICE_SECONDS = 0.25
+# A channel tells its other clients that a question is answered before it hands the answer over.
+_LATE_ANSWER_SECONDS = 5.0
 
 
 class CardChannel(Protocol):
     def draws(self, card_type: str) -> bool:
         ...
 
-    def ask(self, request: dict[str, Any], on_answer: Callable[[dict[str, Any] | None], None]) -> Callable[[str], None]:
+    def ask(self, request: dict[str, Any], on_answer: Callable[[dict[str, Any] | None], None]) -> Callable[[str], Any]:
         ...
 
     def send(self, event: str, payload: dict[str, Any]) -> None:
@@ -61,6 +63,10 @@ class Card(Generic[D]):
         self.deadline_at = time.time() + timeout_seconds
         self.tool_call_id = tool_call_id
         self._cached_view: tuple[int, Any] | None = None
+        self.lost = False
+
+    def give_up(self) -> None:
+        self.lost = True
 
     @property
     def settled(self) -> bool:
@@ -96,20 +102,21 @@ def run_card(
 ) -> Card[D]:
     on_decline = on_decline or observe
     answers: queue.SimpleQueue[dict[str, Any] | None] = queue.SimpleQueue()
-    withdraw: Callable[[str], None] | None = None
+    withdraw: Callable[[str], Any] | None = None
     shown_rev, next_look = 0, 0.0
     try:
         while not card.settled:
             stopped = is_interrupted()
-            if stopped or time.time() >= card.deadline_at:
-                if not stopped:
+            if stopped or card.lost or time.time() >= card.deadline_at:
+                if not (stopped or card.lost):
                     observe(card)
+                ending = CardState.withdrawn if stopped or card.lost else CardState.expired
                 if withdraw is not None and not card.settled:
-                    # Closed before the last look at the answers, so one taken in time is among them.
-                    withdraw("interrupted" if stopped else "timeout")
+                    # Closed before the last look at the answers, so one taken in time is among them or on its way.
+                    on_its_way = withdraw(_WITHDRAW_REASONS[ending]) is False
                     withdraw = None
-                _take_a_last_no(card, answers, on_decline)
-                card.change(state=CardState.withdrawn if stopped else CardState.expired)
+                    _take_a_last_no(card, answers, on_decline, on_its_way)
+                card.change(state=ending)
                 break
             if withdraw is None:
                 shown_rev = card.rev
@@ -154,9 +161,13 @@ def _end(card: Card[D], state: CardState, observe: Callable[[Card[D]], None]) ->
 
 
 def _take_a_last_no(card: Card[D], answers: queue.SimpleQueue[dict[str, Any] | None],
-                    on_decline: Callable[[Card[D]], None]) -> None:
-    while not card.settled and not answers.empty():
-        raw = answers.get()
+                    on_decline: Callable[[Card[D]], None], on_its_way: bool) -> None:
+    while not card.settled:
+        try:
+            raw = answers.get(timeout=_LATE_ANSWER_SECONDS if on_its_way else 0)
+        except queue.Empty:
+            return
+        on_its_way = False
         if raw is not None and (answer := _checked(card, raw)) is not None and _declines(card, answer):
             _end(card, CardState.declined, on_decline)
 

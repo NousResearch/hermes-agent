@@ -51,6 +51,8 @@ export const enConnectorCard: Translations['connectors'] = {
     asks: (agent, access) => `${agent} asks for ${access}`,
     answered: 'Already answered.',
     waiting: 'Answer on the page that opened. If no page opened, allow pop-ups and press the button again.',
+    otherPortal: address =>
+      `This request is on another Portal than this app uses. Open it yourself only if you know the address: ${address}`,
     failed: "Couldn't save the access"
   }
 }

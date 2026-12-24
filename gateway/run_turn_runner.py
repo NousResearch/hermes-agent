@@ -881,6 +881,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
                 multi_select=bool(multi_select),
             )
+        # Pause typing: a "thinking..." status must not obscure the prompt or block an "Other" reply
+        # on platforms that disable input while typing (Slack Assistant).
+        with suppress(Exception):
+            ctx._status_adapter.pause_typing_for_chat(ctx._status_chat_id)
         self.make_way_for_prompt("Clarify")
         fut = self._schedule(
             self._send_shared_clarify(entry, **send_kwargs),
@@ -909,19 +913,18 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     retire(ctx._status_adapter, clarify_id, _clarify_expired_notice()),
                     "Clarify card retire failed to schedule")
         elif rearm:
+            try:
+                ctx._status_adapter.resume_typing_for_chat(ctx._status_chat_id)
+            except Exception:
+                logger.debug("resume_typing_for_chat after clarify answer failed", exc_info=True)
             self.resume_after_prompt()
         return response, answered
 
     def make_way_for_prompt(self, reason: str) -> None:
         """Before a question goes into the chat. Runs on the agent thread."""
-        ctx = self._ctx
         # Unlike approval, a question passes reopen=True so the continuation re-opens a native stream
         # below the question; if the re-seed fails the consumer degrades to send() automatically.
         self._close_native_stream_boundary(reason, t("gateway.clarify.native_stream_placeholder"), reopen=True)
-        # Pause typing: a "thinking..." status must not obscure the prompt or block an "Other" reply
-        # on platforms that disable input while typing (Slack Assistant).
-        with suppress(Exception):
-            ctx._status_adapter.pause_typing_for_chat(ctx._status_chat_id)
         # Ordering barrier: flush buffered assistant prose BEFORE the poll, which goes out on a
         # separate agent-thread-blocking path and would otherwise render ABOVE its own explanation.
         # Best-effort + short timeout so the agent thread never hangs if the consumer isn't running.
@@ -934,7 +937,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def resume_after_prompt(self) -> None:
         """The question was answered and the turn goes on."""
-        ctx = self._ctx
         # Reopen typing IMMEDIATELY, not on the LLM's first post-answer token (native streaming
         # otherwise re-seeds lazily on the first delta: ~48s of dead air). request_reopen_seed is
         # a no-op outside the reopen-pending native state.
@@ -944,10 +946,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 sc.request_reopen_seed()
             except Exception:
                 logger.debug("request_reopen_seed after a prompt failed", exc_info=True)
-        try:
-            ctx._status_adapter.resume_typing_for_chat(ctx._status_chat_id)
-        except Exception:
-            logger.debug("resume_typing_for_chat after a prompt failed", exc_info=True)
 
     def _approval_notify_sync(self, approval_data: dict) -> None:
         if self._approval_owner is not None:

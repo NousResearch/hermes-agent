@@ -77,7 +77,7 @@ const bridge = {
   portalGrants: {
     approve: vi.fn(),
     deny: vi.fn(async () => 'denied'),
-    openPage: vi.fn(async () => undefined),
+    openPage: vi.fn(async (_id: string, address?: string) => (address ? 'other-portal' : 'opened')),
     read: vi.fn()
   }
 }
@@ -158,9 +158,9 @@ describe('CardHost', () => {
     await waitFor(() => expect(respond).toHaveBeenCalledWith({ action: 'allow', rev: 1, values: {} }))
   })
   it.each([
-    ['signed out', { kind: 'signed-out' }, 'Review in Nous Portal'],
-    ['without an account to pick', person([]), 'Connect']
-  ])('never opens the address the agent sent: %s', async (_when, read, button) => {
+    ['signed out', { kind: 'signed-out' }, 'Review in Nous Portal', ['gr_1', 'https://evil.test/grants/gr_1']],
+    ['without an account to pick', person([]), 'Connect', ['gr_1']]
+  ])('never opens the address the agent sent: %s', async (_when, read, button, asked) => {
     bridge.portalGrants.read.mockResolvedValue(read)
     show({
       ...base,
@@ -169,8 +169,12 @@ describe('CardHost', () => {
     } as CardRequestParams)
     await waitFor(() => expect(screen.getByRole('button', { name: button }).hasAttribute('disabled')).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: button }))
-    expect(bridge.portalGrants.openPage).toHaveBeenCalledWith('gr_1')
+    expect(bridge.portalGrants.openPage).toHaveBeenCalledWith(...asked)
     expect(bridge.openExternal).not.toHaveBeenCalled()
+
+    if (button === 'Review in Nous Portal') {
+      expect((await screen.findByRole('status')).textContent).toContain('https://evil.test/grants/gr_1')
+    }
   })
 
   it('opens the link of the agent that serves it in the Webapp, which has no Portal login', async () => {
@@ -182,7 +186,7 @@ describe('CardHost', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Review in Nous Portal' }))
     expect(bridge.openExternal).toHaveBeenCalledWith('https://portal.test/grants/gr_1')
     expect(screen.getByText('Access: Read + Write')).toBeTruthy()
-    expect(screen.getByRole('status').textContent).toContain('Answer on the page that opened')
+    expect((await screen.findByRole('status')).textContent).toContain('Answer on the page that opened')
     expect(respond).not.toHaveBeenCalled()
   })
 })

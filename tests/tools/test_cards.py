@@ -59,6 +59,22 @@ def test_the_first_valid_answer_settles_the_card(answer, state):
     assert person.updates[-1]["state"] == state
 
 
+def test_a_no_still_being_handed_over_when_the_time_runs_out_counts():
+    """The channel took it and is telling its other clients first."""
+    asked = []
+
+    class Slow(Person):
+        def ask(self, request, on_answer):
+            asked.append(request)
+
+            def withdraw(_reason):
+                threading.Timer(0.3, on_answer, [{"rev": request["rev"], "action": "no"}]).start()
+                return False
+            return withdraw
+
+    assert (_run(Slow(), timeout=0.2).state, len(asked)) == ("declined", 1)
+
+
 @pytest.mark.parametrize("bad", [
     {"action": "book", "values": {"seats": "2"}, "rev": 0},
     {"action": "book", "values": {"seats": "9"}},

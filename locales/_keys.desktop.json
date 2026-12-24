@@ -1475,6 +1475,7 @@
     "connectors.grantCard.asks",
     "connectors.grantCard.connectFirst",
     "connectors.grantCard.failed",
+    "connectors.grantCard.otherPortal",
     "connectors.grantCard.review",
     "connectors.grantCard.waiting",
     "connectors.namedAccount",

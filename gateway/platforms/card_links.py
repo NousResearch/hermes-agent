@@ -13,6 +13,17 @@ class CardLinksMixin:
     # on the line, or where only the final reply arrives: a card's link then goes into the agent's answer.
     reaches_person: bool = True
 
+    def hold_typing(self, chat_id: str, holder: str) -> None:
+        """Show no typing in the chat until *holder* lets go. Slack locks its reply box while an agent types. Kept apart
+        from ``pause_typing_for_chat``, whose one pause every question and turn of the chat clears."""
+        self.__dict__.setdefault("_typing_holders", {})[holder] = chat_id
+
+    def release_typing(self, holder: str) -> None:
+        self.__dict__.get("_typing_holders", {}).pop(holder, None)
+
+    def typing_held(self, chat_id: str) -> bool:
+        return chat_id in tuple(self.__dict__.get("_typing_holders", {}).values())
+
     async def send_card_link(self, chat_id: str, text: str, *, label: str, url: str,
                              metadata: Optional[dict[str, Any]] = None) -> SendResult:
         """Send ``text``, which already carries ``url``, with a button that opens it where the platform has one. Only a

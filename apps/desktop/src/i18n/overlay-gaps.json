@@ -428,6 +428,7 @@
   "connectors.grantCard.asks": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.grantCard.connectFirst": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.grantCard.failed": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
+  "connectors.grantCard.otherPortal": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.grantCard.review": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.grantCard.waiting": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.namedAccount": ["ar","ja","ru","zh-hant"],

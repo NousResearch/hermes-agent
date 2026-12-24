@@ -121,13 +121,25 @@ describe('ElectronPortalClient', () => {
   it('opens the page of a request on its own Portal, and nothing that is not a request id', async () => {
     const { grants, opened } = portal({ token: null })
 
-    await grants.openPage('gr_1')
+    expect(await grants.openPage('gr_1')).toBe('opened')
 
     for (const id of ['https://evil.test/grants/gr_1', '//evil.test', '../login', '@evil.test', undefined]) {
       await expect(grants.openPage(id)).rejects.toThrow('Not an access request id')
     }
 
     expect(opened).toEqual(['https://portal.test/grants/gr_1'])
+  })
+
+  it.each([
+    ['https://portal.test/grants/gr_1', 'opened'],
+    ['https://staging.portal.test/grants/gr_1', 'other-portal'],
+    ['https://portal.test.evil.test/grants/gr_1', 'other-portal'],
+    ['not an address', 'other-portal']
+  ])('opens nothing for a request on another Portal (%s)', async (address, outcome) => {
+    const { grants, opened } = portal({ token: null })
+
+    expect(await grants.openPage('gr_1', address)).toBe(outcome)
+    expect(opened).toEqual(outcome === 'opened' ? ['https://portal.test/grants/gr_1'] : [])
   })
 
   it('sends the login only to a request id, never to a path', async () => {

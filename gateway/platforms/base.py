@@ -3145,7 +3145,7 @@ class BasePlatformAdapter(CardLinksMixin, _SessionModelSettingsMixin, ABC):
             while True:
                 if stop_event is not None and stop_event.is_set():
                     return
-                if chat_id not in self._typing_paused and typing_pause_key(chat_id, metadata) not in self._typing_paused:
+                if not (self.typing_held(chat_id) or chat_id in self._typing_paused or typing_pause_key(chat_id, metadata) in self._typing_paused):
                     try:  # asyncio.timeout: 3.11's wait_for swallows a same-tick cancel (stuck "typing")
                         async with asyncio.timeout(_send_typing_timeout):
                             await self.send_typing(chat_id, metadata=metadata)

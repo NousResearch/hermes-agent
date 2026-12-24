@@ -205,6 +205,23 @@ def test_an_approval_that_lands_just_before_not_now_stands():
     assert screen.updates[-1]["state"] == "done", "the person is told the same as the agent"
 
 
+def test_not_now_during_a_read_that_fails_counts():
+    """The read says the request cannot be followed any more; the person had pressed before it did."""
+    portal, shown = Portal(expires_at=LATER), []
+    client = portal.client()
+    read = client.grant_status
+
+    def failing(request_id):
+        if shown:
+            request, on_answer = shown.pop()
+            on_answer({"rev": request["rev"], "action": "not_now"})
+            portal.fails[STATUS] = [401] * 9
+        return read(request_id)
+
+    client.grant_status = failing
+    screen = Screen(lambda request, on_answer, _times: shown.append((request, on_answer)))
+    result = json.loads(request_access("gmail", ["read"], None, channel=screen, client=client, poll_seconds=0))
+    assert (result["status"], portal.status) == ("declined", "denied")
 @pytest.mark.parametrize("already, agent_hears", [("approved", "approved"), ("expired", "expired"), ("pending", "declined")])
 def test_a_withdrawal_whose_reply_is_lost_is_settled_by_what_the_portal_says(already, agent_hears):
     portal = Portal(expires_at=LATER)

@@ -199,7 +199,7 @@ def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: F
 
 def ask_viewers_async(events, session_id, method, params, on_result, *, by_events=lambda: False):
     """Send one card and return at once: ``on_result`` gets the answer's ``result`` dict, or None when none can come
-    any more, which only the viewers that draw cards can say. Returns ``withdraw(reason)``. A reconnecting viewer is
+    any more, which only the viewers that draw cards can say. Returns ``withdraw(reason)``, False once answered. A reconnecting viewer is
     handed the open request again. ``by_events()``: a viewer that draws none can answer it another way. While that
     holds the request stays open, although every viewer that draws cards declined."""
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
@@ -217,11 +217,12 @@ def ask_viewers_async(events, session_id, method, params, on_result, *, by_event
         close("resolved")
         on_result(result)
 
-    def withdraw(reason: str) -> None:
+    def withdraw(reason: str) -> bool:
         with _lock:
             still_open = _open.pop(request_id, None) is pending
         if still_open:
             close(reason)
+        return still_open
 
     pending.on_result = answered
     with _lock:

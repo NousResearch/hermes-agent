@@ -1882,9 +1882,9 @@ def card_reply(callback, params, say) -> dict:
     timeout = max(0, int(params["deadline_at"] - time.time())) + _CARD_PANEL_GRACE_SECONDS
     reply = callback([{"qid": "card", "question": card_text(view) or view.title, "choices": list(actions),
                        "multi_select": False}], timeout=timeout) if callback is not None else {}
-    if reply.get("outcome") != "submitted":
+    answer = (reply.get("answers") or {}).get("card")
+    if reply.get("outcome") != "submitted" or not answer:
         raise RuntimeError("no panel answered the card")
-    answer = reply["answers"]["card"]
     # Typed words press nothing, even when they spell a button.
     if "card" in reply.get("typed", ()):
         say(answer)

@@ -655,7 +655,15 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
 export function ConfirmPrompt({ onCancel, onConfirm, onDismiss, req, t }: ConfirmPromptProps) {
   const T = useT()
   // Opening a page decides nothing, so Enter does that; any other question starts on the safe row.
-  const [sel, setSel] = useState(req.link ? 1 : 0)
+  const start = req.link ? 1 : 0
+  const [sel, setSel] = useState(start)
+  const [asked, setAsked] = useState(req)
+
+  // Another question can take this one's place. The row picked for the last one must not answer it.
+  if (asked !== req) {
+    setAsked(req)
+    setSel(start)
+  }
 
   useInput((ch, key) => {
     const lower = ch.toLowerCase()

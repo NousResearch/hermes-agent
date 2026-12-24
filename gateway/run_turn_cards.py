@@ -9,21 +9,16 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from gateway.bot_peer_notices import automatic_notices_allowed
 from gateway.platforms.card_links import CardLinksMixin
 from tools.cards.model import SETTLED_STATES, CardView
 from tools.cards.text import chat_text
 
-if TYPE_CHECKING:
-    from gateway.platforms.base import BasePlatformAdapter
-
 logger = logging.getLogger(__name__)
 
 _open: dict[str, Callable[[], None]] = {}
-# session key -> the adapter and chat whose typing its card holds back. Threads of one chat share that pause.
-_holding: dict[str, tuple[BasePlatformAdapter, str]] = {}
 
 
 def dismiss_cards(session_key: str) -> None:
@@ -46,23 +41,20 @@ class MessagingCards:
         if request["card_id"] not in self._sent:
             self._sent.add(request["card_id"])
             self._send(CardView.model_validate(request["view"]), lambda: on_answer(None))
-        return lambda reason: _open.pop(self._session_key, None)
+        return lambda reason: _open.pop(self._session_key, None) is not None
 
     def send(self, event, payload):
         if payload["state"] not in SETTLED_STATES:
             return
-        held = _holding.pop(self._session_key, None)
+        self._turn._ctx._status_adapter.release_typing(self._session_key)
         self._turn.resume_after_prompt()
-        if held is not None and held in _holding.values():
-            adapter, chat_id = held
-            adapter.pause_typing_for_chat(chat_id)  # another thread's card still waits here
 
     def _send(self, view: CardView, undelivered: Callable[[], None]) -> None:
         context, text = self._turn._ctx, chat_text(view)
         if view.link is None or text is None:
             undelivered()
             return
-        _holding[self._session_key] = (context._status_adapter, context._status_chat_id)
+        context._status_adapter.hold_typing(context._status_chat_id, self._session_key)
         self._turn.make_way_for_prompt("Card")
         # Telegram's "important" mode pushes only prompts marked this way.
         metadata: dict[str, Any] = {**(context._status_thread_metadata or {}), "is_approval_prompt": True}

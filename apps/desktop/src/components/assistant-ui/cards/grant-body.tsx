@@ -7,7 +7,7 @@ import { useI18n } from '@/i18n'
 import { answerCard, type ChatCard } from '@/store/cards'
 import { notifyError } from '@/store/notifications'
 
-import type { PortalGrantPermissions, PortalGrantRequest } from '../../../../electron/portal-grants-types'
+import type { PortalGrantPage, PortalGrantPermissions, PortalGrantRequest } from '../../../../electron/portal-grants-types'
 
 import { CardShell } from './card-shell'
 
@@ -49,12 +49,7 @@ export function GrantBody({ card, data }: { card: ChatCard; data: GrantData }) {
 function AnswerOnPortal({ card, data, disabled }: { card: ChatCard; data: GrantData; disabled: boolean }) {
   const { t } = useI18n()
   const copy = t.connectors.grantCard
-  const [opened, setOpened] = useState(false)
-
-  const open = () => {
-    setOpened(true)
-    openRequestPage(data)
-  }
+  const [page, setPage] = useState<null | PortalGrantPage>(null)
 
   return (
     <>
@@ -63,13 +58,13 @@ function AnswerOnPortal({ card, data, disabled }: { card: ChatCard; data: GrantD
           {fact.label}: {fact.value}
         </p>
       ))}
-      {opened ? (
-        <p className="text-sm text-(--ui-text-secondary)" role="status">
-          {copy.waiting}
+      {page ? (
+        <p className="text-sm break-words text-(--ui-text-secondary)" role="status">
+          {page === 'opened' ? copy.waiting : copy.otherPortal(data.approve_url)}
         </p>
       ) : null}
       <div className="flex gap-2">
-        <Button disabled={disabled} onClick={open} size="sm">
+        <Button disabled={disabled} onClick={() => void openUnreadRequest(data).then(setPage)} size="sm">
           {copy.review}
         </Button>
         <NotNow card={card} onPress={() => answerCard(card, 'not_now')} />
@@ -79,10 +74,16 @@ function AnswerOnPortal({ card, data, disabled }: { card: ChatCard; data: GrantD
 }
 
 /** The Webapp has no login of its own: it is served by the agent, whose link is all it has. */
-function openRequestPage({ approve_url, request_id }: GrantData): void {
+async function openUnreadRequest({ approve_url, request_id }: GrantData): Promise<PortalGrantPage> {
   const { openExternal, portalGrants } = window.hermesDesktop ?? {}
 
-  void (portalGrants ? portalGrants.openPage(request_id) : openExternal?.(approve_url))
+  if (portalGrants) {
+    return portalGrants.openPage(request_id, approve_url)
+  }
+
+  void openExternal?.(approve_url)
+
+  return 'opened'
 }
 
 interface GrantChoiceProps {
@@ -133,7 +134,7 @@ function GrantChoice({ card, data, request }: GrantChoiceProps) {
       <div className="grid gap-2">
         <p className="text-sm text-(--ui-text-secondary)">{copy.connectFirst(data.app)}</p>
         <div className="flex gap-2">
-          <Button onClick={() => openRequestPage(data)} size="sm">
+          <Button onClick={() => void window.hermesDesktop?.portalGrants?.openPage(data.request_id)} size="sm">
             {t.connectors.connect}
           </Button>
           <NotNow card={card} onPress={() => void refuse()} saving={saving} />

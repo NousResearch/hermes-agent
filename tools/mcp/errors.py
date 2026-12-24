@@ -551,31 +551,38 @@ def _make_mcp_body_cap_transport(httpx_mod, inner_transport, limit: int = _MCP_H
                 # Non-SSE bodies (application/json) are consumed whole by the client anyway.
                 # Buffer up to the cap before handing the response over so an oversized body can
                 # be replaced cleanly, never partially delivered and never breaking the session.
+                # Close the ORIGINAL stream (not response.aclose(), which also marks the outer
+                # Response closed) in finally: replacing response.stream with an in-memory replay
+                # stream (whose aclose is a no-op) must never orphan the underlying pool connection
+                # on under-cap replies, over-cap breaks, or mid-read errors.
+                original_stream = response.stream
                 declared = response.headers.get("content-length")
                 exceeded_detail = None
-                with contextlib.suppress(ValueError):
-                    if declared is not None and int(declared) > limit:
-                        exceeded_detail = (
-                            f"MCP HTTP response size limit of {cap_label} exceeded "
-                            f"(declared Content-Length: {declared} bytes; from {url}). "
-                            "Reduce the payload or resource size; the MCP transport session is still valid."
-                        )
-                if exceeded_detail is None:
-                    chunks: list[bytes] = []
-                    total = 0
-                    async for chunk in response.stream:
-                        total += len(chunk)
-                        if total > limit:
+                chunks: list[bytes] = []
+                total = 0
+                try:
+                    with contextlib.suppress(ValueError):
+                        if declared is not None and int(declared) > limit:
                             exceeded_detail = (
                                 f"MCP HTTP response size limit of {cap_label} exceeded "
-                                f"(received > {limit} bytes; from {url}). "
+                                f"(declared Content-Length: {declared} bytes; from {url}). "
                                 "Reduce the payload or resource size; the MCP transport session is still valid."
                             )
-                            break
-                        chunks.append(chunk)
-                if exceeded_detail is not None:
+                    if exceeded_detail is None:
+                        async for chunk in original_stream:
+                            total += len(chunk)
+                            if total > limit:
+                                exceeded_detail = (
+                                    f"MCP HTTP response size limit of {cap_label} exceeded "
+                                    f"(received > {limit} bytes; from {url}). "
+                                    "Reduce the payload or resource size; the MCP transport session is still valid."
+                                )
+                                break
+                            chunks.append(chunk)
+                finally:
                     with contextlib.suppress(Exception):
-                        await response.aclose()
+                        await original_stream.aclose()
+                if exceeded_detail is not None:
                     return _too_large_json_response(request, exceeded_detail)
                 response.stream = _BufferedBytesStream(b"".join(chunks))
                 return response

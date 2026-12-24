@@ -231,6 +231,30 @@ describe('preview file rename and save coordination', () => {
     expect(files.get('/workspace/renamed-note.txt')).toBe('unsaved draft before rename')
   })
 
+  it('keeps an unsaved draft in the editor when its file is renamed to a media extension and reopened', async () => {
+    const { writes } = installFakeFs({ files: { '/workspace/note.txt': 'baseline' } })
+    openFileTab('/workspace/note.txt')
+    const pane = () => <PreviewPane tabId={$previewTabs.get()[0]!.id} target={$previewTabs.get()[0]!.target} />
+    const rendered = render(pane())
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    const editor = EditorView.findFromDOM(rendered.container.querySelector('.cm-content')!)!
+    replaceEditorText(editor, 'unsaved draft')
+
+    await act(async () => void (await executeFileRename('/workspace/note.txt', 'note.mp4')))
+    rendered.rerender(pane())
+    const renamed = $previewTabs.get()[0]!.target
+    act(() => openPreview({ ...renamed, previewKind: 'video' }))
+    rendered.rerender(pane())
+
+    expect($previewTabs.get()).toHaveLength(1)
+    expect(rendered.container.querySelector('video')).toBeNull()
+    expect(editor.dom.isConnected).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+    await vi.waitFor(() =>
+      expect(writes).toEqual([{ content: 'unsaved draft', path: '/workspace/note.mp4', profile: 'default' }])
+    )
+  })
+
   it('renders a sanitized HTML iframe in PreviewPane after renaming a remote .txt tab to .html', async () => {
     const htmlDataUrl = `data:text/html;base64,${btoa('<!doctype html><html><body><h1>Rendered After Rename</h1></body></html>')}`
     installFakeFs({

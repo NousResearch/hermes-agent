@@ -22,7 +22,6 @@ from scripts.code_health.py_ast import (
     _deferred_parts,
     _dotted,
     _eager,
-    _node_fields,
     _push_children,
     tree_index,
 )
@@ -197,7 +196,7 @@ class _Binder:
             if isinstance(rest, str):
                 self._bind(rest)
         data = node.__dict__
-        for field_name in _node_fields(cls):
+        for field_name in cls._fields:
             value = data.get(field_name)
             if isinstance(value, ast.Name):
                 self._handle_name(node, field_name, False, value)

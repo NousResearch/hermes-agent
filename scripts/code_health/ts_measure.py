@@ -9,8 +9,8 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from scripts.code_health.config import available_cpus
 from scripts.code_health.gitio import git
+from scripts.code_health.guard_runner import available_cpus
 
 _SCRIPT = Path(__file__).with_name("ts_units.mjs")
 _SHARD_MIN_BYTES = 1_500_000

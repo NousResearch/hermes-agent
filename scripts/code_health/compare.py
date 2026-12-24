@@ -38,7 +38,7 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from difflib import SequenceMatcher
 
@@ -293,11 +293,11 @@ def _import_without_source(code: str) -> str:
     return _FROM_IMPORT.sub("from * import ", code)
 
 
-def _trie_regex(keys: list[str]) -> str:
+def _trie_regex(keys: Iterable[str]) -> str:
     """Factor shared prefixes of ``keys`` into a nested non-capturing alternation so ``re``
     does not backtrack through every key at every position."""
     tree: dict[str, dict] = {}
-    for key in sorted(keys, key=len, reverse=True):
+    for key in keys:
         node = tree
         for part in re.split(r"([./])", key):
             if part:
@@ -330,7 +330,7 @@ def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     # Modules folded into one file read as its first old name, on both sides: the other old names too.
     dotted = first | {old: first[new] for old, new in moves.items() if first[new] != old}
     old_of = dotted | {name.replace(".", "/"): spelled.replace(".", "/") for name, spelled in dotted.items()}
-    names = re.compile(r"(?<![\w./])(" + _trie_regex(list(old_of)) + r")(?!\w)")
+    names = re.compile(r"(?<![\w./])(" + _trie_regex(old_of) + r")(?!\w)")
     # ``from pkg import module`` names a moved module in two pieces, which the pattern above cannot see.
     # The local name is dropped on both sides: a move may add ``as`` to keep it, and it is the same import.
     split_of = {tuple(name.rpartition(".")[::2]): spelled.rpartition(".")[::2]

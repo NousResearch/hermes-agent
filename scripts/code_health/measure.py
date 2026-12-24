@@ -25,12 +25,12 @@ from scripts.code_health import py_rules, py_structure
 from scripts.code_health.config import (
     RULES,
     RULES_BY_ID,
-    available_cpus,
     in_scope,
     rule_applies,
     rule_applies_after_a_move,
 )
 from scripts.code_health.gitio import read_files
+from scripts.code_health.guard_runner import available_cpus
 from scripts.code_health.model import FileMeasure, Unit
 from scripts.code_health.py_ast import tree_index
 from scripts.code_health.ruff_runner import RuffFile, run_ruff

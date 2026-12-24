@@ -6,7 +6,7 @@
  */
 import type { KeyboardEvent } from 'react'
 
-import { URL_PROSE_BOUNDARY } from '@/lib/url-boundary'
+import { URL_EM_DASH_STOP, URL_PROSE_BOUNDARY } from '@/lib/url-boundary'
 
 import { quoteRefValue, REF_RE, refChipElement, replaceBeforeCaret } from './rich-editor'
 import { textBeforeCaret } from './text-utils'
@@ -14,7 +14,7 @@ import { textBeforeCaret } from './text-utils'
 // An explicit scheme only — `example.com` bare is too easy to hit by accident
 // (a filename, a version, a sentence). Brackets and quotes fence a URL in prose;
 // parens don't, so they stay in and an unbalanced tail is trimmed below.
-const URL_CHARS = `[^\\s<>[\\]{}"'\`${URL_PROSE_BOUNDARY}]+`
+const URL_CHARS = `(?:${URL_EM_DASH_STOP}[^\\s<>[\\]{}"'\`${URL_PROSE_BOUNDARY}])+`
 const URL_RE = new RegExp(`https?:\\/\\/${URL_CHARS}`, 'gi')
 // Anchored, non-global twin for the whole-payload check: `exec` on the shared
 // global `URL_RE` would leave its `lastIndex` past the match, and `matchAll`

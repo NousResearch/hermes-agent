@@ -8,7 +8,7 @@ import { stripPreviewTargets } from '@/lib/preview-targets'
 import { REASONING_TAGS } from '@/lib/reasoning-blocks'
 import { linkifySessionRefs } from '@/lib/session-refs'
 import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
-import { URL_PROSE_BOUNDARY } from '@/lib/url-boundary'
+import { URL_EM_DASH_STOP, URL_PROSE_BOUNDARY } from '@/lib/url-boundary'
 
 // A run of adjacent closed blocks is one match, so the seam check below sees the
 // prose on either side of the whole run rather than the previous block's `>`.
@@ -75,9 +75,10 @@ const HUGGING_DISPLAY_MATH_CLOSE_RE = /^([ \t]*(?:>[ \t]*)*[ \t]*)(\S[^\n]*?)\$\
 // and keeps the emphasis run intact. Other trailing punctuation is still peeled
 // off by the final `[^\s<>"'`*.,;:!?]` class.
 // CJK and typographic punctuation (URL_PROSE_BOUNDARY) ends a bare URL even
-// without a space; CJK letters and fullwidth alphanumerics stay in the link.
+// without a space, as does an em dash leading into CJK text (URL_EM_DASH_STOP).
+// CJK letters and fullwidth alphanumerics stay in the link.
 const RAW_URL_RE = new RegExp(
-  `https?:\\/\\/[^\\s<>"'\`*${URL_PROSE_BOUNDARY}]+[^\\s<>"'\`*.,;:!?${URL_PROSE_BOUNDARY}]`,
+  `https?:\\/\\/(?:${URL_EM_DASH_STOP}[^\\s<>"'\`*${URL_PROSE_BOUNDARY}])+${URL_EM_DASH_STOP}[^\\s<>"'\`*.,;:!?${URL_PROSE_BOUNDARY}]`,
   'g'
 )
 

@@ -216,6 +216,74 @@ print('log', js("log.textContent"), '.')
 """)["output"]
         assert "covered" in out and "log  ." in out, out
 
+    def test_a_click_never_goes_to_a_control_inside_the_one_named(self, page):
+        out = page("""
+js("document.body.innerHTML = `<p id=log></p><style>.w{width:300px;height:80px}.w>*{width:100%;height:100%}</style>"
+   "<div role=button aria-label=Card style='width:300px;padding:30px 0;text-align:center' onclick=\\"log.textContent+='card '\\">"
+   "<button onclick=\\"event.stopPropagation();log.textContent+='delete '\\">Delete</button></div>"
+   "<div role=button aria-label=Full class=w onclick=\\"log.textContent+='full '\\"><button onclick=\\"log.textContent+='inner '\\">Inner</button></div>"
+   "<label style='display:block;width:300px;text-align:center'><input id=agree type=checkbox style='display:none'>I agree to <a href='#terms'>the terms</a> now</label>"
+   "<button onclick=\\"log.textContent+='span '\\"><span>Plain</span></button>`")
+click_ref(ref('"Card"')); click_ref(ref('I agree')); click_ref(ref('Plain'))
+try: click_ref(ref('"Full"'))
+except RuntimeError as e: print(e)
+print('log', js("log.textContent"), js("agree.checked"), js("location.hash"), '.')
+""")["output"]
+        assert "log card span  True  ." in out and "covered by 'Inner'" in out, out
+
+    def test_text_never_goes_to_a_field_inside_the_one_named(self, page):
+        out = page("""
+js("document.body.innerHTML = `<div id=ed contenteditable=true aria-label=Editor onfocus='inner.focus()'>Body <input id=inner value=keep></div>`")
+try: print(fill_ref(ref('Editor'), 'x'))
+except RuntimeError as e: print(e)
+print('inner', js("inner.value"))
+""")["output"]
+        assert "inner keep" in out and "did not keep the focus" in out, out
+
+    def test_controls_drawn_around_slotted_content_work(self, page):
+        out = page("""
+js("document.body.innerHTML = `<p id=log></p><x-b><span>Save</span></x-b><br><x-b>Bare</x-b><br><x-b id=lidded>Lidded</x-b><br><x-f>Card number</x-f><x-i><button>Asleep</button></x-i>`;"
+   "const add = (sel, html) => document.querySelectorAll(sel).forEach(e => { e.attachShadow({mode:'open'}).innerHTML = html;"
+   " e.shadowRoot.querySelector('button')?.addEventListener('click', () => log.textContent += e.textContent + ' '); });"
+   "add('x-b', '<button><slot></slot></button>'); add('x-f', '<label><slot></slot><input value=4111></label>'); add('x-i', '<div inert><slot></slot></div>')")
+print(page_list())
+click_ref(ref('button "Save"')); click_ref(ref('button "Bare"')); lidded = ref('button "Lidded"')
+js("const d = document.createElement('div'); d.style = 'position:fixed;inset:0'; d.textContent = 'Lid'; document.body.append(d)")
+try: click_ref(lidded)
+except RuntimeError as e: print(e)
+print('log', js("log.textContent"), '.')
+""")["output"]
+        assert "log Save Bare  ." in out and "covered by 'Lid'" in out, out
+        listed = out.split("log ")[0]
+        assert listed.count("Save") == 1 and listed.count("Bare") == 1 and "Asleep\"" not in listed, out
+        assert '"Card number" filled' in listed and "4111" not in out, out
+
+    def test_a_value_the_field_cannot_hold_changes_nothing(self, page):
+        out = page("""
+js("document.body.innerHTML = `<input type=date aria-label=Day value=2026-01-01><input type=range aria-label=Level value=20>"
+   "<input type=color aria-label=Tint value='#112233'><input type=number aria-label=Count value=42><p id=log></p>`;"
+   "for (const t of ['input','change']) document.addEventListener(t, () => log.textContent += t)")
+values = "[...document.querySelectorAll('input')].map(e => e.value).join()"
+for name, bad in (('Day', '31/12/2026'), ('Level', 'abc'), ('Tint', 'bad'), ('Count', '12abc')):
+    try: print('FILLED', fill_ref(ref(name), bad))
+    except RuntimeError as e: print(e)
+print('kept', js(values), js("log.textContent"), '.')
+for name, good in (('Day', ''), ('Level', '70'), ('Tint', '#AABBCC'), ('Count', '-1.5')): fill_ref(ref(name), good)
+print('then', js(values))
+""")["output"]
+        assert "FILLED" not in out and "kept 2026-01-01,20,#112233,42  ." in out and "then ,70,#aabbcc,-1.5" in out, out
+        assert "such as #3366ff" in out, out
+
+    @pytest.mark.parametrize("field", ["<input id=b aria-label=B value=old>", "<select id=b aria-label=B><option>old<option>new</select>"])
+    def test_a_dialog_opened_by_moving_the_focus_is_reported_and_nothing_filled(self, page, field):
+        out = page(f"""
+js({json.dumps("document.body.innerHTML = " + json.dumps("<input id=a>" + field) + "; a.focus(); a.onblur = () => alert('Required')")})
+print(fill_ref(ref('"B"'), 'new'))
+""")
+        assert out["success"] and "Required" in out["output"] and "was not filled" in out["output"], out.get("stderr")
+        after = page("cdp('Page.handleJavaScriptDialog', accept=True)\nimport time; time.sleep(0.5)\nprint('value', js('b.value'))")
+        assert "value old" in after["output"], after
+
     def test_a_dialog_a_fill_opens_is_reported(self, page):
         out = page("""
 js("document.body.innerHTML = `<select aria-label=Plan onchange=\\"confirm('Sure?')\\"><option>Free<option>Pro</select>`")

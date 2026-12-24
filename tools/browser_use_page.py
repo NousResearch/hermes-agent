@@ -46,15 +46,18 @@ _SECRET_WORDS = (
 _SETUP_JS = r"""
 (() => {
   if (globalThis.H) return;
-  const SEL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[contenteditable=""],' +
-    '[contenteditable=true],[onclick],[tabindex]:not([tabindex="-1"]),' +
+  const CONTROL = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[contenteditable=""],[contenteditable=true],' +
     ['button','link','checkbox','radio','switch','tab','menuitem','menuitemcheckbox','menuitemradio','option',
      'combobox','textbox','searchbox','slider','spinbutton','treeitem','gridcell'].map(r => `[role=${r}]`).join(',');
+  const SEL = CONTROL + ',[onclick],[tabindex]:not([tabindex="-1"])';
   const NOTICE = '[role=alert],[role=status],[aria-live=polite],[aria-live=assertive]';
   const INPUT = {checkbox:'checkbox', radio:'radio', range:'slider', number:'spinbutton', search:'searchbox',
     submit:'button', reset:'button', button:'button', image:'button', file:'file', color:'color'};
   const H = globalThis.H = {tag: 'e', refs: new Map(), ids: new WeakMap(), n: 0, last: new Map(), notices: new Set(), at: 0, moved: false};
   const cut = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; };
+  // The nearest of an element and what it is drawn inside, through slots and shadow roots, that passes the test.
+  const climb = (el, test) => { let n = el; while (n && !(n.nodeType === 1 && test(n))) n = n.assignedSlot || n.parentNode || n.host; return n || null; };
+  const slotted = el => [...el.querySelectorAll('slot')].flatMap(s => s.assignedNodes({flatten: true}));
   const watched = new WeakSet();
   const watch = root => { if (!watched.has(root)) { watched.add(root);
     new MutationObserver(() => { H.at = performance.now(); H.moved = true; })
@@ -78,20 +81,20 @@ _SETUP_JS = r"""
     return {out, skipped};
   };
   const shown = el => { const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && el.checkVisibility({visibilityProperty: true}) && !el.closest('[inert]'); };
+    return r.width > 0 && r.height > 0 && el.checkVisibility({visibilityProperty: true}) && !climb(el, n => n.inert); };
   // A styled checkbox or file input is often invisible itself: its label is what a person clicks.
   const face = el => shown(el) ? el : [...(el.labels || [])].find(shown) || null;
   const role = el => { const t = el.tagName, given = el.getAttribute('role');
     if (given) return given.split(' ')[0];
     if (t === 'A') return 'link'; if (t === 'SELECT') return 'select'; if (t === 'INPUT') return INPUT[el.type] || 'textbox';
     if (t === 'TEXTAREA' || el.isContentEditable) return 'textbox'; return 'button'; };
-  const text = el => el.innerText ?? el.textContent;
+  const text = el => [el, ...slotted(el)].map(n => n.innerText ?? n.textContent).join(' ');
   const field = el => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName);
   const name = el => {
     const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(id => el.getRootNode().getElementById?.(id)).filter(Boolean).map(text).join(' ');
     const label = [...(el.labels || [])].map(l => { const c = l.cloneNode(true);
-      c.querySelectorAll('select,textarea,option').forEach(x => x.remove()); return c.textContent; }).join(' ');
+      c.querySelectorAll('select,textarea,option').forEach(x => x.remove()); return [c, ...slotted(l)].map(n => n.textContent).join(' '); }).join(' ');
     const img = field(el) ? null : el.querySelector('[aria-label],img[alt],svg title');
     for (const s of [by, el.getAttribute('aria-label'), label, field(el) ? '' : text(el),
         /^(submit|reset|button)$/.test(el.type) ? el.value : '', el.placeholder,
@@ -102,7 +105,7 @@ _SETUP_JS = r"""
   const words = el => {
     const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
     const all = [el.name, el.id, el.getAttribute('aria-label'), el.placeholder, el.title,
-      ...[...(el.labels || [])].map(l => l.textContent), ...ids.map(id => el.getRootNode().getElementById?.(id)?.textContent)].join(' ');
+      ...[...(el.labels || [])].flatMap(l => [l, ...slotted(l)]).map(n => n.textContent), ...ids.map(id => el.getRootNode().getElementById?.(id)?.textContent)].join(' ');
     const flat = s => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
     return flat(all) + ' ' + flat(all.replace(/([a-z])([A-Z])/g, '$1 $2')); };
   // A card number, expiry, code or password: browser_vault may have filled it, and its value must not reach the chat.
@@ -153,6 +156,7 @@ _SETUP_JS = r"""
   const find = id => { const el = H.refs.get(id)?.deref(); return el && el.isConnected ? el : null; };
   // The page in reading order: its controls, and its visible text one line per block. A control's own text and a
   // field's label are already on the control's line.
+  const inside = (n, test) => !!n && ((n.nodeType === 1 && test(n)) || inside(n.assignedSlot, test) || inside(n.parentElement, test));
   const read = s => {
     const lines = [], at = new Map(s.items.map(i => [i.el, i]));
     for (const {root} of s.out) {
@@ -163,9 +167,7 @@ _SETUP_JS = r"""
         if (n.nodeType === 1) { if (at.has(n)) { lines.push(at.get(n)); last = null; } continue; }
         const p = n.parentElement, words = cut(n.data, 400);
         if (!p || !words || !p.checkVisibility({visibilityProperty: true})) continue;
-        let owner = p; while (owner && !at.has(owner)) owner = owner.parentElement;
-        if (owner) continue;  // on that control's line already
-        const label = p.closest('label'); if (label && label.control) continue;
+        if (inside(n, e => at.has(e) || (e.tagName === 'LABEL' && e.control))) continue;  // on that control's line already
         let block = p; while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
         if (last && last.block === block) last.line = cut(last.line + ' ' + words, 400);
         else lines.push(last = {block, line: (/^H[1-6]$/.test(block.tagName) ? '# ' : '') + words});
@@ -213,9 +215,14 @@ _SETUP_JS = r"""
     let el = doc.elementFromPoint(x, y);
     while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
     return el; };
-  const within = (el, box) => { for (let n = el; n; n = n.parentNode || n.host) if (n === box) return true; return false; };
+  // The slot of f that shows its host's bare text here: a hit test names only the host.
+  const slotAt = (host, f, x, y) => host.shadowRoot && climb(f, n => n === host) && [...f.querySelectorAll('slot')].find(s =>
+    s.assignedNodes({flatten: true}).some(n => { if (n.nodeType !== 3) return false;
+      const range = n.ownerDocument.createRange(); range.selectNodeContents(n);
+      return [...range.getClientRects()].some(r => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom); }));
   // Where input to this control lands, or why it must not be sent. The one check before every click and fill.
-  const reach = id => {
+  // With own, another control inside this one counts as in the way: it would get the click.
+  const reach = (id, own) => {
     const el = find(id); if (!el) return {error: 'stale'};
     const f = face(el); if (!f) return {error: 'hidden'};
     if (off(el)) return {error: 'disabled'};
@@ -223,10 +230,21 @@ _SETUP_JS = r"""
     // The first line box: the middle of a link that wraps can lie outside it.
     const box = [...f.getClientRects()].find(r => r.width > 0 && r.height > 0);
     if (!box) return {error: 'hidden'};
-    let x = box.left + box.width / 2, y = box.top + box.height / 2, doc = f.ownerDocument, top = hit(doc, x, y);
+    let first;
+    for (const [u, v] of [[.5, .5], [.15, .5], [.85, .5], [.5, .15], [.5, .85]]) {
+      const at = land(el, f, box.left + box.width * u, box.top + box.height * v, own);
+      if (!at.error) return at;
+      first ||= at;
+    }
+    return first;
+  };
+  const land = (el, f, x, y, own) => {
+    let doc = f.ownerDocument, top = hit(doc, x, y);
     const by = e => ({error: 'covered', by: cut((e.id ? '#' + e.id + ' ' : '') + (name(e) || e.tagName.toLowerCase()), 80)});
     if (!top) return {error: 'hidden'};
-    if (!within(top, f) && ![...(el.labels || [])].some(l => within(top, l))) return by(top);
+    const labels = [...(el.labels || [])], mine = n => n === f || n === el || labels.includes(n);
+    const got = climb(slotAt(top, f, x, y) || top, n => mine(n) || (own && (n.matches(CONTROL) || (n.tagName === 'LABEL' && n.control))));
+    if (!got || !mine(got)) return by(got || top);
     // Out through the frames around it: each may be scaled, and something in the page above may cover it.
     for (let frame = doc.defaultView.frameElement; frame; frame = doc.defaultView.frameElement) {
       const r = frame.getBoundingClientRect(), css = getComputedStyle(frame);
@@ -238,21 +256,30 @@ _SETUP_JS = r"""
     }
     return {x, y};
   };
-  H.aim = reach;
+  H.aim = id => reach(id, true);
   const focused = el => { let a = document.activeElement;
     for (;;) { let inner = a?.shadowRoot?.activeElement;
       if (!inner && a?.tagName === 'IFRAME') try { inner = a.contentDocument?.activeElement; } catch {}
-      if (!inner) return !!a && within(a, el); a = inner; } };
+      if (!inner) return !!a && climb(a, n => n === el || field(n) || n.matches('[contenteditable=""],[contenteditable=true]')) === el;
+      a = inner; } };
   const locked = el => off(el) || el.readOnly;
   // Page handlers run after this call returns: one that opens a dialog would hold the call until it is answered.
   const fire = el => setTimeout(() => { for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, {bubbles: true})); }, 0);
+  // Whether the control can hold the value. Asked of a spare one: the page's own must keep its value if not.
+  const holds = (el, value) => {
+    if (el.type === 'range') return value.trim() !== '' && Number.isFinite(Number(value));
+    if (el.type === 'color') return /^#[0-9a-f]{6}$/i.test(value);
+    const spare = document.createElement('input'); spare.type = el.type; spare.value = value;
+    return !value || spare.value !== ''; };
   H.fill = (id, value) => {
     const at = reach(id); if (at.error) return at;
     const el = find(id), select = el.tagName === 'SELECT', input = el.tagName === 'INPUT';
     if (locked(el)) return {error: 'disabled'};
     if (input && /^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type)) return {error: 'kind', kind: el.type};
     if (!field(el) && !el.isContentEditable) return {error: 'kind', kind: role(el)};
+    const start = performance.now();
     el.focus();  // its handlers may redraw, lock or rebuild the control: nothing read before this counts
+    if (performance.now() - start > 2000) return {error: 'focus'};  // a dialog held it, and the caller has gone
     if (!el.isConnected) return {error: 'stale'};
     if (locked(el)) return {error: 'disabled'};
     if (select) {
@@ -262,10 +289,11 @@ _SETUP_JS = r"""
       if (o.disabled || o.parentElement.disabled) return {error: 'disabled'};
       el.selectedIndex = o.index; fire(el); return {done: true};
     }
+    if (input && /^(date|time|datetime-local|month|week|color|range|number)$/.test(el.type) && !holds(el, value))
+      return {error: 'format', kind: el.type};
     if (input && /^(date|time|datetime-local|month|week|color|range)$/.test(el.type)) {
       const proto = el.ownerDocument.defaultView.HTMLInputElement.prototype;
-      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value); fire(el);
-      return el.value || !value ? {done: true} : {error: 'format', kind: el.type};
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value); fire(el); return {done: true};
     }
     if (el.select) el.select(); else el.ownerDocument.getSelection().selectAllChildren(el);
     return {type: true, empty: !(el.value ?? el.textContent)};
@@ -276,6 +304,8 @@ _SETUP_JS = r"""
 })()
 """
 
+_FORMATS = {"date": "2026-12-31", "time": "14:30", "datetime-local": "2026-12-31T14:30", "month": "2026-12",
+            "week": "2026-W52", "color": "#3366ff", "range": "50", "number": "12.5"}
 _ACT_ERRORS = {
     "stale": "is gone: the page changed. Call page_list() for current refs",
     "hidden": "is not visible. Open whatever contains it first, then call page_list()",
@@ -304,19 +334,19 @@ class _Page:
                        .replace("SECRET_WORDS", json.dumps(_SECRET_WORDS), 1))
         return context
 
-    def _evaluate(self, context: int, expression: str) -> Any:
-        reply = self._h.cdp("Runtime.evaluate", expression=expression, contextId=context, returnByValue=True)
+    def _evaluate(self, context: int, expression: str, timeout: float | None = None) -> Any:
+        reply = self._h.cdp("Runtime.evaluate", _response_timeout=timeout, expression=expression, contextId=context, returnByValue=True)
         if "exceptionDetails" in reply:
             details = reply["exceptionDetails"]
             raise RuntimeError((details.get("exception") or {}).get("description") or details.get("text"))
         return reply.get("result", {}).get("value")
 
-    def _call(self, fn: str, *args: Any) -> Any:
+    def _call(self, fn: str, *args: Any, timeout: float | None = None) -> Any:
         """``H.fn(*args)``, once more in the new document if a navigation ended the one it started in."""
         expression = f"H.{fn}({', '.join(json.dumps(a) for a in args)})"
         for attempt in (0, 1):
             try:
-                return self._evaluate(self._context(), expression)
+                return self._evaluate(self._context(), expression, timeout)
             except RuntimeError as exc:
                 if attempt or not any(text in str(exc) for text in _NO_CONTEXT):
                     raise
@@ -361,7 +391,12 @@ class _Page:
         """Replace a field's text, or choose a select's option by its label. Returns what changed."""
         text = str(text)
         before = self._start()
-        target = self._checked(ref, self._call("fill", ref, text))
+        try:
+            target = self._checked(ref, self._call("fill", ref, text, timeout=5))
+        except TimeoutError:  # moving the focus opened a dialog
+            if dialog := self._dialog():
+                return f"{ref} was not filled\n{_dialog_line(dialog)}"
+            raise
         if target.get("type"):
             self._checked(ref, self._call("ready", ref))
             # Over the selection, in one step: a page that moves the focus between two would get half of it elsewhere.
@@ -384,8 +419,8 @@ class _Page:
             raise RuntimeError(f"{ref} is a {answer['kind']}, not a text field"
                                + (": use upload_file()" if answer["kind"] == "file" else ": use click_ref()"))
         if error == "format":
-            raise RuntimeError(f"{ref} did not accept the value: a {answer['kind']} field takes the HTML format, "
-                               "such as 2026-12-31 or 14:30")
+            raise RuntimeError(f"{ref} was not changed: a {answer['kind']} field takes a value such as "
+                               + _FORMATS[answer["kind"]])
         raise RuntimeError(f"{ref} {_ACT_ERRORS[error]}")
 
     def _input(self, send: Callable[..., Any], *args: Any) -> None:

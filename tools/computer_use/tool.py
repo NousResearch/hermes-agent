@@ -731,6 +731,8 @@ def _program_element(e: UIElement) -> dict[str, Any]:
     for key in ("parent_index", "depth"):
         if type(e.attributes.get(key)) is int:
             row[key] = e.attributes[key]
+    if e.attributes.get("enabled") is False:
+        row["enabled"] = False
     frame = e.attributes.get("screenshot_frame")
     if not isinstance(frame, dict):
         return row

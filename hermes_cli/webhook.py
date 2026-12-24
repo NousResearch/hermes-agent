@@ -209,14 +209,15 @@ def _route_signature(args, existing: dict, is_update: bool) -> dict:
             sig_prefix = existing.get("signature_prefix", "")
         if isinstance(sig_prefix, str) and sig_prefix:
             sig_block["signature_prefix"] = sig_prefix
+        sig_block.update(_kept_text_options(args, existing, ("signature_key", "signature_timestamp_key")))
     return sig_block
 
 
-def _route_event_type_extractors(args, existing: dict) -> dict:
-    """Optional ``event_type_header`` / ``event_type_path`` fields (kept on update when omitted)."""
+def _kept_text_options(requested, existing: dict, keys: tuple[str, ...]) -> dict[str, str]:
+    """Optional text fields of a route: the requested value, else the stored one; an empty one clears it."""
     out: dict[str, str] = {}
-    for key in ("event_type_header", "event_type_path"):
-        val = getattr(args, key, None)
+    for key in keys:
+        val = getattr(requested, key, None)
         if val is None:
             val = existing.get(key)
         if isinstance(val, str) and val.strip():
@@ -322,7 +323,7 @@ def _cmd_subscribe(args):
         "deliver": args.deliver or "log",
         "profile": profile,
         **_route_signature(args, existing, is_update),
-        **_route_event_type_extractors(args, existing),
+        **_kept_text_options(args, existing, ("event_type_header", "event_type_path")),
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
     if cfg_err := _route_subscribe_config_error(name, route):
@@ -550,9 +551,13 @@ def _test_signature_headers(scheme, secret: str, body: bytes, *, route: dict | N
         header_name = (route.get("signature_header") or "").strip()
         encoding = route.get("signature_encoding", "hex")
         prefix = route.get("signature_prefix") or ""
-        digest = (base64.b64encode(hmac.new(secret.encode(), body, hashlib.sha256).digest()).decode()
-                  if encoding == "base64" else body_mac)
-        out = {header_name: prefix + digest} if header_name else {}
+        label, timestamp_label = route.get("signature_key"), route.get("signature_timestamp_key")
+        timestamp = str(int(time.time()))
+        mac = hmac.new(secret.encode(), f"{timestamp}.".encode() + body if timestamp_label else body, hashlib.sha256)
+        value = prefix + (base64.b64encode(mac.digest()).decode() if encoding == "base64" else mac.hexdigest())
+        if label:
+            value = (f"{timestamp_label}={timestamp}," if timestamp_label else "") + f"{label}={value}"
+        out = {header_name: value} if header_name else {}
         if ev_header := (route.get("event_type_header") or "").strip():
             out[ev_header] = "test"
         return out

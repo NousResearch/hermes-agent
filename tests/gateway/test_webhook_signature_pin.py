@@ -163,6 +163,11 @@ async def test_declarative_event_type_matching_header_path_and_eventType():
         "X-Shopify-Hmac-Sha256": b64_sig, "X-Shopify-Topic": "orders/cancelled"})
     assert st_ign == 200 and data_ign["status"] == "ignored"
 
+    # A numeric event code still matches a numeric ``events`` entry
+    code_body = b'{"type":2}'
+    st, data = await _post_body(_adapter({"events": [2]}), code_body, {"X-Hub-Signature-256": "sha256=" + _mac(code_body)})
+    assert st == 202 and data["event"] == 2
+
     # 3. Explicit event_type_path (nested JSON)
     nested_body = b'{"meta":{"kind":"page_updated"}}'
     nested_adapter = _adapter({
@@ -173,3 +178,27 @@ async def test_declarative_event_type_matching_header_path_and_eventType():
     })
     st, data = await _post_body(nested_adapter, nested_body, {"X-Custom-Sig": _mac(nested_body)})
     assert st == 202 and data["event"] == "page_updated"
+
+
+@pytest.mark.asyncio
+async def test_labelled_signature_header_binds_its_timestamp():
+    """``timestamp=<unix>,signature=<hex>`` (Buildkite, Stripe): the timestamp is signed, fresh and unambiguous."""
+    route = {"signature": "hmac-sha256", "signature_header": "X-Buildkite-Signature",
+             "signature_key": "signature", "signature_timestamp_key": "timestamp"}
+
+    async def post(header: str) -> int:
+        return await _post(_adapter(route), {"X-Buildkite-Signature": header}, "bk")
+
+    now = int(time.time())
+    good = _mac(f"{now}.".encode() + BODY)
+    assert await post(f"timestamp={now},signature={good}") == 202
+    # While a secret rotates the sender lists one signature per secret.
+    assert await post(f"timestamp={now},signature={'0' * 64},signature={good}") == 200  # same body: a duplicate
+    refused = [
+        f"timestamp={now - 1},signature={good}",  # not the signed timestamp
+        f"timestamp={now - 900},signature={_mac(f'{now - 900}.'.encode() + BODY)}",  # replayed later
+        f"timestamp={now},timestamp={now - 1},signature={good}",
+        f"signature={good}", f"timestamp={now}", good, f"signature={_mac(BODY)}"]
+    assert [await post(h) for h in refused] == [404] * len(refused)
+    with pytest.raises(ValueError, match="signature_key"):
+        _adapter({})._validate_route("r", {"secret": SECRET, **route, "signature_key": None})

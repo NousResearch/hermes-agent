@@ -712,4 +712,47 @@ it('skips whitespace normalization on a growing text tail when no local part imp
   const mergedTimed = reconcileLocalAssistantTimeline(storedUntimed, localTimed)
   expect(mergedTimed[0].parts[0].timestamp).toBe(50)
   expect(mergedTimed[0].parts[0].completedAt).toBe(500)
+
+  // Invalid stored boundaries (0 / NaN) still match and normalize against a local part of the same kind,
+  // while many non-improving parts stay on the fast path without calling String.prototype.replace.
+  const localInvalid: ChatMessage[] = [
+    { id: 'a3', role: 'assistant', parts: [{ ...textPart('keep   me'), timestamp: undefined }] }
+  ]
+  const storedZero: ChatMessage[] = [
+    { id: 'a3', role: 'assistant', parts: [{ ...textPart('keep me'), timestamp: 0 }] }
+  ]
+  const mergedZero = reconcileLocalAssistantTimeline(storedZero, localInvalid)
+  expect(mergedZero[0].parts[0].timestamp).toBeUndefined()
+
+  const manyStored: ChatMessage[] = [
+    {
+      completedAt: 500,
+      id: 'a4',
+      role: 'assistant',
+      timestamp: 10,
+      parts: Array.from({ length: 40 }, (_, i) => ({
+        ...textPart(`segment ${i}`),
+        completedAt: 500,
+        timestamp: 10
+      }))
+    }
+  ]
+  const manyLocal: ChatMessage[] = [
+    {
+      id: 'a4',
+      role: 'assistant',
+      parts: Array.from({ length: 40 }, (_, i) => ({
+        ...textPart(`segment   ${i} updated`),
+        completedAt: 400,
+        timestamp: 20
+      }))
+    }
+  ]
+  const replaceMany = vi.spyOn(String.prototype, 'replace')
+  try {
+    expect(reconcileLocalAssistantTimeline(manyStored, manyLocal)[0]).toBe(manyStored[0])
+    expect(replaceMany).not.toHaveBeenCalled()
+  } finally {
+    replaceMany.mockRestore()
+  }
 })

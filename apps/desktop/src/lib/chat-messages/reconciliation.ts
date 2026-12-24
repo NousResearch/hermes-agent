@@ -280,22 +280,49 @@ const partTimingCanImprove = (
   localParts: readonly ChatMessagePart[],
   kind: 'reasoning' | 'text'
 ): boolean => {
+  let hasLocal = false
+  let minLocalStart: number | undefined
+  let maxLocalEnd: number | undefined
+
+  for (const local of localParts) {
+    if (local.type !== kind) {
+      continue
+    }
+
+    hasLocal = true
+    const start = local.timestamp
+    const end = local.completedAt
+
+    if (validTimelineBoundary(start) && (minLocalStart === undefined || start < minLocalStart)) {
+      minLocalStart = start
+    }
+
+    if (validTimelineBoundary(end) && (maxLocalEnd === undefined || end > maxLocalEnd)) {
+      maxLocalEnd = end
+    }
+  }
+
+  if (!hasLocal) {
+    return false
+  }
+
   for (const stored of storedParts) {
     if (stored.type !== kind) {
       continue
     }
-    for (const local of localParts) {
-      if (local.type !== kind) {
-        continue
-      }
-      if (
-        latestBoundary(stored.completedAt, local.completedAt) !== stored.completedAt ||
-        earliestBoundary(stored.timestamp, local.timestamp) !== stored.timestamp
-      ) {
-        return true
-      }
+
+    const start = stored.timestamp
+    const end = stored.completedAt
+
+    if (start === undefined ? minLocalStart !== undefined : !validTimelineBoundary(start) || (minLocalStart !== undefined && minLocalStart < start)) {
+      return true
+    }
+
+    if (end === undefined ? maxLocalEnd !== undefined : !validTimelineBoundary(end) || (maxLocalEnd !== undefined && maxLocalEnd > end)) {
+      return true
     }
   }
+
   return false
 }
 

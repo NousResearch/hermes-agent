@@ -6,7 +6,7 @@ import { $portalShell } from '@/store/shell-variant'
 
 import { DESIGN_SYSTEM_ROUTE, syncWorkspaceRoute } from '../../routes'
 
-import { designSystemCopy } from './design-system-copy'
+import { designSystemTitleCopy } from './design-system-title'
 
 const KEYWORDS = ['design system', 'tokens', 'components', 'primitives', 'style guide', 'colours', 'colors', 'type']
 
@@ -34,7 +34,7 @@ export function installDesignSystemPaletteRow(): () => void {
           data: {
             id: 'design-system.open',
             keywords: KEYWORDS,
-            label: designSystemCopy(getRuntimeI18nLocale()).title,
+            label: designSystemTitleCopy(getRuntimeI18nLocale()).title,
             run: openDesignSystem
           } satisfies PaletteContribution
         })

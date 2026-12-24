@@ -11,7 +11,6 @@ import re
 import sys
 from functools import lru_cache
 
-from hermes_cli.argparse_speed import memoize_argparse_gettext
 
 # `--profile` / `-p` is consumed by ``main._apply_profile_override`` before argparse runs
 # (it sets ``HERMES_HOME`` and strips itself from ``sys.argv``), so it isn't on the parser.
@@ -391,6 +390,8 @@ def build_top_level_parser():
     ``chat_parser.set_defaults(func= cmd_chat)`` and registers further subparsers via
     ``subparsers.add_parser(...)``.
     """
+    # Imported here: crash recovery loads this module from a minimal tree without argparse_speed.
+    from hermes_cli.argparse_speed import memoize_argparse_gettext
     memoize_argparse_gettext()  # ~460 sub-parsers follow; see hermes_cli/argparse_speed.py
     parser = HermesArgumentParser(
         prog="hermes", description="Hermes Agent - AI assistant with tool-calling capabilities",

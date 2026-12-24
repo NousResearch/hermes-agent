@@ -76,6 +76,11 @@ VOICE_DEFAULTS = {
         # Let Gemini ground answers with its own Google Search instead of asking Hermes.
         "google_search": False,
         "turn_detection": "balanced",  # patient | balanced | snappy
+        # Use Gemini Live inside Discord voice channels (full-duplex speech-to-speech).
+        "discord": False,
+        "require_wake_name": "auto",
+        "wake_names": [],
+        "discord_text_mirror": False,
         # optional "api_key" key overrides GEMINI_API_KEY / GOOGLE_API_KEY
     },
     "elevenlabs_live": {

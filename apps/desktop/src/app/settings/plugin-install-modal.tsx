@@ -22,6 +22,7 @@ import { AlertTriangle, Loader2, Puzzle } from '@/lib/icons'
 import { lookupPluginCatalogEntry } from '@/lib/plugin-catalog'
 import { cn } from '@/lib/utils'
 import { COMMIT_SHA_RE, inspectAgentPlugin } from '@/store/agent-plugins'
+import { notify } from '@/store/notifications'
 import {
   $pluginInstallRequest,
   closePluginInstallRequest,
@@ -33,6 +34,7 @@ import { $connection } from '@/store/session'
 
 import { PluginInstallCapabilities } from './plugin-install-capabilities'
 import { PluginInstallDetails } from './plugin-install-details'
+import { type PluginSignIn, PluginSignInDialog } from './plugin-install-oauth'
 import {
   capabilityPinMismatch,
   capabilityReviewMatches,
@@ -580,6 +582,7 @@ function InstallView(props: InstallViewProps) {
     })
   )
 
+  const [signIns, setSignIns] = useState<PluginSignIn[]>([])
   const [advancedOpen, setAdvancedOpen] = useState(!verified)
   const [force, setForce] = useState(request.force ?? false)
   const [pinRef, setPinRef] = useState('')
@@ -680,6 +683,20 @@ function InstallView(props: InstallViewProps) {
           const hidden = backgroundRef.current
 
           onRunningChange(null)
+          if (
+            outcome.status === 'done' &&
+            outcome.signIns &&
+            onMachine() &&
+            activeProfile === $activeGatewayProfile.get()
+          ) {
+            if (!hidden) {
+              setSignIns(outcome.signIns)
+              return
+            }
+            for (const { name } of outcome.signIns) {
+              notify({ kind: 'warning', message: t.connectorsPage.tools.needsAuthTitle(name) })
+            }
+          }
           finishInstall(request, navigate, hidden)
         },
         uncertain: () => setInstallUncertain(true),
@@ -723,6 +740,16 @@ function InstallView(props: InstallViewProps) {
     } else {
       startProbe()
     }
+  }
+
+  if (signIns.length > 0) {
+    return (
+      <PluginSignInDialog
+        entries={signIns}
+        onDone={() => finishInstall(request, navigate, false)}
+        profileLabel={targetLabel}
+      />
+    )
   }
 
   const canInstall = installEnabled({

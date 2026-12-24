@@ -1,36 +1,42 @@
 name: talaria
 title: Talaria
 repo: https://github.com/otsoa-dubief/talaria
-sha: c5d2058a2c024e9e2db13d105bf6bf49e3084780
+sha: 5232ac7804e3655501879a6367c2e3eed7226819
 subdir: talaria
-version: "0.17.0"
+version: "0.17.1"
 description: >-
   Voice-driven computer use for Hermes Agent: press a shortcut in any app, say what you need, and watch it happen.
   Talaria Live (a native Swift app built on the user's Mac, or an Electron app on Windows and Linux) shows a small
   capsule, listens, sends the screen and the request to the user's own Hermes model, then clicks and types in their
-  apps, with confirmations for sends, payments and deletions, and fixed refusals for password managers, banking,
-  payment and tax sites, card numbers and IBANs. Inside Hermes it adds talaria_do (hand an on-screen errand to the
-  app), talaria_batch (several computer_use actions in one call), /talaria live and guided modes, and safety hooks.
-  Disclosure: during a session, screenshots, on-screen control names and the request go to the brain model the user
-  picked through Hermes's own provider, and the voice to the voice service they picked (GPT-Live through their
-  Hermes subscription or OpenAI key, or Gemini Live). The macOS app is compiled locally from the repository's Swift
-  sources; on Windows and Linux, Electron is downloaded once from its official GitHub release at a pinned SHA-256 and
-  added to the user's session autostart. A first install (Install on the Talaria page, or hermes talaria app) turns on
-  Hermes's computer_use and browser toolsets and nothing else, opens Apple's own installer window when its command line
-  tools are missing, and on Windows and Linux runs hermes computer-use install when the driver is missing; an update
-  never changes Hermes's settings again. App and plugin talk over a user-only Unix socket (Windows: 127.0.0.1 with a token file). Writes its
-  settings, a per-session history and a local trace.log; reads the head of the profile's USER.md and MEMORY.md and
-  writes each session into the Hermes history (journal setting). No telemetry, no server of its own.
+  apps. On a Mac, the user can also hold the shortcut, talk and let go: Talaria answers or acts in the background.
+  Talaria Live waits for the user's yes before it sends, publishes, pays, deletes, gives an access or starts their
+  Hermes agent, whatever Hermes's approvals are set to; no answer in a minute means no (the cards of the background have no such
+  limit). It knows these steps by the
+  button's name (English, French, Spanish, German) or by what the model says the click does. Smaller steps, such as
+  other forms, are shown for three seconds, for the user to stop them; with approvals off, these three seconds go
+  away. Terminal commands follow Hermes's approvals: a dangerous one waits for a yes, but with approvals off it runs
+  without a question. In the background, it can write in empty boxes without a yes when that is what was asked, and
+  waits for a yes before it presses a button; the microphone then opens by itself, ten seconds at most, to hear that
+  yes, turned into text on the Mac. It always refuses the password managers and the banking, payment and tax
+  sites of a built-in list, which the user can add to, and never types a card number or an IBAN. Inside Hermes it adds
+  talaria_do (hand an on-screen errand to the app, through Hermes's own approval; refused where nobody can say yes),
+  talaria_batch (several computer_use actions in one call), /talaria live and guided modes, and safety hooks. There,
+  in computer_use and talaria_batch, the same steps, known by the button's name or by what the window around it asks, go to Hermes's own approval, so
+  with approvals off they go without a question; in a browser_exec script nothing holds them. During a session, screenshots, the names of the controls,
+  the request and the head of the profile's USER.md and MEMORY.md go to the brain model the user picked, and the
+  voice, with what Talaria reads out, to the voice service they picked; the card numbers, IBANs, keys and passwords
+  that Talaria recognises are covered first. With Gemini Live on a Mac, that service also gets pictures of the screen,
+  the names of the controls and what the user types to it, while the session is open. No telemetry, no server of its own. The README lists everything it
+  installs, runs, stores and sends.
 maintainer: otsoa-dubief
 tier: community
 category: desktop
 requires_hermes: ">=1.0.7"
-docs_url: https://github.com/otsoa-dubief/talaria/blob/c5d2058a2c024e9e2db13d105bf6bf49e3084780/README.md
-image: https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/social-preview.png
+docs_url: https://github.com/otsoa-dubief/talaria/blob/5232ac7804e3655501879a6367c2e3eed7226819/README.md
+image: https://raw.githubusercontent.com/otsoa-dubief/talaria/5232ac7804e3655501879a6367c2e3eed7226819/docs/images/social-preview.png
 screenshots:
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/screenshots/calculation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/screenshots/dictation.png
-  - https://raw.githubusercontent.com/otsoa-dubief/talaria/c5d2058a2c024e9e2db13d105bf6bf49e3084780/docs/images/screenshots/hermes-page.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/5232ac7804e3655501879a6367c2e3eed7226819/docs/images/screenshots/calculation.png
+  - https://raw.githubusercontent.com/otsoa-dubief/talaria/5232ac7804e3655501879a6367c2e3eed7226819/docs/images/screenshots/dictation.png
 readme: true
 platforms: [macos, windows, linux]
 capabilities:
@@ -40,12 +46,27 @@ capabilities:
   provides_hooks:
     - pre_tool_call
     - post_tool_call
+    - transform_tool_result
     - pre_llm_call
     - on_session_finalize
   provides_middleware: []
   requires_env: []
 known_issues:
-  - "macOS: needs Apple's command line tools (xcode-select --install) to build Talaria Live, then Screen Recording, Accessibility and Microphone."
+  - "macOS: needs Apple's command line tools (xcode-select --install) to build Talaria Live, then Screen Recording, Accessibility and Microphone; Speech Recognition and Calendars (read only) the first time they are used."
   - "macOS: the permissions are asked again after each update (each build is signed for that Mac alone)."
   - "Windows and Linux: screen actions go through Hermes computer_use (hermes computer-use install)."
+  - "Windows and Linux: this version was only tested on simulated desktops; earlier versions were used on Windows 11."
+  - "Windows and Linux: Hermes's desktop prompts are asked once a session, in one sentence of Talaria's own; a yes covers them until the session ends."
+  - "Linux: where the system restricts Chromium's sandbox (Ubuntu 24.04 is one), Talaria Live runs without it."
+  - "Linked accounts: not tried with a real linked account yet."
+  - "GPT-Live on a Nous account needs Hermes itself to use Nous for its live voice (hermes config set voice.gpt_live.auth nous when another account would be picked)."
+  - "macOS: for up to a minute after an install or a macOS update, Talaria works without a picture of the screen."
+  - "macOS: a password shown in clear in a window behind, or in a browser that has just opened, and a number half hidden by an edge of the screen may not be covered."
+  - "Windows and Linux: a card number or a password that is only drawn in the picture, or shown in another window than the one in front, is not covered."
+  - "Windows: a page is opened by the system, so a browser that was not running yet may receive the keys of Hermes's environment."
+  - "A send, a payment or a deletion behind a button whose name Talaria does not know (another language, or a word like Remove) is clicked without a question when the model does not say what it does."
+  - "Talaria knows a button by the name the page gives it: a page that shows one word and gives another can mislead the question."
+  - "A bare Accept or I agree button is clicked without the three seconds."
+  - "A bank, a payment site or a password manager that is not in the built-in list is driven like any other until the user adds it."
+  - "Windows and Linux: Talaria Live starts with the session and keeps a Hermes process running."
   - "Results depend on the model picked for Talaria's brain."

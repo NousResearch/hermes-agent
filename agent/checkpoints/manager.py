@@ -60,6 +60,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.outcomes import NOT_TAKEN, Take, safe_restore_report
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -951,6 +952,14 @@ def _dir_size_bytes(path: Path) -> int:
 # CheckpointManager
 # ---------------------------------------------------------------------------
 
+
+def _whole_commit(store: Path, working_dir: str, commit: Optional[str]) -> bool:
+    """Whether every tree and blob of ``commit`` is in the store. A readable commit can still name
+    a lost tree, and an unchanged take can report the tip without reading every subtree."""
+    return commit is not None and _run_git(
+        ["rev-list", "--objects", "--no-walk", "--quiet", commit], store, working_dir)[0]
+
+
 class CheckpointManager:
     """Manages automatic filesystem checkpoints.
 
@@ -1136,7 +1145,7 @@ class CheckpointManager:
             # other session its snapshot.
             oversized = _dir_file_count(abs_dir) > _MAX_FILES
             with store_lock(_resolve_checkpoint_base()):
-                return self._take(abs_dir, reason, oversized=oversized)
+                return self._take(abs_dir, reason, oversized=oversized).created
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)
             return False
@@ -1475,10 +1484,17 @@ class CheckpointManager:
                         "skipped_oversize": [],
                     }
 
-        # Take a pre-rollback snapshot so you can undo the undo.  Counted afresh: on a filesystem
-        # whose directory timestamps do not move, a remembered refusal would lose the user's edits.
-        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})",
-                   oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES, prune=False)
+        # Snapshot first so you can undo the undo; the checkout overwrites the only other copy.
+        # Counted afresh: on a filesystem whose directory timestamps do not move, a remembered
+        # refusal would lose the user's edits.
+        undo = self._take(
+            abs_dir,
+            f"pre-rollback snapshot (restoring to {commit_hash[:8]})",
+            oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES,
+            prune=False,
+        )
+        if not _whole_commit(store, abs_dir, undo.commit):
+            return {"success": False, "error": "Could not snapshot the current files first; rollback was not performed"}
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1572,19 +1588,7 @@ class CheckpointManager:
         if file_path:
             result["file"] = file_path
         if restore_paths is not None:
-            # Only what was actually acted on. A kept oversize path was not
-            # restored (and a failed unlink left the file in place), and
-            # reporting either as restored is how the data loss above stayed
-            # silent: the user was told "Restored" for a file that had just
-            # been unlinked.
-            not_restored = set(kept_oversize) | set(failed_deletes)
-            result["restored_files"] = [
-                rel for rel in restore_paths if rel not in not_restored
-            ]
-            result["skipped_user_edits"] = skipped_user_edits
-            result["skipped_oversize"] = kept_oversize
-            if failed_deletes:
-                result["failed_deletes"] = failed_deletes
+            result.update(safe_restore_report(restore_paths, skipped_user_edits, kept_oversize, failed_deletes))
         # The selected tree was needed until checkout completed. Only now may
         # the safety snapshot's count/size budget make that tree unreachable.
         self._prune(store, abs_dir, _ref_name(dir_hash))
@@ -1624,14 +1628,14 @@ class CheckpointManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _take(self, working_dir: str, reason: str, *, oversized: bool, prune: bool = True) -> bool:
-        """Take a snapshot.  Returns True on success."""
+    def _take(self, working_dir: str, reason: str, *, oversized: bool, prune: bool = True) -> Take:
+        """Take a snapshot; see :class:`~agent.checkpoints.outcomes.Take` for what the result vouches for."""
         store = _store_path()
 
         err = _init_store(store, working_dir)
         if err:
             logger.debug("Checkpoint store init failed: %s", err)
-            return False
+            return NOT_TAKEN
 
         dir_hash = _project_hash(working_dir)
         index_file = _index_path(store, dir_hash)
@@ -1642,14 +1646,14 @@ class CheckpointManager:
         if oversized:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             _touch_or_forget_project(store, working_dir)
-            return False
+            return NOT_TAKEN
         _touch_project(store, working_dir)
 
         # One read of the ref under store_lock: nothing else can move it before update-ref.
         ok_ref, ref_commit, ref_tree = _ref_tip_and_tree(store, working_dir, ref)
         if not ok_ref:
             logger.debug("Checkpoint ref lookup failed for %s", working_dir)
-            return False
+            return NOT_TAKEN
         seeded = self._seed_index(store, working_dir, index_file, ref_commit)
         exclude_digest = _hash_file(store / "info" / "exclude")
 
@@ -1660,25 +1664,25 @@ class CheckpointManager:
                                ref_tree if seeded else None, exclude_digest)
         if clean is None:
             logger.debug("Checkpoint could not drop newly excluded paths from the index")
-            return False
+            return NOT_TAKEN
         ok, err, oversize = self._stage_with_oversize_preflight(store, working_dir, index_file)
         if not ok:
             logger.debug("Checkpoint git-add failed: %s", err)
-            return False
+            return NOT_TAKEN
         # A preflight-flagged file may have shrunk since: re-stat so only paths still over the
         # cap lose their entry, exactly as safe restore will judge them.
         if not self._drop_oversize_from_index(
                 store, working_dir, index_file, self._still_oversize(working_dir, oversize)):
             logger.debug("Checkpoint oversize index cleanup failed")
-            return False
+            return NOT_TAKEN
 
         changes = self._staged_changes(store, working_dir, index_file, ref_commit)
         if changes is None:
             logger.debug("Checkpoint could not list staged changes in %s", working_dir)
-            return False
+            return NOT_TAKEN
         if not changes:
             logger.debug("Checkpoint skipped: no changes in %s", working_dir)
-            return False
+            return Take(ref_commit)
         has_ref = ref_commit is not None
         clean = clean and has_ref and _keeps_paths_clean(changes)
 
@@ -1689,7 +1693,7 @@ class CheckpointManager:
         )
         if not ok_tree or not tree_sha:
             logger.debug("Checkpoint write-tree failed: %s", err)
-            return False
+            return NOT_TAKEN
 
         # A nested repository is stored as a gitlink, not its files: say so in
         # the checkpoint itself rather than only when a rollback is refused.
@@ -1717,7 +1721,7 @@ class CheckpointManager:
         )
         if not ok_commit or not new_sha:
             logger.debug("Checkpoint commit-tree failed: %s", err)
-            return False
+            return NOT_TAKEN
 
         # A zero old ID of the store's width (SHA-1 or SHA-256) makes the first write create-only.
         update_args = ["update-ref", ref, new_sha, ref_commit if has_ref else "0" * len(new_sha)]
@@ -1726,7 +1730,7 @@ class CheckpointManager:
         )
         if not ok_update:
             logger.debug("Checkpoint update-ref failed: %s", err)
-            return False
+            return NOT_TAKEN
 
         logger.debug("Checkpoint taken in %s: %s (%s)", working_dir, reason, new_sha[:8])
         if clean and exclude_digest:
@@ -1736,7 +1740,7 @@ class CheckpointManager:
         if prune:
             self._prune(store, working_dir, ref)
 
-        return True
+        return Take(new_sha, created=True)
 
     def _staged_changes(
         self, store: Path, working_dir: str, index_file: Path, ref_commit: Optional[str],

@@ -19,6 +19,7 @@ from ._runtime import (
     ADMISSION_PREFIX,
     RESULT_PREFIX,
     _admission,
+    _admission_json,
     _epoch,
     _json,
     _sqlite_payload_json,
@@ -323,10 +324,11 @@ def webhook_ingress_payloads(holder, chat_id):
     # Only the signed ingress admission carries the destination; later automation rows
     # (process/watch completions) on the same chat share its source but never compete.
     query = """SELECT payload_json FROM session_admissions
-        WHERE json_extract(payload_json, '$.native_text_v1.source.chat_id')=?
+        WHERE json_valid(payload_json)
+          AND json_extract(payload_json, '$.native_text_v1.source.chat_id')=?
           AND json_extract(payload_json, '$.native_text_v1.source.platform')='webhook'
           AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL"""
-    return [json.loads(row['payload_json']) for row in holder._read_all(query, (chat_id,))]
+    return [_admission_json(row['payload_json'], dict) for row in holder._read_all(query, (chat_id,))]
 
 
 # Settled webhook ingress admissions whose session is still open.
@@ -336,6 +338,7 @@ def unfinalized_webhook_admissions(holder):
         JOIN session_admissions AS a ON a.target_session_id=s.id
         WHERE s.source='webhook' AND s.ended_at IS NULL
           AND a.status='terminal' AND a.generation IS NOT NULL
+          AND json_valid(a.payload_json)
           AND json_extract(a.payload_json, '$.native_text_v1.source.platform')='webhook'
           AND json_extract(a.payload_json, '$.native_text_v1.automation') IS NULL
         """)
@@ -364,6 +367,7 @@ def terminal_ids(holder, admission_ids):
 # LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is. ``"input_audio"``
 # with its quotes matches only a JSON key/value: typed text keeps its quotes escaped.
 _CANDIDATES = ("SELECT admission_id FROM session_admissions WHERE status='terminal' AND principal_id='api' "
+               "AND json_valid(payload_json) "
                "AND ((json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL "
                "AND payload_json LIKE '%data:image/%') OR (json_type(payload_json, '$.api_turn_v1.history')='array' "
                "AND request_id NOT LIKE 'responses:%') OR (json_type(payload_json, '$.api_turn_v1') IS NOT NULL "
@@ -389,7 +393,7 @@ def compact_api_payloads(holder, ids):
                                + ' AND admission_id=?', (row_id,)).fetchone()
             if row is None:
                 continue
-            payload = compacted_api_payload(json.loads(row[0]), row[1])
+            payload = compacted_api_payload(_admission_json(row[0], dict), row[1])
             if payload is not None:
                 conn.execute('UPDATE session_admissions SET payload_json=? WHERE admission_id=?',
                              (_sqlite_payload_json(payload), row_id))

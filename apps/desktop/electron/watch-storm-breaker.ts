@@ -51,7 +51,7 @@ export interface GuardedWatchOptions {
   /** Platform as data (process.platform in production) so tests can pick. */
   platform: string
   /** Create the underlying watcher (fs.watch in production). */
-  watch: (listener: WatchListener) => ClosableWatcher
+  watch: (listener: WatchListener, onError?: (error: Error) => void) => ClosableWatcher
   /** Forwarded for every event while in watch mode. */
   onEvent: WatchListener
   /** Cheap fingerprint of the watched target, compared between polls. */
@@ -201,35 +201,44 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
   if (pollOnly) {
     startPolling(options.pollMs ?? DARWIN_WATCH_POLL_MS)
   } else {
-    watcher = options.watch((eventType, filename) => {
-      if (state !== 'watch') {
-        return
+    const onWatchError = () => {
+      if (state === 'watch') {
+        trip()
       }
+    }
 
-      if (armed) {
-        const t = now()
-
-        if (t - windowStart >= windowMs) {
-          windowStart = t
-          count = 0
-        }
-
-        count += 1
-
-        if (count > maxEvents) {
-          // Trip first so the baseline snapshot is taken before the consumer
-          // reacts, then forward this event: it may be the one change the
-          // consumer cares about (a target-file write after 1000 sibling
-          // events), and the poll baseline already includes it.
-          trip()
-          options.onEvent(eventType, filename)
-
+    watcher = options.watch(
+      (eventType, filename) => {
+        if (state !== 'watch') {
           return
         }
-      }
 
-      options.onEvent(eventType, filename)
-    })
+        if (armed) {
+          const t = now()
+
+          if (t - windowStart >= windowMs) {
+            windowStart = t
+            count = 0
+          }
+
+          count += 1
+
+          if (count > maxEvents) {
+            // Trip first so the baseline snapshot is taken before the consumer
+            // reacts, then forward this event: it may be the one change the
+            // consumer cares about (a target-file write after 1000 sibling
+            // events), and the poll baseline already includes it.
+            trip()
+            options.onEvent(eventType, filename)
+
+            return
+          }
+        }
+
+        options.onEvent(eventType, filename)
+      },
+      onWatchError
+    )
   }
 
   return {
@@ -292,9 +301,9 @@ export function watchFileInParentDir(
       platform,
       pollMs,
       setInterval: unrefInterval,
-      watch: listener => {
+      watch: (listener, onError) => {
         const watcher = fs.watch(dir, { persistent: false }, listener)
-        watcher.on('error', () => undefined)
+        watcher.on('error', err => onError?.(err))
 
         return watcher
       },

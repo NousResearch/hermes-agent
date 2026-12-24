@@ -480,7 +480,9 @@ describe('watch snapshots', () => {
     const staged = path.join(dir, 'prefs.json.tmp')
     const sibling = path.join(dir, 'other.json')
     const onChange = vi.fn()
-    const stop = watchFileInParentDir(target, onChange, { pollMs: 5000 })
+    // On macOS guardedWatch intentionally polls instead of calling fs.watch, so keep pollMs short there.
+    const pollMs = process.platform === 'darwin' ? 100 : 5000
+    const stop = watchFileInParentDir(target, onChange, { pollMs })
 
     try {
       // Unrelated sibling file should not trigger onChange (when kernel provides filename).
@@ -501,5 +503,41 @@ describe('watch snapshots', () => {
     } finally {
       stop()
     }
+  })
+
+  test('guardedWatch switches to polling when the underlying watcher emits a runtime error', () => {
+    let emitError: ((err: Error) => void) | undefined
+    let snap = 'v1'
+    let pollFn: (() => void) | undefined
+    const close = vi.fn()
+    const onPollChange = vi.fn()
+    const guarded = guardedWatch({
+      clearInterval: () => undefined,
+      onEvent: vi.fn(),
+      onPollChange,
+      platform: 'linux',
+      pollMs: 100,
+      setInterval: fn => {
+        pollFn = fn
+
+        return 1
+      },
+      snapshot: () => snap,
+      watch: (_listener, onError) => {
+        emitError = onError
+
+        return { close }
+      }
+    })
+
+    expect(guarded.mode()).toBe('watch')
+    emitError?.(Object.assign(new Error('EPERM'), { code: 'EPERM' }))
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(guarded.mode()).toBe('poll')
+
+    snap = 'v2'
+    pollFn?.()
+    expect(onPollChange).toHaveBeenCalledTimes(1)
+    guarded.close()
   })
 })

@@ -188,8 +188,9 @@ async def forward(view, name, rest):
         reply = await view.client.rpc("slash.exec", session_id=view.session_id,
                                       command=name + (" " + rest if rest else ""))
     except GatewayRPCError as exc:
-        detail = (exc.data or {}).get("detail")
-        if isinstance(detail, str) and detail.strip():
+        data = exc.data if isinstance(exc.data, dict) else {}
+        detail = data.get("detail")
+        if str(exc) == "unsupported_command" and isinstance(detail, str) and detail.strip():
             print(detail)
             return
         if str(exc) != "unsupported_command":

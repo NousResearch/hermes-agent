@@ -35,6 +35,18 @@ async def test_unsupported_command_without_detail_keeps_the_parity_text(capsys):
 
 
 @pytest.mark.asyncio
+async def test_a_non_unsupported_refusal_with_detail_is_not_swallowed():
+    from hermes_cli.gateway_chat_commands import forward
+
+    view = SimpleNamespace(
+        client=SimpleNamespace(rpc=AsyncMock(side_effect=GatewayRPCError(
+            'session_busy', data={'reason': 'session_busy', 'detail': 'wait for the current turn'}))),
+        session_id='s')
+    with pytest.raises(GatewayRPCError, match='session_busy'):
+        await forward(view, 'goal', 'pause')
+
+
+@pytest.mark.asyncio
 async def test_an_unknown_command_without_detail_still_says_unknown(capsys):
     from hermes_cli.gateway_chat_commands import forward
 

@@ -654,6 +654,7 @@ export async function removeSupersededPayloadCopy(
 async function copyBuild(host: PayloadCopyHost, build: string, partial: string): Promise<void> {
   const { root, key, source } = host.plan
   const freeBytes = host.freeBytes ?? statfsFree
+  await host.progress?.('backend.payload', 'Preparing this Hermes version (first launch only)…', 28)
   const expected: PayloadTally = await tallyTree(source)
   const needed: number = expected.bytes + expected.entries * BLOCK_SLACK_BYTES + RESERVE_BYTES
   let free: number = await freeBytes(root)
@@ -667,7 +668,6 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
     throw new Error(`the copy needs ${gib(needed)} GiB free in ${root}, which has ${gib(free)} GiB`)
   }
 
-  await host.progress?.('backend.payload', 'Preparing this Hermes version (first launch only)…', 28)
   host.log(`[payload] unpacking the AppImage payload (${gib(expected.bytes)} GiB) to ${build}`)
   const started: number = Date.now()
   const target: string = path.join(partial, PAYLOAD_DIR)

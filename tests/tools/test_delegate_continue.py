@@ -527,3 +527,67 @@ def test_timeout_continue_waits_for_worker_close_and_resource_cleanup(monkeypatc
             assert close_done.wait(10)
             if attempted and attempted.get("status") == "dispatched":
                 _completion(attempted["delegation_id"])
+
+
+@pytest.mark.parametrize("restarted", [False, True], ids=["same-process", "after-restart"])
+@pytest.mark.parametrize("finished", [False, True], ids=["unfinished", "finished"])
+def test_continue_validates_the_answer_an_unfinished_run_still_owes(finished, restarted):
+    """A child stopped by its iteration limit was continued without its ``output_schema``: prose came back with no
+    ``schema_valid`` and no correction turn. A finished child already gave that answer; its follow-up is a new request."""
+    from agent.subagents.registry import _recent_subagents
+    from agent.subagents.spawn import delegate_task
+
+    schema = {"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]}
+    if restarted:
+        schema = {}  # An empty schema still requires syntactically valid JSON.
+    replies = iter([('{"count": 1}', finished), ("three of them", True), ('{"count": 3}', True)])
+    model = _ScriptedModel()
+
+    def build(**kw):
+        child = model(**kw)
+        run_turn = child.run_conversation.side_effect
+
+        def run_conversation(user_message, **rest):
+            text, completed = next(replies)
+            return {**run_turn(user_message, **rest), "final_response": text, "completed": completed}
+        child.run_conversation.side_effect = run_conversation
+        return child
+
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=build):
+        out = json.loads(delegate_task(tasks=[{"goal": "count the files", "output_schema": schema}], background=True,
+                                       parent_agent=parent))
+        _completion(out["delegation_id"])
+        sid = out["subagent_ids"][0]
+        wait_until(lambda: _recent_subagents[sid]["state"] == "resumable", what="the first run to settle")
+        if restarted:
+            _recent_subagents.clear()
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", background=True,
+                                       parent_agent=parent))
+        entry = _completion(out["delegation_id"])["results"][0]
+
+    if finished:
+        assert entry["summary"] == "three of them" and "schema_valid" not in entry and len(model.turns) == 2
+    else:
+        assert entry["schema_valid"] is True and json.loads(entry["summary"]) == {"count": 3}
+        assert "OUTPUT CONTRACT" in model.turns[2]["message"] and len(model.turns) == 3
+
+
+@pytest.mark.parametrize("blocked", [False, True])
+def test_schema_retry_preserves_partial_answer_or_explicit_stop(blocked):
+    from types import SimpleNamespace
+
+    from agent.subagents.child_run import _validate_child_output_schema
+
+    def retry(**kwargs):
+        assert not blocked, "a BLOCKED report must not trigger a correction"
+        return {"failed": True, "completed": False, "final_response": "Usage limit reached", "api_calls": 1}
+
+    child = SimpleNamespace(_delegate_output_schema={}, run_conversation=retry)
+    text = "BLOCKED: could not confirm the last write" if blocked else "Found three matching files"
+    result = {"final_response": text, "api_calls": 1}
+    outcome = _validate_child_output_schema(child, result, 0, "task", None)
+    assert result["final_response"] == text
+    assert outcome.valid is False and outcome.errors
+    assert outcome.retries == (0 if blocked else 1)
+    assert result["api_calls"] == 1 + outcome.retries

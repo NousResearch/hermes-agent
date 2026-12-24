@@ -2,6 +2,7 @@ import { mainChatOccupied } from '@/app/open-session'
 import { closeActiveTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { $workspaceIsPage } from '@/app/routes'
 import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { closeFocusedTreeTab } from '@/components/pane-shell/tree/close-focused-tab'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { requestFreshSession } from '@/store/profile'
@@ -75,20 +76,14 @@ export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession
   return true
 }
 
-function focusedNarrowRightOverlay(): null | string {
-  const active = document.activeElement
-  const host = active instanceof Element ? active.closest<HTMLElement>('[data-narrow-overlay-side="right"]') : null
-
-  return host?.dataset.narrowOverlay || null
-}
-
 /**
- * ⌘W — close the tab of the context you're in, by precedence:
+ * ⌘W — close the tab or pane of the context you're in, by precedence:
  *   1. a focused remote bot screen → swallowed (belongs to the remote desktop),
  *   2. a focused local terminal → its active terminal tab,
- *   3. a focused narrow right-side overlay sheet → closes that overlay,
- *   4. the hovered / focused layout zone (chat strip, preview/page zone,
- *      right sidebar / Portal right side panel, or bottom tool panel) → its
+ *   3. an open narrow overlay sheet (any side, tracked by `$narrowOverlayPaneIds`)
+ *      → closes that overlay without reaching behind it to the chat,
+ *   4. the hovered / focused layout zone (any closeable pane: chat strip,
+ *      preview/page zone, side panel, bottom tool panel, or plugin pane) → its
  *      displayed tab (via `closeFocusedTreeTab`),
  *   5. the workspace tab itself — see `closeWorkspaceTab`.
  * Returns false when nothing closes, so ⌘W is a no-op — it never closes the
@@ -108,17 +103,21 @@ export function closeActiveTab(loadSessionIntoWorkspace?: LoadPromotedSession): 
     return true
   }
 
-  const narrowRightOverlay = focusedNarrowRightOverlay()
+  // A narrow overlay sheet floats modally above the layout tree. Read the
+  // authoritative overlay store rather than DOM focus so clicking an overlay tab
+  // (which prevents focus), clicking plain text, or focusing a keep-alive body
+  // (like Browser) all close the sheet instead of the chat behind it.
+  const [narrowOverlay] = $narrowOverlayPaneIds.get()
 
-  if (narrowRightOverlay) {
-    togglePaneReveal(narrowRightOverlay, 'close')
+  if (narrowOverlay) {
+    togglePaneReveal(narrowOverlay, 'close')
 
     return true
   }
 
-  // Close the displayed tab of the hovered/focused zone (including right side
-  // panes like Overview / Files / Review, bottom tool panels, and secondary
-  // chat/preview zones). The uncloseable workspace tab falls through to main.
+  // Close the displayed tab of the hovered/focused zone (chat strips, side
+  // panels, bottom tool panels, preview/page zones, or plugin panes). The
+  // uncloseable workspace tab falls through to main.
   if (closeFocusedTreeTab()) {
     return true
   }

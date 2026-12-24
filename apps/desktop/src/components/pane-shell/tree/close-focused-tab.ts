@@ -1,33 +1,50 @@
 import { registry } from '@/contrib/registry'
 
-import { findGroup, findGroupOfPane, type GroupNode } from './model'
+import { $layoutEditMode, $layoutEditRevealsHidden } from '../edit-mode'
+import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
+
+import { findGroup, type GroupNode } from './model'
+import { resolveDisplayedGroupPanes } from './renderer/strip-visibility'
 import {
-  $activeTreeGroup,
   $collapsedTreeSides,
-  $hoveredTreeGroup,
+  $hiddenTreePanes,
   $layoutTree,
+  $narrowViewport,
   $panesWithCloser,
   closeTabPane,
-  displayedPaneInGroup,
   isHideOnlyPane,
-  shownPanesInGroup,
+  tabTargetGroup,
   treeSideOfPane
 } from './store'
+import { $routeCollapsedPanes } from './store-route-collapse'
 
 const paneData = (paneId: string): { placement?: string; uncloseable?: boolean } | undefined =>
   registry.getArea('panes').find(c => c.id === paneId)?.data as
     | { placement?: string; uncloseable?: boolean }
     | undefined
 
-const isRightSidePane = (paneId: string): boolean =>
-  paneData(paneId)?.placement === 'right' || treeSideOfPane(paneId) === 'right'
+function displayedForClose(group: { active?: string; panes: readonly string[] }) {
+  const registered = registry.getArea('panes')
 
-function isGroupVisibleForClose(group: GroupNode): boolean {
-  if (shownPanesInGroup(group).length === 0) {
+  return resolveDisplayedGroupPanes(group, {
+    hiddenPanes: $hiddenTreePanes.get(),
+    memoryKey: workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get()),
+    narrow: $narrowViewport.get(),
+    paneFor: id => registered.find(c => c.id === id),
+    revealsHidden: $layoutEditRevealsHidden.get(),
+    routeCollapsed: $routeCollapsedPanes.get()
+  })
+}
+
+function isGroupVisibleForClose(group: GroupNode, shown: readonly string[], displayed: string): boolean {
+  if (group.minimized || shown.length === 0) {
     return false
   }
 
-  const displayed = displayedPaneInGroup(group)
+  if ($layoutEditMode.get()) {
+    return true
+  }
+
   const side = treeSideOfPane(displayed)
 
   return !(side && $collapsedTreeSides.get().has(side))
@@ -38,65 +55,59 @@ function isCloseableFocusedTab(paneId: string): boolean {
     return false
   }
 
-  if (!paneData(paneId)?.uncloseable) {
-    return true
-  }
-
-  // Pinned right-side panes (Portal's Overview) are uncloseable in the tab strip
-  // (no × button), yet own a closer so ⌘W over the selected right pane closes
-  // that side pane instead of falling through to close the chat.
-  return isRightSidePane(paneId) && $panesWithCloser.get().has(paneId)
+  // Any closeable pane closes; a pinned pane (`uncloseable: true`, e.g. Portal's
+  // Overview) still closes via ⌘W when it owns a closer.
+  return !paneData(paneId)?.uncloseable || $panesWithCloser.get().has(paneId)
 }
 
-/** ⌘W target resolver — single owner across chat strips, preview/page zones,
- *  right sidebars / Portal's right tool panel, and bottom tool panels.
+/** ⌘W target resolver — single owner across every pane zone (chat strips,
+ *  preview/page zones, sidebars / Portal's side panel, bottom tool panels, and
+ *  plugin panes).
  *
- *  Walks the hovered → focused → workspace ladder, evaluating every closeable
- *  zone kind at each rung before falling back to workspace. That prevents a
- *  stacked session tab in main from stealing ⌘W from a focused right pane or
- *  bottom tool panel. Standing left chrome (`hideOnly`: sessions / Bots) and
- *  hidden/collapsed zones are skipped.
- *
- *  Returns false when only the uncloseable workspace tab remains, so
- *  `closeWorkspaceTab` can handle main (or stay a no-op). */
+ *  Reuses `tabTargetGroup` (hovered → focused → workspace) so ⌘W follows the
+ *  exact same ladder as ⌘1…⌘9 and ⌃Tab. Both `'workspace'` and closeable panes
+ *  are eligible targets: a hovered workspace claims ⌘W for `closeWorkspaceTab`
+ *  instead of falling through to close a previously-focused split pane.
+ *  Standing left chrome (`hideOnly`: sessions / Bots) and hidden, collapsed, or
+ *  minimized zones are skipped. */
 export function closeFocusedTreeTab(): boolean {
-  const tree = $layoutTree.get()
+  const group = tabTargetGroup(candidate => {
+    const { activeId, shown } = displayedForClose(candidate)
 
-  if (!tree) {
+    if (!isGroupVisibleForClose(candidate, shown, activeId)) {
+      return false
+    }
+
+    return activeId === 'workspace' || isCloseableFocusedTab(activeId)
+  })
+
+  if (!group) {
     return false
   }
 
-  const candidates: GroupNode[] = []
-  const seen = new Set<string>()
+  const { activeId: active } = displayedForClose(group)
 
-  for (const groupId of [$hoveredTreeGroup.get(), $activeTreeGroup.get()]) {
-    const group = groupId ? findGroup(tree, groupId) : null
+  if (!isCloseableFocusedTab(active)) {
+    return false
+  }
 
-    if (group && !seen.has(group.id)) {
-      seen.add(group.id)
-      candidates.push(group)
+  const side = treeSideOfPane(active)
+  closeTabPane(active)
+
+  // A pane closer that also drives a side-collapse toggle (e.g. Files) can
+  // collapse the entire column even when sibling tabs (e.g. Overview) remain
+  // shown in the same zone. Keep the side expanded without calling
+  // `setTreeSideCollapsed(side, false)`, which would restore dismissed panes.
+  if (side && $collapsedTreeSides.get().has(side)) {
+    const latestTree = $layoutTree.get()
+    const latestGroup = latestTree ? findGroup(latestTree, group.id) : null
+
+    if (latestGroup && displayedForClose(latestGroup).shown.some(id => id !== active)) {
+      const collapsed = new Set($collapsedTreeSides.get())
+      collapsed.delete(side)
+      $collapsedTreeSides.set(collapsed)
     }
   }
 
-  const main = findGroupOfPane(tree, 'workspace')
-
-  if (main && !seen.has(main.id)) {
-    candidates.push(main)
-  }
-
-  for (const group of candidates) {
-    if (!isGroupVisibleForClose(group)) {
-      continue
-    }
-
-    const active = displayedPaneInGroup(group)
-
-    if (isCloseableFocusedTab(active)) {
-      closeTabPane(active)
-
-      return true
-    }
-  }
-
-  return false
+  return true
 }

@@ -6625,8 +6625,40 @@
                 "30s_to_120s",
                 "gte_120s"
               ]
+            },
+            "cache_tier": {
+              "enum": [
+                "12h",
+                "1h",
+                "24h",
+                "30m",
+                "5m",
+                "none",
+                "unknown"
+              ]
+            },
+            "ready_age_bucket": {
+              "enum": [
+                "1h_to_24h",
+                "1m_to_5m",
+                "5m_to_1h",
+                "gte_24h",
+                "lt_1m",
+                "none"
+              ]
+            },
+            "summary_bucket": {
+              "enum": [
+                "none",
+                "lt_1s",
+                "1s_to_5s",
+                "5s_to_30s",
+                "30s_to_120s",
+                "gte_120s"
+              ]
             }
-          }
+          },
+          "description": "cache_tier, ready_age_bucket and summary_bucket are optional (rows recorded before them omit them). On used, discarded and saved rows of a completed summary: the chat's prompt-cache tier when the pass started (unknown when the local clock had no proven or declared tier, none when the chat never touched a cache), how long the summary sat ready before that outcome, and how long the pass took to write it (awake time: host sleep excluded). none on every other row."
         },
         "value": {
           "type": "integer",

@@ -465,10 +465,12 @@ def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host
     from agent.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
 
     now, awake = 1000.0, 1000.0
-    fake = SimpleNamespace(monotonic=lambda: now)
+    fake = SimpleNamespace(monotonic=lambda: now, time=time.time)
     monkeypatch.setattr(pc, "time", fake)
     monkeypatch.setattr(conversation_compression, "time", fake)
     monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
+    events = []
+    monkeypatch.setattr(pc, "_record", lambda event, **dims: events.append((event, dims)))
     cc, msgs = _compressor(), _messages(30)
     cc.gate = threading.Event()
     started = threading.Event()
@@ -504,6 +506,12 @@ def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host
     running.join(5)
     assert [call["worker"] for call in cc.calls] == [True]
     assert fence.deadline_monotonic == pytest.approx(now + 600 - idle)
+    # The used row compares the joined wait with the pass's cost on one clock: the hour asleep is neither.
+    from hermes_cli.observability.shared_metrics_prepared_compaction import wait_bucket
+
+    [used] = [dims for event, dims in events if event == "used"]
+    assert (used["wait_seconds"], used["summary_seconds"]) == (pytest.approx(10), pytest.approx(10))
+    assert wait_bucket(used["wait_seconds"]) == wait_bucket(used["summary_seconds"]) == "5s_to_30s"
 
 
 def test_wait_ends_at_the_host_deadline_then_summarises_inline_and_the_pass_cannot_publish():

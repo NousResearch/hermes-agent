@@ -225,7 +225,10 @@ Selecting a local model as your main model uses the standard
   is used as given. Behind a Vulkan or HIP engine, a discrete card is sized from
   its own memory (system RAM is spill space) and each launch subtracts what
   other programs hold on it; an integrated GPU shares system RAM and is sized
-  from that. Quickstart installs the engine before choosing the model, so the
+  from that. The exception is an APU whose firmware carved a large dedicated
+  video-memory block out of RAM (reported by amdgpu on Linux): that block is
+  the GPU's memory, and the remaining system RAM is spill. Quickstart installs
+  the engine before choosing the model, so the
   pick reflects the card.
 - A GPU with 8 GB+ of memory runs the small catalog models comfortably;
   16 GB+ runs the 27–35B models at high quality.

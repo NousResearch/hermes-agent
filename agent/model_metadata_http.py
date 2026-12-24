@@ -8,8 +8,12 @@ from __future__ import annotations
 
 import contextvars
 import functools
+import logging
+import threading
 from contextlib import contextmanager
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 
 # None outside offline(); inside it, the config dict the resolution reads (None = the ambient profile's).
 _OFFLINE: contextvars.ContextVar[Optional[tuple]] = contextvars.ContextVar("model_metadata_offline", default=None)
@@ -95,29 +99,104 @@ def stream(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     if isinstance(timeout, tuple):
         connect, read = timeout
         timeout = httpx.Timeout(read, connect=connect)
-    with httpx.Client(
+    # NOT a ``with`` block: the client may outlive this frame (see the timeout branch below).
+    client = httpx.Client(
         verify=resolve_verify() if verify is None else verify,
         timeout=timeout,
         follow_redirects=True,
         event_hooks={"request": [scope_credentials]},
-    ) as client:
-        def fetch():
+    )
+    worker_done = threading.Event()
+    # Set once the caller has given up on the probe (deadline or caller interruption): the
+    # worker then closes the pool itself, from the thread that owns the connections.
+    abandoned = threading.Event()
+    close_lock = threading.Lock()
+    closed = []
+
+    def close_client():
+        """Close the pool at most once, from a thread allowed to: the worker has finished."""
+        with close_lock:
+            if closed:
+                return
+            closed.append(True)
+        try:
+            client.close()
+        except Exception:
+            logger.debug("model metadata probe: client close failed", exc_info=True)
+
+    def fetch():
+        response = None
+        try:
             response = client.send(client.build_request("GET", url, headers=headers, params=params), stream=True)
             if response.is_success:  # a rejection closes on its headers, never waits for a body
                 response.read()
             return response
-
-        # Probes run inside requests (session.create resolves the context window through them), and
-        # httpx timeouts bound each socket op, not the exchange: a body trickling in under the read
-        # timeout, or a hung DNS lookup, would hold the caller for as long as it lasts. Leaving the
-        # client block on expiry closes the pool under the abandoned worker.
-        bounded = run_bounded_sync(fetch, TOTAL_DEADLINE_S, label=f"model metadata {origin}")
-        if bounded.timed_out:
-            raise DeadlineExpired(f"model metadata {origin}", TOTAL_DEADLINE_S)
-        try:
-            yield bounded.value
         finally:
+            cleanup = abandoned.is_set()
+            if cleanup:
+                # This is the thread that owns the connections, so closing here is FD-safe; a
+                # response the caller will never see is released before the pool goes.
+                if response is not None:
+                    try:
+                        response.close()
+                    except Exception:
+                        logger.debug("model metadata probe: abandoned response close failed", exc_info=True)
+                close_client()
+            # Set only after this worker's own cleanup: a caller that sees worker_done may close
+            # the pool, so that flag must not become visible while we still touch the response.
+            worker_done.set()
+            if not cleanup and abandoned.is_set():
+                # The caller gave up after our check but before worker_done was visible; it saw
+                # worker_done unset and relies on us. Our I/O is over, so closing here is safe.
+                close_client()
+
+    def release():
+        """Release the client without ever closing fds an in-flight worker still owns.
+
+        FD-ownership contract (#29507 / #67142 / #70773): closing a pool from a thread that
+        does not own its connections releases raw TLS fds while the worker's OpenSSL BIO still
+        caches those integers; the kernel recycles one into the next open() in the process (an
+        auth store temp file, a SessionDB handle) and the worker's next TLS write lands in that
+        file. Once the worker has finished, close() is safe from any thread; while it runs, only
+        shutdown() the sockets here (FD-safe from any thread) and let the worker's own finally
+        close the client when it unwinds (see ``abandoned``).
+        """
+        if worker_done.is_set():
+            close_client()
+            return
+        try:
+            from agent.agent_runtime_helpers import force_close_tcp_sockets
+
+            force_close_tcp_sockets(client)
+        except Exception:
+            logger.debug("model metadata probe: socket shutdown failed", exc_info=True)
+        abandoned.set()
+        if worker_done.is_set():
+            # The worker finished in the gap between the check above and the flag: its finally
+            # had already passed the flag check, so nothing is in flight and closing here is safe.
+            close_client()
+
+    # Probes run inside requests (session.create resolves the context window through them), and
+    # httpx timeouts bound each socket op, not the exchange: a body trickling in under the read
+    # timeout, or a hung DNS lookup, would hold the caller for as long as it lasts.
+    try:
+        bounded = run_bounded_sync(fetch, TOTAL_DEADLINE_S, label=f"model metadata {origin}")
+    except BaseException:
+        # A worker exception re-raises only after that worker finished, but a caller-side
+        # interruption (SIGINT, cancellation) leaves it in flight -- so release the client the
+        # same way the deadline branch does, never close() fds a live worker still owns.
+        release()
+        raise
+    if bounded.timed_out:
+        release()
+        raise DeadlineExpired(f"model metadata {origin}", TOTAL_DEADLINE_S)
+    try:
+        yield bounded.value
+    finally:
+        try:
             bounded.value.close()
+        finally:
+            close_client()
 
 def get(url: str, *, headers=None, params=None, timeout=10.0, verify=None):
     with stream(url, headers=headers, params=params, timeout=timeout, verify=verify) as response:

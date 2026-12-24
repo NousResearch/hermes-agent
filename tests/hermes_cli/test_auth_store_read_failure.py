@@ -63,3 +63,97 @@ def test_unparseable_json_still_degrades_and_preserves_a_copy(store_file):
     corrupt = store_file.with_suffix(".json.corrupt")
     assert corrupt.exists(), "genuine corruption must still be preserved"
     assert corrupt.read_text(encoding="utf-8") == "{ not json"
+
+
+def test_trailing_garbage_after_a_complete_document_does_not_wipe_the_store(store_file):
+    """A complete JSON document followed by stray bytes is not genuine corruption.
+
+    A recycled fd can write a record into the store while a save is landing (see the
+    model-metadata probe's FD-ownership contract), leaving the JSON intact plus trailing junk.
+    Strict ``json.loads`` rejects the whole file; discarding it would drop every credential.
+    """
+    store_file.write_bytes(
+        store_file.read_bytes()
+        + bytes.fromhex("17 03 03 00 13 7c af ff c8 f0 12 15 12 e5 a9 5c 45 2f e4 cc f1 73 5a f9"))
+
+    result = auth._load_auth_store(store_file)
+
+    assert result["providers"]["nous"]["api_key"] == "secret"
+    assert store_file.with_suffix(".json.corrupt").exists(), "the corrupt copy is still preserved"
+
+
+def test_truncated_json_still_degrades_to_an_empty_store(store_file):
+    store_file.write_text('{"version": 1, "providers": {"nous": {"api_key": "sec', encoding="utf-8")
+
+    result = auth._load_auth_store(store_file)
+
+    assert result == {"version": auth.AUTH_STORE_VERSION, "providers": {}}
+
+
+def test_invalid_utf8_inside_the_document_is_not_salvaged(store_file):
+    store_file.write_bytes(b'{"version": 1, "providers": {"nous": {"api_key": "sec\xafret"}}}')
+
+    result = auth._load_auth_store(store_file)
+
+    assert result == {"version": auth.AUTH_STORE_VERSION, "providers": {}}
+
+
+def test_salvage_supports_the_legacy_systems_shape(store_file):
+    legacy = json.dumps({"version": 0, "systems": {"nous_portal": {"anon_token": "anon_abc"}}})
+    store_file.write_bytes(legacy.encode("utf-8") + bytes.fromhex("1703030013"))
+
+    result = auth._load_auth_store(store_file)
+
+    assert result["providers"]["nous"] == {"anon_token": "anon_abc"}
+
+
+def test_bom_prefixed_store_with_invalid_trailer_is_salvaged(store_file):
+    document = b"\xef\xbb\xbf" + json.dumps(
+        {"version": 1, "providers": {"nous": {"api_key": "secret"}}}).encode("utf-8")
+    store_file.write_bytes(document + b"\xff\xff")
+
+    result = auth._load_auth_store(store_file)
+
+    assert result["providers"]["nous"]["api_key"] == "secret"
+
+
+def test_bom_prefixed_store_with_invalid_bytes_inside_the_document_is_not_salvaged(store_file):
+    store_file.write_bytes(
+        b"\xef\xbb\xbf" + b'{"version": 1, "providers": {"nous": {"api_key": "sec\xafret"}}}')
+
+    assert auth._load_auth_store(store_file) == {
+        "version": auth.AUTH_STORE_VERSION, "providers": {}}
+
+
+def test_valid_utf8_text_junk_after_the_document_is_salvaged(store_file):
+    store_file.write_bytes(store_file.read_bytes() + b"\n</html>\n")
+
+    result = auth._load_auth_store(store_file)
+
+    assert result["providers"]["nous"]["api_key"] == "secret"
+
+
+def test_deeply_nested_corrupt_json_still_degrades_and_preserves_a_copy(store_file):
+    store_file.write_bytes(b"[" * 100000 + b"1" + b"]" * 100000)
+
+    result = auth._load_auth_store(store_file)
+
+    assert result == {"version": auth.AUTH_STORE_VERSION, "providers": {}}
+    assert store_file.with_suffix(".json.corrupt").exists()
+
+
+def test_read_error_during_salvage_fails_loudly_and_leaves_the_store_alone(store_file, monkeypatch):
+    from pathlib import Path
+
+    store_file.write_bytes(store_file.read_bytes() + bytes.fromhex("1703030013"))
+    before = store_file.read_bytes()
+    monkeypatch.setattr(Path, "read_bytes", _fail_read(OSError(errno.EIO, "Input/output error")))
+
+    with pytest.raises(OSError):
+        auth._load_auth_store(store_file)
+
+    with open(store_file, "rb") as fh:
+        assert fh.read() == before
+    assert not store_file.with_suffix(".json.corrupt").exists(), (
+        "a read failure is not corruption and must not write a .corrupt sidecar"
+    )

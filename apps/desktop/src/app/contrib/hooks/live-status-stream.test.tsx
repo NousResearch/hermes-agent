@@ -362,6 +362,7 @@ it.each([
   { answer: 'an empty list', polled: 'remote-a', row: 'idle' },
   { answer: 'method not found', polled: 'remote-a', row: 'idle' },
   { answer: 'method not found', polled: 'local', row: 'unread' },
+  { answer: 'a server error', polled: 'local', row: 'idle' },
   { answer: 'a dropped socket', polled: 'local', row: 'idle' }
 ] as const)('leaves a parked local turn $row when $polled answers active_list with $answer', async scenario => {
   const { cache, check, poll, start } = setup()
@@ -381,6 +382,9 @@ it.each([
     }
     if (scenario.answer === 'method not found') {
       throw new JsonRpcGatewayError('Method not found', { code: -32601 })
+    }
+    if (scenario.answer === 'a server error') {
+      throw new JsonRpcGatewayError('Internal error', { code: -32603 })
     }
     if (scenario.answer === 'a dropped socket') {
       throw new Error('WebSocket closed')

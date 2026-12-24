@@ -1,4 +1,4 @@
-import { backendScopeKey, JsonRpcGatewayError, registryBackendScopeKey } from '@hermes/shared'
+import { backendScopeKey, registryBackendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
@@ -965,16 +965,16 @@ function applyLiveStatus(
   return true
 }
 
-/** One gateway's answer to a live-status read. `refused`: it answered without a list (an older gateway has no such
- *  method), so no later read will confirm its parked turns either. Null: nothing came back, which proves nothing
- *  about any turn; the next poll asks again. */
+/** One gateway's answer to a live-status read. `refused`: an older gateway without the method, so no later read will
+ *  confirm its parked turns either. Null: the read failed, which proves nothing about any turn; the next poll asks
+ *  again. */
 async function readLiveList(
   pending: Promise<LiveSessionStatusResponse>
 ): Promise<{ list: LiveSessionStatusResponse; refused: boolean } | null> {
   try {
     return { list: await pending, refused: false }
   } catch (error) {
-    return error instanceof JsonRpcGatewayError || isMissingRpcMethod(error) ? { list: {}, refused: true } : null
+    return isMissingRpcMethod(error) ? { list: {}, refused: true } : null
   }
 }
 

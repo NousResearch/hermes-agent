@@ -385,10 +385,10 @@ export const itRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         prompt: {
-          body: 'Lascia che l’agente navighi con uno snapshot del tuo profilo predefinito del browser, così i siti si aprono con l’accesso già effettuato.',
+          body: 'Lascia che l’agente navighi con uno snapshot del tuo profilo del browser, così i siti si aprono con l’accesso già effettuato, sia per l’agente sia nel browser integrato.',
         },
-        description: 'Copia gli accessi e i cookie del tuo browser predefinito in uno snapshot gestito con cui naviga l’agente. Il tuo profilo in uso non viene mai aperto direttamente. Si applica alle nuove chat.',
-        enabledMessage: 'Le nuove chat navigheranno con uno snapshot del tuo profilo predefinito del browser.',
+        description: 'Copia gli accessi e i cookie del tuo browser in uno snapshot gestito con cui naviga l’agente, e li usa anche per il browser integrato. Il tuo profilo in uso non viene mai aperto direttamente. Si applica alle nuove chat.',
+        enabledMessage: 'Le nuove chat navigheranno con uno snapshot del tuo profilo del browser.',
         disabledMessage: 'Lo snapshot del profilo verrà eliminato; le nuove chat usano un browser pulito.',
       },
       modelSelectedMessage: (model) => `${model} si applica alle nuove chat.`,

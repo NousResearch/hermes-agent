@@ -1,5 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
 import { itModelMenu } from './it_model_menu'
+import { itPromptCache } from './it_prompt_cache'
 import { itReportExport } from './it_report_export'
 
 export const itWorkspace = {
@@ -1211,13 +1212,7 @@ export const itWorkspace = {
       closeCommandCenter: 'Chiudi Centro comandi',
       openCommandCenter: 'Apri Centro comandi',
       showTerminal: 'Mostra terminale',
-      promptCacheLive: 'Cache attiva',
-      promptCacheCold: 'Cache fredda',
-      promptCacheLiveTitle: until =>
-        `La cache del prompt è attiva fino alle ${until}: il prossimo messaggio la riusa, quindi costa meno e parte più in fretta`,
-      promptCacheColdTitle:
-        'La cache del prompt è fredda: il prossimo messaggio rielabora l’intero prompt al prezzo pieno',
-      togglePromptCache: 'Cache del prompt',
+      promptCache: itPromptCache,
       hideTerminal: 'Nascondi terminale',
       gateway: 'Gateway',
       gatewayReady: 'pronto',

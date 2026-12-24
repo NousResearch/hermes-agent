@@ -815,13 +815,31 @@ export const itSettingsModels = {
       browserRealProfile: {
         label: 'Usa il mio profilo reale del browser',
         description:
-          'Copia gli accessi e i cookie del tuo browser predefinito in uno snapshot gestito con cui naviga l’agente. Il tuo profilo in uso non viene mai aperto direttamente. Si applica alle nuove sessioni.',
+          'Copia gli accessi e i cookie del tuo browser in uno snapshot gestito con cui naviga l’agente, e li usa anche per il browser integrato. Il tuo profilo in uso non viene mai aperto direttamente. Si applica alle nuove sessioni.',
         enabledTitle: 'Navigazione con profilo reale attivata',
-        enabledMessage: 'Le nuove sessioni navigheranno con uno snapshot del tuo profilo predefinito del browser.',
+        enabledMessage: 'Le nuove sessioni navigheranno con uno snapshot del tuo profilo del browser.',
         disabledTitle: 'Navigazione con profilo reale disattivata',
         disabledMessage: 'Lo snapshot del profilo verrà eliminato; le nuove sessioni usano un browser pulito.',
         failedSave: 'Impossibile salvare l’impostazione del profilo reale',
         reimportSignins: 'Reimporta gli accessi',
+        importingSignins: 'Importazione degli accessi…',
+        picker: {
+          browserLabel: 'Browser',
+          browserDescription: 'Il browser installato da cui l’agente prende gli accessi.',
+          profileLabel: 'Profilo del browser',
+          profileDescription: 'Il profilo da usare in quel browser. I suoi cookie decidono con quali account naviga l’agente.',
+          systemDefault: 'Predefinito di sistema',
+          systemDefaultNamed: browser => `Predefinito di sistema (${browser})`,
+          lastUsed: 'Ultimo usato',
+          lastUsedNamed: profile => `Ultimo usato (${profile})`,
+          notInstalled: 'Non installato',
+          noProfile: 'Mai avviato',
+          noAccess: 'Nessun accesso',
+          noAccessHelp: browser =>
+            `Hermes non può leggere i file di ${browser}. Correggi i permessi o scegli un altro browser.`,
+          failedLoad: 'Impossibile elencare i browser installati',
+          browsingAs: target => `Navigazione come ${target}`
+        },
         signinsImportedTitle: 'Accessi del browser integrato',
         signinsImported: count =>
           `Il browser integrato ha effettuato l’accesso con ${count} cookie dal tuo profilo del browser.`,
@@ -830,10 +848,11 @@ export const itSettingsModels = {
         signinsFailed: 'Impossibile importare gli accessi nel browser integrato',
         prompt: {
           title: 'Mantieni l’accesso ai tuoi siti',
-          body: 'Lascia che Hermes navighi con uno snapshot del tuo profilo predefinito del browser, così i siti si aprono con l’accesso già effettuato.',
+          body: 'Lascia che Hermes navighi con uno snapshot del tuo profilo del browser, così i siti si aprono con l’accesso già effettuato, sia per l’agente sia nel browser integrato.',
           bulletSnapshot: 'Cookie e accessi vengono copiati in uno snapshot gestito.',
           bulletLiveProfile: 'Il tuo profilo del browser in uso non viene mai aperto direttamente.',
           bulletLocal: 'Nulla esce da questo computer.',
+          bulletTarget: target => `Usa ${target}. Puoi cambiarlo quando vuoi nelle Impostazioni.`,
           dontShowAgain: 'Non mostrare più',
           notNow: 'Non ora',
           enable: 'Usa il mio profilo'

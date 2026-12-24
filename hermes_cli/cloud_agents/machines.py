@@ -156,6 +156,9 @@ def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
     Resolving the login can block on a refresh. Use start_discovery on a request or event loop.
     """
     with accounts.default_scope():
+        # Resolving a fresh token takes the auth store lock, even on a read-only install.
+        if accounts.install_signed_out():
+            return
         for account, session in accounts.sessions(fresh=True):
             _start_relist(account, session, is_self or own_identity())
 

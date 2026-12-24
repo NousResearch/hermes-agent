@@ -63,7 +63,13 @@ const ROSTER = {
 }
 
 const { hostMock, live } = vi.hoisted(() => {
-  const live = { focused: 'default', profile: 'default', stored: null as string | null }
+  const live = {
+    connection: 'local',
+    focused: 'default',
+    owner: null as { connectionId: string; profile: string } | null,
+    profile: 'default',
+    stored: null as string | null
+  }
 
   return {
     hostMock: {
@@ -77,7 +83,10 @@ const { hostMock, live } = vi.hoisted(() => {
         })
       ),
       state: {
-        connectionId: { get: () => 'local', listen: () => () => undefined },
+        connectionId: { get: () => live.connection, listen: () => () => undefined },
+        get focusedSessionOwner() {
+          return live.owner ? { get: () => live.owner, listen: () => () => undefined } : undefined
+        },
         focusedSessionProfile: { get: () => live.focused, listen: () => () => undefined },
         focusedStoredSessionId: { get: () => live.stored, listen: () => () => undefined },
         gateway: { get: () => null, listen: () => () => undefined },
@@ -175,6 +184,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  live.connection = 'local'
+  live.owner = null
   live.focused = 'default'
   live.profile = 'default'
   live.stored = null
@@ -351,6 +362,23 @@ describe('@-mention completions', () => {
       expect(local.text).not.toMatch(/message_agent target: "default@/)
     }
   )
+
+  it.each(['local', 'vps'])('keeps the remote default when focus is local and the socket is %s', async socket => {
+    live.connection = socket
+    live.owner = { connectionId: 'local', profile: 'default' }
+    const { handler, provide } = await contributions({
+      cacheKeyConnection: 'vps',
+      profiles: [
+        { connectionId: 'local', name: 'default' },
+        { ...REMOTE_DEFAULTS[0], remoteSource: undefined }
+      ]
+    })
+
+    const items = provide('')
+    expect(items.map(item => item.insert)).toEqual(['@cos-bot'])
+    expect(items[0].handles).toBeUndefined()
+    expect((await handler({ text: '@cos-bot status?' })).text).toContain('message_agent target: "default@vps"')
+  })
 
   it('offers a uniquely titled remote default under its title slug', async () => {
     const { handler, provide } = await contributions({ profiles: [{ name: 'default' }, REMOTE_DEFAULTS[0]] })

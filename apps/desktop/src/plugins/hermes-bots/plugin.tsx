@@ -36,7 +36,8 @@ import {
   $selectedBot,
   $selectedRosterHydrated,
   $selectedRosterKey,
-  focusedMentionProfile
+  focusedMentionProfile,
+  focusedRosterOwner
 } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
@@ -122,6 +123,20 @@ interface ComposerDraftPayload {
 /** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
 const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
 
+function focusedMentionOwner() {
+  const owner = focusedRosterOwner($focusedBotOwner.get())
+  return {
+    name: owner?.name || focusedMentionProfile(),
+    connectionId: owner?.connectionId || host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local'
+  }
+}
+
+// A cached row's remoteSource flag is relative to the socket that populated
+// the cache. A mention is relative to the chat that will send it.
+function isRemoteMention(bot: RosterRow, connectionId: string) {
+  return bot.connectionId ? bot.connectionId !== connectionId : Boolean(bot.remoteSource)
+}
+
 export default {
   id: ID,
   name: translateNow('common.bots'),
@@ -168,14 +183,9 @@ export default {
             return []
           }
 
-          const active = focusedMentionProfile()
+          const live = focusedMentionOwner()
           const q = (query || '').toLowerCase()
           const items: MentionCompletionItem[] = []
-
-          const live = {
-            name: active,
-            connectionId: String(host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local')
-          }
 
           const offered = profiles.filter(profile => profile?.name && !isActiveRosterBot(profile, live))
           // Two rows tagging alike (two remote defaults both titled "CoS Bot")
@@ -209,7 +219,7 @@ export default {
               // by raw name; claim ours so the popover drops that twin row.
               // Remote rows are NOT ours to claim — the local gateway's
               // same-named row resolves locally, not to the remote bot.
-              ...(profile.remoteSource ? {} : { handles: [`@${profile.name}`] })
+              ...(isRemoteMention(profile, live.connectionId) ? {} : { handles: [`@${profile.name}`] })
             })
           }
 
@@ -889,10 +899,7 @@ export default {
             return draft
           }
 
-          const live = {
-            name: focusedMentionProfile(),
-            connectionId: String(host.state.connectionId?.get?.() || host.activeConnectionId?.() || 'local')
-          }
+          const live = focusedMentionOwner()
 
           let cached = cachedUnionRoster()
 
@@ -949,8 +956,9 @@ export default {
             // neither resolver accepts — annotate the canonical form instead.
             // The default's canonical form is 'hermes' only while no real
             // 'hermes' profile holds it; then it is 'default' itself.
+            const remote = isRemoteMention(bot, live.connectionId)
             const target =
-              bot.remoteSource && bot.connectionId
+              remote && bot.connectionId
                 ? `${bot.name}@${bot.connectionId}`
                 : botHandle(bot.name, { hermesHandleTaken: bot.hermesHandleTaken })
 
@@ -958,7 +966,7 @@ export default {
             // ('default-this-device') differs from the resolvable handle —
             // otherwise the agent has only the alias to go on and the local
             // path rejects it the same way (#97678).
-            const where = bot.remoteSource
+            const where = remote
               ? ` — on ${bot.connectionLabel || bot.connectionId} (message_agent target: "${target}")`
               : handle !== target
                 ? ` (message_agent target: "${target}")`

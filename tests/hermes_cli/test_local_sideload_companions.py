@@ -158,15 +158,6 @@ def test_browsing_picks_one_projector_and_head_for_the_chosen_model():
                                          "gemma-3-4b-it-Q4_K_M.gguf") == {"mmproj": "mmproj-model-f16.gguf"}
 
 
-@pytest.mark.parametrize("draft", [
-    "dflash/dflash-A-Q8_0.gguf", "A-DFlash2-Q4_K_M.gguf", "dspark-A-Q8_0.gguf", "A-draft-Q8_0.gguf"])
-def test_a_draft_does_not_make_a_repo_hold_two_models(draft):
-    """A spec-decode draft is no second model a generic projector could belong to: counting it left
-    the browsed model text-only."""
-    listing = ["A-Q4_K_M.gguf", "mmproj-F16.gguf", draft]
-    assert sideload.pick_repo_companions(listing, "A-Q4_K_M.gguf") == {"mmproj": "mmproj-F16.gguf"}
-
-
 @pytest.mark.parametrize("deleted, path, kept", [
     ("Zed", "Zed.mmproj-F16.gguf", True),          # fetched for Zed, but the file may be shared
     ("Orion", "Orion.custom.gguf", True),          # the user's own file
@@ -213,6 +204,27 @@ def test_a_companion_landing_after_its_model_was_deleted_is_not_declared(sideloa
     model.unlink()  # the delete landed while the transfer ran
     fetch()
     assert "Gone" not in sideload.load_declared()
+
+
+@pytest.mark.parametrize("extra, architecture, declared", [
+    ("dflash/dflash-Zed-Q8_0.gguf", "dflash", {"mmproj": "Zed-Q4_K_M.mmproj-F16.gguf"}),
+    ("dspark-Zed-Q8_0.gguf", "dflash", {"mmproj": "Zed-Q4_K_M.mmproj-F16.gguf"}),
+    ("DFlash-Orion-Q8_0.gguf", "qwen35", None),  # a second full model: the projector may be its own
+])
+def test_a_draft_in_the_repo_does_not_cost_a_browsed_model_its_projector(
+        sideloaded, monkeypatch, extra, architecture, declared):
+    """A draft is no second model a generic projector could belong to: counting it as one left the
+    browsed model text-only."""
+    from hermes_cli.local_runtime import hf_browse
+    from hermes_cli.web_routers import local_models
+
+    model = "Zed-Q4_K_M.gguf"
+    monkeypatch.setattr(hf_browse, "list_repo_tree", lambda repo: [{"path": p} for p in (model, "mmproj-F16.gguf", extra)])
+    monkeypatch.setattr(hf_browse, "_remote_architecture", lambda repo, path: architecture)
+    monkeypatch.setattr(local_models, "_download_optional", lambda job, plan: [_touch(d) for _, d, _ in plan])
+    _touch(sideloaded / model)
+    local_models._fetch_browsed_companions(local_models._job("model-download", "Zed"), "org/Zed", model, "Zed-Q4_K_M")
+    assert sideload.load_declared().get("Zed-Q4_K_M") == declared
 
 
 def test_a_sideloaded_model_with_a_projector_reports_vision(sideloaded, monkeypatch):

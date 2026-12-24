@@ -41,7 +41,6 @@ KINDS = ("mmproj", "mtp_head")
 
 _MMPROJ_RE = re.compile(r"(?:^|[-_.])mmproj(?:[-_.]|$)", re.IGNORECASE)
 _MTP_HEAD_RE = re.compile(r"^mtp[-_.]", re.IGNORECASE)
-_DRAFT_RE = re.compile(r"(?:^|[-_.])(?:dspark|dflash\d*|draft)(?:[-_.]|$)", re.IGNORECASE)
 _SPLIT_RE = re.compile(r"-\d{5}-of-\d{5}$", re.IGNORECASE)
 # Precision and quant tokens, which differ between a model and its companions.
 _QUANT_TOKEN_RE = re.compile(
@@ -60,12 +59,6 @@ def companion_kind(name: str) -> str | None:
     if _MTP_HEAD_RE.search(name):
         return "mtp_head"
     return None
-
-
-def is_draft_file(name: str) -> bool:
-    """Whether a file name marks a spec-decode draft (DSpark, DFlash, DFlash2): a small model that
-    only speeds up the one it is loaded beside, never a build of it."""
-    return bool(_DRAFT_RE.search(name))
 
 
 def is_companion_file(name: str, siblings: list[Path]) -> bool:
@@ -332,8 +325,7 @@ def pick_repo_companions(paths: list[str], model_path: str) -> dict[str, str]:
 
     base = name_base(name(model_path))
     models = {name_base(name(p)) for p in paths
-              if name(p).lower().endswith(".gguf") and companion_kind(name(p)) is None
-              and not is_draft_file(name(p))}
+              if name(p).lower().endswith(".gguf") and companion_kind(name(p)) is None}
     picked: dict[str, str] = {}
     for kind in KINDS:
         options = [p for p in paths if companion_kind(name(p)) == kind]

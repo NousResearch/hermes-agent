@@ -1199,6 +1199,9 @@ def _fetch_browsed_companions(job: dict[str, Any], repo: str, model_path: str, m
     except (OSError, ValueError) as exc:  # network and JSON failures
         logger.warning("companion listing for %s skipped: %s", repo, exc)
         return
+    # A draft is no second model a generic projector could belong to, so it must not be counted as one.
+    models = set(hf_browse.model_paths(repo, listing))
+    listing = [p for p in listing if p in models or sideload.companion_kind(p.rsplit("/", 1)[-1])]
     picked = sideload.pick_repo_companions(listing, model_path)
     if not picked:
         return

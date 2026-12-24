@@ -496,20 +496,65 @@ def _packed_versions(path: Path, mtime_ns: int, size: int) -> tuple[tuple[str, s
     return tuple(versions)
 
 
-def _site_versions(search_paths: list[str]) -> Iterable[tuple[str, str]]:
-    import importlib.metadata
+@dataclass(frozen=True)
+class _SiteEntry:
+    path: Path
+    # None means an archive or legacy egg. An absent path contributes no distributions.
+    infos: tuple[tuple[Path, tuple[int, ...]], ...] | None = ()
+    stamp: tuple[int, ...] = ()
 
-    loose = []
-    for entry in search_paths:
-        path = Path(entry)
-        if path.suffix == ".hpkg" and path.is_file():
+
+def _metadata_stamp(info: Path) -> tuple[int, ...]:
+    for file in (info / "METADATA", info / "PKG-INFO", info):
+        try:
+            stat = file.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        return stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns, stat.st_ino
+    return ()
+
+
+def _search_path_stamp(entry: str) -> _SiteEntry | None:
+    """Capture the listing once. Never confuse an unreadable path with an absent one."""
+    from stat import S_ISDIR
+
+    path = Path(entry)
+    try:
+        try:
             stat = path.stat()
-            yield from _packed_versions(path, stat.st_mtime_ns, stat.st_size)
-        else:
-            loose.append(entry)
-    for dist in importlib.metadata.distributions(path=loose):
-        if dist.metadata is not None:
-            yield dist.metadata.get("Name", ""), dist.version
+        except FileNotFoundError:
+            return _SiteEntry(path)
+        if not S_ISDIR(stat.st_mode) or path.suffix.lower() == ".egg":
+            return _SiteEntry(path, None, (stat.st_mtime_ns, stat.st_size))
+        infos = sorted(child for child in path.iterdir() if child.name.lower().endswith((".dist-info", ".egg-info")))
+        return _SiteEntry(path, tuple((info, _metadata_stamp(info)) for info in infos), (stat.st_mtime_ns,))
+    except OSError:
+        return None
+
+
+def _site_versions(entries: tuple[_SiteEntry, ...]) -> Iterable[tuple[str, str]]:
+    """Read exactly the distributions in the cache key, not a second directory listing."""
+    from importlib.metadata import Distribution, distributions
+
+    for entry in entries:
+        if entry.infos is None:
+            if entry.path.suffix == ".hpkg":
+                yield from _packed_versions(entry.path, entry.stamp[0], entry.stamp[1])
+            else:
+                for dist in distributions(path=[str(entry.path)]):
+                    if (metadata := dist.metadata) is not None:
+                        yield metadata.get("Name", ""), metadata.get("Version", "")
+            continue
+        for info, _ in entry.infos:
+            dist = Distribution.at(info)
+            # importlib can suppress a transient PermissionError. Retry just this file once.
+            for _attempt in range(2):
+                metadata = dist.metadata
+                name = metadata.get("Name", "") if metadata else ""
+                version = metadata.get("Version", "") if metadata else ""
+                if name and version:
+                    break
+            yield name, version
 
 
 def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str]] | None:
@@ -517,10 +562,11 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
     ``.pth`` files add (what the environment's interpreter imports from).
 
     Returns ``None`` if *site_dir* is missing or unreadable so callers fail conservatively.
+
+    Workspace-membership checks call this once per plugin, so the metadata scan is cached per
+    process on a stamp of every search path (see ``_search_path_stamp``); callers get a fresh dict.
     """
     import importlib
-    from packaging.utils import canonicalize_name
-    from packaging.version import InvalidVersion, Version
 
     # v0.23.6 processes cache pm.environments at boot before site_import_paths existed.
     site_import_paths = getattr(importlib.import_module("pm.environments"), "site_import_paths", None)
@@ -528,19 +574,64 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
     try:
         if not site_dir.is_dir():
             return None
-        found: dict[str, set[str]] = {}
         search_paths = site_import_paths(site_dir) if site_import_paths is not None else [str(site_dir)]
-        for raw_name, raw_version in _site_versions(search_paths):
-            if not raw_name or not raw_version:
-                continue
-            try:
-                Version(raw_version)
-            except InvalidVersion:
-                continue
-            found.setdefault(canonicalize_name(raw_name), set()).add(raw_version)
+        entries = []
+        cacheable = True
+        for path in search_paths:
+            entry = _search_path_stamp(path)
+            if entry is None:
+                cacheable = False
+                entry = _search_path_stamp(path)
+            if entry is not None:
+                entries.append(entry)
+        if not cacheable:
+            return _collect_site_distributions(tuple(entries))
+        return dict(_scan_site_distributions(tuple(entries)))
+    except _IncompleteScan as scan:
+        return scan.found
     except (OSError, UnicodeDecodeError, zipfile.BadZipFile):
         return None
-    return {name: frozenset(vers) for name, vers in found.items()}
+
+
+class _IncompleteScan(Exception):
+    """A distribution came back without a name or version. ``importlib.metadata`` hides a ``PermissionError`` that
+    way, and regaining access moves no stamp, so *found* answers this call only."""
+
+    def __init__(self, found: dict[str, frozenset[str]]) -> None:
+        super().__init__()
+        self.found = found
+
+
+def _collect_site_distributions(stamp: tuple[_SiteEntry, ...]) -> dict[str, frozenset[str]]:
+    """The uncached scan behind ``_read_site_packages_distributions``, keyed on its search-path stamp. A read
+    failure or an incomplete scan raises, so only a complete scan is kept."""
+    from packaging.utils import canonicalize_name
+    from packaging.version import InvalidVersion, Version
+
+    found: dict[str, set[str]] = {}
+    complete = True
+    for raw_name, raw_version in _site_versions(stamp):
+        if not raw_name or not raw_version:
+            complete = False
+            continue
+        try:
+            Version(raw_version)
+        except InvalidVersion:
+            continue
+        found.setdefault(canonicalize_name(raw_name), set()).add(raw_version)
+    result = {name: frozenset(vers) for name, vers in found.items()}
+    if not complete:
+        raise _IncompleteScan(result)
+    return result
+
+
+@lru_cache(maxsize=32)
+def _scan_site_distributions(entries: tuple[_SiteEntry, ...]) -> dict[str, frozenset[str]]:
+    found = _collect_site_distributions(entries)
+    # A listed metadata file might itself have been replaced while reading it.
+    if any(_metadata_stamp(info) != stamp for entry in entries for info, stamp in entry.infos or ()):
+        raise _IncompleteScan(found)
+    return found
 
 
 def _intersect_closure_with_site(

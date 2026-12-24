@@ -121,7 +121,8 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     if _bd_lease.get().epoch != admitted.epoch:
         return {"success": False, "code": "human_has_control",
                 "error": "A human took over the bot's screen while this browser command ran; its result was "
-                         "discarded. Tell the user what you need; retry once they hand back."}
+                         "discarded, but the action may have taken effect. Tell the user what you need. Once they hand "
+                         "back control, check the result. Do not repeat a potentially duplicate action while its outcome is unknown."}
     return result
 
 

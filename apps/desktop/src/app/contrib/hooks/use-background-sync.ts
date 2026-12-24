@@ -1,11 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
-import {
-  extendRefreshPageToOverlap,
-  graftRefreshedTailOntoBackfill,
-  olderPageReader
-} from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import {
   isSessionRecentlyInterrupted,
   recentInterruptRemainingMs

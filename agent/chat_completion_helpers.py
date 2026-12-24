@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Optional
 
-from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout, get_stream_read_timeout
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
@@ -47,7 +47,7 @@ from agent.model_metadata import is_local_endpoint
 from agent.usage_pricing import has_chat_usage_counts
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
-from session_rules.turns import flatten_message_text
+from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
@@ -63,7 +63,7 @@ from agent.codex_responses_adapter import classify_responses_route, downgrade_pe
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
-from session_rules.turns import _IMAGE_PART_TYPES
+from session_rules.recovery import alias_duplicate_occurrence_wire_ids
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
@@ -611,11 +611,11 @@ def _check_stale_giveup(agent) -> None:
         )
 
 
-def _stream_env_stale_base() -> tuple[float, bool]:
-    """(HERMES_STREAM_STALE_TIMEOUT or the implicit 180s, explicit) — like
+def _stream_env_stale_base(provider: str = "") -> tuple[float, bool]:
+    """(HERMES_STREAM_STALE_TIMEOUT, else *provider*'s declared default or 180s, explicit) — like
     ``AIAgent._resolved_api_call_stale_timeout_base``; an explicit env value is the
     user's deadline, so it is never capped to the run budget."""
-    return env_float("HERMES_STREAM_STALE_TIMEOUT", 180.0), "HERMES_STREAM_STALE_TIMEOUT" in os.environ
+    return env_float("HERMES_STREAM_STALE_TIMEOUT", get_provider_default_stale_timeout(provider) or 180.0), "HERMES_STREAM_STALE_TIMEOUT" in os.environ
 
 
 def _stream_stale_timeout_is_explicit(agent) -> bool:
@@ -687,7 +687,7 @@ def _cloud_stale_timeout_for(agent, api_kwargs: dict) -> float:
     explicit = get_provider_stale_timeout(agent.provider, agent.model)
     if explicit is not None:
         return explicit
-    base, explicit_env = _stream_env_stale_base()
+    base, explicit_env = _stream_env_stale_base(agent.provider)
     timeout = _cloud_stale_timeout(base, api_kwargs)
     return timeout if explicit_env else cap_to_run_budget(agent, timeout)
 
@@ -720,7 +720,7 @@ def _bedrock_reasoning_stale_floor(model_id: object) -> float | None:
     return next((f for f in map(get_reasoning_stale_timeout_floor, candidates) if f is not None), None)
 
 
-def _bedrock_converse_call(api_kwargs: dict, *, stream: bool, on_stream_denied=None):
+def _bedrock_converse_call(api_kwargs: dict, *, stream: bool, on_stream_denied=None, stale: float | None = None):
     """Pop the Hermes routing keys and call ``converse`` / ``converse_stream`` (boto3 directly) with the
     adapter's shared recovery: a cachePoint rejection (Nova: toolConfig.tools, #97281) or a replayed sealed
     reasoning rejection resends once without the offending blocks inside the same attempt; a streaming IAM
@@ -731,7 +731,7 @@ def _bedrock_converse_call(api_kwargs: dict, *, stream: bool, on_stream_denied=N
         recover_from_cache_point_rejection, recover_from_redacted_reasoning_rejection)
     region = api_kwargs.pop("__bedrock_region__", "us-east-1")
     api_kwargs.pop("__bedrock_converse__", None)
-    client = _get_bedrock_runtime_client(region, api_kwargs.get("modelId"))  # the active model's timeout
+    client = _get_bedrock_runtime_client(region, api_kwargs.get("modelId"), stale)  # the active model's timeout
     method = client.converse_stream if stream else client.converse
     finish = (lambda raw: raw.get("stream", [])) if stream else normalize_converse_response
     try:
@@ -1240,7 +1240,7 @@ def _resolve_nonstream_watchdogs(agent, api_kwargs: dict) -> _NonStreamWatchdogs
         # A local server prefills for minutes before its first event; the chat-completions
         # siblings already grant local endpoints the local stale ceiling, so the Responses
         # transport gets the same grace instead of the 120s hosted cutoff (#92302).
-        local_ceiling = _local_stream_stale_timeout_default()
+        local_ceiling = get_provider_default_stale_timeout(agent.provider, local=True) or _local_stream_stale_timeout_default()
         if local_ceiling > ttfb_timeout:
             logger.info("Local provider detected (%s) — no-event TTFB watchdog raised from %.0fs to %.0fs "
                 "(agent.local_stream_stale_timeout); set HERMES_CODEX_TTFB_TIMEOUT_SECONDS for an explicit cutoff.",
@@ -2068,7 +2068,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     blocks from it, and the chat-completions transport already drops it on the wire for routes
     that do not replay it (``_chat_summary_attempt`` -> ``_build_api_kwargs``)."""
     api_messages = []
-    for msg in messages:
+    for msg in alias_duplicate_occurrence_wire_ids(messages):  # alias colliding IDs before stripping UIDs/tool_name
         api_msg = msg.copy()
         agent._copy_reasoning_content_for_api(msg, api_msg)
         for key in _SUMMARY_FOREIGN_MESSAGE_KEYS:
@@ -2488,7 +2488,7 @@ class _BedrockStream:
         return _on
 
     def _open_stream(self, next_api_kwargs: dict[str, Any]):
-        return api_timed_open(self.agent, _bedrock_converse_call, dict(next_api_kwargs), stream=True, on_stream_denied=self._fall_back_to_converse)
+        return api_timed_open(self.agent, _bedrock_converse_call, dict(next_api_kwargs), stream=True, stale=self.stale_timeout, on_stream_denied=self._fall_back_to_converse)
 
     def _fall_back_to_converse(self, client, final_kwargs: dict, exc: Exception):
         # InvokeModel-only IAM policies cannot stream; fall back inside the same Relay
@@ -2824,16 +2824,16 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _stream_timeouts(self) -> tuple[float, float, float]:
         """``(write, read, connect/pool)`` socket timeouts. Per-provider
-        ``request_timeout_seconds`` wins over HERMES_API_TIMEOUT (1800s) and
+        ``request_timeout_seconds`` (as read: ``get_stream_read_timeout``) wins over HERMES_API_TIMEOUT (1800s) and
         HERMES_STREAM_READ_TIMEOUT (120s); connect/pool cover the handshake, not
         inference: 30s, or capped at 60s when configured."""
-        cfg = get_provider_request_timeout(self.agent.provider, self.agent.model)
+        cfg = get_provider_request_timeout(self.agent.provider, self.agent.model, streaming=True)
         base = cfg if cfg is not None else env_float("HERMES_API_TIMEOUT", 1800.0)
+        stale, local = self._stream_stale_timeout, waits_like_local(self.agent.base_url, self.agent.provider)
         if cfg is not None:
-            return base, cfg, min(base, 60.0)
+            return base, get_stream_read_timeout(self.agent.provider, self.agent.model, cfg, stale=stale, local=local), min(base, 60.0)
         read = env_float("HERMES_STREAM_READ_TIMEOUT", 120.0)
-        stale = self._stream_stale_timeout
-        if read == 120.0 and waits_like_local(self.agent.base_url, self.agent.provider):
+        if read == 120.0 and local:
             read = base  # local providers prefill for minutes
             logger.debug("Local provider detected (%s) — stream read timeout raised to %.0fs", self.agent.base_url, read)
         elif read == 120.0 and stale is not None and stale != float("inf") and stale > read:
@@ -3344,11 +3344,11 @@ class _StreamingCall(StreamingWaitMonitor):
         runaway = None
 
         from agent import relay_llm
-        from agent.anthropic_adapter import normalize_stream_usage, sanitize_anthropic_kwargs
+        from agent.anthropic_adapter import normalize_stream_usage, sanitize_anthropic_kwargs, stream_timeout_kwargs
         accumulator = relay_llm.AnthropicStreamAccumulator()
 
         def _open_anthropic_stream(next_api_kwargs: dict[str, Any]):
-            final_kwargs = dict(next_api_kwargs)
+            final_kwargs = {**stream_timeout_kwargs(self.agent, self._stream_stale_timeout), **next_api_kwargs}
             sanitize_anthropic_kwargs(final_kwargs, log_prefix=getattr(self.agent, "log_prefix", ""))
             manager = _stream_context["manager"] = request_client.messages.stream(**final_kwargs)
             return normalize_stream_usage(api_timed_open(self.agent, manager.__enter__))  # sends on __enter__

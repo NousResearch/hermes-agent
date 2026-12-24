@@ -156,6 +156,21 @@ def test_rollback_restores_only_digest_verified_blobs(ledger_env):
     assert skill_md.read_bytes() == b"current"
 
 
+def test_printed_undo_reverses_restored_and_changed_files(ledger_env):
+    from tools import skill_ledger as ledger
+
+    guide = ledger_env["skills"] / "guide.md"
+    deleted = guide.with_name("removed.md")
+    guide.write_bytes(b"new")
+    before = [{"path": str(p), "sha256": ledger._store_blob(b"old")} for p in (guide, deleted)]
+    entry = ledger.append_entry("patch", "demo", before=before)
+    ok, message = ledger.rollback_entry(entry)
+    assert ok and guide.read_bytes() == deleted.read_bytes() == b"old"
+    undo = message.split("curator rollback ")[-1].split()[0]
+    assert ledger.rollback_entry(undo)[0]
+    assert guide.read_bytes() == b"new" and not deleted.exists()
+
+
 def test_rollback_refuses_paths_outside_hermes_home(ledger_env):
     """A hand-edited ledger entry pointing outside HERMES_HOME must not
     become a write-anywhere primitive."""

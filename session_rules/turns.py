@@ -1096,6 +1096,18 @@ def record_absorbed_message(
         ordered = own + ([dropped_uid] if dropped_uid else []) + theirs
     if absorbed := [uid for uid in dict.fromkeys(ordered) if uid != survivor.get(MESSAGE_UID)]:
         survivor[ABSORBED_MESSAGE_UIDS] = absorbed
+    # The client pairs its own copy of a send with the stored row by submission id only, so the survivor
+    # answers for every send it now holds (the batch shape of ``gateway.session_display.submission_turn_scope``).
+    if sends := submission_fields(*((dropped, survivor) if dropped_leads else (survivor, dropped))):
+        metadata = survivor.get("display_metadata")
+        survivor["display_metadata"] = {**(metadata if isinstance(metadata, dict) else {}), **sends}
+
+
+def submission_fields(*messages: Mapping[str, Any]) -> dict[str, Any]:
+    """The ``display_metadata`` naming every client send *messages* hold, ``{}`` when they hold none."""
+    held = [m["display_metadata"] for m in messages if isinstance(m.get("display_metadata"), dict)]
+    ids = uid_list([i for d in held for i in (d.get("submission_id"), *uid_list(d.get("submission_ids")))])
+    return {"submission_id": ids[0], **({"submission_ids": ids} if len(ids) > 1 else {})} if ids else {}
 
 
 # A consecutive-user merge survivor's constituents in text order, ``[[message_uid or None, length], ...]``
@@ -1209,7 +1221,7 @@ def resolve_tool_call_uid(
     index: MutableMapping[str, Any], tool_call_id: Any, *, tool_name: Optional[str] = None,
 ) -> Optional[str]:
     """Resolve the uid an indexed assistant dict minted for ``tool_call_id`` (any variant), else ``None``."""
-    from session_rules.recovery import LEGACY_TOOL_ALIASES
+    from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES
     from session_rules.tool_call_uids import pick_uid_candidate, resolve_composite_uid
 
     if not index or not isinstance(tool_call_id, str) or not tool_call_id:

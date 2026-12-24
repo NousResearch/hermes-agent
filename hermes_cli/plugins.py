@@ -53,8 +53,7 @@ from hermes_cli.plugins_loader import (
     _plugin_home_scope, _serialized_replacement, in_plugin_load_worker,
 )
 from hermes_cli.plugins_dispatch import (
-    DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS, HERMES_EVENT_NAMESPACE, MAX_SYSTEM_PROMPT_SECTION_CHARS,
-    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
+    HERMES_EVENT_NAMESPACE, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
     SYSTEM_PROMPT_SECTION_POSITIONS, _EVENT_EMIT_DEPTH_CAP, _EVENT_PENDING_CAP,
     _HOOK_CALLBACK_TIMEOUT_SECS, _HOOK_TIMEOUT_SUPPRESSION_SECONDS, _MAX_HOOK_CALLBACK_TIMEOUT_SECS,
     _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE, PluginDispatchMixin, PluginSystemPromptSection,
@@ -327,6 +326,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # metadata), portable MCP servers, auxiliary tasks, approval transports, Slack action handlers
         # (matcher, callback, plugin_name), platform handler factories (lowercase platform -> list).
         self._plugins: dict[str, LoadedPlugin] = {}
+        # What the last sweep found, set before it loads anything (``installed_manifests``).
+        self._installed_manifests: dict[str, PluginManifest] | None = None
         self._hooks: dict[str, list[Callable]] = {}
         self._hook_owners: dict[tuple[str, int], str] = {}
         # Fallback hooks registered by a memory provider before general discovery.
@@ -356,14 +357,17 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._event_lock = threading.RLock()
         self._event_idle = threading.Condition(self._event_lock)
         self._event_generation = 0
+        # Bumped by every unload of all plugins (a forced reload): what was bound before it is over.
+        self._unload_generation = 0
         self._event_pending_by_generation: dict[int, int] = {0: 0}
         self._event_queue: queue.Queue[Any] = queue.Queue(maxsize=_EVENT_PENDING_CAP)
         self._event_worker: Optional[threading.Thread] = None
         self._emit_depth = threading.local()
         # In-flight / recently-timed-out hook callbacks keyed by (hook_name, id(cb), call_identity)
         # so a stuck policy hook cannot spawn a new abandoned thread on every fire.
-        self._hook_running_callbacks: dict[tuple, object] = {}
+        self._hook_running_callbacks: dict[tuple, threading.Event] = {}
         self._hook_abandoned: dict[tuple, set] = {}
+        self._hook_slow_delivery: set[threading.Event] = set()  # workers whose delivery timed out, until they end
         self._hook_timeout_suppressed_until: dict[tuple, float] = {}
         self._hook_timeout_lock = threading.Lock()
         self._hook_timeout_suppression_seconds = _HOOK_TIMEOUT_SUPPRESSION_SECONDS
@@ -626,8 +630,14 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         except Exception as exc:
             logger.debug("secret source re-apply after discovery failed: %s", exc)
 
-    def _discover_and_load_inner(self) -> None:
-        """The actual discovery sweep — see :meth:`discover_and_load`."""
+    def installed_manifests(self) -> dict[str, PluginManifest]:
+        """Every plugin discovery finds for this home by registry key, enabled, loaded or not. The same answer
+        before, during and after a sweep, so an ownership check does not depend on load order."""
+        found = self._installed_manifests
+        return self._winning_manifests() if found is None else found
+
+    def _winning_manifests(self) -> dict[str, PluginManifest]:
+        """Read every manifest, without loading any plugin, and settle key collisions."""
         manifests: list[PluginManifest] = self._collect_directory_manifests()
         # Entry points are separate from the directory scan: the startup MCP probe must not import
         # or register them.
@@ -638,6 +648,13 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         ep_manifests = [m for m in self._scan_entry_points() if manifest_key(m) not in directory_keys]
         logger.debug("  entrypoints: %d manifest(s)", len(ep_manifests))
         manifests.extend(ep_manifests)
+        # Later sources win on key collision (project > user > bundled) except a flat impostor claiming a
+        # bundled key from another directory (resolve_manifest_winners).
+        return resolve_manifest_winners(manifests)
+
+    def _discover_and_load_inner(self) -> None:
+        """The actual discovery sweep — see :meth:`discover_and_load`."""
+        winners = self._installed_manifests = self._winning_manifests()
         disabled = _get_disabled_plugins()
         enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
         stale_relay_keys = legacy_relay_plugin_keys(enabled)
@@ -646,17 +663,14 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                            "remove it and configure a standard user or system Relay plugins.toml, or use %s "
                            "for an explicit user-file override",
                            ", ".join(stale_relay_keys), RELAY_PLUGINS_CONFIG_ENV)
-        # Later sources win on key collision (project > user > bundled) except a flat impostor claiming a
-        # bundled key from another directory (resolve_manifest_winners); gate the winners, then
-        # load survivors in requires_plugins order (see resolve_plugin_load_order).
-        winners = resolve_manifest_winners(manifests)
+        # Gate the winners, then load survivors in requires_plugins order (see resolve_plugin_load_order).
         to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)
             self._validate_plugin_config_schema(manifest)
             self._load_plugin(manifest)
-        if manifests:
+        if winners:
             logger.info("Plugin discovery complete: %d found, %d enabled", len(self._plugins),
                         sum(1 for p in self._plugins.values() if p.enabled))
 
@@ -1213,9 +1227,11 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     return await manager.ainvoke_hook(hook_name, **kwargs)
 
 
-def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:
+def render_system_prompt_sections(
+    session_info: Mapping[str, Any], context_length: Optional[int] = None,
+) -> list[RenderedPluginSystemPromptSection]:
     """Render plugin prompt sections after idempotent plugin discovery."""
-    return _ensure_plugins_discovered().render_system_prompt_sections(session_info)
+    return _ensure_plugins_discovered().render_system_prompt_sections(session_info, context_length)
 
 
 def invoke_middleware(kind: str, **kwargs: Any) -> list[Any]:

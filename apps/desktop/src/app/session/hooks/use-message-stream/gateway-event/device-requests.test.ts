@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { DEVICE_NOT_THIS, requestUserDeviceAgent, userDeviceAgentKey } from '@hermes/shared'
+import { DEVICE_NOT_THIS, requestUserDeviceAgent, userDeviceAgentKey, type UserDevicePolicy } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -40,11 +40,13 @@ function deliver(
   method: string,
   params: Record<string, unknown>,
   owner: null | string = 'default',
-  shown = owner ?? 'default'
+  shown = owner ?? 'default',
+  connectionId?: string
 ) {
   let settle: (value: { error?: [number, string]; result?: Record<string, unknown> }) => void = () => undefined
   const settled = new Promise<{ error?: [number, string]; result?: Record<string, unknown> }>(r => (settle = r))
   const request = {
+    connectionId,
     fail: (code: number, message: string) => settle({ error: [code, message] }),
     id: `srq-${++nextId}`,
     method,
@@ -63,15 +65,15 @@ function deliver(
 }
 
 /** The preload bridge over a real main-process authority (commands echo instead of spawning). */
-function installBridge(agents: Record<string, 'off' | 'on'>) {
+function installBridge(agents: UserDevicePolicy['agents'], defaultMode: UserDevicePolicy['defaultMode'] = 'unset') {
   const run = vi.fn(spec => ({
     cancel: () => undefined,
     done: Promise.resolve({ exit_code: 0, output: `ran: ${spec.command}`, truncated: false })
   }))
 
   const authority = new UserDeviceAuthority({
-    // Agents are spelled on this machine's connection (a request with no connection id).
     agents,
+    defaultMode,
     deviceId: DEVICE_ID,
     execHost: () => ({ env: {}, isWindows: false, spawnCwd: '/' }),
     run,
@@ -90,7 +92,7 @@ function installBridge(agents: Record<string, 'off' | 'on'>) {
     setMode: async (agent, next) => {
       authority.setMode(agent, next)
 
-      return { agents: authority.agents, descriptor: $userDevice.get()!.descriptor }
+      return { ...$userDevice.get()!, agents: authority.agents }
     },
     state: async () => $userDevice.get()!
   }
@@ -98,6 +100,7 @@ function installBridge(agents: Record<string, 'off' | 'on'>) {
   ;(window as unknown as { hermesDesktop: { userDevice: UserDeviceBridge } }).hermesDesktop = { userDevice: bridge }
   $userDevice.set({
     agents: authority.agents,
+    defaultMode,
     descriptor: {
       arch: 'x64',
       cwd: '/',
@@ -145,6 +148,18 @@ describe('device.* server requests', () => {
     expect(result).toMatchObject({ scope: 'session' })
     expect(await exec(result!.grant)).toEqual({ result: { exit_code: 0, output: 'ran: ls', truncated: false } })
     expect(run).toHaveBeenCalledTimes(1)
+  })
+
+  it('Light refuses unlisted remote agents without a first-use card and grants only the opted-in profile', async () => {
+    installBridge({ [userDeviceAgentKey({ connectionId: 'spark', profile: 'coder' })]: 'on' }, 'off')
+    const params = { device_id: DEVICE_ID, summary: 'ls', tool: 'terminal' }
+    const ask = (profile: null | string) => deliver('device.authorize', params, profile, 'coder', 'spark').settled
+
+    expect(await ask('reviews')).toEqual({ result: { denied: true, reason: 'off' } })
+    expect(await ask(null)).toEqual({ result: { denied: true, reason: 'off' } })
+    expect(await ask('coder')).toMatchObject({ result: { scope: 'session' } })
+    expect($deviceConsents.get()).toEqual([])
+    expect(hasBlockingPromptRequest('s1')).toBe(false)
   })
 
   it('a background chat is judged as its own agent, never the one on screen', async () => {

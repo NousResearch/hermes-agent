@@ -2,8 +2,8 @@ name: Skills Index Freshness Check
 
 # Belt-and-suspenders for the twice-daily build_skills_index pipeline.
 # If the live skills-index.json (the hermes-assets mirror clients read first)
-# ever goes more than 26 hours stale OR the file disappears entirely OR a
-# major source has collapsed,
+# ever goes more than 26 hours stale OR the file disappears entirely OR
+# contains a retired source OR a major source has collapsed,
 # this workflow opens a GitHub issue so we hear about it before users do.
 #
 # Triggered every 4 hours so we catch a stuck cron within one tick.

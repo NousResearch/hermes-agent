@@ -18,6 +18,7 @@ export type PreviewGuestInputAction = 'close-preview' | 'exit-fullscreen'
 
 /** The subset of Electron's `Input` the decision needs. */
 export interface PreviewGuestInput {
+  alt?: boolean
   control?: boolean
   isAutoRepeat?: boolean
   key: string
@@ -32,14 +33,20 @@ export interface PreviewGuestInput {
  * - Escape while the host window is fullscreen: exit fullscreen. Gated on
  *   the fullscreen state so a pane in normal mode keeps passing Esc through
  *   to the page (video players and web UIs use it for their own exits).
- * - Ctrl/Cmd+Shift+W: close the preview pane. This mirrors the host's
- *   close-tab chord so muscle memory works no matter who has focus.
+ * - ⌘W (macOS) / Ctrl+W (elsewhere): close the preview tab — the same
+ *   `mod+w` close-tab chord the host window claims in window-accelerator.ts,
+ *   so muscle memory works no matter who has focus (#163609). The modifier
+ *   is platform-exact: on macOS Ctrl+W is Unix word-erase inside text
+ *   fields, and Alt / Cmd+Ctrl variants are left for the page.
+ * - Ctrl/Cmd+Shift+W on any platform: the original #97213 escape-hatch
+ *   alias, kept so the fullscreen exit path never changes under the user.
  *
  * Returns null when the page should see the key unchanged.
  */
 export function previewGuestInputAction(
   input: PreviewGuestInput,
-  hostIsFullscreen: boolean
+  hostIsFullscreen: boolean,
+  isMac: boolean
 ): PreviewGuestInputAction | null {
   if (input.type !== 'keyDown' || input.isAutoRepeat) {
     return null
@@ -49,7 +56,17 @@ export function previewGuestInputAction(
     return hostIsFullscreen ? 'exit-fullscreen' : null
   }
 
-  if ((input.control || input.meta) && input.shift && input.key.toLowerCase() === 'w') {
+  if (input.key.toLowerCase() !== 'w') {
+    return null
+  }
+
+  if ((input.control || input.meta) && input.shift) {
+    return 'close-preview'
+  }
+
+  const mod = isMac ? input.meta && !input.control : input.control && !input.meta
+
+  if (mod && !input.alt) {
     return 'close-preview'
   }
 

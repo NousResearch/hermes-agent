@@ -360,14 +360,13 @@ async def ensure_hosted_service(runner):
 
 
 async def _ensure_hosted_service(runner, authority):
-    # Fast path: _hosted_room_worker_watcher calls this every second for every serving profile.
-    # Entering owner_scope re-reads the profile's .env and terminal scope synchronously on the
-    # event loop, so with a few hundred multiplexed profiles the loop spends most of its time here
-    # and managed workers miss their receipt budget. An installed service needs no work.
+    # Fast path: _hosted_room_worker_watcher calls this every second for every serving profile,
+    # and G-416 requires async_owner_scope rather than synchronous owner_scope (which can trigger
+    # _is_process_home -> Path.resolve() on the event loop). Skip already-installed services
+    # immediately; first install still enters async_owner_scope off-loop.
     existing = getattr(authority, 'hosted_room_service', None)
     if existing is not None and getattr(existing, '_transport_installed', False):
         return
-    # First install (boot, hot-serve) still needs the owner's scope: build it in a worker thread.
     async with async_owner_scope(authority):
         service = getattr(authority, 'hosted_room_service', None)
         if service is None:

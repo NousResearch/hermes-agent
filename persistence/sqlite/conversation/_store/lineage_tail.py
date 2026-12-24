@@ -35,7 +35,7 @@ the cut, whatever its row id, so it is left off the tail instead of raising the 
 messages it carries from the chat's start after everything it archived: reached, they sent every page read in the
 next ~120 messages to the whole-lineage read.
 
-Cost: every check is an index seek once ``uid_projection``'s index and ``rare_rows`` cover the history. Before that the uid
+Cost: every check is an index seek once ``uid_rows`` and ``rare_rows`` cover the history. Before that the uid
 check reads the left-out rows' ``message_uid`` / ``absorbed_message_uids`` columns in SQL (no decode, no hash).
 """
 
@@ -55,7 +55,8 @@ from persistence.sqlite.conversation._store.messages import _dedupe_display_gene
 from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, covered_from, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
-from persistence.sqlite.conversation._store.uid_projection import UID_INDEX, UidGroups, has_uid_index, is_occurrence
+from persistence.sqlite.conversation._store.uid_projection import UidGroups, is_occurrence
+from persistence.sqlite.conversation._store.uid_rows import uid_source
 
 _SEGMENT_MAX_ID_SQL = "SELECT MAX(id) FROM messages WHERE session_id = ?"
 _WINDOW_START_SQL = ("SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ? AND id <= ? "
@@ -71,21 +72,24 @@ def _shared_stamps_sql(prefix: list[str]) -> str:
             f"({_placeholders(prefix)}) AND timestamp BETWEEN ? AND ?{_LEFT_OUT}")
 
 
-def _has_seek_indexes(conn) -> bool:
-    return has_uid_index(conn) and not covered_from(conn)
+def _seek_source(conn) -> Optional[str]:
+    return None if covered_from(conn) else uid_source(conn)
 
 
 def _uid_holders(conn, prefix: list[str], uids: set[str], cut: tuple[str, int]):
     """Left-out rows (any state) that may hold one of *uids*: their ``message_uid``, or any absorbed list (parsed
     in Python, as the dedupe parses it)."""
     named = "message_uid IN (SELECT value FROM json_each(?))"
-    source = f"SELECT message_uid, absorbed_message_uids FROM messages {{}} WHERE session_id IN ({_placeholders(prefix)}) AND "
     wanted = json.dumps(sorted(uids))
-    if not _has_seek_indexes(conn):
-        yield from conn.execute(source.format("") + f"({named} OR absorbed_message_uids IS NOT NULL){_LEFT_OUT}",
+    by_uid = _seek_source(conn)
+    if by_uid is None:
+        yield from conn.execute(f"SELECT message_uid, absorbed_message_uids FROM messages WHERE session_id IN "
+                                f"({_placeholders(prefix)}) AND ({named} OR absorbed_message_uids IS NOT NULL){_LEFT_OUT}",
                                 (*prefix, wanted, *cut))
         return
-    yield from conn.execute(source.format(f"INDEXED BY {UID_INDEX}") + f"message_uid IS NOT NULL AND {named}{_LEFT_OUT}",
+    yield from conn.execute(f"SELECT message_uid, absorbed_message_uids FROM messages WHERE id IN (SELECT f.id FROM "
+                            f"{by_uid.format('f')} WHERE f.session_id IN ({_placeholders(prefix)}) "
+                            f"AND f.message_uid IS NOT NULL AND f.{named}){_LEFT_OUT}",
                             (*prefix, wanted, *cut))
     rare_ids, ids_params = rare_ids_sql(conn, prefix, ABSORBED)
     yield from conn.execute(f"SELECT message_uid, absorbed_message_uids FROM messages WHERE id IN ({rare_ids}) "
@@ -151,9 +155,10 @@ def _settled_ids(holder: StoreHolder, conn, session_ids: list[str], rows: list[A
                  since: int) -> set[int]:
     """The *rows* of a tip cut at *since* that are copies of a message shown before the cut (module docstring), by the
     whole-lineage dedupe's own rules over every row of their uids: an earlier segment's original can hide a tip copy."""
-    copies = fetch_rows(conn, f"SELECT * FROM messages INDEXED BY {UID_INDEX} WHERE session_id IN ({_placeholders(session_ids)}) "
-                        "AND message_uid IS NOT NULL AND message_uid IN (SELECT value FROM json_each(?)) "
-                        "AND (active = 1 OR compacted = 1) ORDER BY id", (*session_ids, json.dumps(sorted(shared_uids))))
+    source = (uid_source(conn) or "messages AS {0}").format("f")
+    copies = fetch_rows(conn, f"SELECT f.* FROM {source} WHERE f.session_id IN ({_placeholders(session_ids)}) "
+                        "AND f.message_uid IS NOT NULL AND f.message_uid IN (SELECT value FROM json_each(?)) "
+                        "AND (f.active = 1 OR f.compacted = 1) ORDER BY f.id", (*session_ids, json.dumps(sorted(shared_uids))))
     hidden = later_copy_ids(holder, copies, display=True)
     groups = UidGroups(copies, hidden).groups
 
@@ -259,7 +264,7 @@ def _suffix_starts(holder: StoreHolder, session_ids: list[str], window: int,
     """The suffixes to try, smallest first, as ``(first segment, first tip row id)``: the tip's newest rows
     (counted back from the cursor, whose page lies before it), then whole segments."""
     newest = 2**63 - 1 if before_cursor is None else int(before_cursor.durable_id)
-    if holder._read_retrying_ioerr(_has_seek_indexes):  # else each cut's uid check would read the whole tip
+    if holder._read_retrying_ioerr(_seek_source):  # else each cut's uid check would read the whole tip
         while (since := _window_start(holder, session_ids[-1], window, newest)) is not None:
             yield len(session_ids) - 1, since
             window *= 4

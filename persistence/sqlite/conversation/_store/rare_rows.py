@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import time
 from functools import partial
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from persistence.sqlite.conversation._store.messages_sql import logger
 
@@ -95,23 +95,25 @@ def backfill_rare_rows(holder: Any, *, budget_s: float = _BACKFILL_STEP_S) -> No
 
 
 def walk_history(holder: Any, table: str, create: Callable[[Any], None], scan_sql: str,
-                 entries: Callable[[list[Any]], list[tuple]], *, budget_s: float = _BACKFILL_STEP_S) -> None:
+                 entries: Callable[[list[Any]], list[tuple]], *, budget_s: float = _BACKFILL_STEP_S,
+                 covered_by: Optional[Callable[[Any], int]] = None) -> None:
     """One step of side table *table*'s walk, newest rows first. The scan reads message bodies and holds no lock;
     each chunk's *entries* are a short write of their own. A busy store is retried on the next tick."""
     if getattr(holder, "read_only", False):
         return
+    covered_by = covered_by or partial(covered_from, table=table)
     try:
-        covered = holder._read_retrying_ioerr(partial(covered_from, table=table))
+        covered = holder._read_retrying_ioerr(covered_by)
         if covered == _MAX_ID:
             holder._execute_write(create)
-            covered = holder._read_retrying_ioerr(partial(covered_from, table=table))
+            covered = holder._read_retrying_ioerr(covered_by)
         deadline = time.monotonic() + budget_s
         while covered and time.monotonic() < deadline:
             low = max(0, covered - _BACKFILL_CHUNK)
             rows = entries(holder._read_all(scan_sql, (low, covered)))
             holder._execute_write(partial(_record, table=table, rows=rows, covered=low))
             covered = low
-    except Exception:  # health: allow BLE001 -- an optional speedup; reads look at the uncovered rows themselves
+    except Exception:  # health: allow BLE001 -- an optional speedup; reads have a complete path without the table
         logger.debug("%s backfill step skipped", table, exc_info=True)
 
 

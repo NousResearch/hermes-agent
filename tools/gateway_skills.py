@@ -87,7 +87,7 @@ GUIDES = (
     ),
     GatewaySkillEntry(
         name="gateway:talaria",
-        description="Use for the agent's own Talaria inbox: mail, drafts, calendar.",
+        description="Use for the agent's own Talaria mail, drafts and calendar.",
         toolkit="talaria",
         gate="talaria",
     ),

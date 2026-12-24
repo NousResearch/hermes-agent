@@ -1550,12 +1550,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
         return entry
 
-    def mark_exhausted_and_rotate(self, **failure: Any) -> Optional[PooledCredential]:
-        """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one; the replacement's
-        token refresh runs outside the pool lock."""
+    def mark_exhausted_and_rotate(
+        self, *, endpoint_url: Optional[str] = None, **failure: Any,
+    ) -> Optional[PooledCredential]:
+        """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one that serves
+        ``endpoint_url`` (any, when None); the replacement's token refresh runs outside the pool lock."""
         with self._lock:
             plan = self._mark_failed_entry(**failure)
-        return None if plan is None else self._rotate_to(*plan)
+        return None if plan is None else self._rotate_to(*plan, endpoint_url=endpoint_url)
 
     def _mark_failed_entry(
         self,
@@ -1571,7 +1573,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         identity_supplied = bool(credential_id or api_key_hint)
         entry = self._identify_failed_entry(credential_id, api_key_hint)
         if entry is None and identity_supplied:
-            return self._rotate_unmatched()
+            return self._rotate_unmatched(model)
         # A real entry was identified — any prior unmatched streak is stale.
         self._unmatched_rotation_streak = 0
         if entry is None:
@@ -1597,11 +1599,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # the depleted key, and rotation never converges (~2.5 min hang).
         # Mark every entry sharing the failed key.
         failed_runtime_key = entry.runtime_api_key
-        siblings: list[PooledCredential] = []
-        if identity_supplied and failed_runtime_key:
-            siblings = [
-                s for s in self._entries if s.id != entry.id and s.runtime_api_key == failed_runtime_key
-            ]
+        siblings = [
+            s for s in self._entries if s.id != entry.id and s.runtime_api_key == failed_runtime_key
+        ] if failed_runtime_key else []
+        if identity_supplied:
             for sibling in siblings:
                 self._mark_exhausted(
                     sibling, status_code, error_context, persist=False, failure_reason=failure_reason, bench=bench,
@@ -1623,7 +1624,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         self._current_id = None
         # Never re-admit the just-marked entries (#97315): a token sync or a stale quota probe can lift their
         # bench mid-selection; returning one retries the same failure, giving up strands a healthy sibling.
-        return frozenset({entry.id, *(s.id for s in siblings)}), None
+        return frozenset({entry.id, *(s.id for s in siblings)}), model
 
     # ---- leases ------------------------------------------------------------
 

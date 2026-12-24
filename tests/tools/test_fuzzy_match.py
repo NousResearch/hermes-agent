@@ -165,6 +165,13 @@ def test_missing_blank_line_cannot_redirect_edit_to_another_section(replace_all)
     assert error and count == 0 and out == original
 
 
+@pytest.mark.parametrize("gap", ["\n\u00a0\n", "\r\n\u2003\r\n"])
+def test_collapsing_unicode_whitespace_cannot_remove_a_blank_line(gap):
+    original = f"Keep this{gap}paragraph."
+    out, count, _, error = fuzzy_find_and_replace(original, "Keep this paragraph.", "Updated.")
+    assert error and count == 0 and out == original
+
+
 class TestIndentDifference:
     def test_different_indentation(self):
         content = "    def foo():\n        pass"

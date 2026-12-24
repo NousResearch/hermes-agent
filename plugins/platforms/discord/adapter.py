@@ -4512,8 +4512,57 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except (ValueError, TypeError):
             return 50
 
+    async def _backfill_turn(self, message, attachments, msg_type, media_urls, media_types, media_text_inlined):
+        """Reuse direct attachment handling without treating history as new commands or speech."""
+        candidates: list = []
+        enabled = self.config.extra.get("history_media") is True
+        context = await self._fetch_channel_context(
+            message.channel, before=message,
+            reply_target=self._reply_target(message.reference) if message.reference else None,
+            media_candidates=candidates if enabled and msg_type not in {MessageType.COMMAND, MessageType.VOICE} else None,
+        )
+        if not context:
+            return None, msg_type
+        seen = {getattr(att, "id", None) for att in attachments}
+        for files in reversed(candidates):  # history arrives newest first
+            for att in files:
+                aid = getattr(att, "id", None)
+                if not aid or aid in seen:
+                    continue
+                seen.add(aid)
+                # As for someone else's replied-to file, never splice old document text into the new request.
+                urls, types, inlined, _ = await self._collect_attachment_media([att], files_only=[att])
+                if not urls:
+                    continue
+                media_urls.extend(urls)
+                media_types.extend(types)
+                media_text_inlined.extend(inlined)
+                context += f"\n[History attachment {aid}, not a new request]"
+                if types[0].startswith("audio/"):
+                    msg_type = MessageType.AUDIO  # historical audio is a file, never live STT
+                elif msg_type == MessageType.TEXT:
+                    msg_type = self._attachment_message_type(att)
+        return context, msg_type
+
+    def _history_media_allowed(self, msg, channel, is_thread, is_bot, authorized):
+        """Same sender gates as direct messages, without claiming or invoking a historical event."""
+        uid = str(msg.author.id)
+        cid = str(channel.id)
+        if is_bot:
+            # The history filter already applied allow_bots. Text visibility alone isn't a grant.
+            return self._is_sender_authorized(uid, "thread" if is_thread else "group", cid,
+                                              is_bot=True, thread_id=cid if is_thread else None) is True
+        ids = {cid}
+        if parent := self._get_parent_channel_id(channel):
+            ids.add(parent)
+        # Never upgrade [unverified] text to trusted media, even if the adapter alone would allow it.
+        return authorized is True and self._is_allowed_user(
+            uid, msg.author, guild=getattr(channel, "guild", None), is_dm=False, channel_ids=ids,
+        )
+
     async def _fetch_channel_context(
         self, channel: Any, before: DiscordMessage, reply_target: Optional[Any] = None,
+        media_candidates: Optional[list] = None,
     ) -> str:
         """Fetch recent channel messages; returns a ``[Recent channel messages]`` block or "".
         Scans back from *before* to the bot's own message or ``history_backfill_limit``; with
@@ -4535,7 +4584,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         is_thread_channel = isinstance(channel, discord.Thread)
         has_unverified = False
         try:
-            def _keep(msg) -> Optional[str]:
+            def _keep(msg, *, recent=False) -> Optional[str]:
                 """Format ``[name] content`` or None to skip; shared filter for both scans.
                 Does NOT enforce the self-message partition — callers decide where to stop."""
                 nonlocal has_unverified
@@ -4551,8 +4600,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 is_bot_author = is_automated_message(msg)
                 if (is_bot_author and msg.author != self._client.user and not include_other_bots):
                     return None
-                if not content and msg.attachments:
-                    content = "(attachment)"
+                files = getattr(msg, "attachments", None) or []
+                if files:
+                    refs = ", ".join(str(a.id) for a in files if getattr(a, "id", None))
+                    note = f"(message {msg.id}, attachments: {refs})" if refs else "(attachment)"
+                    content = f"{content} {note}".strip()
                 if not content:
                     return None
                 # Display names are sender-set: one line without the tag's own delimiters, so "Ann] Smith"
@@ -4567,6 +4619,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     name = f"{name} [bot]"
                 # Tag non-allowlisted senders [unverified] so the LLM treats them as background; bots bypass.
                 trust_tag = ""
+                is_authorized = None
                 if not is_bot_author:
                     author_id = str(getattr(msg.author, "id", ""))
                     is_authorized = self._is_sender_authorized(
@@ -4576,6 +4629,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     if is_authorized is False:
                         trust_tag = "[unverified] "
                         has_unverified = True
+                if (recent and files and media_candidates is not None
+                        and self._history_media_allowed(msg, channel, is_thread_channel, is_bot_author, is_authorized)):
+                    media_candidates.append(files)
                 return f"{trust_tag}[{name}] {content}"
             # ── Primary window: recent channel activity since the last bot turn ──
             collected: list[tuple[str, str]] = []  # (message_id, line)
@@ -4596,7 +4652,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 # Partition point: our own conversational message (needed for cold start).
                 if msg.author == self._client.user:
                     break
-                line = _keep(msg)
+                line = _keep(msg, recent=True)
                 if line is None:
                     continue
                 mid = str(getattr(msg, "id", ""))
@@ -5599,12 +5655,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
             _is_reply = message.reference is not None
             if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
-                _backfill_text = await self._fetch_channel_context(
-                    message.channel, before=message,
-                    reply_target=self._reply_target(message.reference) if _is_reply else None,
+                _channel_context, msg_type = await self._backfill_turn(
+                    message, all_attachments, msg_type, media_urls, media_types, media_text_inlined,
                 )
-                if _backfill_text:
-                    _channel_context = _backfill_text
         # Keep empty user messages out of the session; with channel_context a bare mention = "catch me up".
         if (not event_text or not event_text.strip()) and not _channel_context:
             # Bare mention-only ping with no media/text/backfill: drop rather than spawn an empty turn.
@@ -6455,6 +6508,19 @@ _YAML_WEBSOCKET_LIVENESS_KEYS = (
 )
 
 
+def _seed_history_config(discord_cfg, seeded_extra, _env_default):
+    # history_backfill: recover mention-gated channel messages between bot turns.
+    if "history_backfill" in discord_cfg:
+        seeded_extra["history_backfill"] = discord_cfg["history_backfill"]
+        _env_default("DISCORD_HISTORY_BACKFILL", str(discord_cfg["history_backfill"]).lower())
+    hbl = discord_cfg.get("history_backfill_limit")
+    if hbl is not None:
+        seeded_extra["history_backfill_limit"] = hbl
+        _env_default("DISCORD_HISTORY_BACKFILL_LIMIT", str(hbl))
+    if "history_media" in discord_cfg:
+        seeded_extra["history_media"] = discord_cfg["history_media"]
+
+
 def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     """Translate ``config.yaml`` ``discord:`` keys into env vars (``apply_yaml_config_fn``).
     The adapter reads ``DISCORD_*`` via ``os.getenv()`` at ~50 sites, so this hook owns YAML→env;
@@ -6519,14 +6585,7 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     _gate("ignored_channels", "DISCORD_IGNORED_CHANNELS", from_platform_extra=False)
     _gate("allowed_channels", "DISCORD_ALLOWED_CHANNELS", from_platform_extra=False)
     _gate("no_thread_channels", "DISCORD_NO_THREAD_CHANNELS", from_platform_extra=False)
-    # history_backfill: recover mention-gated channel messages between bot turns.
-    if "history_backfill" in discord_cfg:
-        seeded_extra["history_backfill"] = discord_cfg["history_backfill"]
-        _env_default("DISCORD_HISTORY_BACKFILL", str(discord_cfg["history_backfill"]).lower())
-    hbl = discord_cfg.get("history_backfill_limit")
-    if hbl is not None:
-        seeded_extra["history_backfill_limit"] = hbl
-        _env_default("DISCORD_HISTORY_BACKFILL_LIMIT", str(hbl))
+    _seed_history_config(discord_cfg, seeded_extra, _env_default)
     # allow_mentions: safe defaults live in the adapter; these keys only override when set.
     allow_mentions_cfg = discord_cfg.get("allow_mentions")
     if isinstance(allow_mentions_cfg, dict):

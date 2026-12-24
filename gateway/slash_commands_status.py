@@ -223,7 +223,13 @@ def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
     from agent.context_breakdown import context_display_source
     mark = "~" if context_display_source(ctx) != "provider_usage" else ""
     threshold = _n(ctx, "threshold_tokens")
-    threshold_pct = f"{_n(ctx, 'threshold_percent') * 100:.0f}"
+    # The percentage describes the threshold in force, which is the token count itself: a configured
+    # absolute cap (compression.threshold_tokens) or a token-budget ceiling can hold it below the
+    # ratio-derived value, so printing threshold_percent there names a threshold the compressor
+    # will not act on. Fall back to the ratio only when no window is known.
+    window = _n(ctx, "context_length")
+    threshold_pct = (f"{_pct(threshold, window):.0f}" if threshold > 0 and window > 0
+                     else f"{_n(ctx, 'threshold_percent') * 100:.0f}")
     if threshold > 0:
         if used >= threshold:
             lines.append(t("gateway.context.over_threshold", threshold=_fmt(threshold),

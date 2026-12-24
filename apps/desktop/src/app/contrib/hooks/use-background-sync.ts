@@ -76,6 +76,7 @@ import {
   confirmReconnectSettlesExcept,
   matchesParkedReconnect,
   noteSessionEvent,
+  type ParkedReconnect,
   parkedReconnects,
   SESSION_WATCHDOG_TIMEOUT_MS,
   setLiveTurnBackend,
@@ -1039,19 +1040,21 @@ function reapVanishedRuntimes(
  * that paints the green "your turn" dot never fires. Reaping runtimes that
  * vanish between polls restores both.
  *
- * `parkedOnly` applies the snapshot to the turns a reconnect parked and to
- * nothing else: a backend this window does not poll, or one with no list. */
+ * `askedFor` limits the snapshot to those parked turns: the answer of a backend
+ * this window does not poll, or of one with no list. A turn parked after the
+ * request left is not among them. */
 export function rehydrateLiveSessionStatuses(
   response: LiveSessionStatusResponse,
   nowMs = Date.now(),
   profileKey = 'default',
   stateAtRequest = $sessionStates.get(),
   connectionId: null | string = null,
-  parkedOnly = false
+  askedFor?: ReadonlySet<ParkedReconnect>
 ): void {
   const backend = backendScopeKey(connectionId, profileKey)
   const scope = registryBackendScopeKey(connectionId, profileKey)
   const ownsParked = ownsParkedReconnect(scope)
+  const answersFor = (parked?: ParkedReconnect) => !askedFor || Boolean(parked && askedFor.has(parked))
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(backend)
@@ -1068,7 +1071,7 @@ export function rehydrateLiveSessionStatuses(
       continue
     }
 
-    if (parkedOnly && !parkedReconnects.has(storedSessionId)) {
+    if (!answersFor(parkedReconnects.get(storedSessionId))) {
       continue
     }
 
@@ -1130,7 +1133,7 @@ export function rehydrateLiveSessionStatuses(
     setSessionStalled(storedSessionId, isQuiet)
   }
 
-  if (parkedOnly) {
+  if (askedFor) {
     // The skipped rows are unknown, not gone. Keep them for this backend's next full read to judge.
     liveRuntimeIdsByScope.set(backend, new Map([...(previouslyLive ?? []), ...seen]))
   } else {
@@ -1140,7 +1143,7 @@ export function rehydrateLiveSessionStatuses(
 
   // A turn that started just before the drop may never have been polled.
   // Its own source can confirm it ended, but another gateway's absence cannot.
-  confirmReconnectSettlesExcept(workingStoredIds, ownsParked)
+  confirmReconnectSettlesExcept(workingStoredIds, parked => answersFor(parked) && ownsParked(parked))
 }
 
 /** Ask a backend this window is not polling about the turns a reconnect parked
@@ -1149,10 +1152,11 @@ export function rehydrateLiveSessionStatuses(
 async function settleParkedTurns(owner: SessionOwnerRoute | string, requestGateway: GatewayRequester): Promise<void> {
   const { connectionId, profile } = typeof owner === 'string' ? { connectionId: null, profile: owner } : owner
   const stateAtRequest = $sessionStates.get()
+  const askedFor = new Set(parkedReconnects.values())
   const answer = await readLiveList(requestForSessionProfile(owner, requestGateway, 'session.active_list'))
 
   if (answer) {
-    rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, true)
+    rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor)
   }
 }
 
@@ -1659,7 +1663,8 @@ export function useBackgroundSync({
           // reconcile parked for this gateway: they light now (the pre-#113029
           // behaviour) rather than never.
           if (answer) {
-            rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, answer.refused)
+            const askedFor = answer.refused ? new Set(parkedReconnects.values()) : undefined
+            rehydrateLiveSessionStatuses(answer.list, Date.now(), profile, stateAtRequest, connectionId, askedFor)
           }
         }
       } catch {

@@ -54,6 +54,7 @@ import {
   $sessionStates,
   $sessionTiles,
   clearAllSessionStates,
+  parkedReconnects,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope
 } from '@/store/session-states'
@@ -450,7 +451,8 @@ it('settles only the parked turn from a parked-only read and leaves its neighbou
   const read = (working: string[], parkedOnly: boolean) =>
     act(() => {
       const sessions = working.map(key => ({ id: key, session_key: key, status: 'working' as const }))
-      rehydrateLiveSessionStatuses({ sessions }, Date.now(), 'default', $sessionStates.get(), 'homelab', parkedOnly)
+      const askedFor = parkedOnly ? new Set(parkedReconnects.values()) : undefined
+      rehydrateLiveSessionStatuses({ sessions }, Date.now(), 'default', $sessionStates.get(), 'homelab', askedFor)
     })
   start()
   read([id, neighbour], false)
@@ -537,6 +539,40 @@ it.each([
   check('listed', 'working', true)
   poll('absent', undefined, after)
   check('gone', 'unread', true)
+})
+
+it('ignores a late answer about a turn the next reconnect parked', async () => {
+  const { cache, check, start } = setup()
+  act(() => {
+    recordSessionEventScope({ session_id: id, connectionId: 'local', profile: 'default' })
+    $selectedStoredSessionId.set('hidden')
+  })
+  start()
+  act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
+
+  const answers: ((list: unknown) => void)[] = []
+  testOverrides.resolveSessionOwner = async () => ({ connectionId: 'remote-a', profile: 'default' })
+  testOverrides.requestGatewayForAgent = vi.fn(async (connectionId: unknown, _profile: unknown, method: unknown) => {
+    if (connectionId === 'local' && method === 'session.active_list') {
+      return new Promise(resolve => answers.push(resolve))
+    }
+    throw new Error('Hermes gateway unavailable')
+  })
+  await mountBackgroundSync(cache, { activeConnectionId: 'local' })
+  expect(answers).toHaveLength(1)
+
+  // The first turn ends, a second starts, and another drop parks that one.
+  start()
+  check('next turn', 'working')
+  act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
+  answers[0]({ sessions: [] })
+  await settlePolls()
+  check('answer from before the second drop', 'idle')
+
+  await pollAgain()
+  answers[1]({ sessions: [] })
+  await settlePolls()
+  check('answer about this turn', 'unread')
 })
 
 it('does not reap a runtime rebound to another busy chat before an empty poll', () => {

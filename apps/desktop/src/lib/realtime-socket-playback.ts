@@ -1,4 +1,5 @@
 import { bytesFromBase64, resampleLinear } from './live-pcm'
+import { clearEchoReference, publishEchoReferenceBuffer } from './voice-reference-aec'
 
 const OUTPUT_SAMPLE_RATE = 24_000
 
@@ -100,6 +101,7 @@ export class RealtimePlayback {
     }
 
     source.start(startAt)
+    publishEchoReferenceBuffer(buffer, Math.max(0, startAt - context.currentTime))
   }
 
   private schedule(itemId: string, contentIndex: number, at: number, duration: number, now: number): void {
@@ -131,6 +133,7 @@ export class RealtimePlayback {
 
     this.output.gain.value = 0
     this.silencedAt = this.context.currentTime
+    clearEchoReference()
 
     return true
   }
@@ -169,6 +172,7 @@ export class RealtimePlayback {
   /** Stop everything queued locally (the user started talking, or the call ended). */
   flush(): void {
     const wasPlaying = this.playing.size > 0
+    clearEchoReference()
 
     for (const source of this.playing) {
       source.onended = null

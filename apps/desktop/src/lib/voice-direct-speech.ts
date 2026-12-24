@@ -9,6 +9,7 @@ import {
   TtsProviderError
 } from './voice-client-direct'
 import type { SpeechStreamSession } from './voice-playback'
+import { publishEchoReferenceBuffer } from './voice-reference-aec'
 
 /**
  * Client-direct speech session: reply text → the profile's own TTS provider →
@@ -227,6 +228,7 @@ export function openClientDirectSpeechSession(tts: DirectTtsConfig, host: Direct
     source.connect(host.output(ctx))
     const startAt = Math.max(ctx.currentTime + 0.05, nextStartAt)
     source.start(startAt)
+    publishEchoReferenceBuffer(buffer, Math.max(0, startAt - ctx.currentTime))
     nextStartAt = startAt + buffer.duration
     host.sounding(ctx, nextStartAt)
 

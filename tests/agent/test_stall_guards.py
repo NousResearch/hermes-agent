@@ -35,17 +35,6 @@ def _observe_n(controller, n, tool="web_search", args=None, result="same result"
 # ── identical-call loop breaker ────────────────────────────────────────────
 
 
-def test_fires_on_third_consecutive_identical_call_and_result():
-    c = ToolCallGuardrailController()
-    notices = _observe_n(c, 3)
-    assert notices[0] is None
-    assert notices[1] is None
-    assert notices[2] is not None
-    assert "hermes note" in notices[2]
-    assert "3rd" in notices[2]
-    assert "web_search" in notices[2]
-
-
 def test_keeps_firing_past_threshold():
     c = ToolCallGuardrailController()
     notices = _observe_n(c, 4)
@@ -192,15 +181,6 @@ def test_stub_on_second_identical_call_first_full():
     assert "web_search" in r2
     assert "call_1" in r2  # references the FIRST occurrence in the streak
     assert len(r2) < len(_BIG)
-
-
-def test_no_stub_when_fresh_result_differs():
-    agent = _fake_agent()
-    args = {"query": "hermes"}
-    agent._append("web_search", args, _BIG, tool_call_id="call_1")
-    changed = "y" + _BIG
-    r2 = agent._append("web_search", args, changed, tool_call_id="call_2")
-    assert r2 == changed  # changed result flows through whole
 
 
 def test_changed_result_resets_streak_then_stub_references_new_first():

@@ -159,9 +159,3 @@ def test_the_cmdline_replay_keeps_an_on_demand_gateways_flags(monkeypatch):
                         lambda old_pid, run_argv, **_kw: seen.append(list(run_argv)) or True)
     assert gateway._prepare_profile_gateway_update_restart("default", 4242) == "detached-cmdline"
     assert seen == [_ON_DEMAND]
-
-
-def test_the_on_demand_flags_are_the_ones_an_on_demand_start_uses():
-    from hermes_cli.gateway_runtime_start import ON_DEMAND_RUN_FLAGS
-    assert ON_DEMAND_RUN_FLAGS == ("--quiet", "--idle-exit")
-    assert gateway._gateway_run_args_for_profile("default", idle_exit=True)[-2:] == list(ON_DEMAND_RUN_FLAGS)

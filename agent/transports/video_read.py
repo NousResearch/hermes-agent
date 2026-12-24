@@ -138,6 +138,13 @@ def conversation_videos(messages: Any) -> dict[str, str]:
             path = _real_group_path(content, index)
             if path:
                 found[video_id_for(path)] = path
+                # The request copy can name the same file by its short hard link. Keep both
+                # IDs for replay, and always serve the conversation's original retained path.
+                if "native-inputs" in path:
+                    from gateway.session_ingress_media import native_inputs_root, short_media_path
+                    original = Path(path)
+                    if original.parent.parent == native_inputs_root() and (alias := short_media_path(original)):
+                        found[video_id_for(str(alias))] = path
     return found
 
 

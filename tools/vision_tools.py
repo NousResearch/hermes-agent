@@ -838,10 +838,10 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     if response is None:
         response = await async_call_llm(**call_kwargs)
     analysis = extract_content_or_reasoning(response)
-    if not analysis:
+    if not analysis or not analysis.strip():
         logger.warning(empty_log)
         analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
-    return analysis
+    return analysis if analysis and analysis.strip() else ""
 
 
 async def _run_analysis(
@@ -873,7 +873,8 @@ async def _run_analysis(
         analysis, scale_note = await stage(user_prompt, debug_call_data, temp_paths)
         analysis_length = len(analysis) if analysis else 0
         logger.info("%s analysis completed (%s characters)", kind.capitalize(), analysis_length)
-        analysis = analysis or f"There was a problem with the request and the {kind} could not be analyzed."
+        if not analysis:  # nothing was described: a failure, never filler text under ``success: true``
+            raise RuntimeError("the vision model returned an empty response")
         result = {"success": True, "analysis": f"[{scale_note}] {analysis}" if scale_note else analysis}
         if scale_note:
             result["scale_note"] = scale_note

@@ -1,7 +1,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { deleteSession, type SessionInfo } from '@/hermes'
+import type { HermesConnection } from '@/global'
+import { deleteSession, getSession, type SessionInfo } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearQueuedPrompts, enqueueQueuedPrompt, getQueuedPrompts } from '@/store/composer-queue'
@@ -9,6 +10,8 @@ import { $backgroundStatusBySession } from '@/store/composer-status'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $notifications, clearNotifications, notify } from '@/store/notifications'
+import { readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
+import { readPinIntents, updatePinIntent, withoutPinIntent } from '@/store/pinned-sessions'
 import { $projectTree, getProjectTreeConnectionId, refreshProjectTree } from '@/store/projects'
 import {
   $activeSessionId,
@@ -19,12 +22,14 @@ import {
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
   setActiveSessionId,
+  setConnection,
   setMessages,
   setSelectedStoredSessionId,
   setSessionOwnerHint,
   setSessions,
   setUnlistedSessionOwnerRows
 } from '@/store/session'
+import { $unconfirmedPinWrites, resetSessionPinMirror, settleRemotePinWrite } from '@/store/session-pin-sync'
 import { $removedSessionIds, $sessionMutationsInFlight } from '@/store/session-removal'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, clearAllSessionStates, recordSessionEventScope } from '@/store/session-states'
@@ -40,7 +45,8 @@ import { useSessionActions } from './index'
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  deleteSession: vi.fn()
+  deleteSession: vi.fn(),
+  getSession: vi.fn().mockRejectedValue(new Error('404 session not found'))
 }))
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -533,4 +539,249 @@ it('sweeps every tail scope in the redesign when no twin claims the id', async (
 
   expect(loadTranscriptTail(id, ownerA)).toBeNull()
   expect(loadTranscriptTail(id)).toBeNull()
+})
+
+it.each([
+  [true, false],
+  [true, true],
+  [false, false]
+])('deleting a compressed chat drops sends saved under its earlier ids (redesign: %s, from search: %s)', async (redesign, fromSearch) => {
+  const previous = $shellChoice.get()
+  $shellChoice.set(redesign)
+
+  try {
+    // Saved before the lineage row loaded, so under the id the chat had then.
+    trackPendingSubmission('earlier-tip', { id: 'send', text: 'full prompt', status: 'unknown' })
+    const removed = { ...row(ownerA), _lineage_root_id: 'first-id', _lineage_ids: ['first-id', 'earlier-tip', id] }
+    setSessions([removed])
+    const view = mountDeletion(ownerA)
+    // A search result names only the chat and its root.
+    const passed = fromSearch ? { ...removed, _lineage_ids: undefined } : removed
+
+    await act(() => view.result.current.removeSession(id, passed))
+
+    expect(readPendingSubmissions('earlier-tip')).toEqual({})
+  } finally {
+    $shellChoice.set(previous)
+  }
+})
+
+describe('pin journal cleanup is scoped to the deleted owner and edit', () => {
+  const lineageRoot = 'delete-owner-root'
+  const lineageTip = 'delete-owner-tip'
+  const journalEdit = (profile: string, rev: number) => ({ connectionId: 'local', pinned: true, profile, rev })
+
+  const lineageRow = (owner: SessionOwnerRoute): SessionInfo => ({
+    ...row(owner),
+    id: lineageTip,
+    _lineage_root_id: lineageRoot
+  })
+
+  afterEach(() => {
+    updatePinIntent(lineageRoot, null)
+    updatePinIntent('delete-owner-bare', null)
+    setConnection(null)
+  })
+
+  it('keeps another profile’s pending pin edit for the same lineage root (#173560)', async () => {
+    updatePinIntent(lineageRoot, journalEdit('work', 1))
+    const removed = lineageRow(ownerA)
+    const view = mountDeletion(ownerA)
+
+    await act(() => view.result.current.removeSession(lineageTip, removed))
+
+    expect(deleteSession).toHaveBeenCalledWith(lineageTip, ownerA)
+    expect(readPinIntents()[lineageRoot]).toEqual(journalEdit('work', 1))
+  })
+
+  it('keeps a newer revision written while the delete is in flight (#173560)', async () => {
+    updatePinIntent(lineageRoot, journalEdit('default', 1))
+    const pending = deferred<{ ok: boolean }>()
+    vi.mocked(deleteSession).mockReturnValue(pending.promise)
+    const removed = lineageRow(ownerA)
+    const view = mountDeletion(ownerA)
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(lineageTip, removed)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(lineageTip, ownerA))
+
+    updatePinIntent(lineageRoot, journalEdit('default', 2))
+    await act(async () => {
+      pending.resolve({ ok: true })
+      await deleting
+    })
+
+    expect(readPinIntents()[lineageRoot]).toEqual(journalEdit('default', 2))
+  })
+
+  it('clears an unchanged pre-request revision for the deleted owner', async () => {
+    updatePinIntent(lineageRoot, journalEdit('default', 1))
+    const removed = lineageRow(ownerA)
+    const view = mountDeletion(ownerA)
+
+    await act(() => view.result.current.removeSession(lineageTip, removed))
+
+    expect(readPinIntents()[lineageRoot]).toBeUndefined()
+  })
+})
+
+describe('bare-id and classic deletes respect the pin journal owner and revision', () => {
+  const lineageRoot = 'delete-owner-bare'
+  const lineageTip = 'delete-owner-tip'
+  const journalEdit = (profile: string, rev: number) => ({ connectionId: 'local', pinned: true, profile, rev })
+  const localConnection = { connectionId: 'local', mode: 'local' } as unknown as HermesConnection
+  const lineageRow = (owner: SessionOwnerRoute): SessionInfo => ({
+    ...row(owner),
+    id: lineageTip,
+    _lineage_root_id: 'classic-root'
+  })
+
+  afterEach(() => {
+    updatePinIntent(lineageRoot, null)
+    updatePinIntent('classic-root', null)
+    setConnection(null)
+  })
+
+  it('keeps another profile’s pending edit when the deleted row is unresolved', async () => {
+    setConnection(localConnection)
+    updatePinIntent(lineageRoot, journalEdit('work', 1))
+    const view = mountDeletion(ownerA)
+
+    await act(() => view.result.current.removeSession(lineageRoot))
+
+    expect(deleteSession).toHaveBeenCalledWith(lineageRoot, undefined)
+    expect(readPinIntents()[lineageRoot]).toEqual(journalEdit('work', 1))
+  })
+
+  it('keeps a newer revision written during an unresolved-row delete', async () => {
+    setConnection(localConnection)
+    updatePinIntent(lineageRoot, journalEdit('default', 1))
+    const pending = deferred<{ ok: boolean }>()
+    vi.mocked(deleteSession).mockReturnValue(pending.promise)
+    const view = mountDeletion(ownerA)
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(lineageRoot)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(lineageRoot, undefined))
+
+    updatePinIntent(lineageRoot, journalEdit('default', 2))
+    await act(async () => {
+      pending.resolve({ ok: true })
+      await deleting
+    })
+
+    expect(readPinIntents()[lineageRoot]).toEqual(journalEdit('default', 2))
+  })
+
+  it('does not clear the new gateway’s pin when a delete resolves after a switch', async () => {
+    const switchedRoot = 'switch-root'
+    const switchedTip = 'switch-tip'
+    const gatewayB = {
+      baseUrl: 'https://gw-b.example:8443',
+      connectionId: 'remote-b',
+      mode: 'remote',
+      profile: 'default',
+      token: 't',
+      wsUrl: 'ws://b'
+    } as unknown as HermesConnection
+    setConnection(localConnection)
+    updatePinIntent(switchedRoot, journalEdit('default', 1))
+    const pending = deferred<{ ok: boolean }>()
+    vi.mocked(deleteSession).mockReturnValue(pending.promise)
+    const removed = { ...row(ownerA), id: switchedTip, _lineage_root_id: switchedRoot }
+    const view = mountDeletion(ownerA)
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(switchedTip, removed)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(switchedTip, ownerA))
+
+    setConnection(gatewayB)
+    resetSessionPinMirror()
+    withoutPinIntent(() => $pinnedSessionIds.set([switchedRoot]))
+    settleRemotePinWrite({ ...row(ownerA), connection_id: 'remote-b', id: 'gateway-b-tip', _lineage_root_id: switchedRoot }, true)
+    expect($unconfirmedPinWrites.get().has(switchedRoot)).toBe(true)
+
+    await act(async () => {
+      pending.resolve({ ok: true })
+      await deleting
+    })
+
+    expect($pinnedSessionIds.get()).toEqual([switchedRoot])
+    expect($unconfirmedPinWrites.get().has(switchedRoot)).toBe(true)
+    expect(readPinIntents('')[switchedRoot]).toBeUndefined()
+    updatePinIntent(switchedRoot, null)
+  })
+
+  describe('classic shell', () => {
+    beforeEach(() => $shellChoice.set(false))
+    afterEach(() => $shellChoice.set(null))
+
+    it('keeps another profile’s pending edit for the same lineage root', async () => {
+      updatePinIntent('classic-root', journalEdit('work', 1))
+      const removed = lineageRow(ownerA)
+      setSessions([removed])
+      const view = mountDeletion(ownerA)
+      $pinnedSessionIds.set(['classic-root'])
+
+      await act(() => view.result.current.removeSession(lineageTip, removed))
+
+      expect(readPinIntents()['classic-root']).toEqual(journalEdit('work', 1))
+      expect($pinnedSessionIds.get()).toEqual([])
+    })
+
+    it('keeps a newer revision written while the delete is in flight', async () => {
+      updatePinIntent('classic-root', journalEdit('default', 1))
+      const pending = deferred<{ ok: boolean }>()
+      vi.mocked(deleteSession).mockReturnValue(pending.promise)
+      const removed = lineageRow(ownerA)
+      setSessions([removed])
+      const view = mountDeletion(ownerA)
+      let deleting!: Promise<void>
+      act(() => {
+        deleting = view.result.current.removeSession(lineageTip, removed)
+      })
+      await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(lineageTip, ownerA))
+
+      updatePinIntent('classic-root', journalEdit('default', 2))
+      await act(async () => {
+        pending.resolve({ ok: true })
+        await deleting
+      })
+
+      expect(readPinIntents()['classic-root']).toEqual(journalEdit('default', 2))
+    })
+
+    it('scopes a bare-id delete to its resolved profile rather than the ambient profile', async () => {
+      const resolvedId = 'classic-resolved-work'
+      const workOwnedId = 'classic-resolved-work-owned'
+      setConnection(localConnection)
+      vi.mocked(getSession).mockResolvedValueOnce({
+        ...row({ connectionId: 'local', profile: 'work' }),
+        connection_id: undefined,
+        id: resolvedId
+      })
+      updatePinIntent(resolvedId, journalEdit('default', 1))
+      const view = mountDeletion(ownerA)
+      await act(() => view.result.current.removeSession(resolvedId))
+
+      expect(deleteSession).toHaveBeenCalledWith(resolvedId, 'work')
+      expect(readPinIntents()[resolvedId]).toEqual(journalEdit('default', 1))
+
+      // And when the pending edit does belong to the resolved profile, deleting clears it.
+      vi.mocked(getSession).mockResolvedValueOnce({
+        ...row({ connectionId: 'local', profile: 'work' }),
+        connection_id: undefined,
+        id: workOwnedId
+      })
+      updatePinIntent(workOwnedId, journalEdit('work', 1))
+      await act(() => view.result.current.removeSession(workOwnedId))
+
+      expect(readPinIntents()[workOwnedId]).toBeUndefined()
+      updatePinIntent(resolvedId, null)
+      updatePinIntent(workOwnedId, null)
+    })
+  })
 })

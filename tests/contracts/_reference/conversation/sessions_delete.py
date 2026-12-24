@@ -370,16 +370,6 @@ class SessionDeleteMixin:
             row["profile_name"] = stamp
         return len(unowned) if stamp else 0
 
-    def backfill_acp_session_cwds(self) -> int:
-        scope = self._backend.scope
-        changed = 0
-        for row in self._table(scope).values():
-            recorded = row["model_config"].get("cwd")
-            if row["source"] == "acp" and not row["cwd"] and recorded not in (None, ""):
-                row["cwd"] = recorded
-                changed += 1
-        return changed
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         scope = self._backend.scope
         prefix = str(workspaces_root).rstrip("/\\")

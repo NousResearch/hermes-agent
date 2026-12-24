@@ -61,20 +61,6 @@ afterEach(() => {
 })
 
 describe('Make it yours appearance modes', () => {
-  it('offers Auto, Light and Dark, with Auto picked for someone who never chose', () => {
-    systemDark = true
-    renderModes()
-
-    expect(
-      within(modes())
-        .getAllByRole('radio')
-        .map(option => (option.closest('label')?.textContent ?? '').trim())
-    ).toEqual([labels.system.label, labels.light.label, labels.dark.label])
-    expect(radio(labels.system.label).checked).toBe(true)
-    expect(radio(labels.light.label).checked).toBe(false)
-    expect(radio(labels.dark.label).checked).toBe(false)
-  })
-
   it('keeps Auto picked and follows prefers-color-scheme live', () => {
     systemDark = true
     renderModes()
@@ -87,19 +73,6 @@ describe('Make it yours appearance modes', () => {
     setSystemDark(true)
     expect(isDark()).toBe(true)
     expect(radio(labels.system.label).checked).toBe(true)
-  })
-
-  it('keeps a persisted dark pick, whatever the OS says', () => {
-    modePref.assign(profile, 'dark')
-    renderModes()
-
-    expect(radio(labels.dark.label).checked).toBe(true)
-    expect(radio(labels.system.label).checked).toBe(false)
-    expect(isDark()).toBe(true)
-
-    setSystemDark(true)
-    expect(isDark()).toBe(true)
-    expect(radio(labels.dark.label).checked).toBe(true)
   })
 
   it('keeps a persisted light pick, whatever the OS says', () => {

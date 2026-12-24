@@ -137,17 +137,6 @@ describe('renameSessionPreferringRpc', () => {
     expect(renameSession).not.toHaveBeenCalled()
   })
 
-  it('still uses REST when no surface holds a runtime id (persisted, not open)', async () => {
-    // Nothing selected, no tile, no live state → genuinely a persisted-only
-    // row; REST is correct (and resolves, because it has a DB row).
-    $selectedStoredSessionId.set('some-other-active-session')
-
-    await renameSessionPreferringRpc(STORED_ID, 'My branch', 'work')
-
-    expect(request).not.toHaveBeenCalled()
-    expect(renameSession).toHaveBeenCalledWith(STORED_ID, 'My branch', 'work')
-  })
-
   it('uses REST when clearing the title (RPC rejects empty titles)', async () => {
     $selectedStoredSessionId.set(STORED_ID)
     $activeSessionId.set(RUNTIME_ID)

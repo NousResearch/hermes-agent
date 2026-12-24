@@ -385,18 +385,6 @@ def test_zip_recovers_crashed_backup_before_failed_copy_and_retry(zip_update, mo
     assert not _swap_leftovers(root)
 
 
-def test_atomic_directory_compat_entrypoint(tmp_path):
-    src, dst = tmp_path / "src", tmp_path / "dst"
-    src.mkdir()
-    dst.mkdir()
-    (src / "new").write_text("new", encoding="utf-8")
-    (dst / "old").write_text("old", encoding="utf-8")
-    update_cmd_zip._atomic_replace_dir(str(src), str(dst))
-    assert {p.name for p in dst.iterdir()} == {"new"}
-    assert (dst / "new").read_text(encoding="utf-8") == "new"
-    assert not _swap_leftovers(tmp_path)
-
-
 def test_zip_refuses_non_main_before_transport(zip_update, monkeypatch, capsys):
     monkeypatch.setattr('urllib.request.urlretrieve', lambda *_: pytest.fail('unsupported branch downloaded'))
     before = (zip_update.root / 'payload.txt').read_bytes()

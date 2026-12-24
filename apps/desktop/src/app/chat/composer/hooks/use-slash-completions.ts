@@ -20,9 +20,7 @@ import {
 import { $slashCompletionsEpoch, cachedSlashCompletion, hasCachedSlashCompletion } from '@/lib/slash-completion-cache'
 import { normalize } from '@/lib/text'
 import { onboardingChatStore } from '@/store/onboarding-session'
-import { $activeGatewayProfile } from '@/store/profile'
-import { $sessions, ownerLookupSessionRows } from '@/store/session'
-import { $sessionStates } from '@/store/session-states'
+import { $sessions } from '@/store/session'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { completionOwner, completionOwnerKey, requestCompletion } from './completion-route'
@@ -110,33 +108,13 @@ export interface SlashCompletions {
   loading: boolean
 }
 
-function sessionCwdForCatalog(sessionId: string): string {
-  const state = $sessionStates.get()[sessionId]
-  const fromState = state?.cwd?.trim()
-
-  if (fromState) {
-    return fromState.replace(/[\\/]+$/, '') || fromState
-  }
-
-  const row = ownerLookupSessionRows().find(
-    session => session.id === sessionId || (state?.storedSessionId && session.id === state.storedSessionId)
-  )
-  const fromRow = row?.cwd?.trim()
-
-  return fromRow ? fromRow.replace(/[\\/]+$/, '') || fromRow : ''
-}
-
 /** Live `/` completions backed by the gateway's `complete.slash` RPC. */
 export function useSlashCompletions(options: {
   gateway: HermesGateway | null
   /** Skill completions are per session: project-local skills follow the
-   *  session's repo, so the catalog is cached by (owner, session folder) when
-   *  that session's own cwd is known, and per session otherwise. */
+   *  session's repo, so the catalog and each query are fetched and cached per
+   *  session. */
   sessionId?: string | null
-  /** Reactive signal that the session's folder may have changed; the cache key
-   *  reads the session's own recorded cwd so a stale transition prop cannot mix
-   *  catalogs between folders. */
-  cwd?: string | null
   /** The tile's routed profile: scopes the palette while a draft has no session yet (#124651). */
   profile?: string | null
   /** Desktop theme list — `/skin` is owned client-side, so its arg completions
@@ -144,7 +122,7 @@ export function useSlashCompletions(options: {
   skinThemes?: DesktopThemeCommandOption[]
   activeSkin?: string
 }): SlashCompletions {
-  const { gateway, sessionId, cwd, profile, skinThemes, activeSkin } = options
+  const { gateway, sessionId, profile, skinThemes, activeSkin } = options
   const { locale } = useI18n()
   const enabled = Boolean(gateway)
   const epoch = useStore($slashCompletionsEpoch)
@@ -156,29 +134,13 @@ export function useSlashCompletions(options: {
 
   // Session-scoped lookups go to the session's owner (#141583); the owner is
   // resolved per call and folded into every cache key, so an answer from one
-  // backend is never replayed for another. `commands.catalog` depends only on
-  // owner (connection + profile) and the session's workspace folder (for
-  // project-local skills), so sessions sharing both reuse the same catalog
-  // entry. When the session's own folder is unknown we keep the key per chat.
+  // backend is never replayed for another.
   const keysFor = useCallback(() => {
     const owner = completionOwner(sessionId)
-    const ownerKey = owner
-      ? completionOwnerKey(owner)
-      : `ambient:${profile?.trim() || $activeGatewayProfile.get() || ''}`
-    const folder = sessionId ? sessionCwdForCatalog(sessionId) : ''
     const scopeKey = sessionId ? `${completionOwnerKey(owner)}:${sessionId}` : profile ? `profile:${profile}` : ''
-    const catalogKey = sessionId
-      ? folder
-        ? `catalog:${ownerKey}:cwd:${folder}`
-        : `catalog:${completionOwnerKey(owner)}:${sessionId}`
-      : profile
-        ? `catalog:profile:${profile}`
-        : 'catalog'
 
-    return { catalogKey, owner, scopeKey }
-    // `cwd` triggers re-evaluation when a session changes workspace in place.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, profile, cwd])
+    return { catalogKey: scopeKey ? `catalog:${scopeKey}` : 'catalog', owner, scopeKey }
+  }, [sessionId, profile])
 
   // Warm argument_mode before the first `/` so Space treats /review as text.
   useEffect(() => {
@@ -404,8 +366,7 @@ export function useSlashCompletions(options: {
     [skinThemes, keysFor]
   )
 
-  const { catalogKey } = keysFor()
-  const live = useLiveCompletionAdapter({ enabled, epoch: `${epoch}:${locale}:${catalogKey}`, fetcher, isCached, toItem })
+  const live = useLiveCompletionAdapter({ enabled, epoch: `${epoch}:${locale}`, fetcher, isCached, toItem })
   // Slash commands come after setup: none in the onboarding chat until its run ends.
   const off = useStore(useMemo(() => onboardingChatStore(sessionId ?? null), [sessionId]))
   const setupGuide = useStore($setupGuideOnboarding)

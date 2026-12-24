@@ -188,61 +188,71 @@ describe('useSlashCompletions', () => {
     expect(groupOf('/docx')).toBe('Skills')
   })
 
-  it('reuses commands.catalog across chats sharing owner and folder, and isolates different folders, stale cwd props, and unknown folders', async () => {
+  it('isolates commands.catalog per session when a warm chat moves folders or another chat fails in flight', async () => {
     const { setSessions } = await import('@/store/session')
     const { $sessionStates } = await import('@/store/session-states')
-    const catalogA = { categories: [], pairs: [['/skill-a', 'Repo A skill']] }
-    const catalogB = { categories: [], pairs: [['/skill-b', 'Repo B skill']] }
-    const catalogU1 = { categories: [], pairs: [['/skill-u1', 'Unknown 1']] }
-    const catalogU2 = { categories: [], pairs: [['/skill-u2', 'Unknown 2']] }
+    const movedCatalog = { categories: [], pairs: [['/moved-skill', 'Moved skill']] }
+    const repoACatalog = { categories: [], pairs: [['/repo-a-skill', 'Repo A skill']] }
 
+    // Warm chat A still carries /repo/a in $sessionStates while its sidebar row already moved to /repo/b.
     $sessionStates.set({
-      's-a1': { cwd: '/repo/a' } as never,
-      's-a2': { cwd: '/repo/a/' } as never,
-      's-b': { cwd: '/repo/b' } as never
+      's-a': { cwd: '/repo/a' } as never,
+      's-b': { cwd: '/repo/a' } as never,
+      's-fail': { cwd: '/repo/c' } as never,
+      's-ok': { cwd: '/repo/c' } as never
     })
     setSessions([
-      { id: 's-u1', cwd: null } as never,
-      { id: 's-u2', cwd: '' } as never
+      { id: 's-a', cwd: '/repo/b' } as never,
+      { id: 's-b', cwd: '/repo/a' } as never
     ])
 
-    const request = vi.fn(async (_method: string, params: { session_id?: string }) => {
-      if (params.session_id === 's-a1' || params.session_id === 's-a2') {return catalogA}
-      if (params.session_id === 's-b') {return catalogB}
-      if (params.session_id === 's-u1') {return catalogU1}
+    let rejectFail!: (error: Error) => void
+    const request = vi.fn((_method: string, params: { session_id?: string }) => {
+      if (params.session_id === 's-a') {
+        return Promise.resolve(movedCatalog)
+      }
+      if (params.session_id === 's-b') {
+        return Promise.resolve(repoACatalog)
+      }
+      if (params.session_id === 's-fail') {
+        return new Promise((_resolve, reject) => {
+          rejectFail = reject
+        })
+      }
 
-      return catalogU2
+      return Promise.resolve(repoACatalog)
     })
     const gateway = { request } as unknown as HermesGateway
 
     try {
-      const api: { search?: (q: string) => readonly Unstable_TriggerItem[] } = {}
-      function Probe({ sessionId, cwd }: { sessionId: string; cwd?: string }) {
-        api.search = useSlashCompletions({ cwd, gateway, sessionId }).adapter?.search
+      const mount = (sessionId: string) => {
+        const api: { search?: (q: string) => readonly Unstable_TriggerItem[] } = {}
+        function Probe() {
+          api.search = useSlashCompletions({ gateway, sessionId }).adapter?.search
 
-        return null
+          return null
+        }
+        render(<Probe />)
+
+        return api as { search: (q: string) => readonly Unstable_TriggerItem[] }
       }
 
-      const view = render(<Probe cwd="/repo/a" sessionId="s-a1" />)
-      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-a')
-      expect(request).toHaveBeenCalledTimes(1)
+      const apiA = mount('s-a')
+      expect(commandsOf(await completions(apiA, ''))).toContain('/moved-skill')
 
-      // Second chat in same folder (even with trailing slash): reuses cached catalog (0 extra RPCs).
-      view.rerender(<Probe cwd="/repo/a" sessionId="s-a2" />)
-      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-a')
-      expect(request).toHaveBeenCalledTimes(1)
+      // Chat B in /repo/a must fetch its own catalog instead of reading A's moved catalog.
+      const apiB = mount('s-b')
+      expect(commandsOf(await completions(apiB, ''))).toContain('/repo-a-skill')
+      expect(request.mock.calls.filter(([, p]) => p.session_id === 's-b').length).toBeGreaterThanOrEqual(1)
 
-      // Chat in /repo/b even while transition prop still carries stale /repo/a: fetches /repo/b's catalog.
-      view.rerender(<Probe cwd="/repo/a" sessionId="s-b" />)
-      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-b')
-      expect(request).toHaveBeenCalledTimes(2)
-
-      // Chats with unknown cwd stay isolated per session.
-      view.rerender(<Probe sessionId="s-u1" />)
-      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-u1')
-      view.rerender(<Probe sessionId="s-u2" />)
-      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-u2')
-      expect(request).toHaveBeenCalledTimes(4)
+      // Chat s-ok in /repo/c must not inherit an in-flight rejection from s-fail.
+      mount('s-fail')
+      await act(async () => {
+        await Promise.resolve()
+      })
+      const apiOk = mount('s-ok')
+      rejectFail(new Error('session closed'))
+      expect(commandsOf(await completions(apiOk, ''))).toContain('/repo-a-skill')
     } finally {
       $sessionStates.set({})
       setSessions([])

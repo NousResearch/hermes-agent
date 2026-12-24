@@ -145,7 +145,7 @@ def _parse_tool_call(raw_json: str, ordinal: int) -> ChatCompletionMessageToolCa
     """One ``<tool_call>`` JSON body → tool call, or None when malformed. Missing id → ``acp_call_<ordinal>``."""
     try:
         obj = json.loads(raw_json)
-    except Exception:
+    except (json.JSONDecodeError, TypeError):
         return None
     return _tool_call_from_obj(obj, ordinal)
 

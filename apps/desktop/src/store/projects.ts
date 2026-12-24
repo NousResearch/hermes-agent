@@ -42,6 +42,11 @@ import {
   requestFreshSession
 } from '@/store/profile'
 import { projectForCwd } from '@/store/project-cwd-match'
+import {
+  coalescedProjectsRpc,
+  invalidateProjectsRpcCoalesce,
+  projectsRpcOwnerKey
+} from '@/store/project-rpc-coalesce'
 import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
@@ -392,10 +397,15 @@ export async function refreshProjects(): Promise<void> {
   try {
     context = await activeProjectsContext()
 
-    const payload = await gatewayRequestOn<ProjectsPayload>(
-      context.gateway,
+    const gateway = context.gateway
+    const listParams = projectParams({}, context.profile)
+    const payload = await coalescedProjectsRpc<ProjectsPayload>(
+      projectsRpcOwnerKey(context.connectionId, context.profile),
       'projects.list',
-      projectParams({}, context.profile)
+      listParams,
+      () => gatewayRequestOn<ProjectsPayload>(gateway, 'projects.list', listParams),
+      0,
+      gateway
     )
 
     if (generation !== projectsRefreshGeneration || !stillOnProjectsContext(context)) {
@@ -566,8 +576,17 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
     let res: ProjectTreePayload
     let fetchStartedAt = nextDeltaFenceTick()
 
+    const treeOwnerKey = projectsRpcOwnerKey(context.connectionId, profile)
+
     try {
-      res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
+      res = await coalescedProjectsRpc<ProjectTreePayload>(
+        treeOwnerKey,
+        'projects.tree',
+        requestParams,
+        () => gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams),
+        0,
+        gateway
+      )
     } catch (error) {
       // A remote source switch can leave the first read RPC on a newly-opened
       // socket without a response even though the gateway remains healthy.
@@ -578,6 +597,7 @@ async function refreshProjectTreeOn(context: ActiveProjectsContext): Promise<voi
       }
 
       fetchStartedAt = nextDeltaFenceTick()
+      invalidateProjectsRpcCoalesce(treeOwnerKey)
       res = await gatewayRequestOn<ProjectTreePayload>(gateway, 'projects.tree', requestParams)
     }
 

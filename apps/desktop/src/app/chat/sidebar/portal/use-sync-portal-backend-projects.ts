@@ -186,7 +186,7 @@ export function useSyncPortalBackendProjects(
       pendingQueue = createPortalProjectSyncQueue()
 
       for (const owner of selectPortalOwnersForSyncQueue(agentsRef.current, queue)) {
-        void syncPortalAgentProjects(owner)
+        void syncPortalAgentProjects(owner, { rpcCoalesceMs: 1_500 })
       }
     }
 
@@ -237,6 +237,9 @@ export function useSyncPortalBackendProjects(
       return
     }
 
-    void syncPortalAgentProjects({ connectionId: activeConnection ?? null, profile: activeProfile || 'default' })
+    void syncPortalAgentProjects(
+      { connectionId: activeConnection ?? null, profile: activeProfile || 'default' },
+      { rpcCoalesceMs: 1_500 }
+    )
   }, [activeBackendProjects, activeConnection, activeProfile, gatewayState])
 }

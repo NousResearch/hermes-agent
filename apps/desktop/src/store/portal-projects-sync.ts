@@ -89,6 +89,7 @@ import {
   visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
+import { coalescedProjectsRpc, projectsRpcOwnerKey } from '@/store/project-rpc-coalesce'
 import { PROJECT_SESSIONS_PAGE_SIZE, refreshProjects, refreshProjectTree } from '@/store/projects'
 import { $sessions, sessionMatchesStoredId } from '@/store/session'
 import {
@@ -992,7 +993,10 @@ export function loadMorePortalProjectSessions(owner: AgentSidebarOwner, projectI
 
 /** Pull backend `projects.db` projects AND authoritative `projects.tree` counts/membership for an agent.
  *  Deduplicates concurrent requests per agent and degrades quietly when offline or on older backends. */
-export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void> {
+export function syncPortalAgentProjects(
+  owner: AgentSidebarOwner,
+  options?: { rpcCoalesceMs?: number }
+): Promise<void> {
   if (!isPortalOwnerRegistered(owner)) {
     return Promise.resolve()
   }
@@ -1020,20 +1024,37 @@ export function syncPortalAgentProjects(owner: AgentSidebarOwner): Promise<void>
     const treeMembershipEpoch = captureMembershipWriteEpoch()
     const treeCarryClock = portalCarryClock()
 
+    const rpcOwner = projectsRpcOwnerKey(owner.connectionId, owner.profile)
+    const listParams = { profile: owner.profile }
+    const coalesceMs = options?.rpcCoalesceMs ?? 0
     const [listResult, treeResult] = await Promise.allSettled([
-      requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
-        owner.connectionId,
-        owner.profile,
+      coalescedProjectsRpc<{ projects?: BackendProjectRecord[] }>(
+        rpcOwner,
         'projects.list',
-        { profile: owner.profile },
-        SYNC_TIMEOUT_MS
+        listParams,
+        () =>
+          requestGatewayForAgent<{ projects?: BackendProjectRecord[] }>(
+            owner.connectionId,
+            owner.profile,
+            'projects.list',
+            listParams,
+            SYNC_TIMEOUT_MS
+          ),
+        coalesceMs
       ),
-      requestGatewayForAgent<{ projects?: SidebarProjectTree[] }>(
-        owner.connectionId,
-        owner.profile,
+      coalescedProjectsRpc<{ projects?: SidebarProjectTree[] }>(
+        rpcOwner,
         'projects.tree',
         treeParams,
-        TREE_SYNC_TIMEOUT_MS
+        () =>
+          requestGatewayForAgent<{ projects?: SidebarProjectTree[] }>(
+            owner.connectionId,
+            owner.profile,
+            'projects.tree',
+            treeParams,
+            TREE_SYNC_TIMEOUT_MS
+          ),
+        coalesceMs
       )
     ])
 

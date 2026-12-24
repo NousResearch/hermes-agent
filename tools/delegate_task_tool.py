@@ -100,6 +100,10 @@ def _build_dynamic_schema_overrides() -> dict:
     pinned_provider = str(cfg.get("provider") or "").strip() or None
     if pinned_model or pinned_provider:
         tasks["maxItems"] = _get_max_concurrent_children(pinned_model, pinned_provider, config=cfg)
+        # A partial pin (model only) may not match a provider-qualified key; advertise
+        # the ceiling so the schema never under-advertises the enforced route cap.
+        ceiling = _get_max_concurrent_children_ceiling(config=cfg)
+        tasks["maxItems"] = max(tasks["maxItems"], ceiling)
     else:
         # Children inherit the parent model; the parent is unknown at schema
         # build time, so advertise the ceiling and let spawn enforce the route cap.

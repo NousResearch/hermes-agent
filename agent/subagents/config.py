@@ -110,19 +110,21 @@ def _parse_concurrency_value(value: Any) -> Optional[int]:
 
 def _effective_provider(parent_agent: Any) -> Optional[str]:
     """The provider identity a child inherits: the named custom provider lives in
-    ``requested_provider`` (``agent.provider`` is the bare runtime class ``custom``)."""
-    return (
-        str(getattr(parent_agent, "requested_provider", "") or "").strip()
-        or str(getattr(parent_agent, "provider", "") or "").strip()
-        or None
-    )
+    ``requested_provider`` (``agent.provider`` is the bare runtime class ``custom``).
+    The ``auto`` sentinel is not a provider identity, so it is skipped."""
+    for attr in ("requested_provider", "provider"):
+        value = str(getattr(parent_agent, attr, "") or "").strip()
+        if value and value.lower() != "auto":
+            return value
+    return None
 
 
 def _route_provider(creds: dict, parent_agent: Any) -> Optional[str]:
-    """Route provider identity for cap lookups. The bare ``custom`` class is a sentinel, not a named
-    provider, so fall back to the parent's effective provider (``requested_provider``)."""
+    """Route provider identity for cap lookups. A direct-endpoint route carries ``provider="custom"``
+    and keeps it (keys may be written ``custom:<model>``); only an inherited route with no creds
+    falls back to the parent's effective provider."""
     provider = str((creds or {}).get("provider") or "").strip()
-    if provider and provider.lower() != "custom":
+    if provider:
         return provider
     return _effective_provider(parent_agent)
 

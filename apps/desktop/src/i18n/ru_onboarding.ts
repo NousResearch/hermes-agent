@@ -65,7 +65,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   externalPending: provider =>
     `${provider} входит через собственный CLI. Выполните эту команду в терминале, затем вернитесь и выберите «Я вошёл»:`,
   qwenOAuthDiscontinued:
-    'Вход Qwen через OAuth больше не поддерживается. Выполните эту команду в терминале, выберите провайдера Qwen с API-ключом, затем вернитесь и выберите «Я вошёл»:',
+    'Вход Qwen через OAuth больше не поддерживается. Подписка Qwen Plus/Pro по-прежнему работает через вход в Qwen CLI: выполните эту команду в терминале и выберите Qwen Plus/Pro. Иначе выберите провайдера Qwen с API-ключом, затем вернитесь и выберите «Я вошёл»:',
   signedIn: 'Я вошёл',
   deviceCodeOpened: provider => `Мы открыли ${provider} в вашем браузере. Введите там этот код:`,
   reopenVerification: 'Открыть страницу подтверждения снова',

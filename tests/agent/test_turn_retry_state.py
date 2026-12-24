@@ -9,7 +9,7 @@ from providers.base import ProviderProfile
 
 
 class _RefreshingProfile(ProviderProfile):
-    def refresh_runtime_credentials(self, *, reason: str):
+    def refresh_runtime_credentials(self, *, reason, rejected_token=None):
         return None
 
 

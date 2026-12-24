@@ -40,6 +40,7 @@ from agent.skill_utils import (
 from tools import skill_ledger, skill_provenance, skill_usage
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
+    _background_review_recheck, _drop_background_review_marks_under, _resolved_str,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _read_mark_entry, _refresh_background_review_read_mark, _validate_delete_target, _is_background_review,
     _refusal as _err, _journal_owned_by_batch)
@@ -459,12 +460,16 @@ def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
 
 
 def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label: str,
-                   content: str) -> Optional[dict[str, Any]]:
+                   content: str, read_key: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Read-before-write guard (existing targets only), the description budget for the root SKILL.md
     (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
-    restores the original (or unlinks a new file). Error dict or None."""
+    restores the original (or unlinks a new file). Error dict or None. ``read_key`` is the resolved
+    target an operation that already checked it fixed before its own first check; without one it is
+    taken here."""
     original = original_bytes = None
     mark = _read_mark_entry(target)  # before publishing: a read recorded after the write is not ours
+    # The file the fork read under this name, fixed before this operation's first check of the target.
+    read_key = _resolved_str(target) if read_key is None else read_key
     if target.exists():
         if read_guard := _background_review_read_before_write_guard(name, target, action, label):
             return read_guard
@@ -479,6 +484,10 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     try:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(skill_dir, target, name=name if action == 'create' else None)
+            # A catalog writer (hub install/update/uninstall) holds only this lock, not the skill lock:
+            # re-check the fork's read now that the file can no longer change under the write.
+            if read_guard := _background_review_recheck(name, target, read_key, action, label):
+                return read_guard
             mkdir_under_hermes_home(target.parent)
             claim = _provider_claim(skill_dir)
             atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
@@ -622,6 +631,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         target = skill_dir / "SKILL.md"
     if not target.exists():
         return _err(f"File not found: {target.relative_to(skill_dir)}")
+    read_key = _resolved_str(target)  # the file the fork read under this name, fixed before this first check
     if read_guard := _background_review_read_before_write_guard(name, target, "patch", target_label):
         return read_guard
     content = target.read_text(encoding="utf-8-sig")
@@ -640,7 +650,7 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         return _err(err)
     if not file_path and (err := _validate_frontmatter(new_content)):
         return _err(f"Patch would break SKILL.md structure: {err}")
-    if guard := _guarded_write(name, skill_dir, target, "patch", target_label, new_content):
+    if guard := _guarded_write(name, skill_dir, target, "patch", target_label, new_content, read_key=read_key):
         return guard
     result = {
         "success": True,
@@ -684,6 +694,7 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
             return _err(f"failed to archive '{name}': {e}")
         if not ok:
             return _err(archive_msg)
+        _drop_background_review_marks_under(skill_dir)  # its files are gone; a re-create is a new skill
         return {"success": True,
                 "message": f"Skill '{name}' archived ({archive_msg}).{absorbed_note}",
                 "_archived": True}
@@ -746,12 +757,16 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
         available = [str(f.relative_to(skill_dir)) for subdir in ALLOWED_SUBDIRS
                      if (skill_dir / subdir).exists() for f in (skill_dir / subdir).rglob("*") if f.is_file()]
         return _err(f"File '{file_path}' not found in skill '{name}'.", available_files=available or None)
+    mark = _read_mark_entry(target)
+    read_key = _resolved_str(target)  # the file the fork read under this name, fixed before this first check
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
-    mark = _read_mark_entry(target)
     try:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(skill_dir, target)
+            # Re-checked under the catalog lock: a catalog writer takes no skill lock (see _guarded_write).
+            if read_guard := _background_review_recheck(name, target, read_key, "remove_file", file_path):
+                return read_guard
             target.unlink()
             _refresh_background_review_read_mark(target, mark, None)  # removed: drops the fork's read mark
             _rmdir_if_empty(target.parent, skill_dir)

@@ -377,12 +377,22 @@ def test_a_write_whose_origin_cannot_be_determined_never_moves_a_mark(skills, mo
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
-def test_a_fifo_fed_the_bytes_the_fork_read_is_still_refused(skills):
+def test_a_fifo_fed_the_bytes_the_fork_read_is_still_refused(skills, monkeypatch):
     """A FIFO swapped in for a read file, with a writer that has already queued the very bytes the
     fork read: hashing it would match the mark. It is not the file the fork read, so the guard must
-    refuse it for not being a regular file, not compare what happens to flow through it."""
+    refuse it for not being a regular file, not compare what happens to flow through it. The FIRST
+    check must refuse: a later re-check would only see the drained FIFO."""
+    import tools.skill_manager_tool as smt
+
     target = skills / "bg-skill" / REF
-    box = {}
+    box, checks = {}, []
+    real_guard = smt._background_review_read_before_write_guard
+
+    def recording_guard(*a, **kw):
+        checks.append(real_guard(*a, **kw))
+        return checks[-1]
+
+    monkeypatch.setattr(smt, "_background_review_read_before_write_guard", recording_guard)
     with _fork():
         _view(REF)
         original = target.read_bytes()
@@ -406,6 +416,7 @@ def test_a_fifo_fed_the_bytes_the_fork_read_is_still_refused(skills):
             worker.join(timeout=10)
     assert not hung, "the stale check blocked on the FIFO while holding the skill lock"
     assert box["result"].get("_stale_read") is True, box["result"]
+    assert checks and checks[0] is not None, "the first check let the FIFO's queued bytes pass as the read file"
     assert target.exists(), "the FIFO was removed as if it were the file the fork read"
 
 
@@ -495,3 +506,209 @@ def test_a_removal_does_not_mark_a_file_put_back_before_the_mark_is_dropped(skil
         result = _dispatch({**WRITES["write_file"][0], "name": "bg-skill"})
     assert result["success"] is False and result.get("_read_before_write_required") is True, result
     assert target.read_bytes() == b"Put back by someone else.\n"
+
+
+@pytest.mark.parametrize("change", ["update", "delete"])
+@pytest.mark.parametrize("action", ["patch", "edit", "write_file", "remove_file"])
+def test_a_change_made_while_the_write_waits_for_the_catalog_lock_is_refused(skills, monkeypatch, action, change):
+    """A catalog writer (hub install/update/uninstall) holds only the profile-wide catalog lock, not the
+    skill lock. The fork passes its check, waits for that lock, and the writer changes or deletes the
+    file meanwhile: the fork must refuse as stale once it holds the lock, never overwrite the new
+    bytes nor bring a deleted file back from what it read."""
+    import tools.skill_manager_tool as smt
+    from hermes_cli.skill_catalog import provenance
+    from tools.skill_usage import skill_file_lock
+
+    args, rel = WRITES[action]
+    target = skills / "bg-skill" / rel
+    waiting, workers = threading.Event(), []
+    real_lock = smt.skill_file_lock
+
+    def signal_at_the_catalog_wait(path):
+        if threading.current_thread() in workers and Path(path) == provenance.lock_path():
+            waiting.set()  # every check before the catalog lock is done; the write now waits for it
+        return real_lock(path)
+
+    monkeypatch.setattr(smt, "skill_file_lock", signal_at_the_catalog_wait)
+    box = {}
+    with _fork():
+        _view(rel)
+        ctx = contextvars.copy_context()
+        worker = threading.Thread(target=lambda: box.update(result=ctx.run(_dispatch, {**args, "name": "bg-skill"})),
+                                  daemon=True)
+        workers.append(worker)
+        with skill_file_lock(provenance.lock_path()):
+            worker.start()
+            assert waiting.wait(20), "the write never waited for the catalog lock"
+            if change == "update":
+                theirs = target.read_bytes() + b"\nProvider update.\n"
+                target.write_bytes(theirs)
+            else:
+                target.unlink()
+        worker.join(20)
+    assert not worker.is_alive()
+    result = box["result"]
+    assert result.get("success") is False and result.get("_stale_read") is True, result
+    if change == "update":
+        assert target.read_bytes() == theirs
+    else:
+        assert not target.exists(), "the write brought back a file the catalog writer deleted"
+
+
+@pytest.mark.parametrize("action", ["patch", "patch_ref", "write_file"])
+def test_a_read_file_deleted_before_the_write_checks_it_is_refused_once_never_recreated(skills, monkeypatch, action):
+    """The fork read a file; a catalog writer (hub uninstall/update) deletes it before the write's own
+    check (for a patch: after _patch_skill read it). The write must refuse as stale, not recreate the
+    file from what the fork read; the refusal drops the mark, so a deliberate re-create then works."""
+    import tools.skill_manager_tool as smt
+
+    args, rel = WRITES[action]
+    target = skills / "bg-skill" / rel
+    real_write = smt._guarded_write
+
+    def delete_once_the_patch_has_read(*a, **kw):
+        monkeypatch.setattr(smt, "_guarded_write", real_write)  # once: the re-create below is a plain write
+        target.unlink()  # _patch_skill has read the file; it vanishes before _guarded_write checks
+        return real_write(*a, **kw)
+
+    if args["action"] == "patch":
+        monkeypatch.setattr(smt, "_guarded_write", delete_once_the_patch_has_read)
+    with _fork():
+        _view(rel)
+        if args["action"] != "patch":
+            target.unlink()  # gone before the write starts
+        result = _dispatch({**args, "name": "bg-skill"})
+        assert result.get("success") is False and result.get("_stale_read") is True, result
+        assert not target.exists(), "the write recreated a file deleted after the fork read it"
+        if rel == REF:
+            again = _dispatch({**WRITES["write_file"][0], "name": "bg-skill"})
+            assert again.get("success") is True, again
+
+
+@pytest.mark.parametrize("change", ["unlink", "retarget"])
+@pytest.mark.parametrize("action", ["patch", "write_file", "remove_file"])
+def test_a_link_removed_or_retargeted_while_the_write_waits_is_refused(skills, monkeypatch, action, change):
+    """The fork read a file through a symlink; a catalog writer removes or retargets the link while the
+    fork waits for the catalog lock. The name no longer means the file the fork read: refuse, and never
+    turn the link's name into a regular file holding what the fork read (remove_file: refuse, and leave
+    the link and its new target in place)."""
+    import tools.skill_manager_tool as smt
+    from hermes_cli.skill_catalog import provenance
+    from tools.skill_usage import skill_file_lock
+
+    alias_rel = "references/alias.md"
+    alias = skills / "bg-skill" / alias_rel
+    alias.symlink_to("workflow.md")
+    (skills / "bg-skill" / "references" / "other.md").write_text("Other.\n", encoding="utf-8")
+    args = {"patch": {"action": "patch", "file_path": alias_rel, "old_string": "Do the thing.",
+                      "new_string": "Do it."},
+            "write_file": {"action": "write_file", "file_path": alias_rel, "file_content": "Rewritten.\n"},
+            "remove_file": {"action": "remove_file", "file_path": alias_rel}}[action]
+    waiting, workers = threading.Event(), []
+    real_lock = smt.skill_file_lock
+
+    def signal_at_the_catalog_wait(path):
+        if threading.current_thread() in workers and Path(path) == provenance.lock_path():
+            waiting.set()
+        return real_lock(path)
+
+    monkeypatch.setattr(smt, "skill_file_lock", signal_at_the_catalog_wait)
+    box = {}
+    with _fork():
+        _view(alias_rel)
+        ctx = contextvars.copy_context()
+        worker = threading.Thread(target=lambda: box.update(result=ctx.run(_dispatch, {**args, "name": "bg-skill"})),
+                                  daemon=True)
+        workers.append(worker)
+        with skill_file_lock(provenance.lock_path()):
+            worker.start()
+            assert waiting.wait(20), "the write never waited for the catalog lock"
+            alias.unlink()
+            if change == "retarget":
+                alias.symlink_to("other.md")
+        worker.join(20)
+    assert not worker.is_alive()
+    result = box["result"]
+    assert result.get("success") is False and result.get("_stale_read") is True, result
+    assert alias.is_symlink() if change == "retarget" else not alias.exists(), "the link's name was overwritten"
+    assert (skills / "bg-skill" / REF).read_bytes() == b"Do the thing.\n"
+    assert (skills / "bg-skill" / "references" / "other.md").read_bytes() == b"Other.\n"
+
+
+@pytest.mark.parametrize("change", ["unlink", "retarget"])
+@pytest.mark.parametrize("action", ["patch", "remove_file"])
+def test_a_link_changed_after_the_operations_first_check_is_refused(skills, monkeypatch, action, change):
+    """A catalog writer (hub install/update/uninstall) holds only the catalog lock, so it may relink or
+    remove the name between the operation's own first check of the target and the write's catalog lock
+    (patch: after _patch_skill read the file; remove_file: after its check). The key the in-lock
+    recheck compares must be the file the fork read, fixed before that first check: refuse, never
+    write through or unlink whatever the name points at by then."""
+    import tools.skill_manager_tool as smt
+
+    alias_rel = "references/alias.md"
+    alias = skills / "bg-skill" / alias_rel
+    other = skills / "bg-skill" / "references" / "other.md"
+    alias.symlink_to("workflow.md")
+    other.write_text("Other.\n", encoding="utf-8")
+    args = ({"action": "patch", "file_path": alias_rel, "old_string": "Do the thing.", "new_string": "Do it."}
+            if action == "patch" else {"action": "remove_file", "file_path": alias_rel})
+
+    def catalog_writer():
+        alias.unlink()
+        if change == "retarget":
+            alias.symlink_to("other.md")
+
+    if action == "patch":  # the first check and the read are done; _guarded_write has not resolved the name yet
+        real_write = smt._guarded_write
+
+        def change_once_the_patch_has_read(*a, **kw):
+            monkeypatch.setattr(smt, "_guarded_write", real_write)  # once
+            catalog_writer()
+            return real_write(*a, **kw)
+
+        monkeypatch.setattr(smt, "_guarded_write", change_once_the_patch_has_read)
+    else:  # _remove_file checked the target; it captures its mark and read key after that
+        real_guard = smt._background_review_read_before_write_guard
+
+        def change_once_the_remove_has_checked(*a, **kw):
+            monkeypatch.setattr(smt, "_background_review_read_before_write_guard", real_guard)  # once
+            guard = real_guard(*a, **kw)
+            if guard is None:
+                catalog_writer()
+            return guard
+
+        monkeypatch.setattr(smt, "_background_review_read_before_write_guard", change_once_the_remove_has_checked)
+
+    with _fork():
+        _view(alias_rel)
+        _view("references/other.md")  # the fork read this one too: a retarget alone would not be refused
+        result = _dispatch({**args, "name": "bg-skill"})
+    assert result.get("success") is False and result.get("_stale_read") is True, result
+    assert (skills / "bg-skill" / REF).read_bytes() == b"Do the thing.\n"
+    if change == "retarget":
+        assert alias.is_symlink() and other.read_bytes() == b"Other.\n", "the retargeted name was written or unlinked"
+    else:
+        assert not alias.exists() and not alias.is_symlink(), "the removed link's name was recreated"
+
+
+def test_a_skill_the_fork_archived_can_be_created_again_at_once(skills, monkeypatch):
+    """The fork read a skill, archived it, then creates a new skill of the same name: its read marks
+    for the archived files are dropped with the archive, so the create is an ordinary new skill."""
+    import shutil
+
+    from tools import skill_usage
+
+    def archive(name):  # the archive's effect on disk: the skill's folder leaves the skills tree
+        shutil.move(str(skills / name), str(skills.parent / f"archived-{name}"))
+        return True, "archived"
+
+    monkeypatch.setattr(skill_usage, "archive_skill", archive)
+    skill_usage.mark_agent_created("bg-skill")  # curator-managed: the fork may archive it
+    assert _dispatch({"action": "create", "name": "umbrella", "content": VALID_SKILL_CONTENT.replace(
+        "name: test-skill", "name: umbrella")})["success"]
+    with _fork():
+        _view("SKILL.md")
+        archived = _dispatch({"action": "delete", "name": "bg-skill", "absorbed_into": "umbrella"})
+        assert archived.get("success") is True, archived
+        created = _dispatch({"action": "create", "name": "bg-skill", "content": VALID_SKILL_CONTENT})
+    assert created.get("success") is True, created

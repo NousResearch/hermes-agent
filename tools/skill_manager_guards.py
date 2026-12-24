@@ -86,6 +86,12 @@ class _BackgroundReviewReadMarks:
         with self._lock:
             return self._marks.get(path)
 
+    def under(self, folder: str) -> list[tuple[str, tuple[str, int]]]:
+        """Every (path, entry) inside ``folder`` (a resolved path string)."""
+        prefix = folder.rstrip(os.sep) + os.sep
+        with self._lock:
+            return [(path, entry) for path, entry in self._marks.items() if path.startswith(prefix)]
+
     def compare_and_set(self, path: str, expected: Optional[tuple[str, int]],
                         digest: Optional[str]) -> tuple[bool, Optional[tuple[str, int]]]:
         """If the mark is still exactly ``expected`` (same update), record ``digest`` as a new update,
@@ -361,6 +367,38 @@ def _background_review_delete_guard(name: str, skill_dir: Path) -> Optional[dict
     return None
 
 
+def _background_review_recheck(name: str, target: Path, read_key: str, action: str,
+                               file_label: str) -> Optional[dict[str, Any]]:
+    """The read check again, inside the catalog lock, right before the write or unlink. ``read_key`` is
+    ``_resolved_str(target)`` taken before the operation's first check of that target: a catalog writer
+    (hub install/update/uninstall) holds only the catalog lock and may have changed, deleted or relinked
+    the file since. If the fork read the file ``read_key`` names, ``target`` must still name that file
+    (a removed or retargeted link is refused) and hold the bytes the fork read (a deleted file is
+    refused, never recreated). Otherwise the ordinary rule applies: an existing file needs a read, a new
+    one is a create."""
+    if not _is_background_review():
+        return None
+    marks = _background_review_read_paths.get()
+    if marks is not None and marks.get(read_key) is not None:
+        if _resolved_str(target) != read_key:
+            return _refusal(
+                f"Refusing background curator {action} for skill '{name}': {file_label} now names a different "
+                f"file than the one you loaded (a link was removed or retargeted). Call skill_view again and "
+                f"redo the change against what it returns.",
+                _stale_read=True)
+        return _background_review_read_before_write_guard(name, target, action, file_label)
+    return _background_review_read_before_write_guard(name, target, action, file_label) if target.exists() else None
+
+
+def _drop_background_review_marks_under(folder: Path) -> None:
+    """The fork deleted (archived) ``folder``: its read marks there describe files that are gone, so drop
+    them. A later create of the same name is then an ordinary new skill, not a write over a deleted read."""
+    if not _is_confirmed_background_review() or (marks := _background_review_read_paths.get()) is None:
+        return
+    for path, entry in marks.under(_resolved_str(folder)):
+        _refresh_background_review_read_mark(Path(path), entry, None)
+
+
 def _background_review_read_before_write_guard(
     name: str, target: Path, action: str, file_label: str) -> Optional[dict[str, Any]]:
     """Require review forks to load the exact target before mutating it, and refuse when the
@@ -378,6 +416,15 @@ def _background_review_read_before_write_guard(
             _read_before_write_required=True)
     try:
         current = _file_sha256(target)
+    except FileNotFoundError:
+        # Deleted since the fork read it (a hub uninstall or update): refuse once and drop the mark, so the
+        # fork learns the file is gone and a deliberate re-create is then an ordinary new file.
+        _refresh_background_review_read_mark(target, _read_mark_entry(target), None)
+        return _refusal(
+            f"Refusing background curator {action} for skill '{name}': {file_label} was deleted since you "
+            f"loaded it. Writing now would bring back content another writer removed. Call skill_view to "
+            f"see the skill's current files; re-create the file only if it is still needed.",
+            _stale_read=True)
     except OSError:
         logger.warning("could not hash %s to check it is unchanged; refusing the write", target, exc_info=True)
         current = None

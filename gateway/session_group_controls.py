@@ -505,24 +505,27 @@ def _sibling_sessions(authority, reader):
 def _profiles(authority, actor, home, params, siblings=()):
     """The Bots roster: this profile's row, then every profile it can name. ``siblings`` is
     ``_roster_siblings``' snapshot; a sibling with a reader carries the same session fields."""
-    from hermes_cli.profiles import _profile_info
-    import hermes_yaml as yaml
+    from copy import deepcopy
+    from hermes_cli.profiles import _cached_skill_count, _read_config_model
     include_sessions = params.get('include_sessions', True)
     if type(include_sessions) is not bool:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_authorities import served_profile_name
     name = served_profile_name(home)
-    profile = _profile_info(name, home, is_default=name == 'default')
-    row = {'name': name, 'path': str(home), 'is_default': profile.is_default,
-           'model': profile.model, 'provider': profile.provider,
-           'description': profile.description or '', 'display_name': profile.display_name or '',
-           'skill_count': profile.skill_count or 0}
-    path = home / 'profile.yaml'
-    meta = yaml.safe_load(path.read_text(encoding='utf-8-sig')) if path.is_file() else {}
+    # This poll uses only the model, metadata and skill count. The detailed
+    # CLI inventory also probes service liveness and distributions. Use the
+    # same background skill refresh as the HTTP and legacy socket rosters.
+    model, provider = _read_config_model(home)
+    meta = _discovered_profile_meta(name, home / 'profile.yaml')
     meta = meta if isinstance(meta, dict) else {}
+    row = {'name': name, 'path': str(home), 'is_default': name == 'default',
+           'model': model, 'provider': provider,
+           'description': str(meta.get('description') or '').strip(),
+           'display_name': str(meta.get('display_name') or '').strip(),
+           'skill_count': _cached_skill_count(home)}
     row['ui_meta_revisions'] = _ui_meta_revisions(meta)
     if isinstance(meta.get('ui_meta'), dict):
-        row['ui_meta'] = meta['ui_meta']
+        row['ui_meta'] = deepcopy(meta['ui_meta'])
     row['has_avatar'] = _has_avatar(home)
     if include_sessions:
         row.update(_bot_sessions(authority, actor))
@@ -548,7 +551,7 @@ def _profiles(authority, actor, home, params, siblings=()):
             entry['display_name'] = str(meta.get('display_name') or '')
             entry['ui_meta_revisions'] = _ui_meta_revisions(meta)
             if isinstance(meta.get('ui_meta'), dict):
-                entry['ui_meta'] = meta['ui_meta']
+                entry['ui_meta'] = deepcopy(meta['ui_meta'])
         profiles.append(entry)
 
     # Sibling profiles this process multiplexes: the roster lists them with the same
@@ -656,7 +659,7 @@ def _ui_meta_revisions(meta):
 
 
 def _discovered_profile_meta(name, meta_path):
-    """A sibling's parsed ``profile.yaml``, or ``{}``. One unreadable file (a legacy code page,
+    """A profile's parsed ``profile.yaml``, or ``{}``. One unreadable file (a legacy code page,
     bad YAML, a permission error) degrades that row to basic metadata; it never fails the roster."""
     import hermes_yaml as yaml
     try:

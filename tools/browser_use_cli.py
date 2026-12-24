@@ -157,6 +157,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
     """Export the CDP endpoint from ``get_session_info(cache_key)``; error string on failure / no CDP."""
     try:
         cdp = str((get_session_info(cache_key) or {}).get("cdp_url") or "")
+    except browser_connect.RealProfileSettingsUnreadable:
+        raise  # not a browser that failed to start: _route_exec stops the call
     except Exception as e:
         return fail_msg(e)
     if not cdp:
@@ -597,11 +599,8 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
     sidecar; unlike ``local`` (the consent-gated real-profile browser) it never touches the user's profile."""
     # ``real_profile=False``: this route already fell back, so it stays on its fresh browser instead
     # of swapping browsers mid-task once the profile frees up.
-    try:
-        rp_err = (_resolve_real_profile_cdp(env, force_local=local, cache_key=_backend_cache_key(task_id, session))
-                  if real_profile else None)
-    except browser_connect.RealProfileSettingsUnreadable as exc:  # changed while this call was being routed
-        return f"The user's browser profile can't be used: {exc} Nothing was run."
+    rp_err = (_resolve_real_profile_cdp(env, force_local=local, cache_key=_backend_cache_key(task_id, session))
+              if real_profile else None)
     # local=True is only served by the real-profile route; consent off must not pretend.
     if local and not _has_cdp_env(env) and not _real_profile_consented():
         return ("local=true was requested but browser.use_real_profile is off. Enable it in config.yaml "
@@ -975,8 +974,11 @@ def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, lo
         _real_profile_fallback_choice.pop(route_key, None)
         _real_profile_fallback.pop(route_key, None)
         _real_profile_note_delivered.discard(route_key)
-    route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
-                               real_profile=route_key not in _real_profile_fallback)
+    try:
+        route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
+                                   real_profile=route_key not in _real_profile_fallback)
+    except browser_connect.RealProfileSettingsUnreadable as exc:  # changed while this call was being routed
+        route_err = f"The user's browser profile can't be used: {exc} Nothing was run."
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
     if note:
         _real_profile_fallback.setdefault(route_key, note)

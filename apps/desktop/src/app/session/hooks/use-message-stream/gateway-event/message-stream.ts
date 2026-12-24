@@ -3,10 +3,18 @@ import { type BillingBlock, mergeUsage } from '@hermes/shared'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
-import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  type GatewayEventPayload,
+  markQueuedPromptStarted,
+  textPart,
+  toChatMessages,
+  userTurnAttachmentRefs
+} from '@/lib/chat-messages'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
+import { executionAdmission } from '@/lib/execution-authority'
 import { triggerHaptic } from '@/lib/haptics'
 import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
 import { clearSettledClarifyRequest } from '@/store/clarify'
@@ -146,6 +154,162 @@ function chatOf(ctx: GatewayEventContext, runtimeId: string): string {
   return ctx.deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId || runtimeId
 }
 
+/** Background turns have no optimistic prompt. Render their history card before the first tool. */
+function startMessages(
+  messages: ChatMessage[],
+  { payload, occurredAt }: GatewayEventContext,
+  beforeContinue: (messages: ChatMessage[]) => ChatMessage[] = messages => messages
+) {
+  if (payload?.display_kind === 'process_complete' || payload?.display_kind === 'async_delegation_complete') {
+    const notice = toChatMessages([
+      {
+        role: 'user',
+        message_uid: payload.turn_id,
+        timestamp: occurredAt,
+        content: payload.text ?? '',
+        display_kind: payload.display_kind,
+        display_metadata: payload.display_text ? { display_text: payload.display_text } : undefined
+      }
+    ])
+    const card = notice[0]
+
+    // A card's id is its turn's identity (`history-synthetic-system-uid-<turn_id>`),
+    // so a replay of the same turn must not append a second card. A card hydrated
+    // from stored history carries `row-<id>` as its renderer id instead, so match
+    // the durable `message_uid` (`turn_id`) too. Matching on words would also drop
+    // a different turn's card when two delegations share a goal and summary,
+    // hiding its content.
+    if (
+      card &&
+      messages.some(
+        message => message.id === card.id || (Boolean(card.messageUid) && message.messageUid === card.messageUid)
+      )
+    ) {
+      return messages
+    }
+
+    return messages.concat(notice)
+  }
+  return continueStoppedReply(beforeContinue(markQueuedPromptStarted(messages)), payload)
+}
+
+function matchesTailUserBubble(message: ChatMessage, submissionId: string, awaitingLocalStart: boolean): boolean {
+  const isProjection = message.id.startsWith('user-queued-') || message.id.startsWith('user-inflight-')
+
+  if (awaitingLocalStart) {
+    if (submissionId && message.rowId === undefined && !isProjection && message.submissionId && message.submissionId !== submissionId) {
+      return false
+    }
+
+    return true
+  }
+
+  return message.rowId === undefined && (!submissionId || isProjection)
+}
+
+function hasExistingTurnPrompt(
+  messages: readonly ChatMessage[],
+  submissionId: string,
+  awaitingLocalStart: boolean
+): boolean {
+  if (submissionId) {
+    const expectedId = `user-${submissionId}`
+
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const message = messages[i]
+
+      if (
+        message.role === 'user' &&
+        (message.id === expectedId ||
+          message.submissionId === submissionId ||
+          Boolean(message.submissionIds?.includes(submissionId)))
+      ) {
+        return true
+      }
+    }
+  }
+
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]
+
+    if (message.hidden) {
+      continue
+    }
+
+    if (message.role === 'user') {
+      return matchesTailUserBubble(message, submissionId, awaitingLocalStart)
+    }
+
+    if (awaitingLocalStart && message.role === 'system') {
+      continue
+    }
+
+    return false
+  }
+
+  return false
+}
+
+function dedupeAttachmentRefs(extracted: readonly string[] | undefined, wireRefs: readonly string[]): string[] {
+  const merged: string[] = []
+  const seen = new Set<string>()
+
+  for (const ref of [...(extracted ?? []), ...wireRefs]) {
+    if (!seen.has(ref)) {
+      seen.add(ref)
+      merged.push(ref)
+    }
+  }
+
+  return merged
+}
+
+/** Append a visible user bubble when a peer client (e.g. Mobile) starts a turn on a session
+ *  already open here. No-op when this window already holds the optimistic/queued prompt bubble. */
+function appendPeerUserPrompt(
+  messages: ChatMessage[],
+  payload: GatewayEventPayload | undefined,
+  alreadyHasPrompt: boolean,
+  admissionId: null | string,
+  turnId: string,
+  occurredAt: number
+): ChatMessage[] {
+  if (!payload || payload.display_kind || payload.user_prompt_deferred || alreadyHasPrompt) {
+    return messages
+  }
+
+  const rawText = typeof payload.user_text === 'string' ? payload.user_text : ''
+  const wireRefs = Array.isArray(payload.user_attachment_refs)
+    ? payload.user_attachment_refs.filter((ref): ref is string => typeof ref === 'string' && ref.trim().length > 0)
+    : []
+
+  if (!rawText.trim() && wireRefs.length === 0) {
+    return messages
+  }
+
+  const submissionId = typeof payload.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+  const extracted = rawText ? userTurnAttachmentRefs(rawText) : { refs: undefined, text: '' }
+  const attachmentRefs = dedupeAttachmentRefs(extracted.refs, wireRefs)
+  // A real queue drain can have a queued-* submission id. Never give its bubble
+  // the user-queued-* namespace reserved for a projected next-turn placeholder.
+  const id =
+    submissionId && !submissionId.startsWith('queued-')
+      ? `user-${submissionId}`
+      : `user-peer-${turnId || admissionId || occurredAt}`
+
+  return [
+    ...messages,
+    {
+      id,
+      role: 'user',
+      parts: [textPart(extracted.text)],
+      timestamp: occurredAt,
+      ...(submissionId ? { submissionId } : {}),
+      ...(attachmentRefs.length ? { attachmentRefs } : {})
+    }
+  ]
+}
+
 /** message.start: arm the session for a new turn, unless it re-sends the current one. */
 function handleMessageStart(ctx: GatewayEventContext): boolean {
   const { deps, payload, sessionId, isActiveEvent } = ctx
@@ -215,16 +379,32 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     }
 
     // A projected queued prompt drawn before this start is this turn's
-    // prompt from here on, even while its row is still on screen. A stopped
-    // reply with nothing visible after it is the reply this turn goes on with.
-    const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    // prompt from here on, even while its row is still on screen. A peer
+    // client's human prompt arrives here before continueStoppedReply so it
+    // keeps any preceding stopped mark intact.
+    const admissionId = executionAdmission(ctx.event)
+    const startedMessages = markQueuedPromptStarted(state.messages)
+    const submissionId = typeof payload?.user_submission_id === 'string' ? payload.user_submission_id.trim() : ''
+    const alreadyHasPrompt =
+      (state.adoptedRunningTurn && state.turnLive) ||
+      hasExistingTurnPrompt(startedMessages, submissionId, state.awaitingResponse && !state.turnLive)
+    const messages = startMessages(state.messages, ctx, messages =>
+      appendPeerUserPrompt(messages, payload, alreadyHasPrompt, admissionId, turnId, ctx.occurredAt)
+    )
+    const serverStartAdmissionId = state.turnStartedAt === null && !ctx.event.replayed ? admissionId : null
 
     return {
       ...state,
       messages,
-      // Rows on screen now are earlier turns (or this turn's prompt): an
-      // interim seal on one of them no longer means its call is running.
+      adoptedRunningTurn: state.adoptedRunningTurn || (payload?.user_prompt_deferred === true && !alreadyHasPrompt),
+      // A compiled queue batch defers its joined prompt to stored history. This
+      // window may still hold an optimistic bubble for the batch's FIRST send,
+      // which does not cover the later sends, so settle must hydrate even though
+      // a prompt is on screen (`hasMissingReceiptUserRow` alone would skip it).
+      deferredBatchPrompt: payload?.user_prompt_deferred === true && payload?.user_prompt_batch === true,
       turnAnchorId: messages.at(-1)?.id ?? null,
+      turnAnchorAdmissionId: admissionId,
+      failedTurnMessageId: null,
       busy: true,
       awaitingResponse: true,
       sawAssistantPayload: false,
@@ -237,6 +417,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       // frame (#119569) can no longer claim its heartbeat-settled bubble.
       heartbeatSettledStreamId: null,
       streamTurnId: turnId || null,
+      serverTurnStart: serverStartAdmissionId ? { admissionId: serverStartAdmissionId, at: ctx.occurredAt } : null,
       // Keep the submit-time seed (submit.ts seedOptimistic) — resetting
       // here would hide the submit→accept round trip from the timer.
       // Backend-originated turns (queue drain elsewhere, goal follow-up)

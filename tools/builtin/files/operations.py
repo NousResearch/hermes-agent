@@ -21,15 +21,19 @@ from abc import ABC, abstractmethod
 from typing import Optional, Dict
 from pathlib import Path
 
+from pm import paths as pm_paths, user_facing
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
 from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
+from tools import results as _results
+from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
-    _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings, _strip_bom,
-    _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
+    _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
+    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
+    page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -242,10 +246,13 @@ class Shell:
     def cwd(self) -> str:
         """Live backend working directory (never cached across commands).
 
-        Every ``run`` prefers the LIVE ``env.cwd`` so a ``cd`` run via the terminal tool is
+        Outside named SSH machines, ``run`` prefers the LIVE ``env.cwd`` so a terminal ``cd`` is
         picked up immediately; ``init_cwd`` is only a fallback for envs that don't track cwd
         (using it for every call once made patches "succeed" with a plausible diff while
         landing in the wrong directory)."""
+        # A shared SSH environment's live cwd may belong to a sibling command.
+        if (shell := current_machine_shell.get()) and getattr(self.env, "env_type", None) == "ssh":
+            return shell.cwd
         return getattr(self.env, "cwd", None) or self.init_cwd
 
     @property
@@ -363,8 +370,11 @@ class Shell:
         # first rg on the terminal PATH, where the user's tools come first.
         on_host = self.host_fs
         bundled = _bundled_rg() if on_host else None
+        packaged = on_host and user_facing.applies() and user_facing.in_package()
         if bundled:
-            self._rg_resolution_cache[cmd] = bundled
+            # Revalidate the writable MSIX copy even in a long-lived shell.
+            if not packaged:
+                self._rg_resolution_cache[cmd] = bundled
             return bundled
         lookup_cwd = self.lookup_cwd()
         result = self.run("command -v rg 2>/dev/null", cwd=lookup_cwd)
@@ -372,10 +382,22 @@ class Shell:
             resolved = result.stdout.strip().splitlines()[0]
             if resolved == "yes":  # compatibility with old boolean-probe fakes
                 resolved = "rg"
-            # Looked up from "/" because the session directory is gone, a relative PATH entry
-            # answers relative to "/": right for this search, which also starts there, and wrong
-            # for every later one once the session has a directory again. Do not remember it.
-            if not lookup_cwd or os.path.isabs(resolved):
+            if packaged:
+                # A persistent shell may retain a rejected PM entry on PATH.
+                # Allow independent installs, but retry the pinned copy next time.
+                candidate = Path(msys_drive_to_windows(resolved))
+                if not candidate.is_absolute():
+                    return None
+                roots = (pm_paths.store_root(), pm_paths.writable_store_root())
+                candidate = candidate.resolve()
+                if any(candidate.is_relative_to(root.resolve()) for root in roots):
+                    return None
+                return resolved
+            # Only cache a path (not a bare shell function/builtin name like "rg", which an
+            # execution host may inject per invocation and remove mid-session). Looked up from
+            # "/" because the session directory is gone, a relative PATH entry is also wrong
+            # once the session has a directory again. Do not remember it.
+            if ("/" in resolved or "\\" in resolved) and (not lookup_cwd or os.path.isabs(resolved)):
                 self._rg_resolution_cache[cmd] = resolved
             return resolved
         if _IS_WINDOWS and on_host:
@@ -391,7 +413,8 @@ class Shell:
             for candidate in candidates:
                 if os.path.isfile(candidate):
                     resolved = candidate.replace("\\", "/")
-                    self._rg_resolution_cache[cmd] = resolved
+                    if not packaged:
+                        self._rg_resolution_cache[cmd] = resolved
                     return resolved
         return None
 
@@ -732,20 +755,32 @@ class ShellFileOperations(FileOperations):
         return os.path.splitext(path)[1].lower() in IMAGE_EXTENSIONS
 
     def _add_line_numbers(self, content: str, start_line: int = 1) -> str:
+        return ShellFileOperations._numbered_page(content, start_line)[0]
+
+    @staticmethod
+    def _numbered_page(content: str, start_line: int) -> tuple[str, bool]:
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
         # A trailing newline terminates the final line — it does not start a new,
         # empty one. Splitting without dropping it rendered a phantom "<N+1>|"
         # gutter line on every newline-terminated file (`cat -n` semantics).
         # Exactly ONE terminator is dropped, so a genuinely selected trailing
         # blank line in a page keeps its own number.
-        content = content.removesuffix('\n')
-        return '\n'.join(
-            f"{i}|{line if len(line) <= max_line_length else line[:max_line_length] + '... [truncated]'}"
-            for i, line in enumerate(content.split('\n'), start=start_line))
+        lines = content.removesuffix('\n').split('\n')
+        return ShellFileOperations._number_lines(lines, start_line)
+
+    @staticmethod
+    def _number_lines(lines: list[str], start_line: int) -> tuple[str, bool]:
+        """Number a private page list in place, retaining even the last selected blank row."""
+        max_line_length = _results.get_max_line_length()
+        truncated = False
+        for index, line in enumerate(lines):
+            if len(line) > max_line_length:
+                line = line[:max_line_length] + '... [truncated]'
+                truncated = True
+            lines[index] = f"{index + start_line}|{line}"
+        return '\n'.join(lines), truncated
 
     def _expand_path(self, path: str) -> str:
         return self.shell.expand_path(path)
@@ -966,10 +1001,11 @@ class ShellFileOperations(FileOperations):
             "        text = text[1:]\n"
             "    text = text.replace('\\r\\n', '\\n')\n"
             "    lines = text.split('\\n')\n"
+            "    if len(lines) > 1 and lines[-1] == '':\n"
+            "        lines.pop()  # a final newline terminates the last line, it is not one\n"
             "    total = len(lines)\n"
             "    sel = lines[offset - 1: offset - 1 + limit]\n"
-            "    out = {'total_lines': total, 'encoding': enc,\n"
-            "           'content': '\\n'.join(sel)}\n"
+            "    out = {'total_lines': total, 'encoding': enc, 'lines': sel}\n"
             "    print('HERMES_UTF16:OK')\n"
             "    print(json.dumps(out, ensure_ascii=True))\n"
             "except Exception:\n"
@@ -987,7 +1023,7 @@ class ShellFileOperations(FileOperations):
         payload = stdout[marker + len("HERMES_UTF16:OK"):].strip()
         try:
             data = json.loads(payload.split("\n", 1)[0] if "\n" in payload else payload)
-            content = data["content"]
+            page_lines = [str(line) for line in data["lines"]]
             total_lines = int(data["total_lines"])
             encoding = str(data.get("encoding", "utf-16"))
         except (ValueError, KeyError, TypeError):
@@ -1000,11 +1036,9 @@ class ShellFileOperations(FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in content.split('\n'))
+        numbered, truncated_lines = self._number_lines(page_lines, offset)
         return ReadResult(
-            content=self._add_line_numbers(content, offset), total_lines=total_lines,
+            content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
             truncated_lines=True if truncated_lines else None)
 
@@ -1105,7 +1139,28 @@ class ShellFileOperations(FileOperations):
     def _native_path(self, path: str) -> str:
         return self.shell.native_path(path)
 
-    def _read_file_native(self, path: str, offset: int, limit: int) -> ReadResult:
+    @staticmethod
+    def _page_stat(fh, path_stat, tail):
+        # Ordinary reads stream to EOF. Only tails need a boundary tied to the open handle.
+        return path_stat if tail is None else os.fstat(fh.fileno())
+
+    def _native_binary_page(self, path, sample, offset, limit, file_size, tail):
+        if not (has_binary_extension(path) or self._is_likely_binary_bytes(sample)):
+            return None
+        if tail is not None:  # Non-text tails use the ordinary counted path.
+            return ReadResult(is_binary=True)
+        return self._read_binary_file(path, offset, limit, file_size, sample)
+
+    def read_tail(self, path: str, lines: int, limit: int) -> tuple[int, ReadResult]:
+        """Read a bounded native tail when possible, otherwise count and settle as on remote shells."""
+        if self._native_read_enabled():
+            result = self._read_file_native(self._expand_path(path), 1, limit, tail=lines)
+            if result._tail_offset is not None:
+                return result._tail_offset, result
+        offset = tail_offset(self, path, lines, 1)
+        return settle_tail(self, path, lines, offset, limit, self.read_file(path, offset, limit))
+
+    def _read_file_native(self, path: str, offset: int, limit: int, tail: Optional[int] = None) -> ReadResult:
         """``read_file`` without a shell — same contract as the shell path, byte for
         byte. ``os.stat`` is the ``[ -f ]`` guard (a stat, never an open, so FIFOs and
         devices are refused before anything touches them); the first 1000 bytes drive
@@ -1114,7 +1169,9 @@ class ShellFileOperations(FileOperations):
         newline-terminated) then decoded with errors="replace" like the transport.
         One chunked pass counts lines and collects the page, so neither the file nor
         a pathological line is ever held whole. ``path`` is already expanded; any
-        unexpected OSError hands over to the shell path."""
+        unexpected OSError hands over to the shell path. ``tail`` replaces ``offset`` with
+        the last N lines of the bytes present at open; a result without ``_tail_offset``
+        means that tail could not be read here."""
         import stat as _stat
 
         full = path if os.path.isabs(path) else os.path.join(
@@ -1147,26 +1204,33 @@ class ShellFileOperations(FileOperations):
         try:
             with open(full, "rb") as fh:
                 sample = fh.read(1000)
-                ext_binary = has_binary_extension(path)
-                if ext_binary or self._is_likely_binary_bytes(sample):
-                    return self._read_binary_file(path, offset, limit, file_size, sample)
-                fh.seek(0)
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
+                st = self._page_stat(fh, st, tail)
+                file_size = st.st_size
+                binary = self._native_binary_page(path, sample, offset, limit, file_size, tail)
+                if binary is not None:
+                    return binary
+                for prefix, chunk in page_chunks(fh, file_size, tail, sample):
                     digest.update(chunk)
                     last_byte = chunk[-1:]
-                    if lineno > end_line:
-                        # Past the window: only the line count and trailing byte
-                        # are needed, so let memchr do it instead of per-line work.
+                    if prefix:
                         total_lines += chunk.count(b"\n")
-                        have_partial = chunk[-1:] != b"\n"
+                        lineno = total_lines + 1
+                        offset, end_line = lineno, lineno + limit - 1
                         continue
                     pos, n = 0, len(chunk)
+                    if cnt := skip_dense_prefix(chunk, offset - lineno):
+                        total_lines += cnt
+                        lineno += cnt
+                        have_partial = not chunk.endswith(b"\n")
+                        continue
                     while pos < n:
+                        if lineno > end_line:
+                            # Count the unread suffix in bulk, including the chunk
+                            # where the page ends. The digest still covers every byte.
+                            total_lines += chunk.count(b"\n", pos)
+                            break
                         nl = chunk.find(b"\n", pos)
-                        in_page = offset <= lineno <= end_line
+                        in_page = offset <= lineno
                         if nl < 0:
                             if in_page and len(kept) < clamp:
                                 kept += chunk[pos:pos + (clamp - len(kept))]
@@ -1183,6 +1247,8 @@ class ShellFileOperations(FileOperations):
                         pos = nl + 1
         except OSError:
             return self._read_file_sequential(path, offset, limit)
+        except EOFError:  # truncated under the read; fall back to the counted path
+            return ReadResult()
         if have_partial and offset <= lineno <= end_line:
             # ``sed`` prints a final line that lacks a newline; ``cut`` adds one.
             page.append(bytes(kept) + b"\n")
@@ -1192,6 +1258,9 @@ class ShellFileOperations(FileOperations):
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size,
             file_ends_with_newline=(last_byte == b"\n") if file_size else None)
+        if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
+            return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
+        result._tail_offset = offset if tail is not None else None
         result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
         return result
 
@@ -1347,11 +1416,9 @@ class ShellFileOperations(FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in read_output.split('\n'))
+        numbered, truncated_lines = self._numbered_page(read_output, offset)
         return ReadResult(
-            content=self._add_line_numbers(read_output, offset), total_lines=total_lines,
+            content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
             truncated_lines=True if truncated_lines else None)
 
@@ -1698,7 +1765,8 @@ class ShellFileOperations(FileOperations):
         preservation → atomic write (content rides stdin: no ARG_MAX limit) →
         sha256 verification → lint delta → LSP check when syntax is clean
         (non-blocking; the pre-edit content is its baseline, see ``_maybe_lsp_diagnostics``). ``pre_content``: pre-edit content the
-        caller already has (skips the read); BOM detection always probes disk.
+        caller already has (skips the read; the caller has already given its edit the
+        file's line endings, so ``content`` is written as is); BOM detection always probes disk.
         """
         started = time.monotonic()
         path = self._expand_path(path)
@@ -1716,6 +1784,7 @@ class ShellFileOperations(FileOperations):
         # Pre-content is read only for extensions in the UNION of in-process lint and
         # LSP coverage (keeps the hot path fast for binaries).
         want_pre = ext in LINTERS_INPROC or self.linter.handles_extension(ext)
+        edited_from = pre_content
         has_bom, pre_content, original_ending = self._probe_write_target(path, pre_content, want_pre)
         if ext == ".json":
             refused = _refuse_introduced_json_constant(path, content, pre_content)
@@ -1723,7 +1792,9 @@ class ShellFileOperations(FileOperations):
                 return refused
         # read_file strips the BOM and models send bare-LF text, so a round-trip would
         # otherwise normalize CRLF files and drop the BOM (prepend only when absent).
-        if original_ending == "\r\n":
+        # The patch modes (which pass pre_content) splice each replacement with the
+        # endings of the lines it replaces, so their text is written as is.
+        if edited_from is None and original_ending == "\r\n":
             content = _normalize_line_endings(content, "\r\n")
         if has_bom and not _has_bom(content):
             content = _UTF8_BOM + content
@@ -1742,13 +1813,14 @@ class ShellFileOperations(FileOperations):
             return verify_error
         self.linter.record_write(path, content)
 
-        lint_result = self.linter.delta(path, pre_content=pre_content, post_content=content)
+        lsp_route = self.linter.lsp_route(path)
+        lint_result = self.linter.delta(path, pre_content=pre_content, post_content=content, lsp=lsp_route)
         # LSP diagnostics are a separate channel, fired only when the syntax tier is
         # clean (no point asking an LSP about a file that won't parse).
         lsp_diagnostics: Optional[str] = None
         if lint_result.success or lint_result.skipped:
             lsp_diagnostics = self.linter.lsp_diagnostics(
-                path, pre_content=pre_content, post_content=content, started=started) or None
+                path, pre_content=pre_content, post_content=content, started=started, resolved=lsp_route) or None
         return WriteResult(
             bytes_written=len(content_bytes), dirs_created=dirs_created, verified=content_verified,
             _content_sha256=hashlib.sha256(content_bytes).hexdigest(),
@@ -1819,14 +1891,12 @@ class ShellFileOperations(FileOperations):
         from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace
         correction_notes = []
         new_content, match_count, strategy, error = fuzzy_find_and_replace(
-            content, old_string, new_string, replace_all, correction_notes=correction_notes)
+            content, old_string, new_string, replace_all, correction_notes=correction_notes,
+            keep_line_endings=True)
         if error or match_count == 0:
             return self._no_match_result(path, content, old_string, new_string, match_count, error)
-        # Models send bare-LF old/new strings; normalize the substituted region to
-        # the file's ending so CRLF files stay consistent.
-        file_ending = _detect_line_ending(content)
-        if file_ending:
-            new_content = _normalize_line_endings(new_content, file_ending)
+        # Models send bare-LF old/new strings; the splice gave each replacement the
+        # endings of the lines it replaced and left every other byte as it was.
         write_result = self.write_file(path, new_content, pre_content=raw_content)
         if write_result.error:
             return PatchResult(error=f"Failed to write changes: {write_result.error}")

@@ -216,6 +216,27 @@ def test_transfer_pin_is_rechecked_after_refresh(webapp, monkeypatch):
     assert response.headers["X-Hermes-Relay-Refusal"] == "transfer_target_changed"
 
 
+@pytest.mark.parametrize(("failure", "code", "refresh"), [
+    (webapp_relay_target.Asleep, "machine_asleep", False),
+    (webapp_relay_target.SignInRequired, "cloud_signin_required", False),
+    (webapp_relay_target.SignInRequired, "cloud_signin_required", True),
+    (webapp_relay_target.Unreachable, "relay_reconnect", False),
+    (webapp_relay_target.Unreachable, "relay_reconnect", True),
+])
+def test_relay_refusals_keep_resolution_diagnostics_private(webapp, monkeypatch, failure, code, refresh):
+    async def resolve(_state, connection_id, *, rejected=None, background=False, actor_token=""):
+        if refresh and rejected is None:
+            return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale"})
+        raise failure("internal diagnostic")
+
+    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
+    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
+    assert answer.status_code == 409
+    assert answer.headers[webapp_relay_proxy.RELAY_REFUSAL_HEADER] == answer.json()["error"] == code
+    assert answer.json()["connection_id"] == webapp.id
+    assert answer.json()["detail"] and "internal diagnostic" not in answer.text
+
+
 def test_only_the_relay_reads_the_background_marker_and_it_never_leaves_this_gateway(webapp, monkeypatch):
     """``X-Hermes-Background: 1`` is the Webapp's roster marking a read no user asked for. The relay
     answers ``machine_asleep`` instead of waking a sleeping Cloud machine for it; every other request
@@ -263,19 +284,6 @@ def test_a_machines_own_409_with_the_refusal_body_is_relayed_without_the_relays_
     relayed = webapp.browser.get(f"/api/relay/{webapp.id}/forged")
     assert relayed.status_code == 409 and relayed.json()["error"] == "cloud_signin_required"
     assert webapp_relay_proxy.RELAY_REFUSAL_HEADER.lower() not in {k.lower() for k in relayed.headers}
-
-
-def test_a_401_rotation_pass_refusal_answers_cloud_signin_required(webapp, monkeypatch):
-    """When the remote rejects a cached pass with 401 and the forced re-mint is refused for scope,
-    the relay answers ``409 cloud_signin_required`` instead of generic ``relay_reconnect``."""
-    async def resolve(_state, connection_id, *, rejected=None, background=False, actor_token=""):
-        if rejected is not None:
-            raise webapp_relay_target.SignInRequired("Insufficient scope")
-        return webapp_relay_target.Target(connection_id, "Other", OTHER, {"Authorization": "Bearer stale-pass"})
-
-    monkeypatch.setattr(webapp_relay_proxy, "_resolve", resolve)
-    answer = webapp.browser.get(f"/api/relay/{webapp.id}/api/profiles")
-    assert answer.status_code == 409 and answer.json()["error"] == "cloud_signin_required"
 
 
 def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):

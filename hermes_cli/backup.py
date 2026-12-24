@@ -30,6 +30,7 @@ from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
 from hermes_cli.profiles_initialization import is_profile_staging
+from hermes_cli.import_record import protected_destination, record_plain_restore_start
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
     external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
@@ -620,10 +621,9 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
     return bad
 
 
-def _import_skipped(rel: str) -> bool:
-    """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
-    state (``_IMPORT_SKIP_NAMES``, the proxy token and its staging file), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
-    interpreter/dependency roots, or an archived SQLite WAL/SHM/journal. A ``.db`` member is
+def _import_skipped(rel: str, root: Path = Path()) -> bool:
+    """Skip runtime and host-managed state, PM roots and SQLite sidecars. At publication,
+    *root* also lets us check the actual destination of import state. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
     try:
@@ -632,7 +632,7 @@ def _import_skipped(rel: str) -> bool:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
-            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts))
+            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(root.joinpath(*parts)))
 
 
 def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
@@ -842,6 +842,8 @@ def _import_members(
             homes.update([target.absolute().parent, target.resolve().parent])
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
+        if not keep_host:
+            record_plain_restore_start()
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
         return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records, external=external)
 
@@ -916,16 +918,14 @@ def _import_members_exclusive(
             errors.append(f"  {rel}: path traversal blocked")
             continue
 
-        # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
-        # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
-        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)) or (
+        # Match integrity preflight, also checking the resolved destination and keep-host policy.
+        if _import_skipped(rel, hermes_root) or (keep_host is not None and keep_host.skips(parts)) or (
                 archived_tombstone_name(parts) in live_here):
             skipped_runtime.extend(() if is_profile_staging(parts) else (rel,))  # left out, not this host's
             continue
 
         target = hermes_root.joinpath(*parts)
 
-        # Security: reject absolute paths and traversals
         try:
             target.resolve().relative_to(hermes_root.resolve())
         except ValueError:
@@ -1610,36 +1610,36 @@ def restore_cron_jobs_if_emptied(
     return {"restored": True, "job_count": snap_count, "snapshot_id": snapshot_id}
 
 
-def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
-    """(name, home) for every OTHER profile on this install. Never raises.
+def _sibling_profile_homes(invoking_home: Path, *, strict: bool = False) -> list[tuple[str, Path]]:
+    """Other profiles on this install. Best-effort for snapshots; ``strict=True`` raises on probe errors."""
+    def directory(path: Path, *, allow_non_dir: bool = False) -> bool:
+        if not strict:
+            return path.is_dir()
+        try:
+            lst = path.lstat()
+            st = path.stat() if stat.S_ISLNK(lst.st_mode) else lst
+        except FileNotFoundError:
+            if allow_non_dir or not path.is_symlink():
+                return False  # absent, or a profile entry linked to a missing folder: no saved state there
+            raise
+        if not stat.S_ISDIR(st.st_mode) and not allow_non_dir:
+            raise NotADirectoryError(f"{path} is not a directory")
+        return stat.S_ISDIR(st.st_mode)
 
-    The update's code swap and gateway fleet restart touch every profile,
-    so the pre-update snapshot must too (#66140). The invoking profile is
-    excluded — its snapshot is taken by the existing call.
-    """
     homes: list[tuple[str, Path]] = []
     try:
-        from hermes_cli.profiles import (
-            _get_default_hermes_home,
-            _get_profiles_root,
-            _PROFILE_ID_RE,
-        )
-
-        invoking = invoking_home.resolve()
-        default_home = _get_default_hermes_home()
-        if default_home.is_dir() and default_home.resolve() != invoking:
+        from hermes_cli.profiles import _PROFILE_ID_RE, _get_default_hermes_home, _get_profiles_root
+        invoking, default_home = invoking_home.resolve(), _get_default_hermes_home()
+        if directory(default_home) and default_home.resolve() != invoking:
             homes.append(("default", default_home))
-        root = _get_profiles_root()
-        if root.is_dir():
+        if directory(root := _get_profiles_root()):
             for entry in sorted(root.iterdir()):
-                if (
-                    entry.is_dir()
-                    and entry.name != "default"
-                    and _PROFILE_ID_RE.match(entry.name)
-                    and entry.resolve() != invoking
-                ):
+                named = entry.name != "default" and _PROFILE_ID_RE.match(entry.name)
+                if named and directory(entry, allow_non_dir=True) and entry.resolve() != invoking:
                     homes.append((entry.name, entry))
     except Exception as exc:
+        if strict:
+            raise
         logger.debug("Sibling profile enumeration failed: %s", exc)
     return homes
 

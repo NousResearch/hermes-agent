@@ -36,14 +36,7 @@ def test_delete_against_default_does_not_remove_winefox_messaging_session(tmp_pa
     assert resolve_session_id(winefox_db, sid)
     assert resolve_session_id(default_db, sid) is None
 
-    default_hit = resolve_session_id(default_db, sid)
-    if not default_hit:
-        default_result = {"ok": True, "already_absent": True}
-    else:
-        delete_session(default_db, default_hit, media_root=MEDIA_ROOT)
-        default_result = {"ok": True}
-
-    assert default_result == {"ok": True, "already_absent": True}
+    assert delete_session(default_db, sid, media_root=MEDIA_ROOT) == ()
     assert resolve_session_id(winefox_db, sid)
 
     winefox_sid = resolve_session_id(winefox_db, sid)

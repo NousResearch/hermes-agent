@@ -98,7 +98,7 @@ export function installBrowserDesktopBridge(): boolean {
   const activeApi = <T>(request: HermesApiRequest) =>
     browserApi<T>(bootstrapFor(request.connectionId ?? activeConnectionId()), request)
 
-  // Members with no connection of their own (host files, uploads) follow the window's connection.
+  // Members with no connection of their own (host files) follow the window's connection.
   const activeBootstrap: BrowserBootstrap = {
     get authRequired() {
       return bootstrapFor(activeConnectionId()).authRequired
@@ -210,10 +210,8 @@ export function installBrowserDesktopBridge(): boolean {
   }
 
   const uploads = createBrowserUploadsBridge({
-    api: activeApi,
     assetsBasePath: bootstrap.basePath,
-    bootstrap: activeBootstrap,
-    currentProfile,
+    currentTarget: () => ({ bootstrap: bootstrapFor(activeConnectionId()), profile: currentProfile() }),
     objectUrls,
     previewUrls
   })

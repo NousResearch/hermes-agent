@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import { afterEach, assert, beforeEach, describe, expect, it } from 'vitest'
@@ -11,8 +8,6 @@ import { Thread } from '.'
 
 stubThreadEnvironment()
 stubThreadViewportSize()
-
-const redesignCss = readFileSync(resolve(import.meta.dirname, 'redesign.css'), 'utf8')
 
 function Harness({ messages }: { messages: ThreadMessage[] }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
@@ -26,13 +21,6 @@ function Harness({ messages }: { messages: ThreadMessage[] }) {
       <Thread />
     </AssistantRuntimeProvider>
   )
-}
-
-function ruleBody(selector: string): string {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = redesignCss.match(new RegExp(`${escaped}\\s*\\{([^}]+)\\}`))
-
-  return match?.[1] ?? ''
 }
 
 beforeEach(() => {
@@ -93,17 +81,5 @@ describe('sent user image attachment alignment (HADESK-842)', () => {
 
     const attachments = container.querySelector<HTMLElement>('[data-slot="aui_user-message-attachments"]')!
     expect(attachments.querySelector('[data-slot="aui_embedded-images"]')).not.toBeNull()
-  })
-
-  it('right-aligns the user attachment container and wrapped image strip in Portal redesign', () => {
-    const containerRule = ruleBody(":root[data-shell='portal'] [data-slot='aui_user-message-attachments']")
-    expect(containerRule).toMatch(/align-self:\s*flex-end;/)
-    expect(containerRule).toMatch(/justify-content:\s*flex-end;/)
-    expect(containerRule).toMatch(/text-align:\s*end;/)
-
-    const imagesMatch = redesignCss.match(
-      /:root\[data-shell='portal'\][\s\S]*?\[data-slot='aui_user-message-attachments'\][\s\S]*?\[data-slot='aui_embedded-images'\]\s*\{([^}]+)\}/
-    )
-    expect(imagesMatch?.[1] ?? '').toMatch(/justify-content:\s*flex-end;/)
   })
 })

@@ -72,6 +72,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
   // A sign-in / auth "session" (and its token), not a Hermes conversation.
   ...keep(
     'sign-in session',
+    'shell.modelMenu.sessionExpired',
+    'shell.modelMenu.sessionExpiredDetail',
     'boot.failure.remoteDescription',
     'boot.failure.remoteSignInHint',
     'settings.gateway.remoteAuthHint',
@@ -126,6 +128,8 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.toolsets.browserRealProfile.failedSave',
     'settings.toolsets.browserRealProfile.signinsImported',
     'settings.toolsets.browserRealProfile.signinsRemote',
+    'settings.toolsets.browserRealProfile.picker.profileLabel',
+    'settings.toolsets.browserRealProfile.picker.profileDescription',
     'settings.toolsets.browserRealProfile.prompt.body',
     'settings.toolsets.browserRealProfile.prompt.bulletLiveProfile',
     'settings.toolsets.browserRealProfile.prompt.enable',
@@ -144,8 +148,7 @@ const REDESIGN_KEEPS: Record<string, string> = {
     'settings.gateway.webappOauthPaste.placeholder',
     'messaging.relayLink.title',
     'messaging.relayLink.managed',
-    'messaging.relayLink.managedNote',
-    'settings.backup.gatewayDown'
+    'messaging.relayLink.managedNote'
   ),
   // A routine HAS a schedule; "cron" names the expression syntax its input accepts.
   ...keep(
@@ -161,7 +164,6 @@ const REDESIGN_KEEPS: Record<string, string> = {
 const COPY_KEEPS: Record<string, string> = {
   ...keep(
     'browser or user profile',
-    'agentSettingsLayout.summaries.browser',
     'agentSettingsLayout.rows.memory.user_profile_enabled.0',
     'agentSettingsLayout.rows.memory.user_profile_enabled.1'
   ),
@@ -272,8 +274,18 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'a Hermes Cloud machine, the product noun',
     'settings.connections.kindCloudDesc',
     'settings.connections.cloudAddHint',
-    'shell.gatewayMenu.cloudMachine'
+    'shell.gatewayMenu.cloudMachine',
+    'settings.backup.intro',
+    'settings.backup.transferHelp',
+    'settings.backup.chooseAgent',
+    'settings.backup.newAgentTitle',
+    'settings.backup.machinesNotListed',
+    'settings.backup.noAgentsTitle',
+    'settings.backup.allowAccessTitle',
+    'settings.backup.allowAccessHelp',
+    'settings.backup.allowAccess'
   ),
+
   // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
   'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'
 }

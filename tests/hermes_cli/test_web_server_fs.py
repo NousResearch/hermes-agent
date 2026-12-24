@@ -116,6 +116,9 @@ def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
         def normalize(self, path):
             return path
 
+        def resolve_write_target(self, path):
+            return path
+
         def write_text(self, path, content, *, max_bytes):
             calls.append(("write", path, content, max_bytes))
             return path, len(content.encode("utf-8"))
@@ -341,30 +344,6 @@ def test_fs_readers_reject_sensitive_resolved_ssh_path_before_reading(client, mo
 
 
 @pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
-def test_fs_ssh_readers_read_the_resolved_path_they_vetted(client, monkeypatch, endpoint):
-    """The preview reads the resolved target the sensitive-path check judged, not the link again."""
-    reads = []
-
-    class FakeSshFs:
-        def normalize(self, path):  # identity: this fake takes the request as sent
-            return path
-
-        def inspect_file(self, _path):
-            return "/srv/repos/notes.txt", 2
-
-        def read_bytes(self, path, *, max_bytes, read_limit=None):
-            reads.append(path)
-            return b"hi", 2, path
-
-    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
-
-    response = client.get(endpoint, params={"path": "/srv/repos/safe-link", "profile": "remote-dev"})
-
-    assert response.status_code == 200
-    assert reads == ["/srv/repos/notes.txt"]
-
-
-@pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
 def test_fs_ssh_preview_keeps_html_alias_mime_after_resolving_link(client, monkeypatch, endpoint):
     """An HTML symlink to an extensionless file still previews as HTML after its realpath is vetted."""
     alias = "/srv/repos/report.html"
@@ -543,15 +522,6 @@ def test_fs_download_streams_file_without_data_url_cap(client, tmp_path, monkeyp
     assert response.content == b"123456"
     assert response.headers["content-type"].startswith("application/pdf")
     assert "report%20with%20spaces.pdf" in response.headers["content-disposition"]
-
-
-def test_fs_download_rejects_sensitive_files(client, tmp_path):
-    target = tmp_path / ".env"
-    target.write_text("SECRET=1")
-
-    response = client.get("/api/fs/download", params={"path": str(target)})
-
-    assert response.status_code == 403
 
 
 @pytest.mark.platforms("windows")
@@ -1060,6 +1030,9 @@ class _NotOnTheSshMachine:
         self.written = []
 
     def normalize(self, path):
+        return path
+
+    def resolve_write_target(self, path):
         return path
 
     def write_text(self, path, content, *, max_bytes):

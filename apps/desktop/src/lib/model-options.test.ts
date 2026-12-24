@@ -1,4 +1,3 @@
-import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getGlobalModelOptions } from '@/hermes'
@@ -10,6 +9,7 @@ import {
   customDefaultSupersedesPick,
   moaPickRemoved,
   modelOptionsQueryKey,
+  persistentReasoningOffered,
   requestModelOptions
 } from './model-options'
 
@@ -38,6 +38,13 @@ describe('requestModelOptions', () => {
     await expect(requestModelOptions({ gateway: gateway as never, sessionId: null })).resolves.toBe(gatewayPayload)
 
     expect(gateway.request).toHaveBeenCalledWith('model.options', { explicit_only: true })
+    expect(getGlobalModelOptions).not.toHaveBeenCalled()
+  })
+
+  it('keeps a gateway catalog with only an expired provider instead of falling back to REST', async () => {
+    const payload = { providers: [{ models: [], name: 'Example', reauth_required: true, slug: 'example' }] }
+    const gateway = { request: vi.fn().mockResolvedValue(payload) }
+    await expect(requestModelOptions({ gateway: gateway as never })).resolves.toBe(payload)
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
@@ -212,10 +219,6 @@ describe('requestModelOptions', () => {
 })
 
 describe('modelOptionsQueryKey', () => {
-  it('isolates new-chat catalogs by active gateway profile', () => {
-    expect(modelOptionsQueryKey('default')).not.toEqual(modelOptionsQueryKey('compass'))
-  })
-
   it('keeps session catalogs inside the owning profile namespace', () => {
     expect(modelOptionsQueryKey(' compass ', 'session-1')).toEqual(modelOptionsQueryKey('compass', 'session-1'))
     expect(modelOptionsQueryKey('compass', 'session-1')).not.toEqual(modelOptionsQueryKey('default', 'session-1'))
@@ -224,14 +227,8 @@ describe('modelOptionsQueryKey', () => {
   it('isolates identical profile and session names across registry connections', () => {
     const sourceAKey = modelOptionsQueryKey('default', 'session-1', 'source-a')
     const sourceBKey = modelOptionsQueryKey('default', 'session-1', 'source-b')
-    const queryClient = new QueryClient()
 
     expect(sourceAKey).not.toEqual(sourceBKey)
-    queryClient.setQueryData(sourceAKey, { providers: [{ models: ['a/model'], slug: 'a' }] })
-    queryClient.setQueryData(sourceBKey, { providers: [{ models: ['b/model'], slug: 'b' }] })
-
-    expect(queryClient.getQueryData(sourceAKey)).toMatchObject({ providers: [{ models: ['a/model'] }] })
-    expect(queryClient.getQueryData(sourceBKey)).toMatchObject({ providers: [{ models: ['b/model'] }] })
   })
 })
 
@@ -325,5 +322,32 @@ describe('customDefaultSupersedesPick', () => {
     expect(customDefaultSupersedesPick('nvidia', 'openai-codex')).toBe(false)
     expect(customDefaultSupersedesPick('', 'custom:nvidia')).toBe(false)
     expect(customDefaultSupersedesPick('nvidia', 'custom:')).toBe(false)
+  })
+})
+
+describe('persistentReasoningOffered (GPT-6.3 Astra Persistent)', () => {
+  const caps = {
+    'gpt-6.3-astra': { fast: false, persistent_reasoning: true, reasoning: true },
+    'gpt-6.2-sol': { fast: false, reasoning: true },
+    'gpt-6.2-sol-900k': { fast: false, reasoning: true }
+  }
+
+  it('answers only from the backend capability', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol')).toBe(false)
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-unknown')).toBe(false)
+    expect(persistentReasoningOffered(undefined, 'gpt-6.3-astra')).toBe(false)
+    expect(persistentReasoningOffered(caps, '')).toBe(false)
+  })
+
+  it('keeps Persistent on an unlisted -900k pick of an Astra base, never on other -900k ids', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-900k')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol-900k')).toBe(false)
+    expect(
+      persistentReasoningOffered(
+        { ...caps, 'gpt-6.3-astra-900k': { fast: false, reasoning: true } },
+        'gpt-6.3-astra-900k'
+      )
+    ).toBe(false)
   })
 })

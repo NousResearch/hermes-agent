@@ -255,7 +255,8 @@ def _setup_backend_plugin(config: dict, backend: str) -> None:
         _setup.print_success(f"Terminal backend: {provider.display_name}")
         for line in provider.setup_instructions():
             _setup.print_info(line)
-        provider.post_setup()
+        from hermes_cli.plugin_sdk.cli import terminal_ui
+        provider.post_setup_with_ui(terminal_ui())
     except Exception as exc:
         _setup.print_warning(f"Backend plugin setup hook failed: {exc}")
 

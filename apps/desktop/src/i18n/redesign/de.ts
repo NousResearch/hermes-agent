@@ -414,12 +414,12 @@ export const deRedesign: RedesignOverlay = {
       },
       browserRealProfile: {
         description:
-          'Kopiert die Anmeldungen und Cookies Ihres Standardbrowsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Chats.',
-        enabledMessage: 'Neue Chats browsen mit einem Schnappschuss Ihres Standard-Browserprofils.',
+          'Kopiert die Anmeldungen und Cookies Ihres Browsers in einen verwalteten Schnappschuss, mit dem der Agent browst, und meldet auch den In-App-Browser damit an. Ihr Live-Profil wird nie direkt geöffnet. Gilt für neue Chats.',
+        enabledMessage: 'Neue Chats browsen mit einem Schnappschuss Ihres Browserprofils.',
         disabledMessage:
           'Der Profil-Schnappschuss wird gelöscht und der In-App-Browser davon abgemeldet; neue Chats verwenden einen sauberen Browser.',
         prompt: {
-          body: 'Lassen Sie den Agenten mit einem Schnappschuss Ihres Standard-Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.'
+          body: 'Lassen Sie den Agenten mit einem Schnappschuss Ihres Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.'
         }
       }
     }
@@ -892,6 +892,21 @@ export const deRedesign: RedesignOverlay = {
       reloadFailed: 'Server gespeichert, aber das Neuladen der MCP-Tools schlug fehl — sie laden im nächsten Chat'
     },
     tool: {
+      cronRow: {
+        running: 'Richtet eine Routine ein',
+        leftOutUnnamed: 'Routine ausgelassen',
+        done: {
+          create: name => `„${name}“ eingerichtet`,
+          remove: name => `„${name}“ gelöscht`
+        },
+        unnamed: {
+          create: 'Routine eingerichtet',
+          update: 'Routine aktualisiert',
+          remove: 'Routine gelöscht',
+          pause: 'Routine pausiert',
+          resume: 'Routine fortgesetzt'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',
@@ -945,7 +960,8 @@ export const deRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Starten Sie das Desktop-Backend neu, um cwd-Änderungen auf diesen aktiven Chat anzuwenden.',
     sessionExported: 'Chat exportiert',
     sessionExportFailed: 'Chat konnte nicht exportiert werden',
-    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden'
+    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden',
+    sessionReconnectFailed: 'Dieser Chat konnte nicht neu verbunden werden'
   },
   tips: {
     items: {

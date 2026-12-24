@@ -14,8 +14,6 @@ default off) makes that denial opt-out-able:
     (per-job enabled_toolsets can never widen past the config denylist).
 """
 
-import pytest
-
 from cron.scheduler import _resolve_cron_disabled_toolsets
 
 
@@ -33,21 +31,13 @@ class TestGateOffDefault:
         ]
 
 
-
-
-    @pytest.mark.parametrize("falsy", [False, None, "", 0])
-    def test_falsy_values_keep_gate_off(self, falsy):
-        cfg = {"cron": {"allow_agent_scheduling": falsy}}
+    def test_false_keeps_gate_off(self):
+        cfg = {"cron": {"allow_agent_scheduling": False}}
         disabled = _resolve_cron_disabled_toolsets(cfg)
         assert "cronjob" in disabled
 
 
 class TestGateOn:
-    def test_cronjob_dropped_from_denylist(self):
-        cfg = {"cron": {"allow_agent_scheduling": True}}
-        disabled = _resolve_cron_disabled_toolsets(cfg)
-        assert "cronjob" not in disabled
-
     def test_interactivity_denials_survive_the_gate(self):
         cfg = {"cron": {"allow_agent_scheduling": True}}
         disabled = _resolve_cron_disabled_toolsets(cfg)

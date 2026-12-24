@@ -213,6 +213,11 @@ class CLISessionMixin:
     """Session lifecycle for the interactive CLI: new/resume/save, undo/retry rewinds, yolo
     persistence, manual compression, and exit summary."""
 
+    # Set by CLIInitMixin before the compact startup line is rendered.
+    api_key: Any
+    base_url: str | None
+    _provider_source: str | None
+
     def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False) -> None:
         """Relaunch a resumed session in the directory it was started from.
 
@@ -287,10 +292,14 @@ class CLISessionMixin:
                                          disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
             tool_status = t("cli.session.status_tools_count", count=len(tools) if tools else 0)
 
-        model_short = self.model.split("/")[-1] if "/" in self.model else self.model
+        from hermes_cli.cli_info_mixin import startup_info
+        info = startup_info(self)
+        model_short = (info.get("model") or self.model).split("/")[-1]
         if len(model_short) > 30:
             model_short = model_short[:27] + "..."
         api_indicator = "[green bold]●[/]" if self.api_key else "[red bold]●[/]"
+        if not self.api_key and self.base_url and self._provider_source is None:
+            api_indicator = "[dim]○[/]"
         try:
             from hermes_cli.skin_engine import get_active_skin
             skin = get_active_skin()
@@ -303,8 +312,10 @@ class CLISessionMixin:
         toolsets_info = ""
         if self.enabled_toolsets and "all" not in self.enabled_toolsets:
             toolsets_info = f"{sep}[{label_color}]{_escape(t('cli.session.status_toolsets', toolsets=', '.join(self.enabled_toolsets)))}[/]"
-        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=self.provider))}[/]"
-        if self._provider_source:
+        local_provider = getattr(self, "provider", None)
+        provider = info.get("provider") or local_provider
+        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=provider))}[/]"
+        if self._provider_source and provider == local_provider:
             provider_info += f"{sep}[dim]{_escape(t('cli.session.status_auth', source=self._provider_source))}[/]"
         self._console_print(
             f"  {api_indicator} [{accent_color}]{model_short}[/]{sep}"

@@ -2,6 +2,7 @@
 gateway contexts."""
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -10,6 +11,8 @@ import re
 
 logger = logging.getLogger(__name__)
 
+from gateway import platform_registry as _registry
+from gateway.config_env import seeded_platform_config
 from gateway.outbound.targets import (
     _HOME_CHANNEL_ENV_OVERRIDES, resolve_send_target, unknown_platform_error,
 )
@@ -18,6 +21,9 @@ from gateway.outbound.senders import (
     SharedBotTargetRefused, _adapter_media_method, _error, _live_adapter, _media_caption_split,
     _optional_sender_kwargs, _plugin_standalone_sender, _registry_standalone_send, _resolve_slack_user_target,
     _sanitize_error_text, _send_matrix_via_adapter)
+from gateway.platform_adapter import AdapterFactory
+from gateway.platforms.docker_media_paths import stage_docker_media
+from gateway.platforms.plugin_send import StandaloneSender
 from tools.context import run_async
 from tools.registry import tool_error
 from hermes_cli.profile_env import load_env_file
@@ -179,10 +185,10 @@ def _handle_send(args):
     media_files, cleaned_message = BasePlatformAdapter.extract_media(message)
     media_dropped: list = []
     media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files, dropped=media_dropped)
-    mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
+    unpinned: set[str] = set()
     used_home_channel = not chat_id
     if used_home_channel:
-        chat_id, home_thread_id, err = _home_chat_id(config, platform, platform_name)
+        chat_id, home_thread_id, err = _home_chat_id(config, platform, platform_name, pconfig)
         if err:
             return tool_error(err)
         thread_id = thread_id if thread_id is not None else home_thread_id
@@ -218,9 +224,11 @@ def _handle_send(args):
         mentions = args.get("mentions")
         if mentions and entry is not None and entry.standalone_send is not None and entry.standalone_send.mentions:
             handler_args["mentions"] = [mentions] if isinstance(mentions, str) else list(mentions)
-        result = run_async(_send_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
-                                             media_files=media_files, force_document=force_document_attachments,
-                                             **handler_args))
+        result = run_async(_send_pinned_to_platform(platform, pconfig, chat_id, cleaned_message, thread_id=thread_id,
+                                                    media_files=media_files, force_document=force_document_attachments,
+                                                    dropped_paths=unpinned, **handler_args))
+        media_files = _record_staging_losses(media_files, unpinned, media_dropped)
+        mirror_text = cleaned_message.strip() or _describe_media_for_mirror(media_files)
         if isinstance(result, dict) and result.get("success"):
             if used_home_channel:
                 result["note"] = f"Sent to {platform_name} home channel (chat_id: {chat_id})"
@@ -274,15 +282,19 @@ def _resolve_platform_config(platform_name, config):
 def _send_only_pconfig(entry, pconfig):
     """The disabled/absent platform's own config, enabled, for a plugin whose policy sends while disabled
     and routes every send through its registered standalone sender (``all_sends``), when its
-    ``is_connected`` sees credentials (config or the profile's env); else None."""
+    ``is_connected`` sees credentials (config or the profile's env); else None. The gateway applies no
+    environment values to a platform it leaves off, so an entry that reads them there gets them here."""
     import dataclasses
     from gateway.config import PlatformConfig
     policy = getattr(entry, "standalone_send", None)
     if not (policy is not None and policy.sends_while_disabled and policy.all_sends
             and entry.standalone_sender_fn is not None and entry.is_connected is not None):
         return None
-    candidate = dataclasses.replace(pconfig, enabled=True) if pconfig is not None else PlatformConfig(enabled=True)
     try:
+        if entry.is_connected_reads_config:
+            candidate = seeded_platform_config(entry, pconfig)
+        else:
+            candidate = dataclasses.replace(pconfig or PlatformConfig(), enabled=True)
         connected = entry.is_connected(candidate)
     except Exception as exc:  # health: allow BLE001 -- a plugin's credential probe must not escape send's JSON errors
         logger.debug("is_connected for %s raised: %s", entry.name, exc)
@@ -358,10 +370,11 @@ def _secret_sources_state(user_config):
     return ", ".join(states) or "none configured"
 
 
-def _home_chat_id(config, platform, platform_name):
+def _home_chat_id(config, platform, platform_name, pconfig):
     """``(home chat_id, home thread_id, None)`` or ``(None, None, actionable error)``; the thread is
-    where /sethome ran (a Telegram topic)."""
-    home = config.get_home_channel(platform)
+    where /sethome ran (a Telegram topic). A send while disabled uses the home of the *pconfig* it sends with."""
+    send_only = pconfig is not config.platforms.get(platform)
+    home = pconfig.home_channel if send_only else config.get_home_channel(platform)
     if home:
         return home.chat_id, getattr(home, "thread_id", None) or None, None
     home_env = _HOME_CHANNEL_ENV_OVERRIDES.get(platform_name, f"{platform_name.upper()}_HOME_CHANNEL")
@@ -454,9 +467,12 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
         if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
             return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
                               f"media file {index + 1}/{total} was not sent")}
+        send_file = getattr(adapter, method_name)
+        # Only an explicit request: without the flag each adapter keeps its own default for plain audio.
+        voice = _optional_sender_kwargs(send_file, is_voice=True) if is_voice and method_name == "send_voice" else {}
         try:
-            last_result = await getattr(adapter, method_name)(
-                chat_id, media_path, caption=caption if index == 0 else None, reply_to=thread_id, metadata=metadata)
+            last_result = await send_file(chat_id, media_path, caption=caption if index == 0 else None,
+                                          reply_to=thread_id, metadata=metadata, **voice)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -498,12 +514,14 @@ async def _dispatch_on_gateway_loop(runner, make_coro, log_message):
 
 
 async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None, media_files=None,
-                            force_document=False):
+                            force_document=False, notify=None, job_id=None, live=None):
     """Live in-process gateway adapter first, else the plugin's ``standalone_sender_fn`` (cron),
-    else an error naming both; media uses the adapter's native media APIs under the same rules."""
+    else an error naming both; media uses the adapter's native media APIs under the same rules.
+    ``live`` is a ``_live_adapter`` answer the caller already holds. ``notify`` and ``job_id`` reach
+    only a standalone sender that takes them."""
     platform_name = platform.value if hasattr(platform, "value") else str(platform)
     try:
-        runner, adapter = _live_adapter(platform, chat_id, thread_id)
+        runner, adapter = live or _live_adapter(platform, chat_id, thread_id)
     except SharedBotTargetRefused as e:
         return {"error": str(e)}  # no standalone fallback: that would be the same refusal's bypass
     if adapter is not None:
@@ -538,7 +556,8 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
                           f"plugin must register a standalone_sender_fn on its PlatformEntry.")}
     try:
         result = await sender(pconfig, chat_id, chunk, thread_id=thread_id, media_files=media_files,
-                              force_document=force_document)
+                              force_document=force_document,
+                              **_optional_sender_kwargs(sender, notify=notify, job_id=job_id))
     except asyncio.CancelledError:
         raise
     except Exception as e:
@@ -574,14 +593,25 @@ async def _send_chunks(chunks, send_one):
     return result
 
 
-def _platform_max_length(platform):
-    """Chunking limit: the registry's ``max_message_length`` for plugins, else None (no chunking)."""
+def _platform_max_length(platform, *, standalone=False):
+    """Chunking limit: the registry's ``max_message_length`` for plugins, else None (no chunking).
+    ``standalone``: the standalone sender's own limit first."""
     try:
         from gateway.platform_registry import platform_registry
         entry = platform_registry.get(platform.value)
+        if entry and standalone and entry.standalone_max_message_length > 0:
+            return entry.standalone_max_message_length
         return entry.max_message_length if entry and entry.max_message_length > 0 else None
     except Exception:
         return None
+
+
+def _live_max_length(platform, entry, adapter, chat_id):
+    """Chunking limit for a connected adapter. An SDK adapter carries its declared one itself."""
+    declared = _platform_max_length(platform)
+    if declared and isinstance(entry.adapter_factory, AdapterFactory):
+        return adapter.max_message_length_for_chat(chat_id)
+    return declared
 
 
 def _standalone_send_policy(platform_name):
@@ -597,7 +627,7 @@ def _standalone_send_policy(platform_name):
 
 
 async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chunks, media_files, *, thread_id,
-                                  max_len, force_document, mentions=None):
+                                  max_len, force_document, mentions=None, notify=None, job_id=None):
     """Chunked send through a plugin's standalone_sender_fn; one captionable file + short text
     rides as the media caption. WhatsApp re-pings recipients on every message that carries
     ``mentions``, so only the first payload of a logical send gets them."""
@@ -606,7 +636,9 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
     sender, err = _plugin_standalone_sender(platform_name, label=policy.label or None)
     if err:
         return err
-    extra = {"force_document": force_document} if policy.forward_force_document else {}
+    extra = _optional_sender_kwargs(sender, notify=notify, job_id=job_id)
+    if policy.forward_force_document:
+        extra["force_document"] = force_document
     first_only = {"mentions": mentions} if mentions else {}
     empty_media = [] if policy.empty_list_between_chunks else None
     if policy.captionable:
@@ -617,7 +649,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
                                 caption=caption, **extra, **first_only)
 
     if policy.reply_file_over and not media_files and len(chunks) > policy.reply_file_over:
-        as_file = await _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra)
+        as_file, thread_id = await _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra)
         if as_file is not None:
             return as_file
 
@@ -631,7 +663,7 @@ async def _send_plugin_standalone(platform_name, pconfig, chat_id, message, chun
 
 async def _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_id, extra):
     """The whole ``message`` as one ``reply-<id>.md`` upload with the localized caption, before any
-    split (#152012): the sender's result, or ``None`` when the upload failed (sent as messages)."""
+    split (#152012). Return the result (None on failure) and the thread for any text fallback."""
     import secrets
     import shutil
     import tempfile
@@ -649,23 +681,26 @@ async def _send_reply_file_standalone(sender, pconfig, chat_id, message, thread_
         await asyncio.to_thread(shutil.rmtree, folder, True)
     if not isinstance(result, dict) or result.get("error") or result.get("warnings"):
         logger.warning("Long message could not be sent as a file; sending it as messages")
-        return None
-    return {**result, "warnings": ["Message was longer than the split cap; sent it as a file"]}
+        # A forum starter may have posted just the caption. Keep the fallback in that thread.
+        if isinstance(result, dict) and result.get("success"):
+            thread_id = thread_id or result.get("thread_id")
+        return None, thread_id
+    return {**result, "warnings": ["Message was longer than the split cap; sent it as a file"]}, thread_id
 
 
-def _via_adapter_route(p, pc, cid, chunk, media, tid, fd):
-    return _send_via_adapter(p, pc, cid, chunk, thread_id=tid, media_files=media, force_document=fd)
+def _via_adapter_route(p, pc, cid, chunk, media, tid, fd, **facts):
+    return _send_via_adapter(p, pc, cid, chunk, thread_id=tid, media_files=media, force_document=fd, **facts)
 
 
 # Native-media chunked routes for built-in platforms; media rides on the final chunk, non-final
 # chunks get the sentinel. platform -> (media required, sentinel, sender(platform, pconfig,
-# chat_id, chunk, media, thread_id, force_document)). Matrix: ALL sends use the native adapter
+# chat_id, chunk, media, thread_id, force_document, **notify and job_id)). Matrix: ALL sends use the native adapter
 # (E2EE text). Slack text: live adapter (multi-workspace, ignored_channels gates) else the plugin's
 # standalone sender. A plugin whose media needs the running gateway declares
 # ``StandaloneSendPolicy.media_via_adapter`` (WeCom). Names resolve at call time so tests can
 # monkeypatch the senders.
 _CHUNKED_ROUTES = {
-    "matrix": (False, [], lambda p, pc, cid, chunk, media, tid, fd: _send_matrix_via_adapter(
+    "matrix": (False, [], lambda p, pc, cid, chunk, media, tid, fd, **_facts: _send_matrix_via_adapter(
         pc, cid, chunk, media_files=media, thread_id=tid)),
     "slack": (False, [], _via_adapter_route)}
 _MEDIA_VIA_ADAPTER_ROUTE = (True, None, _via_adapter_route)
@@ -673,10 +708,34 @@ _MEDIA_VIA_ADAPTER_ROUTE = (True, None, _via_adapter_route)
 _MEDIA_PLATFORMS_NOTE = "telegram, discord, matrix, weixin, signal, feishu, whatsapp and slack"
 
 
+def _record_staging_losses(media_files, unpinned, media_dropped):
+    """Keep the mirror on original paths, excluding files that never reached the sender."""
+    if not unpinned:
+        return media_files
+    # Report the filename, not the gateway's resolved host directory.
+    media_dropped.extend({"path": os.path.basename(path), "reason": "changed after validation"}
+                         for path, _ in media_files if path in unpinned)
+    return [media for media in media_files if media[0] not in unpinned]
+
+
+async def _send_pinned_to_platform(platform, pconfig, chat_id, message, *, media_files, dropped_paths=None, **kwargs):
+    """``_send_to_platform`` with each Docker attachment swapped for a copy pinned where validation
+    resolved it (the container can relink its mounts until the upload opens the file); the copies
+    last until the send returns."""
+    async with contextlib.AsyncExitStack() as cleanup:
+        pinned, _ = await stage_docker_media(media_files, [], cleanup, dropped_paths=dropped_paths)
+        result = await _send_to_platform(platform, pconfig, chat_id, message, media_files=pinned, **kwargs)
+    if len(pinned) < len(media_files) and isinstance(result, dict) and result.get("success"):
+        result["warnings"] = [*result.get("warnings", []), f"{len(media_files) - len(pinned)} attachment(s) "
+                              "changed after validation and were not sent"]
+    return result
+
+
 async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None, media_files=None,
-                            force_document=False, mentions=None, args=None, notify=None):
+                            force_document=False, mentions=None, args=None, notify=None, job_id=None):
     """Route to the platform sender, chunking long text with the adapters' splitter. Order matters:
-    Telegram (chunks itself), plugin standalone sends, native chunked, generic text."""
+    Telegram (chunks itself), plugin standalone sends, native chunked, generic text. The transport is
+    settled before the text is split: a live adapter and a standalone sender can have different limits."""
     from gateway.config import Platform
     platform_name = platform.value if hasattr(platform, "value") else str(platform)
     media_files = media_files or []
@@ -686,23 +745,30 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         return err or await sender(pconfig, chat_id, message, thread_id=thread_id, media_files=media_files,
                                    force_document=force_document, **_optional_sender_kwargs(sender, notify=notify))
     from gateway.platforms.base import BasePlatformAdapter
-    max_len = _platform_max_length(platform)
-    chunks = BasePlatformAdapter.truncate_message(message, max_len) if max_len else [message]
+    facts = {key: value for key, value in (("notify", notify), ("job_id", job_id)) if value is not None}
     policy = _standalone_send_policy(platform_name)
+
+    def split(limit):
+        return BasePlatformAdapter.truncate_message(message, limit) if limit else [message]
     if policy is not None and (policy.all_sends or (policy.mentions and mentions) or (media_files and policy.media)):
-        return await _send_plugin_standalone(platform_name, pconfig, chat_id, message, chunks, media_files,
+        max_len = _platform_max_length(platform, standalone=True)
+        return await _send_plugin_standalone(platform_name, pconfig, chat_id, message, split(max_len), media_files,
                                              thread_id=thread_id, max_len=max_len, force_document=force_document,
-                                             mentions=mentions)
+                                             mentions=mentions, **facts)
     route = _CHUNKED_ROUTES.get(platform_name) or (
         _MEDIA_VIA_ADAPTER_ROUTE if policy is not None and policy.media_via_adapter else None)
     if route is not None and (media_files or not route[0]):
         _, empty_media, sender = route
-        return await _send_chunks(chunks, lambda chunk, is_last: sender(
-            platform, pconfig, chat_id, chunk, media_files if is_last else empty_media, thread_id, force_document))
+        return await _send_chunks(split(_platform_max_length(platform)), lambda chunk, is_last: sender(
+            platform, pconfig, chat_id, chunk, media_files if is_last else empty_media, thread_id, force_document,
+            **facts))
 
-    # Generic path: text only. Buzz delivers media natively via _send_via_adapter, so no warning.
+    # Generic path: text only. Buzz and SDK standalone senders deliver media via _send_via_adapter, so no warning.
+    entry = _registry.platform_registry.get(platform_name)
+    takes_media = platform_name == "buzz" or (
+        entry is not None and isinstance(entry.standalone_sender_fn, StandaloneSender))
     warning = None
-    if media_files and platform_name != "buzz":
+    if media_files and not takes_media:
         if not message.strip():
             return {"error": (f"send_message MEDIA delivery is currently only supported for {_MEDIA_PLATFORMS_NOTE}; "
                               f"target {platform_name} had only media attachments")}
@@ -710,10 +776,9 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
                    f"native send_message media delivery is currently only supported for {_MEDIA_PLATFORMS_NOTE}")
     if policy is not None and policy.text_direct:
         # Text-only straight to the plugin's standalone sender (media dropped with the warning above).
+        max_len = _platform_max_length(platform, standalone=True)
         send_one = lambda chunk, is_last: _registry_standalone_send(platform_name, pconfig, chat_id, chunk, thread_id)
     else:
-        from gateway.platform_registry import platform_registry
-        entry = platform_registry.get(platform_name)
         if entry is not None and entry.send_message_handler is not None:
             # Custom handler receives the full typed request once (not per chunk).
             try:
@@ -723,9 +788,16 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
             except Exception as e:
                 return {"error": f"Plugin send_message handler failed: {e}"}
         # Plugin platform: live gateway adapter if available, else standalone_sender_fn.
+        try:
+            live = _live_adapter(platform, chat_id, thread_id)
+        except SharedBotTargetRefused as e:
+            return {"error": str(e)}  # no standalone fallback: that would be the same refusal's bypass
+        max_len = _platform_max_length(platform, standalone=True) if live[1] is None else _live_max_length(
+            platform, entry, live[1], chat_id)
         send_one = lambda chunk, is_last: _via_adapter_route(
-            platform, pconfig, chat_id, chunk, media_files if is_last else [], thread_id, force_document)
-    last_result = await _send_chunks(chunks, send_one)
+            platform, pconfig, chat_id, chunk, media_files if is_last else [], thread_id, force_document,
+            live=live, **facts)
+    last_result = await _send_chunks(split(max_len), send_one)
     if (warning and isinstance(last_result, dict) and last_result.get("success")
             and not last_result.get("media_delivered")):
         last_result["warnings"] = [*last_result.get("warnings", []), warning]

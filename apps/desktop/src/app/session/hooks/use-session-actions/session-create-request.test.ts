@@ -80,6 +80,34 @@ describe('createGatewaySession', () => {
     }
   })
 
+  it('keeps the new chat’s route but not a Persistent override refused by that route', async () => {
+    const pick = { ...params, model: 'claude-fable-5-2', provider: 'anthropic', request_id: 'new-tab' }
+    const sticky = { ...pick, reasoning_effort: 'persistent' }
+    const refusal = (field: string) =>
+      new JsonRpcGatewayError('invalid_params', { code: 4001, data: { reason: 'invalid_params', field } })
+    const request = vi.fn().mockRejectedValueOnce(refusal('reasoning')).mockResolvedValueOnce({ session_id: 's4' })
+
+    await expect(createGatewaySession(null, sticky, request)).resolves.toEqual({ session_id: 's4' })
+    expect(request.mock.calls.map(call => call[1])).toEqual([sticky, { ...pick, reasoning_effort: 'medium' }])
+
+    const configured = new JsonRpcGatewayError('invalid_params', {
+      code: 4001, data: { reason: 'invalid_params', field: 'reasoning', model_reasoning_effort: 'low' }
+    })
+    requestGatewayForAgent.mockRejectedValueOnce(configured).mockResolvedValueOnce({ session_id: 's5' })
+    await createGatewaySession(route, sticky, vi.fn())
+    expect(requestGatewayForAgent.mock.calls[1][3]).toEqual({ ...pick, reasoning_effort: 'low' })
+
+    for (const [sent, error] of [
+      [sticky, refusal('model')],
+      [{ ...pick, reasoning_effort: 'ultra' }, refusal('reasoning')],
+      [sticky, new Error('invalid_params')]
+    ] as const) {
+      const refused = vi.fn().mockRejectedValue(error)
+      await expect(createGatewaySession(null, sent, refused)).rejects.toBe(error)
+      expect(refused).toHaveBeenCalledTimes(1)
+    }
+  })
+
   it('drops project_id only on positive unknown-field rejection and never on invalid_project', async () => {
     const withProject = { ...params, project_id: 'p_bundles' }
     const dropped: string[] = []

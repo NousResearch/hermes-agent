@@ -157,7 +157,3 @@ class TestFanoutStampsActivity:
             _SLOTS, [{"role": "user", "content": "hello"}]
         )
         assert len(outputs) == 2
-        assert all(
-            not isinstance(text, str) or isinstance(text, str)
-            for _lbl, text, _acct in outputs
-        )

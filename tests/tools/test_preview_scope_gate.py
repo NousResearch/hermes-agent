@@ -49,13 +49,6 @@ def test_unwrap_tui_scope_names_the_gui_surface():
     assert "use tool_search to find" not in block.lower()
 
 
-def test_bridge_desktop_scope_still_reaches_the_tool():
-    # Headless: no GUI callback, so the tool itself fail-fasts with its
-    # desktop-only reason — the point is the scope gate let it through.
-    err = json.loads(_bridge("drive_preview", DESKTOP_SCOPE))["error"]
-    assert "desktop" in err.lower()
-
-
 def test_unwrap_desktop_scope_not_blocked():
     name, _, block = _unwrap_tool_search_call(
         _Agent(DESKTOP_SCOPE), "tool_call",

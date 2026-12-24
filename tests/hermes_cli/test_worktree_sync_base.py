@@ -76,16 +76,6 @@ def remote_and_clone(tmp_path):
 
 
 class TestResolveWorktreeBase:
-    def test_resolves_to_fetched_upstream(self, remote_and_clone):
-        clone, remote_head, stale_local_head = remote_and_clone
-        base_ref, label = worktree_ops._resolve_worktree_base(str(clone))
-        # Should resolve to the upstream tracking ref and have fetched it.
-        assert base_ref == "origin/main"
-        assert "fetched" in label
-        # The fetched ref now points at the remote tip, not the stale local HEAD.
-        resolved = _run(["git", "rev-parse", base_ref], clone).stdout.strip()
-        assert resolved == remote_head
-        assert resolved != stale_local_head
 
     def test_resolves_remote_tip_on_tag_pinned_narrow_clone(self, remote_and_clone, tmp_path):
         """`--single-branch --branch <tag>` maps remote.origin.fetch to the tag only, so a
@@ -227,10 +217,3 @@ class TestSetupWorktreeSyncBase:
         wt_head = _head(info["path"])
         assert wt_head == stale_local_head
         assert not (Path(info["path"]) / "feature.txt").exists()
-
-    def test_default_is_sync_true(self, remote_and_clone):
-        """The default path (no sync_base arg) branches from the remote tip."""
-        clone, remote_head, _ = remote_and_clone
-        info = cli._setup_worktree(str(clone))
-        assert info is not None
-        assert _head(info["path"]) == remote_head

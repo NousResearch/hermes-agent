@@ -128,8 +128,84 @@ async def mutate_session(authority, actor, ref, params):
     authority._require_admission_open()
     # A request socket can disappear while its writer is inside to_thread. The owner task keeps
     # the session gate until commit AND publication finish, and retirement joins that same task.
-    task = track_mutation(authority, _owned_mutation(authority, actor, ref, params))
+    task = track_mutation(authority, _owned_mutation_and_rehome(authority, actor, ref, params))
     return await asyncio.shield(task)
+
+
+async def _owned_mutation_and_rehome(authority, actor, ref, params):
+    # One tracked, shielded task: a cancelled request cannot commit the assignment and skip the move.
+    if not _assigns_project(params):
+        return await _owned_mutation(authority, actor, ref, params)
+    owner = _owner_ref(authority, ref, params)
+    live = authority.sessions.get(owner.session_id)
+    if live is None:
+        result = await _owned_mutation(authority, actor, ref, params)
+        # The membership write's read gate may have mounted the row; repair under its lock then.
+        live = authority.sessions.get(owner.session_id)
+        async with live.mutation_lock if live is not None else nullcontext():
+            repaired = await _rehome_gone_workspace(authority, actor, ref, owner, params, result)
+    else:
+        # The membership write and its repair share the session's mutation lock: no other write
+        # lands between them, and the repair reads the membership that write left behind.
+        async with live.mutation_lock:
+            result = await _mutate_session(authority, actor, ref, params, owner=owner)
+            repaired = await _rehome_gone_workspace(authority, actor, ref, owner, params, result)
+    if repaired is not result and live is not None:
+        authority._schedule(owner)  # the workspace move published a new frozen policy
+    return repaired
+
+
+def _assigns_project(params):
+    payload = params.get('payload')
+    return (params.get('operation') == 'sidebar' and isinstance(payload, dict)
+            and 'project_membership' in payload)
+
+
+async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+    """Filing a chat whose working folder is gone in a project also moves it into that project's
+    folder. Such a chat refuses every turn, and its refusal names Move to project as the way out,
+    but a project assignment is membership metadata only, so the chat stayed bricked after the move
+    (a project folder renamed outside Hermes). A chat whose folder still exists keeps it.
+
+    The folder is the chat's CURRENT project's, read from the same row snapshot as the revision the
+    move is fenced on, never the request's target: an exact retry of an older assignment (A, after a
+    later move to B) replays its stored receipt and must not move the chat into A's folder while the
+    sidebar shows B. The caller holds the owner's mutation lock (when the session is live); the
+    revision fence still refuses the move if any write landed after that snapshot. Returns *result*,
+    or *result* with the post-repair revision when the move committed.
+    """
+    from gateway.session_policy import restore_policy, workspace_ready
+    from hermes_cli.projects_db import active_project_primary_path
+    store = authority_persistence(authority)
+    row = await asyncio.to_thread(store.sessions.get, owner.session_id)
+    project_id = getattr(row, 'project_id', None)
+    if not project_id:
+        return result  # the chat is in no project now (a later removal won): nothing to re-home into
+    try:
+        receipt = await asyncio.to_thread(store.bindings.receipt, owner.session_id)
+    except AuthorityRefusal:
+        return result  # no frozen policy (a messaging chat): nothing to re-home
+    if workspace_ready(restore_policy(receipt.policy)):
+        return result
+    folder = await asyncio.to_thread(active_project_primary_path, store.scope.profile_dir, project_id)
+    if folder is None:
+        return result
+    move = {'session_id': owner.session_id,
+            'request_id': f"{params['request_id']}:workspace:{row.runtime_revision}",
+            'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
+            'operation': 'workspace', 'payload': {'cwd': folder}}
+    try:
+        await _mutate_session(authority, actor, owner, move, owner=owner)
+    except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
+        # The assignment stands; the chat keeps its refusal, which still names the way out.
+        logger.warning('Moving session %s into project folder %s refused: %s', owner.session_id, folder,
+                       getattr(exc, 'reason', exc))
+        return result
+    # The client fences its next write on the revision it is answered with: the post-repair one.
+    current = await asyncio.to_thread(store.sessions.get, ref.session_id)
+    if current is None or not isinstance(result, dict):
+        return result
+    return {**result, 'revision': current.runtime_revision, 'execution_generation': current.runtime_generation}
 
 
 async def _owned_mutation(authority, actor, ref, params):
@@ -217,7 +293,7 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
                               'session:create' in actor.capabilities)
         history = ImportControl(writer, imported_ids) if operation == 'import' else ClaimHistory(writer)
     return await write_mutation(authority, ref, params, editor_servers, principal_id=actor.subject, history=history,
-                                commit_lock=commit_lock)
+                                commit_lock=commit_lock, owner=owner)
 
 
 def _runtime_owns_authority(authority) -> bool:
@@ -234,11 +310,13 @@ def _runtime_owns_authority(authority) -> bool:
     return getattr(runner, 'session_authority', None) is authority
 
 
-async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None):
+async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None,
+                         owner=None):
     """The writer phase of ``session.mutate``, and of the admission-start editor MCP re-freeze
     (``refreeze_editor_mcp``): fenced prepare, the receipt commit, then its runtime projections.
     The caller authorized the change and holds the session's locks; this takes neither. *history* is the
-    history-control write the receipt transaction runs (a cold-history claim or an import's binding)."""
+    history-control write the receipt transaction runs (a cold-history claim or an import's binding).
+    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive parks."""
     from persistence.authority.admissions import GateRefusal
     from persistence.authority.runtime import LocalSnapshot, MutationOutcome, PreparedMutation, parse_mutation
     operation = params['operation']
@@ -277,7 +355,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
     prepared = None
     if operation == 'branch':
         from gateway.session_local_mcp import prepare_branch_editor
-        # Discovery launches the child's servers: the fences (receipt, revision, generation, idle) answer first.
+        # Discovery launches the child's servers: the fences (receipt, revision, generation, no
+        # unknown turn, no compression) answer first.
         prepared, editor_servers = await prepare_branch_editor(authority, ref, editor_servers, prepare_only)
     if operation in {*_POLICY, 'compress'}:
         prepared = await prepare_only()
@@ -323,7 +402,10 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 from gateway.session_onboarding import ending_run_on_delete
                 commit = partial(ending_run_on_delete, store, ref.session_id, commit, persistence=store)
             try:
-                outcome = await asyncio.to_thread(commit)
+                from gateway.session_policy import protect_branch_secrets
+                # Branch publication below is synchronous from the moment the commit returns.
+                with protect_branch_secrets(authority, ref.session_id) if operation == 'branch' else nullcontext():
+                    outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
             finally:
                 if operation == 'compress':
@@ -331,6 +413,14 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     # session; a refused commit only releases a one-off engine.
                     from gateway.session_mutation_compress import finish_compress_engine
                     await finish_compress_engine(authority, prepared, result if applied else None)
+        if applied and operation in {'archive', 'sidebar'} and 'archived' in params['payload']:
+            # First, with no await since the commit: no result may find the archived chat still viewed. An
+            # exact retry parks nobody, since the user may have reopened the chat meanwhile.
+            from gateway.session_viewer_close import park_viewers, unpark_viewers
+            if params['payload']['archived']:
+                park_viewers(authority, (owner or ref).session_id, announce=owner not in (None, ref))
+            else:
+                unpark_viewers(authority, (owner or ref).session_id)
         try:
             await _project_result(authority, ref, live, params, result, editor_servers, applied=applied)
         finally:

@@ -37,6 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -206,7 +207,7 @@ export const en: Translations = {
       rulesReadOnly: 'Rules cannot be changed right now.',
       rulesAppOff: (name: string) => `Turn ${name} on to change its tools.`,
       rulesSignIn: 'Sign in to change what Hermes may do here.',
-      orgNote: (count: number) => `Your organisation turned ${count} tools off.`,
+      orgNote: (count: number) => `Your organisation turned ${count} ${count === 1 ? 'tool' : 'tools'} off.`,
       orgLink: 'Open the connectors admin',
       connectEnded: 'The sign-in did not finish.',
       connectOpenAgain: 'Open the link again',
@@ -234,7 +235,7 @@ export const en: Translations = {
       facetSwitch: (facet: string) => `Turn ${facet} tools on or off`,
       moreHints: (count: number) => `+${count}`,
       staleSignIn: 'Sign in to read the latest tool list.',
-      searchCountPlaceholder: (count: number) => `Search ${count} tools`,
+      searchCountPlaceholder: (count: number) => `Search ${count} ${count === 1 ? 'tool' : 'tools'}`,
       toolList: (name: string) => `${name} tools`,
       categorySelect: (count: number) => `${count} categories`,
       showDeprecated: (count: number) => `Show ${count} deprecated`,
@@ -452,6 +453,7 @@ export const en: Translations = {
       methodNotAllowed:
         "Hermes' background service is out of step with the app, probably after an update. Restart it to fix this.",
       microphonePermission: 'Microphone permission was denied.',
+      tooLarge: 'The error message was too large to show.',
       errorPage: (status: null | number) =>
         status === null
           ? 'The server returned an error. Try again.'
@@ -461,13 +463,20 @@ export const en: Translations = {
       codeSkewRestartRequired:
         'Hermes was updated but is still running the old version. Restart it to finish the update.',
       rpcOutOfSync: 'The app and the backend are on different versions. Update both.',
+      gatewayNoReply: 'Hermes is taking too long to answer. It may be busy; try again in a moment.',
+      gatewayDisconnected: 'Lost the connection to Hermes. It reconnects on its own; try again in a moment.',
+      gatewayConnectionChanged: 'Hermes reconnected while this was in progress. Try again.',
+      gatewayNotConnected: "Hermes isn't connected yet. Try again in a moment.",
+      gatewayUnreachable: "Can't reach Hermes. Make sure it's running, then try again.",
+      gatewayRestarting: 'Hermes is restarting. Try again in a moment.',
       restartHermesFailed: "Couldn't restart Hermes"
     },
     actions: {
       restartHermes: 'Restart Hermes',
       openKeys: 'Open Keys',
       openGateways: 'Open Gateways',
-      openMaintenance: 'Open Maintenance'
+      openMaintenance: 'Open Maintenance',
+      undoArchive: 'Undo'
     },
     voice: {
       configureSpeechToText: 'Configure speech-to-text to use voice mode.',
@@ -535,6 +544,10 @@ export const en: Translations = {
       accessReadWriteBody: folder => `Read and write: ${folder}`,
       networkTitle: 'Website access needed',
       networkTitleNamed: session => `Website access needed — ${session}`,
+      scheduleTitle: 'Hermes wants to schedule a job',
+      scheduleTitleNamed: session => `Hermes wants to schedule a job — ${session}`,
+      scheduleEditTitle: 'Hermes wants to change a job',
+      scheduleEditTitleNamed: session => `Hermes wants to change a job — ${session}`,
       allowAction: 'Allow',
       denyAction: 'Deny',
       inputTitle: 'Input needed',
@@ -645,6 +658,7 @@ export const en: Translations = {
       'session.focusSearch': 'Search sessions',
       'session.togglePin': 'Pin / unpin current session',
       'session.archive': 'Archive current session',
+      'session.undoArchive': 'Undo archive',
       'conversation.scrollPageUp': 'Scroll conversation up one page',
       'conversation.scrollPageDown': 'Scroll conversation down one page',
       'workspace.newWorktree': 'New worktree',
@@ -657,7 +671,7 @@ export const en: Translations = {
       'composer.reasoningDown': 'Reasoning level down',
       'view.toggleSidebar': 'Toggle sessions sidebar',
       'view.cycleSidebarGrouping': 'Cycle session grouping',
-      'view.toggleRightSidebar': 'Toggle file browser',
+      'view.toggleRightSidebar': 'Toggle right sidebar',
       'view.toggleReview': 'Toggle review pane',
       'view.toggleStatusbar': 'Toggle status bar',
       'view.toggleTabStrip': 'Toggle tabs',
@@ -966,6 +980,7 @@ export const en: Translations = {
       saving: 'Saving…',
       updated: 'Saved item updated',
       keepSecretPlaceholder: 'Leave blank to keep',
+      editOutdated: 'This item changed. Close and reopen it to edit the latest version.',
       editUnsupported:
         'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.',
       otpField: 'Authenticator key',
@@ -985,7 +1000,8 @@ export const en: Translations = {
           `Not detected. Install the ${name} command-line tool and sign in to it; Hermes picks it up automatically.`,
         disabledDesc: 'Detected but turned off for Hermes.',
         lockedDesc: 'Detected. The agent will ask you to unlock it when it needs a login, or unlock now.',
-        unlockedDesc: 'Unlocked for this session. Locks automatically after 30 minutes idle or when Hermes closes.',
+        unlockedDesc:
+          'Stays unlocked until you select Lock or Hermes stops running, so scheduled jobs and chats keep access. Interactive 1Password sessions can expire sooner.',
         statusLocked: 'Locked',
         statusNotDetected: 'Not detected',
         statusOff: 'Off',
@@ -1100,6 +1116,11 @@ export const en: Translations = {
       },
       backdropTitle: 'Chat Backdrop',
       backdropDesc: 'The faint statue image behind the conversation.',
+      edgeHoverRevealTitle: 'Reveal Hidden Sidebars on Edge Hover',
+      edgeHoverRevealDesc: 'Pressing the pointer against a window edge slides in a hidden sidebar or files pane. Off keeps them closed until you use its toggle or shortcut.',
+      composerAutopredictTitle: 'Composer autopredict',
+      composerAutopredictDesc:
+        'Show inline ghost-text completions from past prompts and next-message suggestions while typing.',
       userBubbleTitle: 'Message Bubble',
       userBubbleDesc: 'How see-through your own messages are. Solid at 0; only the outline remains at 100.',
       textDirectionTitle: 'Text direction',
@@ -1344,7 +1365,29 @@ export const en: Translations = {
       shortcutDesc: 'Needs at least one modifier, e.g. CommandOrControl+Shift+Space.',
       active: 'Shortcut is active.',
       takenBy: 'Another app already uses this shortcut — pick a different one.',
-      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.'
+      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.',
+      ask: 'Ask Hermes…',
+      disconnected: 'Not connected — open Hermes to reconnect',
+      sendTo: 'Send to',
+      targetSession: 'Target chat',
+      currentChat: 'Current chat',
+      newSession: 'New chat',
+      captureExpired: 'This window capture has expired.',
+      unconfirmed: 'Delivery unconfirmed. Check the chat before sending again. Press Esc to dismiss.',
+      sendFailed: 'The prompt could not be sent.',
+      wrongChat: 'The prompt may have reached another chat. Check before sending again.',
+      attachWindow: 'Window…',
+      windowSearch: 'Find a window by name',
+      windowNone: 'No open window matches.',
+      windowRemove: 'Remove window',
+      windowCaptureFailed: 'That window is closed or could not be captured. Nothing was attached.',
+      windowExpired: 'That window list is out of date. Search again.',
+      windowPermission: 'Allow Screen Recording for Hermes to capture another app’s window.',
+      windowOwnerUnavailable: 'Hermes can’t verify which app owns these windows. Try a window from another app.',
+      windowX11FrameUnavailable: 'Cannot verify X11 window frames. Use a window manager that gives each window its own frame, or send text only.',
+      windowX11Unavailable: 'Cannot list windows. Check that X11 or XWayland is running and xprop and xwininfo are installed.',
+      windowListFailed: 'Could not list open windows.',
+      windowReattach: 'The window image was not sent. Attach the window again to include it.'
     },
     credentials: {
       pasteKey: 'Paste key',
@@ -1527,6 +1570,7 @@ export const en: Translations = {
       connectedTo: (baseUrl, version) => `Connected to ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote gateway reachable',
       signedOutTitle: 'Signed out',
+      signOutUnconfirmed: 'Signed out locally. Remote sign-out was not confirmed.',
       signedOutMessage: 'Cleared the remote gateway session.',
       failedLoad: 'Gateway settings failed to load',
       signInFailed: 'Sign-in failed',
@@ -1568,6 +1612,7 @@ export const en: Translations = {
         'Hermes is not installed on the remote host. Install it there (curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh) or set the Hermes path.',
       sshErrPlatform:
         'Unsupported remote platform. Hermes Desktop SSH mode supports Linux, macOS, and Windows remote hosts.',
+      sshRetryPaused: (seconds: number) => `Retry paused for ${seconds} s.`,
       sshErrTimeout: 'SSH connection timed out. The host may be unreachable or asleep.',
       sshErrUpdateRequired: 'Update Hermes on the remote host before connecting with Desktop SSH.',
       sshErrInteractiveAuth:
@@ -1617,7 +1662,7 @@ export const en: Translations = {
       remove: 'Remove',
       test: 'Test connection',
       capabilitySummary: (tools, prompts, resources) =>
-        `${[`${tools} tools`, ...(prompts ? [`${prompts} prompts`] : []), ...(resources ? [`${resources} resources`] : [])].join(', ')} enabled`,
+        `${[`${tools} ${tools === 1 ? 'tool' : 'tools'}`, ...(prompts ? [`${prompts} ${prompts === 1 ? 'prompt' : 'prompts'}`] : []), ...(resources ? [`${resources} ${resources === 1 ? 'resource' : 'resources'}`] : [])].join(', ')} enabled`,
       costTokens: tokens => `~${tokens} tok/call`,
       usage30d: uses => `${uses} uses/30d`,
       statusConnecting: 'Connecting…',
@@ -1626,7 +1671,7 @@ export const en: Translations = {
       statusOff: 'Off',
       allServers: 'All servers',
       authenticatedTitle: 'Authenticated',
-      authenticatedMessage: (server, count) => `${server}: ${count} tools`,
+      authenticatedMessage: (server, count) => `${server}: ${count} ${count === 1 ? 'tool' : 'tools'}`,
       authenticate: 'Authenticate',
       noOutput: 'No output yet.',
       deepLinkTitle: 'Add MCP server?',
@@ -2436,7 +2481,7 @@ export const en: Translations = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} active`,
     failedCount: count => `${count} failed`,
-    toolsCount: count => `${count} tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     filesCount: count => `${count} files`,
     updatedAgo: age => `updated ${age}`,
     ageNow: 'now',
@@ -3488,8 +3533,6 @@ export const en: Translations = {
       statusNeedsInput: 'Needs input',
       statusDelegatingSimple: count => `${count} running`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagent' : 'subagents'}`,
-      statusBackgroundSimple: 'Running',
-      statusBackgroundAdvanced: 'Background job',
       popoverWorkingSimple: count => `Writing reply · ${count} ${count === 1 ? 'task' : 'tasks'} running`,
       popoverWorkingAdvanced: count => `Writing reply · ${count} ${count === 1 ? 'subagent' : 'subagents'} running`,
       popoverDelegatingSimple: count => `Finishing up · ${count} ${count === 1 ? 'task' : 'tasks'} left`,
@@ -3545,6 +3588,7 @@ export const en: Translations = {
     placeholderStarting: 'Starting Hermes...',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
+    useSuggestion: 'Use suggestion',
     browseAllSessions: 'Browse all sessions…',
     newSessionPlaceholders: [
       'What are we building?',
@@ -3734,6 +3778,8 @@ export const en: Translations = {
     attach: 'Attach',
     queued: count => `${count} Queued`,
     queuedPaused: count => `${count} Queued — paused`,
+    queuedAutomatic: count => `${count} automatic`,
+    queueAutomaticNote: 'Automatic, not from you',
     attachmentOnly: 'Attachment-only turn',
     emptyTurn: 'Empty turn',
     hiddenQueued: 'Setup note',
@@ -3750,8 +3796,27 @@ export const en: Translations = {
     queueSend: 'Send',
     queueDelete: 'Delete',
     queueLostNote: 'Turn lost during restart',
+    workerChecking: 'Checking the previous run',
+    workerPaused: 'Chat paused. The previous run may still be working.',
+    workerStillPaused: 'Still paused. The previous run may still be working.',
+    workerCheckAgain: 'Check again',
+    workerInspect: 'Inspect progress',
+    workerLeavePaused: 'Leave paused',
+    workerCheckFailed: 'Could not check the previous run. This chat is still paused.',
+    workerNoProgress: 'No progress saved yet.',
+    workerReadFailed: 'Could not read saved progress.',
     restoreImageDraft: 'Restore image draft',
     queueCancelFailed: "Couldn't remove the queued turn",
+    steerAnsweredTitle: 'Correction reached the agent',
+    steerAnsweredBody: 'The connection dropped, but Hermes shows the agent received your correction and replied after it before the turn ended. It was not sent again — check the reply to see whether it took effect.',
+    steerUnansweredTitle: 'Correction sent, no reply',
+    steerUnansweredBody: 'Your correction was sent, but the turn ended before the agent replied to it. It was not sent again — check whether it took effect before repeating it.',
+    steerUnknownTitle: 'Couldn\'t confirm the correction',
+    steerUnknownBody: 'The connection dropped before Hermes confirmed your correction, and its delivery can\'t be verified. It was not sent again — check the chat before repeating it.',
+    steerRanSeparatelyTitle: 'Sent as its own message',
+    steerRanSeparatelyBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead. It was delivered and is not sent again — its reply is in the chat.',
+    steerRanSeparatelyFailedTitle: 'Sent as its own message, which failed',
+    steerRanSeparatelyFailedBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead, and that turn ended with an error. It was delivered and is not sent again — see the error in the chat.',
     queueLostDiscard: 'Discard',
     queueLostDiscardTip:
       'The gateway restarted mid-turn and cannot finish this one. Discard it so the queued turns behind it run.',
@@ -3870,6 +3935,9 @@ export const en: Translations = {
       goalDoneTurns: turns => `${turns} turn${turns === 1 ? '' : 's'}`,
       goalTurn: turn => `Turn ${turn}`,
       goalActions: 'Goal actions',
+      copyGoal: 'Copy goal',
+      editGoal: 'Edit goal',
+      stopGoal: 'Stop goal',
       viewDetails: 'View details',
       addCriterion: 'Add criterion',
       addCriterionDialogTitle: 'Add criterion',
@@ -3893,6 +3961,7 @@ export const en: Translations = {
       noCriteria: 'No criteria',
       goalDetailsTitle: 'Goal details',
       objectiveLabel: 'Objective',
+      goalChangedReopen: 'This goal changed since you opened this. Cancel and reopen it to edit the current goal.',
       contractOutcome: 'Outcome',
       contractVerification: 'Verification',
       contractConstraints: 'Constraints',
@@ -4195,6 +4264,11 @@ export const en: Translations = {
     viewDocs: 'View install docs',
     installTo: 'Will install to',
     retryAfterRun: 'I’ve run it -- retry',
+    chooseCloudAgents: 'Select one or more agents. The first one you select opens now.',
+    runLocally: 'Run Hermes on this computer',
+    fullDesktopDownload: 'Download the full desktop app.',
+    remoteAccessOff: 'Remote agents start with access to this computer turned off.',
+    changeCloudAccount: 'Use another account or team',
     setupChoiceTitle: 'Set up Hermes Desktop',
     setupChoiceDesc:
       'Connect this app to a Hermes gateway you already run, or install Hermes locally on this computer.',
@@ -4413,6 +4487,7 @@ export const en: Translations = {
       xhigh: 'Extra High',
       max: 'Max',
       ultra: 'Ultra',
+      persistent: 'Persistent',
       sendsOnRoute: (level: string) => `sends ${level} on this route`,
       updateFailed: 'Model option update failed',
       fastFailed: 'Fast mode update failed',
@@ -4440,6 +4515,7 @@ export const en: Translations = {
       machineStatus: (machine, status) => `${machine} status: ${status}`,
 
       address: 'Address',
+      cloudMachine: 'Hermes Cloud Machine',
       deviceActions: device => `Device details and actions: ${device}`,
       expandAgentsFor: device => `Expand agents for ${device}`,
       collapseAgentsFor: device => `Collapse agents for ${device}`,
@@ -4555,6 +4631,16 @@ export const en: Translations = {
         toggle: 'System resources'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `Usage could not be refreshed (next try ${when})`,
+          freshChat: 'Every chat on this plan shares it. A new chat frees context, not allowance.',
+          lastRead: ago => `Last read ${ago}, not live.`,
+          resetsIn: when => `resets in ${when}`,
+          throttled: when => `Usage reads are rate limited (next try ${when})`,
+          title: 'Plan allowance',
+          unavailable: 'Usage is not available right now',
+          used: percent => `${percent} used`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',
@@ -4682,9 +4768,9 @@ export const en: Translations = {
     binaryTitle: 'This looks like a binary file',
     binaryBody: label => `Previewing ${label} may show unreadable text.`,
     largeTitle: 'This file is large',
-    largeBody: (label, size) => `${label} is ${size}. Hermes will only show the first 512 KB.`,
+    largeBody: (label, size) => `${label} is ${size}. Large files may take a moment to load.`,
     previewAnyway: 'Preview anyway',
-    truncated: 'Showing first 512 KB.',
+    truncated: 'Preview truncated at the size limit.',
     noInlineTitle: 'No inline preview',
     noInlineBody: mimeType => `${mimeType || 'This file type'} can still be attached as context.`,
     edit: 'Edit',
@@ -4717,7 +4803,8 @@ export const en: Translations = {
       sentTitle: 'Sent to chat',
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
-    web: enPreviewWeb
+    web: enPreviewWeb,
+    reportExport: enReportExport
   },
 
   interfaceMode: {
@@ -4748,6 +4835,7 @@ export const en: Translations = {
     zoneMenuLabel: title => `Zone options for ${title}`,
     lastTabKeptTitle: 'Last tab stays',
     resizePanes: 'Resize panes',
+    closePane: 'Close pane and keep tabs',
     lastTabKeptBody: 'This zone needs at least one visible tab. Show another tab first, or collapse the whole sidebar.',
     toggleStripTab: title => `Toggle ${title} tab`,
     minimize: 'Minimize',
@@ -4842,6 +4930,26 @@ export const en: Translations = {
       thoughtFor: duration => `Thought for ${duration}`,
       worked: 'Worked',
       workedFor: duration => `Worked for ${duration}`,
+      work: {
+        authorized: name => `Authorized ${name}`,
+        checkedConnections: 'Checked connections',
+        checking: 'Checking',
+        complete: 'Complete',
+        connected: name => (name ? `Connected ${name}` : 'Connected'),
+        couldNotConnect: name => (name ? `Could not connect ${name}` : 'Could not connect'),
+        disabled: name => `Disabled ${name}`,
+        dispatched: 'Dispatched',
+        enabled: name => `Enabled ${name}`,
+        failed: 'Failed',
+        installed: name => `Installed ${name}`,
+        openTask: goal => `Open ${goal} in new window`,
+        reconnected: name => `Reconnected ${name}`,
+        removed: name => `Removed ${name}`,
+        renamed: name => `Renamed ${name}`,
+        skipped: name => (name ? `Skipped ${name}` : 'Skipped'),
+        tasksComplete: count => `${count} ${count === 1 ? 'task' : 'tasks'} complete`,
+        tasksFinished: (done, total) => `${done} of ${total} tasks complete`
+      },
       turnDuration: duration => `This turn took ${duration}`,
       reviewGroup: count => `${count} self-improvement reviews`,
       today: time => `Today, ${time}`,
@@ -4851,6 +4959,11 @@ export const en: Translations = {
       moreActions: 'More actions',
       branchNewChat: 'Branch in new chat',
       react: 'React',
+      reply: 'Reply',
+      replyingTo: author => `Replying to ${author}`,
+      replyTargetUser: 'You',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'Cancel reply',
       dismissError: 'Dismiss error',
       responseContinuing: 'Continuing…',
       responseStopped: 'Response stopped',
@@ -4884,6 +4997,10 @@ export const en: Translations = {
       errorChooseModelLink: 'Choose another model',
       errorRetryAtResetShort: time => `Retry at ${time}`,
       errorRateLimitResetBody: (provider, time) => `You've hit ${provider}'s rate limit. It resets at ${time}.`,
+      errorRateLimitQuotaTitle: provider => `${provider} usage limit reached`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Your ${provider} usage limit has reset. Retry to send it again.`,
+      errorResolvedNote: title => `${title} · Resolved, a later reply went through.`,
       errorGenericProvider: 'The AI service',
       errorToastTitle: "Hermes couldn't finish the reply",
       errorRetry: 'Retry',
@@ -5012,6 +5129,10 @@ export const en: Translations = {
       statusDone: 'Done',
       resultUnavailable: 'Result unavailable',
       resultInterrupted: 'Interrupted',
+      connectorOutcome: {
+        unknown: 'Outcome unknown',
+        unknownDetail: 'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.'
+      },
       memoryWriteNoted: 'Memory write noted',
       previewSummary: size => `Showing preview (${size} total)`,
       previewSummaryUnknown: 'Showing preview',
@@ -5043,6 +5164,28 @@ export const en: Translations = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Running ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Running ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Saved but not scheduled',
+        running: 'Scheduling a job',
+        leftOut: name => `Left out "${name}"`,
+        leftOutUnnamed: 'Left out a job',
+        proposed: name => `Proposed "${name}"`,
+        proposedUnnamed: 'Proposed a job',
+        done: {
+          create: name => `Scheduled "${name}"`,
+          update: name => `Updated "${name}"`,
+          remove: name => `Removed "${name}"`,
+          pause: name => `Paused "${name}"`,
+          resume: name => `Resumed "${name}"`
+        },
+        unnamed: {
+          create: 'Scheduled a job',
+          update: 'Updated a job',
+          remove: 'Removed a job',
+          pause: 'Paused a job',
+          resume: 'Resumed a job'
+        }
       },
       titles: {
         browser_click: { done: 'Clicked page element', pending: 'Clicking page element', pendingAction: 'Clicking' },
@@ -5140,10 +5283,8 @@ export const en: Translations = {
     promptFailed: 'Prompt failed',
     providerCredentialRequired: 'Add a provider credential before sending your first message.',
     emptySlashCommand: 'empty slash command',
-    slashCommandIgnoredTitle: 'Command not sent',
-    slashCommandIgnoredBody:
-      'Slash commands cannot be combined with attachments. Remove the attachment or send the command separately.',
-    steerAttachmentsIgnoredBody: "Steer can't carry attachments; use /queue or send it after the turn.",
+    slashCommandIgnoredTitle: 'Attachments not sent',
+    slashCommandIgnoredBody: 'This command didn’t send your attachments. They’re still in the composer.',
     desktopCommands: 'Desktop commands',
     skillCommandsAvailable: count => `${count} skill commands available.`,
     warningLine: message => `warning: ${message}`,
@@ -5159,8 +5300,10 @@ export const en: Translations = {
     newChatsProfile: name => `New chats will use profile ${name}.`,
     setProfileFailed: 'Failed to set profile',
     sttDisabled: 'Speech-to-text is disabled in settings.',
+    sttCheckFailed: "Couldn't check whether speech-to-text is on for this agent. Try again.",
     stopFailed: 'Stop failed',
     stopRetry: 'Retry',
+    stopHoldNotStored: "Stopped, but the queue's pause could not be saved: restarting Hermes would run the queued messages.",
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',
@@ -5169,6 +5312,10 @@ export const en: Translations = {
     readOnlyTranscriptBody:
       'No connected backend claims this older chat yet, so it opened as a read-only transcript. Its history is intact; sending is disabled until a backend claims it.',
     readOnlyTranscriptSendBlocked: 'This chat is open as a read-only transcript — sending is disabled.',
+    machineUnreachable: machine => (machine ? `${machine} is unreachable` : 'Machine unreachable'),
+    chatUpdatesPaused: 'Updates and sending paused',
+    chatReconnecting: 'Reconnecting this chat…',
+    sessionReconnectFailed: "Couldn't reconnect to this session",
     resumeStrandedTitle: "Couldn't load this session",
     resumeStrandedBody:
       'The connection to this session failed and automatic retries gave up. Check that the gateway is running, then try again.',

@@ -1,7 +1,7 @@
 name: taskaid
 title: Taskaid
 repo: https://github.com/satriahq/taskaid-plugins
-sha: ddc36c4034b871d864502ddb99784e7f0213eb08
+sha: a47bc738fddc15535158ec5df646e2042cf09f5a
 subdir: hermes
 description: >-
   Manage Taskaid tasks, lists and daily plans that you and your agents share, through Taskaid's
@@ -14,16 +14,16 @@ description: >-
   save_list and save_plan tools create and update the user's tasks, lists and plans. The tool list
   comes from Taskaid's server at run time, so the pinned commit doesn't cover it. The bundled
   mcp.json alone gets 401; sign in with
-  `hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth --connect-timeout 300`.
+  `hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth`.
 maintainer: Satria Technologies Private Limited
 tier: community
 category: tools
-requires_hermes: ">=0.22.6"
+requires_hermes: ">=1.0.0"
 docs_url: https://taskaid.ai/integrations/hermes
 version: "0.1.0"
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth --connect-timeout 300"
+  - "Sign in once after installing: hermes mcp add taskaid --url https://taskaid.ai/mcp --auth oauth"
 capabilities:
   provides_tools: []
   provides_hooks: []

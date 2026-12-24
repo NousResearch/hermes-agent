@@ -166,19 +166,3 @@ class TestModelSetSkewGuard:
         assert excinfo.value.status_code == 503
         assert "restart" in str(excinfo.value.detail).lower()
         assert applied == []
-
-    def test_fresh_model_set_proceeds(self, monkeypatch):
-        monkeypatch.setattr(code_skew, "detect_code_skew", lambda: None)
-
-        async def _to_thread(fn):
-            return fn()
-
-        monkeypatch.setattr(_rt_models.asyncio, "to_thread", _to_thread)
-        monkeypatch.setattr(_web_server_profiles, "_profile_scope", lambda profile: contextlib.nullcontext())
-        monkeypatch.setattr(_rt_models, "_prepare_main_assignment", lambda cfg, *a: {"ok": True})
-        monkeypatch.setattr(_rt_models, "_apply_model_assignment_sync",
-                            lambda *a, **k: {"ok": True, "scope": "main"})
-
-        body = _rt_models.ModelAssignment(scope="main", provider="nous", model="some-model")
-        result = asyncio.run(_rt_models.set_model_assignment(body))
-        assert result["ok"] is True

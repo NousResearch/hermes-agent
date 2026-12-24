@@ -241,18 +241,32 @@ def _(rid, _params):
 def _(rid, request):
     from tools.connectors.gateway.errors import GatewayAuthError, ToolGatewayError
     from tools.connectors.portal.client import PortalConnectorClient
-    from tools.connectors.portal.policy import InvalidMemberPolicy, compose_connector_write, compose_tools_write
+    from tools.connectors.gateway.config import set_connector_allowed
+    from tools.connectors.portal.policy import (
+        InvalidMemberPolicy, compose_connector_write, compose_tools_write, member_allows)
     from tui_gateway.contracts.connectors import ConnectorErrorReason, ConnectorPolicySetResult, ToolsChange
 
+    change = request.change
     try:
         client = PortalConnectorClient()
         client.require_authentication()
         policy = client.policy()
-        member = next((layer.body for layer in policy.layers if layer.kind == "member"), None)
-        compose = compose_tools_write if isinstance(request.change, ToolsChange) else compose_connector_write
-        body = compose(member, request.change)
-        body["expectedRevision"] = request.expected_revision
-        result = client.set_policy(body)
+        layer = next((layer for layer in policy.layers if layer.kind == "member"), None)
+        member = layer.body if layer is not None else None
+        revision, effective = layer.revision if layer is not None else request.expected_revision, policy.effective
+        if isinstance(change, ToolsChange):
+            body = compose_tools_write(member, change)
+        else:
+            # An app switch is per agent: it edits this profile's list. The member policy is shared by
+            # every agent on the account, so it is only written to lift an older account-wide "off".
+            lift = change.enabled and not member_allows(member, change.connector)
+            body = compose_connector_write(member, change) if lift else None
+        if body is not None:
+            body["expectedRevision"] = request.expected_revision
+            result = client.set_policy(body)
+            revision, effective = result.revision, result.effective
+        if not isinstance(change, ToolsChange):  # after the lift, so a failed one leaves the opt-out in place
+            set_connector_allowed(change.connector, change.enabled)
     except GatewayAuthError as exc:
         return _connector_rpc_error(rid, *_policy_auth_error(exc, ConnectorErrorReason))
     except InvalidMemberPolicy:
@@ -260,7 +274,7 @@ def _(rid, request):
     except ToolGatewayError as exc:
         return _connector_rpc_error(rid, *_policy_error(exc, ConnectorErrorReason))
     return _ok(rid, ConnectorPolicySetResult(
-        revision=result.revision, effective=_contract_policy_effective(result.effective)
+        revision=revision, effective=_contract_policy_effective(effective)
     ).model_dump(mode="json"))
 
 

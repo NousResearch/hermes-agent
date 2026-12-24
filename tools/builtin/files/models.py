@@ -5,12 +5,13 @@ behavior — key names, order and omission rules are pinned by tests and read by
 the model.
 """
 
+import difflib
 import os
 import re
 import stat
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -34,6 +35,7 @@ class ReadResult:
     not_found: bool = False
     similar_files: list[str] = field(default_factory=list)
     _snapshot: Optional[tuple] = None
+    _tail_offset: Optional[int] = None  # set only for a completed native tail, never a fallback
     # sha256 of the exact on-disk bytes ``read_file_raw`` decoded (BOM included).
     _content_sha256: Optional[str] = None
     # read_file_raw refused the file for exceeding its size cap: it exists, but no content came back.
@@ -277,6 +279,152 @@ def _normalize_line_endings(text: str, target: str) -> str:
     return text
 
 
+# Lines as LF delimits them (str.splitlines also breaks on CR, FF, VT and U+2028).
+_LF_LINE_RE = re.compile(r"[^\n]*\n|[^\n]+")
+_LINE_MATCH_LIMIT = 20_000
+
+
+def _split_line_ending(line: str) -> tuple[str, str]:
+    """``(body, ending)`` where ending is ``\\r\\n``, ``\\n`` or empty. A lone CR is
+    content, not an ending: progress-bar logs and old Mac text carry them mid-line."""
+    if line.endswith("\r\n"):
+        return line[:-2], "\r\n"
+    if line.endswith("\n"):
+        return line[:-1], "\n"
+    return line, ""
+
+
+def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[str],
+                                 kept_lines: Optional[Sequence[Optional[int]]] = None) -> str:
+    """``edited`` with every line it shares with ``original`` carrying the ending it
+    had there. An edit writes the whole file back, so normalizing the whole text
+    rewrites lines the edit never touched: one CRLF in an LF file turned every line
+    CRLF, and a lone CR became a line break. Changed lines take the ending of the
+    line they replace (``fallback`` when there is none), so an edit stays consistent
+    with its surroundings in a mixed file. ``kept_lines`` (an explicit pairing, e.g.
+    V4A context lines) gives, per edited line, the original line it keeps or None;
+    it replaces the matcher, which pairs repeated text by guesswork."""
+    old = [_split_line_ending(line) for line in _LF_LINE_RE.findall(original)]
+    new = [_split_line_ending(line) for line in _LF_LINE_RE.findall(edited)]
+    if kept_lines is not None and len(kept_lines) == len(new) and all(
+            i is None or (0 <= i < len(old) and old[i][0].strip() == new[j][0].strip())
+            for j, i in enumerate(kept_lines)):
+        return _keep_paired_line_endings(old, new, kept_lines, fallback)
+    # Most edits touch one region: strip the shared head and tail so the matcher only
+    # sees what lies between the first and last change.
+    shortest = min(len(old), len(new))
+    head = 0
+    while head < shortest and old[head][0] == new[head][0]:
+        head += 1
+    tail = 0
+    while tail < shortest - head and old[-1 - tail][0] == new[-1 - tail][0]:
+        tail += 1
+    old_end, new_end = len(old) - tail, len(new) - tail
+    blocks = [("equal", 0, head, 0, head)]
+    by_position = ("span", head, old_end, head, new_end)
+    if max(old_end, new_end) - head > _LINE_MATCH_LIMIT:
+        # Matching is quadratic; past the limit the span is paired by position rather
+        # than stalling the edit, so a line between two distant hunks keeps its own ending.
+        blocks.append(by_position)
+    else:
+        old_span = [body for body, _ in old[head:old_end]]
+        new_span = [body for body, _ in new[head:new_end]]
+        opcodes = difflib.SequenceMatcher(None, old_span, new_span).get_opcodes()
+        matched = sum(i2 - i1 for tag, i1, i2, _j1, _j2 in opcodes if tag == "equal")
+        in_place = sum(a == b for a, b in zip(old_span, new_span))
+        if len(old_span) == len(new_span) and in_place >= matched:
+            # Repeated text lets the matcher pair a new line with a line the edit removed
+            # (c,b,a -> b,b,c pairs the last c with the first). A line-for-line edit that
+            # leaves as many lines in place is read by position instead.
+            blocks.append(by_position)
+        else:
+            blocks += [(tag, i1 + head, i2 + head, j1 + head, j2 + head)
+                       for tag, i1, i2, j1, j2 in opcodes]
+    blocks.append(("equal", old_end, len(old), new_end, len(new)))
+
+    def ending_near(index: int) -> str:
+        for i in (index, index - 1):
+            if 0 <= i < len(old) and old[i][1]:
+                return old[i][1]
+        return fallback or ""
+
+    out: list[str] = []
+    for tag, i1, i2, j1, j2 in blocks:
+        if tag == "delete":
+            continue
+        for offset, (body, ending) in enumerate(new[j1:j2]):
+            at = i1 + offset
+            same_line = tag == "equal" or (tag == "span" and at < i2 and old[at][0] == body)
+            # A line that gained or lost its final newline was edited there, even if its text was not.
+            if same_line and bool(old[at][1]) == bool(ending):
+                ending = old[at][1]
+            elif ending:
+                near = at if tag == "equal" else min(at, i2 - 1) if tag == "span" else i1
+                ending = ending_near(near) or ending
+            out.append(body + ending)
+    return "".join(out)
+
+
+def _keep_paired_line_endings(old: list[tuple[str, str]], new: list[tuple[str, str]],
+                              kept_lines: Sequence[Optional[int]], fallback: Optional[str]) -> str:
+    """``_keep_untouched_line_endings`` with the pairing given: a kept line keeps its
+    original bytes (a tolerant match may differ in surrounding whitespace, which a
+    context line never asks to change); the n-th other line after it lands on the
+    n-th line removed there (the last one when it runs out) and takes that line's
+    ending."""
+    out: list[str] = []
+    after, landed = 0, 0  # original line after the last kept one; other lines since
+    # Advance once per context row, not once per added line in the gap.
+    anchors = (k for k in kept_lines if k is not None)
+    gap_end = next(anchors, len(old))
+    for (body, ending), i in zip(new, kept_lines):
+        if i is not None:
+            gap_end = next(anchors, len(old))
+            after, landed, body = i + 1, 0, old[i][0]
+        if i is not None and bool(old[i][1]) == bool(ending):
+            ending = old[i][1]
+        elif ending:
+            near = i if i is not None else min(after + landed, max(after, gap_end - 1))
+            ending = next((old[k][1] for k in (near, near - 1) if 0 <= k < len(old) and old[k][1]),
+                          fallback or ending)
+        landed += i is None
+        out.append(body + ending)
+    return "".join(out)
+
+
+def _ending_of_line_at(text: str, index: int) -> Optional[str]:
+    """Ending of the line holding ``text[index]``, else of the last terminated line
+    before it; None when ``text`` has no line break."""
+    newline = text.find("\n", index)
+    if newline == -1:
+        newline = text.rfind("\n", 0, index)
+    if newline == -1:
+        return None
+    return "\r\n" if newline and text[newline - 1] == "\r" else "\n"
+
+
+def _with_local_line_endings(content: str, start: int, end: int, replacement: str,
+                             kept_lines: Optional[Sequence[Optional[int]]] = None) -> str:
+    """``replacement`` as it should be spliced over ``content[start:end]``: lines it keeps
+    from that region keep their ending, new lines take the ending of the line they
+    replace, else of the line the match sits on. Only the region is consulted, so the
+    rest of the file is written back byte for byte however far apart the edits are."""
+    if end > start and content[end - 1:end + 1] == "\r\n":
+        # A span ending between CR and LF owns half a CRLF: judge the whole ending.
+        return _with_local_line_endings(content, start, end + 1, replacement + "\n", kept_lines)[:-1]
+    if kept_lines is None and "\n" not in replacement:
+        return replacement
+    region = content[start:end]
+    newline = -1 if region.endswith("\n") else content.find("\n", end)
+    if newline != -1:
+        # The match stops before its last line's ending, which stays in the file: pair
+        # that line with the ending it really has (the replacement's last line, left
+        # unterminated, still gets none).
+        region += "\r\n" if newline > end and content[newline - 1] == "\r" else "\n"
+    return _keep_untouched_line_endings(
+        region, replacement, _ending_of_line_at(content, max(start, end - 1)), kept_lines)
+
+
 # UTF-8 BOM (EF BB BF == U+FEFF), prepended by some Windows editors. Stripped on
 # read so the model never sees a phantom first character (and patch's first-line
 # match works), restored on write when the on-disk file had one.
@@ -354,10 +502,15 @@ def tail_start(total_lines: int, lines: int | None, offset: int) -> int:
     return offset if lines is None else max(1, (total_lines or 0) - lines + 1)
 
 
-def cell_read_fields(content: str, programmatic: bool) -> dict[str, str]:
-    """Extra fields for a cell's read: ``text``, the page without its ``N|`` gutter, so code can
-    parse or rewrite it without stripping prefixes. The model's own reads get none."""
-    return {"text": _GUTTER.sub("", content or "")} if programmatic else {}
+def cell_read_fields(content: str, programmatic: bool, *, offset: int, limit: int,
+                     total_lines: int) -> dict[str, Any]:
+    """Give cells unguttered text and the next whole-line page, never a cursor past EOF."""
+    if not programmatic:
+        return {}
+    fields: dict[str, Any] = {"text": _GUTTER.sub("", content or "")}
+    if offset + limit <= total_lines:
+        fields["next_offset"] = offset + limit
+    return fields
 
 
 def _dir_entry(entry: os.DirEntry) -> dict | None:
@@ -411,6 +564,59 @@ def directory_listing(path: str, *, structured: bool, max_chars: int | None = No
     if structured:
         result["entries"] = shown
     return result
+
+
+def skip_dense_prefix(chunk: bytes, remaining: int) -> int:
+    """Return the line count only when this entire chunk precedes the requested page."""
+    if remaining <= 0 or chunk.count(b"\n", 0, 4096) < 8:
+        return 0
+    count = chunk.count(b"\n")
+    return count if count < remaining else 0
+
+
+def page_chunks(fh, size: int, tail: int | None, sample: bytes):
+    """Yield (prefix, bytes); never cross the tail start or read past the captured tail size."""
+    # A short sample followed by an append is valid: compare only the bytes we observed.
+    prefix = tail_start_byte(fh, size, tail) if tail is not None else 0
+    fh.seek(0)
+    while tail is None or size > 0:
+        want = 1 << 20 if tail is None else min(1 << 20, prefix or size)
+        chunk = fh.read(want)
+        if not chunk:
+            if tail is not None:
+                raise EOFError("file truncated during tail read")
+            break
+        if tail is not None and sample:
+            if not chunk.startswith(sample[:len(chunk)]):
+                raise EOFError("file prefix replaced during tail read")
+            sample = sample[len(chunk):]
+        yield bool(prefix), chunk
+        size -= len(chunk)
+        if prefix:
+            prefix -= len(chunk)
+            if not prefix and not chunk.endswith(b"\n"):
+                raise EOFError("tail boundary moved during read")
+
+
+def tail_start_byte(fh, size: int, lines: int) -> int:
+    """Byte where the last ``lines`` lines of the first ``size`` bytes of ``fh`` begin, scanning backwards."""
+    pos, left = size, lines
+    while pos:
+        step = min(1 << 20, pos)
+        pos -= step
+        fh.seek(pos)
+        block = fh.read(step)
+        end = len(block)
+        if pos + step == size and block.endswith(b"\n"):
+            end -= 1  # terminates the last line, does not precede it
+        found = block.count(b"\n", 0, end)
+        if found < left:
+            left -= found
+            continue
+        for _ in range(left):
+            end = block.rfind(b"\n", 0, end)
+        return pos + end + 1
+    return 0
 
 
 def tail_offset(file_ops, path: str, lines: int | None, offset: int) -> int:

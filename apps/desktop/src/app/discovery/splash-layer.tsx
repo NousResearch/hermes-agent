@@ -144,6 +144,22 @@ interface SplashCoveredRoutesProps {
   pages: ReactNode
 }
 
+// Keep the splash scrollport above the fixed toast stack so persistent errors never cover the last action.
+function reserveToastSpace(layer: HTMLDivElement | null) {
+  const region = document.querySelector<HTMLElement>('.hermes-toast-region')
+
+  if (!layer || !region) {
+    return
+  }
+
+  const observer = new ResizeObserver(([entry]) => {
+    layer.style.paddingBlockEnd = entry.contentRect.height ? `calc(${region.offsetHeight}px + 0.75rem)` : ''
+  })
+  observer.observe(region)
+
+  return () => observer.disconnect()
+}
+
 /**
  * The redesigned workspace pane's routes with the splash over them: the splash fills the chat area
  * while the nav around it stays live, and whatever it covers (the kept chat, a page) is inert under
@@ -162,7 +178,7 @@ export function SplashCoveredRoutes({ chat, pages }: SplashCoveredRoutesProps) {
         chat={chat}
         cover={
           shown && (
-            <div className="discovery-splash-layer" data-slot="discovery-splash-layer">
+            <div className="discovery-splash-layer" data-slot="discovery-splash-layer" ref={reserveToastSpace}>
               <shown.definition.Splash reopened={shown.reason === 'reopened'} />
             </div>
           )

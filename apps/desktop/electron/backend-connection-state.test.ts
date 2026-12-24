@@ -19,6 +19,15 @@ function deferred<T>() {
   return { promise, resolve }
 }
 
+test('replacing a primary cancels its pending probes but leaves the replacement live', async () => {
+  const state = createBackendConnectionState<FakeProcess, string>()
+  const first = state.startAttempt()
+  await state.stopProcess(async () => {})
+  const next = state.startAttempt()
+  assert.equal(first.signal.aborted, true)
+  assert.equal(next.signal.aborted, false)
+})
+
 test('an invalidated remote attempt cannot publish a late descriptor', async () => {
   const state = createBackendConnectionState<FakeProcess, string>()
   const oldProbe = deferred<string>()

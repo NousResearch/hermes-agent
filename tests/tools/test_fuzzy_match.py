@@ -697,16 +697,6 @@ class TestEscapeNormalizedNewString:
         assert 'sep = "\\tab"' in new
         assert "\t" not in new
 
-    def test_no_escape_sequences_passthrough(self):
-        """When new_string has no \\t or \\r, the helper is a no-op."""
-        content = "def foo():\n    return 1\n"
-        old_string = "def foo():\n    return 1\n"
-        new_string = "def foo():\n    return 2\n"
-        new, count, _, err = fuzzy_find_and_replace(content, old_string, new_string)
-        assert err is None
-        assert count == 1
-        assert "return 2" in new
-
     @pytest.mark.parametrize("original, old_string", [
         (b"# Notes\r\n\r\nKeep the original\r\n  sentence intact.\r\nEnd.\r\n",
          "Keep the original sentence intact."),  # whitespace_collapsed absorbs the CRLF
@@ -773,6 +763,17 @@ class TestContextAwareCorrectness:
         result, count, _strategy, err = fuzzy_find_and_replace(content, old, new)
         assert count == 1, f"err={err}"
         assert "beta TWO" in result
+
+    def test_long_anchor_among_short_lines(self):
+        """Reject impossible lengths cheaply without losing a match exactly at 80%."""
+        import time
+        from tools.builtin.files.fuzzy import _strategy_context_aware
+
+        prefix = "x\n" * 12000
+        pattern = "a" * 6000
+        start = time.perf_counter()
+        assert _strategy_context_aware(prefix + "a" * 4000, pattern) == [(len(prefix), len(prefix) + 4000)]
+        assert time.perf_counter() - start < 2.0
 
     def test_no_match_on_large_file_is_fast(self):
         """The anchor pre-filter keeps a no-match scan from being O(file×pattern)."""

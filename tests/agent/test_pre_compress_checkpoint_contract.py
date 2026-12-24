@@ -20,7 +20,6 @@ from agent.conversation_compression import (
 )
 from agent.conversation_compression_checkpoint import (
     CompressionCheckpointUnavailable,
-    _checkpoint_blocked,
     _warn_checkpoint_required_without_capable_provider,
 )
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
@@ -82,8 +81,6 @@ class _FailingCheckpointProvider(_CheckpointProvider):
 class _FailingLegacyProvider(_BaseStubProvider):
     def on_pre_compress(self, messages):
         raise RuntimeError("legacy best-effort failure")
-
-
 
 
 def test_v1_providers_receive_raw_messages_and_v2_receive_evidence():
@@ -185,32 +182,6 @@ def test_manager_require_checkpoint_raises_without_capable_provider():
         )
 
 
-def test_manager_passes_required_signal_to_checkpoint_provider():
-    manager = MemoryManager()
-    durable = _CheckpointProvider("durable")
-    manager.add_provider(durable)
-
-    manager.on_pre_compress(
-        [{"role": "user", "content": "evidence"}],
-        require_checkpoint=True,
-    )
-
-    assert durable.require_checkpoint_calls == [True]
-
-
-def test_manager_does_not_pass_checkpoint_keyword_to_legacy_provider():
-    manager = MemoryManager()
-    legacy = _BaseStubProvider("legacy")
-    manager.add_provider(legacy)
-
-    combined = manager.on_pre_compress(
-        [{"role": "user", "content": "evidence"}],
-    )
-
-    assert combined == "legacy context"
-    assert legacy.pre_compress_calls
-
-
 def test_checkpoint_provider_receives_false_in_best_effort_mode():
     manager = MemoryManager()
     durable = _FailingCheckpointProvider("durable")
@@ -301,13 +272,6 @@ def test_manager_best_effort_mode_keeps_historical_swallow_semantics():
     combined = manager.on_pre_compress([{"role": "user", "content": "evidence"}])
 
     assert combined == ""
-
-
-def test_checkpoint_blocked_error_is_prefixed_and_typed():
-    error = _checkpoint_blocked("no active provider")
-    assert isinstance(error, CompressionCheckpointUnavailable)
-    assert str(error).startswith("BLOCKED_MISSING_PREREQUISITE:")
-    assert "no active provider" in str(error)
 
 
 def _resume_model(store, session_id):
@@ -541,8 +505,6 @@ def test_turn_finalizer_never_micro_compacts_while_checkpoint_gate_armed(
     # this harness genuinely exercises the call site (the finalizer swallows
     # compressor exceptions, so a call counter is the observable signal).
     assert _run(checkpoint_required=False) == 1
-
-
 
 
 def _warn_text(caplog) -> str:

@@ -1,4 +1,10 @@
-import type { ConnectionRequestPayload, FreeTierChallengePayload, FreeTierNotice, ToolLabel } from '@hermes/shared'
+import type {
+  ConnectionRequestPayload,
+  FreeTierChallengePayload,
+  FreeTierNotice,
+  PromptCacheMiss,
+  ToolLabel
+} from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
@@ -1038,6 +1044,8 @@ export interface UsageStats {
   avg_tps?: number
   /** Session prompt-cache hit rate, 0–100. Omitted (not 0) when the provider reports no cache reads. */
   cache_hit_pct?: number
+  /** Why the latest prompt-cache miss happened (`agent/prompt_cache_lifecycle/miss.py`); absent until a reply. */
+  cache_miss?: PromptCacheMiss
   /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
   cache_warm_until?: number
   calls: number

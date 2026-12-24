@@ -28,6 +28,7 @@ import { dePluginUpdate } from './de_plugin_update'
 import { dePluginUpdateAll } from './de_plugin_update_all'
 import { dePreviewWeb } from './de_preview_web'
 import { deProjects } from './de_projects'
+import { dePromptCache } from './de_prompt_cache'
 import { deReportExport } from './de_report_export'
 import { deSharedMetrics } from './de_shared_metrics'
 import { deThemePicker } from './de_theme_picker'
@@ -5105,12 +5106,7 @@ export const deOverrides = {
       closeCommandCenter: 'Command Center schließen',
       openCommandCenter: 'Command Center öffnen',
       showTerminal: 'Terminal anzeigen',
-      promptCacheLive: 'Cache aktiv',
-      promptCacheCold: 'Cache kalt',
-      promptCacheLiveTitle: until =>
-        `Der Prompt-Cache ist bis ${until} aktiv — deine nächste Nachricht nutzt ihn, kostet weniger und startet schneller`,
-      promptCacheColdTitle: 'Der Prompt-Cache ist kalt — deine nächste Nachricht verarbeitet den ganzen Prompt zum vollen Preis neu',
-      togglePromptCache: 'Prompt-Cache',
+      promptCache: dePromptCache,
       hideTerminal: 'Terminal ausblenden',
       gateway: 'Gateway',
       gatewayReady: 'bereit',
@@ -5809,6 +5805,10 @@ export const deOverrides = {
       failedOne: '1 Schritt fehlgeschlagen',
       failedMany: count => `${count} Schritte fehlgeschlagen`,
       statusRunning: 'Läuft',
+      delegateDone: (done, total) => `${done} von ${total} fertig`,
+      delegateRunning: count => `${count} laufen`,
+      delegateWaiting: count => `${count} warten`,
+      delegateCancelled: count => `${count} abgebrochen`,
       statusError: 'Fehler',
       statusRecovered: 'Wiederhergestellt',
       statusDone: 'Fertig',

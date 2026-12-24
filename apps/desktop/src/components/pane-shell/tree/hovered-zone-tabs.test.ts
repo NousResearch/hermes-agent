@@ -84,7 +84,8 @@ describe('hovered zone retargets the tab verbs', () => {
 
     expect(tree.focusedSessionTabAnchor()).toBe('session-tile:c')
 
-    expect(tree.closeFocusedSessionTab()).toBe(true)
+    const { closeFocusedTreeTab } = await import('@/components/pane-shell/tree/close-focused-tab')
+    expect(closeFocusedTreeTab()).toBe(true)
     expect(model.allPaneIds(tree.$layoutTree.get()!)).not.toContain('session-tile:c')
     expect(model.allPaneIds(tree.$layoutTree.get()!)).toContain('workspace')
   })

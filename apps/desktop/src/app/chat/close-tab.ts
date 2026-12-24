@@ -1,7 +1,9 @@
 import { mainChatOccupied } from '@/app/open-session'
 import { closeActiveTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { $workspaceIsPage } from '@/app/routes'
-import { closeFocusedSessionTab, closeFocusedToolTab } from '@/components/pane-shell/tree/store'
+import { togglePaneReveal } from '@/components/pane-shell'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
+import { closeFocusedTreeTab } from '@/components/pane-shell/tree/close-focused-tab'
 import { isFocusWithin } from '@/lib/keybinds/combo'
 import { requestFreshSession } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
@@ -22,10 +24,7 @@ function promotedTileOwnerRoute(storedSessionId: string): SessionOwnerRoute | un
     return undefined
   }
 
-  return (
-    tile.ownerRoute ??
-    sessionOwnerRouteFromScope(tile.runtimeId ? runtimeSessionOwner(tile.runtimeId) : undefined)
-  )
+  return tile.ownerRoute ?? sessionOwnerRouteFromScope(tile.runtimeId ? runtimeSessionOwner(tile.runtimeId) : undefined)
 }
 
 /**
@@ -78,20 +77,18 @@ export function closeWorkspaceTab(loadSessionIntoWorkspace?: LoadPromotedSession
 }
 
 /**
- * ⌘W — close the tab of the context you're in, by precedence:
- *   1. a focused terminal → its active terminal tab,
- *   2. the FOCUSED chat zone → its active tab (a session tile stacked into it).
- *   3. a focused TOOL PANEL zone (terminal / logs) → its active tab.
- *   4. the workspace tab itself — see `closeWorkspaceTab`.
+ * ⌘W — close the tab or pane of the context you're in, by precedence:
+ *   1. a focused remote bot screen → swallowed (belongs to the remote desktop),
+ *   2. a focused local terminal → its active terminal tab,
+ *   3. an open narrow overlay sheet (any side, tracked by `$narrowOverlayPaneIds`)
+ *      → closes that overlay without reaching behind it to the chat,
+ *   4. the hovered / focused layout zone (any closeable pane: chat strip,
+ *      preview/page zone, side panel, bottom tool panel, or plugin pane) → its
+ *      displayed tab (via `closeFocusedTreeTab`),
+ *   5. the workspace tab itself — see `closeWorkspaceTab`.
  * Returns false when nothing closes, so ⌘W is a no-op — it never closes the
  * window. Shared by the keyboard path (Win/Linux) and the macOS
  * menu-accelerator IPC.
- *
- * Preview tabs need no rung of their own: they are layout-tree panes like any
- * other tab, so the focused-zone rungs close them through `closeTabPane`.
- *
- * Steps 2-4 follow the same focused zone ⌘1…⌘9 indexes, so a second chat zone
- * with its own tab strip closes ITS tab instead of main's.
  */
 export function closeActiveTab(loadSessionIntoWorkspace?: LoadPromotedSession): boolean {
   // A remote bot screen borrows the terminal's keyboard ownership marker so bare keys reach it; ⌘W
@@ -106,15 +103,22 @@ export function closeActiveTab(loadSessionIntoWorkspace?: LoadPromotedSession): 
     return true
   }
 
-  // A closeable tab in the focused chat zone (a session tile that's the active
-  // tab) closes outright; the uncloseable workspace tab falls through.
-  if (closeFocusedSessionTab()) {
+  // A narrow overlay sheet floats modally above the layout tree. Read the
+  // authoritative overlay store rather than DOM focus so clicking an overlay tab
+  // (which prevents focus), clicking plain text, or focusing a keep-alive body
+  // (like Browser) all close the sheet instead of the chat behind it.
+  const [narrowOverlay] = $narrowOverlayPaneIds.get()
+
+  if (narrowOverlay) {
+    togglePaneReveal(narrowOverlay, 'close')
+
     return true
   }
 
-  // A tool panel zone hosts no chat strip, so the chat rung skips it — but its
-  // tabs close like any other. Without this ⌘W was dead over terminal / logs.
-  if (closeFocusedToolTab()) {
+  // Close the displayed tab of the hovered/focused zone (chat strips, side
+  // panels, bottom tool panels, preview/page zones, or plugin panes). The
+  // uncloseable workspace tab falls through to main.
+  if (closeFocusedTreeTab()) {
     return true
   }
 

@@ -1112,6 +1112,8 @@ export class JsonRpcGatewayClient {
       return
     }
 
+    let retireCursor = false
+
     try {
       // Only a canonical session's own epoch qualifies the watermark on the wire. The legacy
       // process epoch (gateway.ready) is compared with the answer's `epoch` in applyReplayEpochs.
@@ -1159,19 +1161,31 @@ export class JsonRpcGatewayClient {
       // `not_found` is an answer, not a lost request: the session is gone (deleted, pruned),
       // nothing will ever replay under that cursor, and keeping it re-asked on every reconnect
       // while each session ever observed stayed in both maps for the client's lifetime.
-      if (this.replayGeneration === replayGeneration && replaySessionGone(error)) {
-        this.lastSeenSeq.delete(sid)
-        this.replayEpochBySession.delete(sid)
-      } else if (partial && this.replayGeneration === replayGeneration) {
-        // The parked live frames are about to move the cursor past the pages that did not come.
+      if (partial && this.replayGeneration === replayGeneration) {
+        // Once a partial first page landed, any failure (including not_found) leaves a gap.
+        // Emit top-level replay_epoch so normalizeCanonicalEvent routes recovery to the owning
+        // profile before reattachment, and keep the cursor until flushReplayHold deduplicates.
         const epoch = this.replayEpochBySession.get(sid)
-        this.lastSeenSeq.delete(sid)
-        this.replayEpochBySession.delete(sid)
-        this.dispatchEvent({ type: 'session.replay_gap', session_id: sid, payload: { replay_epoch: epoch } })
+        retireCursor = true
+        this.dispatchEvent({
+          type: 'session.replay_gap',
+          session_id: sid,
+          ...(epoch ? { replay_epoch: epoch } : {}),
+          payload: { replay_epoch: epoch }
+        })
+      } else if (this.replayGeneration === replayGeneration && replaySessionGone(error)) {
+        retireCursor = true
       }
     } finally {
       if (this.replayGeneration === replayGeneration) {
-        this.flushReplayHold(sid, replayGeneration)
+        try {
+          this.flushReplayHold(sid, replayGeneration)
+        } finally {
+          if (retireCursor && this.replayGeneration === replayGeneration) {
+            this.lastSeenSeq.delete(sid)
+            this.replayEpochBySession.delete(sid)
+          }
+        }
       }
     }
   }

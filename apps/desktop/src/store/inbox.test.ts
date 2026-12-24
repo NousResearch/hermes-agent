@@ -335,4 +335,36 @@ describe('inbox store', () => {
       vi.useRealTimers()
     }
   })
+
+  it('skips inbox.list for recently dropped non-cron sessions and remembered hidden subagents', async () => {
+    vi.useFakeTimers()
+    const { rememberNonCronSessionIds } = await import('./inbox')
+    const sessionsAtom = $sessions as WritableAtom<Array<{ id: string; source?: string }>>
+    $changeEventsAvailable.set(true)
+    sessionsAtom.set([{ id: 'chat-del', source: 'desktop' }])
+    serveList([])
+    const stop = watchInbox({ announce: false })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+
+      // Optimistically remove the desktop chat before its delete sessions.changed arrives.
+      sessionsAtom.set([])
+      rememberNonCronSessionIds(['sub-hidden-1'])
+      notifySessionsChanged(
+        {
+          broadcast_id: 'del-1',
+          changes: [{ deleted_ids: ['chat-del'], profile: 'default', seq: 1, session_ids: ['sub-hidden-1'] }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await vi.advanceTimersByTimeAsync(500)
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      sessionsAtom.set([])
+      vi.useRealTimers()
+    }
+  })
 })

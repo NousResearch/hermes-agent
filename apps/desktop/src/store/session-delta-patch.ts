@@ -13,6 +13,7 @@ import {
   endDeltaFenceRead,
   isDeltaTargetCurrent
 } from '@/store/delta-refresh-watermarks'
+import { rememberNonCronSessionIds } from '@/store/inbox'
 import {
   $gatewayBootGeneration,
   type MergedOwnerSessionsDelta,
@@ -610,6 +611,24 @@ function emptyDeltaPatchResult(
   }
 }
 
+function recordHiddenSubagentForInbox(
+  source: null | string,
+  subagentVisibleInSidebar: boolean,
+  existing: unknown,
+  fetched: SessionInfo & { show_subagents?: boolean },
+  sessionId: string
+): void {
+  if (
+    source === 'subagent' &&
+    !subagentVisibleInSidebar &&
+    !existing &&
+    !fetched.project_id &&
+    (fetched.show_subagents === false || Boolean(fetched.is_internal_child))
+  ) {
+    rememberNonCronSessionIds([sessionId])
+  }
+}
+
 async function applySingleSessionDelta(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
@@ -670,6 +689,7 @@ async function applySingleSessionDelta(
       (typeof raw.show_subagents === 'boolean'
         ? raw.show_subagents
         : $sessions.get().some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
+    recordHiddenSubagentForInbox(source, subagentVisibleInSidebar, existing, raw, sessionId)
     const isNonSidebarSource = Boolean(source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar)
     // compression lineage rotation — never trigger a full sidebar reload for them.
     if (

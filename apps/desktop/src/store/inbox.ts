@@ -294,6 +294,54 @@ export async function markInboxItemRead(sessionId: string, read = true): Promise
  *  runs (`gateway/session_inbox.py`), so routine chat/subagent activity need
  *  not call `inbox.list`. Unknown ids, missing `source` (older backends), and
  *  unscoped/full-refresh notices conservatively return `true`. */
+const MAX_RECENT_NON_CRON_IDS = 1024
+const RECENT_NON_CRON_TTL_MS = 120_000
+// Session IDs recently observed to be non-cron (e.g. hidden internal subagents
+// or chats optimistically dropped from $sessions right before a delete/archive
+// sessions.changed notice arrives). Keeps `noticeMayAffectInbox` from calling
+// `inbox.list` on their deletion or repeat subagent bursts. `inboxIds.has(id)`
+// still runs first so any active inbox row always triggers a refresh.
+const recentNonCronIds = new Map<string, number>()
+
+export function rememberNonCronSessionIds(ids: Iterable<string>): void {
+  const expiresAt = Date.now() + RECENT_NON_CRON_TTL_MS
+
+  for (const raw of ids) {
+    const id = raw?.trim()
+
+    if (!id) {
+      continue
+    }
+
+    recentNonCronIds.delete(id)
+    recentNonCronIds.set(id, expiresAt)
+
+    if (recentNonCronIds.size > MAX_RECENT_NON_CRON_IDS) {
+      const oldest = recentNonCronIds.keys().next().value
+
+      if (oldest !== undefined) {
+        recentNonCronIds.delete(oldest)
+      }
+    }
+  }
+}
+
+function isRecentNonCronId(id: string): boolean {
+  const expiresAt = recentNonCronIds.get(id)
+
+  if (expiresAt === undefined) {
+    return false
+  }
+
+  if (expiresAt <= Date.now()) {
+    recentNonCronIds.delete(id)
+
+    return false
+  }
+
+  return true
+}
+
 function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): boolean {
   if (notice.fullRefresh || !notice.changes || notice.changes.length === 0) {
     return true
@@ -325,7 +373,15 @@ function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): 
 
     const row = knownRows.find(candidate => sessionMatchesStoredId(candidate, id))
 
-    if (!row || !row.source || row.source.trim().toLowerCase() === 'cron') {
+    if (!row) {
+      if (isRecentNonCronId(id)) {
+        continue
+      }
+
+      return true
+    }
+
+    if (!row.source || row.source.trim().toLowerCase() === 'cron') {
       return true
     }
   }
@@ -427,7 +483,36 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     refreshIfOpen()
   }
 
+  const trackRemovedNonCron = (slice: { get: () => ReadonlyArray<{ id?: string; source?: null | string }>; listen: (fn: (rows: ReadonlyArray<{ id?: string; source?: null | string }>) => void) => () => void }) => {
+    const collect = (rows: ReadonlyArray<{ id?: string; source?: null | string }>) =>
+      new Set(
+        rows
+          .filter(r => r.id && r.source && r.source.trim().toLowerCase() !== 'cron')
+          .map(r => r.id!)
+      )
+    let prev = collect(slice.get())
+
+    return slice.listen(nextRows => {
+      const next = collect(nextRows)
+      const dropped: string[] = []
+
+      for (const id of prev) {
+        if (!next.has(id)) {
+          dropped.push(id)
+        }
+      }
+
+      if (dropped.length > 0) {
+        rememberNonCronSessionIds(dropped)
+      }
+
+      prev = next
+    })
+  }
+
   let stopPower: (() => void) | undefined
+  const stopSessionsTrack = trackRemovedNonCron($sessions)
+  const stopMessagingTrack = trackRemovedNonCron($messagingSessions)
 
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     window.addEventListener('focus', onReturn)
@@ -438,6 +523,8 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
   onScopeOrState()
 
   return () => {
+    stopSessionsTrack()
+    stopMessagingTrack()
     unsubscribers.forEach(unsubscribe => unsubscribe())
 
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
@@ -467,4 +554,5 @@ export function _resetInboxForTests(): void {
   $inboxAvailable.set(false)
   $inboxLoaded.set(false)
   $inboxLoadError.set(false)
+  recentNonCronIds.clear()
 }

@@ -106,6 +106,16 @@ def script_inbox(job: dict) -> bool:
     return bool(job.get('no_agent') and is_inbox_token(_normalize_deliver_value(job.get('deliver'))))
 
 
+def script_failure(job: dict, output: str) -> str:
+    """Keep diagnostics out of manual replies and notices without merging unrelated failures."""
+    if not script_inbox(job):
+        return output
+    from cron.incidents import script_failure_key
+
+    job['_script_failure_key'] = script_failure_key(output)
+    return 'Script failed; see local cron output.'
+
+
 def _marker(job: dict, content: str) -> dict:
     return {INBOX_MARKER: {
         "job_id": job.get("id"), "job_name": job.get("name") or job.get("id"),

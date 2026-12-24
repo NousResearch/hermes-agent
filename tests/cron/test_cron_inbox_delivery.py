@@ -108,6 +108,35 @@ def test_script_inbox_manual_run_keeps_silence_and_errors_local(tmp_path, monkey
         assert 'delivered' not in summary and 'private' not in summary and 'diagnostic' not in summary
 
 
+def test_script_inbox_alerts_once_per_failure_without_routing_diagnostics(tmp_path, monkeypatch):
+    from cron import incidents, jobs, scheduler
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    scripts = tmp_path / 'scripts'
+    scripts.mkdir(exist_ok=True)
+    notices = []
+
+    def deliver(job, content, **kwargs):
+        assert kwargs['for_failure'] and job['failure_deliver'] == 'telegram:123'
+        notices.append(content)
+
+    monkeypatch.setattr(scheduler, '_deliver_result', deliver)
+    with jobs.use_cron_store(tmp_path):
+        job = jobs.create_job(prompt=None, schedule='every 1h', script='probe.py', no_agent=True,
+                              deliver='inbox', failure_deliver='telegram:123')
+        # The distinguishing exception can follow a long common traceback.
+        prefix = 'traceback line\n' * 20
+        for detail, code in [('private A', 1), ('private A', 1), ('private B', 1), ('private B', 2)]:
+            (scripts / 'probe.py').write_text(
+                f'import sys\nprint({prefix + detail!r}, file=sys.stderr)\nsys.exit({code})\n', encoding='utf-8')
+            scheduler.run_one_job(dict(job))
+        assert len(notices) == 3, notices
+        generic = 'Script failed; see local cron output.'
+        assert all(generic in text and 'private' not in text for text in notices)
+        rows = incidents.list_incidents()
+        assert len(rows) == 3 and all(row['error'] == generic for row in rows)
+
+
 def test_script_completion_uses_claim_and_run_even_if_job_disappears(tmp_path, monkeypatch):
     from cron import jobs
     from tools import cronjob_tools as tool

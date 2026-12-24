@@ -368,7 +368,7 @@ def _upsert_incident_for_failure(
 
         incident_id, _is_new = upsert_incident(
             job["id"], str(error or ""), job_name=job.get("name"),
-            output_file=output_file, failure_type=failure_type)
+            output_file=output_file, failure_type=failure_type, signature_key=job.pop('_script_failure_key', None))
         incident = get_incident(incident_id)
         state = incident.get("state") if incident else None
         withheld = state == "closed" or (state == "alerted" and _repeat_alert_withheld(incident))
@@ -532,6 +532,7 @@ from cron.jobs import (
     _ensure_cron_dir, advance_next_runs, claim_dispatch, claim_job_for_fire, fire_claim_fence,
     clear_run_claim, get_due_jobs, heartbeat_fire_claim, heartbeat_run_claim, mark_job_run,
     save_job_output, self_removal_delivery_allowed, self_removal_delivery_scope, use_cron_store)
+from cron.inbox import script_failure
 from cron.jobs_normalize import TOOLSETS_DEFAULTED
 from cron import job_args as _job_args, store_health
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
@@ -1474,9 +1475,7 @@ def _run_no_agent_job(
     header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
 
     if not ok:
-        # Manual completion re-enters the invoking chat. Keep diagnostics in the local archive.
-        from cron.inbox import script_inbox
-        error = 'Script failed; see local cron output.' if script_inbox(job) else output
+        error = script_failure(job, output)
         alert = f"⚠ Cron watchdog '{job_name}' script failed\n\n{error}\n\nTime: {now_iso}"
         return False, f"{header}**Status:** script failed\n\n{output}\n", alert, error
 

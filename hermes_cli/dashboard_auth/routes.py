@@ -184,8 +184,17 @@ def _set_session(resp, request: Request, session: Session) -> None:
     webapp_sign_in.bind(resp, request)
 
 
-def _native_tokens(session: Session, login: str | None) -> dict[str, Any]:
+#: Clients whose decoders know ``login_id``. The released mobile apps reject unknown keys: iOS loops on
+#: refresh once the first access token expires, Android fails at sign-in (#174565).
+_LOGIN_ID_CLIENTS = ("electron", "node", "undici", "python", "testclient")
+
+
+def _native_tokens(request: Request, session: Session, login: str | None) -> dict[str, Any]:
     """JSON body for the native token/refresh endpoints (tokens in body, no cookie)."""
+    agent = request.headers.get("user-agent", "").lower()
+    # No User-Agent is Desktop: Node's http.request sends none, the phones' HTTP stacks always do.
+    if agent and not any(name in agent for name in _LOGIN_ID_CLIENTS):
+        login = None
     return {
         **({"login_id": login} if login else {}),
         "access_token": session.access_token, "refresh_token": session.refresh_token,
@@ -731,7 +740,7 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
     login = webapp_sign_in.gave_native_app(request, session)
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
-    return _native_tokens(session, login)
+    return _native_tokens(request, session, login)
 
 
 class _NativeLogoutBody(BaseModel):
@@ -790,7 +799,7 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         login = webapp_sign_in.gave_native_app(request, session, renewal=body.refresh_token)
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)
-        return _native_tokens(session, login)
+        return _native_tokens(request, session, login)
     _audit(request, AuditEvent.REFRESH_FAILURE, reason="all_providers_rejected_rt")
     return JSONResponse(
         {"error": "session_expired",

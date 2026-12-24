@@ -72,4 +72,11 @@ describe('scroll compositing invariants', () => {
     const css = stripCssComments(fs.readFileSync(path.join(SRC_ROOT, 'styles.css'), 'utf8'))
     expect(css).toMatch(/scrollbar-width\s*:\s*thin\b/)
   })
+
+  it('keeps composer-bounds free of layout/paint containment so chat scrollbar drags composite', () => {
+    const src = fs.readFileSync(path.join(SRC_ROOT, 'app/chat/index.tsx'), 'utf8')
+    const match = src.match(/<div[\s\S]{0,400}data-slot="composer-bounds"/)
+    expect(match).not.toBeNull()
+    expect(match![0]).not.toMatch(/contain-\[[^\]]*(?:layout|paint)/)
+  })
 })

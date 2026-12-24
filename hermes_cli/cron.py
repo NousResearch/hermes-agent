@@ -758,6 +758,7 @@ def _next_run_overdue_issue(next_run: str, job: Optional[dict[str, Any]] = None)
 
 
 def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
+    from cron.after_trigger import is_after
     issues: list[str] = []
     last_status = str(job.get("last_status") or "").strip().lower()
     # "delivery_failed" = the agent run succeeded; the delivery issue below reports it.
@@ -780,7 +781,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issues.append(_missed_fire_issue(job, fire_err))
     if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
         next_run = str(job.get("next_run_at") or "").strip()
-        waits = (job.get("schedule") or {}).get("kind") == "after"  # due only when another job ends
+        waits = is_after(job)  # due only when another job ends
         issue = (_next_run_overdue_issue(next_run, job=job) if next_run
                  else None if waits else "active job has no next_run_at")
         if issue:

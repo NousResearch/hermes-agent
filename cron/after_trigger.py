@@ -24,7 +24,8 @@ _PHRASE = re.compile(r"^after\s+(?P<ref>.+)$", re.IGNORECASE | re.DOTALL)
 
 
 def is_after(job: dict[str, Any]) -> bool:
-    return (job.get("schedule") or {}).get("kind") == KIND
+    schedule = job.get("schedule")
+    return isinstance(schedule, dict) and schedule.get("kind") == KIND
 
 
 def _find(ref: str) -> Optional[dict[str, Any]]:

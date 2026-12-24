@@ -1306,6 +1306,12 @@ export function useMainApp(gw: GatewayClient) {
         return
       }
 
+      const fresh = capturePromptResponseGuard('vaultUnlock', overlay.vaultUnlock)
+
+      if (!fresh()) {
+        return
+      }
+
       const requestId = overlay.vaultUnlock.requestId
 
       if (!password) {
@@ -1313,6 +1319,10 @@ export function useMainApp(gw: GatewayClient) {
       }
 
       respondWith(requestId, { value: password }, () => {
+        if (!fresh()) {
+          return
+        }
+
         patchOverlayState({ vaultUnlock: null })
         patchUiState({ status: 'running…' })
       })
@@ -1323,6 +1333,12 @@ export function useMainApp(gw: GatewayClient) {
   const answerVaultSaveLogin = useCallback(
     (identifier: string, password: string) => {
       if (!overlay.vaultSaveLogin) {
+        return
+      }
+
+      const fresh = capturePromptResponseGuard('vaultSaveLogin', overlay.vaultSaveLogin)
+
+      if (!fresh()) {
         return
       }
 
@@ -1339,6 +1355,10 @@ export function useMainApp(gw: GatewayClient) {
         requestId,
         { value: identifier && password ? JSON.stringify({ identifier, password }) : '' },
         () => {
+          if (!fresh()) {
+            return
+          }
+
           patchOverlayState({ vaultSaveLogin: null })
           patchUiState({ status: 'running…' })
         }
@@ -1353,6 +1373,12 @@ export function useMainApp(gw: GatewayClient) {
         return
       }
 
+      const fresh = capturePromptResponseGuard('vaultCode', overlay.vaultCode)
+
+      if (!fresh()) {
+        return
+      }
+
       const requestId = overlay.vaultCode.requestId
       const value = code.trim()
 
@@ -1361,6 +1387,10 @@ export function useMainApp(gw: GatewayClient) {
       }
 
       respondWith(requestId, { value }, () => {
+        if (!fresh()) {
+          return
+        }
+
         patchOverlayState({ vaultCode: null })
         patchUiState({ status: 'running…' })
       })

@@ -827,7 +827,7 @@ def _unavailable_auth_dbs_error(browser: str, failed: dict[str, str]) -> str:
 
 
 _SNAPSHOT_DONE_MARKER = ".hermes-snapshot-complete"
-_SNAPSHOT_PARTIAL_MARKER = ".hermes-snapshot-partial"  # outranks the done marker, where that one could not be removed
+_SNAPSHOT_PARTIAL_MARKER = ".hermes-snapshot-partial"  # names the done marker it cancels
 # Prefix stamped on the "profile is locked" error so the calling layer can recognize the
 # needs-the-browser-closed condition and surface the close-with-approval flow.
 _PROFILE_LOCKED_PREFIX = "[profile-locked] "
@@ -1008,8 +1008,10 @@ def _copy_profile_tree(src: str, dst: str, source_profile: str) -> None:
     minus caches AND the SQLite auth DBs (raw copytree of a Chrome-held file raises on Windows);
     ``_mirror_profile_auth`` copies the DBs lock-aware instead."""
     dst_default = os.path.join(dst, "Default")
+    shutil.rmtree(dst_default, ignore_errors=True)
+    if os.path.lexists(dst_default):  # the copy would be marked complete with an earlier copy's file in it
+        raise OSError(f"files in {dst_default} are in use by another program. Retry once it is done with them")
     try:
-        shutil.rmtree(dst_default, ignore_errors=True)
         shutil.copytree(
             os.path.join(src, source_profile),
             dst_default,
@@ -1039,9 +1041,24 @@ def _snapshot_source(copy_dir: str) -> str | None:
             source = fh.read().strip() or None
     except (FileNotFoundError, NotADirectoryError):
         return None
-    if source and (os.path.lexists(os.path.join(copy_dir, _SNAPSHOT_PARTIAL_MARKER)) or _emptied(copy_dir)):
-        return None
-    return source
+    return None if source and (_cut_short(copy_dir) or _emptied(copy_dir)) else source
+
+
+def _done_marker_version(copy_dir: str) -> str:
+    try:
+        return str(os.stat(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER)).st_mtime_ns)
+    except FileNotFoundError:
+        return "none"
+
+
+def _cut_short(copy_dir: str) -> bool:
+    """Whether the done marker is one a deletion could not remove. The partial marker names it: one written since, by an
+    older Hermes that rebuilt the copy and knows no partial marker, does speak for a whole copy."""
+    try:
+        with open(os.path.join(copy_dir, _SNAPSHOT_PARTIAL_MARKER), encoding="utf-8-sig") as fh:
+            return fh.read().strip() == _done_marker_version(copy_dir)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
 
 
 def _emptied(copy_dir: str) -> bool:
@@ -1162,10 +1179,9 @@ def delete_real_profile_snapshot(path: str, unwanted: Callable[[], bool]) -> boo
     in it is open) is marked partial, then loses all that can go: a held file must not keep the logins beside it."""
     if not unwanted():
         return False
-    if os.path.islink(path):  # moved elsewhere and linked back: what lies outside the store is not ours to delete
-        logger.warning("real-profile: removed the link %s; the copy it points to (%s) is still there",
-                       path, os.path.realpath(path))
-        os.unlink(path)
+    target = os.path.realpath(path)
+    if _remove_link(Path(path)):  # moved elsewhere and linked back: what lies outside the store is not ours to delete
+        logger.warning("real-profile: removed the link %s; the copy it points to (%s) is still there", path, target)
         return True
     aside = os.path.join(os.path.dirname(path), f".deleting-{uuid.uuid4().hex}")
     try:
@@ -1177,16 +1193,30 @@ def delete_real_profile_snapshot(path: str, unwanted: Callable[[], bool]) -> boo
     return True
 
 
+def _remove_link(path: Path) -> bool:
+    """Remove ``path`` if it is a symlink or a Windows junction, never what it points to; False when it is neither."""
+    from pm.filesystem import is_junction
+    if path.is_symlink():
+        path.unlink()
+    elif is_junction(path):
+        path.rmdir()
+    else:
+        return False
+    return True
+
+
 def _delete_in_place(copy_dir: str) -> None:
     """Delete what can be deleted of a copy with files held open, the done marker maybe among them. The partial marker
     comes first and goes last; when it can't be written this raises OSError with nothing deleted."""
     partial = Path(copy_dir, _SNAPSHOT_PARTIAL_MARKER)
-    partial.touch()
+    partial.write_text(_done_marker_version(copy_dir), encoding="utf-8")
     for entry in Path(copy_dir).iterdir():
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry, ignore_errors=True)
-        elif entry != partial:
-            with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError):
+            if entry == partial or _remove_link(entry):
+                continue
+            if entry.is_dir():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
                 entry.unlink()
     if os.listdir(copy_dir) == [partial.name]:
         shutil.rmtree(copy_dir, ignore_errors=True)

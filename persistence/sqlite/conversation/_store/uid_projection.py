@@ -27,9 +27,8 @@ from session_rules.turns import INFLIGHT_TASK_RESTATEMENT, MODEL_ONLY_DISPLAY_ME
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import legacy_copy_filter, not_a_later_copy_sql
 
-from persistence.sqlite.conversation._store.messages_sql import logger
+from persistence.sqlite.conversation._store.uid_rows import UID_INDEX, uid_source
 
-UID_INDEX = "idx_messages_session_any_uid"
 # The re-statement frame's ASCII lead (a JSON-encoded parts list stores its em dash as ``\u2014``).
 _FRAME_LEAD = _INFLIGHT_TASK_REPLAY_HEADER.split(" \u2014", 1)[0]
 _FRAME_SCAN = len(_INFLIGHT_TASK_REPLAY_HEADER) + 200
@@ -188,26 +187,6 @@ def create_uid_index_if_empty(cursor) -> bool:
     return True
 
 
-def ensure_uid_index(holder: Any) -> bool:
-    """Build ``idx_messages_session_any_uid`` once, off the launch path (a housekeeping tick after the gateway
-    is ready: on a large state.db it takes seconds). Until it exists the reads take the grouped fallback.
-    True when it was built now."""
-    if getattr(holder, "read_only", False):
-        return False
-    try:
-        if holder._read_retrying_ioerr(has_uid_index):
-            return False
-        holder._execute_write(lambda conn: conn.execute(UID_INDEX_SQL))
-    except Exception:  # health: allow BLE001 -- a busy or damaged store keeps the fallback; the next tick retries
-        logger.debug("deferred uid index build skipped", exc_info=True)
-        return False
-    return True
-
-
-def has_uid_index(conn) -> bool:
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", (UID_INDEX,)).fetchone() is not None
-
-
 def slot_sql(alias: str) -> str:
     """Old triggers sometimes borrowed an unrelated uid's slot. Recover the row's own
     position without mutating a read-only DB. Explicit summary/steer carriers keep their slots.
@@ -238,19 +217,18 @@ def _absorbed_uids_sql(alias: str) -> str:
     return f"json_each({uids}) AS named WHERE {column} IS NOT NULL AND named.type = 'text' AND named.value != ''"
 
 
-def _not_taken_back_sql(conn, alias: str, *, sid: str, by_uid: bool) -> str:
+def _not_taken_back_sql(conn, alias: str, *, sid: str, by_uid: Optional[str]) -> str:
     """Hide the archived copies of a message whose newest copy a rewind or ``/retry`` removed: the paged twin
     of ``_dedupe_display_generations(drop_removed=True)``, by ``message_uid`` only. A row stands for its own uid
     and for each uid it absorbed (an older read-only schema has no such column), so removing a merged row takes
     back its parts too, and a later visible row naming the uid keeps the message.
 
     The taken-back uids are ONE set per statement, read once from the session's inactive rows, never a scan per
-    archived row. With the uid index (*by_uid*) only a uid that has an archived copy counts, so the visible rows
-    that may still name one are read only past the first such removal, and not at all without one."""
+    archived row. With a uid lookup (*by_uid*, a :func:`uid_source`) only a uid that has an archived copy counts,
+    so the visible rows that may still name one are read only past the first such removal, and not at all without one."""
     merges = conn.execute("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'absorbed_message_uids'").fetchone()
-    hint = f"INDEXED BY {UID_INDEX} " if by_uid else ""
     names = "SELECT r.message_uid AS uid, r.id AS id FROM removed AS r WHERE r.message_uid != ''"
-    standing = (f"SELECT v.message_uid FROM gone {'CROSS ' if by_uid else ''}JOIN messages AS v {hint}"
+    standing = (f"SELECT v.message_uid FROM gone {'CROSS JOIN ' + by_uid.format('v') if by_uid else 'JOIN messages AS v'} "
                 f"WHERE v.session_id = {sid} AND v.message_uid IS NOT NULL AND v.message_uid = gone.uid AND (v.active = 1 OR v.compacted = 1) "
                 "AND v.id > gone.last")
     if merges is not None:
@@ -260,7 +238,7 @@ def _not_taken_back_sql(conn, alias: str, *, sid: str, by_uid: bool) -> str:
                      "AND (v.active = 1 OR v.compacted = 1) GROUP BY named.value) AS held "
                      "JOIN gone ON gone.uid = held.uid WHERE held.last > gone.last")
     archived = "" if not by_uid else (
-        f" WHERE EXISTS (SELECT 1 FROM messages AS a {hint}WHERE a.session_id = {sid} AND a.message_uid IS NOT NULL "
+        f" WHERE EXISTS (SELECT 1 FROM {by_uid.format('a')} WHERE a.session_id = {sid} AND a.message_uid IS NOT NULL "
         "AND a.message_uid = named.uid AND a.active = 0 AND a.compacted = 1)")
     return (f" AND NOT ({alias}.active = 0 AND COALESCE({alias}.message_uid, '') != '' AND {alias}.message_uid IN ("
             f"WITH removed AS MATERIALIZED (SELECT id, message_uid{', absorbed_message_uids' if merges is not None else ''} "
@@ -273,20 +251,20 @@ def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False
     """Filter keeping the *alias* rows that take a display slot under :func:`choose`, less a message the user
     took back (:func:`_not_taken_back_sql`).
 
-    With ``idx_messages_session_any_uid`` each check is an indexed lookup of the row's own uid, so a page costs
-    what its rows cost. Without it (an old database opened read-only, or before the deferred build ran) a
+    With a :func:`uid_source` each check is an indexed lookup of the row's own uid, so a page costs
+    what its rows cost. Without it (an old database opened read-only, or before the history walk is done) a
     correlated lookup would scan the session per row; the bound session parameter *sid* selects one grouped pass over the
     session, computed once per statement."""
     def eligible(name):
         return _occurrence_sql(name) + not_a_later_copy_sql(name, users_only=users_only, indexed=indexed)
 
-    by_uid = has_uid_index(conn)
+    by_uid = uid_source(conn)
     kept = _not_taken_back_sql(conn, alias, sid=sid, by_uid=by_uid)
     if by_uid:
         same = (f"f.session_id = {alias}.session_id AND f.message_uid IS NOT NULL "
                 f"AND f.message_uid = {alias}.message_uid AND {eligible('f')}")
-        lives = f"(SELECT COUNT(*) FROM messages AS f WHERE {same} AND f.active = 1)"
-        first = f"(SELECT MIN(f.id) FROM messages AS f WHERE {same})"
+        lives = f"(SELECT COUNT(*) FROM {by_uid.format('f')} WHERE {same} AND f.active = 1)"
+        first = f"(SELECT MIN(f.id) FROM {by_uid.format('f')} WHERE {same})"
         return (f" AND (NOT ({_occurrence_sql(alias)}) OR CASE WHEN {lives} > 1 THEN {alias}.active = 1 "
                 f"ELSE {alias}.id = {first} END){kept}")
     grouped = (f"SELECT f.id FROM messages AS f JOIN (SELECT g.message_uid AS uid, MIN(g.id) AS first, "
@@ -300,11 +278,12 @@ def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False
 def search_timestamp_sql(conn) -> tuple[str, str]:
     """Projected timestamp and optional join, evaluated before sorting and LIMIT.
 
-    With the UID index only visit the hit's siblings. On an older store materialize
+    With a uid lookup only visit the hit's siblings. On an older store materialize
     one aggregate per session/UID rather than re-scanning history for each hit.
     """
-    if conn is not None and has_uid_index(conn):
-        stamp = ("(SELECT CASE WHEN SUM(f.active) <= 1 THEN MIN(f.timestamp) END FROM messages f "
+    by_uid = None if conn is None else uid_source(conn)
+    if by_uid:
+        stamp = (f"(SELECT CASE WHEN SUM(f.active) <= 1 THEN MIN(f.timestamp) END FROM {by_uid.format('f')} "
                  "WHERE f.session_id = m.session_id AND f.message_uid = m.message_uid "
                  f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')})")
         join = ""
@@ -321,9 +300,10 @@ def search_timestamp_sql(conn) -> tuple[str, str]:
 # copies or both. An archive-scoped search keeps one, the earliest archived copy or else the earliest hidden one.
 # If m is searchable, so is the copy that beats it: an archived copy always is, and hidden copies with equal content
 # share the rewritten copy that made m searchable.
-# ``+active`` keeps the planner on the uid index: the (session, active) one would rescan the session for every match.
+# Takes a :func:`uid_source`; ``+active`` keeps the planner on it: the (session, active) index would rescan the session
+# for every match.
 _ONE_LEFT_COPY_SQL = (
-    "NOT EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = m.session_id AND kept.message_uid = m.message_uid "
+    "NOT EXISTS (SELECT 1 FROM {} WHERE kept.session_id = m.session_id AND kept.message_uid = m.message_uid "
     "AND m.message_uid <> '' AND kept.id <> m.id AND (kept.id < m.id OR m.compacted = 0) "
     "AND +kept.active = 0 AND (kept.compacted > m.compacted OR (kept.compacted = m.compacted AND kept.id < m.id)) "
     "AND kept.content IS m.content AND kept.tool_calls IS m.tool_calls AND kept.tool_name IS m.tool_name "
@@ -333,13 +313,14 @@ _ONE_LEFT_COPY_SQL = (
 def search_representative_sql(conn, *, left_live: bool = False) -> str:
     """Apply the display choice *before* matching words. In particular, when an edit
     was archived again, only its first archived version is still on the page. Without
-    the UID index a single grouped pass replaces a correlated scan per matching row.
-    ``left_live``: the choice for an archive-scoped search. Without the index it keeps every copy.
+    a uid lookup a single grouped pass replaces a correlated scan per matching row.
+    ``left_live``: the choice for an archive-scoped search. Without a lookup it keeps every copy.
     """
+    by_uid = None if conn is None else uid_source(conn)
     if left_live:
-        return _ONE_LEFT_COPY_SQL if conn is not None and has_uid_index(conn) else "1"
-    if conn is not None and has_uid_index(conn):
-        first = ("m.id = (SELECT MIN(f.id) FROM messages f WHERE f.session_id = m.session_id "
+        return _ONE_LEFT_COPY_SQL.format(by_uid.format("kept")) if by_uid else "1"
+    if by_uid:
+        first = (f"m.id = (SELECT MIN(f.id) FROM {by_uid.format('f')} WHERE f.session_id = m.session_id "
                  f"AND f.message_uid = m.message_uid AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')})")
     else:
         first = (f"m.id IN (SELECT MIN(f.id) FROM messages f WHERE {_occurrence_sql('f')}{not_a_later_copy_sql('f')} "
@@ -368,9 +349,9 @@ def _groups_of(conn, session_id: str, uids: list[str], *, indexed: bool = True,
     if not uids:
         return {}
     groups: dict[str, Group] = {}
-    hint = f"INDEXED BY {UID_INDEX} " if has_uid_index(conn) else ""
+    source = (uid_source(conn) or "messages AS {0}").format("f")
     for uid, row_id, ts, active in conn.execute(
-            f"SELECT f.message_uid, f.id, f.timestamp, f.active FROM messages AS f {hint}"
+            f"SELECT f.message_uid, f.id, f.timestamp, f.active FROM {source} "
             f"WHERE f.session_id = ? AND f.message_uid IN (SELECT value FROM json_each(?)) "
             f"AND {_occurrence_sql('f')}{not_a_later_copy_sql('f', indexed=indexed, users_only=users_only)}", (session_id, json.dumps(uids))):
         if uid not in groups:
@@ -422,12 +403,12 @@ def recall_visible_sql(conn, sid: str = "?1") -> str:
     """The rows recall may show (alias ``m``): live ones, and those whose message's newest stored copy is not undone.
     That keeps originals compaction retired, and hides every copy of an undone message, archived ones included.
 
-    Without the uid index the per-row lookup would rescan the session, so the undone uids of session *sid* are read
+    Without a uid lookup the per-row check would rescan the session, so the undone uids of session *sid* are read
     once per statement. A store older than message uids only has the row flags."""
     if not legacy_copy_filter(conn):
         return "(m.active = 1 OR m.compacted = 1)"
-    if has_uid_index(conn):
-        kept = (f"(SELECT copy.active = 1 OR copy.compacted = 1 FROM messages copy INDEXED BY {UID_INDEX} WHERE copy.session_id = m.session_id "
+    if by_uid := uid_source(conn):
+        kept = (f"(SELECT copy.active = 1 OR copy.compacted = 1 FROM {by_uid.format('copy')} WHERE copy.session_id = m.session_id "
                 "AND copy.message_uid IS NOT NULL AND copy.message_uid = m.message_uid ORDER BY copy.id DESC LIMIT 1)")
     else:
         kept = (f"m.message_uid NOT IN (SELECT message_uid FROM messages WHERE session_id = {sid} AND message_uid != '' GROUP BY message_uid "

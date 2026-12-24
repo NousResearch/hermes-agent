@@ -23,8 +23,9 @@ from persistence.sqlite.conversation._store.messages_sql import (
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, USER, rare_ids_query, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
 from persistence.sqlite.conversation._store.uid_projection import (
-    UID_INDEX, has_uid_index, shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp,
+    shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp,
 )
+from persistence.sqlite.conversation._store.uid_rows import uid_source
 from persistence.sqlite.conversation._store.tool_preview import (
     build_tool_preview_select, fetch_rows_by_ids_with_preview,
 )
@@ -318,12 +319,13 @@ def get_session_timeline(db, session_id, *, limit=500, after_row_id=0):
 def get_later_prompts(db, session_id, message_id, *, limit):
     """The next *limit* prompts sent after *message_id*'s message, as row dicts holding the user's words. Order and
     position come from each message's first stored row, which a compaction that stores it again does not move."""
-    copies = (f"FROM messages AS c INDEXED BY {UID_INDEX} WHERE c.session_id = o.session_id "
-              "AND c.message_uid IS NOT NULL AND c.message_uid = o.message_uid AND o.message_uid != ''")
     found = []
     with _snapshot(db) as conn:
-        # Without the index every copy lookup would scan the session.
-        after = has_uid_index(conn) and conn.execute(
+        if (by_uid := uid_source(conn)) is None:  # every copy lookup would scan the session
+            return found
+        copies = (f"FROM {by_uid.format('c')} WHERE c.session_id = o.session_id "
+                  "AND c.message_uid IS NOT NULL AND c.message_uid = o.message_uid AND o.message_uid != ''")
+        after = conn.execute(
             f"SELECT COALESCE((SELECT MIN(c.id) {copies}), o.id) FROM messages AS o WHERE o.id = ? AND o.session_id = ?",
             (message_id, session_id)).fetchone()
         if not after:

@@ -1,0 +1,71 @@
+"""The first gateway start on a store with history never blocks its writers for the length of that history (#175447)."""
+import itertools
+
+from persistence.sqlite.conversation._store import rare_rows
+from persistence.sqlite.conversation._store.messages import append_message, append_messages_batch
+from persistence.sqlite.conversation._store.sessions import create_session
+from persistence_assembly import open_persistence, profile_scope
+
+UID_ROWS_SQL = "SELECT session_id, message_uid, id FROM messages WHERE message_uid IS NOT NULL"
+
+
+def _upgraded(home, rows):
+    """A store holding *rows* messages as a release without the uid lookup left it."""
+    home.mkdir()
+    store = open_persistence(profile_scope(home=home))
+    db = store.search._store.holder()
+    create_session(db, "s", source="cli")
+    append_messages_batch(db, "s", [{"role": ("user", "assistant")[i % 2], "content": f"m{i}"} for i in range(rows)])
+    db._execute_write(lambda conn: conn.execute("DROP INDEX idx_messages_session_any_uid"))
+    return store, db
+
+
+def test_no_housekeeping_write_grows_with_the_history(tmp_path, monkeypatch):
+    """SQLite allows one writer, so a write's length is every other writer's wait. Counted in VM steps, not time."""
+    monkeypatch.setattr(rare_rows, "_BACKFILL_CHUNK", 100)
+
+    def longest_write(rows):
+        store, db = _upgraded(tmp_path / str(rows), rows)
+        write, longest = db._execute_write, 0
+
+        def counted(fn, *args, **kwargs):
+            def run(conn):
+                nonlocal longest
+                steps = itertools.count()
+                conn.set_progress_handler(lambda: next(steps) < 0, 10)
+                try:
+                    return fn(conn)
+                finally:
+                    conn.set_progress_handler(None, 0)
+                    longest = max(longest, next(steps))
+            return write(run, *args, **kwargs)
+
+        try:
+            monkeypatch.setattr(db, "_execute_write", counted)
+            store.search.retry_deferred_search_recovery()
+        finally:
+            store.close()
+        return longest
+
+    assert longest_write(3200) < 2 * longest_write(400)
+
+
+def test_the_uid_lookup_is_exact_when_messages_change_during_the_walk(tmp_path, monkeypatch):
+    from persistence.sqlite.conversation._store import uid_rows
+
+    monkeypatch.setattr(rare_rows, "_BACKFILL_CHUNK", 50)
+    ticks = itertools.count()
+    monkeypatch.setattr(rare_rows.time, "monotonic", lambda: next(ticks) * rare_rows._BACKFILL_STEP_S / 2)  # one chunk a step
+    store, db = _upgraded(tmp_path / "home", 400)
+    try:
+        steps = 0
+        while db._read_retrying_ioerr(uid_rows.uid_source) is None:
+            uid_rows.backfill_uid_rows(db)
+            steps += 1
+            append_message(db, "s", "user", f"during {steps}")
+            db._execute_write(lambda conn, n=steps: conn.execute("DELETE FROM messages WHERE id IN (?, ?)", (n, 400 - n)))
+        assert steps > 3
+        listed = {tuple(row) for row in db._read_all(f"SELECT * FROM {uid_rows.UID_ROWS_TABLE} WHERE session_id != ''")}
+        assert listed == {tuple(row) for row in db._read_all(UID_ROWS_SQL)}
+    finally:
+        store.close()

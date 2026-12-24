@@ -20,7 +20,8 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
-from persistence.sqlite.conversation._store.uid_projection import has_uid_index, recall_visible_sql, search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_projection import recall_visible_sql, search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_rows import uid_source
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
     MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like, sender_scope_sql,
@@ -252,8 +253,8 @@ def _one_copy_terms(where: list[str], conn) -> list[str]:
     """The one-hit-per-message filter for the scope *where* selects; applied before LIMIT so copies can't fill it."""
     if not (shown := _displayed(where)) and not any(SUPERSEDED_ORIGINAL_SQL in term for term in where):
         return []
-    # An undone message's archived copies are no hits either; without the uid index that check would rescan the session per match.
-    return [search_representative_sql(conn, left_live=not shown), *([recall_visible_sql(conn)] if has_uid_index(conn) else [])]
+    # An undone message's archived copies are no hits either; without a uid lookup that check would rescan the session per match.
+    return [search_representative_sql(conn, left_live=not shown), *([recall_visible_sql(conn)] if uid_source(conn) else [])]
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (

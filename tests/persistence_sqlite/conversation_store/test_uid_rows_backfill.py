@@ -1,10 +1,15 @@
 """The first gateway start on a store with history never blocks its writers for the length of that history (#175447)."""
+import contextlib
 import itertools
+import sqlite3
 
 from persistence.sqlite.conversation._store import rare_rows
 from persistence.sqlite.conversation._store.messages import append_message, append_messages_batch
 from persistence.sqlite.conversation._store.sessions import create_session
+from persistence.sqlite.conversation._store.timeline import get_session_timeline
+from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
 from persistence_assembly import open_persistence, profile_scope
+from tests.persistence_sqlite.conversation_store.test_message_uid import _JSONL_CONVERTED_STORE_SQL
 
 UID_ROWS_SQL = "SELECT session_id, message_uid, id FROM messages WHERE message_uid IS NOT NULL"
 
@@ -67,5 +72,28 @@ def test_the_uid_lookup_is_exact_when_messages_change_during_the_walk(tmp_path, 
         assert steps > 3
         listed = {tuple(row) for row in db._read_all(f"SELECT * FROM {uid_rows.UID_ROWS_TABLE} WHERE session_id != ''")}
         assert listed == {tuple(row) for row in db._read_all(UID_ROWS_SQL)}
+    finally:
+        store.close()
+
+
+def test_a_converted_store_with_text_ids_shows_the_same_chat_after_the_walk(tmp_path):
+    """Its ``id TEXT`` sorts as text: a walk by id skipped rows, then hid them as complete."""
+    with contextlib.closing(sqlite3.connect(tmp_path / "state.db")) as conn:
+        conn.executescript(_JSONL_CONVERTED_STORE_SQL)
+        conn.execute("UPDATE messages SET id = rowid + 8")  # '9', '10', '11'
+        conn.commit()
+    store = open_persistence(profile_scope(home=tmp_path))
+    db = store.search._store.holder()
+    try:
+        create_session(db, "s", source="cli")
+
+        def shown():
+            messages, *_ = get_messages_page(db, "s", include_compacted=True)
+            return [m["id"] for m in messages], [e["row_id"] for e in get_session_timeline(db, "s")["entries"]]
+
+        before = shown()
+        assert [len(ids) for ids in before] == [3, 2]
+        store.search.retry_deferred_search_recovery()
+        assert shown() == before
     finally:
         store.close()

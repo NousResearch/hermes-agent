@@ -28,7 +28,7 @@ from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
-from session_rules.turns import project_compaction_message_for_display, user_originated_turn_view
+from session_rules.turns import STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, user_originated_turn_view
 from tools.connectors.data_use import record_data_use
 from gateway.session_context import get_session_env
 from hermes_cli.config import cfg_get
@@ -689,7 +689,9 @@ _ORDER_MATCHES, _ORDER_AFTER, _ORDER_AFTER_TOTAL, _ORDER_BRIEF, _ORDER_PAGE = 4,
 def _prompt_text(m: MessageRecord) -> str:
     """The user's own words in a stored user row, without a compaction summary merged around them."""
     content: Any = m.content
-    if m.compressed_summary:
+    if m.display_kind == STEER_DISPLAY_KIND:
+        content = steer_display_text({"content": content, "api_content": m.api_content}) or content
+    elif m.compressed_summary:
         view = user_originated_turn_view(project_compaction_message_for_display({
             "role": "user", "content": content, "display_kind": m.display_kind, "_compressed_summary": True,
             "display_metadata": m.display_metadata}) or {})
@@ -726,6 +728,10 @@ def _prompts_from(persistence, session_id: str, anchors: list[tuple[str, int]]):
     if len(lineage) == 1:
         page = messages.read_session_timeline(lineage[0], limit=1_000_000)
         found = places(page.entries)
+        # Hits beyond the first page need no copy lookup once their row is visible.
+        uids = {mid: uid for mid, uid in uids.items() if mid not in found}
+        if not uids:
+            return page.entries, found, page.has_more
     # Resolve intermediate copies together, never reading a transcript once per match.
     positions = {i: n for n, e in enumerate(page.entries) for i in (e.first_row_id, e.row_id)}
     for owner in {sid for sid, mid in anchors if mid in uids}:

@@ -313,3 +313,17 @@ def test_other_sessions_and_old_failures_stay_out():
 
     assert ad.failed_delegations_for_session("ui-1", "agent-1") == []
     assert ad.failed_delegations_for_session() == []
+
+
+@pytest.mark.parametrize("lost", [{}, {"task_index": True}, {"task_index": "1"}], ids=["missing", "bool", "text"])
+def test_a_batch_entry_without_a_valid_index_is_never_reported_as_task_zero(lost):
+    """A corrupt or foreign durable row: task 1's entry lost its ``task_index``. Task 0 keeps its own outcome,
+    task 1 is ``unknown`` (listed failed with its own goal), and nothing of task 1 is attributed to task 0."""
+    _delegation("d-corrupt", status="completed", is_batch=True, goals=["scan auth", "scan db", "scan api"],
+                result={"results": [{"task_index": 0, "status": "completed", "summary": "ok"},
+                                    {**lost, "status": "failed", "error": "boom"},
+                                    {"task_index": 2, "status": "completed", "summary": "ok"}]})
+
+    failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    assert [(o["task_index"], o["status"]) for o in outcomes] == [(0, "completed"), (1, "unknown"), (2, "completed")]
+    assert [(f["task_index"], f["status"], f["goal"]) for f in failed] == [(1, "unknown", "scan db")]

@@ -401,15 +401,20 @@ def finalize_webhook(authority, receipt):
         generation=receipt.execution_generation, admission_epoch=receipt.authority_epoch, reason='webhook_complete')
 
 
+def _route_resumes(authority, source):
+    """``source``'s route opted into ``resume_session``."""
+    # A conversation its chat moved past (/new, reset) is answered by the local adapter, which never resumes.
+    resumes = getattr(authority.runner._adapter_for_source(source), 'resumes_session', None)
+    return resumes is not None and resumes(source)
+
+
 def _resumes(authority, row, source):
     """``row`` is an internal turn (completion, wake) on a route that opted into ``resume_session``."""
     from gateway.config import Platform
     if (source is None or source.platform != Platform.WEBHOOK
             or not row['payload'].get('native_text_v1', {}).get('automation')):
         return False
-    # A conversation its chat moved past (/new, reset) is answered by the local adapter, which never resumes.
-    resumes = getattr(authority.runner._adapter_for_source(source), 'resumes_session', None)
-    return resumes is not None and resumes(source)
+    return _route_resumes(authority, source)
 
 
 async def resume_closed_webhook(authority, ref, live, first):
@@ -476,11 +481,12 @@ async def recover_webhook_finalizations(authority):
             await check_native_route(authority.runner, row['payload'], target, entry.origin, adapter)
             # On a ``resume_session`` route a later internal turn may own the generation (its close lost
             # to a restart): finalize on that turn's receipt, the delivery's own would be refused.
-            claimed = [r for r in admissions.list(session_id=sid, pending_only=False)
-                       if r.status == 'terminal' and r.generation is not None]
-            last = max(claimed, key=lambda r: r.generation or 0)
-            if _resumes(authority, asdict(last), entry.origin):
-                row = asdict(last)
+            if _route_resumes(authority, entry.origin):
+                claimed = [r for r in admissions.list(session_id=sid, pending_only=False)
+                           if r.status == 'terminal' and r.generation is not None]
+                last = max(claimed, key=lambda r: r.generation or 0, default=None)
+                if last is not None and _resumes(authority, asdict(last), entry.origin):
+                    row = asdict(last)
             results[sid] = 'finalized' if finalize_webhook(
                 authority, authority._receipt(row)) else 'unchanged'
         except (KeyError, AuthorityRefusal):

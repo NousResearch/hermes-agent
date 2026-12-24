@@ -148,7 +148,11 @@ async def probe(peer, mode, producer):
                 assert current == original
                 if mode == 'lost_close':
                     assert row_of(original)['ended_at'] is None
-                    await webhook_ingress.recover_webhook_finalizations(authority)
+                    restarted = await initialize_session_authority(
+                        runner, profile_id='default', instance_id='webhook-restarted',
+                        persistence=authority.persistence)
+                    assert restarted.epoch > authority.epoch
+                    await webhook_ingress.recover_webhook_finalizations(restarted)
                 await closed(original)
             else:
                 assert MARK not in history and current != original

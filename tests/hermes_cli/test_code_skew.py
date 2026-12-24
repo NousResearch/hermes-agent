@@ -173,6 +173,8 @@ class TestModelSetSkewGuard:
 
 
 _ACCEPT = "gateway/listener/accept.py"
+# What ``git diff-tree -r -z`` prints for one edited file, with the NULs as ``printf`` escapes.
+_RECORD = f":100644 100644 {'a' * 40} {'b' * 40} M\\0{_ACCEPT}\\0"
 
 
 def _commit(repo, files, *, links=None) -> str:
@@ -298,20 +300,29 @@ class TestListenerOnlyMove:
         _replace_listener()
         assert code_skew.detect_code_skew() is not None
 
-    @pytest.mark.parametrize("git_script", [
-        None, "exit 128", "exec sleep 60", "exit 0", "printf ':100644 100644 a b M'",
-        "printf ':100644 100644 a b M\\0gateway/listener/accept.py\\0:100644'",
-        "printf ':100644 100644 a b M\\0gateway/listener/accept.py\\0'; exit 1",
-    ], ids=["no-git", "git-fails", "git-hangs", "empty", "truncated", "trailing-record", "answers-then-fails"])
+    @pytest.mark.parametrize("git_script, proven", [
+        (f"printf '{_RECORD}'", True),
+        (None, False),
+        ("exit 128", False),
+        ("exec sleep 60", False),
+        ("exit 0", False),
+        (f"printf '{_RECORD}'; exit 1", False),
+        (f"printf '{_RECORD[:-2]}'", False),
+        (f"printf '{_RECORD}:100644'", False),
+        (f"printf 'garbage 100644\\0{_ACCEPT}\\0'", False),
+        (f"printf '{_RECORD.replace('a' * 40, 'a')}'", False),
+    ], ids=["one-edit", "no-git", "git-fails", "git-hangs", "empty", "answers-then-fails", "truncated",
+            "trailing-record", "garbage-header", "short-object-id"])
     @pytest.mark.platforms("posix")
-    def test_missing_or_malformed_proof_keeps_the_skew(self, booted_checkout, tmp_path, monkeypatch, git_script):
+    def test_only_a_whole_git_answer_clears_the_skew(self, booted_checkout, tmp_path, monkeypatch, git_script, proven):
         _commit(booted_checkout, {_ACCEPT: "V = 2\n"})
         bin_dir = tmp_path / "bin"
         bin_dir.mkdir()
         if git_script is not None:
             (bin_dir / "git").write_text(f"#!/bin/sh\n{git_script}\n", encoding="utf-8")
             (bin_dir / "git").chmod(0o755)
-        monkeypatch.setattr(code_skew, "_GIT_TIMEOUT_S", 0.5, raising=False)
+        if git_script == "exec sleep 60":
+            monkeypatch.setattr(code_skew, "_GIT_TIMEOUT_S", 0.5)
         monkeypatch.setenv("PATH", str(bin_dir) if git_script is None else f"{bin_dir}:/usr/bin:/bin")
         _replace_listener()
-        assert code_skew.detect_code_skew() is not None
+        assert (code_skew.detect_code_skew() is None) is proven

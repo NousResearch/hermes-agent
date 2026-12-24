@@ -184,22 +184,27 @@ def _set_session(resp, request: Request, session: Session) -> None:
     webapp_sign_in.bind(resp, request)
 
 
-#: Clients whose decoders know ``login_id``. The released mobile apps reject unknown keys: iOS loops on
-#: refresh once the first access token expires, Android fails at sign-in (#174565).
-_LOGIN_ID_CLIENTS = ("electron", "node", "undici", "python", "testclient")
+def _reads_login_from_body(request: Request) -> bool:
+    """Whether a v1.1.0 client, which looks for its login id only in the body, sent *request*. Its
+    Desktop has no session token for these two routes and sends that null as the header's text; its
+    gateway connections use httpx's default User-Agent. This picks a response format and authenticates
+    nothing. Frozen: never add a client (they read the header), and drop it once v1.1.0 is unsupported."""
+    return (request.headers.get("x-hermes-session-token") == "null"
+            or request.headers.get("user-agent", "").startswith("python-httpx/"))
 
 
-def _native_tokens(request: Request, session: Session, login: str | None) -> dict[str, Any]:
-    """JSON body for the native token/refresh endpoints (tokens in body, no cookie)."""
-    agent = request.headers.get("user-agent", "").lower()
-    # No User-Agent is Desktop: Node's http.request sends none, the phones' HTTP stacks always do.
-    if agent and not any(name in agent for name in _LOGIN_ID_CLIENTS):
-        login = None
-    return {
-        **({"login_id": login} if login else {}),
+def _native_tokens(request: Request, session: Session, login: str | None) -> JSONResponse:
+    """The native token/refresh answer: tokens in the body (no cookie), the login they belong to in a
+    header, because the released mobile apps refuse a body with a key they do not know (#174565)."""
+    body = {
         "access_token": session.access_token, "refresh_token": session.refresh_token,
         "token_type": "Bearer", "expires_at": session.expires_at,
         "provider": session.provider, "user_id": session.user_id}
+    if not login:
+        return JSONResponse(body)
+    if _reads_login_from_body(request):
+        body["login_id"] = login
+    return JSONResponse(body, headers={"X-Hermes-Login-Id": login})
 
 
 def _finish_native_login(

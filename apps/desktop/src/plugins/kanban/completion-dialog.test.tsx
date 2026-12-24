@@ -1,9 +1,30 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { CompletionSummaryDialog, needsCompletionSummary } from './completion-dialog'
+import { CompletionSummaryDialog, needsCompletionSummary, useCompletionSummary } from './completion-dialog'
 
 afterEach(cleanup)
+
+// Minimal consumer that mirrors how the drawer/board wire the hook: a trigger
+// that calls requestMove(status, 'blocked') plus the rendered dialog.
+function MoveHarness({
+  dispatch,
+  status = 'done'
+}: {
+  dispatch: (vars: { result?: string; status: string; summary?: string }) => void
+  status?: string
+}) {
+  const completion = useCompletionSummary(dispatch)
+
+  return (
+    <>
+      <button onClick={() => completion.requestMove(status, 'blocked')} type="button">
+        move
+      </button>
+      {completion.dialog}
+    </>
+  )
+}
 
 describe('needsCompletionSummary', () => {
   it('requires a summary for done from a non-review status', () => {
@@ -66,5 +87,58 @@ describe('CompletionSummaryDialog', () => {
   it('reflects a bulk count in its copy', () => {
     render(<CompletionSummaryDialog count={3} onCancel={vi.fn()} onConfirm={vi.fn()} />)
     expect(screen.getByText(/3 tasks/)).toBeTruthy()
+  })
+})
+
+// Regression for #152108: a Blocked card with a visible "Latest summary" (from
+// the stalled run) moved to Done in the drawer. The human's result must be
+// collected fresh — the stale run summary is NOT reused — and submitting saves
+// it and moves straight to Done, while cancelling leaves the card blocked.
+describe('useCompletionSummary (blocked -> done)', () => {
+  it('prompts with an empty box and does not copy the blocked run summary', () => {
+    const dispatch = vi.fn()
+    render(<MoveHarness dispatch={dispatch} />)
+
+    expect(screen.queryByRole('textbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'move' }))
+
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('')
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('saves the fresh result and moves straight to done on confirm', () => {
+    const dispatch = vi.fn()
+    render(<MoveHarness dispatch={dispatch} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'move' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'finished by hand after the block' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Complete' }))
+
+    expect(dispatch).toHaveBeenCalledWith({
+      result: 'finished by hand after the block',
+      status: 'done',
+      summary: 'finished by hand after the block'
+    })
+  })
+
+  it('leaves the card blocked when cancelled', () => {
+    const dispatch = vi.fn()
+    render(<MoveHarness dispatch={dispatch} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'move' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('dispatches a non-done move straight through with no dialog', () => {
+    const dispatch = vi.fn()
+    render(<MoveHarness dispatch={dispatch} status="ready" />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'move' }))
+
+    expect(dispatch).toHaveBeenCalledWith({ status: 'ready' })
+    expect(screen.queryByRole('textbox')).toBeNull()
   })
 })

@@ -616,7 +616,7 @@ class EmailAdapter(BasePlatformAdapter):
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
 
     def _preauthorize_uid(
-        self, imap: imaplib.IMAP4, uid: bytes, preauthorize: Callable[[dict[str, Any]], bool],
+        self, imap: imaplib.IMAP4, uid: Any, preauthorize: Callable[[dict[str, Any]], bool],
     ) -> bool:
         """Use one fetch for uniform policies. Mixed accounts need wire order only for split blocks."""
         split = self._receiver_policy.split
@@ -638,8 +638,8 @@ class EmailAdapter(BasePlatformAdapter):
                 candidate = self._message_metadata(uid, msg)
                 if candidate is not None and preauthorize(candidate):
                     return True
-            except Exception as exc:
-                logger.error("[Email] Failed to authorize message UID %s, skipping: %s", uid, exc)
+            except Exception:
+                logger.exception("[Email] Failed to authorize message UID %s, skipping", uid)
             break
         self._mark_uid_consumed(imap, uid)
         return False

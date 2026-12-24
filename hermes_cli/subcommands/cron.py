@@ -7,6 +7,18 @@ from typing import Callable
 
 from hermes_cli.subcommands._shared import add_accept_hooks_flag
 
+_DELIVER_HELP = (
+    "Delivery target: origin, local, inbox, telegram, discord, signal, platform:chat_id, "
+    "bot-chat[:profile] (send to a local profile's canonical Bot Chat for a reply), "
+    "or room:<room_id>[@profile] (post into a Group Chat; wakes only the Bots it @mentions). "
+    "For script-only jobs, specify --deliver inbox alone for successful reports. "
+    "Failures then stay local unless routed separately."
+)
+_FAILURE_HELP = (
+    "Override failure notices only (default: follow --deliver, except for script-only Inbox reports). "
+    "Use 'local' to suppress notices. Script-only jobs cannot send failures to inbox."
+)
+
 
 def _flag(parser, *names, help, **kw):
     parser.add_argument(*names, action="store_true", help=help, **kw)
@@ -55,16 +67,8 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument(
         "prompt", nargs="?", help="Optional self-contained prompt or task instruction")
     cron_create.add_argument("--name", help="Optional human-friendly job name")
-    cron_create.add_argument("--deliver",
-        help="Delivery target: origin, local, telegram, discord, signal, "
-            "platform:chat_id, or bot-chat[:profile] (inject output into a "
-            "local profile's canonical Bot Chat as a message the bot responds to), "
-            "or room:<room_id>[@profile] (post into a Group Chat; wakes only the Bots it @mentions)")
-    cron_create.add_argument("--failure-deliver", dest="failure_deliver",
-        help="Override target for FAILURE notices only (same grammar as "
-            "--deliver). 'local' suppresses failure notices entirely; run "
-            "state stays visible in `hermes cron list`. Omit = failures "
-            "follow --deliver.")
+    cron_create.add_argument("--deliver", help=_DELIVER_HELP)
+    cron_create.add_argument("--failure-deliver", help=_FAILURE_HELP)
     cron_create.add_argument("--repeat", type=int, help="Optional repeat count")
     _add_catch_up(cron_create)
     _add_wrap_response(cron_create)
@@ -140,10 +144,8 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--schedule", help="New schedule")
     cron_edit.add_argument("--prompt", help="New prompt/task instruction")
     cron_edit.add_argument("--name", help="New job name")
-    cron_edit.add_argument("--deliver", help="New delivery target")
-    cron_edit.add_argument("--failure-deliver", dest="failure_deliver",
-        help="Override target for failure notices (same grammar as --deliver; "
-            "'local' suppresses; '' clears the override)")
+    cron_edit.add_argument("--deliver", help=_DELIVER_HELP)
+    cron_edit.add_argument("--failure-deliver", help=_FAILURE_HELP + " Use '' to clear the override.")
     cron_edit.add_argument("--repeat", type=int, help="New repeat count")
     _add_catch_up(cron_edit)
     _add_wrap_response(cron_edit, allow_inherit=True)

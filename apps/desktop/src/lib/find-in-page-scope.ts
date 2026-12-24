@@ -25,6 +25,16 @@
  * other document-wide lookup obeys (see pane-visibility.ts), so this can be
  * reasoned about as "find wherever the user is reading".
  *
+ * Preview panes. A file preview (rendered Markdown, source, diff) renders in
+ * the app's own DOM and stamps its content root with
+ * `data-find-scope="preview"`. When that pane owns focus — DOM focus inside
+ * it, or it is the layout zone the user last clicked (`$activeTreeGroup`,
+ * passed in as `activeGroupId` so this module stays store-free) — the scope
+ * is the preview's content instead of the chat (#174650). Everything else
+ * (highlights, ⌘G stepping, re-render watch, Escape teardown) is the same
+ * walker. Frame-hosted content (PDF iframe, web `<webview>`) is not
+ * reachable from the renderer DOM and still falls back to the chat.
+ *
  * Implementation notes:
  * - We wrap each match in a `<mark class="find-hit">` so the active match is
  *   a single class toggle. Walking raw text nodes lets us split a node that
@@ -56,6 +66,8 @@
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
 
 const SCOPE_SELECTOR = '[data-chat-surface]'
+const PREVIEW_SCOPE_SELECTOR = '[data-find-scope="preview"]'
+const TREE_GROUP_ATTR = 'data-tree-group'
 const HIGHLIGHT_CLASS = 'find-hit'
 const ACTIVE_ATTR = 'data-find-active'
 const ROOT_ATTR = 'data-find-root'
@@ -79,21 +91,56 @@ let applying = false
 let pending = false
 let scheduled = false
 
+/** Where the user is focused when the bar opens. `activeGroupId` is the
+ *  layout zone last clicked / focused (`$activeTreeGroup`), which still names
+ *  the preview after a click on its non-focusable read view. */
+export interface FindScopeHint {
+  activeGroupId?: null | string
+}
+
+/** The visible preview content root the user is focused in, if any. DOM focus
+ *  wins: focus inside a chat surface means the chat, even when the active zone
+ *  is stale. With no decisive DOM focus (body, or the find bar's own input),
+ *  the active layout zone decides. */
+function resolveFocusedPreviewScope(hint: FindScopeHint): HTMLElement | null {
+  const focused = document.activeElement
+
+  if (focused && focused !== document.body && !focused.closest('[role="search"]')) {
+    const preview = focused.closest<HTMLElement>(PREVIEW_SCOPE_SELECTOR)
+
+    if (preview && !isElementInHiddenPane(preview)) {
+      return preview
+    }
+
+    if (focused.closest(SCOPE_SELECTOR)) {
+      return null
+    }
+  }
+
+  if (!hint.activeGroupId) {
+    return null
+  }
+
+  const zone = document.querySelector<HTMLElement>(`[${TREE_GROUP_ATTR}="${CSS.escape(hint.activeGroupId)}"]`)
+
+  return zone ? queryVisible<HTMLElement>(PREVIEW_SCOPE_SELECTOR, zone) : null
+}
+
 /**
  * The element the open FindBar should search. Captured at bar-open time and
- * reused for every query / step until the bar closes. Reading the visible
- * chat surface here means the scope follows the user's current focus —
- * pressing ⌘F in chat A searches chat A even if the route later flips to
- * chat B before the user finishes typing (a typed query still targets A;
- * route-change cleanup in FindBar closes the bar first).
+ * reused for every query / step until the bar closes. A focused file preview
+ * wins (see `resolveFocusedPreviewScope`); otherwise the visible chat
+ * surface — pressing ⌘F in chat A searches chat A even if the route later
+ * flips to chat B before the user finishes typing (a typed query still
+ * targets A; route-change cleanup in FindBar closes the bar first).
  */
-export function resolveCurrentFindScope(): HTMLElement | null {
-  return queryVisible<HTMLElement>(SCOPE_SELECTOR)
+export function resolveCurrentFindScope(hint: FindScopeHint = {}): HTMLElement | null {
+  return resolveFocusedPreviewScope(hint) ?? queryVisible<HTMLElement>(SCOPE_SELECTOR)
 }
 
 /** Capture the current view as the find scope. Called when the bar opens. */
-export function captureFindScope(): HTMLElement | null {
-  const root = resolveCurrentFindScope()
+export function captureFindScope(hint: FindScopeHint = {}): HTMLElement | null {
+  const root = resolveCurrentFindScope(hint)
 
   if (root) {
     root.setAttribute(ROOT_ATTR, '')
@@ -127,8 +174,8 @@ function resetScopeState(): void {
  * every query reports 0/0 and ⌘G becomes a no-op on the surface the user is
  * actually reading (#81726).
  */
-export function currentFindScope(): HTMLElement | null {
-  const roots = document.querySelectorAll<HTMLElement>(`[${ROOT_ATTR}]`)
+export function currentFindScope(hint: FindScopeHint = {}): HTMLElement | null {
+  const roots = [...document.querySelectorAll<HTMLElement>(`[${ROOT_ATTR}]`)]
 
   for (const root of roots) {
     if (!isElementInHiddenPane(root)) {
@@ -136,15 +183,17 @@ export function currentFindScope(): HTMLElement | null {
     }
   }
 
-  if (roots.length === 0) {
+  if (roots.length === 0 && (!scopeRoot || scopeRoot.isConnected)) {
     // No captured scope — the bar was never opened, or releaseFindScope
     // already tore it down. Nothing to re-target to.
     return null
   }
 
   // Every marked root is hidden — the captured surface lost a tab flip while
-  // the bar stayed open. Move the scope to the now-foreground surface.
-  return retargetFindScope(roots)
+  // the bar stayed open — or the captured root was unmounted (switching
+  // preview tabs remounts the preview content). Move the scope to the
+  // now-foreground view.
+  return retargetFindScope(roots, hint)
 }
 
 /**
@@ -156,8 +205,8 @@ export function currentFindScope(): HTMLElement | null {
  * surface is visible (the user flipped to a non-chat pane — nothing on screen
  * qualifies as a view).
  */
-function retargetFindScope(roots: NodeListOf<HTMLElement>): HTMLElement | null {
-  const foreground = resolveCurrentFindScope()
+function retargetFindScope(roots: readonly HTMLElement[], hint: FindScopeHint): HTMLElement | null {
+  const foreground = resolveCurrentFindScope(hint)
 
   if (!foreground) {
     return null

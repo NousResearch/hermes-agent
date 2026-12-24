@@ -1,6 +1,13 @@
 import { atom } from 'nanostores'
 
-import { captureFindScope, currentFindScope, performScopedFind, releaseFindScope } from '@/lib/find-in-page-scope'
+import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
+import {
+  captureFindScope,
+  currentFindScope,
+  type FindScopeHint,
+  performScopedFind,
+  releaseFindScope
+} from '@/lib/find-in-page-scope'
 
 export interface FindInPageState {
   active: boolean
@@ -15,6 +22,15 @@ export interface FindInPageState {
 const EMPTY: FindInPageState = { active: false, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 }
 
 export const $findInPage = atom<FindInPageState>({ ...EMPTY })
+
+/** Focus signal the scope resolver needs beyond DOM focus: the layout zone the
+ *  user last clicked, so a click on a (non-focusable) preview read view still
+ *  scopes ⌘F to that preview (#174650). */
+const scopeHint = (): FindScopeHint => ({ activeGroupId: $activeTreeGroup.get() })
+
+/** The element that owned focus when the bar opened, so closing it hands focus
+ *  back (the preview pane / composer the user was in) instead of to <body>. */
+let returnFocusTo: HTMLElement | null = null
 
 /**
  * Open the find bar and capture the CURRENT VIEW as the search scope.
@@ -39,8 +55,35 @@ export function openFindBar(): void {
     return
   }
 
+  const focused = document.activeElement
   $findInPage.set({ ...EMPTY, active: true })
-  captureFindScope()
+  const scope = captureFindScope(scopeHint())
+
+  // Nothing focused (the user clicked a preview's read view, which scoped the
+  // search via the active zone): return to the preview's own focusable root.
+  returnFocusTo =
+    focused instanceof HTMLElement && focused !== document.body
+      ? focused
+      : scope?.matches('[data-find-scope="preview"]')
+        ? scope
+        : null
+}
+
+/** Return focus to where it was before the bar opened — but only when focus is
+ *  still in the bar (Escape / close button). A close driven by navigation or a
+ *  click elsewhere already moved focus on purpose; don't yank it back. */
+function restoreFocusAfterClose(): void {
+  const target = returnFocusTo
+  returnFocusTo = null
+
+  const focused = document.activeElement
+  const focusInBar = !focused || focused === document.body || Boolean(focused.closest('[data-slot="find-bar"]'))
+
+  if (!target || !focusInBar || !target.isConnected || target.closest('[data-pane-hidden]')) {
+    return
+  }
+
+  target.focus({ preventScroll: true })
 }
 
 export function closeFindBar(): void {
@@ -54,6 +97,7 @@ export function closeFindBar(): void {
   $findInPage.set({ ...EMPTY })
   // Strip highlights and the scope marker from the DOM we previously wrapped.
   releaseFindScope()
+  restoreFocusAfterClose()
 }
 
 export async function setFindQuery(query: string): Promise<void> {
@@ -68,7 +112,7 @@ export async function setFindQuery(query: string): Promise<void> {
 
   if (!query) {
     $findInPage.set({ ...prev, query: '', matchOrdinal: 0, matchCount: 0 })
-    const scope = currentFindScope()
+    const scope = currentFindScope(scopeHint())
 
     if (scope) {
       // Re-run the scoped walker with an empty query — same code path,
@@ -79,7 +123,7 @@ export async function setFindQuery(query: string): Promise<void> {
     return
   }
 
-  const scope = currentFindScope()
+  const scope = currentFindScope(scopeHint())
 
   if (!scope) {
     // No chat surface to search (e.g. settings page, command center). The
@@ -110,7 +154,7 @@ function step(forward: boolean): void {
     return
   }
 
-  const scope = currentFindScope()
+  const scope = currentFindScope(scopeHint())
 
   if (!scope) {
     return

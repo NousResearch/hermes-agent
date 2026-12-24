@@ -30,6 +30,9 @@ interface ConfirmDialogProps {
   destructive?: boolean
   /** Close as soon as onConfirm resolves — for optimistic actions that finish in the background. */
   dismissOnConfirm?: boolean
+  /** Open on Cancel and let Enter/Space press the focused button, never Confirm from elsewhere; a held
+   *  key does nothing. Defaults to the redesign's destructive confirms (which keep key repeat). */
+  safeDefault?: boolean
   /** A third, non-destructive way out, shown between Cancel and Confirm (e.g.
    *  "Remove from sidebar" beside "Delete worktree"). Closes on click. */
   secondaryAction?: ConfirmSecondaryAction
@@ -59,11 +62,12 @@ export function ConfirmDialog({
   cancelLabel,
   destructive = false,
   dismissOnConfirm = false,
+  safeDefault: safeDefaultProp = false,
   secondaryAction
 }: ConfirmDialogProps) {
   const { t } = useI18n()
   const portal = usePortalShell()
-  const safeDefault = portal && destructive
+  const safeDefault = safeDefaultProp || (portal && destructive)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const closeTimerRef = useRef<null | number>(null)
@@ -150,6 +154,13 @@ export function ConfirmDialog({
       <DialogContent
         className="max-w-md"
         onKeyDown={event => {
+          // The key press that opened the dialog, still held, must not answer it.
+          if (safeDefaultProp && event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+            event.preventDefault()
+
+            return
+          }
+
           // Enter/Space confirm regardless of which button holds focus
           // (preventDefault stops a focused Cancel from swallowing it).
           if ((event.key === 'Enter' || event.key === ' ') && !busy && !safeDefault) {

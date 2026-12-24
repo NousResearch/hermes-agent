@@ -640,3 +640,40 @@ def test_dead_session_cwd_grep_and_find_fallbacks_still_search_absolute_path(tmp
         assert not res_find.error and any("needle.txt" in f for f in res_find.files), res_find
     finally:
         env.cleanup()
+
+
+@pytest.mark.platforms("windows")
+def test_dead_session_cwd_rg_files_msys_root_dirs_and_long_line_window(tmp_path):
+    """After deleting the session cwd on Windows, rg target='files', MSYS /c/... roots,
+    empty directory matching, and long-line match windowing all succeed."""
+    import shutil
+    from terminal_backends.local import _windows_to_msys_path
+
+    gone = tmp_path / "gone_cwd_rg"
+    gone.mkdir()
+    target = tmp_path / "target_rg"
+    target.mkdir()
+    empty_sub = target / "wanted_empty_dir"
+    empty_sub.mkdir()
+    (target / "found.py").write_text("x = 1\n", encoding="utf-8")
+    (target / "long.txt").write_text("A" * 700 + "NEEDLE_BEYOND_500" + "B" * 200 + "\n", encoding="utf-8")
+
+    env = LocalEnvironment(cwd=str(gone), timeout=30)
+    try:
+        ops = ShellFileOperations(env)
+        msys_target = _windows_to_msys_path(str(target))
+        shutil.rmtree(gone)
+
+        # 1. rg target="files" over Windows and MSYS /c/... absolute roots (plus empty directory match)
+        for root in (str(target), msys_target):
+            res_files = ops.search("*.py", path=root, target="files")
+            assert not res_files.error and any("found.py" in f for f in res_files.files), (root, res_files)
+            res_dirs = ops.search("wanted_empty_dir", path=root, target="files")
+            assert not res_dirs.error and any("wanted_empty_dir" in f for f in res_dirs.files), (root, res_dirs)
+
+        # 2. Long-line content match windowing via fenced_read over a deleted session cwd
+        res_long = ops.search("NEEDLE_BEYOND_500", path=msys_target, target="content")
+        assert not res_long.error and res_long.matches, res_long
+        assert "NEEDLE_BEYOND_500" in res_long.matches[0].content, res_long.matches[0]
+    finally:
+        env.cleanup()

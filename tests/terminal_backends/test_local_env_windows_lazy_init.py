@@ -204,3 +204,85 @@ def test_worker_thread_stop_via_acting_for_tid_interrupts_deferred_startup(tmp_p
     assert worker_result["res"] is not None
     assert worker_result["res"]["returncode"] == 130
     assert worker_result["res"].get("hermes_interrupted") is True
+
+
+def test_stale_creator_acting_for_tid_does_not_cancel_plain_caller(tmp_path, monkeypatch):
+    """Creating LocalEnvironment under a worker acting_for_tid must not leak that old
+    worker's interrupt into a later plain caller's deferred startup."""
+    from tools import context as tool_ctx
+
+    stale_tid = threading.get_ident()
+    tok = tool_ctx.acting_for_tid.set(stale_tid)
+    try:
+        env = LocalEnvironment(cwd=str(tmp_path), timeout=30)
+    finally:
+        tool_ctx.acting_for_tid.reset(tok)
+
+    seen = {}
+
+    def fake_init_impl(self, *, move_session=True):
+        seen["acting_for_tid"] = tool_ctx.acting_for_tid.get()
+        seen["is_interrupted"] = tool_ctx.is_interrupted()
+        self._init_session_transient_result = None
+        self._snapshot_ready = True
+        self._session_initialized = True
+
+    monkeypatch.setattr(LocalEnvironment, "_init_session_impl", fake_init_impl)
+    plain_result = {}
+
+    def plain_caller():
+        plain_result["early"] = env._prepare_to_execute()
+
+    tool_ctx.set_interrupt(True, thread_id=stale_tid)
+    try:
+        t = threading.Thread(target=plain_caller)
+        t.start()
+        t.join(timeout=10)
+        assert not t.is_alive()
+    finally:
+        tool_ctx.set_interrupt(False, thread_id=stale_tid)
+        env.cleanup()
+
+    assert seen["acting_for_tid"] is None
+    assert seen["is_interrupted"] is False
+    assert plain_result["early"] is None
+    assert env._session_initialized is True
+
+
+def test_interrupt_during_nonlogin_fallback_probe_skips_command_and_retries(tmp_path, monkeypatch):
+    """A /stop during _probe_nonlogin_fallback returns 130 without running the command
+    and leaves deferred startup retryable so the next command probes bash -c cleanly."""
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=30)
+    calls = []
+
+    def fake_run_bash(self, cmd, *, login=False, timeout=60, **kwargs):
+        calls.append(("run", login, cmd == "true"))
+        return SimpleNamespace(pid=None, login=login, is_probe=(cmd == "true"))
+
+    probe_count = [0]
+
+    def fake_wait(self, proc, timeout=60, **kwargs):
+        if proc.login:
+            return {"output": "[timed out]", "returncode": 124, "hermes_timed_out": True}
+        if proc.is_probe:
+            probe_count[0] += 1
+            if probe_count[0] == 1:
+                return {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True}
+            return {"output": "", "returncode": 0}
+        return {"output": "command_ran", "returncode": 0}
+
+    monkeypatch.setattr(LocalEnvironment, "_run_bash", fake_run_bash)
+    monkeypatch.setattr(LocalEnvironment, "_wait_for_process", fake_wait)
+    try:
+        r1 = env.execute("echo should_not_run")
+        assert r1["returncode"] == 130 and r1.get("hermes_interrupted") is True
+        assert env._session_initialized is False
+        assert env._prefer_nonlogin is False
+        assert not any(not login and not is_probe for _, login, is_probe in calls)
+
+        r2 = env.execute("echo runs_after_retry")
+        assert r2["returncode"] == 0 and "command_ran" in r2["output"]
+        assert env._session_initialized is True
+        assert env._prefer_nonlogin is True
+    finally:
+        env.cleanup()

@@ -446,6 +446,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         except Exception as exc:  # health: allow BLE001 -- snapshot bootstrap boundary degrades to non-login fallback
             self._snapshot_ready = False
             self._prefer_nonlogin, detail = self._probe_nonlogin_fallback(str(exc))
+            if self._init_session_transient_result is not None:
+                return
             if self._prefer_nonlogin:
                 logger.warning(
                     "init_session failed (session=%s): %s — "
@@ -462,6 +464,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         try:
             probe = self._run_bash("true", login=False, timeout=probe_timeout)
             probe_result = self._wait_for_process(probe, timeout=probe_timeout)
+            if probe_result.get("hermes_interrupted"):
+                self._init_session_transient_result = probe_result
+                return False, detail
             prefer_nonlogin = int(probe_result.get("returncode") or 0) == 0
             if not prefer_nonlogin:
                 detail = (probe_result.get("stdout") or detail).strip() or detail

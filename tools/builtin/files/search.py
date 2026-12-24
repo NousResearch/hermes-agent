@@ -890,7 +890,8 @@ class Searcher:
 
     def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: int, *,
                         merge_stderr: bool = False, native_ok: bool = True,
-                        shell_prefix: str = "", row_mark: str = "") -> ExecuteResult:
+                        shell_prefix: str = "", row_mark: str = "",
+                        shell_cwd: Optional[str] = None) -> ExecuteResult:
         """Run an rg command (shell-quoted words) and keep the first ``fetch_limit``
         lines: natively on a local POSIX host, else through the backend shell as
         ``<prefix><words> | head -n N``. ``native_ok=False`` keeps a form the native
@@ -898,10 +899,13 @@ class Searcher:
         if native_ok and self.shell.native_read_enabled():
             return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
         stderr = "" if merge_stderr else " 2>/dev/null"
-        shell_cwd = None if "cd " in shell_prefix else self._absolute_search_cwd(words)
+        effective_cwd = (
+            None if "cd " in shell_prefix
+            else (shell_cwd if shell_cwd is not None else self._absolute_search_cwd(words))
+        )
         return self.shell.run(
             f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
-            cwd=shell_cwd, timeout=timeout,
+            cwd=effective_cwd, timeout=timeout,
         )
 
     def _quote_executable(self, executable: str) -> str:
@@ -1002,7 +1006,7 @@ class Searcher:
             return ExecuteResult(stdout="exists" if os.path.exists(os.path.join(cwd, path)) else "not_found")
         probe_cwd = (
             self.shell.lookup_cwd()
-            if _IS_WINDOWS and self.shell.host_fs and (os.path.isabs(path) or bool(re.match(r"^[A-Za-z]:[\\/]", path)))
+            if _IS_WINDOWS and self.shell.host_fs and self._is_absolute_root(path)
             else None
         )
         return self.shell.run(f"test -e {self.shell.quote(path)} && echo exists || echo not_found", cwd=probe_cwd)
@@ -1295,7 +1299,7 @@ class Searcher:
         ls-replacement contract.
         """
         lookup_cwd = self.shell.lookup_cwd()
-        if lookup_cwd and not os.path.isabs(path):
+        if lookup_cwd and not self._is_absolute_root(path):
             return [], None  # the session directory vanished after rg ran: never ``find .`` from "/"
         # A live session keeps the plain lookup; only a deleted directory needs it run from "/".
         has_find = self.shell.has_command("find", cwd=lookup_cwd) if lookup_cwd else self.shell.has_command("find")
@@ -1491,7 +1495,8 @@ class Searcher:
                   f"{exclusion_args} -- {root_args}")
         result = self._run_rg_bounded([rg_cmd], fetch_limit, timeout=60, native_ok=not scoped_common,
                                       merge_stderr=True,
-                                      shell_prefix=f"set -o pipefail; {cd_prefix}")
+                                      shell_prefix=f"set -o pipefail; {cd_prefix}",
+                                      shell_cwd=self._roots_lookup_cwd(roots))
         stdout, limit_reason = _search_stdout_and_limit(result)
         # Files-mode transport mixes stderr into stdout, but file paths may contain
         # spaces — the content-mode shape matcher (_SEARCH_OUTPUT_RE) would drop
@@ -1680,7 +1685,9 @@ class Searcher:
                 f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
-        segments, _, _ = self.shell.fenced_read(*reads)
+        segments, _, _ = self.shell.fenced_read(
+            *reads, cwd=self._roots_lookup_cwd([m.path for m in long_rows]),
+        )
         for m, out in zip(long_rows, segments or ()):
             window = _match_window(out, half, span)
             if window:

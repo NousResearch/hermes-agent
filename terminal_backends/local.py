@@ -1599,9 +1599,9 @@ class LocalEnvironment(HostEnvShell):
         ctx = getattr(self, "_init_context", None)
         if ctx is not None:
             run_ctx = ctx.copy()
-            caller_tid = acting_for_tid.get()
-            if caller_tid is not None:
-                run_ctx.run(acting_for_tid.set, caller_tid)
+            # Always bind the caller's acting_for_tid (including None) so a plain caller
+            # never inherits a stale worker's interrupt target captured at construction.
+            run_ctx.run(acting_for_tid.set, acting_for_tid.get())
             run_ctx.run(self._init_session_impl, move_session=False)
         else:
             self._init_session_impl(move_session=False)

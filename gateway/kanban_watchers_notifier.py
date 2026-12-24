@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 import re
 from functools import partial
 from pathlib import Path
@@ -866,8 +867,8 @@ class _KanbanNotification:
                 # admission refusal reason so a dead wake target is diagnosable.
                 consecutive = self._note_rewind()
                 logger.log(
-                    logger.WARNING if consecutive >= _REWIND_STALL_AFTER and consecutive % _REWIND_STALL_AFTER == 0
-                    else logger.INFO,
+                    logging.WARNING if consecutive >= _REWIND_STALL_AFTER and consecutive % _REWIND_STALL_AFTER == 0
+                    else logging.INFO,
                     "kanban notifier: wake for %s on %s/%s not accepted (reason=%s); rewound claim, "
                     "retrying next tick (consecutive=%d)",
                     self.task_id, self.platform_str, self.sub["chat_id"],

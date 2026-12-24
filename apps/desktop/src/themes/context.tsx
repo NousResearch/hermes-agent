@@ -44,6 +44,7 @@ import {
 } from './presets'
 import { $pendingModeApply } from './request'
 import { retintTheme } from './retint'
+import { paintPortalTokens } from './theme-tokens'
 import type { DesktopTheme, DesktopThemeColors, DesktopThemeTypography } from './types'
 import { $userThemes, listAllThemes, resolveTheme } from './user-themes'
 
@@ -380,6 +381,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered
+  paintPortalTokens(root.style, theme.portal)
 
   if (customSkin) {
     root.dataset.customSkin = ''

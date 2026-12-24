@@ -490,6 +490,33 @@ manual pick. To tint the *active* theme rather than replace it, use
 [Accent Picker](https://github.com/NousResearch/hermes-official-plugins/tree/main/accent-picker)
 plugin is the worked example (it is also a complete, installable disk plugin).
 
+#### Redesign theme tokens
+
+The optional `DesktopTheme.portal` fields tune the redesign without selecting
+host markup. Leave a field out to use the shell default. Overrides follow the
+painted theme, including previews. The field names, not the underlying CSS
+variables or element selectors, are the plugin API.
+
+```javascript
+const paper = {
+  ...myDesktopTheme,
+  portal: { controlRadius: 4, composerRadius: 12, floatingShadow: 'none', fastMs: 90 }
+}
+```
+
+| Fields | Accepted values |
+| --- | --- |
+| `controlRadius`, `cardRadius`, `composerRadius`, `floatingRadius` | 0–32 px |
+| `tightSpacing`, `compactSpacing` | 4–24 px |
+| `titleTracking` | −2 to 2 px |
+| `composerShadow`, `floatingShadow` | `'none'` or `'raised'` |
+| `divider` | `#RRGGBB` or `#RRGGBBAA` for row dividers |
+| `fastMs`, `baseMs`, `slowMs` | 0–500 ms, ordinary transitions only |
+
+Use numbers without units for lengths and durations. Invalid values are ignored.
+Transition overrides do not apply with reduced motion and do not change activity
+indicators. Reading width, touch targets, and density preferences remain separate.
+
 #### Styling the chat switch — `data-session-switching`
 
 Opening a chat places its transcript in steps: the session loads, the rows

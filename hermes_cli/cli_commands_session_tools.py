@@ -242,7 +242,7 @@ class CLICommandsSessionToolsMixin:
             # Locally, OSC 52 is the fallback when native tools are unavailable/fail (SSH/tmux).
             if is_remote_shell_session() or not write_clipboard_text(text):
                 # Fixes #31528.
-                self._write_osc52_clipboard(text)
+                self._write_osc52_clipboard(text)  # ty: ignore[missing-attribute]  # HermesCLI mixin
                 _cp(f"  {_t(osc52_key, **kw)}")
             else:
                 _cp(f"  {_t(ok_key, **kw)}")
@@ -255,11 +255,11 @@ class CLICommandsSessionToolsMixin:
         One item copies at once; several list numbered with their previews."""
         from hermes_cli.copy_targets import latest_code_blocks, latest_commands
         if scope == "code":
-            fences = latest_code_blocks(self.conversation_history)
+            fences = latest_code_blocks(self.conversation_history)  # ty: ignore[missing-attribute]  # HermesCLI mixin
             items = [f["raw_content"] for f in fences]
             labels = [f["language"] or "text" for f in fences]
         else:
-            items = latest_commands(self.conversation_history)
+            items = latest_commands(self.conversation_history)  # ty: ignore[missing-attribute]  # HermesCLI mixin
             labels = ["$"] * len(items)
         if not items:
             return _cp(f"  {_t(f'copy.no_{scope}')}")

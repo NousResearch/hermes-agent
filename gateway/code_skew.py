@@ -22,9 +22,9 @@ from hermes_cli._startup_fast import project_root_str
 from hermes_cli._subprocess_compat import NO_LAZY_FETCH_ENV, noninteractive_git_env
 
 _PROJECT_ROOT = Path(project_root_str())
-# The whole ``git diff-tree -r -z`` answer when one regular file, the acceptor script, was edited.
-_ACCEPTOR_EDIT = re.compile(
-    rb":100(?:644|755) 100(?:644|755) [0-9a-f]{40,64} [0-9a-f]{40,64} M\0gateway/listener/accept\.py\0")
+# The whole ``git diff-tree -r -z`` answer when one regular file, the acceptor script, was edited;
+# ``%d`` is the length of this checkout's object ids.
+_ACCEPTOR_EDIT = rb":100(?:644|755) 100(?:644|755) [0-9a-f]{%d} [0-9a-f]{%d} M\0gateway/listener/accept\.py\0"
 _GIT_TIMEOUT_S = 5.0
 _boot_fingerprint: str | None = None
 _listener_only_fingerprint: str | None = None
@@ -61,7 +61,8 @@ def _only_acceptor_changed(boot: str, disk: str) -> bool:
             capture_output=True, timeout=_GIT_TIMEOUT_S, check=False)
     except (OSError, subprocess.SubprocessError):
         return False
-    return diff.returncode == 0 and _ACCEPTOR_EDIT.fullmatch(diff.stdout) is not None
+    width = len(disk_sha)
+    return diff.returncode == 0 and re.fullmatch(_ACCEPTOR_EDIT % (width, width), diff.stdout) is not None
 
 
 def moved_fingerprint() -> str | None:

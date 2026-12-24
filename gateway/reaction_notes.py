@@ -1,21 +1,18 @@
-"""User reactions since the last turn as one-time note text riding the next user message.
+"""The user's emoji reactions as a one-time note on their next message (``display.message_reactions``).
 
-Reactions live in ``messages.display_metadata`` and are announced on the NEXT user turn (never by
-rewriting the reacted message: cache-safe); the read stamps them ``seen`` so each one is announced
-exactly once. ``tui_gateway.methods_prompt._pending_reaction_notes`` formats the TUI stdio path;
-the canonical gateway path (Desktop app and webapp chats) reads through
-``GatewayTurnPrepareMixin._reaction_sidecar_note``, which shares the formatter here (#175651).
+The note rides that message only, never an edit of the reacted one, so the provider's cached prefix
+holds. Shared by gateway turns (Desktop, web) and the ``tui_gateway`` prompt path.
 """
 
 from __future__ import annotations
 
 import logging
 
-logger = logging.getLogger("gateway.session")
+logger = logging.getLogger(__name__)
 
 
 def reaction_notes_text(entries) -> str:
-    """The model-bound note block for taken reactions, or ``""`` when there are none."""
+    """The model-bound note for taken reactions, or ``""`` when there are none."""
     notes = []
     for entry in entries or ():
         snippet = (entry.text or "").strip().replace("\n", " ")
@@ -31,17 +28,22 @@ def reaction_notes_text(entries) -> str:
     return "\n".join(notes)
 
 
-def pending_reaction_note(persistence, session_key: str, *, enabled: bool) -> str:
-    """Take this session's unseen user reactions (stamping them seen) and format the note block.
+async def pending_reaction_note(runner, session_key: str, session_id: str) -> str:
+    """Take the conversation's unannounced reactions for this turn's note, marking them announced.
+    ``session_key`` routes to the profile's store; the rows belong to ``session_id``. A failed read
+    never fails the turn: the note is an annotation, not a precondition."""
+    from gateway.run import _load_gateway_config
+    from gateway.turn_setup_io import run_setup_io
 
-    ``""`` when disabled, when no store is available or when nothing is pending. A read failure
-    never fails the turn: the reaction note is an annotation, not a precondition.
-    """
-    if not enabled or not session_key or persistence is None:
+    if not (_load_gateway_config().get("display") or {}).get("message_reactions"):
         return ""
+
+    def take():
+        store = runner.session_store._persistence_for_key(session_key)
+        return store.messages.take_unseen_reactions(session_id, author="user")
+
     try:
-        pending = persistence.messages.take_unseen_reactions(session_key, author="user")
-    except Exception:  # health: allow BLE001 -- a reaction note must never fail the turn
-        logger.debug("Failed to read pending reactions", exc_info=True)
+        return reaction_notes_text(await run_setup_io(runner, take))
+    except Exception:  # health: allow BLE001 -- see docstring
+        logger.warning("Could not read pending reactions for %s", session_id, exc_info=True)
         return ""
-    return reaction_notes_text(pending)

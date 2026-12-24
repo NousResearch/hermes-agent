@@ -73,6 +73,8 @@ def turn_job_proposals(agent: Any) -> Iterator[TurnProposals]:
         result = turn.result if isinstance(turn.result, dict) else {}
         if not turn.proposals:
             _offer_repeat(agent, result)
+            for offered in turn.proposals:
+                offered.job[SURFACE] = str(getattr(agent, "platform", "") or "")
         _turn.reset(token)
         try:
             finish(turn, str(getattr(agent, "session_id", "") or ""),
@@ -165,6 +167,7 @@ _GRANTED = "granted"
 SCRIPTS_SEEN = "_scripts_seen"
 REQUEST = "_request"  # what the person had typed when the job was proposed
 OFFER = "_offer"  # the dedup key of a job offered after a finished task (cron/routine_offer.py)
+SURFACE = "_surface"  # where that offer was made, for its count in the shared metrics
 REACH = "_reach"  # what that job can do beyond messaging the user, as its card says it
 
 
@@ -240,10 +243,14 @@ def _settle(proposals: list[_Proposal], session_id: str, agent: Any = None) -> N
     show the chat of *agent*'s turn the same outcome."""
     from cron.routine_offer import remember  # health: allow PLC0415 -- cron.jobs loads at first use
     from cron.session_notes import add_session_note  # health: allow PLC0415 -- cron.jobs loads at first use
+    from hermes_cli.observability.shared_metrics_events import record_routine_offer  # health: allow PLC0415
+    offers = [(i, p) for i, p in enumerate(proposals, 1) if p.job.get(OFFER)]
+    for _, p in offers:
+        record_routine_offer(event="shown", surface=p.job.get(SURFACE, ""))
     kept, refusal = _ask(proposals)
-    for i, p in enumerate(proposals, 1):
-        if p.job.get(OFFER):
-            remember(p.job[OFFER], p.job, accepted=i in kept)
+    for i, p in offers:
+        remember(p.job[OFFER], p.job, accepted=i in kept)
+        record_routine_offer(event="accepted" if i in kept else "declined", surface=p.job.get(SURFACE, ""))
     saved, left, failed = [], [], []  # by position: two identical proposals are still two jobs
     for i, p in enumerate(proposals, 1):
         (left if i not in kept else saved if _save(p) else failed).append(p)

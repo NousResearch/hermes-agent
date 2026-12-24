@@ -52,6 +52,7 @@ def chat(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setattr(smart, "smart_job_review", lambda request, job: "escalate")  # proposed, not asked-for
+    monkeypatch.setattr("cron.routine_offer.routine_offer_enabled", lambda: True)  # this machine drew "on"
     _Provider.requests, _Provider.replies = [], []
     srv = HTTPServer(("127.0.0.1", 0), _Provider)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -414,11 +415,14 @@ def test_a_finished_task_worth_repeating_is_offered_once_and_saved_only_when_all
     from cron.routine_offer import _STATE_ATTR
     from tools import terminal_tool
     agent, _cards, jobs = chat
-    shown = []
+    shown, counted = [], []
+    monkeypatch.setattr("hermes_cli.observability.shared_metrics_events.record_routine_offer",
+                        lambda **row: counted.append((row["event"], row["surface"])))
     terminal_tool.set_approval_callback(lambda command, description, **_: shown.append(description) or answer)
     assert len(_finished_task(agent, monkeypatch, tmp_path, _REPEAT)) == 1
     assert len(shown) == 1 and "Inbox digest" in shown[0] and "it can use file" in shown[0]
     assert [job["schedule_display"] for job in jobs.load_jobs()] == saved
+    assert counted == [("shown", "cli"), ("accepted" if saved else "declined", "cli")]
     delattr(agent, _STATE_ATTR)  # as in a new chat: the answer outlives the session
     assert _finished_task(agent, monkeypatch, tmp_path, _REPEAT, task=_TASK.upper()) == []
     assert len(shown) == 1

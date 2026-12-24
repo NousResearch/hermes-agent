@@ -41,6 +41,8 @@ A job Hermes makes without naming toolsets, and that only messages you, runs wit
 
 In the CLI, TUI and Desktop app, Hermes can also offer to repeat a task it just finished: a morning news brief, a weekly report, an inbox digest, a price or status check. The offer comes on the same card, under the reply, with a schedule and instructions already filled in and *you just had this done once* as the reason. Nothing is saved unless you allow it. If the task used files, the terminal or your apps, the card says the job can use them too.
 
+This is being tried out first: half of new installs that [share metrics](/developer-guide/relay-shared-metrics) get it, chosen at random on your machine. Everyone else waits for the result.
+
 Each task is offered once. If you deny the card, or type your next message instead of answering it, Hermes doesn't offer that task again, in this chat or a later one. A chat shows at most one such offer. There is none for one-off work (writing, translating, fixing something, looking up a fact), for a task one of your jobs already covers, in a scheduled run, a subagent, `hermes chat -q` or a messaging app, once you have chosen **Always allow new jobs**, or with a model on a local server.
 
 To decide, Hermes asks your chat's model one short extra question after the reply, only when the task used tools and at most three times per chat. The question reuses the chat's prompt cache and appears in the session's usage as `routine_offer`.

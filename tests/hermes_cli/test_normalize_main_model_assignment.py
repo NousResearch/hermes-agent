@@ -64,3 +64,28 @@ class TestStrayVendorPrefixFallbackStillWorks:
         assert normalize_main_model_assignment(
             "anthropic", "anthropic/claude-opus-4.6"
         ) == ("anthropic", "claude-opus-4-6")
+
+
+class TestDeclaredOllamaProviderStripsPrefix:
+    """#175788: persisting ``("ollama", "ollama/<model>")`` for a declared
+    Ollama endpoint must store the bare wire name, not the prefixed id."""
+
+    def _declared(self, api):
+        return patch(
+            "hermes_cli.config.load_config",
+            return_value={"providers": {"ollama": {"api": api}}},
+        )
+
+    def test_ollama_endpoint_strips_prefix(self):
+        with self._declared("http://127.0.0.1:11434/v1"):
+            assert normalize_main_model_assignment(
+                "ollama", "ollama/muse-glimmer-1.5:latest"
+            ) == ("ollama", "muse-glimmer-1.5:latest")
+
+    def test_non_ollama_endpoint_keeps_real_ollama_id(self):
+        """A LiteLLM-style proxy serving real ``ollama/<id>`` model ids must
+        not be mangled: the strip is gated on the Ollama endpoint signature."""
+        with self._declared("https://proxy.example.com/v1"):
+            assert normalize_main_model_assignment(
+                "ollama", "ollama/glm-5.2"
+            ) == ("ollama", "ollama/glm-5.2")

@@ -763,14 +763,11 @@ function useThreadScrollStorageKey(sessionKey: string | null | undefined, scroll
 // bare `row:<n>` key carries into another session's rows.
 function useSessionRowKeyLedger(sessionKey: string | null | undefined): TranscriptRowKeys {
   const [owner, setOwner] = useState(() => ({ sessionKey, ledger: new TranscriptRowKeys(sessionKey ?? '') }))
-
   if (owner.sessionKey !== sessionKey) {
     setOwner({ sessionKey, ledger: new TranscriptRowKeys(sessionKey ?? '') })
   }
-
   return owner.ledger
 }
-
 // The two signatures the transcript splits on (see ThreadMessageListInner) plus
 // the identity signature the row keys resolve from — one hook so the capped
 // component does not carry their three subscriptions.
@@ -778,11 +775,9 @@ function useTranscriptSignatures() {
   const structuralSignature = useAuiState(s =>
     s.thread.messages.map((message, index) => `${index}:${message.id}:${responseMessageRole(message)}`).join('\n')
   )
-
   const weightSignature = useAuiState(s =>
     s.thread.messages.map(message => messagePaintWeight(message.content)).join(',')
   )
-
   const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
 
   return { structuralSignature, weightSignature, identitySignature }

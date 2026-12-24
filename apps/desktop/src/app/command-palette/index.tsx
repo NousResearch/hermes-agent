@@ -21,6 +21,7 @@ import { codiconIcon } from '@/components/ui/codicon'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { KbdCombo } from '@/components/ui/kbd'
+import { MenuBackdropScrim } from '@/components/ui/menu-scrim'
 import { getHermesConfigRecord, listAllProfileSessions } from '@/hermes'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { type Translations, useI18n } from '@/i18n'
@@ -651,7 +652,7 @@ export function CommandPalette() {
   }, [mounted, open, retire])
 
   return (
-    <DialogPrimitive.Root onOpenChange={setCommandPaletteOpen} open={open}>
+    <DialogPrimitive.Root modal={false} onOpenChange={setCommandPaletteOpen} open={open}>
       {mounted && <CommandPaletteBody key={openCount} onExited={retire} />}
     </DialogPrimitive.Root>
   )
@@ -715,6 +716,43 @@ function usePaletteInputs() {
     interfaceMode: useStore($interfaceMode),
     pendingPage: useStore($commandPalettePage),
     pendingSeed: useStore($commandPaletteSeed)
+  }
+}
+
+function preventOutsideFocus(event: Event) {
+  // Match DialogContentModal when running under modal={false} + MenuBackdropScrim:
+  // opening from a programmatic trigger button must not dismiss on outside focusin.
+  event.preventDefault()
+}
+
+function preventTabKey(event: { key: string; preventDefault: () => void }) {
+  if (event.key === 'Tab') {
+    event.preventDefault()
+  }
+}
+
+function preventSecondaryPointerOutside(event: {
+  detail: { originalEvent: { button: number; ctrlKey: boolean } }
+  preventDefault: () => void
+}) {
+  const { button, ctrlKey } = event.detail.originalEvent
+
+  if (button === 2 || (button === 0 && ctrlKey)) {
+    event.preventDefault()
+  }
+}
+
+const SCRIM_DIALOG_PROPS = {
+  'aria-describedby': undefined,
+  'aria-modal': 'true' as const,
+  onFocusOutside: preventOutsideFocus,
+  onKeyDown: preventTabKey,
+  onPointerDownOutside: preventSecondaryPointerOutside
+}
+
+function focusIfInactive(input: HTMLInputElement | null) {
+  if (input && document.activeElement !== input) {
+    input.focus({ preventScroll: true })
   }
 }
 
@@ -857,13 +895,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // point of the pill/⌘K hand-off is "just start typing". Radix only
   // autofocuses on mount; a page swap re-renders the same input, and the
   // back-button click moves focus to the button.
-  useEffect(() => {
-    // Radix onOpenAutoFocus already focuses the input with preventScroll on mount;
-    // avoid a redundant scroll-triggering focus() unless a page change moved it.
-    if (inputRef.current && document.activeElement !== inputRef.current) {
-      inputRef.current.focus({ preventScroll: true })
-    }
-  }, [page])
+  useEffect(() => { focusIfInactive(inputRef.current) }, [page])
 
   // Type-to-search hand-off: the keystroke that opened the palette (typing on
   // the Settings page) prefills the filter so the first character isn't lost.
@@ -1768,10 +1800,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   return (
     <DialogPrimitive.Portal>
-      {/* Transparent overlay: keeps click-away + focus trap, but no dim/blur. */}
-      <DialogPrimitive.Overlay className="fixed inset-0 z-(--z-over-modal)" />
+      {/* Transparent scrim avoids Radix's modal body/root style-recalc mutations. */}
+      <MenuBackdropScrim className="z-(--z-over-modal)" />
       <DialogPrimitive.Content
-        aria-describedby={undefined}
         className={cn(
           HUD_POSITION,
           HUD_SURFACE,
@@ -1786,6 +1817,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             onExited()
           }
         }}
+        {...SCRIM_DIALOG_PROPS}
       >
         <DialogPrimitive.Title className="sr-only">{t.commandCenter.paletteTitle}</DialogPrimitive.Title>
         <Command className="bg-transparent" loop shouldFilter={false}>

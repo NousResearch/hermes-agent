@@ -197,3 +197,117 @@ async def test_only_a_finite_job_arms_the_gateway_deadline(tmp_path, monkeypatch
         assert start + 60 <= job.run_budget_deadline <= time.monotonic() + 60
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
+
+
+def test_out_of_order_parallel_tools_guardrail_update_and_reused_ids():
+    """P1: BA/ACB/CBA completions, guardrail rewrites, and post-compaction ID reuse."""
+    from agent.tool_executor import _flush_session_db_after_tool_progress
+    from agent.turn_usage import job_capture
+
+    class FakeAgent:
+        def _flush_messages_to_session_db(self, rows):
+            return True
+
+    for order in (("B", "A"), ("A", "C", "B"), ("C", "B", "A")):
+        agent = FakeAgent()
+        progress = JobProgress()
+        tok = job_capture.set((agent, progress))
+        try:
+            calls = [
+                {"id": f"call_{k}", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+                for k in sorted(order)
+            ]
+            messages = [{"role": "assistant", "content": "", "tool_calls": calls}]
+            rows = {k: {"role": "tool", "tool_call_id": f"call_{k}", "name": "read_file", "content": f"res-{k}"} for k in order}
+            ahead = []
+            for k in order:
+                if k == "A":
+                    messages.append(rows[k])
+                else:
+                    ahead.append(rows[k])
+                _flush_session_db_after_tool_progress(agent, messages, stage=f"tool {k}", ahead=tuple(ahead), landed_row=rows[k])
+            # Re-flushing the same row must not duplicate it; guardrail rewrite updates in place.
+            _flush_session_db_after_tool_progress(agent, messages, stage="dup", landed_row=rows[order[0]])
+            rows[order[0]]["content"] = f"res-{order[0]}\n[guardrail note]"
+            progress.update_tool(rows[order[0]])
+            # Post-compaction reuse of call_0 with a new row object must still be captured.
+            new_call = {"id": "call_A", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+            new_row = {"role": "tool", "tool_call_id": "call_A", "name": "read_file", "content": "post-compaction"}
+            messages.extend([{"role": "assistant", "content": "", "tool_calls": [new_call]}, new_row])
+            _flush_session_db_after_tool_progress(agent, messages, stage="post-compact", landed_row=new_row)
+            fin = progress.finish()
+        finally:
+            job_capture.reset(tok)
+        tool_rows = [m for m in fin["messages"] if m["role"] == "tool"]
+        assert [m["tool_call_id"] for m in tool_rows] == [*(f"call_{k}" for k in order), "call_A"]
+        assert "[guardrail note]" in tool_rows[0]["content"]
+        assert tool_rows[-1]["content"] == "post-compaction"
+
+
+def test_expire_job_marks_context_abandoned(monkeypatch):
+    """P2: expiring a job during agent construction sets ctx.abandoned before reaping."""
+    monkeypatch.setattr(gateway_run, "_abandon_timed_out_gateway_turn", lambda **kw: None)
+    ctx = TurnContext(job_progress=JobProgress(), run_budget_deadline=0.0)
+    worker = SimpleNamespace(task_id="expire-abandoned")
+    assert not ctx.abandoned.is_set()
+    ctx.expire_job(worker, {"session_key": "k"})
+    assert ctx.abandoned.is_set()
+
+
+def test_budgeted_job_refuses_proxy_and_managed_routes(tmp_path, monkeypatch):
+    """P2: proxy and managed-worker routes refuse budgeted_job before starting."""
+    from gateway.session_policy import build_policy
+    from persistence.core.errors import AuthorityRefusal
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("GATEWAY_PROXY_URL", "https://proxy.example.test")
+    with pytest.raises(AuthorityRefusal) as exc1:
+        build_policy(
+            {"source": "oneshot", "cwd": str(tmp_path), "run_budget": 30, "budgeted_job": True},
+            {},
+        )
+    assert exc1.value.field == "budgeted_job"
+    monkeypatch.delenv("GATEWAY_PROXY_URL", raising=False)
+    with pytest.raises(AuthorityRefusal) as exc2:
+        build_policy(
+            {"source": "oneshot", "cwd": str(tmp_path), "run_budget": 30, "budgeted_job": True, "safe_mode": True},
+            {},
+        )
+    assert exc2.value.field == "budgeted_job"
+
+
+def test_codex_runtime_reports_calls_usage_and_tool_items(monkeypatch):
+    """P2: codex_app_server turns report start_call, completed tools, and turn usage (not compaction)."""
+    from agent.codex_runtime import _record_codex_app_server_usage, make_codex_app_server_event_bridge
+    from agent.turn_usage import job_capture, start_job_call
+
+    agent = SimpleNamespace(
+        model="gpt-5.3-codex", provider="openai-codex", base_url="https://codex.local",
+        api_mode="codex_app_server", session_id=None, _session_db=None, session_api_calls=0,
+        session_prompt_tokens=0, session_completion_tokens=0, session_total_tokens=0,
+        session_input_tokens=0, session_output_tokens=0, session_cache_read_tokens=0,
+        session_cache_write_tokens=0, session_reasoning_tokens=0,
+        session_estimated_cost_usd=0.0, session_cost_status="unknown", session_cost_source="none",
+        context_compressor=None, _tool_complete_callback=None,
+    )
+    progress = JobProgress()
+    tok = job_capture.set((agent, progress))
+    try:
+        start_job_call(agent)
+        bridge = make_codex_app_server_event_bridge(agent)
+        bridge({
+            "method": "item/completed",
+            "params": {"item": {"id": "it1", "type": "commandExecution", "command": "echo hi", "aggregatedOutput": "hi", "exitCode": 0}},
+        })
+        # Compaction usage (report_job_usage=False) must NOT mark turn usage complete.
+        turn_usage = SimpleNamespace(token_usage_last={"inputTokens": 120, "outputTokens": 30, "totalTokens": 150})
+        _record_codex_app_server_usage(agent, turn_usage, report_job_usage=False)
+        assert progress._final_reports == 0 and progress._calls == 1
+        _record_codex_app_server_usage(agent, turn_usage, report_job_usage=True)
+        fin = progress.finish()
+    finally:
+        job_capture.reset(tok)
+    assert fin["api_calls"] == 1
+    assert fin["usage_incomplete"] is False
+    assert (fin["input_tokens"], fin["output_tokens"], fin["total_tokens"]) == (120, 30, 150)
+    assert any(m["role"] == "tool" and "hi" in m["content"] for m in fin["messages"])

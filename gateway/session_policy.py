@@ -562,12 +562,27 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     private_editor_request(request, private_secrets)
     _extract_config_secrets(config, private_secrets)
     _extract_config_secrets(terminal, private_secrets, (None,))
-    return LocalSessionPolicy(source, SURFACES[source], cwd, model, tuple(sorted(enabled)),
-                              json.dumps(config), json.dumps(request, sort_keys=True), json.dumps(terminal),
-                              safe_mode=safe_mode, ignore_user_config=ignore_user_config,
-                              coding_posture=coding_posture, client_env_json=client_env,
-                              client_env_remote=client_env is not None and not client_local,
-                              client_env_rules_json=rules)
+    policy = LocalSessionPolicy(source, SURFACES[source], cwd, model, tuple(sorted(enabled)),
+                                json.dumps(config), json.dumps(request, sort_keys=True), json.dumps(terminal),
+                                safe_mode=safe_mode, ignore_user_config=ignore_user_config,
+                                coding_posture=coding_posture, client_env_json=client_env,
+                                client_env_remote=client_env is not None and not client_local,
+                                client_env_rules_json=rules)
+    if policy.budgeted_job:
+        _check_budgeted_job_route(policy, config)
+    return policy
+
+
+def _check_budgeted_job_route(policy, config) -> None:
+    """Refuse budgeted jobs on routes that bypass the local deadline and partial-result snapshot."""
+    from gateway.platforms._shared import get_scoped_secret
+    from gateway.session_managed_worker import policy_if_managed
+    proxy_url = (get_scoped_secret("GATEWAY_PROXY_URL") or "").strip()
+    if not proxy_url:
+        gw_cfg = config.get("gateway")
+        proxy_url = str((gw_cfg.get("proxy_url") if isinstance(gw_cfg, dict) else "") or "").strip()
+    if proxy_url or policy_if_managed(policy) is not None:
+        _refuse("budgeted_job", "is not supported with proxy or managed-worker execution")
 
 
 def terminal_uses_host_cwd(terminal):

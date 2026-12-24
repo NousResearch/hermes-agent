@@ -842,8 +842,10 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 agent.session_id, exc,
             )
 
+    from agent.system_prompt import UNATTENDED_JOB_PROMPT
     if (stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt)
-            and _bot_prompt_belongs_here(agent, stored_prompt)):
+            and _bot_prompt_belongs_here(agent, stored_prompt)
+            and (UNATTENDED_JOB_PROMPT in stored_prompt) == (vars(agent).get("_unattended_job") is True)):
         # NULL/empty rows never reach this probe: they already rebuild below.
         if _bot_chat_prompt_stale(agent, stored_prompt):
             logger.info(

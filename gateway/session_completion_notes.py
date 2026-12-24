@@ -139,21 +139,36 @@ async def reopen_for_turn(authority, ref):
     await tracked_write(authority, partial(reopen, authority, ref))
 
 
+_BUDGETED_INTERACTIVE_PREFIX = "budgeted_job_interactive:"
+
+
+def _budgeted_job_active(authority, session_id, policy) -> bool:
+    if not (policy and policy.budgeted_job):
+        return False
+    from gateway.session_persistence import authority_persistence
+    return not authority_persistence(authority).state_meta.get(_BUDGETED_INTERACTIVE_PREFIX + session_id)
+
+
 async def note_if_unviewed(authority, ref, row):
     """The claimed *row*'s response when it was written as a note instead of running, else None.
     It is the FIFO head, so the note lands after every input committed before it and before every
     input committed after; the viewer check and the decision share one loop step."""
     descriptor = _noted_descriptor(row)
     from gateway.session_viewer_close import watched
+    from gateway.session_policy import policy_for_source
+    from gateway.session_runtime_workers import tracked_write
     live = authority.sessions.get(ref.session_id)
+    policy = policy_for_source(authority.runner, live.source) if live is not None else None
     if live is not None and (watched(live) or (descriptor is None and 'local_automation_v1' not in row['payload'])):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
+        if ('local_automation_v1' not in row['payload'] and not row['payload'].get('finite')
+                and policy and policy.budgeted_job):
+            from gateway.session_persistence import authority_persistence
+            meta_key = _BUDGETED_INTERACTIVE_PREFIX + ref.session_id
+            await tracked_write(authority, partial(authority_persistence(authority).state_meta.set, meta_key, "1"))
         return None
-    from gateway.session_runtime_workers import tracked_write
-    from gateway.session_policy import policy_for_source
-    policy = policy_for_source(authority.runner, live.source) if live is not None else None
-    if live is None or (not (policy and policy.budgeted_job) and (
+    if live is None or (not _budgeted_job_active(authority, ref.session_id, policy) and (
         (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
         or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)
     )):

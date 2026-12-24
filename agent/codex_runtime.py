@@ -157,7 +157,7 @@ def _queue_token_counts(
         logger.debug(fail_msg, target_session_id, *fail_extra, exc)
 
 
-def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]:
+def _record_codex_app_server_usage(agent, turn, messages=None, *, report_job_usage: bool = True) -> dict[str, Any]:
     """Translate Codex app-server token usage into Hermes accounting. Prompt bucket = uncached + cached
     + cache-write input; a turn with no usage still counts as one API call.
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
@@ -165,7 +165,8 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
     estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381)."""
     from agent.prompt_cache_lifecycle import session_totals_lock
     from agent.turn_usage import (
-        add_session_usage, cache_clock_column, unlatch_compressor_on_usage_less_response, usage_cost_or_unknown,
+        _record_job_usage, add_session_usage, cache_clock_column,
+        unlatch_compressor_on_usage_less_response, usage_cost_or_unknown,
     )
 
     usage = getattr(turn, "token_usage_last", None)
@@ -198,6 +199,8 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
         cache_read_tokens=cache_read_tokens, cache_write_tokens=cache_write_tokens,
         reasoning_tokens=_coerce_usage_int(usage.get("reasoningOutputTokens")), raw_usage=usage,
     )
+    if report_job_usage:
+        _record_job_usage(agent, canonical_usage)
     prompt_tokens = canonical_usage.prompt_tokens
     total_tokens = _coerce_usage_int(usage.get("totalTokens")) or canonical_usage.total_tokens
     token_counts = {f: getattr(canonical_usage, f) for f in
@@ -459,8 +462,12 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
                  args=("tool.completed", name, None, None),
                  kwargs={"duration": duration, "is_error": is_error, "result": result})
         args = prior[1] if prior is not None else _codex_item_to_args(item)
+        call_id = _stable_call_id(item, name)
         agent_cb("tool_complete_callback", "tool_complete_callback raised for %s", name,
-                 args=(_stable_call_id(item, name), name, _codex_display_args(name, args), result))
+                 args=(call_id, name, _codex_display_args(name, args), result))
+        from agent.turn_usage import job_progress_for
+        if (progress := job_progress_for(agent)) is not None:
+            progress.tool_item(call_id, name, args, result)
 
     def _fire_delta(params: dict, attr: str) -> None:
         text = _delta_text(params)
@@ -836,6 +843,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     try:
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+        from agent.turn_usage import start_job_call
+        start_job_call(agent)
         turn = agent._codex_session.run_turn(
             user_input=user_message,
             model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),

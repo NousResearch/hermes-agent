@@ -452,6 +452,11 @@ def job_progress_for(agent):
     return bound[1] if bound is not None and bound[0] is agent else None
 
 
+def start_job_call(agent) -> None:
+    if (progress := job_progress_for(agent)) is not None:
+        progress.start_call()
+
+
 def stream_chunk_usage(agent, usage):
     """Both text and final, choice-free frames can carry cumulative usage."""
     if usage and (progress := job_progress_for(agent)) is not None:

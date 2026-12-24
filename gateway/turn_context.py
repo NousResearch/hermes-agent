@@ -189,6 +189,7 @@ class TurnContext:
 
         if self.job_progress is not None:
             self.job_progress.freeze()
+        self.abandoned.set()
         self.reap_worker(worker, cleanup)
         return record_terminal_failure(budget_exhausted_result(self.job_progress))
 

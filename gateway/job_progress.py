@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from threading import Lock
 from typing import Any
 
@@ -18,6 +19,8 @@ class JobProgress:
         self._calls = 0
         self._text: list[str] = []
         self._messages: list[dict] = []
+        self._seen_rows: dict[int, int] = {}
+        self._row_refs: list[dict] = []
         self._reported = CanonicalUsage(request_count=0)
         self._current: CanonicalUsage | None = None
         self._final_reports = 0
@@ -52,30 +55,28 @@ class JobProgress:
             if not self._closed:
                 self._text.append(text)
 
-    def tool(self, messages: list) -> None:
-        if not messages or not isinstance(messages[-1], dict):
+    def tool(self, messages: list, row: dict | None = None) -> None:
+        if row is None:
+            if not messages or not isinstance(messages[-1], dict):
+                return
+            row = messages[-1]
+        if not isinstance(row, dict) or row.get("role") != "tool" or not row.get("tool_call_id"):
             return
-        row = messages[-1]
-        if row.get("role") != "tool" or not row.get("tool_call_id"):
-            return
+        row_key = id(row)
+        with self._lock:
+            if self._closed or row_key in self._seen_rows:
+                return
         # Copy just the completed pair. A parallel sibling may never finish.
         call_id = row.get("tool_call_id")
-        parent = next(
-            (
-                m
-                for m in reversed(messages)
-                if isinstance(m, dict) and m.get("role") == "assistant"
-            ),
-            {},
-        )
-        call = next(
-            (
-                c
-                for c in parent.get("tool_calls") or []
-                if isinstance(c, dict) and c.get("id") == call_id
-            ),
-            None,
-        )
+        call = None
+        for m in reversed(messages):
+            if isinstance(m, dict) and m.get("role") == "assistant":
+                call = next(
+                    (c for c in m.get("tool_calls") or [] if isinstance(c, dict) and c.get("id") == call_id),
+                    None,
+                )
+                if call is not None:
+                    break
         if call is None:
             return
         from gateway.session_results import _redacted
@@ -83,11 +84,45 @@ class JobProgress:
         pair = _redacted(
             [
                 {"role": "assistant", "content": "", "tool_calls": [call]},
+                {k: row[k] for k in ("role", "tool_call_id", "name", "content") if k in row},
+            ]
+        )
+        with self._lock:
+            if not self._closed and row_key not in self._seen_rows:
+                self._messages.extend(pair)
+                self._seen_rows[row_key] = len(self._messages) - 1
+                self._row_refs.append(row)
+                self._text = []
+
+    def update_tool(self, row: dict) -> None:
+        """Refresh a held row's captured copy after ``_join`` rewrites it with a guardrail note."""
+        if not isinstance(row, dict):
+            return
+        row_key = id(row)
+        with self._lock:
+            if self._closed or row_key not in self._seen_rows:
+                return
+        from gateway.session_results import _redacted
+
+        updated = _redacted([{k: row[k] for k in ("role", "tool_call_id", "name", "content") if k in row}])[0]
+        with self._lock:
+            if not self._closed and (idx := self._seen_rows.get(row_key)) is not None:
+                self._messages[idx] = updated
+
+    def tool_item(self, call_id: str, name: str, args: Any, result: Any) -> None:
+        """Record a completed Codex app-server tool item outside the main tool loop."""
+        from gateway.session_results import _redacted
+
+        arg_text = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False, default=str)
+        res_text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+        pair = _redacted(
+            [
                 {
-                    k: row[k]
-                    for k in ("role", "tool_call_id", "name", "content")
-                    if k in row
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{"id": call_id, "type": "function", "function": {"name": name, "arguments": arg_text}}],
                 },
+                {"role": "tool", "tool_call_id": call_id, "name": name, "content": res_text},
             ]
         )
         with self._lock:

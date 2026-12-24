@@ -39,6 +39,30 @@ async def test_budgeted_job_records_background_completion_without_another_turn(t
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
+@pytest.mark.asyncio
+async def test_budgeted_job_interactive_resume_restores_normal_followups(tmp_path, monkeypatch):
+    """P2: work from the original budgeted job is a note, while work after interactive resume runs normally."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        authority.sessions[ref.session_id].subscribers["viewer"] = object()
+        seen = _turns(runner, authority, target)
+        # 1. Completion from the original budgeted job becomes a note.
+        await _deliver(runner, authority, ref, _PROCESS)
+        await authority._drain(ref)
+        assert seen == [] and len(_notes(authority, target)) == 1
+        # 2. User resumes the session interactively (non-finite human turn).
+        _human(authority, ref, "resume-1", "continue interactively")
+        await authority._drain(ref)
+        assert len(seen) == 1
+        # 3. Subsequent background completion runs as a normal follow-up turn.
+        await _deliver(runner, authority, ref, ('completion', 'proc_lc7_after_resume', 1700000001.0))
+        await authority._drain(ref)
+        assert len(seen) == 2 and len(_notes(authority, target)) == 1
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def _human(authority, ref, request_id, text):
     return admission_row(authority.persistence.admissions.admit(
         epoch=authority.epoch, principal_id='test-owner', session_id=ref.session_id, request_id=request_id,

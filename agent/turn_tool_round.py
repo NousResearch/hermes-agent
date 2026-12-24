@@ -46,6 +46,20 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _unflushed_tool_rows(messages: list) -> list[dict]:
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    return [m for m in messages if isinstance(m, dict) and m.get("role") == "tool" and not m.get(_DB_PERSISTED_MARKER)]
+
+
+def _report_persisted_tools(agent: Any, messages: list, rows: list[dict]) -> None:
+    if not rows:
+        return
+    from agent.turn_usage import job_progress_for
+    if (progress := job_progress_for(agent)) is not None:
+        for row in rows:
+            progress.tool(messages, row)
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -133,6 +147,7 @@ def run_tool_round(
 
     # Persist the tool-call turn before any tool side effects so resume sees the executed
     # block if a destructive tool restarts Hermes.
+    _unflushed_tools = _unflushed_tool_rows(messages)
     try:
         _tool_turn_persisted = agent._flush_messages_to_session_db(messages, conversation_history)
     except Exception as exc:
@@ -158,6 +173,8 @@ def run_tool_round(
         final_response = ""
         failed = True
         return _verdict("break")
+
+    _report_persisted_tools(agent, messages, _unflushed_tools)
 
     # A UI must never observe an assistant/tool-call row that is only an in-memory
     # projection: emit interim commentary after the DB append.

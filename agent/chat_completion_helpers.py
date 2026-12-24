@@ -40,7 +40,7 @@ from agent.transports.chat_completions import is_router_timeout_shim, router_tim
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
-from agent.turn_usage import stream_chunk_usage
+from agent.turn_usage import start_job_call, stream_chunk_usage
 from agent.wire_projection import project_tool_calls
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
@@ -2223,6 +2223,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
         # One retry on an empty summary; a summary empty once its <think> block is stripped is NOT retried.
         final_response = _EMPTY_SUMMARY_RESPONSE
         for retry_count in (0, 1):
+            start_job_call(agent)
             text = attempt(retry_count)
             if not text:
                 continue
@@ -3595,26 +3596,8 @@ class _StreamingCall(StreamingWaitMonitor):
         return False
 
     def _unmask_server_error_with_nonstreaming(self, e: Exception) -> bool:
-        """One non-streaming re-issue when a 5xx killed the stream before any delta.
-
-        Some gateways validate the request only on their non-streaming path and crash
-        opaquely ("500 something went wrong") when streaming — the real 4xx, with its
-        actionable message, never reaches the user through stream retries. One
-        non-streaming probe per 60s window (timestamped on the agent: each outer retry
-        builds a fresh _StreamingCall, so an instance flag would re-probe every attempt)
-        surfaces it: on success the response is delivered for this turn WITHOUT latching
-        non-streaming (a transient gateway 500 must not permanently disable streaming);
-        on a probe 4xx that error REPLACES the opaque 5xx; any other probe failure keeps
-        the original error. The successful delivery is bracketed by its own stream
-        start/end pair (the failed attempt already emitted a terminal end), and a response
-        that cannot be replayed propagates ``e``. A held receipt is booked on the caller thread
-        first (threaded: via the handoff, whose next worker sends the probe while the stream
-        monitor still polls), so its stale check is suspended for the probe's
-        duration (the probe has its own non-streaming watchdog). Interrupts re-raise (the outer handler routes them), and a /stop that arrived before
-        this point suppresses the probe entirely — the loop's pre-retry interrupt check owns
-        that decision, so a pending stop must not buy one more request.
-        True = handled (caller must not overwrite result); False = propagate ``e``.
-        """
+        """One non-streaming re-issue per 60s window when a 5xx kills the stream before any delta.
+        Surfaces opaque 500 -> actionable 4xx without disabling streaming; books held receipts first."""
         if getattr(self.agent, "_interrupt_requested", False):
             return False
         if _streams_llamacpp(self.agent):
@@ -3640,6 +3623,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 self._book_owned_receipts()
         if self._request_cancelled["value"] or self.agent._interrupt_requested or self._route_switched_under_request():
             return False
+        start_job_call(self.agent)
         return self._issue_unmask_probe(e)
 
     def _call_wire(self, stream_attempt_id: int):
@@ -3666,6 +3650,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if self._route_switched_under_request():
                     self.result["error"] = probe_error
                     return
+                start_job_call(self.agent)
                 if not self._issue_unmask_probe(probe_error):
                     self.result["error"] = probe_error
                 return
@@ -3675,6 +3660,8 @@ class _StreamingCall(StreamingWaitMonitor):
                 stream_attempt_id = self._start_stream_attempt()
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
                 self._check_retry_dispatch_allowed()
+                if _stream_attempt > 1:
+                    start_job_call(self.agent)
                 try:
                     self.result["response"] = _with_stream_emitters(
                         self.agent, lambda: self._call_wire(stream_attempt_id))

@@ -212,7 +212,7 @@ def _resolve_concurrent_tool_timeout() -> float | None:
     )
 
 
-def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, ahead: tuple = ()) -> bool:
+def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, ahead: tuple = (), landed_row=None) -> bool:
     """Flush tool-call progress to the session DB before any UI sees it (a tool side effect can kill the process
     before turn-end persistence runs). ``ahead`` rows (concurrent results that finished before an earlier call) are
     written after ``messages`` outside the live transcript; their markers make the flush skip them once they join."""
@@ -240,7 +240,7 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, 
         logger.warning("Incremental tool-call persistence failed after %s: %s", stage, exc)
         return False
     if persisted and (progress := job_progress_for(agent)) is not None:
-        progress.tool(messages)
+        progress.tool(messages, landed_row)
     return persisted
 
 

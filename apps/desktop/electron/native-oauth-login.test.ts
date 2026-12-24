@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import { NativeLoginCancelledError } from './native-oauth'
 import { nativeLoginFailureResult, runLoopbackAuthorization, runNativeLogin } from './native-oauth-login'
@@ -357,4 +357,49 @@ test('runNativeLogin fails if the browser cannot be opened', async () => {
     }),
     /could not open the system browser/i
   )
+})
+
+test('runLoopbackAuthorization settles synchronously while callback fonts are still pending (abort/timeout cannot discard it)', async () => {
+  vi.resetModules()
+  vi.doMock('./callback-fonts', () => new Promise(() => undefined))
+  try {
+    const fresh = await import('./native-oauth-login')
+    const { createServer, state } = makeFakeServerFactory()
+    const controller = new AbortController()
+    let redeemed = 0
+    let stateParam = ''
+
+    const login = fresh.runLoopbackAuthorization(
+      {
+        createServer,
+        openExternal: async () => undefined,
+        signal: controller.signal,
+        timeoutMs: 5_000
+      },
+      {
+        buildAuthorizeUrl: ({ state: s }) => {
+          stateParam = s
+          return `https://auth.example.com/authorize?state=${s}`
+        },
+        redeem: async ({ code }) => {
+          redeemed += 1
+          return { code }
+        }
+      }
+    )
+
+    await new Promise(r => setTimeout(r, 5))
+    const reply = state.hitCallback(`code=ok-code&state=${stateParam}`)
+    // Abort immediately after callback hits — sign-in must already be settled with HTTP 200.
+    controller.abort()
+    assert.equal(reply.status, 200)
+    assert.ok(reply.body.includes('Signed in to Hermes'))
+
+    const result = await login
+    assert.deepEqual(result, { code: 'ok-code' })
+    assert.equal(redeemed, 1)
+  } finally {
+    vi.doUnmock('./callback-fonts')
+    vi.resetModules()
+  }
 })

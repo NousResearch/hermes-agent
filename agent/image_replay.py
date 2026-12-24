@@ -426,6 +426,7 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
     ) == "native" for kind in ("audio", "video")}
     held = agent.__dict__.setdefault("_clip_replay", {})
     attached = _attached_in_chat(agent, held)
+    too_large = held.setdefault("too_large", set())
     earlier, held["parts"] = held.get("parts", {}), {}
     newest = True
     for msg in reversed(users):
@@ -436,14 +437,53 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
         rebuilt: dict[str, Any] = {}
         for _, _, kind, path, saved in clips:
             parts = None
-            if restore and path in attached:
-                if saved not in earlier or not Path(path).is_file():  # the kept copy may have expired since
+            if restore and path in attached and (*_route(agent), saved) not in too_large:
+                if not earlier.get(saved) or not Path(path).is_file():  # the kept copy may have expired since
                     earlier[saved] = _rebuild_clip(kind, path, saved)
                 parts = held["parts"][saved] = earlier[saved]
             rebuilt[saved] = parts or [(audio_marker if kind == "audio" else video_marker)(_NOT_VISIBLE, path)]
         if clips:
             msg["content"] = _with_clips(msg["content"], clips, rebuilt)
         newest = newest and not (live or restore)
+
+
+def _route(agent: Any) -> tuple[str, ...]:
+    return tuple(str(getattr(agent, a, "") or "") for a in ("provider", "model", "base_url"))
+
+
+def recover_replay_too_large(agent: Any, status_code: Any, api_messages: Any) -> bool:
+    """A 413 on a request that re-sent earlier clips: replace them in place with their note and leave them out on
+    this route from here on. Compressing the history cannot help, because every rebuild adds them again."""
+    from agent.audio_eviction_policy import audio_marker, video_marker
+
+    held = getattr(agent, "_clip_replay", None) or {}
+    dropped = False
+    for saved, parts in list(held.get("parts", {}).items()) if status_code == 413 else ():
+        video = _VIDEO_LABEL_RE.match(saved)
+        hint = video or _AUDIO_HINT_RE.fullmatch(saved)
+        if not parts or not hint:
+            continue
+        for msg in api_messages:
+            content = msg.get("content")
+            at = _find_parts(content, parts) if msg.get("role") == "user" and isinstance(content, list) else None
+            if at is not None:
+                note = (video_marker if video else audio_marker)(_NOT_VISIBLE, hint["path"])
+                msg["content"] = [*content[:at], note, *content[at + len(parts):]]
+                held["too_large"].add((*_route(agent), saved))
+                held["parts"].pop(saved)
+                dropped = True
+                break
+    return dropped
+
+
+def _find_parts(content: list, parts: list[dict[str, Any]]) -> Optional[int]:
+    """Where *parts* sit in *content*. Frames match by type alone: an earlier recovery may have shrunk them."""
+    def key(part: Any) -> Any:
+        kind = part.get("type") if isinstance(part, dict) else None
+        return kind if kind in _IMAGE_PART_TYPES else (kind, part.get("text"), part.get("input_audio")) if kind else None
+
+    want = [key(p) for p in parts]
+    return next((i for i in range(len(content) - len(want) + 1) if [key(p) for p in content[i:i + len(want)]] == want), None)
 
 
 def _with_clips(content: Any, clips: list, rebuilt: dict[str, list]) -> Any:

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.audio_eviction_policy import recover_audio_too_large
+from agent.image_replay import recover_replay_too_large
 from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
@@ -759,8 +760,9 @@ def recover_after_classification(
         )
 
     # Over the request's decoded-audio cap (``audio_too_large``): retire older clips, retry once.
-    if recover_audio_too_large(agent, api_error, api_messages, _retry):
-        _vlines(agent, "🎧 Request carried more audio than the provider allows — dropped the oldest clips and retrying...")
+    # Over its body cap (413) because of clips re-sent from an earlier message: leave those out.
+    if recover_audio_too_large(agent, api_error, api_messages, _retry) or recover_replay_too_large(agent, status_code, api_messages):
+        _vlines(agent, "🎧 Request carried more audio or video than the provider allows — left out earlier clips and retrying...")
         return True, recovered_with_pool
 
     # Strict OpenAI-spec providers 400 on list-type tool content: strip images, mark (provider, model), retry once.

@@ -2,12 +2,23 @@ import { ContextMenu as ContextMenuPrimitive } from 'radix-ui'
 import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
-import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { DialogPortalContainerContext, usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { MenuBackdropScrim, MenuModalContext } from '@/components/ui/menu-scrim'
 import { useWindowChromeCollision } from '@/components/ui/window-chrome-collision'
 import { cn } from '@/lib/utils'
 
-function ContextMenu({ ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
-  return <ContextMenuPrimitive.Root data-slot="context-menu" {...props} />
+function ContextMenu({ modal = true, ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Root>) {
+  // Match DropdownMenu: at top level, use a transparent portal scrim instead of
+  // Radix's `modal={true}` body/root mutations (pointer-events, data-scroll-locked,
+  // aria-hidden) to avoid full-document style recalcs on open/close.
+  const insideDialog = Boolean(React.useContext(DialogPortalContainerContext))
+  const useScrim = modal && !insideDialog
+
+  return (
+    <MenuModalContext.Provider value={useScrim}>
+      <ContextMenuPrimitive.Root data-slot="context-menu" modal={useScrim ? false : modal} {...props} />
+    </MenuModalContext.Provider>
+  )
 }
 
 function ContextMenuPortal({ ...props }: React.ComponentProps<typeof ContextMenuPrimitive.Portal>) {
@@ -32,26 +43,51 @@ function ContextMenuGroup({ ...props }: React.ComponentProps<typeof ContextMenuP
 function ContextMenuContent({
   className,
   collisionPadding = 0,
+  onFocusOutside,
+  onKeyDown,
   ref,
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.Content>) {
   const container = usePopoverPortalContainer()
+  const modalScrim = React.useContext(MenuModalContext)
   // A right-click near the window top must not open the menu under the window controls.
   const chrome = useWindowChromeCollision(collisionPadding, ref)
 
   return (
-    <ContextMenuPrimitive.Portal container={container}>
-      <ContextMenuPrimitive.Content
+    <>
+      {modalScrim && (
+        <ContextMenuPrimitive.Portal container={container}>
+          <MenuBackdropScrim />
+        </ContextMenuPrimitive.Portal>
+      )}
+      <ContextMenuPrimitive.Portal container={container}>
+        <ContextMenuPrimitive.Content
         className={cn(
-          'z-50 max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-(--ui-stroke-secondary) bg-[color-mix(in_srgb,var(--ui-bg-elevated)_96%,transparent)] p-1 text-[length:var(--conversation-text-font-size)] text-popover-foreground shadow-md backdrop-blur-md data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
+          modalScrim ? 'z-(--z-modal-popover)' : 'z-50',
+          'max-h-(--radix-context-menu-content-available-height) min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-(--ui-stroke-secondary) bg-[color-mix(in_srgb,var(--ui-bg-elevated)_96%,transparent)] p-1 text-[length:var(--conversation-text-font-size)] text-popover-foreground shadow-md backdrop-blur-md data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
           className
         )}
         collisionPadding={chrome.collisionPadding}
         data-slot="context-menu-content"
+        onFocusOutside={event => {
+          onFocusOutside?.(event)
+
+          if (modalScrim) {
+            event.preventDefault()
+          }
+        }}
+        onKeyDown={event => {
+          if (modalScrim && event.key === 'Tab') {
+            event.preventDefault()
+          }
+
+          onKeyDown?.(event)
+        }}
         ref={chrome.ref}
         {...props}
       />
-    </ContextMenuPrimitive.Portal>
+      </ContextMenuPrimitive.Portal>
+    </>
   )
 }
 
@@ -165,6 +201,7 @@ function ContextMenuSubContent({
   ...props
 }: React.ComponentProps<typeof ContextMenuPrimitive.SubContent>) {
   const container = usePopoverPortalContainer()
+  const modalScrim = React.useContext(MenuModalContext)
   const chrome = useWindowChromeCollision(collisionPadding, ref)
 
   return (
@@ -179,9 +216,9 @@ function ContextMenuSubContent({
           // `max-h-80` (not the Radix available-height var, which is published
           // only on Content) so a long submenu scrolls instead of collapsing.
           'dt-portal-scrollbar max-h-80 min-w-36 origin-(--radix-context-menu-content-transform-origin) overflow-y-auto rounded-lg border border-(--ui-stroke-secondary) bg-[color-mix(in_srgb,var(--ui-bg-elevated)_96%,transparent)] p-1 text-[length:var(--conversation-text-font-size)] text-popover-foreground shadow-md backdrop-blur-md data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
-          // Sharing the parent's container means sharing its stacking context,
-          // so step above the parent's z-50.
-          container ? 'z-(--z-modal-popover)' : 'z-50',
+          // Sharing the parent's container (or riding above MenuBackdropScrim)
+          // means stepping onto the modal-popover rung.
+          container || modalScrim ? 'z-(--z-modal-popover)' : 'z-50',
           className
         )}
         collisionPadding={chrome.collisionPadding}

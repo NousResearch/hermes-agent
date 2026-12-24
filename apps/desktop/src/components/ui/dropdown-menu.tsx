@@ -2,7 +2,7 @@ import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui'
 import * as React from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
-import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
+import { DialogPortalContainerContext, usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
 import {
   menuItemClass,
   menuItemFocusClass,
@@ -10,6 +10,7 @@ import {
   menuMotionClass,
   menuSurfaceClass
 } from '@/components/ui/menu'
+import { MenuBackdropScrim, MenuModalContext } from '@/components/ui/menu-scrim'
 import { useWindowChromeCollisionPadding } from '@/components/ui/window-chrome-collision'
 import { layoutRect, layoutViewport, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { cn } from '@/lib/utils'
@@ -176,8 +177,19 @@ function useRowSearchHover(props: RowPointerHandlers) {
   return useSearchSafeHover(props, { enter: () => hoverSubmenus?.enterRow() })
 }
 
-function DropdownMenu({ ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
-  return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" {...props} />
+function DropdownMenu({ modal = true, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
+  // Inside a Dialog (whose transformed shell creates a `fixed` containing block),
+  // keep Radix's modal lock. At top level, use a transparent portal scrim so
+  // opening a menu does not toggle `body.style.pointerEvents`, `data-scroll-locked`,
+  // or `aria-hidden` on `#root` (which forced full-document style recalcs).
+  const insideDialog = Boolean(React.useContext(DialogPortalContainerContext))
+  const useScrim = modal && !insideDialog
+
+  return (
+    <MenuModalContext.Provider value={useScrim}>
+      <DropdownMenuPrimitive.Root data-slot="dropdown-menu" modal={useScrim ? false : modal} {...props} />
+    </MenuModalContext.Provider>
+  )
 }
 
 function DropdownMenuPortal({ ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Portal>) {
@@ -469,6 +481,7 @@ function DropdownMenuContent({
   collisionPadding = 8,
   onFocusOutside,
   onInteractOutside,
+  onKeyDown,
   onPointerDownOutside,
   portalContainer,
   ref,
@@ -483,6 +496,7 @@ function DropdownMenuContent({
   // lives outside the dialog's React context. Nested menus still inherit the
   // enclosing dialog; everything else falls back to document.body.
   const container = usePopoverPortalContainer(portalContainer)
+  const modalScrim = React.useContext(MenuModalContext) && (!portalContainer || portalContainer === document.body)
   const [hoverSubmenus] = React.useState(createHoverSubmenus)
   const [contentNode, setContentNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setContentNode)
@@ -492,15 +506,22 @@ function DropdownMenuContent({
   useViewportHorizontalClamp(contentNode, collisionPadding, avoidCollisions !== false, style?.left)
 
   return (
-    <DropdownMenuPrimitive.Portal container={container}>
-      <MenuPortalContainerContext.Provider value={container}>
+    <>
+      {modalScrim && (
+        <DropdownMenuPrimitive.Portal container={container}>
+          <MenuBackdropScrim />
+        </DropdownMenuPrimitive.Portal>
+      )}
+      <DropdownMenuPrimitive.Portal container={container}>
+        <MenuPortalContainerContext.Provider value={container}>
         <HoverSubmenusContext.Provider value={hoverSubmenus}>
           <DropdownMenuPrimitive.Content
             avoidCollisions={avoidCollisions}
             className={cn(
               menuSurfaceClass,
               menuMotionClass,
-              'relative z-50 max-h-(--radix-dropdown-menu-content-available-height) max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)] min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto [-webkit-app-region:no-drag]',
+              modalScrim ? 'z-(--z-modal-popover)' : 'z-50',
+              'relative max-h-(--radix-dropdown-menu-content-available-height) max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)] min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto [-webkit-app-region:no-drag]',
               className
             )}
             // Keep the menu inside the viewport: Radix flips/shifts away from edges
@@ -516,6 +537,10 @@ function DropdownMenuContent({
               }
 
               onFocusOutside?.(event)
+
+              if (modalScrim) {
+                event.preventDefault()
+              }
             }}
             onInteractOutside={event => {
               if (isModelPickerPortal(event.target)) {
@@ -525,6 +550,13 @@ function DropdownMenuContent({
               }
 
               onInteractOutside?.(event)
+            }}
+            onKeyDown={event => {
+              if (modalScrim && event.key === 'Tab') {
+                event.preventDefault()
+              }
+
+              onKeyDown?.(event)
             }}
             onPointerDownOutside={event => {
               if (isModelPickerPortal(event.target)) {
@@ -543,7 +575,8 @@ function DropdownMenuContent({
           />
         </HoverSubmenusContext.Provider>
       </MenuPortalContainerContext.Provider>
-    </DropdownMenuPrimitive.Portal>
+      </DropdownMenuPrimitive.Portal>
+    </>
   )
 }
 
@@ -796,6 +829,7 @@ function DropdownMenuSubContent({
   // A body portal would sit under a dialog's modal overlay: blurred, and the
   // overlay eats its clicks (#80798).
   const container = React.useContext(MenuPortalContainerContext)
+  const modalScrim = React.useContext(MenuModalContext)
   const [subNode, setSubNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setSubNode)
   const padding = useWindowChromeCollisionPadding(collisionPadding, subNode)
@@ -822,9 +856,9 @@ function DropdownMenuSubContent({
         className={cn(
           menuSurfaceClass,
           menuMotionClass,
-          // Sharing the parent's container means sharing its stacking context,
-          // so step above the parent's z-50.
-          container ? 'z-(--z-modal-popover)' : 'z-50',
+          // Sharing the parent's container (or riding above MenuBackdropScrim)
+          // means stepping onto the modal-popover rung.
+          container || modalScrim ? 'z-(--z-modal-popover)' : 'z-50',
           'relative max-h-[min(20rem,calc(100dvh/var(--browser-ui-scale,1)-1rem))] max-w-[calc(100vw/var(--browser-ui-scale,1)-1rem)] min-w-36 origin-(--radix-dropdown-menu-content-transform-origin) overflow-y-auto',
           className
         )}

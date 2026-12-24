@@ -1523,20 +1523,21 @@
    open. Nothing drags the window while such a layer is up.
 
    Scoped to the actual drag-region selectors instead of `* / *::before / *::after`
-   so toggling `data-scroll-locked` does not invalidate style for every element in
-   the document. Uses class selectors (not `[data-slot='...']`) so Blink does not
-   mark every `[data-slot]` element dirty on attribute-name invalidation. Guarded
-   against drift by `styles-scroll-lock.test.ts`. */
-body[data-scroll-locked] .\[-webkit-app-region\:drag\],
-body[data-scroll-locked] .portal-sidebar-head,
-body[data-scroll-locked] .portal-nav-header,
-body[data-scroll-locked] .portal-session-tab-cluster,
-body[data-scroll-locked] .portal-simple-panel-toggle-wrap,
-body[data-scroll-locked] .portal-overview[data-top-drag]::before,
-body[data-scroll-locked] [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised]::before,
-body[data-scroll-locked] [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before,
-body[data-scroll-locked] [data-contrib-shell]::before,
-body[data-scroll-locked] .portal-global-nav::before {
+   so toggling drag lock does not invalidate style for every element in the
+   document. Uses `data-hermes-drag-lock` (not a `class` on `body`, avoiding
+   whole-subtree `class` invalidation) and class subjects (not `[data-slot='...']`,
+   because Blink indexes invalidation sets by attribute name). Guarded against
+   drift by `styles-scroll-lock.test.ts`. */
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) .\[-webkit-app-region\:drag\],
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) .portal-sidebar-head,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) .portal-nav-header,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) .portal-session-tab-cluster,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) .portal-simple-panel-toggle-wrap,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) .portal-overview[data-top-drag]::before,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised]::before,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) [data-contrib-shell]::before,
+:is(body[data-scroll-locked], body[data-hermes-drag-lock]) .portal-global-nav::before {
   -webkit-app-region: no-drag !important;
 }
 

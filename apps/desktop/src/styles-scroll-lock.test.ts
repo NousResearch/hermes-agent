@@ -44,7 +44,7 @@ describe('body[data-scroll-locked] window-drag override', () => {
   })
 
   it('covers every -webkit-app-region: drag declaration in apps/desktop/src', () => {
-    const lockBlock = /((?:body\[data-scroll-locked\][^{]+,\s*)*body\[data-scroll-locked\][^{]+)\{[^}]*-webkit-app-region\s*:\s*no-drag\s*!important/.exec(
+    const lockBlock = /((?::is\(body\[data-scroll-locked\][^{]+,\s*)*:is\(body\[data-scroll-locked\][^{]+)\{[^}]*-webkit-app-region\s*:\s*no-drag\s*!important/.exec(
       styles
     )
 

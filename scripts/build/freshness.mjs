@@ -17,7 +17,7 @@ const generated = new Set(['node_modules', 'dist', 'dist-webapp', 'build', 'rele
 // .localized on macOS, Thumbs.db and Desktop.ini on Windows. Skip it everywhere
 // so it can't flip a freshness hash and abort `hermes update` (#122632, #122803).
 const osMetadata = name => {
-  const base = name.split('/').pop()
+  const base = name.slice(name.lastIndexOf('/') + 1)
   return base === '.DS_Store' || base === '.localized'
     || base === 'Thumbs.db' || base === 'Desktop.ini' || base.startsWith('._')
 }
@@ -109,9 +109,8 @@ function productInputs(product) {
   return inputs
 }
 
-function skipGenerated(name) {
+function skipGenerated(name, parts = name.split('/')) {
   // Build scripts are inputs; workspace build directories are outputs.
-  const parts = name.split('/')
   return (!name.startsWith('scripts/') && parts.some(part => generated.has(part)))
     || parts.some(part => part.startsWith('.dist-') || part.startsWith('.staging-') || part === '__pycache__')
     || name.endsWith('.tsbuildinfo') || name.endsWith('.pyc')
@@ -120,9 +119,9 @@ function skipGenerated(name) {
 function skipInput(product) {
   const productSkip = productSkipTable[product] ?? (() => false)
   return name => {
-    if (skipGenerated(name)) return true
     const parts = name.split('/')
-    return parts.includes('__tests__')
+    return skipGenerated(name, parts)
+      || parts.includes('__tests__')
       || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)
       || productSkip(name, parts)
   }

@@ -7,6 +7,7 @@ spellings next to them, which git itself refuses when work would be lost, never 
 
 import pytest
 
+from approval.detection.patterns import _approval_key_aliases
 from approval.gate import detect_dangerous_command
 
 
@@ -47,6 +48,18 @@ def test_destructive_git_forms_ask(command):
     "git switch -c fix/force",
     "git switch --force-create tmp",
     "git switch --detach HEAD~1",
+    "git checkout $(cut -d' ' -f1 ref.txt)",
+    "git checkout `ls -tf`",
+    "git checkout main  # no -f needed",
+    "git checkout -- -file",
+    "git push origin main # --prune old refs",
 ])
 def test_everyday_git_forms_do_not_ask(command):
     assert detect_dangerous_command(command)[0] is False
+
+
+def test_an_approved_force_push_does_not_cover_deleting_branches():
+    for command in ("git push --mirror origin", "git push --force --mirror origin"):
+        key = detect_dangerous_command(command)[1]
+        assert "deletes remote branches" in key
+        assert r"git\s+push" not in _approval_key_aliases(key)  # the key older versions stored for force pushes

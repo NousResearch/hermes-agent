@@ -30,7 +30,7 @@ def _legacy_git_anchored_push() -> str:
 
     def _opt(w: str) -> str:
         return (rf'\s+(?:(?:{valued})\s+{w}|(?!{no_val}\s)(?:--[^\s=;|&"\'`$]++|-[^\s;|&"\'`$-])\s+'
-                rf'(?!-|(?:push|reset|clean|branch)\s){w}(?=\s+-)|-(?:{w}|(?=\s)))')
+                rf'(?!-|(?:push|reset|clean|branch|checkout|switch)\s){w}(?=\s+-)|-(?:{w}|(?=\s)))')
 
     opt = _opt(word)
     return rf'\bgit(?>{opt})*(?:(?>{_opt(any_word)})(?<=\bgit)(?>{opt})*){{0,32}}\s+push\b'

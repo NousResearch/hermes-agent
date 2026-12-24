@@ -69,15 +69,22 @@ _GIT_ANCHORED_PUSH = rf'{_git_with_tail(32)}push\b'
 # own arguments (`git push x.git --force -o y.git ... push`) is no push git would run, and stopping
 # there would hide the force flag after it. The last such word of any tail start is itself a plain
 # start before its `push`, so the scan still stops within the same run and stays linear.
-def _git_args(verbs: str) -> str:
-    """The arguments of a `git <verbs>` command (an alternation such as ``checkout|switch``)."""
+def _git_args(verbs: str, *, own_flags: bool = False) -> str:
+    """The arguments of a `git <verbs>` command (an alternation such as ``checkout|switch``).
+
+    *own_flags* also skips text git never reads as this command's option: a `$(...)` or backtick
+    substitution (`git checkout $(cut -f1 ref.txt)`), a `# comment`, and everything after ` -- `."""
     stop = rf'\bgit(?>{_GIT_OPTION})*\s+(?:{verbs})\b'
-    return (r'''(?:(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]*")'''
+    subst = rf'\${_GIT_PARENS}|`[^`\n]*`'
+    if own_flags:
+        stop = rf'{stop}|(?<=\s)(?:#|--\s)|{subst}'
+    return ((rf'(?:(?>{subst})|' if own_flags else '(?:') + r'''(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]*")'''
             r'''|\\[\s\S]|(?!''' + stop + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
 
 
 _GIT_PUSH_ARGS = _git_args('push')
-_GIT_CHECKOUT_ARGS = _git_args('checkout|switch')
+_GIT_PUSH_OWN_ARGS = _git_args('push', own_flags=True)
+_GIT_CHECKOUT_ARGS = _git_args('checkout|switch', own_flags=True)
 
 
 def _join_escaped_word_chars(command: str) -> str:

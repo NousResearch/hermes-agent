@@ -178,7 +178,7 @@ def test_check_fetches_saved_repo_without_changing_origin(repo, monkeypatch):
     _git(repo, "branch", "team/dev-test")
     url = "https://github.com/example/testing.git"
     _git(repo, "config", f"url.{repo.as_uri()}.insteadOf", url)
-    monkeypatch.setattr(update_source, "configured_repo_url", lambda: url)
+    monkeypatch.setattr(update_source, "configured_repo_url", lambda *a, **k: url)
     result, ref = update_cmd_check.fetch_compare_branch(["git"], repo, "team/dev-test", [])
     assert result.returncode == 0, result.stderr
     assert _git(repo, "rev-parse", ref).stdout == _git(repo, "rev-parse", "HEAD").stdout

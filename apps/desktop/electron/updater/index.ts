@@ -58,6 +58,10 @@ export interface UpdaterStatusWire {
   prestageStatus?: PrestageState
   /** True when the active strategy supports background pre-download/pre-stage. */
   prestageSupported?: boolean
+  /** `owner/repo@branch` this check compared; set only when config.yaml names the update source. */
+  source?: string
+  /** The configured GitHub `owner/repo`, for links and notes. */
+  repository?: string
   branch?: string
   currentBranch?: string
   reason?: string

@@ -279,6 +279,18 @@ function currentLine(
   return pinned ? latestRelease(`v${status.sourceVersion}`) : u.latestBody
 }
 
+/** The configured `owner/repo@branch` an update comes from; nothing on the default source. */
+export function UpdateSourceLine({ source }: { source?: string }): ReactElement | null {
+  return source ? <p className="max-w-full break-all font-mono text-xs text-muted-foreground">{source}</p> : null
+}
+
+/** When this was checked, and which repository and branch when config.yaml names them. */
+function checkedLine(status: DesktopUpdateStatus | null, u: Translations['updates']): string {
+  const checked = u.lastChecked(relativeTime(status?.fetchedAt, u))
+
+  return status?.source ? `${status.source} · ${checked}` : checked
+}
+
 function relativeTime(ms: number | undefined, u: Translations['updates']): string {
   if (!ms) {
     return u.never
@@ -474,7 +486,7 @@ export function useUpdateStatusView(target: UpdateTarget) {
     checking,
     handleCheck,
     justChecked,
-    lastChecked: u.lastChecked(relativeTime(status?.fetchedAt, u)),
+    lastChecked: checkedLine(status, u),
     status,
     view
   }
@@ -490,6 +502,8 @@ function UpdateStatusCardBody({
   const { t } = useI18n()
   const u = t.updates
   const { checking, handleCheck, justChecked, status, view } = useUpdateStatusView(target)
+
+  const releaseNotesUrl = status?.repository ? `https://github.com/${status.repository}/releases` : RELEASE_NOTES_URL
 
   return (
     <div
@@ -517,7 +531,7 @@ function UpdateStatusCardBody({
             ))}
           {view.tone !== 'unsupported' && (
             <p className="mt-1 text-xs text-muted-foreground">
-              {u.lastChecked(relativeTime(status?.fetchedAt, u))}
+              {checkedLine(status, u)}
               {justChecked && !checking ? u.justNowSuffix : ''}
             </p>
           )}
@@ -541,10 +555,10 @@ function UpdateStatusCardBody({
           {showReleaseNotes && (
             <Button asChild className="ml-auto" size="sm" variant="text">
               <a
-                href={RELEASE_NOTES_URL}
+                href={releaseNotesUrl}
                 onClick={event => {
                   event.preventDefault()
-                  void window.hermesDesktop?.openExternal?.(RELEASE_NOTES_URL)
+                  void window.hermesDesktop?.openExternal?.(releaseNotesUrl)
                 }}
                 rel="noreferrer"
                 target="_blank"

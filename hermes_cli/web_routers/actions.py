@@ -564,11 +564,14 @@ async def _build_update_check_payload(*, force: bool, profile: Optional[str]) ->
         if status.get("channel") is not None or status.get("branch") is not None:
             payload["channel"] = status.get("channel")
             payload["branch"] = status.get("branch")
+            payload["source"] = status.get("source")
         payload["message"] = "Couldn't reach the update source — try again later."
     else:
         payload.update(
             channel=status.get("channel"),
             branch=status.get("branch"),
+            source=status.get("source"),
+            repository=status.get("repository"),
             source_version=status.get("sourceVersion"),
             ahead_of_release=status.get("aheadOfRelease"),
         )
@@ -601,7 +604,8 @@ async def check_hermes_update(force: bool = False, profile: Optional[str] = None
     null = check could not run), update_available, can_apply (git only — the
     dashboard button can apply in place), channel_selectable (git source installs
     that can persist a channel via POST /api/hermes/update/channel), update_command,
-    message (guidance for non-applyable methods), channel/branch/source_version/
+    message (guidance for non-applyable methods), source (``owner/repo@branch`` when
+    updates.repo_url or updates.branch is set) and repository, channel/branch/source_version/
     ahead_of_release when resolved, and for git installs that are behind, commits
     [{sha, summary, author, at}] (additive; existing consumers ignore them).
     """

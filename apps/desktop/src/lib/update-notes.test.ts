@@ -488,3 +488,14 @@ describe('update notes', () => {
     ])
   })
 })
+
+it('links a configured repository instead of the official one', () => {
+  const release = { kind: 'release', tag: 'v1.2.3' } as const
+  expect(updateNotesUrl(release, { repository: 'someone/fork' })).toBe(
+    'https://github.com/someone/fork/releases/tag/v1.2.3'
+  )
+  expect(updateNotesUrl({ kind: 'prs' }, { repository: 'someone/fork' })).toBe(
+    'https://github.com/someone/fork/commits/main'
+  )
+  expect(updateNotesUrl(release, {})).toBe('https://github.com/NousResearch/hermes-agent/releases/tag/v1.2.3')
+})

@@ -271,7 +271,8 @@ process has printed nothing for a minute and its last line looks like a question
 `(yes/no)`, `password:`, a trailing `?` or `:`), or for five minutes with any other last line, the
 agent gets one message with the last output and the hint to answer with
 `process(action="submit", ...)` or kill it. It gets another only after the process prints
-something new. Non-PTY background processes read no input (stdin is empty), so they are never
+something new, at least five minutes after the last one and at most eight times per process, and
+none once that process's `watch_patterns` were turned off for matching too often. Non-PTY background processes read no input (stdin is empty), so they are never
 reported this way. Like `heartbeat_seconds`, this wake is not delivered inside a non-interactive
 one-shot run (`hermes chat -q`, `hermes -z`).
 

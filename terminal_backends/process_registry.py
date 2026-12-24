@@ -45,7 +45,7 @@ from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
-from terminal_backends.process_registry_input_wait import ProcessInputWaitMixin
+from terminal_backends.process_registry_input_wait import InputWaitState, ProcessInputWaitMixin
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ class ProcessSession:
     _heartbeat_total_at_last: int = field(default=0, repr=False)     # total_output_chars at that moment
     _heartbeat_seq: int = field(default=0, repr=False)
     _last_output_at: float = field(default=0.0, repr=False)  # time of the last non-empty chunk (input-wait wake)
-    _input_wait_notified_at_total: int = field(default=-1, repr=False)  # total_output_chars at the last input-wait notice
+    _input_wait: InputWaitState = field(default_factory=InputWaitState, repr=False)  # notices sent so far
     _watch_hits: int = field(default=0, repr=False)          # total matches delivered
     _watch_suppressed: int = field(default=0, repr=False)    # matches dropped by rate limit
     _watch_disabled: bool = field(default=False, repr=False) # permanently killed after strike limit

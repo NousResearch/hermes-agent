@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch, AsyncMock
 
 from gateway.config import Platform, PlatformConfig
+from gateway.platforms.helpers import cancel_task
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +125,43 @@ class TestSignalOwnIdentity:
                 assert adapter.is_own_identity(own_aci) is True
                 assert adapter.is_own_identity(other_aci) is False
             finally:
+                await adapter.disconnect()
+
+    @pytest.mark.asyncio
+    async def test_stalled_own_account_lookup_does_not_hold_up_connect(self, monkeypatch):
+        """Priming our own UUID is best-effort: a listContacts that never returns must be abandoned
+        well inside the gateway's startup budget and leave the recipient cache usable."""
+        adapter = _make_signal_adapter(monkeypatch)
+        loop = asyncio.get_running_loop()
+        real_time, skew = loop.time, 0.0
+        monkeypatch.setattr(loop, "time", lambda: real_time() + skew)
+        lookup_started = asyncio.Event()
+
+        async def stalled_post(*args, **kwargs):
+            lookup_started.set()
+            await asyncio.Event().wait()
+
+        mock_client = AsyncMock()
+        mock_client.get = AsyncMock(return_value=MagicMock(status_code=200))
+        mock_client.post = stalled_post
+
+        with patch("plugins.platforms.signal.adapter.httpx.AsyncClient", return_value=mock_client), \
+             patch("gateway.status.acquire_scoped_lock", return_value=(True, None)), \
+             patch("gateway.status_scoped_locks.release_scoped_lock"), \
+             patch.object(adapter, "_sse_listener", AsyncMock()), \
+             patch.object(adapter, "_health_monitor", AsyncMock()):
+            connecting = asyncio.create_task(adapter.connect())
+            try:
+                await asyncio.wait_for(lookup_started.wait(), timeout=5)
+                skew = 5.0  # jump the loop clock: past a short lookup budget, far short of the RPC timeout
+                done, _ = await asyncio.wait({connecting}, timeout=2)
+                assert done, "connect() is still waiting on the stalled contact lookup"
+                assert connecting.result() is True
+                other, other_aci = "+15557654321", "11111111-2222-4333-8444-555555555555"
+                adapter._rpc, _ = _stub_rpc([{"number": other, "uuid": other_aci}])
+                assert await asyncio.wait_for(adapter._resolve_recipient(other), timeout=2) == other_aci
+            finally:
+                await cancel_task(connecting)
                 await adapter.disconnect()
 
 

@@ -50,6 +50,7 @@ SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
 HEALTH_CHECK_INTERVAL = 30.0  # seconds between health checks
 HEALTH_CHECK_STALE_THRESHOLD = 120.0  # seconds without SSE activity before concern
+OWN_ACCOUNT_LOOKUP_TIMEOUT = 2.0  # seconds; connect()'s best-effort prime must not eat the gateway startup budget
 
 # Magic-byte prefixes checked before delegating to the shared audio/AV sniffer.
 _MAGIC_EXTENSIONS = ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"%PDF", ".pdf"))
@@ -251,8 +252,13 @@ class SignalAdapter(BasePlatformAdapter):
                 logger.error("Signal: health check failed (status %d)", resp.status_code)
                 return False
             # Seed our own number→ACI/PNI so is_own_identity() matches a UUID-form sender (no
-            # sourceNumber) before any envelope from ourselves arrives; best-effort, _rpc never raises.
-            await self._resolve_recipient(self._account_normalized)
+            # sourceNumber) before any envelope from ourselves arrives. Best-effort: a stalled daemon is
+            # abandoned after a short budget (external cancellation still propagates).
+            try:
+                async with asyncio.timeout(OWN_ACCOUNT_LOOKUP_TIMEOUT):
+                    await self._resolve_recipient(self._account_normalized)
+            except TimeoutError:
+                logger.info("Signal: own-account lookup timed out; continuing without it")
             self._running = True
             self._last_sse_activity = time.time()
             self._sse_task = asyncio.create_task(self._sse_listener())

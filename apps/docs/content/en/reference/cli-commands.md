@@ -132,6 +132,8 @@ hermes temp --model MODEL_ID --port 1234 --keep 12
 Type one message per line **after** the command starts. Do not put private text in command
 arguments or shell history. Use `--hidden` on an interactive terminal to hide typed input;
 answers remain visible and may repeat your words. With piped input each line is a new message.
+The complete request, including retained turns, is limited to 8 MiB of encoded JSON. If it is
+larger, nothing is sent or silently trimmed. Use `/once` to bypass history or `/clear` to drop it.
 An unsuccessful request sets exit status 1 even if a later request succeeds.
 
 - `/status` shows how many complete turns are retained. `--keep` accepts 0–100; 0 sends only the current question.

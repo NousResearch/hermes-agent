@@ -11,6 +11,7 @@ from utils.text import sanitize_display_text
 
 _DESCRIPTION = "Temporary text chat with a loopback OpenAI-compatible server (no Hermes session)"
 _HELP = "/status  /undo  /clear  /once QUESTION (without history)  /exit  //text (send a slash)"
+_MAX_REQUEST = 8 * 1024 * 1024
 _MAX_REPLY = 4 * 1024 * 1024
 
 
@@ -30,9 +31,17 @@ def register(subparsers):
 
 def _ask(port: int, model: str, messages: list[dict[str, str]]) -> str:
     # No environment proxy, ambient credentials, redirects, provider fallback or SDK tracing.
+    # Limit the assembled request before opening a socket. Never silently drop
+    # a retained turn or expand non-ASCII text into JSON escape sequences.
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+    payload = bytearray()
+    for chunk in encoder.iterencode({"model": model, "messages": messages, "stream": False}):
+        encoded = chunk.encode("utf-8")
+        if len(payload) + len(encoded) > _MAX_REQUEST:
+            raise ValueError("Request too large (8 MiB limit); use /clear or a shorter prompt")
+        payload.extend(encoded)
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=90)
     try:
-        payload = json.dumps({"model": model, "messages": messages, "stream": False}).encode()
         connection.request("POST", "/v1/chat/completions", payload, {"Content-Type": "application/json"})
         with connection.getresponse() as response:
             if response.status != 200:

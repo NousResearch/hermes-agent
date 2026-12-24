@@ -142,6 +142,13 @@ def test_bad_input_is_not_transmitted(tmp_path, endpoint):
     assert b"sensitive" not in result.stdout + result.stderr
 
 
+def test_oversize_request_is_not_sent_or_replayed(tmp_path, endpoint):
+    port, calls = endpoint
+    result = _run(tmp_path, port, "界" * 3_000_000 + "\nnext\n")
+    assert result.returncode == 1 and "Request too large" in result.stderr
+    assert [data["messages"] for _, _, data in calls] == [[{"role": "user", "content": "next"}]]
+
+
 def test_once_accepts_tabs(tmp_path, endpoint):
     port, calls = endpoint
     result = _run(tmp_path, port, "first\n/once\taside\nlast\n")

@@ -60,6 +60,44 @@ function readerMoved(scroller: Element, toward: 'down' | 'up'): boolean {
   )
 }
 
+const activeScrollPresses = new WeakSet<Element>()
+const scrollPressEndListeners = new WeakMap<Element, Set<() => void>>()
+
+function notifyScrollPressEnd(scroller: Element): void {
+  const listeners = scrollPressEndListeners.get(scroller)
+
+  if (!listeners) {
+    return
+  }
+
+  for (const listener of [...listeners]) {
+    listener()
+  }
+}
+
+/** Whether the user is actively holding a press on *scroller*'s scrollbar or timeline rail. */
+export function isScrollbarThumbDragging(scroller: Element | null | undefined): boolean {
+  return Boolean(scroller && activeScrollPresses.has(scroller))
+}
+
+/** Subscribe to release of an active scrollbar or timeline-rail press on *scroller*. */
+export function onScrollbarThumbDragEnd(scroller: Element, listener: () => void): () => void {
+  let listeners = scrollPressEndListeners.get(scroller)
+
+  if (!listeners) {
+    listeners = new Set()
+    scrollPressEndListeners.set(scroller, listeners)
+  }
+
+  listeners.add(listener)
+
+  return () => {
+    listeners?.delete(listener)
+    if (listeners && listeners.size === 0) {
+      scrollPressEndListeners.delete(scroller)
+    }
+  }
+}
 // Edit intent is broadcast on pointerdown and can outlive an abandoned click.
 // Only a mounted editor in this viewport owns its session restore.
 export function hasInlineEditor(scroller: Element): boolean {
@@ -341,8 +379,34 @@ export function useThreadResizePin({
     let activePress = false
     const onPointerIntent = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null
+      const nextPress = target === el || Boolean(target?.closest?.(TIMELINE_RAIL))
+
+      if (activePress && !nextPress) {
+        activePress = false
+        activeScrollPresses.delete(el)
+        notifyScrollPressEnd(el)
+      }
+
       pressedAt = { x: event.clientX, y: event.clientY }
-      activePress = target === el || Boolean(target?.closest?.(TIMELINE_RAIL))
+      activePress = nextPress
+
+      if (activePress) {
+        activeScrollPresses.add(el)
+      }
+    }
+    // Compositor-driven native scrollbars in Chromium can emit mousedown without pointerdown.
+    const onMouseDownIntent = (event: MouseEvent) => {
+      if (event.button !== 0 || activePress) {
+        return
+      }
+
+      const target = event.target as HTMLElement | null
+
+      if (target === el || Boolean(target?.closest?.(TIMELINE_RAIL))) {
+        pressedAt = { x: event.clientX, y: event.clientY }
+        activePress = true
+        activeScrollPresses.add(el)
+      }
     }
     const onPressEnd = () => {
       pressedAt = null
@@ -352,30 +416,49 @@ export function useThreadResizePin({
       }
 
       activePress = false
+      activeScrollPresses.delete(el)
 
-      if (!loadSettledRef.current || isHistorical || isEditing(el)) {
+      if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
+        const metrics = resizeMetrics()
+        const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= threadScrollEndTolerance()
+
+        if (atEnd && hold.active) {
+          hold.set(false)
+          void scrollToBottom('instant')
+        } else if (!atEnd && !hold.active) {
+          hold.set(true)
+        }
+      }
+
+      notifyScrollPressEnd(el)
+    }
+    const onDragIntent = (event: PointerEvent) => {
+      if (event.buttons === 0) {
+        if (activePress) {
+          onPressEnd()
+        } else {
+          pressedAt = null
+        }
+
         return
       }
 
-      const metrics = resizeMetrics()
-      const atEnd = metrics.scrollHeight - metrics.clientHeight - el.scrollTop <= threadScrollEndTolerance()
-
-      if (atEnd && hold.active) {
-        hold.set(false)
-        void scrollToBottom('instant')
-      } else if (!atEnd && !hold.active) {
-        hold.set(true)
-      }
-    }
-    const onDragIntent = (event: PointerEvent) => {
-      if (event.buttons === 0 || !pressedAt) {
-        pressedAt = null
-
+      if (!pressedAt) {
         return
       }
 
       if (!activePress && Math.abs(event.clientX - pressedAt.x) + Math.abs(event.clientY - pressedAt.y) > DRAG_SLOP_PX) {
         markReaderInput(el, event.clientY < pressedAt.y ? 'up' : 'down')
+      }
+    }
+    const onMouseLeave = (event: MouseEvent) => {
+      if (activePress && event.buttons === 0) {
+        onPressEnd()
+      }
+    }
+    const onVisibilityChange = () => {
+      if (activePress && document.visibilityState === 'hidden') {
+        onPressEnd()
       }
     }
     const onKeyIntent = (event: KeyboardEvent) => {
@@ -390,6 +473,7 @@ export function useThreadResizePin({
       loadSettledRef.current &&
       !isHistorical &&
       !hold.active &&
+      !activePress &&
       !isEditing(el) &&
       !isSelecting(el) &&
       !isTimelineJumping(el)
@@ -535,6 +619,17 @@ export function useThreadResizePin({
       !restoringReply?.() &&
       shouldReapplyFrozenThreadScrollOffset(state, settled, previousResizeMetrics, next)
 
+    const canPinBottomOnResize = (nextResizeMetrics: ThreadScrollRestoreResizeMetrics, settledLive: boolean) =>
+      !hold.active &&
+      !activePress &&
+      !isTimelineJumping(el) &&
+      liveScrollStateRef.current.kind === 'bottom' &&
+      resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
+        isSelecting,
+        running: isRunningRef.current,
+        settledLive
+      })
+
     const onResize = () => {
       const width = el.clientWidth
       const reflowed = previousWidth !== width
@@ -569,16 +664,7 @@ export function useThreadResizePin({
       // who scrolled up is never pinned: after a prepend lands them at their
       // offset, this callback can run before that write's scroll event, and
       // the new scrollTop against the old height reads as "at the bottom".
-      if (
-        !hold.active &&
-        !isTimelineJumping(el) &&
-        liveScrollStateRef.current.kind === 'bottom' &&
-        resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
-          isSelecting,
-          running: isRunningRef.current,
-          settledLive
-        })
-      ) {
+      if (canPinBottomOnResize(nextResizeMetrics, settledLive)) {
         const pinnedTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
         if (pinnedTop !== top) {
@@ -591,7 +677,7 @@ export function useThreadResizePin({
       // Opening a dock rewraps earlier turns without moving scrollTop. Correct
       // only a stationary reader, before paint. A pending scroll, a drag or a
       // jump owns the view; ordinary stream growth needs no scroll correction.
-      if (reflowed && settledLive && stationaryReader(top, nextResizeMetrics)) {
+      if (reflowed && settledLive && !activePress && stationaryReader(top, nextResizeMetrics)) {
         const anchored = readingAnchorTop(el, liveScrollStateRef.current)
         if (anchored !== undefined && Math.abs(top - anchored) > 1) {
           const maxTop = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight
@@ -627,18 +713,23 @@ export function useThreadResizePin({
     // Document level: the timeline rail sits outside the scroller, and a drag
     // that started inside it keeps going outside.
     document.addEventListener('pointerdown', onPointerIntent, { capture: true, passive: true })
+    document.addEventListener('mousedown', onMouseDownIntent, { capture: true, passive: true })
     document.addEventListener('pointermove', onDragIntent, { capture: true, passive: true })
     document.addEventListener('pointerup', onPressEnd, { capture: true, passive: true })
     document.addEventListener('pointercancel', onPressEnd, { capture: true, passive: true })
     document.addEventListener('lostpointercapture', onPressEnd, { capture: true, passive: true })
     // Chromium can end a native scrollbar drag with a mouseup and no pointerup.
     document.addEventListener('mouseup', onPressEnd, { capture: true, passive: true })
+    document.documentElement.addEventListener('mouseleave', onMouseLeave, { passive: true })
+    document.addEventListener('visibilitychange', onVisibilityChange, { passive: true })
+    window.addEventListener('blur', onPressEnd, { passive: true })
     document.addEventListener('keydown', onKeyIntent, { capture: true })
     const observer = new ResizeObserver(onResize)
     observer.observe(content)
     observer.observe(el)
 
     return () => {
+      activeScrollPresses.delete(el)
       clearPendingGrow()
 
       if (reconcileFrame !== null) {
@@ -650,11 +741,15 @@ export function useThreadResizePin({
       el.removeEventListener('touchstart', onTouchStart)
       el.removeEventListener('touchmove', onTouchIntent)
       document.removeEventListener('pointerdown', onPointerIntent, { capture: true })
+      document.removeEventListener('mousedown', onMouseDownIntent, { capture: true })
       document.removeEventListener('pointermove', onDragIntent, { capture: true })
       document.removeEventListener('pointerup', onPressEnd, { capture: true })
       document.removeEventListener('pointercancel', onPressEnd, { capture: true })
       document.removeEventListener('lostpointercapture', onPressEnd, { capture: true })
       document.removeEventListener('mouseup', onPressEnd, { capture: true })
+      document.documentElement.removeEventListener('mouseleave', onMouseLeave)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('blur', onPressEnd)
       document.removeEventListener('keydown', onKeyIntent, { capture: true })
       foldReader.current = () => null
       observer.disconnect()

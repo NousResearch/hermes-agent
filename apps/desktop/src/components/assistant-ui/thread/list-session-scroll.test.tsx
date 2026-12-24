@@ -1387,6 +1387,7 @@ describe('list session-scroll restore', () => {
       vp.dispatchEvent(new Event('pointerdown'))
       vp.scrollTop = 300
       vp.dispatchEvent(new Event('scroll'))
+      vp.ownerDocument.dispatchEvent(new Event('pointerup'))
       getByText('Show earlier messages').click()
     })
     await settleScroll(10)

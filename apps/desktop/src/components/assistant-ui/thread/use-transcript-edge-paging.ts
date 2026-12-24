@@ -9,7 +9,11 @@ import {
   shouldAutoShowNewer,
   TOP_EDGE_PX
 } from './transcript-window'
-import { markReaderInput } from './use-thread-resize-pin'
+import {
+  isScrollbarThumbDragging,
+  markReaderInput,
+  onScrollbarThumbDragEnd
+} from './use-thread-resize-pin'
 
 /** How far a swipe from the bottom edge must drag before it counts as intent. */
 const SWIPE_INTENT_PX = 24
@@ -327,8 +331,16 @@ export function useTranscriptEdgePaging({
       }
     })
 
+    let pendingEdge: 'earlier' | 'newer' | null = null
+
     const tryShowEarlier = (wheelDeltaY?: number) => {
       if (el.hasAttribute('data-timeline-jumping')) {
+        return
+      }
+
+      if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
+        pendingEdge = 'earlier'
+
         return
       }
 
@@ -348,6 +360,12 @@ export function useTranscriptEdgePaging({
 
     const tryShowNewer = (wheelDeltaY?: number) => {
       if (el.hasAttribute('data-timeline-jumping')) {
+        return
+      }
+
+      if (wheelDeltaY === undefined && isScrollbarThumbDragging(el)) {
+        pendingEdge = 'newer'
+
         return
       }
 
@@ -447,12 +465,24 @@ export function useTranscriptEdgePaging({
       }
     }
 
+    const stopThumbDrag = onScrollbarThumbDragEnd(el, () => {
+      const edge = pendingEdge
+      pendingEdge = null
+
+      if (edge === 'earlier') {
+        tryShowEarlier()
+      } else if (edge === 'newer') {
+        tryShowNewer()
+      }
+    })
+
     el.addEventListener('scroll', onScroll, { passive: true })
     el.addEventListener('wheel', onWheel, { passive: true })
     el.addEventListener('touchstart', onTouchStart, { passive: true })
     el.addEventListener('touchmove', onTouchMove, { passive: true })
 
     return () => {
+      stopThumbDrag()
       window.cancelAnimationFrame(seedFrame)
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)

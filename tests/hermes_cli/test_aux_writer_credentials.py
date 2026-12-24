@@ -258,6 +258,56 @@ def test_dashboard_config_form_round_trip_keeps_typed_key(home):
     assert _resolved_vision()[3] == "typed-key"
 
 
+def _main_model_form(home, credential: dict) -> dict:
+    """The form as GET returns it for a main model whose base_url is a ``${VAR}`` reference."""
+    import asyncio
+    from hermes_cli.web_routers.config_env import get_config
+    (home / ".env").write_text(f"MAIN_BASE_URL=https://a.example/v1\nMAIN_API_KEY={OLD_SECRET}\n")
+    (home / "config.yaml").write_text(yaml.safe_dump({"model": {
+        "provider": "custom", "default": "m", "base_url": "${MAIN_BASE_URL}",
+        "api_mode": "chat_completions", **credential}}))
+    return asyncio.run(get_config())
+
+
+@pytest.mark.parametrize("credential", [{"api_key": "${MAIN_API_KEY}"}, {"key_env": "MAIN_API_KEY"}])
+def test_dashboard_config_form_unrelated_save_keeps_key_of_referenced_url(home, credential):
+    """Only the personality changes; the main model's ``${VAR}`` base_url is still the same endpoint."""
+    from hermes_cli.config import read_raw_config
+    form = _main_model_form(home, credential)
+    before = read_raw_config()["model"]
+    form["display"]["personality"] = "catgirl"
+
+    _put_config(form)
+
+    assert read_raw_config()["model"] == before
+
+
+@pytest.mark.parametrize("credential", [{"api_key": "${MAIN_API_KEY}"}, {"key_env": "MAIN_API_KEY"}])
+def test_dashboard_config_form_partial_save_keeps_referenced_route(home, credential):
+    """A save that omits ``model`` leaves both sides of the comparison as the reference."""
+    from hermes_cli.config import read_raw_config
+    _main_model_form(home, credential)
+    before = read_raw_config()["model"]
+
+    _put_config({"display": {"personality": "catgirl"}})
+
+    assert read_raw_config()["model"] == before
+
+
+def test_dashboard_config_form_provider_change_drops_referenced_url(home):
+    """An aux block's ``${VAR}`` base_url does not follow the slot to a provider that does not own it."""
+    import asyncio
+    from hermes_cli.web_routers.config_env import get_config
+    (home / ".env").write_text(f"VISION_BASE_URL=https://a.example/v1\nVISION_KEY={OLD_SECRET}\n")
+    _seed(home, {"provider": "custom", "model": "m", "base_url": "${VISION_BASE_URL}", "api_key": "${VISION_KEY}"})
+    form = asyncio.run(get_config())
+    form["auxiliary"]["vision"]["provider"] = "anthropic"
+
+    _put_config(form)
+
+    assert _resolved_vision() == ("anthropic", "m", None, None, None)
+
+
 def _delegation_form_change(home, change: dict) -> None:
     import asyncio
     from hermes_cli.web_routers.config_env import get_config

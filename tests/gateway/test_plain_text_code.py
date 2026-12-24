@@ -1,30 +1,25 @@
-"""Plain transports remove code delimiters, never the payload inside them."""
+"""Plain-text chats lose the Markdown markers around code, never characters of the code or of literal stars."""
 import pytest
 
-from gateway.config import PlatformConfig
-from gateway.platforms.bluebubbles import BlueBubblesAdapter
 from gateway.platforms.helpers import strip_markdown
+from plugins.platforms.irc.adapter import IRCAdapter
+from plugins.platforms.line.adapter import strip_markdown_preserving_urls
 
 
+@pytest.mark.parametrize("strip", [strip_markdown, IRCAdapter._strip_markdown, strip_markdown_preserving_urls])
 @pytest.mark.parametrize("wrapped,payload", [
-    ("`a * b * c`", "a * b * c"),
+    ("`__init__.py` and `*args, **kwargs`", "__init__.py and *args, **kwargs"),
     ("``value = `literal` * 2``", "value = `literal` * 2"),
-    ("```python\n# comment\nvalue = a ** b * c\n\n\n[docs](https://example.com)\n```", "# comment\nvalue = a ** b * c\n\n\n[docs](https://example.com)\n"),
-    ("~~~~python\n# comment\na * b * c\n~~~~~", "# comment\na * b * c\n"),
-    ("```python\n# comment\na * b * c", "# comment\na * b * c"),
+    ("```python\n# comment\ndef __init__(self, *args, **kw):\n```", "# comment\ndef __init__(self, *args, **kw):"),
+    ("Do: ```sh\nrm *.a *.b\n```", "Do: rm *.a *.b"),
+    ("~~~~\r\na * b * c\r\n~~~~", "a * b * c"),
+    ("A lone ` here.\n```\n[a](b)\n```\nThen `ok`", "A lone ` here.\n[a](b)\nThen ok"),
+    ('````md\nfence = "```"\nx = "**y**"\n````', 'fence = "```"\nx = "**y**"'),
+    ("`a*b` \x00HERMESCODE0\x00", "a*b \x00HERMESCODE0\x00"),
+    ("2 * 3 * 4 = 24, 5*3*2 and x**2 + y**2", "2 * 3 * 4 = 24, 5*3*2 and x**2 + y**2"),
+    ("- Input: x.*, *.png\n- Size: 1920*1080", "- Input: x.*, *.png\n- Size: 1920*1080"),
+    ("***both***, *a*, GPT**模型**", "both, a, GPT模型"),
 ])
-def test_code_payload_survives_real_plain_adapter(wrapped, payload):
-    adapter = BlueBubblesAdapter(PlatformConfig(enabled=True, extra={"server_url": "http://localhost:1234", "password": "unused"}))
-    text = f"**Run this:**\n{wrapped}\n**Done.**"
-    expected = f"Run this:\n{payload}\nDone."
-    # An unclosed fence consumes the rest of the message as literal code.
-    if wrapped.startswith("```python") and not wrapped.endswith("```"):
-        expected = f"Run this:\n{payload}\n**Done.**"
-    assert adapter.format_message(text) == expected
-    assert strip_markdown(text) == expected
-
-
-def test_prose_link_and_emphasis_rules_still_apply_around_inline_code():
-    text = "**Run** `a * b * c` then [docs](https://example.com) and _finish_."
-    assert strip_markdown(text) == "Run a * b * c then docs and finish."
-    assert strip_markdown(text, keep_link_targets=True) == "Run a * b * c then docs\nhttps://example.com and finish."
+def test_only_real_markdown_is_removed(strip, wrapped, payload):
+    out = strip(f"**Run:**\n{wrapped}\n**Done.**").replace("•", "-")  # LINE's bullet
+    assert out == f"Run:\n{payload}\nDone."

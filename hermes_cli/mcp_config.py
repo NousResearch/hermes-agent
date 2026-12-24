@@ -1244,7 +1244,8 @@ def cmd_mcp_test(args):
     _success(f"Connected ({(time.monotonic() - start) * 1000:.0f}ms)")
     _success(f"Tools discovered: {len(tools)}")
     # Same include/exclude predicate runtime registration uses, so the list matches what the agent gets.
-    from tools.mcp.handlers import _make_tool_filter
+    from tools.mcp.handlers import (  # health: allow PLC0415 -- the call layer is needed only once a probe connected
+        _make_tool_filter, unmatched_filter_names)
 
     keep = _make_tool_filter(name, cfg)
     kept = [tool for tool in tools if keep(tool[0])]
@@ -1259,6 +1260,10 @@ def cmd_mcp_test(args):
         _info("Filtered out by config (the agent won't get these):")
         for tool_name, _ in filtered:
             print(color(f"    {tool_name}", Colors.DIM))
+    for key, entries in unmatched_filter_names(cfg, [tool[0] for tool in tools]).items():
+        print()
+        effect = "it adds nothing" if key == "include" else "it hides nothing"
+        _warning(f"tools.{key} names a tool this server does not offer, so {effect}: {', '.join(entries)}")
     print()
     return 0
 

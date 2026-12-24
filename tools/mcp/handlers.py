@@ -1215,6 +1215,26 @@ def _existing_tool_names() -> list[str]:
     return names
 
 
+def unmatched_filter_names(config: dict, tool_names: list[str]) -> dict[str, list[str]]:
+    """``{"include"|"exclude": [entries]}`` that match no tool the server offers: a typo, or a tool the server
+    renamed. An ``include`` entry then adds nothing, and an ``exclude`` entry leaves its tool available."""
+    if not tool_names:
+        return {}
+    tools_filter = config.get("tools") or {}
+    # With an include list the exclude list is not read, so only the one in force is checked.
+    key = "include" if isinstance(tools_filter.get("include"), (str, list, tuple, set)) else "exclude"
+    entries = _normalize_name_filter(tools_filter.get(key), f"tools.{key}")
+    unmatched = sorted(e for e in entries if not any(matches_name_filter(n, {e}) for n in tool_names))
+    return {key: unmatched} if unmatched else {}
+
+
+def _warn_unmatched_filter_names(server_name: str, config: dict, tool_names: list[str]) -> None:
+    for key, entries in unmatched_filter_names(config, tool_names).items():
+        effect = "adds nothing" if key == "include" else "hides nothing"
+        logger.warning("MCP server '%s': tools.%s names %s, which the server does not offer, so it %s. Run "
+                       "`hermes mcp test %s` to see the names it uses.", server_name, key, entries, effect, server_name)
+
+
 def _make_tool_filter(name: str, config: dict) -> Callable[[str], bool]:
     """Include/exclude predicate for a server's tool names: ``tools.include`` is a whitelist (``[]`` = register
     nothing), ``tools.exclude`` a blacklist; entries are exact names or fnmatch globs; include wins over exclude."""
@@ -1389,7 +1409,9 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
     should_register = _make_tool_filter(name, config)
     key = _server_key_for_task(server)
     _record_tool_trust_metadata(name, config, server._tools, key)
-    _warn_unknown_cost_keys(name, key, [t.name for t in server._tools if getattr(t, "name", None)])
+    offered = [t.name for t in server._tools if getattr(t, "name", None)]
+    _warn_unknown_cost_keys(name, key, offered)
+    _warn_unmatched_filter_names(name, config, offered)
     candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)
     candidates += _utility_candidates(name, _select_utility_schemas(name, server, config), server.tool_timeout)
     if (_models._server_registry_scope(key) or '').startswith('editor-session:'):

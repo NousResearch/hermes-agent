@@ -23,3 +23,11 @@ def test_shows_which_tools_the_config_filter_keeps(hermes_home, monkeypatch, cap
     assert "API-get-self" in kept and "API-get-user" in kept
     assert "API-patch-page" not in kept
     assert "API-patch-page" in filtered
+
+
+def test_a_filter_name_no_tool_has_is_reported(hermes_home, monkeypatch, capsys):
+    """A misspelled exclude leaves the tool it meant to hide available, so it must not pass silently."""
+    out = _test_server(hermes_home, monkeypatch, capsys, {"exclude": ["API-patch-pages", "API-get-*"]})
+    assert "tools.exclude names a tool this server does not offer, so it hides nothing: API-patch-pages\n" in out
+    out = _test_server(hermes_home, monkeypatch, capsys, {"include": ["API-get-*"], "exclude": ["unread"]})
+    assert "does not offer" not in out

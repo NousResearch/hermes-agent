@@ -451,7 +451,7 @@ def _parent_deliberately_ended(session_db: Any, session_id: str, store: Any = No
         return False
 
 
-def _compression_child_source(agent: Any, parent_session_id: str) -> str:
+def _compression_child_source(agent: Any, parent_session_id: str, platform: str | None) -> str:
     """The parent row's persisted source: a compression child is the same conversation, so a ``--source tool``,
     ``oneshot`` or inherited ``kanban`` label must not degrade to the bare ``agent.platform`` (#112550)."""
     from agent.agent_init_session import agent_interface
@@ -467,4 +467,4 @@ def _compression_child_source(agent: Any, parent_session_id: str) -> str:
     if source:
         return source
     from agent.session_source import session_source_for
-    return session_source_for(getattr(agent, "platform", None))
+    return session_source_for(platform)

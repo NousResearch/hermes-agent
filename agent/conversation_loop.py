@@ -22,7 +22,7 @@ from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
-from agent.native_memory_refresh import restore_native_memory_baseline
+from agent.native_memory_refresh import current_memory_note, restore_native_memory_baseline
 from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_builder import RUNTIME_ENVIRONMENT_END, RUNTIME_ENVIRONMENT_HEADING
 from agent.prompt_refresh import rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch
@@ -1631,7 +1631,7 @@ def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     user_input = s.user_message
     if isinstance(user_input, str) and s._spoken_reply_note:
         user_input = f"{user_input}\n\n{s._spoken_reply_note}"
-    elif isinstance(user_input, list) and (note := getattr(agent, "_native_memory_note", "")):
+    elif isinstance(user_input, list) and (note := current_memory_note(agent)):
         user_input = [*user_input, {"type": "text", "text": note}]  # image turns keep memory in the sidecar
     codex_result = agent._run_codex_app_server_turn(
         user_message=user_input, original_user_message=s.original_user_message,

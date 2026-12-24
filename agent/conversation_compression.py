@@ -3126,7 +3126,7 @@ def _publish_rotated_compaction(
     from agent.context_compressor import _DB_PERSISTED_MARKER
     from approval.yolo import with_session_yolo
     child = dict(
-        source=_compression_child_source(agent, old_session_id), model=agent.model,
+        source=_compression_child_source(agent, old_session_id, getattr(agent, "platform", None)), model=agent.model,
         model_config=with_session_yolo(agent._session_init_model_config, old_session_id),
         system_prompt=new_system_prompt, cwd=getattr(agent, "working_directory", None), profile_name=_profile_for_child,
     )

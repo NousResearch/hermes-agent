@@ -78,10 +78,15 @@ def settle_memory_note(agent: Any, memory_in_prompt: bool, rolled_back: bool) ->
         agent._native_memory_note_superseded = True
 
 
+def current_memory_note(agent: Any) -> str:
+    """The refresh staged for this turn, if turn preparation has run."""
+    return getattr(agent, "_native_memory_note", "")
+
+
 def _without_superseded_memory_note(agent: Any, context: Any) -> Any:
     """This turn's context minus a memory refresh that a compaction later in the turn made obsolete. Only a request
     that recomposes the context (no stamped row survived) still reads it."""
-    note = getattr(agent, "_native_memory_note", "")
+    note = current_memory_note(agent)
     if not (getattr(agent, "_native_memory_note_superseded", False) is True and note and isinstance(context, str)):
         return context
     return context.replace(note, "").strip()

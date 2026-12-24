@@ -500,7 +500,6 @@ const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePr
 
 export function MarkdownPreview({ filePath, text }: { filePath?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])
-  const selectAllProps = usePreviewSelectAll()
 
   return (
     <PreviewNoteContext.Provider value={filePath}>
@@ -508,7 +507,6 @@ export function MarkdownPreview({ filePath, text }: { filePath?: string; text: s
         className="preview-markdown mx-auto max-w-3xl px-4 py-3 text-sm text-foreground"
         data-preview-markdown=""
         data-selectable-text="true"
-        {...selectAllProps}
       >
         <Streamdown
           components={MARKDOWN_COMPONENTS}
@@ -523,6 +521,25 @@ export function MarkdownPreview({ filePath, text }: { filePath?: string; text: s
         </Streamdown>
       </div>
     </PreviewNoteContext.Provider>
+  )
+}
+
+/** A scroll container that owns ⌘A / Ctrl+A for the read-only content inside
+ *  it. The container, not the centered content, holds the visible empty space,
+ *  so a click in the margin around rendered Markdown still scopes select-all. */
+export function PreviewSelectAllScroller({
+  children,
+  className,
+  findScope
+}: {
+  children: ReactNode
+  className: string
+  findScope?: string
+}) {
+  return (
+    <div className={className} data-find-scope={findScope} {...usePreviewSelectAll()}>
+      {children}
+    </div>
   )
 }
 
@@ -632,7 +649,7 @@ function startLineDrag(event: ReactDragEvent<HTMLElement>, filePath: string, { e
  *  content has no path to reference lines against). */
 export function SourceView({ filePath, language, text }: { filePath?: string; language: string; text: string }) {
   const { t } = useI18n()
-  const selectAllProps = usePreviewSelectAll(text)
+  const { ref: selectAllRef, ...selectAllProps } = usePreviewSelectAll(text)
   const chunks = useMemo(() => chunkTextLines(text, SOURCE_CHUNK_LINES), [text])
   const lastChunk = chunks.at(-1)
   const totalLines = lastChunk ? lastChunk.start + lastChunk.lines.length : 0
@@ -713,7 +730,16 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
   }, [filePath, selection])
 
   return (
-    <div className="h-full overflow-auto" onScroll={onScroll} ref={scrollerRef} {...selectAllProps}>
+    <div
+      className="h-full overflow-auto"
+      onScroll={onScroll}
+      ref={node => {
+        scrollerRef.current = node
+
+        return selectAllRef(node)
+      }}
+      {...selectAllProps}
+    >
       <div className="grid min-w-max grid-cols-[auto_minmax(0,1fr)] font-mono text-[0.7rem] leading-relaxed">
         {beforeRows > 0 && <div aria-hidden className="col-span-2" style={{ height: beforeRows * SOURCE_LINE_PX }} />}
         {visibleChunks.map(chunk => (
@@ -1521,28 +1547,33 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
             />
           }
         />
-        {/* Find scope for ⌘F while this preview has focus (#174650). Focusable
-            (not tabbable) so a click lands DOM focus here and Escape from
-            the find bar can hand focus back. */}
-        <div className="min-h-0 flex-1 overflow-auto outline-none" data-find-scope="preview" tabIndex={-1}>
-          {mode === 'rendered' ? (
+        {/* Find scope for ⌘F while this preview has focus (#174650). */}
+        {mode === 'rendered' ? (
+          <PreviewSelectAllScroller className="min-h-0 flex-1 overflow-auto outline-none" findScope="preview">
             <MarkdownPreview filePath={filePath} text={state.text} />
-          ) : mode === 'diff' ? (
-            <FileDiffPanel
-              className="mx-0 mb-0 h-full max-h-none"
-              diff={state.diff ?? ''}
-              fullText={state.text}
-              path={filePath}
-              showLineNumbers
-            />
-          ) : (
-            <SourceView
-              filePath={filePath}
-              language={shikiLanguageForFilename(filePath) || state.language || 'text'}
-              text={state.text}
-            />
-          )}
-        </div>
+          </PreviewSelectAllScroller>
+        ) : (
+          // Source owns its select-all (with the full windowed buffer); diff
+          // keeps the native one. Focusable (not tabbable) so Escape from the
+          // find bar can hand focus back.
+          <div className="min-h-0 flex-1 overflow-auto outline-none" data-find-scope="preview" tabIndex={-1}>
+            {mode === 'diff' ? (
+              <FileDiffPanel
+                className="mx-0 mb-0 h-full max-h-none"
+                diff={state.diff ?? ''}
+                fullText={state.text}
+                path={filePath}
+                showLineNumbers
+              />
+            ) : (
+              <SourceView
+                filePath={filePath}
+                language={shikiLanguageForFilename(filePath) || state.language || 'text'}
+                text={state.text}
+              />
+            )}
+          </div>
+        )}
       </div>
     )
   }

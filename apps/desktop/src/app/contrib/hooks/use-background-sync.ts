@@ -1607,6 +1607,9 @@ export function useBackgroundSync({
       return
     }
 
+    // Read activeConnectionId so switching between two already-open gateways
+    // (where gatewayState stays 'open' and profileScope stays unchanged) re-hydrates cron jobs.
+    void activeConnectionId
     void refreshCronJobs()
 
     return $cronChangeTick.listen(tick => {
@@ -1614,7 +1617,7 @@ export function useBackgroundSync({
         void refreshCronJobs()
       }
     })
-  }, [gatewayState, refreshCronJobs])
+  }, [activeConnectionId, gatewayState, refreshCronJobs])
 
   useEffect(() => {
     if (gatewayState !== 'open') {

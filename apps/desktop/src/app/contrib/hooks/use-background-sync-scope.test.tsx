@@ -1248,4 +1248,37 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('re-hydrates cron jobs when switching to another warm connection while gatewayState stays open', () => {
+    const refreshCronJobs = vi.fn(async () => undefined)
+    const requestGateway = vi.fn().mockResolvedValue({ sessions: [] })
+
+    const { rerender, unmount } = renderHook(
+      ({ conn }: { conn: string }) =>
+        useBackgroundSync({
+          activeConnectionId: conn,
+          activeGatewayProfile: 'default',
+          activeIsMessaging: false,
+          activeSessionId: null,
+          activeStoredSessionId: null,
+          freshDraftReady: false,
+          gatewayState: 'open',
+          refreshActiveTranscript: noop,
+          refreshCronJobs,
+          refreshCurrentModel: noop,
+          refreshHermesConfig: noop,
+          refreshMessagingSessions: noop,
+          refreshSessions: noop,
+          requestGateway,
+          updateSessionState: vi.fn()
+        }),
+      { initialProps: { conn: 'local' } }
+    )
+
+    expect(refreshCronJobs).toHaveBeenCalledTimes(1)
+    rerender({ conn: 'homelab' })
+    expect(refreshCronJobs).toHaveBeenCalledTimes(2)
+
+    unmount()
+  })
 })

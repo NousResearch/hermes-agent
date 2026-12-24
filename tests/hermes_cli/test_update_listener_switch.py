@@ -71,6 +71,11 @@ from gateway.status import get_process_start_time
 from gateway.webapp_listener import clear_isolated_owner, mark_isolated_owner
 
 owner_mod.__file__ = str(Path(checkout_str) / "gateway" / "listener" / "owner.py")
+if mode == "skew":
+    import hermes_cli.main
+    from gateway import code_skew
+    code_skew._PROJECT_ROOT = Path(checkout_str)
+    code_skew.record_boot_fingerprint()
 
 
 class _EchoProtocol(asyncio.Protocol):
@@ -126,6 +131,8 @@ async def _main():
             payload.update(listener_identity(runner))
         if runner._restart_requested:
             payload["restart_requested"] = True
+        if mode == "skew":
+            payload["code_skew"] = code_skew.detect_code_skew()
         return payload
 
     def _pause_for_update(_params=None):
@@ -1295,7 +1302,7 @@ def test_real_pull_and_completion_pipeline_switches_accept_only_listener_without
     monkeypatch.setattr(update_cmd, "run_completion", _fake_run_completion)
     monkeypatch.setattr(update_cmd, "_settle_windows_resume", lambda _r: None)
 
-    with _spawn_listener_peer(tmp_path, home, checkout, mode="ready") as (proc, info):
+    with _spawn_listener_peer(tmp_path, home, checkout, mode="skew") as (proc, info):
         entry = {"pid": info["pid"], "home": str(home), "argv": [sys.executable, "-m", "gateway"]}
         monkeypatch.setattr(pause, "_discover_systemd", list)
         monkeypatch.setattr(pause, "_discover_launchd", list)
@@ -1325,6 +1332,7 @@ def test_real_pull_and_completion_pipeline_switches_accept_only_listener_without
         assert current is not None
         assert current["pid"] == info["pid"] and current["instance_id"] == info["instance_id"]
         assert current["listener_pid"] != info["listener_pid"]
+        assert current["code_skew"] is None, "a skew here refuses model selection until a manual restart"
         assert pause.is_isolated_kept_live(info["pid"]) is True
         _ = capsys.readouterr()
 

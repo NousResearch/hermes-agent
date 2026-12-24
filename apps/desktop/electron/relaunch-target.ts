@@ -173,7 +173,7 @@ done`
 /** Internal relaunch env carrying the rollback backup basename for the replacement AppImage to unlink once ready. */
 export const APPIMAGE_ROLLBACK_BACKUP_ENV = 'HERMES_APPIMAGE_ROLLBACK_BACKUP'
 
-const ROLLBACK_BACKUP_RE = /^\..+\.hermes-rollback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const ROLLBACK_BACKUP_RE = /^\.(.+)\.hermes-rollback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ROLLBACK_REQUESTED_SUFFIX = '.rollback-requested'
 const DEFAULT_ROLLBACK_MAX_POLLS = 1200
 const DEFAULT_ROLLBACK_POLL_INTERVAL_SECONDS = 0.05
@@ -246,6 +246,28 @@ function resolvePendingAppImageRollback(
   }
 
   return posix.join(posix.dirname(runningImage), name)
+}
+
+/**
+ * The rollback an update still owes while its new image restarts itself before the launch guards
+ * finish (--no-sandbox, the GPU ladders). The first supervisor sees that restart as a clean exit and
+ * stops watching, so the restarted process needs its own. The backup's name holds the original file's.
+ */
+export function pendingAppImageRollback(
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env
+): RelaunchRollback | undefined {
+  const backup = resolvePendingAppImageRollback(execPath, env, env[APPIMAGE_ROLLBACK_BACKUP_ENV])
+  const running = ownAppImage(execPath, env)
+
+  if (!backup || !running || !lstatOrUndefined(backup)?.isFile()) {
+    return undefined
+  }
+
+  const original = posix.basename(backup).replace(ROLLBACK_BACKUP_RE, '$1')
+  const current = posix.join(posix.dirname(backup), original)
+
+  return posix.resolve(running) === current ? { backup, current } : { backup, current, removeOnRestore: running }
 }
 
 function validateRollback(rollback: RelaunchRollback): void {

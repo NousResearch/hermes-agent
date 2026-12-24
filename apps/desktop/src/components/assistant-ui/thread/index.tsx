@@ -14,6 +14,7 @@ import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { UserEditComposer } from '@/components/assistant-ui/thread/user-edit-composer'
 import { UserMessage } from '@/components/assistant-ui/thread/user-message'
+import { ChatColumnGutter } from '@/components/chat/chat-column-gutter'
 import { Intro, type IntroProps } from '@/components/chat/intro'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
@@ -261,6 +262,7 @@ export const Thread = memo(function Thread({
             />
             {loading === 'session' && <TranscriptPlaceholder clampToComposer={clampToComposer} />}
             <ThreadTimeline />
+            <ChatColumnGutter />
           </>
         )}
         <ConfirmDialog

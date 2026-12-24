@@ -513,4 +513,42 @@ describe('ThemeProvider boot-failure palette', () => {
     setItem.mockRestore()
     setProperty.mockRestore()
   })
+
+  it('invalidates availableThemes when an inactive backend skin changes palette colors with the same metadata', async () => {
+    const { $registryVersion } = await import('@/contrib/registry')
+    const snapshots: ReturnType<typeof useTheme>['availableThemes'][] = []
+    let latest: ReturnType<typeof useTheme>
+
+    render(
+      <ThemeProvider>
+        <ThemeProbe
+          onReady={value => {
+            latest = value
+            snapshots.push(value.availableThemes)
+          }}
+        />
+      </ThemeProvider>
+    )
+
+    act(() => {
+      latest!.setTheme('nous')
+      ingestBackendSkin({ name: 'inactive-skin', colors: { background: '#001100' } }, { apply: false })
+    })
+    expect(latest!.themeName).toBe('nous')
+    const before = latest!.availableThemes
+
+    // Unrelated registry bump keeps the exact same availableThemes reference.
+    act(() => {
+      $registryVersion.set($registryVersion.get() + 1)
+    })
+    expect(latest!.availableThemes).toBe(before)
+
+    // Same-name/same-metadata palette update must invalidate availableThemes so pickers/previews repaint.
+    act(() => {
+      ingestBackendSkin({ name: 'inactive-skin', colors: { background: '#003300' } }, { apply: false })
+    })
+    expect(latest!.availableThemes).not.toBe(before)
+    expect(latest!.themeName).toBe('nous')
+    expect(snapshots.length).toBeGreaterThanOrEqual(2)
+  })
 })

@@ -604,21 +604,18 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const portalShell = usePortalShell()
 
   const derivedAvailableThemes = useMemo(
-    () =>
-      listAllThemes()
-        .filter(({ name }) => skinInShell(name, portalShell))
-        .map(({ name, label, description }) => ({
-          name,
-          label,
-          description
-        })),
+    () => listAllThemes().filter(({ name }) => skinInShell(name, portalShell)),
     // userThemes + backendThemes + registryVersion ARE listAllThemes' reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [portalShell, userThemes, backendThemes, registryVersion]
   )
+  // Pickers resolve palettes by name, so palette edits must invalidate the metadata list.
   const availableThemesKey = useMemo(() => JSON.stringify(derivedAvailableThemes), [derivedAvailableThemes])
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- `availableThemesKey` captures the full list snapshot
-  const availableThemes = useMemo(() => derivedAvailableThemes, [availableThemesKey])
+  const availableThemes = useMemo(
+    () => derivedAvailableThemes.map(({ name, label, description }) => ({ name, label, description })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `availableThemesKey` captures the full list snapshot
+    [availableThemesKey]
+  )
 
   const [themeName, setThemeNameState] = useState<null | string>(() =>
     typeof window === 'undefined' ? null : skinPref.stored(BOOT_PROFILE_KEY)

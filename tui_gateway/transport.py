@@ -161,6 +161,7 @@ class _FanoutPeer:
     writing: bool = False
     attached: bool = True
     generation: int = 0
+    task: Any = None
 
 
 class FanoutTransport:
@@ -241,47 +242,120 @@ class FanoutTransport:
         with self._lock:
             return peer.generation == generation
 
+    def _pop_batch_locked(self, peer: _FanoutPeer) -> tuple[int, FanoutBatch] | None:
+        # A detached peer's mailbox is empty except for the one overflow
+        # notice ``write`` leaves behind; deliver it, then let go.
+        if not peer.pending:
+            peer.writing = False
+            peer.task = None
+            if not peer.attached:
+                self._remove(peer)
+            return None
+        generation = peer.generation
+        # Everything queued so far goes out as ONE batch: a producer with no per-frame I/O
+        # (an in-process turn streaming tokens) otherwise outruns one cross-thread round trip
+        # per frame and overflows a healthy socket's mailbox. In flight stays bounded: the
+        # next batch is taken only after this one is on the wire.
+        batch = FanoutBatch(list(peer.pending))
+        peer.pending.clear()
+        peer.pending_bytes = 0
+        return generation, batch
+
+    def _start_drain_locked(self, peer: _FanoutPeer) -> None:
+        # Duck-typed on purpose: importing ``tui_gateway.ws`` here would pull
+        # ``tui_gateway.server`` in, racing any concurrent importer with a
+        # partially initialized module.
+        write_current = getattr(peer.transport, "write_many_if_current_async", None)
+        write_many = write_current or getattr(peer.transport, "write_many_async", None)
+        loop = getattr(peer.transport, "_loop", None)
+        if write_many is not None and loop is not None:
+            if loop.is_closed():
+                peer.writing = False
+                self._remove(peer)
+                return
+            try:
+                loop.call_soon_threadsafe(self._spawn_async_drain, peer, loop, write_current, write_many)
+            except RuntimeError:
+                peer.writing = False
+                self._remove(peer)
+            return
+        # Sync transports (StdioTransport, test fakes) keep a daemon thread so a wedged
+        # pipe can never starve other sync peers or hang interpreter shutdown at atexit.
+        threading.Thread(target=self._drain, args=(peer,), name="tui-fanout", daemon=True).start()
+
+    def _spawn_async_drain(self, peer: _FanoutPeer, loop: Any, write_current: Any, write_many: Any) -> None:
+        with self._lock:
+            if not peer.writing or (not peer.pending and not peer.attached):
+                peer.writing = False
+                peer.task = None
+                if not peer.attached:
+                    self._remove(peer)
+                return
+        try:
+            task = loop.create_task(self._drain_async(peer, write_current, write_many))
+        except RuntimeError:
+            with self._lock:
+                peer.writing = False
+                peer.task = None
+                self._remove(peer)
+            return
+        with self._lock:
+            if peer.writing:
+                peer.task = task
+
+    async def _drain_async(self, peer: _FanoutPeer, write_current: Any, write_many: Any) -> None:
+        finished = False
+        try:
+            while True:
+                with self._lock:
+                    popped = self._pop_batch_locked(peer)
+                    if popped is None:
+                        finished = True
+                        return
+                    generation, batch = popped
+                try:
+                    # write() acknowledges buffered tokens/timeouts, not socket progress.
+                    # Await the real send so WS cannot move an unbounded backlog
+                    # underneath this bounded mailbox.
+                    if write_current is not None:
+                        ok = bool(await write_current(
+                            batch, lambda generation=generation: self._is_current(peer, generation),
+                        ))
+                    elif self._is_current(peer, generation):
+                        ok = bool(await write_many(list(batch)))
+                    else:
+                        continue
+                except Exception:
+                    logger.debug("fanout write failed; pruning peer", exc_info=True)
+                    ok = False
+                if not ok:
+                    with self._lock:
+                        if peer.generation != generation:
+                            continue
+                        peer.writing = False
+                        peer.task = None
+                        self._remove(peer)
+                        finished = True
+                    return
+        finally:
+            if not finished:
+                # CancelledError / BaseException must not strand peer.writing=True
+                # and block future re-attachments from draining.
+                with self._lock:
+                    peer.writing = False
+                    peer.task = None
+                    self._remove(peer)
+
     def _drain(self, peer: _FanoutPeer) -> None:
         while True:
             with self._lock:
-                # A detached peer's mailbox is empty except for the one overflow
-                # notice ``write`` leaves behind; deliver it, then let go.
-                if not peer.pending:
-                    peer.writing = False
-                    if not peer.attached:
-                        self._remove(peer)
+                popped = self._pop_batch_locked(peer)
+                if popped is None:
                     return
-                generation = peer.generation
-                # Everything queued so far goes out as ONE batch: a producer with no per-frame I/O
-                # (an in-process turn streaming tokens) otherwise outruns one cross-thread round trip
-                # per frame and overflows a healthy socket's mailbox. In flight stays bounded: the
-                # next batch is taken only after this one is on the wire.
-                batch = FanoutBatch(list(peer.pending))
-                peer.pending.clear()
-                peer.pending_bytes = 0
+                generation, batch = popped
             try:
-                # Duck-typed on purpose: importing ``tui_gateway.ws`` here would pull
-                # ``tui_gateway.server`` in on this drain thread, racing any concurrent
-                # importer with a partially initialized module.
-                write_current = getattr(peer.transport, "write_many_if_current_async", None)
-                write_many = write_current or getattr(peer.transport, "write_many_async", None)
-                loop = getattr(peer.transport, "_loop", None)
-                if write_many is not None and loop is not None:
-                    # write() acknowledges buffered tokens/timeouts, not socket
-                    # progress. Await the real send so WS cannot move an
-                    # unbounded backlog underneath this bounded mailbox.
-                    from agent.async_utils import safe_schedule_threadsafe
-                    if write_current is not None:
-                        send = write_current(batch, lambda generation=generation: self._is_current(peer, generation))
-                    elif self._is_current(peer, generation):
-                        send = write_many(list(batch))
-                    else:
-                        continue
-                    future = safe_schedule_threadsafe(send, loop)
-                    ok = future is not None and future.result()
-                else:
-                    ok = all(not self._is_current(peer, generation) or peer.transport.write(frame)
-                             for frame in batch)
+                ok = all(not self._is_current(peer, generation) or peer.transport.write(frame)
+                         for frame in batch)
             except Exception:
                 logger.debug("fanout write failed; pruning peer", exc_info=True)
                 ok = False
@@ -333,15 +407,13 @@ class FanoutTransport:
                             self._peers.append(peer)
                         if not peer.writing:
                             peer.writing = True
-                            threading.Thread(target=self._drain, args=(peer,),
-                                             name="tui-fanout", daemon=True).start()
+                            self._start_drain_locked(peer)
                     continue
                 peer.pending.append(encoded)
                 peer.pending_bytes += size
                 if not peer.writing:
                     peer.writing = True
-                    threading.Thread(target=self._drain, args=(peer,),
-                                     name="tui-fanout", daemon=True).start()
+                    self._start_drain_locked(peer)
             remaining = any(peer.attached for peer in self._peers)
         for transport in overflowed:
             self._signal_overflow_detach(transport)

@@ -1,8 +1,8 @@
 name: holographic
 title: Holographic
 repo: https://github.com/itpartypattaya/hermes-plugin-holographic
-sha: e2c4cc2e81c9e9b26d0008ccd5b25d41f1cfb0ad
-version: "0.59.8"
+sha: c010c2cc502510fbb90e01b79c6b26173d9db3db
+version: "0.59.9"
 description: "Local fact-store memory provider: one SQLite file with FTS5 keyword search in many languages (word
   forms, compounds, Chinese, Japanese, Korean and Thai without spaces; the list and the bundled dictionaries with
   their licences are in the README), trust scores, entities with aliases and HRR (holographic reduced representation)
@@ -53,7 +53,7 @@ maintainer: itpartypattaya
 tier: community
 category: memory
 requires_hermes: ">=0.21.5"
-docs_url: https://github.com/itpartypattaya/hermes-plugin-holographic/blob/e2c4cc2e81c9e9b26d0008ccd5b25d41f1cfb0ad/README.md
+docs_url: https://github.com/itpartypattaya/hermes-plugin-holographic/blob/c010c2cc502510fbb90e01b79c6b26173d9db3db/README.md
 known_issues:
 - "Word forms are matched by stems, not a dictionary: an irregular form can miss (ponies / pony). A synonym is found only if the fact's keywords name it, unless the optional online search by meaning is on; facts stored without keywords (older ones, auto_extract) need `enrich`."
 - "Arabic, Indic and Ethiopic scripts, Indonesian, German, Turkish, Polish, Dutch and Hausa are matched by scanning the facts' text, and so is a store that holds a Hausa hooked letter: the first such search after start analyses every fact (about 1-1.5 s at 5,000 facts, 4-6 s at 20,000); stores without such facts never scan. The bundled dictionaries load on the first word of their language (Chinese about 0.2 s and 30 MB)."

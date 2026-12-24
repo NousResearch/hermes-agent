@@ -163,6 +163,38 @@ def test_later_compaction_does_not_archive_the_unread_excerpt_again(tmp_path, mo
     assert original in pruned_archive_refs(compacted)
 
 
+@pytest.mark.parametrize("notice", ["runtime", "iterations", "both"])
+def test_budget_notices_keep_the_original_archive_through_the_next_window(tmp_path, monkeypatch, notice):
+    import time
+    from types import SimpleNamespace
+
+    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.turn_iteration_prep import _maybe_inject_iteration_budget_warning
+    from tests.agent.test_compaction_archive_once import _compressor, _transcript
+    from tools.results import pruned_archive_refs
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "Agent Home"))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    engine = _compressor()
+    messages = _transcript(n=1)[:4]
+    rows, _, written, _ = engine._offload_window_results(messages, 2, 4)
+    original, = written
+    assert Path(original).read_bytes() == messages[-1]["content"].encode()
+
+    # Without a store the shortened result can still receive either one-shot notice.
+    agent = SimpleNamespace(run_budget_seconds=60, _run_budget_started_at=time.time() - 55,
+                            budget_warning_ratio=0.8, iteration_budget=SimpleNamespace(used=9, max_total=10))
+    if notice != "iterations":
+        assert _maybe_inject_run_budget_wrapup(agent, rows)
+    if notice != "runtime":
+        assert _maybe_inject_iteration_budget_warning(agent, rows)
+    assert rows[-1]["content"].count("[SYSTEM NOTICE") == (2 if notice == "both" else 1)
+
+    again, _, copies, _ = engine._offload_window_results(rows, 2, 4)
+    assert not copies
+    assert pruned_archive_refs(again) == {f"cache/pruned/{Path(original).name}"}
+
+
 @pytest.mark.parametrize("body", [
     "log line\n" * 400 + " — full result: ~/cache/pruned/quoted.txt",
     "example — full result: ~/Agent Home/cache/pruned/quoted.txt\nRECORDS=381",

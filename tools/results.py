@@ -621,6 +621,15 @@ def has_archive_pointer(content: str) -> bool:
     return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _trailing_archive_path(content) is not None
 
 
+def with_tool_result_notice(message: dict[str, Any], notice: str) -> str:
+    """Keep an archive pointer last so the next compaction still recognizes the original."""
+    content = message.get("content", "")
+    if has_archive_pointer(content) or (is_unread_excerpt(message) and _trailing_archive_path(content)):
+        stub, sep, pointer = content.rpartition(ARCHIVE_POINTER_SEP)
+        return f"{stub}\n\n{notice}{sep}{pointer}"
+    return f"{content}\n\n{notice}"
+
+
 def _with_pointer(content: Any, display_path: str) -> Any:
     """Stub *content* with the archive pointer, kept before an attached Skill Safety Rule."""
     pointer = f"{ARCHIVE_POINTER_SEP}{display_path}"

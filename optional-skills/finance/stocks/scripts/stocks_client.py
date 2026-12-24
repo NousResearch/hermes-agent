@@ -257,6 +257,14 @@ def av_overview(symbol: str) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
+_CHART_SYMBOL_ERROR = "Yahoo Finance chart returned a different or missing symbol"
+
+
+def _chart_symbol_matches(symbol: str, row: dict) -> bool:
+    returned = safe_get(row, "meta", "symbol")
+    return isinstance(returned, str) and bool(returned) and returned.upper() == symbol.upper()
+
+
 def extract_quote_from_chart(symbol: str, chart_data: dict) -> dict:
     """Extract current quote info from v8 chart response."""
     result = {
@@ -279,6 +287,9 @@ def extract_quote_from_chart(symbol: str, chart_data: dict) -> dict:
         return result
 
     r = chart[0]
+    if not _chart_symbol_matches(symbol, r):
+        result["error"] = _CHART_SYMBOL_ERROR
+        return result
     meta = r.get("meta", {})
 
     result["currency"] = meta.get("currency")
@@ -360,6 +371,9 @@ def cmd_quote(symbols: list[str]) -> None:
         if chart_data:
             q = extract_quote_from_chart(sym, chart_data)
             entry.update(q)
+            if "error" in q:
+                results.append(entry)
+                continue
 
         # Fetch quoteSummary for enriched data
         qs_data = yf_quote_summary(sym)
@@ -457,6 +471,9 @@ def cmd_history(symbol: str, range_: str = "1mo") -> None:
         return
 
     r = chart[0]
+    if not _chart_symbol_matches(sym, r):
+        print_json({"error": _CHART_SYMBOL_ERROR, "symbol": sym, "data_source": "Yahoo Finance"})
+        return
     timestamps = r.get("timestamp") or []
     indicators = r.get("indicators", {})
     quote_list = indicators.get("quote") or [{}]
@@ -544,6 +561,10 @@ def cmd_compare(symbols: list[str]) -> None:
         chart_data = yf_chart(sym, interval="1d", range_="1d")
         if chart_data:
             q = extract_quote_from_chart(sym, chart_data)
+            if "error" in q:
+                entry["error"] = q["error"]
+                comparisons.append(entry)
+                continue
             entry["name"] = q.get("short_name")
             entry["price"] = q.get("price")
             entry["change_pct"] = q.get("change_pct")
@@ -617,6 +638,9 @@ def cmd_crypto(symbol: str, vs: str = "USD") -> None:
         return
 
     r = chart[0]
+    if not _chart_symbol_matches(ticker, r):
+        print_json({"error": _CHART_SYMBOL_ERROR, "symbol": ticker, "data_source": "Yahoo Finance"})
+        return
     meta = r.get("meta", {})
 
     price = meta.get("regularMarketPrice") or meta.get("chartPreviousClose")

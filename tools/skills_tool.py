@@ -59,6 +59,7 @@ def clear_skills_cache() -> None:
     with _PARSE_MEMO_LOCK:  # a parse already in flight must not republish after this purge
         _PARSE_MEMO_GEN += 1
         _PARSE_MEMO.clear()
+        _NAME_STAT_CACHE.clear()
 
 
 def _walk_dir_tree_signature(
@@ -337,16 +338,61 @@ def _memo_parse(kind: str, path: Path, text: str, compute):
     return value
 
 
+# Declared-name stat cache: {path_str: (stamp, identity, frontmatter_block, name)}. skill_view's
+# lookup otherwise opens and reads every SKILL.md under every root on every call just to check its
+# `name:`. An entry answers only while the file's (dev, ino, mtime_ns, ctime_ns, size) and the reader
+# and parser identity still match and the file is settled: its last change is at least _SETTLE_NS old
+# (a same-size rewrite inside one coarse timestamp tick keeps the stamp, so a recently changed file
+# is always read). The block answers ``may_declare_name`` (a pure function of the header); ``name``
+# is the parse of the whole text, _UNPARSED until a lookup needed it. Cleared by clear_skills_cache().
+_NAME_STAT_CACHE: dict = {}
+_NAME_STAT_CACHE_MAX = 4096
+_NAME_BLOCK_MAX_CHARS = 64 * 1024
+_SETTLE_NS = 2_000_000_000
+_UNPARSED = object()
+
+
+def _settled_stamp(path: str) -> Optional[tuple]:
+    """``(dev, ino, mtime_ns, ctime_ns, size)`` of *path* when unchanged for _SETTLE_NS, else None."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < _SETTLE_NS:
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
 def _declared_skill_name(skill_md: Path, wanted: str | None = None):
-    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest.
+    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest, and no
+    read at all for a settled, unchanged file whose answer is cached (see ``_NAME_STAT_CACHE``).
     With ``wanted``, a header that cannot declare that name is None without a YAML parse."""
+    key = str(skill_md)
+    identity = (*_parsers_in_effect(), skills_tool_plugin._read_skill_text)
+    stamp = _settled_stamp(key)  # before the read: a write racing it moves the stamp
+    hit = _NAME_STAT_CACHE.get(key) if stamp is not None else None
+    if hit is not None and hit[0] == stamp and hit[1] == identity:  # functions compare by identity
+        if wanted is not None and not skill_utils.may_declare_name(hit[2], wanted):
+            return None
+        if hit[3] is not _UNPARSED:
+            return hit[3]
+    gen = _PARSE_MEMO_GEN
     try:
         text = skills_tool_plugin._read_skill_text(skill_md)
     except (OSError, UnicodeError):
         return None
     if wanted is not None and not skill_utils.may_declare_name(text, wanted):
-        return None
-    return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
+        name, result = _UNPARSED, None
+    else:
+        name = result = _memo_parse(
+            "name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
+    if stamp is not None and len(block := skill_utils.frontmatter_block(text)) <= _NAME_BLOCK_MAX_CHARS:
+        with _PARSE_MEMO_LOCK:  # a lookup in flight across clear_skills_cache() must not republish
+            if gen == _PARSE_MEMO_GEN:
+                if len(_NAME_STAT_CACHE) >= _NAME_STAT_CACHE_MAX:
+                    _NAME_STAT_CACHE.clear()
+                _NAME_STAT_CACHE[key] = (stamp, identity, block, name)
+    return result
 
 
 def _catalog_row_fields(text: str) -> tuple:
@@ -647,7 +693,30 @@ def _is_package_owned_markdown(path: Path, search_root: Path) -> bool:
     )
 
 
-def _iter_legacy_flat_md(search_root: Path, filename: str):
+def _legacy_walk_is_plain(filename: str) -> bool:
+    """True when ``_iter_legacy_flat_md`` may walk *filename* itself rather than defer to ``rglob``."""
+    return not (sys.version_info < (3, 13) or not filename or filename.startswith(".")
+                or any(ch in filename for ch in "*?[/\\:\0"))
+
+
+def _listed_entry(listings: Optional[dict], directory: str, name: str):
+    """*directory*'s recorded ``DirEntry`` for exactly *name*, or None (not recorded or not listed)."""
+    listing = listings.get(directory) if listings else None
+    return listing.get(name) if listing else None
+
+
+def _dir_listing(listings: Optional[dict], directory: str) -> Optional[dict]:
+    """*directory*'s ``{name: DirEntry}`` in scandir order (recorded, else scanned now), None on error."""
+    if listings is not None and directory in listings:
+        return listings[directory]
+    try:
+        with os.scandir(directory) as it:
+            return {entry.name: entry for entry in it}
+    except OSError:
+        return None
+
+
+def _iter_legacy_flat_md(search_root: Path, filename: str, listings: Optional[dict] = None):
     """``search_root.rglob(filename)`` that never enters a directory skill below the root.
 
     Every match at or under a directory holding ``SKILL.md`` is package-owned
@@ -659,9 +728,12 @@ def _iter_legacy_flat_md(search_root: Path, filename: str):
     separators, drive colons, NUL, a leading dot), this delegates to ``rglob`` itself, so matches,
     order, duplicates, case rules and errors stay exactly ``rglob``'s on every supported Python
     version. Read fresh on every call.
+
+    *listings* (from ``iter_skill_index_files(..., listings=...)`` over the same root, this call)
+    stands in for re-scanning a directory, and an exactly named entry in it answers the
+    ``lexists`` / ``SKILL.md`` ``isfile`` probes; any other answer still probes the filesystem.
     """
-    if (sys.version_info < (3, 13) or not filename or filename.startswith(".")
-            or any(ch in filename for ch in "*?[/\\:\0")):
+    if not _legacy_walk_is_plain(filename):
         yield from search_root.rglob(filename)
         return
     root = str(search_root)
@@ -669,22 +741,31 @@ def _iter_legacy_flat_md(search_root: Path, filename: str):
         yield Path(root, filename)
     stack = [root]
     while stack:
-        try:
-            with os.scandir(stack.pop()) as it:
-                entries = list(it)
-        except OSError:
+        if (entries := _dir_listing(listings, stack.pop())) is None:
             continue
-        for entry in entries:
+        for entry in entries.values():
             try:
                 if not entry.is_dir(follow_symlinks=False):
                     continue
             except OSError:
                 continue
-            if os.path.isfile(os.path.join(entry.path, "SKILL.md")):
+            if _is_listed_file(listings, entry.path, "SKILL.md"):
                 continue  # a directory skill: everything inside it is package-owned
-            if os.path.lexists(found := os.path.join(entry.path, filename)):
+            found = os.path.join(entry.path, filename)
+            if _listed_entry(listings, entry.path, filename) is not None or os.path.lexists(found):
                 yield Path(found)
             stack.append(entry.path)
+
+
+def _is_listed_file(listings: Optional[dict], directory: str, name: str) -> bool:
+    """``os.path.isfile(directory/name)``, answered from an exactly named recorded entry when present."""
+    entry = _listed_entry(listings, directory, name)
+    if entry is None:
+        return os.path.isfile(os.path.join(directory, name))
+    try:
+        return entry.is_file()
+    except OSError:
+        return False
 
 
 def _collect_skill_candidates(name, local_category_name, all_dirs):
@@ -715,15 +796,19 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
     for search_dir in all_dirs:
         for direct in filter(None, (name, local_category_name)):  # "p:x" with no plugin p → "p/x"
             _record_direct(search_dir / direct, search_dir)
+        # One pass over the tree: the index walk records each directory it scans and the legacy
+        # walk below reuses those scans (only when it walks the tree itself, not via rglob).
+        legacy_name = f"{name}.md"
+        listings: Optional[dict] = {} if _legacy_walk_is_plain(legacy_name) else None
         # Recursive by directory name plus frontmatter `name:` — skills_list()
         # exposes the frontmatter name, so skill_view(name) must accept it too.
-        for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md"):
+        for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md", listings=listings):
             if (found_skill_md.parent.name == name
                     or _declared_skill_name(found_skill_md, name) == name):
                 _record(found_skill_md.parent, found_skill_md)
         # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
         # directory skill loads through file_path and must not shadow a real skill.
-        for found_md in _iter_legacy_flat_md(search_dir, f"{name}.md"):
+        for found_md in _iter_legacy_flat_md(search_dir, legacy_name, listings):
             if (found_md.name != "SKILL.md" and not _is_skill_support_path(found_md)
                     and not _is_package_owned_markdown(found_md, search_dir)):
                 _record(None, found_md)

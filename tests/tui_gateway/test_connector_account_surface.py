@@ -4,6 +4,7 @@ cloud backend the app attached to)."""
 
 import pytest
 
+from tests.hermes_cli.anon_portal import install_portal
 from tools.connectors import live
 from tools.managed_gateway_identity import user_agent
 from tui_gateway import server
@@ -63,3 +64,17 @@ def test_a_closed_gate_asks_a_signed_out_user_to_sign_in(remote_backend, monkeyp
         assert response["error"]["data"]["reason"] == reason
     else:
         assert response["result"] == {"available": False, "connectors": []}
+
+
+@pytest.mark.parametrize("guest", [True, False])
+def test_sign_in_is_asked_only_where_a_guest_is_not_allowed(monkeypatch, tmp_path, guest):
+    """A signed-out user who may still get a guest identity keeps the public catalog."""
+    install_portal(monkeypatch, tmp_path)
+    monkeypatch.setattr("hermes_cli.anon_auth.guest_allowed", lambda *_a, **_k: guest)
+
+    response = _dispatch("connectors.list", {"owner": {"type": "account"}})
+
+    if guest:
+        assert response["result"]["available"] is True
+    else:
+        assert response["error"]["data"]["reason"] == "NEEDS_NOUS_AUTH"

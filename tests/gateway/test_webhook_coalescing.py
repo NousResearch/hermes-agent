@@ -202,8 +202,9 @@ def test_acknowledged_events_run_once_on_the_next_start(monkeypatch, stopping, d
 
 
 @pytest.mark.asyncio
-async def test_a_refused_event_never_runs_after_the_newer_one(monkeypatch):
-    """d1 arrives while d0 is being admitted, and that admission is then refused."""
+@pytest.mark.parametrize("disk_full", [False, True])
+async def test_a_refused_event_never_runs_after_the_newer_one(monkeypatch, disk_full):
+    """d1 arrives while d0 is being admitted, and that admission is then refused; the disk may be full just then."""
     adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=0.01)})
     admitted = _capture_admissions(adapter, monkeypatch)
     admit, started, finish = webhook_ingress.admit_producer, asyncio.Event(), asyncio.Event()
@@ -219,6 +220,14 @@ async def test_a_refused_event_never_runs_after_the_newer_one(monkeypatch):
     await adapter._handle_webhook(_mock_request(_payload(7, "opened"), delivery_id="d0"))
     await started.wait()
     await adapter._handle_webhook(_mock_request(_payload(7, "synchronize"), delivery_id="d1"))
+    save_group = webhook_coalesce.save_group
+
+    def save_merged(home, group):
+        if disk_full and group.superseded:
+            raise OSError("No space left on device")
+        save_group(home, group)
+
+    monkeypatch.setattr(webhook_coalesce, "save_group", save_merged)
     closing = asyncio.create_task(adapter.disconnect())
     for _ in range(20):
         await asyncio.sleep(0)

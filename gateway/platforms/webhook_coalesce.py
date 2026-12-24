@@ -146,6 +146,7 @@ class WebhookCoalescer:
         self.pending: dict[str, CoalescedGroup] = {}  # by key, as the two below
         self._timers: dict[str, asyncio.Task] = {}
         self._admissions: dict[str, asyncio.Task] = {}
+        self._replaced: dict[str, set[str]] = {}  # group ids whose files a merge has yet to remove
 
     def group_key(self, route_name: str, key_template: str, payload: dict, event_type: str) -> Optional[str]:
         """``"{route}|{rendered key}"`` for a bare dotted field or a brace template; ``None`` when a field did
@@ -191,9 +192,16 @@ class WebhookCoalescer:
     async def _merge(self, older: CoalescedGroup, newer: CoalescedGroup) -> None:
         merged = newer.following(older)
         self.hold(merged, merged.due_in(time.time()))
-        home = self._home_of(merged.profile)
-        await asyncio.to_thread(save_group, home, merged)
-        await asyncio.to_thread(discard_group, home, older.group_id)
+        self._replaced.setdefault(merged.key, set()).add(older.group_id)
+        await asyncio.to_thread(save_group, self._home_of(merged.profile), merged)
+        await self._discard_replaced(merged)
+
+    async def _discard_replaced(self, group: CoalescedGroup) -> None:
+        """Remove the files of the groups *group* replaced, once it is saved or finished: left behind, one
+        would run on the next start. A removal that fails is tried again when *group* finishes."""
+        for group_id in tuple(self._replaced.get(group.key, ())):
+            await asyncio.to_thread(discard_group, self._home_of(group.profile), group_id)
+            self._replaced[group.key].discard(group_id)
 
     async def _timer(self, key: str, delay: float) -> None:
         try:
@@ -219,6 +227,7 @@ class WebhookCoalescer:
             try:
                 if owed is None:
                     await asyncio.to_thread(discard_group, self._home_of(group.profile), group.group_id)
+                    await self._discard_replaced(group)
                 elif (newer := self.pending.get(group.key)) is not None:
                     await self._merge(owed, newer)
                 else:

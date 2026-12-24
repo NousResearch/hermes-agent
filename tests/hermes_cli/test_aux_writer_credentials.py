@@ -262,16 +262,18 @@ def _main_model_form(home, credential: dict) -> dict:
     """The form as GET returns it for a main model whose base_url is a ``${VAR}`` reference."""
     import asyncio
     from hermes_cli.web_routers.config_env import get_config
-    (home / ".env").write_text(f"MAIN_BASE_URL=https://a.example/v1\nMAIN_API_KEY={OLD_SECRET}\n")
+    (home / ".env").write_text(f"MAIN_BASE_URL=https://a.example/v1\nMAIN_API_KEY={OLD_SECRET}\nMAIN_PROVIDER=openrouter\n")
     (home / "config.yaml").write_text(yaml.safe_dump({"model": {
         "provider": "custom", "default": "m", "base_url": "${MAIN_BASE_URL}",
         "api_mode": "chat_completions", **credential}}))
     return asyncio.run(get_config())
 
 
-@pytest.mark.parametrize("credential", [{"api_key": "${MAIN_API_KEY}"}, {"key_env": "MAIN_API_KEY"}])
-def test_dashboard_config_form_unrelated_save_keeps_key_of_referenced_url(home, credential):
-    """Only the personality changes; the main model's ``${VAR}`` base_url is still the same endpoint."""
+@pytest.mark.parametrize("credential", [
+    {"api_key": "${MAIN_API_KEY}"}, {"key_env": "MAIN_API_KEY"},
+    {"provider": "${MAIN_PROVIDER}", "base_url": "", "api_key": "${MAIN_API_KEY}"}])
+def test_dashboard_config_form_unrelated_save_keeps_key_of_referenced_route(home, credential):
+    """Only the personality changes; the main model's ``${VAR}`` route is still the same endpoint."""
     from hermes_cli.config import read_raw_config
     form = _main_model_form(home, credential)
     before = read_raw_config()["model"]

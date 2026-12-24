@@ -1447,7 +1447,10 @@ class AuthorityConnection:
             try:
                 policy = await asyncio.to_thread(lambda: persistence.bindings.receipt(ref.session_id).policy)
             except AuthorityRefusal as exc:
-                if exc.reason == 'storage_unavailable':
+                # A purged session's receipt is absent (``receipt_missing``) or unreadable
+                # (``storage_unavailable``); the oneshot policy cannot be read either way, so
+                # there is nothing to confirm and nothing to stop — stay silent, not "stop failed".
+                if exc.reason in ('storage_unavailable', 'receipt_missing'):
                     return
                 raise
             if policy.get('source') != 'oneshot':

@@ -187,7 +187,7 @@ def test_record_peer_with_ancestors_hands_a_moved_conversation_to_a_messaging_la
     assert store_a.bindings.receipt(sid).current_target == "seg-2"
     assert store_a.sessions.get(sid).session_key == binding.route
     store_a.routing.record_session_peer("seg-2", **peer, messaging_lane=True)
-    assert_refusal(lambda: store_a.bindings.receipt(sid), "storage_unavailable")
+    assert_refusal(lambda: store_a.bindings.receipt(sid), "receipt_missing")
     owner_row = store_a.sessions.get(sid)
     assert (owner_row.session_key, owner_row.source, owner_row.chat_id) == ("agent:main:telegram:dm:1", "telegram", "1")
     assert store_a.sessions.get(SessionId("seg-2")).title == "Named chat"

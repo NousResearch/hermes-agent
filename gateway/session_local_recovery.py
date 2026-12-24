@@ -73,7 +73,9 @@ def _refused_check(exc):
 
 
 class _ReceiptRefused(AuthorityRefusal):
-    """A refused receipt ``restore_local_session`` already logged with its failing check."""
+    """A refused receipt ``restore_local_session`` already logged with its failing check. An absent
+    receipt (a purged session) carries ``receipt_missing`` — terminal for that resume: a client must
+    not retry it the way it may retry ``storage_unavailable``, which the wire asks it to retry on."""
 
 
 class LocalPolicyPending(AuthorityRefusal):

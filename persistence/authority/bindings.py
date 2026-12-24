@@ -290,7 +290,7 @@ class SessionBindingRepository(Protocol):
         ...
 
     def receipt(self, session_id: SessionId) -> SessionBinding:
-        """The stored creation receipt; no receipt, an undecodable one or one that is not an object is ``storage_unavailable``. The identity is not checked against the addressed id."""
+        """The stored creation receipt; an absent receipt is ``receipt_missing``, an undecodable one or one that is not an object is ``storage_unavailable``. The identity is not checked against the addressed id."""
         ...
 
     def local_session_ids(self) -> list[SessionId]:

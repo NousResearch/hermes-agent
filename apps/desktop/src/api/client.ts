@@ -487,7 +487,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const profile =
       typeof named === 'string' && named ? named : replayOwner?.sessionId === sid ? replayOwner.profile : previous
 
-    this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
+    if (typeof params.profile === 'string' && params.profile) {
+      this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
+    }
 
     if (typeof snapshot.info?.profile_id === 'string') {
       this.profileAliases.set(canonicalSessionKey(sid, snapshot.info.profile_id), profile)
@@ -1069,10 +1071,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const sessionId = routed.session_id
     const resumedOwner =
       this.resumedAs.get(resumedOwnerKey(stop.sessionId, stop.params.profile)) ??
-      (stop.params.profile === undefined && stop.profile !== 'default'
-        ? this.resumedAs.get(resumedOwnerKey(stop.sessionId, stop.profile))
-        : undefined)
-
+      this.resumedAs.get(resumedOwnerKey(stop.sessionId, routed.profile))
     if (
       canonicalProfile(routed.profile) !== stop.profile ||
       (sessionId !== stop.sessionId && sessionId !== resumedOwner)
@@ -1195,15 +1194,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   private isAttached(sessionId: string, profile: unknown): boolean {
-    return (
-      this.attached.has(canonicalSessionKey(sessionId, profile)) ||
-      this.resumedAs.has(resumedOwnerKey(sessionId, profile))
-    )
+    const key = resumedOwnerKey(sessionId, profile)
+
+    return this.attached.has(key) || this.resumedAs.has(key)
   }
 
   // The gateway stops counting this socket as watching an archived chat: using it again has to resume it first.
   private forgetAttachment(sessionId: string, profile: unknown): void {
-    this.attached.delete(canonicalSessionKey(sessionId, profile))
+    this.attached.delete(resumedOwnerKey(sessionId, profile))
+
+    if (canonicalProfile(profile) === 'default') {
+      this.attached.delete(resumedOwnerKey(sessionId, undefined))
+    }
 
     for (const [segment, owner] of this.resumedAs) {
       if (owner === sessionId) { this.resumedAs.delete(segment) }
@@ -1320,7 +1322,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const sid = settled.session_id
 
     if (sid) {
-      this.attached.add(canonicalSessionKey(sid, profile))
+      this.attached.add(resumedOwnerKey(sid, profile))
+
+      if (profile === undefined) {
+        this.attached.add(resumedOwnerKey(sid, 'default'))
+      }
       this.rememberSessionProfile(sid, profile)
       this.runningAtAttach.set(
         canonicalSessionKey(sid, profile),

@@ -409,3 +409,97 @@ test.each(parentMutations)(
     }
   }
 )
+
+test('omitted launch-profile and explicit default stay isolated when one profile keeps owner === requested', async () => {
+  const runScenario = async (
+    alphaOwner: string,
+    defaultOwner: string,
+    order: Array<{ profile?: string; expectedOwner: string; expectedProfile: string; expectedRevision: number }>
+  ) => {
+    const server = await listen()
+    const frames: FixtureFrame[] = []
+    server.on('connection', (socket: FixtureSocket) => {
+      socket.on('message', bytes => {
+        const frame: FixtureFrame = JSON.parse(bytes.toString())
+
+        if (frame.method !== 'client.capabilities') {
+          frames.push(frame)
+        }
+
+        if (frame.method === 'session.resume') {
+          const isDefault = frame.params.profile === 'default'
+          const owner = isDefault ? defaultOwner : alphaOwner
+          reply(socket, frame, {
+            session_id: owner,
+            stored_session_id: frame.params.session_id,
+            revision: isDefault ? 5 : 2,
+            execution_generation: isDefault ? 9 : 7,
+            authority_epoch: 1,
+            replay_epoch: isDefault ? 'r-default' : 'r-alpha',
+            last_sequence: 0,
+            subscription_id: isDefault ? 'sub-default' : 'sub-alpha',
+            running: false,
+            message_count: 0,
+            messages: [],
+            pending: [],
+            prompts: [],
+            info: { profile_name: isDefault ? 'default' : 'alpha', desktop_protocol: 'hermes-gateway-v1' }
+          })
+        } else if (frame.method === 'session.mutate') {
+          const owner = String(frame.params.session_id ?? '')
+          const isDefault = frame.params.profile === 'default'
+          reply(socket, frame, {
+            session_id: owner,
+            revision: isDefault ? 6 : 3,
+            operation: 'branch',
+            branched_session_id: isDefault ? 'default-child' : 'alpha-child',
+            copied_messages: 2
+          })
+        } else {
+          reply(socket, frame)
+        }
+      })
+      socket.send(readyFrame())
+    })
+
+    const client = new HermesGateway()
+    const relevant = () => frames.filter(frame => frame.method === 'session.mutate' || frame.method === 'session.resume')
+
+    try {
+      await client.connect(publicUrl(server))
+
+      for (const step of order) {
+        frames.length = 0
+        await expect(
+          client.request('session.branch_stored', {
+            cols: 96,
+            source: 'desktop',
+            parent_session_id: 'segment-2',
+            ...(step.profile ? { profile: step.profile } : {})
+          })
+        ).resolves.toMatchObject({
+          session_id: step.expectedProfile === 'default' ? 'default-child' : 'alpha-child'
+        })
+        expect(relevant().map(frame => [frame.method, frame.params.session_id, frame.params.profile])).toEqual([
+          ['session.resume', 'segment-2', step.profile],
+          ['session.mutate', step.expectedOwner, step.expectedProfile]
+        ])
+        expect(relevant()[1].params).toMatchObject({ expected_revision: step.expectedRevision })
+      }
+    } finally {
+      await shut(client, server)
+    }
+  }
+
+  // Explicit 'default' keeps owner === requested ('segment-2'): subsequent omitted-profile call must still resume alpha.
+  await runScenario('alpha-owner', 'segment-2', [
+    { profile: 'default', expectedOwner: 'segment-2', expectedProfile: 'default', expectedRevision: 5 },
+    { profile: undefined, expectedOwner: 'alpha-owner', expectedProfile: 'alpha', expectedRevision: 2 }
+  ])
+
+  // Omitted-profile keeps owner === requested ('segment-2') on alpha: subsequent explicit 'default' call must not alias to alpha.
+  await runScenario('segment-2', 'default-owner', [
+    { profile: undefined, expectedOwner: 'segment-2', expectedProfile: 'alpha', expectedRevision: 2 },
+    { profile: 'default', expectedOwner: 'default-owner', expectedProfile: 'default', expectedRevision: 5 }
+  ])
+})

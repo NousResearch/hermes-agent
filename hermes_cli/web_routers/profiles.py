@@ -359,7 +359,8 @@ def _profiles_sessions_fingerprint(arguments: dict[str, Any]) -> tuple[Any, ...]
     profile = arguments.get("profile")
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
-    return _targets_fingerprint(targets, include_storage_state=True)
+    owner = owner_rule() if arguments.get("exclude_pinned") else None
+    return (_targets_fingerprint(targets, include_storage_state=True), owner)
 
 
 def _sidebar_sessions_fingerprint(arguments: dict[str, Any]) -> tuple[Any, ...]:
@@ -379,24 +380,30 @@ def _sidebar_projects_tree_fingerprint(arguments: dict[str, Any]) -> tuple[Any, 
 
 
 def _sidebar_profile_cache_get(key):
+    now = time.monotonic()
     with _SIDEBAR_PROFILE_CACHE_LOCK:
-        value = _SIDEBAR_PROFILE_CACHE.get(key)
-        if value is None:
+        item = _SIDEBAR_PROFILE_CACHE.get(key)
+        if item is None:
+            return None
+        expires_at, value = item
+        if expires_at is not None and now >= expires_at:
+            _SIDEBAR_PROFILE_CACHE.pop(key, None)
             return None
         _SIDEBAR_PROFILE_CACHE.move_to_end(key)
         return copy.deepcopy(value)
 
 
-def _sidebar_profile_cache_put(key, value):
+def _sidebar_profile_cache_put(key, value, *, ttl: Optional[float] = None):
     db_path, fingerprint = key[:2]
     snapshot = copy.deepcopy(value)
+    expires_at = time.monotonic() + ttl if ttl is not None else None
     with _SIDEBAR_PROFILE_CACHE_LOCK:
         # A changed DB/WAL obsoletes every older parameter variant for that profile; drop
         # them eagerly rather than waiting for LRU pressure.
         for existing in [k for k in _SIDEBAR_PROFILE_CACHE
                          if k[0] == db_path and k[1] != fingerprint]:
             _SIDEBAR_PROFILE_CACHE.pop(existing, None)
-        _SIDEBAR_PROFILE_CACHE[key] = snapshot
+        _SIDEBAR_PROFILE_CACHE[key] = (expires_at, snapshot)
         _SIDEBAR_PROFILE_CACHE.move_to_end(key)
         while len(_SIDEBAR_PROFILE_CACHE) > _SIDEBAR_PROFILE_CACHE_MAX_ENTRIES:
             _SIDEBAR_PROFILE_CACHE.popitem(last=False)
@@ -439,6 +446,14 @@ def _profiles_failed(errors: list[dict[str, str]]) -> dict[str, dict[str, Any]]:
     }
 
 
+@dataclass
+class _SingleflightCacheEntry:
+    expires_at: float
+    payload: Any
+    fingerprint: Any
+    encoded: Optional[tuple[bytes, str]] = None
+
+
 def _sidebar_singleflight_cache(
     func: Optional[Callable[..., Any]] = None,
     *,
@@ -450,17 +465,16 @@ def _sidebar_singleflight_cache(
     scans in AnyIO worker threads, starving the uvicorn loop for the GIL. The TTL bounds UI
     staleness; ``fingerprint`` invalidates immediately when any target database, config, or
     served profile set changes; the single-flight lock guarantees one expensive scan at a time.
-    Cached values are copied on store and hit so serialization or a caller cannot mutate shared
-    state.
+    Cached values are copied on dict store/hit so serialization or a caller cannot mutate shared
+    state; HTTP callers reuse the pre-encoded ``(bytes, sha256)`` tuple.
     """
     if func is None:
         return functools.partial(_sidebar_singleflight_cache, fingerprint=fingerprint)
 
     signature = inspect.signature(func)
-    cache = OrderedDict()
+    cache: OrderedDict[Any, _SingleflightCacheEntry] = OrderedDict()
     cache_lock = threading.Lock()
     refresh_locks: dict[Any, tuple[threading.Lock, list[int]]] = {}
-    miss = object()
 
     @contextlib.contextmanager
     def _refresh(key):
@@ -481,64 +495,76 @@ def _sidebar_singleflight_cache(
                 if slot[1][0] == 0 and refresh_locks.get(key) is slot:
                     refresh_locks.pop(key, None)
 
-    def _lookup_entry(key, current_fp, *, evict_mismatch: bool = False):
+    def _lookup_entry(key, current_fp, *, evict_mismatch: bool = False) -> Optional[_SingleflightCacheEntry]:
         now = time.monotonic()
         with cache_lock:
             item = cache.get(key)
             if item is None:
-                return miss
-            if now >= item[0]:
+                return None
+            if now >= item.expires_at:
                 cache.pop(key, None)
-                return miss
-            if item[2] != current_fp:
+                return None
+            if item.fingerprint != current_fp:
                 if evict_mismatch:
                     cache.pop(key, None)
-                return miss
+                return None
             cache.move_to_end(key)
             return item
 
-    def _store_entry(key, ttl, snapshot, current_fp, encoded_ref):
+    def _store_entry(key, entry: _SingleflightCacheEntry) -> None:
         with cache_lock:
-            cache[key] = [time.monotonic() + ttl, snapshot, current_fp, encoded_ref]
+            cache[key] = entry
             cache.move_to_end(key)
             while len(cache) > _SIDEBAR_CACHE_MAX_ENTRIES:
                 cache.popitem(last=False)
 
-    def _bind(args, kwargs):
-        bound = signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        return bound, tuple(bound.arguments.items())
+    def _encoded(entry: _SingleflightCacheEntry, encode_fn) -> tuple[bytes, str]:
+        if entry.encoded is None:
+            entry.encoded = encode_fn(entry.payload)
+        return entry.encoded
 
-    @functools.wraps(func)
-    def wrapped(*args, **kwargs):
+    def _resolve(args, kwargs, *, encode_fn=None) -> tuple[Any, Optional[tuple[bytes, str]], bool]:
+        """Return ``(payload, encoded, from_cache)`` via one shared lookup/lock/build/store path."""
         ttl = _SIDEBAR_CACHE_TTL_SECONDS
         if ttl <= 0:
-            return func(*args, **kwargs)
+            return func(*args, **kwargs), None, False
 
-        bound, key = _bind(args, kwargs)
+        bound = signature.bind(*args, **kwargs)
+        bound.apply_defaults()
+        key = tuple(bound.arguments.items())
         current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
         entry = _lookup_entry(key, current_fp)
-        if entry is not miss:
-            return copy.deepcopy(entry[1])
+        if entry is not None:
+            return entry.payload, (_encoded(entry, encode_fn) if encode_fn else None), True
 
         with _refresh(key):
             current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
             entry = _lookup_entry(key, current_fp, evict_mismatch=True)
-            if entry is not miss:
-                return copy.deepcopy(entry[1])
+            if entry is not None:
+                return entry.payload, (_encoded(entry, encode_fn) if encode_fn else None), True
             result = func(*args, **kwargs)
             # A 200 carrying errors[] is a FAILED profile scan, not a successful empty page.
             # Caching it would hold the empty recents in front of a store that has already
             # recovered, for the whole TTL.
             if isinstance(result, dict) and result.get("errors"):
-                return result
+                return result, None, False
+            if encode_fn is not None:
+                encoded_ref = encode_fn(result)
+                # ``result`` is never returned directly from ``response()``; ``wrapped()`` copies on hit.
+                _store_entry(key, _SingleflightCacheEntry(time.monotonic() + ttl, result, current_fp, encoded_ref))
+                return result, encoded_ref, False
             try:
                 snapshot = copy.deepcopy(result)
-            except Exception:
+            except Exception:  # health: allow BLE001 -- moved from wrapped(): log and return uncached on deepcopy error
                 _log.exception("sidebar response could not be cached")
-                return result
-            _store_entry(key, ttl, snapshot, current_fp, None)
-            return result
+                return result, None, False
+            _store_entry(key, _SingleflightCacheEntry(time.monotonic() + ttl, snapshot, current_fp))
+            return result, None, False
+
+    @functools.wraps(func)
+    def wrapped(*args, **kwargs):
+        payload, _encoded_ref, from_cache = _resolve(args, kwargs)
+        return copy.deepcopy(payload) if from_cache else payload
 
     def response(request: Request, *args, **kwargs):
         """Serve a cached conditional HTTP response, answering 304 without copying or re-encoding."""
@@ -548,36 +574,10 @@ def _sidebar_singleflight_cache(
             _encode_conditional_list,
         )
 
-        ttl = _SIDEBAR_CACHE_TTL_SECONDS
-        if ttl <= 0:
-            return _conditional_list_response(request, func(*args, **kwargs))
-
-        bound, key = _bind(args, kwargs)
-        current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
-        entry = _lookup_entry(key, current_fp)
-        if entry is not miss:
-            encoded_ref = entry[3]
-            if encoded_ref is None:
-                encoded_ref = _encode_conditional_list(entry[1])
-                entry[3] = encoded_ref
-            return _conditional_response_from_encoded(request, encoded_ref[0], encoded_ref[1])
-
-        with _refresh(key):
-            current_fp = fingerprint(bound.arguments) if fingerprint is not None else None
-            entry = _lookup_entry(key, current_fp, evict_mismatch=True)
-            if entry is not miss:
-                encoded_ref = entry[3]
-                if encoded_ref is None:
-                    encoded_ref = _encode_conditional_list(entry[1])
-                    entry[3] = encoded_ref
-                return _conditional_response_from_encoded(request, encoded_ref[0], encoded_ref[1])
-            result = func(*args, **kwargs)
-            if isinstance(result, dict) and result.get("errors"):
-                return _conditional_list_response(request, result)
-            encoded_ref = _encode_conditional_list(result)
-            # ``result`` is never returned directly from ``response()``, and ``wrapped()`` copies on hit.
-            _store_entry(key, ttl, result, current_fp, encoded_ref)
-            return _conditional_response_from_encoded(request, encoded_ref[0], encoded_ref[1])
+        payload, encoded_ref, _from_cache = _resolve(args, kwargs, encode_fn=_encode_conditional_list)
+        if encoded_ref is None:
+            return _conditional_list_response(request, payload)
+        return _conditional_response_from_encoded(request, encoded_ref[0], encoded_ref[1])
 
     wrapped.response = response  # type: ignore[attr-defined]  # ty: ignore[unresolved-attribute]
     return wrapped
@@ -697,9 +697,12 @@ def _profiles_sessions_payload(
 
     # Source scoping (see /api/sessions): recents pass exclude_sources=cron, the cron-jobs
     # section source=cron — two independent lists so cron sessions can't starve recents.
+    source_filter = source or None
+    sources_filter = _csv_list(sources) or None
+    exclude_sources_filter = _csv_list(exclude_sources) or None
     filters = dict(
-        source=source or None, sources=_csv_list(sources) or None,
-        exclude_sources=_csv_list(exclude_sources) or None, min_message_count=max(0, min_messages),
+        source=source_filter, sources=sources_filter,
+        exclude_sources=exclude_sources_filter, min_message_count=max(0, min_messages),
         include_archived=archived == "include", archived_only=archived == "only")
     # Over-fetch per profile so the merged+sorted window is correct for the requested page.
     # ``limit`` is already bounded to 500 by FastAPI; the offset is caller-controlled
@@ -715,17 +718,24 @@ def _profiles_sessions_payload(
     totals: dict[str, int] = {}
     errors: list[dict[str, str]] = []
     now = time.time()
-    use_profile_cache = _SIDEBAR_CACHE_TTL_SECONDS > 0 and not row_filter.search
+    ttl = _SIDEBAR_CACHE_TTL_SECONDS
+    use_profile_cache = ttl > 0 and not row_filter.search
     managed_fp = _managed_config_fingerprint() if use_profile_cache else None
     for name, home in targets:
         cache_key = None
+        subagent_scope = None
         if use_profile_cache:
             db_path, profile_fp = _profile_entry_fingerprint(name, home)
             if db_path is not None and db_path.exists():
+                subagent_scope = subagent_listing_scope(
+                    home, source=source_filter, sources=sources_filter,
+                    exclude_sources=exclude_sources_filter)
+                include_sub, excl_sub = subagent_scope
                 cache_key = (
                     f"sess:{db_path}", (managed_fp, profile_fp), limit, offset, min_messages,
                     archived, order, source or "", sources or "", exclude_sources or "",
-                    bool(full), active_before, max_messages, bool(exclude_pinned),
+                    bool(full), active_before, max_messages, bool(exclude_pinned), row_filter.owner,
+                    include_sub, tuple(excl_sub) if excl_sub else (),
                 )
                 cached_profile = _sidebar_profile_cache_get(cache_key)
                 if cached_profile is not None:
@@ -734,10 +744,12 @@ def _profiles_sessions_payload(
                     merged.extend(_tag_rows(raw_rows, name, now))
                     continue
 
-        def _read(store, name=name, home=home, cache_key=cache_key):
-            include_subagents, exclude = subagent_listing_scope(
-                home, source=filters["source"], sources=filters["sources"],
-                exclude_sources=filters["exclude_sources"])
+        def _read(store, name=name, home=home, cache_key=cache_key, subagent_scope=subagent_scope):
+            include_subagents, exclude = (
+                subagent_scope if subagent_scope is not None
+                else subagent_listing_scope(
+                    home, source=source_filter, sources=sources_filter,
+                    exclude_sources=exclude_sources_filter))
             scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
@@ -751,7 +763,7 @@ def _profiles_sessions_payload(
             else:
                 count = _session_count(store, **scoped)
             if cache_key is not None:
-                _sidebar_profile_cache_put(cache_key, (rows, count))
+                _sidebar_profile_cache_put(cache_key, (rows, count), ttl=ttl)
             totals[name] = count
             merged.extend(_tag_rows(rows, name, now))
         _read_profile_db(name, home, errors, _read)
@@ -1045,7 +1057,8 @@ def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000, pr
     merged: dict[str, dict[str, Any]] = {}
     scoped_session_ids: list[str] = []
     errors: list[dict[str, str]] = []
-    use_profile_cache = _SIDEBAR_CACHE_TTL_SECONDS > 0
+    ttl = _SIDEBAR_CACHE_TTL_SECONDS
+    use_profile_cache = ttl > 0
     managed_fp = _managed_config_fingerprint() if use_profile_cache else None
     projects_db_path = None
     if use_profile_cache:
@@ -1071,7 +1084,7 @@ def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000, pr
                     None, preview_limit=preview_limit, hydrate=False, session_limit=session_limit,
                     include_discovered=False, persistence=store)
                 if cache_key is not None:
-                    _sidebar_profile_cache_put(cache_key, (tree["projects"], tree["scoped_session_ids"]))
+                    _sidebar_profile_cache_put(cache_key, (tree["projects"], tree["scoped_session_ids"]), ttl=ttl)
                 _merge_profile_tree(merged, tree["projects"], name, preview_limit)
                 scoped_session_ids.extend(tree["scoped_session_ids"])
         _read_profile_db(name, home, errors, _read)

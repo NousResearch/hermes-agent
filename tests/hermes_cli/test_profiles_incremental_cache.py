@@ -97,6 +97,22 @@ def _record_reads(monkeypatch) -> list[str]:
     return reads
 
 
+def test_http_retries_failed_scan(env, monkeypatch):
+    from hermes_cli.web_routers import profiles
+
+    _seed(env["default"], "retry-chat")
+    url = "/api/profiles/sessions?profile=default"
+    env["client"].get(url + "&limit=1")
+
+    def fail(name, home, errors, fn):
+        errors.append({"profile": name, "error": "temporary"})
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(profiles, "_read_profile_db", fail)
+        assert env["client"].get(url).json()["errors"]
+    assert _session_ids(env["client"].get(url).json()) == {"retry-chat"}
+
+
 def test_projects_tree_rebuilds_only_changed_profile(env, monkeypatch):
     repo_d = env["tmp"] / "rd"
     repo_w = env["tmp"] / "rw"
@@ -431,3 +447,97 @@ def test_freshness_two_profiles_written_simultaneously(env, monkeypatch):
     tree = env["client"].get("/api/profiles/projects/tree").json()
     assert _tree_session_counts(tree) == {"SimD": 2, "SimW": 2, "SimG": 1}
     assert set(reads) == {"default", "worker"}, f"tree re-read unexpected profiles: {reads}"
+
+
+def test_projects_tree_expires_deleted_workspace_after_ttl(env, monkeypatch):
+    from hermes_cli.web_routers import profiles as profiles_routes
+
+    now = [1000.0]
+    monkeypatch.setattr(profiles_routes.time, "monotonic", lambda: now[0])
+
+    repo = env["tmp"] / "garden"
+    (repo / ".git").mkdir(parents=True)
+    _seed(env["default"], "g-chat", cwd=repo)
+
+    # Prime once so projects.db exists on disk before measuring the cached slice fingerprint.
+    env["client"].get("/api/profiles/projects/tree?profile=default")
+    now[0] += 10.0
+    r1 = env["client"].get("/api/profiles/projects/tree?profile=default")
+    assert r1.status_code == 200
+    assert "garden" in {p["label"] for p in r1.json()["projects"]}
+    etag1 = r1.headers["etag"]
+
+    # Delete the workspace directory without modifying state.db or config.yaml.
+    shutil.rmtree(repo)
+    now[0] += 10.0
+
+    r2 = env["client"].get("/api/profiles/projects/tree?profile=default", headers={"If-None-Match": etag1})
+    assert r2.status_code == 200
+    labels = {p["label"] for p in r2.json()["projects"]}
+    assert "garden" not in labels
+    assert r2.headers["etag"] != etag1
+
+
+def test_profiles_sessions_picks_up_show_subagents_env_change_after_ttl(env, monkeypatch):
+    from hermes_cli.web_routers import profiles as profiles_routes
+
+    now = [2000.0]
+    monkeypatch.setattr(profiles_routes.time, "monotonic", lambda: now[0])
+    (env["default"] / "config.yaml").write_text("sessions:\n  show_subagents: ${TEST_SHOW_SUBAGENTS_FLAG}\n",
+                                                encoding="utf-8")
+    _seed(env["default"], "parent-1")
+    _seed(env["default"], "sub-1", source="subagent", parent_session_id="parent-1",
+          model_config={"_delegate_from": "parent-1"})
+
+    monkeypatch.setenv("TEST_SHOW_SUBAGENTS_FLAG", "false")
+    r1 = env["client"].get("/api/profiles/sessions?profile=default&limit=50")
+    assert r1.status_code == 200
+    assert _session_ids(r1.json()) == {"parent-1"}
+    etag1 = r1.headers["etag"]
+
+    monkeypatch.setenv("TEST_SHOW_SUBAGENTS_FLAG", "true")
+    now[0] += 10.0
+    r2 = env["client"].get("/api/profiles/sessions?profile=default&limit=50", headers={"If-None-Match": etag1})
+    assert r2.status_code == 200
+    assert _session_ids(r2.json()) == {"parent-1", "sub-1"}
+
+
+def test_profiles_sessions_exclude_pinned_tracks_owner_rule_change(env, monkeypatch):
+    from hermes_cli.web_routers import profiles as profiles_routes
+    from persistence.authority.vocabulary import OwnerRule
+    from persistence_assembly import open_persistence, profile_scope
+
+    now = [3000.0]
+    monkeypatch.setattr(profiles_routes.time, "monotonic", lambda: now[0])
+    _seed(env["default"], "root-pin")
+    _seed(env["default"], "tip-1")
+    with open_persistence(profile_scope(home=env["default"])) as store:
+        store.sessions.set_pinned("root-pin", True)
+
+    base_rule = OwnerRule(host_subject="host", login_providers=frozenset({"local"}), messaging_labels=frozenset())
+    updated_rule = OwnerRule(host_subject="host", login_providers=frozenset({"local", "plugin-sso"}),
+                             messaging_labels=frozenset())
+    rule_box = [base_rule]
+    monkeypatch.setattr(profiles_routes, "owner_rule", lambda: rule_box[0])
+
+    class _FakePinnedReach:
+        def __init__(self, _store, owner):
+            self._owner = owner
+
+        def reaches(self, row):
+            return (self._owner is not None and row.get("id") == "tip-1"
+                    and "plugin-sso" in self._owner.login_providers)
+
+    monkeypatch.setattr(profiles_routes, "_PinnedReach", _FakePinnedReach)
+    monkeypatch.setattr(profiles_routes._ListRowFilter, "matches",
+                        lambda self, row, pinned: not (pinned and pinned.reaches(row)))
+
+    r1 = env["client"].get("/api/profiles/sessions?profile=default&limit=50&exclude_pinned=true")
+    assert r1.status_code == 200
+    assert "tip-1" in _session_ids(r1.json())
+
+    # Change owner_rule() without touching DB files; even within or past TTL, cache must not stay stale.
+    rule_box[0] = updated_rule
+    r2 = env["client"].get("/api/profiles/sessions?profile=default&limit=50&exclude_pinned=true")
+    assert r2.status_code == 200
+    assert "tip-1" not in _session_ids(r2.json())

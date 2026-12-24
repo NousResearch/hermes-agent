@@ -112,6 +112,27 @@ class GatewayTopicThreadsMixin:
             and bool(tid) and tid not in self._TELEGRAM_GENERAL_TOPIC_IDS
         )
 
+    def _is_telegram_group_topic_lane(self, source: SessionSource) -> bool:
+        """True for a non-General Telegram group topic whose receiving bot opted in to title renames
+        (``extra.group_topic_auto_rename``). Off by default: members name and share group topics."""
+        from gateway.session_detached import detached_route_of
+        if (
+            source.platform != Platform.TELEGRAM or source.chat_type not in {"group", "forum"}
+            or str(source.thread_id or "") in self._TELEGRAM_GENERAL_TOPIC_IDS  # ty: ignore[missing-attribute]
+            or detached_route_of(source) is not None
+        ):
+            return False
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
+        extra = getattr(getattr(adapter, "config", None), "extra", None) or {}
+        if not is_truthy_value(extra.get("group_topic_auto_rename")):
+            return False
+        # Topics declared in ``extra.group_topics`` keep the operator's name, like ``extra.dm_topics``.
+        return f"{source.chat_id}:{source.thread_id}" not in {row["id"] for row in adapter.configured_channels()}
+
+    def _is_telegram_title_rename_lane(self, source: SessionSource) -> bool:
+        """Topics that mirror their session title: topic-mode DM lanes and opted-in group topics."""
+        return self._is_telegram_topic_lane(source) or self._is_telegram_group_topic_lane(source)
+
     def _telegram_topic_cooldown_key(self, source: SessionSource) -> Optional[str]:
         """Cooldown key (profile, chat_id): profiles sharing a Telegram private chat_id under
         multiplex must not suppress each other's lobby reminders / capability hints.
@@ -661,7 +682,7 @@ class GatewayTopicThreadsMixin:
 
     def _schedule_telegram_topic_title_rename(self, source: SessionSource, session_id: str, title: str) -> None:
         """Schedule a topic rename from the auto-title background thread."""
-        if not title or not self._is_telegram_topic_lane(source) or self._telegram_topic_auto_rename_disabled(source):
+        if not title or not self._is_telegram_title_rename_lane(source) or self._telegram_topic_auto_rename_disabled(source):
             return
         self._schedule_rename_from_title_thread(
             source,
@@ -677,8 +698,8 @@ class GatewayTopicThreadsMixin:
         return is_truthy_value((getattr(platform_cfg, "extra", None) or {}).get("disable_topic_auto_rename"))
 
     async def _rename_telegram_topic_for_session_title(self, source: SessionSource, session_id: str, title: str) -> None:
-        """Best-effort rename of a Telegram DM topic when Hermes auto-titles a session."""
-        if not await asyncio.to_thread(self._is_telegram_topic_lane, source) or not source.chat_id or not source.thread_id:
+        """Best-effort rename of a Telegram topic when Hermes titles its session."""
+        if not await asyncio.to_thread(self._is_telegram_title_rename_lane, source) or not source.chat_id or not source.thread_id:
             return
         # Operator kill-switch, e.g. user-managed topics (ad-hoc Threaded Mode) that auto-rename
         # would keep overwriting.
@@ -708,6 +729,12 @@ class GatewayTopicThreadsMixin:
                     return
             except Exception:
                 logger.debug("Failed to verify Telegram topic binding before rename", exc_info=True)
+                return
+        if not self._is_telegram_dm(source):
+            # Group topics have no binding row: the route says whether /new or /resume moved the topic on.
+            session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]
+            current = await asyncio.to_thread(self.session_store.peek_session_id, session_key)  # ty: ignore[missing-attribute]
+            if current and current != session_id:
                 return
         if adapter is None:
             return

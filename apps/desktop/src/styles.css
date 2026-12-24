@@ -1585,6 +1585,7 @@ body[style*='pointer-events: none'] > .linear-issue-card,
 body[style*='pointer-events: none'] > .portal-subagent-popover,
 body[style*='pointer-events: none'] > .discovery-spotlight,
 body[style*='pointer-events: none'] > [data-model-picker-portal],
+body[style*='pointer-events: none'] > [data-floating-composer-target],
 body[style*='pointer-events: none'] > [data-modal-inert] {
   pointer-events: none;
 }

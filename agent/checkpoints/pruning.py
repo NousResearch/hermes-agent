@@ -126,26 +126,51 @@ class Pruner:
         return changed
 
     def enforce_size(self, cap_bytes: int) -> bool:
-        """Periodic prune: gc per round (the measurement only moves after a repack) until the
-        store fits. Returns whether it did; a failed Git step raises immediately."""
+        """Periodic prune: drop the oldest snapshot round-robin until the store fits. The size on
+        disk only moves after a gc, so each drop is counted by the bytes it frees, and the gc runs
+        once that estimate fits; a gc per drop made a store of many small snapshots run one full
+        gc per snapshot (#175156). Returns whether it fits; a failed Git step raises immediately."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
         self.reclaim()
-        if self.dir_size(self.store) <= cap_bytes:
+        estimate = self.dir_size(self.store)
+        if estimate <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        # Keep the existing round-robin policy, remeasure after EACH rewrite.
-        # Twenty rounds bound maintenance when many large histories remain.
-        for _ in range(20):
-            changed = False
-            for ref in refs:
-                commits = self._commits(ref)
-                if len(commits) <= 1:
-                    continue
-                self._rewrite(ref, commits, commits[1:], gc=True)
-                changed = True
-                if self.dir_size(self.store) <= cap_bytes:
-                    return True
-            if not changed:
-                break
-        return False
+        # Same order and remeasure as before: twenty rounds bound the drops, twenty gc runs the
+        # time, and the store is judged on a measured size after every gc.
+        gc_runs = idle = 0
+        for step in range(20 * len(refs)):
+            if idle >= len(refs):
+                break  # a whole round found nothing left to drop
+            ref = refs[step % len(refs)]
+            commits = self._commits(ref)
+            if len(commits) <= 1:
+                idle += 1
+                continue
+            idle = 0
+            self._rewrite(ref, commits, commits[1:], gc=False)
+            freed = self._freed_bytes(commits[0])
+            estimate = estimate - freed if freed is not None else cap_bytes
+            if estimate > cap_bytes:
+                continue
+            self.reclaim()
+            gc_runs += 1
+            estimate = self.dir_size(self.store)
+            if estimate <= cap_bytes:
+                return True
+            if gc_runs >= 20:
+                return False
+        if self.gc_pending():
+            self.reclaim()
+        return self.dir_size(self.store) <= cap_bytes
+
+    def _freed_bytes(self, dropped: str) -> int | None:
+        """On-disk bytes of ``dropped``'s objects that no ref reaches any more, once its ref has
+        been rewritten past it. None when Git cannot say (``--disk-usage`` needs Git 2.31)."""
+        ok, output, _ = self.run_git(
+            ["rev-list", "--objects", "--disk-usage", dropped, "--not", "--all"], self.store, self.cwd)
+        try:
+            return int(output.strip()) if ok else None
+        except ValueError:
+            return None

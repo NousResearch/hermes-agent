@@ -182,3 +182,33 @@ class TestCliBrandingHelpers:
         overrides = get_prompt_toolkit_style_overrides()
         assert overrides["status-bar"] == f"bg:{skin.get_color('status_bar_bg')} {skin.get_color('banner_text')}"
         assert overrides["voice-status"] == f"bg:{skin.get_color('voice_status_bg')} {skin.get_color('ui_label')}"
+
+class TestTranslatedGreetings:
+    """The default Hermes branding leaves welcome/goodbye/help_header to t(): the CLI hands
+    the active language's text to the skin as its fallback, so the default skin's English
+    sentences can never win over a translation."""
+
+    def test_hermes_branding_has_no_fixed_greetings(self):
+        from hermes_cli.skin_engine import load_skin
+        skin = load_skin("default")
+        for key in ("welcome", "goodbye", "help_header"):
+            assert skin.get_branding(key, "fallback") == "fallback", key
+        assert skin.get_branding("agent_name", "") == "Hermes Agent"
+
+    def test_a_skin_with_its_own_greetings_keeps_them(self):
+        from hermes_cli.skin_engine import load_skin
+        assert load_skin("ares").get_branding("goodbye", "fallback") == "Farewell, warrior! \u2694"
+
+    def test_the_greetings_follow_the_display_language(self, tmp_path, monkeypatch):
+        from agent import i18n
+        from hermes_cli.skin_engine import load_skin
+        monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text("display:\n  language: de\n", encoding="utf-8")
+        i18n.reset_language_cache()
+        skin = load_skin("default")
+        assert skin.get_branding("welcome", i18n.t("cli.tui.welcome")) == (
+            "Willkommen bei Hermes Agent! Geben Sie Ihre Nachricht ein oder /help f\u00fcr Befehle.")
+        assert skin.get_branding("help_header", i18n.t("cli.help.header")) == "(^_^)? Verf\u00fcgbare Befehle"
+        assert skin.get_branding("goodbye", i18n.t("cli.session.goodbye")) == "Auf Wiedersehen! \u2624"
+        i18n.reset_language_cache()

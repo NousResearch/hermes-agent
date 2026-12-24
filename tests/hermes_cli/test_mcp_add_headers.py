@@ -123,3 +123,63 @@ def test_non_credential_header_leaves_redirect_handling_alone(hermes_home, probe
     cmd_mcp_add(_ns(header=["X-Workspace-slug: acme"]))
 
     assert "strict_redirect_headers" not in _saved_server(hermes_home)
+
+
+class _Http405(Exception):
+    """Stand-in for the httpx error an SSE-only server's 405 produces."""
+
+    def __init__(self):
+        super().__init__("405 Method Not Allowed")
+        self.response = type("R", (), {"status_code": 405})()
+
+
+def test_sse_only_server_still_connects_with_a_credential_header(hermes_home, monkeypatch, capsys):
+    """strict_redirect_headers disables the SSE fallback and is unsupported on SSE: add must retry without it."""
+    calls = []
+
+    def _probe(name, cfg, **_kw):
+        calls.append(bool(cfg.get("strict_redirect_headers")))
+        if cfg.get("strict_redirect_headers"):
+            raise ConnectionError("Streamable HTTP connect failed (HTTP 405)") from _Http405()
+        return [("ping", "Ping")]
+
+    monkeypatch.setattr(mcp_config, "_probe_single_server", _probe)
+    monkeypatch.setattr(mcp_config, "_confirm", lambda prompt, **_k: "authentication" not in prompt)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+    cmd_mcp_add(_ns(header=["X-Api-Key: key-456"]))
+
+    assert calls == [True, False]
+    saved = _saved_server(hermes_home)
+    assert "strict_redirect_headers" not in saved and saved.get("enabled", True) is not False
+    assert "key-456" not in hermes_home.config_path.read_text(encoding="utf-8")
+    assert "only speaks SSE" in capsys.readouterr().out
+
+
+def test_other_connect_failures_are_not_retried_without_strict(hermes_home, monkeypatch):
+    calls = []
+
+    def _probe(name, cfg, **_kw):
+        calls.append(bool(cfg.get("strict_redirect_headers")))
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(mcp_config, "_probe_single_server", _probe)
+    monkeypatch.setattr(mcp_config, "_confirm", lambda prompt, **_k: "authentication" not in prompt and "anyway" not in prompt)
+    cmd_mcp_add(_ns(header=["X-Api-Key: key-456"]))
+
+    assert calls == [True]
+
+
+@pytest.mark.parametrize("header, expected", [
+    ("X-Auth", True), ("X-Acme-Authorization", True), ("X-Acme-API-Key", True), ("X-Session-Token", True),
+    ("X-Author", False), ("X-Authenticated-User", False), ("X-Workspace-slug", False),
+])
+def test_credential_header_names_are_whole_segment_auth(header, expected):
+    assert mcp_config._is_credential_header(header) is expected
+
+
+def test_probe_text_redacts_mapping_shaped_custom_credential_headers():
+    text = mcp_config.redact_mcp_probe_text(
+        "headers={'X-Acme-API-Key': 'key-789', \"X-Auth\": \"abc-123\", 'X-Author': 'ann'}")
+
+    assert "key-789" not in text and "abc-123" not in text
+    assert "ann" in text

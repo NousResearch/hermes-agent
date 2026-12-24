@@ -37,6 +37,20 @@ def test_fit_counts_local_replay_aliases_once_without_changing_the_request():
     assert not deferred_request_fits(agent, dict(payload, extra_body={"messages": [different]}), 100)
 
 
+def test_fit_refusal_logs_only_counts(caplog):
+    agent = _fit_agent(1000, stale_reserve=800)
+    payload = {"messages": [{"role": "user", "content": "private-canary"}],
+               "max_tokens": 500, "extra_body": {"max_tokens": 100}}
+    with caplog.at_level("INFO", logger="agent.conversation_loop"), patch(
+        "agent.chat_completion_helpers.estimate_request_context_tokens", return_value=700
+    ):
+        assert deferred_request_fits(agent, payload, 900)
+        assert "pressure=" not in caplog.text
+        assert not deferred_request_fits(agent, payload, 901)
+    assert "pressure=901 wire=700 reserve=100" in caplog.text
+    assert "private-canary" not in caplog.text
+
+
 def test_fresh_fit_after_tools_and_route_change():
     agent = _fit_agent(1000)
     payload = {"messages": _USER, "max_tokens": 100}

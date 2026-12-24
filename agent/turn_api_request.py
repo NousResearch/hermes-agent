@@ -307,9 +307,11 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     if isinstance(messages, list):
         body = dict(body, messages=[_fit_message(message) for message in messages])
     wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])
-    return wire > 0 and request_exceeds_model_window(
-        agent, max(pressure, wire) + _output_reserve(agent, payload)
-    ) is False
+    reserve = _output_reserve(agent, payload)
+    fits = wire > 0 and request_exceeds_model_window(agent, max(pressure, wire) + reserve) is False
+    if not fits:
+        logger.info("Deferred request fit refused: pressure=%d wire=%d reserve=%d", pressure, wire, reserve)
+    return fits
 
 
 def refund_unsent_api_attempt(agent: Any, state: Any) -> None:

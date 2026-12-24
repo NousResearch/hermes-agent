@@ -106,8 +106,11 @@ def test_changes_requested_notify_wake_is_actionable_and_exactly_routed(tmp_path
 
     assert len(adapter.sent) == 1
     text = adapter.sent[0]["text"]
-    assert text.startswith(f"🛑 [default] Kanban {task_id} review requested changes/BLOCK: Tests need updates")
-    assert "reviewer @claude-qa → implementer @codex-cua" in text
+    # Live chat: human digest only — status, title, reason. No card id, no
+    # reviewer/implementer plumbing (that is «Логи» material).
+    assert text.startswith("Kanban update (1):\n🛑 review requested changes — existing implementation card")
+    assert task_id not in text
+    assert "Tests need updates" in text
     assert adapter.sent[0]["metadata"]["thread_id"] == "topic-7"
     assert len(adapter.handled) == 1
     wake = adapter.handled[0]
@@ -173,7 +176,7 @@ def test_changes_requested_reason_is_redacted_path_safe_and_truncated(tmp_path, 
     kb.init_db()
     secret = "sk-abcdefghijklmnopqrstuvwxyz123456"
     reason = f"See /Users/alice/private/review.log token={secret} " + ("x" * 300)
-    _create_review_block("notify", reason=reason)
+    task_id = _create_review_block("notify", reason=reason)
     adapter = RecordingAdapter()
 
     asyncio.run(_run_one_tick(monkeypatch, _runner(adapter)))
@@ -182,4 +185,4 @@ def test_changes_requested_reason_is_redacted_path_safe_and_truncated(tmp_path, 
     assert "/Users/alice" not in text
     assert "abcdefghijklmnopqrstuvwxyz" not in text
     assert "[local path]" in text
-    assert "… — reviewer @claude-qa" in text
+    assert task_id not in text

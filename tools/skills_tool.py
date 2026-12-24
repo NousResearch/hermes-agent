@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
-from hermes_platform.host.filesystems import filesystem_type
+from hermes_platform.host.filesystems import MountTableWatch, filesystem_type
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
@@ -61,7 +61,7 @@ def clear_skills_cache() -> None:
         _PARSE_MEMO_GEN += 1
         _PARSE_MEMO.clear()
         _NAME_STAT_CACHE.clear()
-        _DEVICE_STAMPS_TRUSTED.clear()  # a remount can reuse a st_dev for another filesystem
+        _DEVICE_STAMPS_TRUSTED.clear()
 
 
 def _walk_dir_tree_signature(
@@ -359,23 +359,48 @@ _UNPARSED = object()
 # are never trusted: every lookup reads them.
 _LOCAL_POSIX_FILESYSTEMS = frozenset(
     {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "tmpfs", "overlay", "apfs", "hfs", "ufs"})
-# {st_dev: (trusted, resolved_at)}: one mount-table lookup per device per _NAME_STAT_TTL_S.
-# Cleared by clear_skills_cache(), so a remount reusing a st_dev is re-resolved.
+# {(mount_generation, st_dev): trusted}. The generation comes from the kernel's mount-change signal,
+# so a mount or unmount (which can hand a st_dev to another filesystem) retires every verdict, and
+# a resolution that raced one lands under a retired generation nobody asks for. Without the signal
+# (not Linux, /proc unreadable) nothing is kept: every stat resolves. Cleared by clear_skills_cache().
 _DEVICE_STAMPS_TRUSTED: dict = {}
+_DEVICE_STAMPS_MAX = 256
+_MOUNT_WATCH = MountTableWatch()
 
 
-def _device_stamps_trusted(path: str, st_dev: int) -> bool:
-    """Whether *st_dev* (holding *path*) is an allowlisted local POSIX filesystem, cached per device."""
-    now_mono = time.monotonic()
-    hit = _DEVICE_STAMPS_TRUSTED.get(st_dev)
-    if hit is not None and now_mono - hit[1] <= _NAME_STAT_TTL_S:
-        return hit[0]
+def _device_stamps_trusted(path: str, st_dev: int, before_stat: Optional[int]) -> bool:
+    """Whether *st_dev* (holding *path*) is an allowlisted local POSIX filesystem. *before_stat* is
+    the mount generation read before the ``os.stat`` that reported *st_dev*: a change across the
+    stat means the stamp may describe the old mount, so it is not trusted this time. With no
+    mount-change signal the verdict is resolved per call and never kept."""
+    generation = _MOUNT_WATCH.generation()
+    if generation is None:
+        return _resolve_trust(path, st_dev)
+    if generation != before_stat:
+        return False
+    key = (generation, st_dev)
+    hit = _DEVICE_STAMPS_TRUSTED.get(key)
+    if hit is not None:
+        return hit
     gen = _PARSE_MEMO_GEN
-    trusted = filesystem_type(path, st_dev) in _LOCAL_POSIX_FILESYSTEMS
+    try:
+        trusted = filesystem_type(path, st_dev) in _LOCAL_POSIX_FILESYSTEMS
+    except OSError:
+        return False  # unreadable mount table: untrusted now, asked again next time
     with _PARSE_MEMO_LOCK:  # a resolution in flight across clear_skills_cache() must not republish
         if gen == _PARSE_MEMO_GEN:
-            _DEVICE_STAMPS_TRUSTED[st_dev] = (trusted, now_mono)
+            if len(_DEVICE_STAMPS_TRUSTED) >= _DEVICE_STAMPS_MAX:
+                _DEVICE_STAMPS_TRUSTED.clear()
+            _DEVICE_STAMPS_TRUSTED[key] = trusted
     return trusted
+
+
+def _resolve_trust(path: str, st_dev: int) -> bool:
+    """One uncached verdict; an unreadable mount table is untrusted."""
+    try:
+        return filesystem_type(path, st_dev) in _LOCAL_POSIX_FILESYSTEMS
+    except OSError:
+        return False
 
 
 def _settled_stamp(path: str) -> Optional[tuple]:
@@ -383,13 +408,14 @@ def _settled_stamp(path: str) -> Optional[tuple]:
     not Windows (ctime is creation time there), on an allowlisted local POSIX filesystem, and
     unchanged for _SETTLE_NS (a same-size rewrite inside one coarse timestamp tick keeps the stamp).
     None means "read the file"."""
+    before_stat = _MOUNT_WATCH.generation()
     try:
         st = os.stat(path)
     except OSError:
         return None
     if hasattr(st, "st_file_attributes"):
         return None
-    if not _device_stamps_trusted(path, st.st_dev):
+    if not _device_stamps_trusted(path, st.st_dev, before_stat):
         return None
     if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < _SETTLE_NS:
         return None

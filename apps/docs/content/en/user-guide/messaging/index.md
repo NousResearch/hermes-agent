@@ -369,8 +369,11 @@ Semantics are honest at-least-once:
 - Redelivery is bounded: 3 attempts, 24-hour freshness, then the row is
   abandoned. Delivered rows are pruned after 7 days.
 
-Disable with `gateway.delivery_ledger: false` in `config.yaml` (restores the
-old behavior: in-flight responses are lost on crash).
+Disable with `gateway.delivery_ledger: false` in `config.yaml`. Without the
+ledger the gateway cannot tell whether a response sent just before a crash
+reached the platform, so the next start resumes that turn instead of losing it.
+If the first response did arrive, the chat gets a second answer without the
+"Recovered reply" label.
 
 ### Session continuity
 

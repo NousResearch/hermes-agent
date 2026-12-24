@@ -173,7 +173,7 @@ def _map_normalized_positions(original: str, normalized: str,
     return original_matches
 
 
-_BLANK_LINE = re.compile(r"(?:\n|\r(?!\n))[ \t]*(?=[\r\n])")
+_BLANK_LINE = re.compile(r"(?:\n|\r(?!\n))[^\S\r\n]*(?=[\r\n])")
 
 
 # ── Strategies ───────────────────────────────────────────────────────────

@@ -43,4 +43,10 @@ describe("plugin SDK dialog/toast surface", () => {
     expect(typeof sdk.hooks.useState).toBe("function");
     expect(typeof sdk.hooks.useCallback).toBe("function");
   });
+
+  it("exposes switchProfile for plugins to feature-detect", () => {
+    exposePluginSDK();
+    const sdk = (globalThis as unknown as { window: { __HERMES_PLUGIN_SDK__: { switchProfile?: unknown } } }).window.__HERMES_PLUGIN_SDK__;
+    expect(typeof sdk.switchProfile).toBe("function");
+  });
 });

@@ -76,7 +76,8 @@ export function parkedReconnectOwners(): Map<string, SessionOwnerRoute | string>
  *  names nobody. */
 export function recordSessionSubmitScope(runtimeId: string, sent: { connectionId: string; profile: string }): void {
   const owner = knownOwnerForSession(runtimeId)
-  const source = isSessionOwnerRoute(owner) ? owner : sent
+  // `sent` names the active profile, but a chat another profile owns runs there.
+  const source = isSessionOwnerRoute(owner) ? owner : { ...sent, profile: owner || sent.profile }
   const connectionId = source.connectionId.trim()
   const states = $sessionStates.get()
 

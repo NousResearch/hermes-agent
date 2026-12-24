@@ -35,6 +35,7 @@ vi.mock('@/store/gateway', async importOriginal => {
 import { SimplifiedSessionList } from '@/app/chat/sidebar/simplified-session-list'
 import { useMessageStream } from '@/app/session/hooks/use-message-stream'
 import { stoppedTurnState } from '@/app/session/hooks/use-prompt-actions/stop-turn'
+import { captureSubmissionDestination } from '@/app/session/hooks/use-prompt-actions/submission-destination'
 import { useSessionStateCache } from '@/app/session/hooks/use-session-state-cache'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -42,6 +43,7 @@ import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gatewa
 import { $sessionsChangeTick } from '@/store/live-sync'
 import {
   $activeSessionId,
+  $connection,
   $selectedStoredSessionId,
   $sessions,
   $unreadFinishedSessionIds,
@@ -211,6 +213,7 @@ afterEach(() => {
   $sessions.set([])
   $sessionTiles.set([])
   $activeSessionId.set(null)
+  $connection.set(null)
   $selectedStoredSessionId.set(null)
   $unreadFinishedMarkers.set({})
   $sessionSeenCounts.set({})
@@ -529,6 +532,28 @@ it.each(['submitted', 'polled'])(
     expect(local).toHaveBeenCalledWith('local', 'default', 'session.active_list', {})
   }
 )
+
+it('asks the profile that owns a submitted turn, not the active one', async () => {
+  const { cache, check } = setup('work')
+  const lists = vi.fn(async (_connectionId: unknown, profile: unknown, method: unknown) => ({
+    sessions: profile === 'work' && method === 'session.active_list' ? [{ id, session_key: id, status: 'working' }] : []
+  }))
+  testOverrides.requestGatewayForAgent = lists
+  act(() => {
+    setPrimaryGateway({ connectionState: 'open', request: async () => ({ sessions: [] }) } as never, 'default')
+    setPrimaryGatewayConnectionId('local', 'local')
+    $connection.set({ connectionId: 'local', mode: 'local' } as never)
+    $sessions.set([...$sessions.get(), makeSessionInfo({ id: foreground, profile: 'default' })])
+    // The chat's row names only a profile; the window is on `default`.
+    recordSessionSubmitScope(id, captureSubmissionDestination(id, vi.fn()).source)
+    cache.updateSessionState(id, state => ({ ...state, busy: true }), id)
+  })
+  act(() => reconcileBusyStatesOnReconnect({ connectionId: 'local', primary: true }))
+
+  await mountBackgroundSync(cache, { activeConnectionId: 'local', focused: foreground })
+  check('own profile answered', 'working')
+  expect(lists).toHaveBeenCalledWith('local', 'work', 'session.active_list', {})
+})
 
 it.each([
   ['local', null],

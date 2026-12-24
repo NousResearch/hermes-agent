@@ -98,3 +98,12 @@ def test_a_flood_of_empty_chunks_is_held_to_the_ring_byte_cap(monkeypatch):
     stats = event_replay.replay_stats()
     assert 0 < stats["bytes"] <= 64 * 1024
     assert event_replay.is_truncated("s", 0)
+
+
+def test_a_segment_streamed_again_is_not_joined_to_its_first_copy():
+    # Joined, the client's upsert by offset could not drop the copy. Offsets count UTF-16 units.
+    for offset, text in ((0, "\U0001f600 "), (3, "two"), (0, "\U0001f600 "), (3, "two")):
+        _stamp("s", "message.delta", {"text": text, "turn_id": "turn-1", "segment": 0, "offset": offset})
+
+    replayed = [(event["payload"]["offset"], event["payload"]["text"]) for event in event_replay.events_since("s", 0)]
+    assert replayed == [(0, "\U0001f600 two"), (0, "\U0001f600 two")]

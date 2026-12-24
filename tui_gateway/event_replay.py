@@ -112,7 +112,7 @@ def _record_event(sid: str, params: dict, payload: bytes) -> None:
     size = len(payload)
     # Built outside the lock, like the frozen payload: one large chunk cannot stall other threads' frames.
     key = delta_key(params) if _coalesce_deltas else None
-    fresh_run = DeltaRun.start(key, params) if key is not None else None
+    fresh_run = DeltaRun.start(key) if key is not None else None
     with _replay_lock:
         global _replay_total_bytes
         _drain_released_locked()
@@ -159,7 +159,8 @@ def _admit_locked(buf: deque, seq: int, params: dict, payload: bytes, size: int,
         buf.append((seq, payload, size))
         return size
     last = buf[-1] if buf else None
-    if last is not None and isinstance(last[1], DeltaRun) and last[1].key == key:
+    if last is not None and isinstance(last[1], DeltaRun) and last[1].key == key \
+            and last[1].continues(params):
         run = last[1]
         grown = run.add(seq, params)
         buf[-1] = (seq, run, last[2] + grown)

@@ -27,9 +27,10 @@ def _replayed_after_streaming(tmp_path, monkeypatch, config_text):
     return [event["payload"]["text"] for event in event_replay.events_since("s", 0)]
 
 
-def test_the_key_on_coalesces_a_block_into_one_replayed_delta(tmp_path, monkeypatch):
-    assert _replayed_after_streaming(tmp_path, monkeypatch, "dashboard:\n  replay_coalesce_deltas: true\n") == ["abc"]
+def test_a_block_is_one_replayed_delta_by_default(tmp_path, monkeypatch):
+    assert _replayed_after_streaming(tmp_path, monkeypatch, "model:\n  default: x\n") == ["abc"]
 
 
-def test_the_default_config_keeps_one_replayed_delta_per_chunk(tmp_path, monkeypatch):
-    assert _replayed_after_streaming(tmp_path, monkeypatch, "model:\n  default: x\n") == ["a", "b", "c"]
+def test_the_key_off_keeps_one_replayed_delta_per_chunk(tmp_path, monkeypatch):
+    config = "dashboard:\n  replay_coalesce_deltas: false\n"
+    assert _replayed_after_streaming(tmp_path, monkeypatch, config) == ["a", "b", "c"]

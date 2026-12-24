@@ -100,6 +100,21 @@ class Observer:
             await self.task
 
 
+def _coalesce_deltas(events):
+    """Fold consecutive ``message.delta`` frames of one block (default ``replay_coalesce_deltas=True``)."""
+    out = []
+    for ev in events:
+        prev = out[-1] if out else None
+        if (prev and ev['type'] == prev['type'] == 'message.delta'
+                and ev['payload'].get('turn_id') == prev['payload'].get('turn_id')
+                and ev['payload'].get('segment') == prev['payload'].get('segment')):
+            out[-1] = {**prev, 'seq': ev['seq'],
+                       'payload': {**prev['payload'], 'text': prev['payload']['text'] + ev['payload']['text']}}
+        else:
+            out.append(ev)
+    return out
+
+
 async def probe(peer, target):
     import websockets
     from gateway.config import Platform, PlatformConfig
@@ -244,7 +259,7 @@ async def probe(peer, target):
         agent.step_callback(999, [{'name': 'PRIVATE_PREVIOUS_TOOL', 'result': 'SECRET'}])
         replay = await b.rpc('session.events.since', replay_epoch=snapshot['replay_epoch'], last_sequence=0)
         assert replay['last_sequence'] == last, 'settled worker published late callbacks'
-        assert replay['events'] == events
+        assert not replay['snapshot_required'] and replay['events'] == _coalesce_deltas(events)
         cursor = events[-2]['seq']
         await a.close()
         observers.remove(a)

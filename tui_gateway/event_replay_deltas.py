@@ -54,33 +54,46 @@ def delta_key(params: dict) -> str | None:
     return json.dumps([envelope, block], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le", errors="surrogatepass")) // 2
+
+
+def _chunk_offset(payload: dict) -> int | None:
+    offset = payload.get("offset")
+    return offset if isinstance(offset, int) else None
+
+
 @dataclass
 class DeltaRun:
-    """One open block's chunks, in seq order: ``(seq, text, rendered, offset)``."""
+    """One open block's chunks, in seq order: ``(seq, text, rendered, offset)``.
+
+    ``key`` already is the block's frozen envelope (:func:`delta_key`), so a run keeps no second copy
+    and starting one costs a token nothing; :func:`catch_up` thaws it when a client reconnects."""
 
     key: str
-    params: dict
     chunks: list[tuple[int, str, str | None, int | None]] = field(default_factory=list)
     size: int = 0
     #: Text bytes of a tail-trimmed run (what TOOL_TAIL_BYTES bounds, separate from accounted ``size``).
     tail_bytes: int = 0
+    #: Where the next chunk of this text must start (UTF-16 units, as the wire counts); None = unnumbered.
+    next_offset: int | None = None
 
     @classmethod
-    def start(cls, key: str, params: dict) -> DeltaRun:
-        payload = params["payload"]
-        field_name = TEXT_FIELDS[params["type"]]
-        base = {k: v for k, v in params.items() if k not in ("payload", "seq")}
-        base["payload"] = {k: v for k, v in payload.items() if k != field_name and k not in _CHUNK_FIELDS}
-        # Detached copy (json round trip, like the ring's frozen records): caller mutation cannot leak in.
-        return cls(key=key, params=json.loads(json.dumps(base, ensure_ascii=False)),
-                   size=_utf8_len(key))
+    def start(cls, key: str) -> DeltaRun:
+        return cls(key=key, size=_utf8_len(key))
+
+    def continues(self, params: dict) -> bool:
+        """Whether this chunk starts where the run ends. One that does not (a superseded attempt that
+        streams its segment again) must stay its own frame: joined, a client could not drop the copy."""
+        return _chunk_offset(params["payload"]) == self.next_offset
 
     def add(self, seq: int, params: dict) -> int:
         """Append one chunk; returns the change in retained bytes (negative when a tail trim wins)."""
         payload = params["payload"]
         text = payload[TEXT_FIELDS[params["type"]]]
         rendered = payload.get("rendered") if isinstance(payload.get("rendered"), str) else None
-        offset = payload.get("offset") if isinstance(payload.get("offset"), int) else None
+        offset = _chunk_offset(payload)
+        self.next_offset = None if offset is None else offset + _utf16_len(text)
         grown = CHUNK_OVERHEAD_BYTES + _utf8_len(text) + (_utf8_len(rendered) if rendered else 0)
         self.chunks.append((seq, text, rendered, offset))
         self.size += grown
@@ -95,23 +108,22 @@ class DeltaRun:
         self.size -= dropped
         return grown - dropped
 
-    def unseen(self, last_seen: int) -> tuple[dict, list]:
-        """The chunks newer than *last_seen* (a slice of immutable tuples; ``params`` is never mutated
-        after :meth:`start`). Cheap enough for the ring lock; :func:`catch_up` does the rest outside it."""
-        return self.params, self.chunks[bisect.bisect_right(self.chunks, last_seen, key=lambda chunk: chunk[0]):]
+    def unseen(self, last_seen: int) -> tuple[str, list]:
+        """The block's key and its chunks newer than *last_seen* (a slice of immutable tuples). Cheap
+        enough for the ring lock; :func:`catch_up` does the rest outside it."""
+        return self.key, self.chunks[bisect.bisect_right(self.chunks, last_seen, key=lambda chunk: chunk[0]):]
 
 
-def catch_up(params: dict, fresh: list) -> tuple[int, dict] | None:
+def catch_up(key: str, fresh: list) -> tuple[int, dict] | None:
     """``(seq, params)`` of the one delta that carries every chunk in *fresh* (:meth:`DeltaRun.unseen`)."""
     if not fresh:
         return None
+    params, payload = json.loads(key)
     field_name = TEXT_FIELDS[params["type"]]
-    payload = dict(params["payload"])
     payload[field_name] = "".join(text for _seq, text, _rendered, _offset in fresh)
     rendered = [r for _seq, _text, r, _offset in fresh if r is not None]
     if rendered:
         payload["rendered"] = "".join(rendered)
     if fresh[0][3] is not None:
         payload["offset"] = fresh[0][3]
-    # Each read is its own object graph (the ring's records thaw fresh too).
-    return fresh[-1][0], json.loads(json.dumps({**params, "payload": payload}, ensure_ascii=False))
+    return fresh[-1][0], {**params, "payload": payload}

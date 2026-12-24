@@ -42,3 +42,32 @@ def test_a_reconnect_after_a_long_reply_replays_it_instead_of_requiring_a_snapsh
     assert [frame["params"]["type"] for frame in Sink.frames] == ["message.start", "message.delta"]
     event_replay.configure(coalesce_deltas=False)
     event_replay.reset_replay_state()
+
+
+def test_a_resume_that_comes_late_still_gets_what_streamed_since_the_replay():
+    """Between a reconnect's replay and its resume a busy gateway can stream more tokens than the ring
+    has entries; ``catch_up`` then had nothing to send and the reply kept a silent hole."""
+    from gateway.session_events import SessionEvents
+
+    event_replay.reset_replay_state()
+    event_replay.configure(coalesce_deltas=True)
+    stream, received = SessionEvents(), []
+
+    class Sink:
+        def write(self, frame):
+            received.append(frame["params"]["payload"]["text"])
+            return True
+
+    def tokens(start, stop):
+        for index in range(start, stop):
+            stream.publish("chat", {"text": "tok ", "turn_id": "t", "segment": 0, "offset": 4 * index},
+                           event_type="message.delta")
+
+    tokens(0, 10)
+    epoch, answered = stream.watermark()
+    tokens(10, 700)
+    with stream.lock:
+        stream.catch_up(Sink(), epoch, answered)
+    assert "".join(received) == "tok " * 690
+    event_replay.configure(coalesce_deltas=False)
+    event_replay.reset_replay_state()

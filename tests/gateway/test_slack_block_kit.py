@@ -220,6 +220,16 @@ class TestTables:
         assert len(body) == 2
         assert "|" in str(body[0])
 
+    def test_pipe_in_inline_code_not_a_column_separator(self):
+        md = (
+            "| Command | Meaning |\n"
+            "|---------|---------|\n"
+            "| `ls | wc -l` | count files |"
+        )
+        rows = render_blocks(md)[0]["rows"]
+        assert [len(row) for row in rows] == [2, 2]
+        assert "ls | wc -l" in str(rows[1][0])
+
 
 class TestLimits:
 

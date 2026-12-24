@@ -5,6 +5,8 @@ A user message ending in ``[[user-terminal: <command>]]`` is answered instead wi
 on the user's computer (``device: "user"``), so a scenario can drive a remote agent's reach for the
 Desktop's computer; the turn's next request (the tool result) gets "done". A user message containing
 ``[[stream: N]]`` is answered with N lines streamed a few per second, for mid-reply scroll scenarios.
+``[[reply]]<text>`` is answered with <text> (a literal ``\\n`` is a newline), to put a code fence or a
+table in the transcript.
 
 A user message containing ``[[tool-loop: <n>]]`` starts a slow working turn: each request after it is
 answered, after a 3 s "thinking" pause, with a line of text plus one local ``terminal`` call until <n>
@@ -37,6 +39,7 @@ BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
 STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
 TOOL_CALL_MARK = "rig-tool-call:"
+REPLY_MARK = "[[reply]]"
 
 
 def _text(message: dict) -> str:
@@ -44,6 +47,12 @@ def _text(message: dict) -> str:
     if isinstance(content, list):
         return "".join(part.get("text", "") for part in content if isinstance(part, dict))
     return content if isinstance(content, str) else ""
+
+
+def _answer(message: dict) -> str:
+    """The text a ``[[reply]]<text>`` user message asks for, else "done"."""
+    _, mark, text = _text(message).partition(REPLY_MARK)
+    return text.replace("\\n", "\n") if mark and message.get("role") == "user" else "done"
 
 
 def scripted_tool_calls(msgs: list) -> list[dict]:
@@ -126,14 +135,15 @@ class Handler(BaseHTTPRequestHandler):
         lines = STREAM.search(_text(msgs[-1])) if msgs[-1].get("role") == "user" else None
         if lines and req.get("stream"):
             return self._slow_stream(int(lines.group(1)), usage)
+        answer = _answer(msgs[-1])
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
-            chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": "done"}, "finish_reason": None}]),
+            chunks = [dict(base, choices=[{"index": 0, "delta": {"role": "assistant", "content": answer}, "finish_reason": None}]),
                       dict(base, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}], usage=usage)]
             body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
             return self._send("text/event-stream", body.encode())
         reply = {"id": "x", "object": "chat.completion", "created": 0, "model": MODEL, "usage": usage,
-                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "done"}, "finish_reason": "stop"}]}
+                 "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}]}
         return self._send("application/json", json.dumps(reply).encode())
 
     def _tool_reply(self, req: dict, calls: list[dict], text: str | None, usage: dict) -> None:

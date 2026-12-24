@@ -4591,6 +4591,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     }
     tool: {
       copyCode: string
+      runInTerminal: string
+      runInTerminalBody: string
+      runInTerminalConfirm: string
+      runInTerminalUnavailable: string
       renderingImage: string
       copyOutput: string
       copyCommand: string

@@ -98,3 +98,27 @@ describe('ConfirmDialog destructive confirm', () => {
     expect(screen.getAllByRole('button', { name: 'Close' }).length).toBeGreaterThan(0)
   })
 })
+
+describe('ConfirmDialog safeDefault', () => {
+  it.each([
+    ['portal', null],
+    ['classic', false]
+  ])('leaves Enter and Space to the focused button and ignores a held key (%s)', async (_shell, choice) => {
+    act(() => $shellChoice.set(choice))
+    const onConfirm = vi.fn()
+
+    render(<ConfirmDialog confirmLabel="Run" onClose={vi.fn()} onConfirm={onConfirm} open safeDefault title="Run it?" />)
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+
+    for (const key of ['Enter', ' ']) {
+      // Not prevented: the browser presses the focused button. A repeat (the key that opened the dialog) is.
+      expect(fireEvent.keyDown(cancel, { key })).toBe(true)
+      expect(fireEvent.keyDown(cancel, { key, repeat: true })).toBe(false)
+    }
+
+    expect(onConfirm).not.toHaveBeenCalled()
+  })
+})

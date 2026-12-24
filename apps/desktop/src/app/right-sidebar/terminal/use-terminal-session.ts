@@ -22,6 +22,7 @@ import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
 import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
 import { createReviveHistory } from './revive-history'
 import { createBootGapFilter } from './revive-snapshot'
+import { sendWhenPasteReady } from './run-in-terminal'
 import {
   resolveSurfaceColor,
   shouldOwnAddSelectionShortcut,
@@ -853,7 +854,8 @@ export function useTerminalSession({
       }
 
       hasSessionActivityRef.current = true
-      void terminalApiRef.current?.write(sessionId, `${injection.command}\r`)
+      const api = terminalApiRef.current
+      sendWhenPasteReady(termRef.current, injection.command, data => void api?.write(sessionId, data))
       $terminalInjection.set(null)
       termRef.current?.focus()
     })

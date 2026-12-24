@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.subagents import spawn as delegate_tool
+import tools.schemas  # registers delegate_task
 from tools.registry import registry
 
 

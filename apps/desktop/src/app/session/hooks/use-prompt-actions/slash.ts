@@ -1497,7 +1497,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          const { render: renderSlashOutput, sessionId } = resolved
+          const { render: renderSlashOutput, sessionId, storedSessionId } = resolved
+          const titleTargetId = storedSessionId || sessionId
           const { arg } = ctx
 
           try {
@@ -1512,8 +1513,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             // Patch every sidebar slice (lineage-aware) and cached project
             // surfaces in place, matching the sidebar rename dialog (#123337),
             // instead of pulling the full sidebar session list.
-            applySessionTitle(sessionId, finalTitle || null)
-            applyRenamedSessionTitle(sessionId, finalTitle || null)
+            applySessionTitle(titleTargetId, finalTitle || null)
+            applyRenamedSessionTitle(titleTargetId, finalTitle || null)
             renderSlashOutput(
               finalTitle
                 ? translateNow('promptNotices.sessionCommands.titleSet', finalTitle, queued)

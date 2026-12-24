@@ -6,7 +6,15 @@ import path from 'node:path'
 
 import { describe, expect, it, vi } from 'vitest'
 
-import { mountFreeEnv, ownAppImage, spawnRelaunch } from './relaunch-target'
+import {
+  APPIMAGE_ROLLBACK_BACKUP_ENV,
+  cleanupPendingAppImageRollback,
+  markPendingAppImageRollbackRequested,
+  mountFreeEnv,
+  ownAppImage,
+  pausePendingAppImageRollbackTimeout,
+  spawnRelaunch
+} from './relaunch-target'
 
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof childProcess>()
@@ -269,6 +277,391 @@ describe('spawnRelaunch', () => {
       fs.rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  // An image that restarts itself exits 0 and hands the marker to the restarted process, whose dialog
+  // can already be open when a slow supervisor notices the exit. Deleting it restarts that timeout.
+  it.skipIf(process.platform !== 'linux')(
+    'leaves the pause marker alone when the image exits cleanly with its rollback still pending',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-relaunch-marker-'))
+      const image = path.join(dir, 'Hermes.AppImage')
+      const backup = path.join(dir, '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc')
+      const report = path.join(dir, 'supervisor')
+
+      try {
+        fs.writeFileSync(backup, 'old')
+        fs.writeFileSync(
+          image,
+          `#!/bin/sh\n: > "${backup}.rollback-requested"\necho "$PPID" > "${report}.part"\nmv "${report}.part" "${report}"\n`,
+          { mode: 0o755 }
+        )
+        const realSpawn = (await vi.importActual<typeof childProcess>('node:child_process')).spawn
+        vi.mocked(spawn).mockImplementationOnce((file, args, options) =>
+          realSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+        )
+
+        spawnRelaunch(image, [], { PATH: process.env.PATH }, '/mount/hermes', {
+          rollback: { backup, current: image }
+        }).stdin!.end()
+
+        await vi.waitFor(() => expect(fs.existsSync(report)).toBe(true), { timeout: 5000 })
+        const supervisor = fs.readFileSync(report, 'utf8').trim()
+        // Gone, or a zombie its new parent has not collected yet.
+        const state = (): string => {
+          try {
+            return /\) (\S)/.exec(fs.readFileSync(`/proc/${supervisor}/stat`, 'utf8'))?.[1] ?? 'gone'
+          } catch {
+            return 'gone'
+          }
+        }
+        await vi.waitFor(() => expect(['gone', 'Z']).toContain(state()), { timeout: 5000 })
+
+        expect(fs.existsSync(`${backup}.rollback-requested`)).toBe(true)
+        expect(fs.readFileSync(backup, 'utf8')).toBe('old')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it('rejects relative or NUL-containing rollback paths before spawning', () => {
+    expect(() =>
+      spawnRelaunch('/apps/Hermes.AppImage', [], {}, '/mount/hermes', {
+        rollback: { backup: 'rel.bak', current: '/apps/Hermes.AppImage' }
+      })
+    ).toThrow('Invalid AppImage rollback path')
+    expect(() =>
+      spawnRelaunch('/apps/Hermes.AppImage', [], {}, '/mount/hermes', {
+        rollback: { backup: '/apps/.a', current: '/apps/b\0c' }
+      })
+    ).toThrow('Invalid AppImage rollback path')
+  })
+
+  it('rejects invalid rollback poll timing before spawning', () => {
+    for (const maxPolls of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        spawnRelaunch('/apps/Hermes.AppImage', [], {}, '/mount/hermes', {
+          rollback: { backup: '/apps/.a', current: '/apps/Hermes.AppImage', maxPolls }
+        })
+      ).toThrow('Invalid AppImage rollback poll count')
+    }
+
+    for (const pollIntervalSeconds of [0, -0.1, 0.0001, 3601, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() =>
+        spawnRelaunch('/apps/Hermes.AppImage', [], {}, '/mount/hermes', {
+          rollback: { backup: '/apps/.a', current: '/apps/Hermes.AppImage', pollIntervalSeconds }
+        })
+      ).toThrow('Invalid AppImage rollback poll interval')
+    }
+  })
+
+  it('preserves an inherited rollback backup env var when relaunching without new rollback state', () => {
+    let childEnv: NodeJS.ProcessEnv | undefined
+    vi.mocked(spawn).mockImplementationOnce(((_file: string, _args: string[], options: childProcess.SpawnOptions) => {
+      childEnv = options.env
+
+      return { on: () => undefined, unref: () => undefined } as unknown as ChildProcess
+    }) as typeof spawn)
+    const pending = '.Hermes.AppImage.hermes-rollback-11111111-1111-1111-1111-111111111111'
+
+    spawnRelaunch('/apps/Hermes.AppImage', [], { [APPIMAGE_ROLLBACK_BACKUP_ENV]: pending }, '/apps/Hermes.AppImage')
+    expect(childEnv?.[APPIMAGE_ROLLBACK_BACKUP_ENV]).toBe(pending)
+  })
+})
+
+describe('cleanupPendingAppImageRollback', () => {
+  it.skipIf(process.platform === 'win32')(
+    'unlinks only a sibling regular rollback file for ownAppImage and always clears the env var',
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-rb-cleanup-'))
+      const apps = path.join(root, 'apps')
+      const mount = path.join(root, '.mount_HermesAb12')
+      const image = path.join(apps, 'Hermes.AppImage')
+      const exe = path.join(mount, 'hermes')
+      const uuid = '12345678-1234-1234-1234-123456789abc'
+      const validName = `.Hermes.AppImage.hermes-rollback-${uuid}`
+      const symlinkName = `.Link.AppImage.hermes-rollback-${uuid}`
+      const dirName = `.Dir.AppImage.hermes-rollback-${uuid}`
+      const outside = path.join(root, validName)
+      const victim = path.join(root, 'victim')
+      const regular = path.join(apps, validName)
+
+      try {
+        fs.mkdirSync(apps, { recursive: true })
+        fs.mkdirSync(path.join(apps, dirName))
+        fs.writeFileSync(image, 'app')
+        fs.writeFileSync(outside, 'outside')
+        fs.writeFileSync(victim, 'victim')
+        fs.writeFileSync(regular, 'backup')
+        fs.symlinkSync(victim, path.join(apps, symlinkName))
+
+        for (const bad of [`../${validName}`, 'Hermes.AppImage', symlinkName, dirName, `sub/${validName}`]) {
+          const env: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: bad }
+          expect(cleanupPendingAppImageRollback(exe, env)).toBe(false)
+          expect(env).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
+        }
+
+        // Foreign APPIMAGE (exe outside APPDIR) is ignored.
+        const foreignEnv: NodeJS.ProcessEnv = {
+          APPDIR: path.join(root, '.mount_Other'),
+          APPIMAGE: image,
+          [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName
+        }
+        expect(cleanupPendingAppImageRollback(exe, foreignEnv)).toBe(false)
+        expect(fs.existsSync(regular)).toBe(true)
+
+        // Matching sibling regular file is removed along with a regular refusal marker.
+        const marker = `${regular}.rollback-requested`
+        fs.writeFileSync(marker, '')
+        const okEnv: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName }
+        expect(cleanupPendingAppImageRollback(exe, okEnv)).toBe(true)
+        expect(okEnv).not.toHaveProperty(APPIMAGE_ROLLBACK_BACKUP_ENV)
+        expect(fs.existsSync(regular)).toBe(false)
+        expect(fs.existsSync(marker)).toBe(false)
+        expect(fs.existsSync(outside)).toBe(true)
+        expect(fs.existsSync(victim)).toBe(true)
+        expect(fs.existsSync(image)).toBe(true)
+
+        // Regular backup is removed while a symlink refusal marker (and its target) stay untouched.
+        fs.writeFileSync(regular, 'backup')
+        fs.symlinkSync(victim, marker)
+        const symlinkMarkerEnv: NodeJS.ProcessEnv = {
+          APPDIR: mount,
+          APPIMAGE: image,
+          [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName
+        }
+        expect(cleanupPendingAppImageRollback(exe, symlinkMarkerEnv)).toBe(true)
+        expect(fs.existsSync(regular)).toBe(false)
+        expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true)
+        expect(fs.readFileSync(victim, 'utf8')).toBe('victim')
+        fs.unlinkSync(marker)
+
+        // Stale regular marker is removed when backup is already gone; marker beside a symlink backup stays put.
+        fs.writeFileSync(marker, '')
+        const staleEnv: NodeJS.ProcessEnv = {
+          APPDIR: mount,
+          APPIMAGE: image,
+          [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName
+        }
+        expect(cleanupPendingAppImageRollback(exe, staleEnv)).toBe(false)
+        expect(fs.existsSync(marker)).toBe(false)
+
+        const symlinkBackupMarker = path.join(apps, `${symlinkName}.rollback-requested`)
+        fs.writeFileSync(symlinkBackupMarker, '')
+        const symlinkBackupEnv: NodeJS.ProcessEnv = {
+          APPDIR: mount,
+          APPIMAGE: image,
+          [APPIMAGE_ROLLBACK_BACKUP_ENV]: symlinkName
+        }
+        expect(cleanupPendingAppImageRollback(exe, symlinkBackupEnv)).toBe(false)
+        expect(fs.existsSync(symlinkBackupMarker)).toBe(true)
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    }
+  )
+})
+
+describe('markPendingAppImageRollbackRequested', () => {
+  it.skipIf(process.platform === 'win32')(
+    'creates a 0600 regular sibling marker only for a validated Linux regular backup and never follows symlinks',
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-rb-mark-'))
+      const apps = path.join(root, 'apps')
+      const mount = path.join(root, '.mount_HermesAb12')
+      const image = path.join(apps, 'Hermes.AppImage')
+      const exe = path.join(mount, 'hermes')
+      const uuid = '12345678-1234-1234-1234-123456789abc'
+      const validName = `.Hermes.AppImage.hermes-rollback-${uuid}`
+      const symlinkName = `.Link.AppImage.hermes-rollback-${uuid}`
+      const dirName = `.Dir.AppImage.hermes-rollback-${uuid}`
+      const missingName = `.Missing.AppImage.hermes-rollback-${uuid}`
+      const backup = path.join(apps, validName)
+      const marker = `${backup}.rollback-requested`
+      const victim = path.join(root, 'victim')
+      const dangling = path.join(root, 'dangling-target')
+
+      try {
+        fs.mkdirSync(apps, { recursive: true })
+        fs.mkdirSync(path.join(apps, dirName))
+        fs.writeFileSync(image, 'app')
+        fs.writeFileSync(backup, 'backup')
+        fs.writeFileSync(victim, 'keep')
+        fs.symlinkSync(victim, path.join(apps, symlinkName))
+
+        const okEnv: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName }
+
+        // Non-Linux platforms are a no-op.
+        expect(markPendingAppImageRollbackRequested(exe, okEnv, 'darwin')).toBe(false)
+        expect(fs.existsSync(marker)).toBe(false)
+
+        // Invalid names, missing/symlink/dir backups, relative APPIMAGE, and foreign mounts are refused.
+        for (const bad of [
+          '',
+          `../${validName}`,
+          `sub/${validName}`,
+          'Hermes.AppImage',
+          symlinkName,
+          dirName,
+          missingName
+        ]) {
+          expect(
+            markPendingAppImageRollbackRequested(
+              exe,
+              { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: bad },
+              'linux'
+            )
+          ).toBe(false)
+        }
+
+        expect(fs.existsSync(path.join(apps, `${symlinkName}.rollback-requested`))).toBe(false)
+        expect(fs.existsSync(path.join(apps, `${dirName}.rollback-requested`))).toBe(false)
+        expect(fs.existsSync(path.join(apps, `${missingName}.rollback-requested`))).toBe(false)
+        expect(
+          markPendingAppImageRollbackRequested(
+            exe,
+            { APPDIR: path.join(root, '.mount_Other'), APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName },
+            'linux'
+          )
+        ).toBe(false)
+        expect(
+          markPendingAppImageRollbackRequested(
+            exe,
+            { APPDIR: mount, APPIMAGE: 'Hermes.AppImage', [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName },
+            'linux'
+          )
+        ).toBe(false)
+
+        // Pre-existing symlink marker (existing or dangling) is rejected without touching its target.
+        fs.symlinkSync(victim, marker)
+        expect(markPendingAppImageRollbackRequested(exe, okEnv, 'linux')).toBe(false)
+        expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true)
+        expect(fs.readFileSync(victim, 'utf8')).toBe('keep')
+        fs.unlinkSync(marker)
+
+        fs.symlinkSync(dangling, marker)
+        expect(markPendingAppImageRollbackRequested(exe, okEnv, 'linux')).toBe(false)
+        expect(fs.existsSync(dangling)).toBe(false)
+        fs.unlinkSync(marker)
+
+        // Pre-existing directory at marker path is rejected without throwing.
+        fs.mkdirSync(marker)
+        expect(markPendingAppImageRollbackRequested(exe, okEnv, 'linux')).toBe(false)
+        fs.rmdirSync(marker)
+
+        // Read-only parent directory returns false without throwing.
+        if (process.getuid?.() !== 0) {
+          fs.chmodSync(apps, 0o500)
+          try {
+            expect(markPendingAppImageRollbackRequested(exe, okEnv, 'linux')).toBe(false)
+            expect(fs.existsSync(marker)).toBe(false)
+          } finally {
+            fs.chmodSync(apps, 0o700)
+          }
+        }
+
+        // Valid Linux call creates a 0600 regular file, preserves the env var, and is idempotent.
+        expect(markPendingAppImageRollbackRequested(exe, okEnv, 'linux')).toBe(true)
+        expect(okEnv[APPIMAGE_ROLLBACK_BACKUP_ENV]).toBe(validName)
+        const stat = fs.lstatSync(marker)
+        expect(stat.isFile()).toBe(true)
+        expect(stat.mode & 0o777).toBe(0o600)
+        expect(markPendingAppImageRollbackRequested(exe, okEnv, 'linux')).toBe(true)
+      } finally {
+        fs.chmodSync(apps, 0o700)
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it.skipIf(process.platform !== 'linux')('uses the default process.platform on Linux', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-rb-mark-linux-'))
+    const apps = path.join(root, 'apps')
+    const mount = path.join(root, '.mount_HermesAb12')
+    const image = path.join(apps, 'Hermes.AppImage')
+    const validName = '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+    const backup = path.join(apps, validName)
+
+    try {
+      fs.mkdirSync(apps, { recursive: true })
+      fs.writeFileSync(image, 'app')
+      fs.writeFileSync(backup, 'backup')
+      const env: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName }
+      expect(markPendingAppImageRollbackRequested(path.join(mount, 'hermes'), env)).toBe(true)
+      expect(fs.lstatSync(`${backup}.rollback-requested`).isFile()).toBe(true)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(process.platform !== 'linux')(
+    'pausePendingAppImageRollbackTimeout creates and removes only its own regular marker',
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-rb-pause-'))
+      const apps = path.join(root, 'apps')
+      const mount = path.join(root, '.mount_HermesAb12')
+      const image = path.join(apps, 'Hermes.AppImage')
+      const exe = path.join(mount, 'hermes')
+      const validName = '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+      const backup = path.join(apps, validName)
+      const marker = `${backup}.rollback-requested`
+      const victim = path.join(root, 'victim')
+      const env: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName }
+
+      try {
+        fs.mkdirSync(apps, { recursive: true })
+        fs.writeFileSync(image, 'app')
+        fs.writeFileSync(backup, 'backup')
+        fs.writeFileSync(victim, 'victim')
+
+        const release = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        const stat = fs.lstatSync(marker)
+        expect(stat.isFile()).toBe(true)
+        expect(stat.mode & 0o777).toBe(0o600)
+        expect(env[APPIMAGE_ROLLBACK_BACKUP_ENV]).toBe(validName)
+        release()
+        expect(fs.existsSync(marker)).toBe(false)
+        // Idempotent second release does not remove a later marker created after release.
+        expect(markPendingAppImageRollbackRequested(exe, env, 'linux')).toBe(true)
+        release()
+        expect(fs.lstatSync(marker).isFile()).toBe(true)
+
+        // Pre-existing refusal marker stays intact when pause releases.
+        const releaseExisting = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        releaseExisting()
+        expect(fs.lstatSync(marker).isFile()).toBe(true)
+        fs.unlinkSync(marker)
+
+        // Symlink marker is never followed or unlinked, and non-Linux is a no-op.
+        fs.symlinkSync(victim, marker)
+        const releaseSym = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        releaseSym()
+        expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true)
+        expect(fs.readFileSync(victim, 'utf8')).toBe('victim')
+        fs.unlinkSync(marker)
+
+        const releaseMac = pausePendingAppImageRollbackTimeout(exe, env, 'darwin')
+        expect(fs.existsSync(marker)).toBe(false)
+        releaseMac()
+
+        // If marker is replaced by a symlink while paused, release refuses to unlink it.
+        const releaseSwapped = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        fs.unlinkSync(marker)
+        fs.symlinkSync(victim, marker)
+        releaseSwapped()
+        expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true)
+        fs.unlinkSync(marker)
+
+        // Missing backup is a no-op without throwing.
+        fs.unlinkSync(backup)
+        const releaseMissing = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        expect(fs.existsSync(marker)).toBe(false)
+        releaseMissing()
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    }
+  )
 })
 
 describe('mountFreeEnv', () => {

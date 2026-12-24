@@ -1351,3 +1351,48 @@ def test_disk_full_dispatch_rolls_back_the_capacity_slot(monkeypatch):
 
     assert admitted["status"] == "dispatched", admitted
     assert _drain_for(admitted["delegation_id"]) is not None
+
+
+def test_lane_waited_unit_whose_submit_fails_settles_in_its_dispatchers_profile(tmp_path, monkeypatch):
+    """A unit waiting in its call's lane is started by whichever thread frees the lane (a pool callback with an
+    empty Context). When that submit fails, its cleanup and completion must still land in the profile that
+    dispatched it, not the releasing thread's default home."""
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    home_a.mkdir()
+    home_b.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home_b))  # what a thread without the dispatcher's Context resolves
+    release, cleaned = threading.Event(), []
+
+    def first():
+        release.wait(timeout=10)
+        return {"results": [{"task_index": 0, "status": "completed"}], "total_duration_seconds": 0}
+
+    def never_started(why):
+        cleaned.append(str(get_hermes_home()))
+        return ad._batch_crash(why, 0)
+
+    common = dict(goals=["x", "y"], context=None, toolsets=None, role="leaf", model="m", session_key="",
+                  max_async_children=1, slot_key="deleg_lane-1", unit_limit=1, never_started=never_started)
+    token = set_hermes_home_override(home_a)
+    try:
+        ad.dispatch_async_delegation_batch(delegation_id="deleg_lane-1", runner=first, task_indexes=[0], **common)
+        waited = ad.dispatch_async_delegation_batch(delegation_id="deleg_lane-2", runner=first, task_indexes=[1],
+                                                    **common)
+    finally:
+        reset_hermes_home_override(token)
+    assert waited["status"] == "dispatched"
+
+    def refuse(job, n):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(ad, "_submit_counted", refuse)
+    release.set()
+    evt = _drain_for("deleg_lane-2")
+    assert evt is not None and evt["status"] == "error", evt
+    assert cleaned == [str(home_a)]
+    token = set_hermes_home_override(home_a)
+    try:
+        assert ad.get_durable_delegation("deleg_lane-2")["state"] == "error"
+    finally:
+        reset_hermes_home_override(token)

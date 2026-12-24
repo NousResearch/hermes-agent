@@ -224,11 +224,13 @@ def has_audio_or_video(api_messages: Any) -> bool:
 def prepare_audio_for_route(agent: Any, api_messages: list) -> list:
     """The send seam: strip audio (and, for a route without vision, video groups) when the active
     route cannot take them, else retire the oldest audio past the request budget. Fail-open."""
+    agent._native_video_sent = False  # describes this request only; ``attach_native_videos`` sets it
     if not has_audio_or_video(api_messages):
         return api_messages
     try:
         return _prepare_audio_for_route(agent, api_messages)
     except Exception:
+        agent._native_video_sent = False
         logger.warning("audio route preparation failed; sending messages unchanged", exc_info=True)
         return api_messages
 

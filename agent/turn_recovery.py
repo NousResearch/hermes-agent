@@ -713,7 +713,7 @@ def recover_after_classification(
     ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
         return True, False
 
-    # A route that refused the video file (or its size, or the tokens it cost) gets frames from here on.
+    # A route that refused the video file, or its size, gets frames instead.
     if recover_video_refused(agent, api_error):
         _vlines(agent, f"🎞️  {agent.model} did not accept the video file — sending frames instead and retrying...")
         return True, False

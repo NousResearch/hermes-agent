@@ -4501,19 +4501,19 @@ Write only the summary body. Do not include any preamble or prefix."""
             self._summary_has_user_turn = not (summary_body and _NO_USER_TASK_SENTINEL in summary_body)
         scan.summary_indices = {idx for idx, _ in summary_hits}
 
-        # Summary rows are excluded from summarizer input, but a merged handoff carries genuine
-        # prior-tail user content — unwrap it into the window (#47274); standalone ones drop (None).
-        # The newest hit (summary_idx) may itself be a merged handoff — recover its prior tail too.
+        # Unwrap merged prior-tail content, dropping standalone summaries (#47274).
         def _window_row(idx: int, msg: dict[str, Any]):
             if idx not in scan.summary_indices:
                 return msg
             return self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(msg))
 
-        window = [_window_row(idx, msg) for idx, msg in enumerate(messages[compress_start:summary_idx], start=compress_start)]
-        window.append(_window_row(summary_idx, messages[summary_idx]))
+        # Reload may join the summary to a tool batch. Keep its calls with their results in the tail.
+        keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
+        window = [_window_row(i, messages[i]) for i in range(compress_start, summary_idx)]
+        if not keeps_calls:
+            window.append(_window_row(summary_idx, messages[summary_idx]))
         scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]
-        if summary_idx >= compress_end:
-            scan.tail_start = summary_idx + 1
+        scan.tail_start = max(compress_end, summary_idx if keeps_calls else summary_idx + 1)
         return scan
 
     def _begin_compress_attempt(self, current_tokens: Optional[int], force: bool) -> dict[str, Any]:
@@ -4657,7 +4657,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         tail_messages: list[dict[str, Any]] = []
         # Start at tail_start, not compress_end: the rehydration scan may have advanced it (#57835).
         for i in range(max(compress_end, tail_start), len(messages)):
-            if i in summary_indices and i >= tail_start:
+            if i in summary_indices and i >= tail_start and not messages[i].get("tool_calls"):
                 continue  # already folded into _previous_summary; don't re-emit
             stripped = self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(messages[i]))
             if stripped is not None:

@@ -88,6 +88,42 @@ def test_a_remote_or_peer_target_cannot_ask_for_a_new_session(tmp_path, monkeypa
         assert "status" not in result, (target, result)
 
 
+def test_a_connection_qualified_target_never_reaches_a_local_look_alike(tmp_path, monkeypatch):
+    """'bob@mini' names the remote bob. A local bot whose friendly name slugs to 'bob-mini' must not
+    take a new-session hand-off meant for it: refused as local-only, nothing sent anywhere."""
+    from bots import relay as bot_relay
+    calls = _capture_spawn(monkeypatch)
+    home = _managed_home(tmp_path, teammates=("researcher",))
+    (home / "profiles" / "researcher" / "profile.yaml").write_text(
+        "display_name: Bob Mini\nui_meta:\n  hermes-bots:\n    title: Bob Mini\n", encoding="utf-8")
+    authority = _canonical_target(monkeypatch, home / "profiles" / "researcher")
+    bot_relay.write_remote_roster(home, [
+        {"profile": "bob", "handle": "bob", "connection_id": "mini", "connection_label": "mini"}])
+    agent = _FakeAgent(home, title="Bot Chat")
+
+    refused = json.loads(message_agent_tool(target="bob@mini", message="hi", new_session="Review", agent=agent))
+    assert "error" in refused and "status" not in refused, refused
+    assert authority.calls == [] and calls == [] and bot_relay.claim_pending_envelopes(home) == []
+    # Without new_session the same target still relays to the remote bob.
+    relayed = json.loads(message_agent_tool(target="bob@mini", message="hi", agent=agent))
+    assert relayed["status"] == "queued", relayed
+    assert authority.calls == [] and len(bot_relay.claim_pending_envelopes(home)) == 1
+
+
+def test_the_senders_own_name_is_refused_not_relayed_without_new_session(tmp_path, monkeypatch):
+    """'default' from the default bot can only mean a same-named bot on another machine: a
+    new-session hand-off is refused there, never relayed with new_session silently dropped."""
+    from bots import relay as bot_relay
+    _capture_spawn(monkeypatch)
+    home = _managed_home(tmp_path)
+    bot_relay.write_remote_roster(home, [
+        {"profile": "default", "handle": "hermes", "connection_id": "cloud-1", "connection_label": "Cloud"}])
+    result = json.loads(message_agent_tool(target="default", message="hi", new_session="Review",
+                                           agent=_FakeAgent(home)))
+    assert "error" in result and "status" not in result, result
+    assert bot_relay.claim_pending_envelopes(home) == []
+
+
 def test_a_bad_title_is_refused_before_anything_is_sent(tmp_path, monkeypatch):
     home, authority, calls = _setup(tmp_path, monkeypatch)
     agent = _FakeAgent(home, title="Bot Chat")

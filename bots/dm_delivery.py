@@ -179,7 +179,11 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
     # A connection-qualified target ('hermes@mini') names a relay row outright; it is the form the relay itself
     # hands out for a colliding row, and stamps on replies. Resolved locally first, a local bot whose friendly
     # name slugs to 'hermes-mini' captured it. An '@' name no connection answers to still resolves locally.
-    if "@" in raw_target.strip().lstrip("@") and not sender.new_session:
+    if "@" in raw_target.strip().lstrip("@"):
+        if sender.new_session:
+            # Never resolved locally: that is the capture the comment above describes (a local
+            # 'Bob Mini' answering 'bob@mini'), and a connection names another machine's bot.
+            return _err(_NEW_SESSION_LOCAL_ONLY)
         # The sender's own relay folder, as below: the default's would relay a named bot's DM as the default.
         relayed = _try_relay_delivery(Path(sender.home), raw_target, content, me, **delivery)
         if relayed is not None:
@@ -189,7 +193,9 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
     is_local_shape = bool(_LOCAL_TARGET_RE.match(raw_target))
     if resolved is None and not is_local_shape and "@" not in raw_target:
         return sender.roster_err(f"Invalid target: {raw_target!r}.")
-    if resolved is None and sender.new_session:
+    if sender.new_session and (resolved is None or resolved == me):
+        # Unknown locally, or the sender's own name (only a same-named bot on another machine could
+        # take it): either way not a teammate on this install, and new_session is never dropped.
         return _err(_NEW_SESSION_LOCAL_ONLY)
     if resolved is None or resolved == me:
         # Unknown locally, or same-name target on ANOTHER connection (this gateway's 'default'

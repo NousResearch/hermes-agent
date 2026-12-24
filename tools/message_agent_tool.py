@@ -205,7 +205,7 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
     session_title = " ".join(str(new_session or "").split())
     if len(session_title) > NEW_SESSION_TITLE_MAX:
         return _err(f"new_session title too long ({len(session_title)} chars > {NEW_SESSION_TITLE_MAX}).")
-    if session_title.startswith("Bot Chat"):
+    if session_title.casefold().startswith("bot chat"):
         return _err("new_session names a new chat: pick another title, or omit it to use the Bot Chat.")
     root, me = _hermes_root(Path(home)), _self_profile_name(Path(home))
     roster_homes = dict(_roster(root))

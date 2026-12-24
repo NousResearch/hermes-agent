@@ -215,20 +215,39 @@ NEW_SESSION_TITLE_MAX = 100
 
 
 def _new_session_title(value):
-    """The proposed title of a new-session hand-off, whitespace-collapsed; None when absent."""
+    """The proposed title of a new-session hand-off in its stored form (``sanitize_title``: the
+    checks see what the store will hold); None when absent."""
     if value is None:
         return None
-    title = ' '.join(value.split()) if isinstance(value, str) else ''
-    if not title or len(title) > NEW_SESSION_TITLE_MAX or title.startswith('Bot Chat'):
+    from persistence.conversation.sessions import sanitize_title
+    try:
+        title = sanitize_title(value) if isinstance(value, str) else None
+    except ValueError:
+        title = None
+    if not title or len(title) > NEW_SESSION_TITLE_MAX or title.casefold().startswith('bot chat'):
         raise AuthorityRefusal('invalid_params')
     return title
+
+
+def _free_title(store, title):
+    """*title* when no chat holds it, else the first free ``<title> (N)``, cut to fit the length
+    limit. Not ``next_title_in_lineage``: a hand-off title may end in a real ``#123`` (a PR or a
+    ticket) that its numbering would strip, and ``#N`` marks a lineage, which this is not."""
+    if store.sessions.get_by_title(title) is None:
+        return title
+    for number in range(2, 1000):
+        suffix = f' ({number})'
+        candidate = title[:NEW_SESSION_TITLE_MAX - len(suffix)].rstrip() + suffix
+        if store.sessions.get_by_title(candidate) is None:
+            return candidate
+    raise AuthorityRefusal('admission_conflict')
 
 
 async def _new_session_target(authority, actor, key, title):
     """A fresh chat of this bot for one hand-off. Its creation identity is derived from the
     delivery id, so a same-id replay or a restart reaches the same session and never mints a
     second one. Minted like the Bot Chat (Desktop surface, follows the profile), visible, under
-    *title*, numbered when another chat already holds it."""
+    *title*, or ``<title> (N)`` when another chat already holds it."""
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     from gateway.session_local import (
@@ -255,8 +274,15 @@ async def _new_session_target(authority, actor, key, title):
             ref = resolve_local_target(authority, actor, ref.session_id)
         row = store.sessions.get(ref.session_id)
         if row is not None and not row.title:
-            await tracked_write(authority, partial(title_new_session, authority, ref,
-                                                   store.sessions.next_title_in_lineage(title)))
+            # A rename elsewhere (not under this lock) can take the free title first: pick the next one.
+            # Still untitled after that, the hand-off runs anyway (auto-titling names it), never stranded.
+            for _attempt in range(3):
+                try:
+                    await tracked_write(authority, partial(title_new_session, authority, ref, _free_title(store, title)))
+                    break
+                except AuthorityRefusal as exc:
+                    if exc.reason != 'admission_conflict':
+                        raise
     return _admission_target(authority, actor, ref)
 
 
@@ -877,7 +903,7 @@ async def deliver(connection, params):
     # Not part of the receipt (it is stale a second later): the sender's ack and its runner's replays.
     extra = {'target_state': bot_chat_state(connection.authority, answer['session_id'])}
     if params.get('new_session') is not None:
-        # The title the new session got (numbered when another chat held the proposed one), so the
+        # The title the new session got (``<title> (N)`` when another chat held the proposed one), so the
         # sender can tell its user where to find the hand-off.
         row = authority_persistence(connection.authority).sessions.get(answer['session_id'])
         if row is not None and row.title:
@@ -984,7 +1010,10 @@ async def _deliver(connection, params):
         if answer is not None:
             return answer
         try:
-            await _migrate(authority, actor, home, root)
+            if new_session is None:
+                # Legacy Bot Chat tickets move on a Bot Chat delivery. A new-session hand-off never
+                # touches the Bot Chat, so a held Bot Chat cannot refuse it (``_settle`` relies on that).
+                await _migrate(authority, actor, home, root)
             _, record = await read_receipt(home, key)
             answer = await _receipt_answer(authority, actor, home, record, identity, retry_path=path)
             if answer is not None:
@@ -1037,8 +1066,8 @@ async def _settle(connection, params):
         _, record = await read_receipt(home, key)
         if record is None:
             if new_session is not None:
-                # A new session has no other writer to hold it, so its deliver is never refused that
-                # way: a settle for it proves nothing, and the outcome stays unknown.
+                # Its deliver is never refused as held (a fresh session has no other writer, and it
+                # skips the Bot Chat's legacy migration), so a settle proves nothing: outcome unknown.
                 raise AuthorityRefusal('unknown_execution')
             record = _not_sent_record(authority, actor, home, key, message, author, category)
             await write_receipt(home, record)

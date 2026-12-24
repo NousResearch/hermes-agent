@@ -81,8 +81,45 @@ async def test_two_hand_offs_get_two_sessions_and_a_numbered_title(headless):
     two = await _send(headless, 'd', new_session='Release review')
     assert one['session_id'] != two['session_id']
     assert (session_row(db, one['session_id'])['title'], session_row(db, two['session_id'])['title']) == (
-        'Release review', 'Release review #2')
-    assert two['session_title'] == 'Release review #2'
+        'Release review', 'Release review (2)')
+    assert two['session_title'] == 'Release review (2)'
+
+
+@pytest.mark.asyncio
+async def test_a_title_ending_in_a_real_number_keeps_it(headless):
+    # A PR or ticket number is part of the title, not a lineage counter to strip and renumber.
+    one = await _send(headless, '3', new_session='Review PR #175125')
+    two = await _send(headless, '4', new_session='Review PR #175200')
+    again = await _send(headless, '5', new_session='Review PR #175125')
+    assert [one['session_title'], two['session_title'], again['session_title']] == [
+        'Review PR #175125', 'Review PR #175200', 'Review PR #175125 (2)']
+
+
+@pytest.mark.asyncio
+async def test_a_full_length_duplicate_title_is_cut_to_fit_and_still_runs(headless):
+    db = headless.authority.persistence
+    title = 'x' * 100
+    one = await _send(headless, '6', new_session=title)
+    two = await _send(headless, '7', new_session=title)
+    await async_wait_until(lambda: len(headless.executed) == 2, timeout=10, interval=.05)
+    titles = [session_row(db, a['session_id'])['title'] for a in (one, two)]
+    assert titles == [title, 'x' * 96 + ' (2)'] and all(len(t) <= 100 for t in titles)
+    assert {s for s, _, _ in headless.executed} == {one['session_id'], two['session_id']}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_sends_of_one_delivery_make_one_session_and_one_turn(headless):
+    import asyncio
+    db = headless.authority.persistence
+    answers = await asyncio.gather(*(_send(headless, '8', new_session='Release review') for _ in range(3)),
+                                   return_exceptions=True)
+    sids = {a['session_id'] for a in answers if isinstance(a, dict)}
+    assert len(sids) == 1, answers
+    # Every send returned, so every admission it could make is committed: exactly one turn.
+    assert len(db.admissions.match(request_id='bot:' + '8' * 32)) == 1
+    await async_wait_until(lambda: _receipt(headless, '8').get('status') == 'settled', timeout=10, interval=.05)
+    assert [s for s, _, _ in headless.executed] == list(sids)
+    assert db.sessions.get_by_title('Release review (2)') is None
 
 
 @pytest.mark.asyncio
@@ -99,6 +136,8 @@ async def test_a_plain_dm_still_lands_in_the_bot_chat(headless):
     dict(new_session='   '),
     dict(new_session='x' * 101),
     dict(new_session='Bot Chat (mine)'),
+    dict(new_session='\u200bBot Chat'),   # the stored form (zero-width removed) is the reserved title
+    dict(new_session='bot chat'),
     dict(new_session=42),
     dict(new_session='Review', session_id='local-pinned'),   # a new chat pins no existing one
 ])

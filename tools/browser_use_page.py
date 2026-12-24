@@ -38,7 +38,9 @@ _SECRET_WORDS = (
     r"\b(?:exp(?:iry|iration)?(?:\s*date)?|mm\s*yy|valid\s*thru)\b",
     r"\b(?:one[\s-]?time|verification|security|auth(?:entication|enticator)?|2fa|two[\s-]?factor|mfa|totp|otp|"
     r"passcode|sms)\b.*\b(?:code|pin|token)\b|\b(?:otp|totp|2fa|mfa|verification\s*code|passcode)\b",
+    # Ours: secrets the vault finds by other means, or not at all.
     r"\bpass(?:word|code|phrase)\b",
+    r"\bcc\s*number\b",
 )
 
 _SETUP_JS = r"""
@@ -213,11 +215,11 @@ _SETUP_JS = r"""
     return el; };
   const within = (el, box) => { for (let n = el; n; n = n.parentNode || n.host) if (n === box) return true; return false; };
   // Where input to this control lands, or why it must not be sent. The one check before every click and fill.
-  const reach = (id, scroll) => {
+  const reach = id => {
     const el = find(id); if (!el) return {error: 'stale'};
     const f = face(el); if (!f) return {error: 'hidden'};
     if (off(el)) return {error: 'disabled'};
-    if (scroll) f.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    f.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
     // The first line box: the middle of a link that wraps can lie outside it.
     const box = [...f.getClientRects()].find(r => r.width > 0 && r.height > 0);
     if (!box) return {error: 'hidden'};
@@ -245,7 +247,7 @@ _SETUP_JS = r"""
   // Page handlers run after this call returns: one that opens a dialog would hold the call until it is answered.
   const fire = el => setTimeout(() => { for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, {bubbles: true})); }, 0);
   H.fill = (id, value) => {
-    const at = reach(id, true); if (at.error) return at;
+    const at = reach(id); if (at.error) return at;
     const el = find(id), select = el.tagName === 'SELECT', input = el.tagName === 'INPUT';
     if (locked(el)) return {error: 'disabled'};
     if (input && /^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type)) return {error: 'kind', kind: el.type};
@@ -269,7 +271,7 @@ _SETUP_JS = r"""
     return {type: true, empty: !(el.value ?? el.textContent)};
   };
   // Asked again right before the keys: they go to whatever has the focus.
-  H.ready = id => { const at = reach(id, false); if (at.error) return at;
+  H.ready = id => { const at = reach(id); if (at.error) return at;
     const el = find(id); return locked(el) ? {error: 'disabled'} : focused(el) ? {} : {error: 'focus'}; };
 })()
 """
@@ -342,9 +344,16 @@ class _Page:
     def click_ref(self, ref: str) -> str:
         """Click a ref with the mouse. Returns what changed."""
         before = self._start()
-        self._checked(ref, self._call("aim", ref, True))
-        time.sleep(0.05)  # scrolling to it may have made the page redraw: look again before the mouse goes there
-        aim = self._checked(ref, self._call("aim", ref, False))
+        aim = self._checked(ref, self._call("aim", ref))
+        # Scrolling to it may make the page redraw or load more above it: look again until it stays where it is.
+        for _ in range(4):
+            time.sleep(0.05)
+            seen, aim = aim, self._call("aim", ref)
+            if "error" in aim:
+                raise RuntimeError(f"{ref} was there, but the page changed when it was scrolled into view. Nothing was "
+                                   "clicked; call page_list() to see the page now")
+            if aim == seen:
+                break
         self._input(self._h.click_at_xy, aim["x"], aim["y"])
         return self._changes(f"clicked {ref}", before)
 

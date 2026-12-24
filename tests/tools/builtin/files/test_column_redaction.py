@@ -235,6 +235,28 @@ def test_generated_file_helper_can_follow_the_returned_cursor(tmp_path):
     assert end["content"] == "2|last word"
     assert end["text"] == "last word"
     assert "next_read" not in end
+    assert page["text"] + end["text"] == "a" * 2000 + "last word"
+    assert page["content"].endswith("... [truncated]")
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_cell_text_rebuilds_a_clipped_json_record_and_keeps_literal_markers(tmp_path, ending):
+    path = tmp_path / "records.jsonl"
+    record = json.dumps({"value": "x" * 4500})
+    literal = "a source line that says ... [truncated]"
+    path.write_bytes(ending.join([literal, record, "tail", ""]).encode())
+
+    with programmatic_file_read():
+        page = read({"path": str(path)})
+        first, rebuilt, after = page["text"].split("\n")[:3]
+        cursor = page["next_read"]
+        while cursor:
+            fragment = read(cursor)
+            rebuilt += fragment["text"]
+            cursor = fragment.get("next_read")
+
+    assert (first, after) == (literal, "tail")
+    assert json.loads(rebuilt) == json.loads(record)
 
 
 def test_url_on_another_line_does_not_unmask_env_or_yaml_secrets(tmp_path, monkeypatch):

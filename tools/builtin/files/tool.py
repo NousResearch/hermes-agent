@@ -861,6 +861,12 @@ def _format_read_page(
         result_dict["content"] = result.content
     result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
                                        offset=offset, limit=limit, total_lines=result.total_lines))
+    if "text" in result_dict and (cursor := result_dict.get("next_read")):
+        # Cells join ``text`` across cursors, so the clipped row ends where the next read starts.
+        rows = result_dict["text"].split("\n")
+        index = cursor["offset"] - offset
+        rows[index] = rows[index][:cursor["column_offset"] - 1]
+        result_dict["text"] = "\n".join(rows)
     return redacted
 
 

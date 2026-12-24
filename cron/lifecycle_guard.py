@@ -1746,6 +1746,30 @@ def contains_gateway_lifecycle_command_or_referenced_script(
     return scan_gateway_lifecycle(command, cwd=cwd, read_remote_script=read_remote_script)[0]
 
 
+def _refuse_non_python_interpreter(resolved_script: Path) -> None:
+    """Refuse a runnable text interpreter that is not Python (a shell wrapper/shim named python3).
+
+    Same precondition as ``_resolve_cron_interpreter``: only a runnable regular file is judged;
+    anything else gets its own named error at run time ("not a file", "not executable").
+    """
+    try:
+        mode = resolved_script.stat().st_mode
+    except OSError:
+        mode = 0
+    if not (stat.S_ISREG(mode) and mode & 0o111):
+        return
+    from cron.scheduler_script import _interpreter_rejects_foreign_shebang
+
+    if _interpreter_rejects_foreign_shebang(resolved_script):
+        raise GatewayLifecycleBlocked(
+            "Blocked: the cron job's interpreter must be a Python executable, not a text "
+            f"script: {resolved_script} has no Python shebang. A shell wrapper named "
+            "python3 would run the .py body as shell. pyenv shims "
+            "(~/.pyenv/shims/python3) are shell wrappers too — point `interpreter` at the "
+            "real interpreter (~/.pyenv/versions/<version>/bin/python3)."
+        )
+
+
 def check_gateway_lifecycle(
     prompt: Optional[str],
     script: Optional[str] = None,
@@ -1756,13 +1780,13 @@ def check_gateway_lifecycle(
     """Raise ``GatewayLifecycleBlocked`` if *prompt*, a script or the *interpreter* carries a
     gateway-lifecycle command. Every file the job runs (script, monitor_script, text interpreter)
     is read from disk: each is scanned in its own segment so its relative references resolve
-    against its own directory, and a command cannot be hidden by splitting it inside one field
-    (splitting across fields is no longer joined, so `hermes gateway` + `restart` in another
-    field is not a match). A ``.py`` job keeps the Python scan (the data-exemption regex, no
-    shell reference walk — that walk reads ``open("/path")`` arguments as executed scripts) unless
-    its interpreter is a non-Python text wrapper: a file merely named ``python3`` can be a shell
-    wrapper, and then the body would run as shell. Such interpreters (including pyenv shims) are
-    refused. Callers let the ``ValueError``-shaped exception propagate."""
+    against its own directory, and the concatenated text is scanned too so a command split across
+    fields (`hermes gateway` + `restart` in another field) is still caught. A ``.py`` script keeps
+    the Python scan (the data-exemption regex, no shell reference walk — that walk reads
+    ``open("/path")`` arguments as executed scripts) even when a ``.sh`` script is in the same job,
+    unless its interpreter is a non-Python text wrapper: a file merely named ``python3`` can be a
+    shell wrapper, and then the body would run as shell. Such interpreters (including pyenv shims)
+    are refused. Callers let the ``ValueError``-shaped exception propagate."""
     combined = str(prompt) if prompt is not None else ""
     scripts = [s for s in (script, monitor_script) if s]
     interpreter_raw = (
@@ -1770,10 +1794,10 @@ def check_gateway_lifecycle(
     )
     job_resolved: list[Optional[Path]] = []
     refusal: Optional[str] = None
-    # (text, cwd) per script: relative references resolve against each script's OWN directory.
-    segments: list[tuple[str, Optional[str]]] = []
+    # (text, cwd, is_python): relative references resolve against each script's OWN directory.
+    segments: list[tuple[str, Optional[str], bool]] = []
     if combined:
-        segments.append((combined, _resolve_script_directory(scripts[0]) if scripts else None))
+        segments.append((combined, _resolve_script_directory(scripts[0]) if scripts else None, False))
     candidates = scripts + ([interpreter_raw] if interpreter_raw else [])
     for index, candidate in enumerate(candidates):
         is_interpreter = interpreter_raw is not None and index == len(scripts)
@@ -1796,29 +1820,21 @@ def check_gateway_lifecycle(
                 "(e.g. ~/.hermes/scripts/) and recreate the job."
             )
         if is_interpreter and resolved_script is not None:
-            # Same precondition as _resolve_cron_interpreter: only a runnable regular file. Anything
-            # else gets its own named error at run time ("not a file", "not executable").
-            try:
-                mode = resolved_script.stat().st_mode
-            except OSError:
-                mode = 0
-            if stat.S_ISREG(mode) and mode & 0o111:
-                from cron.scheduler_script import _interpreter_rejects_foreign_shebang
-
-                if _interpreter_rejects_foreign_shebang(resolved_script):
-                    raise GatewayLifecycleBlocked(
-                        "Blocked: the cron job's interpreter must be a Python executable, not a text "
-                        f"script: {resolved_script} has no Python shebang. A shell wrapper named "
-                        "python3 would run the .py body as shell. pyenv shims "
-                        "(~/.pyenv/shims/python3) are shell wrappers too — point `interpreter` at the "
-                        "real interpreter (~/.pyenv/versions/<version>/bin/python3)."
-                    )
+            _refuse_non_python_interpreter(resolved_script)
         script_text, script_refusal = _read_script_for_scanning(candidate)
         if script_refusal and not refusal:
             refusal = script_refusal
         if script_text:
             combined = f"{combined}\n{script_text}"
-            segments.append((script_text, _resolve_script_directory(candidate)))
+            segments.append(
+                (
+                    script_text,
+                    _resolve_script_directory(candidate),
+                    not is_interpreter
+                    and resolved_script is not None
+                    and resolved_script.suffix == ".py",
+                )
+            )
 
     python_script = (
         bool(job_resolved)
@@ -1841,12 +1857,26 @@ def check_gateway_lifecycle(
             unsafe = _lifecycle_command_scan_with_data_exemption(combined)
     else:
         unsafe = False
-        for segment_text, segment_cwd in segments:
-            segment_unsafe, segment_refusal = scan_gateway_lifecycle(segment_text, cwd=segment_cwd)
+        for segment_text, segment_cwd, segment_is_python in segments:
+            if segment_is_python:
+                # Same Python scan as above, per script: a `.sh` monitor in the same job must not
+                # send the `.py` source through the shell reference walk.
+                segment_unsafe, segment_refusal = (
+                    _lifecycle_command_scan_with_data_exemption(segment_text),
+                    None,
+                )
+            else:
+                segment_unsafe, segment_refusal = scan_gateway_lifecycle(
+                    segment_text, cwd=segment_cwd
+                )
             if segment_refusal and not refusal:
                 refusal = segment_refusal
             if segment_unsafe:
                 unsafe = True
+        if not unsafe and _direct_lifecycle_scan(combined):
+            # Cross-field split (prompt/script/monitor): main concatenated the fields before
+            # scanning, and dropping that let `hermes gateway` + `restart` in another field pass.
+            unsafe = True
     if unsafe and refusal:
         raise GatewayLifecycleBlocked(
             f"Blocked: the lifecycle guard could not scan this cron job or referenced script: {refusal}. "

@@ -126,6 +126,44 @@ def test_shell_shim_interpreter_refused_at_creation(tmp_path):
         check_gateway_lifecycle(None, str(job), interpreter=str(shim))
 
 
+def test_lifecycle_command_split_across_prompt_and_script_is_blocked(tmp_path):
+    job = tmp_path / "job.sh"
+    job.write_text("restart\n", encoding="utf-8")
+    with pytest.raises(GatewayLifecycleBlocked):
+        check_gateway_lifecycle("hermes gateway", str(job))
+
+
+def test_lifecycle_command_split_across_script_and_monitor_is_blocked(tmp_path):
+    job = tmp_path / "job.sh"
+    job.write_text("hermes gateway\n", encoding="utf-8")
+    monitor = tmp_path / "mon.sh"
+    monitor.write_text("restart\n", encoding="utf-8")
+    with pytest.raises(GatewayLifecycleBlocked):
+        check_gateway_lifecycle(None, str(job), str(monitor))
+
+
+def test_mixed_py_script_with_sh_monitor_and_interpreter_may_open_data_files(tmp_path):
+    interp = tmp_path / "python3"
+    interp.write_text("#!/usr/bin/env python3\nprint(1)\n", encoding="utf-8")
+    interp.chmod(0o755)
+    big = tmp_path / "big.csv"
+    big.write_text("x" * 1_600_000, encoding="utf-8")
+    job = tmp_path / "job.py"
+    job.write_text(f'open("{big}").read()\n', encoding="utf-8")
+    monitor = tmp_path / "mon.sh"
+    monitor.write_text("echo hi\n", encoding="utf-8")
+    check_gateway_lifecycle(None, str(job), str(monitor), interpreter=str(interp))
+
+
+def test_mixed_py_script_still_scans_sh_monitor_for_lifecycle_commands(tmp_path):
+    job = tmp_path / "job.py"
+    job.write_text("print(1)\n", encoding="utf-8")
+    monitor = tmp_path / "mon.sh"
+    monitor.write_text("systemctl --user restart hermes-gateway\n", encoding="utf-8")
+    with pytest.raises(GatewayLifecycleBlocked):
+        check_gateway_lifecycle(None, str(job), str(monitor))
+
+
 def test_pipe_wrapper_chain_is_not_exponential():
     line = "grep x file | " + "env " * 40 + "zz"
     start = time.monotonic()

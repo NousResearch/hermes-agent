@@ -82,7 +82,9 @@ written against the disk door (what you and the agent write);
 differences. Radio ships as a bundled SDK-only plugin, off by default. Enable it
 in **Capabilities → Plugins** for free live streams, station search, and status-bar
 playback controls with an audio-reactive waveform. It uses the existing plugin
-toggle and contributes nothing while disabled. Reference demos live in the companion
+toggle and contributes nothing while disabled. Winter Mode is bundled too: from
+1 December to 6 January a new chat offers a snowflake button, and nothing is drawn
+until someone presses it. Reference demos live in the companion
 [`hermes-example-plugins`](https://github.com/NousResearch/hermes-example-plugins)
 repo.
 

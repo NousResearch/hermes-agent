@@ -46,6 +46,13 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _record_child_tool_round(agent: Any, messages: list, start: int) -> None:
+    """Snapshot only this batch's metadata before compaction can remove the call rows."""
+    trace = getattr(agent, "_delegate_tool_trace", None)
+    if trace is not None and len(messages) > start:
+        trace.record_round(messages[start:])
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -77,6 +84,7 @@ def run_tool_round(
             args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
             logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
 
+    validation_start = len(messages)
     _tvv = validate_tool_calls(
         agent, assistant_message, finish_reason, messages=messages,
         conversation_history=conversation_history, api_call_count=api_call_count,
@@ -85,6 +93,7 @@ def run_tool_round(
     if _tvv.action == "return":
         return _verdict("return", _tvv.result)
     if _tvv.action == "continue":
+        _record_child_tool_round(agent, messages, validation_start)
         return _verdict("continue")
 
     # Normalize only this unpersisted turn. Each local bridge entry must pass
@@ -114,6 +123,7 @@ def run_tool_round(
     assistant_msg, duplicate_previous_interim = stage_tool_call_message(
         agent, assistant_message=assistant_message, finish_reason=finish_reason, messages=messages
     )
+    round_start = len(messages)
     append_message(messages, assistant_msg)
 
     # Mixed batch: error-result invalid calls and drop them from execution.
@@ -193,6 +203,8 @@ def run_tool_round(
         final_response = render_exit_explanation(agent, _turn_exit_reason)
         failed = True
         return _verdict("break")
+
+    _record_child_tool_round(agent, messages, round_start)
 
     if agent._tool_guardrail_halt_decision is not None:
         decision = agent._tool_guardrail_halt_decision

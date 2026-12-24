@@ -849,6 +849,20 @@ class GatewayTurnPrepareMixin:
                 source, t("gateway.notify.no_home_channel", platform=platform_name.title(), sethome_cmd=sethome_cmd),
             )
 
+    def _reaction_sidecar_note(self, session_key: str) -> str:
+        """``[The user reacted ...]`` note for user reactions taken since the last turn, or ``""``
+        when ``display.message_reactions`` is off, no store is available or nothing is pending. The
+        read stamps the taken reactions ``seen`` (exactly-once announcement on the next turn)."""
+        if not session_key:
+            return ""
+        from gateway.run import _load_gateway_config
+        from gateway.reaction_notes import pending_reaction_note
+        display = _load_gateway_config().get("display") or {}
+        store = getattr(self, "session_store", None)
+        persistence = store._persistence_for_key(session_key) if store is not None else None
+        return pending_reaction_note(persistence, session_key,
+                                     enabled=bool(display.get("message_reactions", False)))
+
     def _hmwa_apply_message_timestamp(self, event, message_text):
         """Capture the platform event time as message metadata and keep the persisted transcript
         clean — strip any leading timestamp prefix and the Discord triggering-message note (a
@@ -990,6 +1004,13 @@ class GatewayTurnPrepareMixin:
         _vc_note = self._voice_channel_sidecar_note(event, source, session_key)
         if _vc_note:
             turn_sidecar_notes.append(_vc_note)
+
+        # User reactions since the last turn ride this turn's user message as a one-time note (the
+        # read stamps them seen). Desktop and webapp sessions never reach the TUI prompt.turn call
+        # site that assembles it, so the canonical path assembles it here too (#175651).
+        _reaction_note = self._reaction_sidecar_note(session_key)
+        if _reaction_note:
+            turn_sidecar_notes.append(_reaction_note)
 
         # Auto-analyze user images so the model gets a description plus the local path.
         message_text = await self._prepare_profile_scoped_inbound_message_text(

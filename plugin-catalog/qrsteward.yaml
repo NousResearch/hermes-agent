@@ -1,8 +1,8 @@
 name: qrsteward
 title: QRSteward
 repo: https://github.com/qrsteward/qr-code-mcp-server
-sha: f39506477dbea4cc1a129101683fee94bae512e4
-version: "1.0.0"
+sha: 988275ad6f91c31b0d3d6132870bc10e90602ed7
+version: "1.0.1"
 description: "Dynamic QR codes for print through QRSteward's hosted MCP server (Streamable HTTP at https://mcp.qrsteward.com/mcp, OAuth sign-in, no keys in config): create one code or up to 200 at once, change where a printed code points, replace a hosted PDF, group codes by campaign, read scan reports and download PNG, SVG or ZIP files. Bundles the qrsteward skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to mcp.qrsteward.com and acts on the user's QRSteward account; the tool set is served by that server at runtime and is not covered by the pinned sha. Tools can change where already printed codes lead, replace a hosted PDF (the old file is deleted), and pause or archive codes; archiving cannot be undone. Download links last 60 minutes and work for anyone who has them. Batches, campaigns, hosted PDFs, SVG and ZIP need a paid account. The package marks the server untrusted, so Hermes asks before its tools run."
 maintainer: QRSteward
 tier: community

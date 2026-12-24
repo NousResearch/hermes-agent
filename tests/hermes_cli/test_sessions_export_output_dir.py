@@ -13,9 +13,7 @@ def _export(monkeypatch, *argv):
     with open_persistence(profile_scope()) as store:
         seed_session(store, "sess-123", "cli")
         seed_messages(store, "sess-123", {"role": "user", "content": "hi"})
-    monkeypatch.setattr(
-        sys, "argv", ["hermes", "sessions", "export", "--session-id", "sess", *argv]
-    )
+    monkeypatch.setattr(sys, "argv", ["hermes", "sessions", "export", "--session-id", "sess", *argv])
     main_mod.main()
 
 
@@ -43,9 +41,7 @@ def _run(monkeypatch, *argv):
         return exc.code
 
 
-def test_session_id_in_the_output_slot_is_refused_with_a_hint(
-    monkeypatch, tmp_path, capsys
-):
+def test_session_id_in_the_output_slot_is_refused_with_a_hint(monkeypatch, tmp_path, capsys):
     """`export <id>` used to take the bare bulk path and export every session to a file named <id>
     (#160181). It now stops and points at --session-id, writing nothing."""
     _seed()
@@ -64,15 +60,10 @@ def test_bare_export_to_a_new_file_still_exports_everything(monkeypatch, tmp_pat
 
     _run(monkeypatch, str(target))
 
-    assert (
-        json.loads(target.read_text(encoding="utf-8").splitlines()[0])["id"]
-        == "sess-123"
-    )
+    assert json.loads(target.read_text(encoding="utf-8").splitlines()[0])["id"] == "sess-123"
 
 
-def test_session_id_is_refused_even_if_a_file_of_that_name_exists(
-    monkeypatch, tmp_path, capsys
-):
+def test_session_id_is_refused_even_if_a_file_of_that_name_exists(monkeypatch, tmp_path, capsys):
     """A leftover file named <id> (from the old behaviour) must not be overwritten with every session."""
     _seed()
     monkeypatch.chdir(tmp_path)

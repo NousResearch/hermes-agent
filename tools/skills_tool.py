@@ -349,6 +349,7 @@ _NAME_STAT_CACHE: dict = {}
 _NAME_STAT_CACHE_MAX = 4096
 _NAME_BLOCK_MAX_CHARS = 64 * 1024
 _SETTLE_NS = 2_000_000_000
+_NAME_STAT_TTL_S = 300.0
 _UNPARSED = object()
 
 
@@ -357,6 +358,8 @@ def _settled_stamp(path: str) -> Optional[tuple]:
     try:
         st = os.stat(path)
     except OSError:
+        return None
+    if hasattr(st, "st_file_attributes"):  # Windows ctime is creation time and misses mtime-restoring rewrites
         return None
     if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < _SETTLE_NS:
         return None
@@ -369,9 +372,10 @@ def _declared_skill_name(skill_md: Path, wanted: str | None = None):
     With ``wanted``, a header that cannot declare that name is None without a YAML parse."""
     key = str(skill_md)
     identity = (*_parsers_in_effect(), skills_tool_plugin._read_skill_text)
+    now_mono = time.monotonic()
     stamp = _settled_stamp(key)  # before the read: a write racing it moves the stamp
     hit = _NAME_STAT_CACHE.get(key) if stamp is not None else None
-    if hit is not None and hit[0] == stamp and hit[1] == identity:  # functions compare by identity
+    if hit is not None and hit[0] == stamp and hit[1] == identity and now_mono - hit[4] <= _NAME_STAT_TTL_S:
         if wanted is not None and not skill_utils.may_declare_name(hit[2], wanted):
             return None
         if hit[3] is not _UNPARSED:
@@ -391,7 +395,7 @@ def _declared_skill_name(skill_md: Path, wanted: str | None = None):
             if gen == _PARSE_MEMO_GEN:
                 if len(_NAME_STAT_CACHE) >= _NAME_STAT_CACHE_MAX:
                     _NAME_STAT_CACHE.clear()
-                _NAME_STAT_CACHE[key] = (stamp, identity, block, name)
+                _NAME_STAT_CACHE[key] = (stamp, identity, block, name, now_mono)
     return result
 
 
@@ -707,8 +711,8 @@ def _listed_entry(listings: Optional[dict], directory: str, name: str):
 
 def _dir_listing(listings: Optional[dict], directory: str) -> Optional[dict]:
     """*directory*'s ``{name: DirEntry}`` in scandir order (recorded, else scanned now), None on error."""
-    if listings is not None and directory in listings:
-        return listings[directory]
+    if listings is not None and (entry := listings.get(directory)) is not None:
+        return entry
     try:
         with os.scandir(directory) as it:
             return {entry.name: entry for entry in it}

@@ -1171,6 +1171,7 @@ class TestDeclaredNameStatCache:
             f"---\nname: {declared}\ndescription: d.\n---\n\n{body}\n", encoding="utf-8")
         return skill_dir / "SKILL.md"
 
+    @pytest.mark.platforms("posix")
     def test_settled_unchanged_files_are_not_reread(self, tmp_path, monkeypatch, counting_reader):
         for i in range(3):
             self._skill(tmp_path, f"other-{i}", f"other-{i}")
@@ -1184,6 +1185,33 @@ class TestDeclaredNameStatCache:
         assert first == second
         assert {f"other-{i}" for i in range(3)} <= set(primed)
         assert counting_reader == primed  # the second lookup opened no SKILL.md to check its name
+
+    def test_windows_stat_attributes_bypass_stat_cache(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
+        real_stat = os.stat(skill_md)
+        win_stat = SimpleNamespace(
+            st_dev=real_stat.st_dev, st_ino=real_stat.st_ino,
+            st_mtime_ns=real_stat.st_mtime_ns, st_ctime_ns=real_stat.st_ctime_ns,
+            st_size=real_stat.st_size, st_file_attributes=0x20,
+        )
+        monkeypatch.setattr(os, "stat", lambda _p, *a, **k: win_stat)
+        assert skills_tool_module._settled_stamp(str(skill_md)) is None
+
+    @pytest.mark.platforms("posix")
+    def test_stat_cache_expires_after_ttl(self, tmp_path, monkeypatch, counting_reader):
+        skill_md = self._skill(tmp_path, "alias-dir", "target")
+        self._advance_clock(monkeypatch)
+        mono = [1000.0]
+        monkeypatch.setattr(skills_tool_module.time, "monotonic", lambda: mono[0])
+        assert skills_tool_module._declared_skill_name(skill_md) == "target"
+        primed = counting_reader["alias-dir"]
+        assert skills_tool_module._declared_skill_name(skill_md) == "target"
+        assert counting_reader["alias-dir"] == primed
+        mono[0] += skills_tool_module._NAME_STAT_TTL_S + 1.0
+        assert skills_tool_module._declared_skill_name(skill_md) == "target"
+        assert counting_reader["alias-dir"] == primed + 1
 
     def test_in_place_same_size_rename_is_seen_on_the_next_view(self, tmp_path, monkeypatch):
         skill_md = self._skill(tmp_path, "alias-dir", "alpha")
@@ -1369,3 +1397,13 @@ class TestSinglePassLookupWalk:
         independent = skills_tool_module._collect_skill_candidates("target", None, [root])
         assert combined == independent
         assert len(combined) >= 4
+
+    def test_transient_scandir_failure_is_retried_by_legacy_walk(self, tmp_path):
+        root = tmp_path / "skills"
+        target = root / "cat" / "sub" / "target.md"
+        target.parent.mkdir(parents=True)
+        target.write_text("flat\n", encoding="utf-8")
+        # A recorded None means the first walk hit a transient OSError; the legacy walk must retry.
+        listings = {str(root / "cat"): None}
+        found = list(skills_tool_module._iter_legacy_flat_md(root, "target.md", listings))
+        assert found == [target]

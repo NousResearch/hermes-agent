@@ -805,8 +805,12 @@ export const host = {
 
     const ownerRoute =
       explicitRoute ??
-      (options.workspaceMode === 'bots' && profile && ambientConnectionId
-        ? { connectionId: ambientConnectionId, mode: ambientMode, profile: targetProfile }
+      (options.workspaceMode === 'bots' && profile
+        ? ambientConnectionId
+          ? { connectionId: ambientConnectionId, mode: ambientMode, profile: targetProfile }
+          : !liveRemote && (!liveConnection || liveConnection.mode === 'local')
+            ? { connectionId: 'local', mode: 'local' as const, profile: targetProfile }
+            : null
         : null)
 
     const expectHistory = options.expectHistory ?? false

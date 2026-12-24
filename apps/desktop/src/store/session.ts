@@ -273,10 +273,42 @@ export function knownSessionOwner(sessions: readonly SessionInfo[], sessionId: n
     return undefined
   }
 
-  const session = sessions.find(candidate => sessionMatchesStoredId(candidate, sessionId))
+  const id = sessionId.trim()
+
+  if (!id) {
+    return undefined
+  }
+
+  // Hints are persisted under the id that was opened (a compression-lineage
+  // tip), while focus/restore can name any alias the backend row reports.
+  // Resolve across trusted row lineage, but a true conflict between aliases
+  // fails closed instead of picking the first or borrowing the ambient owner.
+  const lineageHints = getSessionOwnerHintsForLineage(id, sessions)
+
+  if (lineageHints.length > 1) {
+    return undefined
+  }
+
+  const hint = lineageHints[0]
+  const matches = sessions.filter(candidate => sessionMatchesStoredId(candidate, id))
+  const taggedOwners = new Map<string, SessionOwnerRoute>()
+
+  for (const row of matches) {
+    const connectionId = row.connection_id?.trim()
+
+    if (connectionId) {
+      const profile = (row.profile ?? '').trim() || 'default'
+      taggedOwners.set(JSON.stringify([connectionId, profile]), { connectionId, profile })
+    }
+  }
+
+  if (taggedOwners.size > 1) {
+    return undefined
+  }
+
+  const session = matches[0]
   const profile = session?.profile?.trim()
   const connectionId = session?.connection_id?.trim()
-  const hint = getSessionOwnerHint(sessionId)
 
   if (connectionId) {
     return { connectionId, profile: profile || 'default' }
@@ -289,6 +321,12 @@ export function knownSessionOwner(sessions: readonly SessionInfo[], sessionId: n
   }
 
   if (profile) {
+    const profiles = new Set(matches.map(row => (row.profile ?? '').trim() || 'default'))
+
+    if (profiles.size > 1) {
+      return undefined
+    }
+
     return profile
   }
 
@@ -1418,6 +1456,52 @@ export function getSessionOwnerHint(
   const matches = [...sessionOwnerHints.values()].filter(entry => entry.id === id)
 
   return matches.length === 1 ? { ...matches[0].route } : undefined
+}
+
+function sessionOwnerRouteIdentity(route: Pick<SessionOwnerRoute, 'connectionId' | 'profile' | 'targetProfile'>): string {
+  const profile = (route.profile ?? '').trim() || 'default'
+  const targetProfile = route.targetProfile ? (route.targetProfile ?? '').trim() || 'default' : ''
+
+  return JSON.stringify([route.connectionId.trim(), profile, targetProfile])
+}
+
+/** Exact persisted hints for a session id or any alias its trusted row lineage
+ *  reports. Identical routes recorded under multiple aliases collapse to one;
+ *  distinct routes remain multiple so callers fail closed on a true conflict.
+ *  `sessions` is the caller's owner-lookup row set (recents, cron, messaging,
+ *  and hidden/unlisted rows) — no lineage is inferred without a host row. */
+export function getSessionOwnerHintsForLineage(sessionId: string, sessions: readonly LineageRow[]): SessionOwnerRoute[] {
+  const id = sessionId.trim()
+
+  if (!id) {
+    return []
+  }
+
+  const routes = new Map<string, SessionOwnerRoute>()
+
+  for (const alias of new Set([id, ...lineageAliases(id, sessions)])) {
+    for (const route of getSessionOwnerHints(alias)) {
+      const normalized = normalizeOwnerRoute(route)
+      const key = sessionOwnerRouteIdentity(normalized)
+
+      if (!routes.has(key)) {
+        routes.set(key, normalized)
+      }
+    }
+  }
+
+  return [...routes.values()]
+}
+
+/** Unique persisted route across the trusted lineage, or undefined when none
+ *  is recorded or aliases disagree. */
+export function getSessionOwnerHintForLineage(
+  sessionId: string,
+  sessions: readonly LineageRow[]
+): SessionOwnerRoute | undefined {
+  const hints = getSessionOwnerHintsForLineage(sessionId, sessions)
+
+  return hints.length === 1 ? hints[0] : undefined
 }
 
 // Stored-session id whose resume has EXHAUSTED its bounded auto-retries (the

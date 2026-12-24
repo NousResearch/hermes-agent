@@ -76,7 +76,7 @@ import {
   $unlistedSessionOwnerRows,
   $workspaceCwdOwner,
   clearReadBaseline,
-  getSessionOwnerHint,
+  getSessionOwnerHintForLineage,
   knownSessionOwner,
   lineageAliases,
   markSessionRead,
@@ -1578,7 +1578,7 @@ export function knownOwnerForSession(sessionId: null | string | undefined, rows 
 
   const durable =
     sessionTileOwner(storedSessionId) ??
-    getSessionOwnerHint(storedSessionId) ??
+    getSessionOwnerHintForLineage(storedSessionId, rows) ??
     knownSessionOwner(rows, storedSessionId)
 
   if (isSessionOwnerRoute(durable)) {
@@ -1814,7 +1814,7 @@ export function sessionOwnerOpenable(storedSessionId: string, owner?: SessionPro
     ? (tile.ownerRoute ?? runtimeSessionOwner(tile.runtimeId))
     : runtimeSessionOwner($activeSessionId.get())
 
-  current ??= getSessionOwnerHint(storedSessionId)
+  current ??= getSessionOwnerHintForLineage(storedSessionId, ownerLookupSessionRows())
 
   if (!isSessionOwnerRoute(current)) {
     const rows = ownerLookupSessionRows().filter(row => sessionMatchesStoredId(row, storedSessionId))

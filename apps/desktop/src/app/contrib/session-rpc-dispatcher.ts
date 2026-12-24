@@ -37,7 +37,12 @@ import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/uti
 import type { ClientSessionState } from '@/app/types'
 import { primaryConnectionForProfile, type PrimaryIdentity, primaryIdentity } from '@/store/gateway-shared-route'
 import { isSessionGoneForBackgroundPolling } from '@/store/runtime-gone'
-import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
+import {
+  getSessionOwnerHintForLineage,
+  knownSessionOwner,
+  ownerLookupSessionRows,
+  requestSessionResume
+} from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import { requestForSessionProfile, type SessionOwnerScope } from '@/store/session-request-router'
@@ -62,6 +67,8 @@ export interface SessionRpcDispatcherDeps {
 /** The owner the dispatcher routes a session RPC to from what is known now, before any probe.
  *  Read-only, so a caller that must not dial can ask where a request would go. */
 export function sessionRpcOwner(routingSessionId: null | string, paramSessionId?: string): SessionOwnerScope {
+  const rows = ownerLookupSessionRows()
+
   return resolveSessionRpcOwner({
     // An owner an inbound runtime event already proved for THIS session (#97511):
     // the exact (connectionId, profile) of the socket that delivered its
@@ -72,8 +79,8 @@ export function sessionRpcOwner(routingSessionId: null | string, paramSessionId?
       runtimeSessionOwner(storedSessionId) ??
       (paramSessionId && paramSessionId !== storedSessionId ? runtimeSessionOwner(paramSessionId) : undefined),
     routingSessionId,
-    sessionOwnerHint: storedSessionId => getSessionOwnerHint(storedSessionId),
-    sessionRowOwner: storedSessionId => knownSessionOwner(ownerLookupSessionRows(), storedSessionId),
+    sessionOwnerHint: storedSessionId => getSessionOwnerHintForLineage(storedSessionId, rows),
+    sessionRowOwner: storedSessionId => knownSessionOwner(rows, storedSessionId),
     tileOwnerRoute: sessionTileOwnerRoute
   })
 }

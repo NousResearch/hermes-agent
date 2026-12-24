@@ -26,6 +26,7 @@ from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
+from agent.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -61,6 +62,7 @@ def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
     system_message: Any, user_message: Any, max_compression_attempts: int, effective_task_id: Any,
+    turn_compaction_guard: TurnCompactionGuard,
 ) -> PreflightGateVerdict:
     """Mirror of the turn-prologue guard chain (defer on noisy estimate → skip in failure
     cooldown → ``should_compress``), rebinding the loop locals on ``v`` and setting
@@ -69,7 +71,8 @@ def run_preflight_compression(
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
     that fits the window (sent uncompressed), refunds the attempt and leaves the progress
     blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
-    closed (llama.cpp may silently truncate)."""
+    closed (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
+    pass for the rest of the turn (#163542); a provider-proven overflow pass never consults it."""
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
         _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
@@ -91,6 +94,7 @@ def run_preflight_compression(
         agent.compression_enabled
         and len(v.messages) > 1
         and v.compression_attempts < max_compression_attempts
+        and (provider_overflow_preflight or turn_compaction_guard.allows_elective())
     )
     if _eligible:
         # Aux clamp must land before the first compaction fires on the main-window threshold (#114707).
@@ -206,6 +210,7 @@ def run_preflight_compression(
                     v.pending_moa_prepared_request = None
             else:
                 _reset_retry_state_after_compaction(agent)
+                turn_compaction_guard.note_compaction(agent, elective=not provider_overflow_preflight)
                 # Re-baseline the flush cursor BEFORE reattaching unpersisted staged steer rows:
                 # in-place compaction returns list(messages), so including staged rows here would
                 # mark them already durable and drop them from SQLite on the next flush.
@@ -287,14 +292,15 @@ def compress_after_tool_results(
     agent: Any, *, messages: list[dict[str, Any]], system_message: Any, user_message: Any,
     active_system_prompt: Any, conversation_history: Any, compression_attempts: int,
     max_compression_attempts: int, effective_task_id: Any, final_response: Any,
-    turn_exit_reason: Any, current_turn_user_idx: int,
+    turn_exit_reason: Any, current_turn_user_idx: int, turn_compaction_guard: TurnCompactionGuard,
 ) -> PostToolCompressionVerdict:
     """Post-tool-call compression decision. Pressure comes from API-reported
     ``prompt_tokens`` (a tight lower bound; thinking models inflate completion tokens),
     ``0`` right after compression (no real count yet), else the route-aware
     overhead-inclusive estimate. Over threshold but blocked → deduped warning plus the
     deterministic tool-result-only prune, committed only when the engine returns a NEW
-    list (never rebuild ``conversation_history`` for it)."""
+    list (never rebuild ``conversation_history`` for it). Elective, so ``turn_compaction_guard``
+    can pause it for the rest of the turn (#163542)."""
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,
         _should_skip_model_call_for_reference_handoff,
@@ -345,6 +351,7 @@ def compress_after_tool_results(
         and not bool(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )
+        and turn_compaction_guard.allows_elective()
         and _compressor.should_compress(_real_tokens)
     ):
         if defer_for_running_prepared(agent, messages, _real_tokens):
@@ -380,6 +387,7 @@ def compress_after_tool_results(
         finally:
             reattach_undispatched_steer_rows(messages, _detached_steers)
         if _post_tool_committed:
+            turn_compaction_guard.note_compaction(agent, elective=True)
             if _should_skip_model_call_for_reference_handoff(messages, user_message):
                 logger.info(
                     "Skipping post-tool compaction model call: "
@@ -395,9 +403,10 @@ def compress_after_tool_results(
         # Over threshold but compression blocked (cooldown/anti-thrash): deduped
         # warning so context can't silently overflow. ``attempts_spent`` names the
         # attempts_exhausted lockout when the engine says RUN but the per-turn
-        # budget is spent (#101889).
+        # budget is spent (#101889). A turn-paused guard already warned once: no attempts claim.
         _block_reason = _blocked_compress_reason(
-            _compressor, _real_tokens, attempts_spent=compression_attempts
+            _compressor, _real_tokens,
+            attempts_spent=compression_attempts if turn_compaction_guard.allows_elective() else None,
         )
         if _block_reason:
             agent._warn_context_overflow_blocked(

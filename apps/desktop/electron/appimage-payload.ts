@@ -93,6 +93,7 @@ const MARKER = 'complete.json'
 const PARTIAL_PREFIX = '.partial-'
 const BLOCK_SLACK_BYTES = 4096
 const RESERVE_BYTES = 1024 ** 3
+const TALLY_DIRECTORIES = 64
 
 /** hermes_cli/gateway.py user_systemd_unit_dir() and _SYSTEM_UNIT_DIR. */
 export function gatewayUnitDirs(env: NodeJS.ProcessEnv, home: string): string[] {
@@ -137,35 +138,31 @@ export function payloadCopyPlan(
   }
 }
 
+/** A few directories at a time: the main process walks ~130k entries here, and all at once stalls every window. */
 export async function tallyTree(root: string): Promise<PayloadTally> {
   const tally: PayloadTally = { entries: 0, files: 0, links: 0, bytes: 0 }
+  const pending: string[] = [root]
 
-  const walk = async (dir: string): Promise<void> => {
-    const entries: fs.Dirent[] = await fs.promises.readdir(dir, { withFileTypes: true })
-
+  while (pending.length > 0) {
     await Promise.all(
-      entries.map(async (entry): Promise<void> => {
-        const full: string = path.join(dir, entry.name)
-        tally.entries += 1
+      pending.splice(0, TALLY_DIRECTORIES).map(async (dir): Promise<void> => {
+        for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+          const full: string = path.join(dir, entry.name)
+          tally.entries += 1
 
-        if (entry.isDirectory()) {
-          return walk(full)
+          if (entry.isDirectory()) {
+            pending.push(full)
+          } else if (entry.isSymbolicLink()) {
+            tally.links += 1
+          } else {
+            const { size } = await fs.promises.lstat(full)
+            tally.files += 1
+            tally.bytes += size
+          }
         }
-
-        if (entry.isSymbolicLink()) {
-          tally.links += 1
-
-          return
-        }
-
-        const { size } = await fs.promises.lstat(full)
-        tally.files += 1
-        tally.bytes += size
       })
     )
   }
-
-  await walk(root)
 
   return tally
 }

@@ -82,6 +82,7 @@ export interface RoutinesCopy {
     weekdays: string
     weekly: string
     monthly: string
+    after: string
     custom: string
   }
   at: string
@@ -96,7 +97,11 @@ export interface RoutinesCopy {
   noChannels: string
   instructionRequired: string
   scheduleRequired: string
+  /** After another routine: the routine to follow, and which of its endings count. */
+  chooseRoutine: string
+  afterEndings: Record<'any' | 'error' | 'ok', string>
   schedule: {
+    after: Record<'any' | 'error' | 'ok', (name: string) => string>
     once: (date: string, time: string) => string
     hourly: string
     hourlyAt: (minute: string) => string
@@ -238,6 +243,7 @@ const en: RoutinesCopy = {
     weekdays: 'Weekdays',
     weekly: 'Every week',
     monthly: 'Every month',
+    after: 'After another routine',
     custom: 'Custom'
   },
   at: 'at',
@@ -252,7 +258,14 @@ const en: RoutinesCopy = {
   noChannels: 'No messaging channel is connected to this agent yet.',
   instructionRequired: 'Tell the agent what to do.',
   scheduleRequired: 'Choose when it runs.',
+  chooseRoutine: 'Choose a routine',
+  afterEndings: { any: 'whenever it ends', error: 'when it fails', ok: 'when it has a result' },
   schedule: {
+    after: {
+      any: name => `After “${name}” ends`,
+      error: name => `After “${name}” fails`,
+      ok: name => `After “${name}” has a result`
+    },
     once: (date, time) => `Once, on ${date} at ${time}`,
     hourly: 'Every hour',
     hourlyAt: minute => `Every hour at :${minute}`,
@@ -387,6 +400,7 @@ const fr: RoutinesCopy = {
     weekdays: 'En semaine',
     weekly: 'Chaque semaine',
     monthly: 'Chaque mois',
+    after: 'Après une autre routine',
     custom: 'Personnalisé'
   },
   at: 'à',
@@ -401,7 +415,14 @@ const fr: RoutinesCopy = {
   noChannels: 'Aucune messagerie n’est encore connectée à cet agent.',
   instructionRequired: 'Dites à l’agent quoi faire.',
   scheduleRequired: 'Choisissez quand elle s’exécute.',
+  chooseRoutine: 'Choisir une routine',
+  afterEndings: { any: 'à chaque fin', error: 'en cas d’échec', ok: 'quand elle a un résultat' },
   schedule: {
+    after: {
+      any: name => `Après chaque fin de « ${name} »`,
+      error: name => `Après un échec de « ${name} »`,
+      ok: name => `Quand « ${name} » a un résultat`
+    },
     once: (date, time) => `Une fois, le ${date} à ${time}`,
     hourly: 'Toutes les heures',
     hourlyAt: minute => `Toutes les heures à :${minute}`,
@@ -536,6 +557,7 @@ const de: RoutinesCopy = {
     weekdays: 'Werktags',
     weekly: 'Wöchentlich',
     monthly: 'Monatlich',
+    after: 'Nach einer anderen Routine',
     custom: 'Benutzerdefiniert'
   },
   at: 'um',
@@ -550,7 +572,14 @@ const de: RoutinesCopy = {
   noChannels: 'Mit diesem Agenten ist noch kein Messaging-Kanal verbunden.',
   instructionRequired: 'Sag dem Agenten, was er tun soll.',
   scheduleRequired: 'Wähle, wann sie läuft.',
+  chooseRoutine: 'Routine wählen',
+  afterEndings: { any: 'immer wenn sie endet', error: 'wenn sie fehlschlägt', ok: 'wenn sie ein Ergebnis hat' },
   schedule: {
+    after: {
+      any: name => `Nach jedem Ende von „${name}“`,
+      error: name => `Wenn „${name}“ fehlschlägt`,
+      ok: name => `Wenn „${name}“ ein Ergebnis hat`
+    },
     once: (date, time) => `Einmal, am ${date} um ${time}`,
     hourly: 'Jede Stunde',
     hourlyAt: minute => `Jede Stunde um :${minute}`,
@@ -685,6 +714,7 @@ const es: RoutinesCopy = {
     weekdays: 'Entre semana',
     weekly: 'Cada semana',
     monthly: 'Cada mes',
+    after: 'Después de otra rutina',
     custom: 'Personalizado'
   },
   at: 'a las',
@@ -699,7 +729,14 @@ const es: RoutinesCopy = {
   noChannels: 'Este agente aún no tiene ningún canal de mensajería conectado.',
   instructionRequired: 'Dile al agente qué hacer.',
   scheduleRequired: 'Elige cuándo se ejecuta.',
+  chooseRoutine: 'Elige una rutina',
+  afterEndings: { any: 'siempre que termine', error: 'cuando falle', ok: 'cuando tenga un resultado' },
   schedule: {
+    after: {
+      any: name => `Cada vez que termine «${name}»`,
+      error: name => `Cuando falle «${name}»`,
+      ok: name => `Cuando «${name}» tenga un resultado`
+    },
     once: (date, time) => `Una vez, el ${date} a las ${time}`,
     hourly: 'Cada hora',
     hourlyAt: minute => `Cada hora en el minuto ${minute}`,
@@ -834,6 +871,7 @@ const ja: RoutinesCopy = {
     weekdays: '平日',
     weekly: '毎週',
     monthly: '毎月',
+    after: '別のルーティンの後',
     custom: 'カスタム'
   },
   at: '時刻',
@@ -848,7 +886,14 @@ const ja: RoutinesCopy = {
   noChannels: 'このエージェントにはまだメッセージチャンネルが接続されていません。',
   instructionRequired: 'エージェントにしてほしいことを書いてください。',
   scheduleRequired: '実行タイミングを選んでください。',
+  chooseRoutine: 'ルーティンを選択',
+  afterEndings: { any: '終了するたび', error: '失敗したとき', ok: '結果があるとき' },
   schedule: {
+    after: {
+      any: name => `「${name}」が終了するたび`,
+      error: name => `「${name}」が失敗したとき`,
+      ok: name => `「${name}」に結果があるとき`
+    },
     once: (date, time) => `1 回だけ、${date} ${time}`,
     hourly: '毎時',
     hourlyAt: minute => `毎時 ${minute} 分`,
@@ -983,6 +1028,7 @@ const zh: RoutinesCopy = {
     weekdays: '工作日',
     weekly: '每周',
     monthly: '每月',
+    after: '在另一个例行任务之后',
     custom: '自定义'
   },
   at: '时间',
@@ -997,7 +1043,14 @@ const zh: RoutinesCopy = {
   noChannels: '这个智能体还没有连接任何消息渠道。',
   instructionRequired: '请告诉智能体要做什么。',
   scheduleRequired: '请选择运行时间。',
+  chooseRoutine: '选择例行任务',
+  afterEndings: { any: '每次结束时', error: '失败时', ok: '有结果时' },
   schedule: {
+    after: {
+      any: name => `“${name}”每次结束后`,
+      error: name => `“${name}”失败后`,
+      ok: name => `“${name}”有结果后`
+    },
     once: (date, time) => `仅一次，${date} ${time}`,
     hourly: '每小时',
     hourlyAt: minute => `每小时第 ${minute} 分`,
@@ -1132,6 +1185,7 @@ const zhHant: RoutinesCopy = {
     weekdays: '平日',
     weekly: '每週',
     monthly: '每月',
+    after: '在另一個例行任務之後',
     custom: '自訂'
   },
   at: '時間',
@@ -1146,7 +1200,14 @@ const zhHant: RoutinesCopy = {
   noChannels: '這個智慧體還沒有連接任何訊息管道。',
   instructionRequired: '請告訴智慧體要做什麼。',
   scheduleRequired: '請選擇執行時間。',
+  chooseRoutine: '選擇例行任務',
+  afterEndings: { any: '每次結束時', error: '失敗時', ok: '有結果時' },
   schedule: {
+    after: {
+      any: name => `「${name}」每次結束後`,
+      error: name => `「${name}」失敗後`,
+      ok: name => `「${name}」有結果後`
+    },
     once: (date, time) => `僅一次，${date} ${time}`,
     hourly: '每小時',
     hourlyAt: minute => `每小時第 ${minute} 分`,
@@ -1298,6 +1359,7 @@ const ru: RoutinesCopy = {
     weekdays: 'По будням',
     weekly: 'Каждую неделю',
     monthly: 'Каждый месяц',
+    after: 'После другой задачи',
     custom: 'Своё'
   },
   at: 'в',
@@ -1312,7 +1374,14 @@ const ru: RoutinesCopy = {
   noChannels: 'К этому агенту пока не подключён ни один мессенджер.',
   instructionRequired: 'Напишите, что должен сделать агент.',
   scheduleRequired: 'Выберите, когда запускать.',
+  chooseRoutine: 'Выберите задачу',
+  afterEndings: { any: 'при любом завершении', error: 'при ошибке', ok: 'когда есть результат' },
   schedule: {
+    after: {
+      any: name => `После каждого завершения «${name}»`,
+      error: name => `После ошибки «${name}»`,
+      ok: name => `Когда у «${name}» есть результат`
+    },
     once: (date, time) => `Один раз, ${date} в ${time}`,
     hourly: 'Каждый час',
     hourlyAt: minute => `Каждый час в :${minute}`,
@@ -1448,6 +1517,7 @@ const ar: RoutinesCopy = {
     weekdays: 'أيام العمل',
     weekly: 'كل أسبوع',
     monthly: 'كل شهر',
+    after: 'بعد مهمة روتينية أخرى',
     custom: 'مخصص'
   },
   at: 'في',
@@ -1462,7 +1532,14 @@ const ar: RoutinesCopy = {
   noChannels: 'لا توجد قناة مراسلة متصلة بهذا الوكيل بعد.',
   instructionRequired: 'أخبر الوكيل بما يفعله.',
   scheduleRequired: 'اختر وقت التشغيل.',
+  chooseRoutine: 'اختر مهمة روتينية',
+  afterEndings: { any: 'كلما انتهت', error: 'عند فشلها', ok: 'عندما تكون لها نتيجة' },
   schedule: {
+    after: {
+      any: name => `كلما انتهت «${name}»`,
+      error: name => `عند فشل «${name}»`,
+      ok: name => `عندما تكون لـ«${name}» نتيجة`
+    },
     once: (date, time) => `مرة واحدة، ${date} في ${time}`,
     hourly: 'كل ساعة',
     hourlyAt: minute => `كل ساعة عند الدقيقة ${minute}`,

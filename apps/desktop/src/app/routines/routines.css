@@ -809,12 +809,22 @@ button.routines-template:focus-visible {
   gap: 0.5rem;
 }
 
+/* Grows for a long choice ("After another routine", longer in other languages) instead of cutting it. */
 .routines-when-frequency {
-  width: 11rem;
+  width: auto;
+  min-width: 11rem;
+  max-width: 100%;
+}
+
+.routines-when-routine {
+  width: auto;
+  min-width: 11rem;
+  max-width: 18rem;
 }
 
 .routines-when-day {
-  width: 9rem;
+  width: auto;
+  min-width: 9rem;
 }
 
 .routines-when-inline {

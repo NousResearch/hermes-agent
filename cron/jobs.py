@@ -43,7 +43,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import after_trigger, extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -792,7 +792,10 @@ def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
     """Parse a schedule string into ``{"kind": "once"|"interval"|"cron", ...}`` with ``run_at`` /
     ``minutes`` / ``expr``. "30m" and "every 30m" are recurring intervals; "every monday 9am" and
     "0 9 * * *" are cron; an ISO timestamp is once — offset-less, it is the wall clock of the job's
-    pinned *timezone* (record or zone name, as for ``compute_next_run``), else the profile's."""
+    pinned *timezone* (record or zone name, as for ``compute_next_run``), else the profile's.
+    "after <job>" is ``cron/after_trigger.py``'s."""
+    if (after := after_trigger.parse_after_schedule(schedule)) is not None:
+        return after
     schedule = schedule.strip()
     original = schedule
     schedule_lower = schedule.lower()
@@ -861,7 +864,8 @@ def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
         f"  - One-shot delay: 'in 30m', 'in 2h' (fires once)\n"
         f"  - Weekly/daily: 'every monday 9am', 'weekdays at 9am' (recurring)\n"
         f"  - Cron: '0 9 * * *' (cron expression)\n"
-        f"  - Timestamp: '2026-02-03T14:00:00' (one-shot at time)"
+        f"  - Timestamp: '2026-02-03T14:00:00' (one-shot at time)\n"
+        f"  - Chain: 'after <job>', 'after <job> fails' (when that job ends)"
     )
 
 
@@ -1915,6 +1919,7 @@ def create_job(
     if approve is not None:
         approve(job)
     with _jobs_lock():
+        after_trigger.validate(job_id, parsed_schedule)
         save_jobs(load_jobs() + [job])
     return job
 
@@ -2122,6 +2127,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         jobs_time.prune_inherited_knobs(updated)
     if "schedule" in updates:
         _apply_schedule_update(updated, updates, job_id)
+        if updated["schedule"] != job.get("schedule"):
+            after_trigger.validate(job_id, updated["schedule"])
         # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
         # the record from the stale-error re-arm while no longer describing where it is
         # parked. The next fire re-parks (with a fresh notice) if the window is still closed.
@@ -2151,6 +2158,8 @@ def update_job(job_id: str, updates: dict[str, Any], *,
     """Update a job by ID, refreshing derived schedule fields when needed (``merge_job_update``)."""
     def apply(jobs, i, job):
         jobs[i] = updated = merge_job_update(job, updates, shown_next_run=shown_next_run)
+        if updated.get("name") != job.get("name"):
+            after_trigger.relabel(jobs, updated)
         save_jobs(jobs)
         return _normalize_job_record(updated)
     return _with_job(job_id, apply)
@@ -2194,6 +2203,7 @@ def plan_resume(job: dict[str, Any]) -> dict[str, Any]:
     instants recompute from now as before.
     """
     schedule, next_run_at = job["schedule"], job.get("next_run_at")
+    after_trigger.validate(job.get("id"), schedule)
     skip_missed = bool(job.get(SKIP_MISSED_ON_RESUME))
     if skip_missed or schedule.get("kind") not in {"cron", "interval"} or not _already_due(next_run_at):
         next_run_at = compute_next_run(schedule, timezone=job.get("timezone"))
@@ -2331,6 +2341,7 @@ def remove_job(job_id: str) -> bool:
             return False
         # Resolve BEFORE saving so a legacy unsafe ID fails closed without a half-applied removal.
         job_output_dir = _job_output_dir(canonical_id)
+        after_trigger.pause_orphans(jobs, {canonical_id})
         save_jobs(jobs, removed_ids={canonical_id})
         marker = _self_removal_delivery.get()
         if marker is not None and marker.job_id == canonical_id:
@@ -2479,9 +2490,11 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
             _complete_job_record(job)
             return
 
-    job["next_run_at"] = compute_next_run(
+    # A run queued by the job this one follows, while it was itself running, is still owed.
+    owed = job["next_run_at"] if kind == after_trigger.KIND and extra_fire.queued(job) else None
+    job["next_run_at"] = owed or compute_next_run(
         job["schedule"], now, timezone=job.get("timezone"))
-    if job["next_run_at"] is not None:
+    if job["next_run_at"] is not None or kind == after_trigger.KIND:
         if job.get("state") != "paused":
             job["state"] = "scheduled"
     elif kind in {"cron", "interval"}:
@@ -2550,7 +2563,8 @@ def mark_job_run(
                 return False
         now = _hermes_now().isoformat()
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
-        held = extra_fire.held_markers(job) if extra else {}
+        held = extra_fire.held_markers(job) if extra or after_trigger.is_after(job) else {}
+        previous_status = job.get("last_status")
         _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
@@ -2575,8 +2589,12 @@ def mark_job_run(
         # A run rewrites all jobs, including legacy failure stamps on idle siblings.
         for stored_job in jobs:
             jobs_error_text.scrub_retained_stamps(stored_job)
+        chained.append(after_trigger.queue_children(
+            jobs, job, success=success, status=status, previous_status=previous_status, silent=silent))
         save_jobs(jobs)
         return True
+
+    chained: list[bool] = []
 
     def locked():
         found = _with_job(job_id, apply, missing=_MISSING)
@@ -2585,7 +2603,11 @@ def mark_job_run(
             return False
         return found
 
-    return _under_fire_fence(job_id, locked)
+    marked = _under_fire_fence(job_id, locked)
+    if any(chained):  # an external scheduler must learn about the jobs just queued
+        from cron.scheduler import _notify_provider_jobs_changed
+        _notify_provider_jobs_changed()
+    return marked
 
 
 def claim_dispatch(job_id: str) -> bool:
@@ -2878,6 +2900,8 @@ def _sweep_completed_oneshots(
         except Exception:
             logger.debug(
                 "Retention sweep skipped malformed job record %r", rj.get("id", "?"), exc_info=True)
+    if removed_ids:
+        after_trigger.pause_orphans(raw_jobs, removed_ids)
     return removed
 
 

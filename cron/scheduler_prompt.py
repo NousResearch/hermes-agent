@@ -17,6 +17,7 @@ from typing import Optional
 
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
+from cron.after_trigger import context_sources
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -170,13 +171,11 @@ def _bound_script_output(job: dict, output: str) -> str:
 
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
     """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
-    context_from = job.get("context_from")
+    context_from = context_sources(job)
     if not context_from:
         return prompt, False
     from cron.jobs import get_cron_output_dir
     output_dir = get_cron_output_dir()
-    if isinstance(context_from, str):
-        context_from = [context_from]
     injected = False
     # All sources together stay near one tool result, however many the job reads from.
     limit = max(_MIN_CONTEXT_CHARS, DEFAULT_RESULT_SIZE_CHARS // max(1, len(context_from)))

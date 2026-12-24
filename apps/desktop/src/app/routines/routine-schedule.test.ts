@@ -82,6 +82,19 @@ describe('When to run: the picker composes what the scheduler accepts', () => {
   })
 })
 
+describe('After another routine', () => {
+  it('reopens in its own preset, saves by id, and reads as a sentence', () => {
+    const stored = { display: 'after "Fetch" fails', job_id: 'ab12', job_name: 'Fetch', kind: 'after', on: 'error' as const }
+    const reopened = pickForSchedule(stored, stored.display, NOW)
+
+    expect(reopened.frequency).toBe('after')
+    expect(composeSchedule(reopened)).toBe('after ab12 fails')
+    expect(describeSchedule(stored, words)).toBe('After “Fetch” fails')
+    // Nothing chosen yet does not save.
+    expect(composeSchedule({ ...reopened, afterId: '' })).toBe('')
+  })
+})
+
 describe('the plain-words read-back', () => {
   it('says each preset in words', () => {
     expect(describePick(pick({ frequency: 'daily', time: '07:00' }), words)).toBe('Every day at 7:00 AM')

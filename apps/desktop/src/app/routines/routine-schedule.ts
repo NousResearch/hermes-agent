@@ -7,9 +7,23 @@ import type { RoutinesCopy } from './routines-copy'
 // the schedule strings the scheduler already accepts (cron/jobs.py parse_schedule): a 5-field cron
 // expression for the recurring presets, an ISO local time for Once, and the user's own words for Custom.
 
-export type Frequency = 'custom' | 'daily' | 'hourly' | 'monthly' | 'once' | 'weekdays' | 'weekly'
+export type Frequency = 'after' | 'custom' | 'daily' | 'hourly' | 'monthly' | 'once' | 'weekdays' | 'weekly'
 
-export const FREQUENCIES: readonly Frequency[] = ['once', 'hourly', 'daily', 'weekdays', 'weekly', 'monthly', 'custom']
+export const FREQUENCIES: readonly Frequency[] = [
+  'once',
+  'hourly',
+  'daily',
+  'weekdays',
+  'weekly',
+  'monthly',
+  'after',
+  'custom'
+]
+
+/** Which endings of the routine it follows start this one. */
+export type AfterEnding = 'any' | 'error' | 'ok'
+
+export const AFTER_ENDINGS: readonly AfterEnding[] = ['ok', 'error', 'any']
 
 export interface SchedulePick {
   frequency: Frequency
@@ -23,6 +37,10 @@ export interface SchedulePick {
   date: string
   /** Custom: plain words ("every 2 hours") or a cron expression. */
   custom: string
+  /** After another routine: its id ('' until one is chosen), its name, and which endings count. */
+  afterId: string
+  afterName: string
+  afterOn: AfterEnding
 }
 
 const INT = /^\d+$/
@@ -41,7 +59,17 @@ export function defaultPick(nowMs = Date.now()): SchedulePick {
   const tomorrow = new Date(nowMs)
   tomorrow.setDate(tomorrow.getDate() + 1)
 
-  return { custom: '', date: isoDate(tomorrow), frequency: 'daily', monthday: '1', time: '09:00', weekday: '1' }
+  return {
+    afterId: '',
+    afterName: '',
+    afterOn: 'ok',
+    custom: '',
+    date: isoDate(tomorrow),
+    frequency: 'daily',
+    monthday: '1',
+    time: '09:00',
+    weekday: '1'
+  }
 }
 
 function splitTime(time: string): [number, number] {
@@ -50,7 +78,10 @@ function splitTime(time: string): [number, number] {
   return [Number(hour) || 0, Number(minute) || 0]
 }
 
+const AFTER_WORDS: Record<AfterEnding, string> = { any: ' finishes', error: ' fails', ok: '' }
+
 const COMPOSE: Record<Frequency, (pick: SchedulePick) => string> = {
+  after: pick => (pick.afterId ? `after ${pick.afterId}${AFTER_WORDS[pick.afterOn]}` : ''),
   custom: pick => pick.custom.trim(),
   daily: pick => cron(pick, '*', '*'),
   hourly: () => '0 * * * *',
@@ -152,6 +183,16 @@ export function pickForSchedule(
     }
   }
 
+  if (schedule?.kind === 'after' && schedule.job_id) {
+    return {
+      ...base,
+      afterId: schedule.job_id,
+      afterName: schedule.job_name ?? schedule.job_id,
+      afterOn: schedule.on ?? 'ok',
+      frequency: 'after'
+    }
+  }
+
   const preset = schedule?.kind === 'cron' && schedule.expr ? presetForCron(schedule.expr) : null
 
   if (preset) {
@@ -214,6 +255,7 @@ function describeCronSteps(expr: string, copy: RoutinesCopy): null | string {
 }
 
 const DESCRIBE: Record<Exclude<Frequency, 'custom'>, (pick: SchedulePick, words: ScheduleWords) => string> = {
+  after: (pick, { copy }) => copy.schedule.after[pick.afterOn](pick.afterName),
   daily: (pick, { copy, locale }) => copy.schedule.daily(formatClock(pick.time, locale)),
   hourly: (_pick, { copy }) => copy.schedule.hourly,
   monthly: (pick, { copy, locale }) => copy.schedule.monthly(pick.monthday, formatClock(pick.time, locale)),

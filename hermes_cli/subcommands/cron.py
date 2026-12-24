@@ -51,7 +51,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
 
     cron_create = cron_subparsers.add_parser(
         "create", aliases=["add"], help="Create a scheduled job")
-    cron_create.add_argument("schedule", help="Schedule like '30m', 'every 2h', or '0 9 * * *'")
+    cron_create.add_argument("schedule", help="Schedule like '30m', 'every 2h', '0 9 * * *', or 'after <job>'")
     cron_create.add_argument(
         "prompt", nargs="?", help="Optional self-contained prompt or task instruction")
     cron_create.add_argument("--name", help="Optional human-friendly job name")

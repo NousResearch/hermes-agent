@@ -18,6 +18,8 @@ import logging
 import time
 from typing import Any, Optional
 
+from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE
+
 logger = logging.getLogger(__name__)
 
 LAYER_PROVIDER = "provider"
@@ -36,6 +38,7 @@ LAYER_DISK = "disk"
 # (cut-off output, empty or broken reply) stay on the provider layer, where the
 # clients' per-code copy names the real fix (`continue`, smaller steps, /retry).
 _REASON_TO_LAYER = {
+    CLAUDE_CODE_REFRESH_BLOCKED: LAYER_AUTH,
     "auth": LAYER_AUTH, "auth_permanent": LAYER_AUTH, "billing": LAYER_BILLING, "billing_unverified": LAYER_BILLING,
     "loop_error": LAYER_GATEWAY, "interpreter_shutdown": LAYER_GATEWAY, "session_busy": LAYER_GATEWAY,
     "gateway_connection": LAYER_GATEWAY, "host_error": LAYER_GATEWAY, "workspace_unavailable": LAYER_GATEWAY,
@@ -92,6 +95,8 @@ def _looks_like_stream_drop(message: str) -> bool:
 
 
 def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:
+    if code == CLAUDE_CODE_REFRESH_BLOCKED:
+        provider = "anthropic"
     # Identity captured at classification time, so clients report the session
     # that actually failed — not whatever the composer points at later.
     identity = {k: v for k, v in (("provider", provider), ("model", model)) if v}
@@ -100,6 +105,9 @@ def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: 
         # Clients name the failing provider in the card copy ("OpenCode Go did
         # not answer…"), not by its config slug.
         surface["provider_label"] = _provider_label(provider)
+    if code == CLAUDE_CODE_REFRESH_BLOCKED:
+        # Pre-request refusal: there is no sent bearer to infer the auth kind from.
+        return {**surface, "auth_kind": "oauth", "message": CLAUDE_CODE_RENEWAL_MESSAGE, "retryable": False}
     if layer == LAYER_AUTH and provider:
         # OAuth providers are fixed by signing in again; API-key providers by
         # replacing the key. The client's one-click recovery needs to know which.
@@ -289,6 +297,8 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
     from hermes_cli.auth import is_rate_limited_auth_error
 
     auth_code = str(getattr(auth_err, "code", "") or "").strip()
+    if auth_code == CLAUDE_CODE_REFRESH_BLOCKED:
+        return _surface(LAYER_AUTH, auth_code, False, "anthropic", model)
     if auth_code == "invalid_provider":
         surface = _surface(LAYER_PROVIDER, "invalid_provider", False, "", model)
         surface["message"] = message

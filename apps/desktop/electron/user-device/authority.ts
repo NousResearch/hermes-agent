@@ -26,6 +26,7 @@ import {
   type UserDeviceAnswer,
   type UserDeviceAuthorizeAnswer,
   type UserDeviceMode,
+  type UserDevicePolicy,
   type UserDeviceSetting,
   withAgentUserDeviceMode,
   withoutUserDeviceMachine
@@ -58,10 +59,8 @@ interface Grant {
   expiresAt: number
 }
 
-export interface UserDeviceAuthorityDeps {
+export interface UserDeviceAuthorityDeps extends UserDevicePolicy {
   deviceId: string
-  /** The agents the user answered for, by userDeviceAgentKey (any other has not been asked). */
-  agents: Record<string, UserDeviceMode>
   /** The shell `exec` spawns; null when none is installed. */
   shell: () => null | string
   /** Everything of the spawn spec that is the host's, not the request's. */
@@ -94,7 +93,7 @@ export class UserDeviceAuthority {
   }
 
   modeFor(agent: UserDeviceAgent): UserDeviceSetting {
-    return agentUserDeviceMode({ agents: this.agentModes }, agent)
+    return agentUserDeviceMode({ agents: this.agentModes, defaultMode: this.deps.defaultMode }, agent)
   }
 
   /**
@@ -108,7 +107,7 @@ export class UserDeviceAuthority {
 
     const revoked = new Set([userDeviceAgentKey(agent), unknownOwnerKey(agent)])
 
-    this.agentModes = withAgentUserDeviceMode(this.agentModes, agent, mode)
+    this.agentModes = withAgentUserDeviceMode(this.agentModes, agent, mode, this.deps.defaultMode)
     this.revoke(key => revoked.has(key), mode === 'off')
   }
 

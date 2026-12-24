@@ -497,6 +497,8 @@ ModelProvider(
     usage_cost: Callable[[str, CallUsage], UsageCost | None] | None = None,
     account_usage: Callable[[ClientOptions], AccountUsage | None] | None = None,
     request_options: Callable[[RequestContext], Mapping[str, object]] | None = None,
+    request_timeout_seconds: float | None = None,
+    stale_timeout_seconds: float | None = None,
 )
 ```
 
@@ -1860,6 +1862,18 @@ Uniform success dict; `extra` keys are added without overriding standard ones.
 
 ```python
 image_result(*, image: str, model: str, prompt: str, aspect_ratio: str, provider: str, modality: str = 'text', extra: Optional[dict[str, Any]] = None) -> dict[str, Any]
+```
+
+## interrupted [#interrupted]
+
+Whether the user asked the call running on this thread to stop. Poll it in long provider work.
+
+False outside a call from Hermes, and on a thread the provider started itself.
+
+`from hermes_sdk.providers import interrupted`
+
+```python
+interrupted() -> bool
 ```
 
 ## is_page_value [#is_page_value]

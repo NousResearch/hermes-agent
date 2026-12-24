@@ -585,19 +585,18 @@ def _format_exec_approval_fallback(
     steps a surface without buttons needs. The command is never cut: ``/approve`` must only ever
     answer a command the user could read in full (#62359)."""
     from gateway.platforms.base_exec_approval import (
-        approval_timeout_seconds, ea_header_text, ea_reason_label_text, format_approval_deadline_line)
-    heading = (t("gateway.exec_approval.smart_deny_heading") if smart_denied
-               else f"⚠️ **{ea_header_text()}**")
+        approval_timeout_seconds, ea_fenced_t, ea_header_text, ea_reason_label_text, ea_t, format_approval_deadline_line)
+    heading = t("gateway.exec_approval.smart_deny_heading") if smart_denied else f"⚠️ **{ea_header_text()}**"
 
-    choices = [t("gateway.exec_approval.text_choice_once", prefix=command_prefix)]
+    choices = [ea_t("gateway.exec_approval.text_choice_once", prefix=command_prefix)]
     if not smart_denied and allow_session:
-        choices.append(t("gateway.exec_approval.text_choice_session", prefix=command_prefix))
+        choices.append(ea_t("gateway.exec_approval.text_choice_session", prefix=command_prefix))
         if allow_permanent:
-            choices.append(t("gateway.exec_approval.text_choice_always", prefix=command_prefix))
+            choices.append(ea_t("gateway.exec_approval.text_choice_always", prefix=command_prefix))
     choices.append(t("gateway.exec_approval.text_choice_deny", prefix=command_prefix))
-    return (
-        t("gateway.exec_approval.text_body", heading=heading, command=command,  # whole: send() splits it
-          reason_label=ea_reason_label_text(), reason=description)
+    return (  # the bound kind picks the wording; the fence outgrows any ``` in the body; whole: send() splits it
+        ea_fenced_t("gateway.exec_approval.text_body", command, heading=heading, command=command,
+                    reason_label=ea_reason_label_text(), reason=description)
         + t("gateway.exec_approval.text_choice_joiner").join(choices[:-1])
         + t("gateway.exec_approval.text_choice_last", choice=choices[-1])
         + format_approval_deadline_line(approval_timeout_seconds()) + (f"\n{audience}" if audience else ""))
@@ -1149,9 +1148,9 @@ def _build_replay_entry(
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
     # Replay rewrites are view-only: keep the durable-row stamp so marker-only
-    # flushes skip rows already in state.db (#121462/#123462).
+    # flushes skip rows already in state.db (#121462/#123462), and the row version compaction tells an edit by.
     if msg.get("_db_persisted"):
-        entry["_db_persisted"] = True
+        entry.update({key: msg[key] for key in ("_db_persisted", "_db_row_snapshot") if msg.get(key)})
     # A merged user dict lost that stamp; this one is what ties it to its durable rows at compaction.
     # The other counts the rows the repair dropped behind a dict or folded into an assistant turn,
     # which this view cannot name either. Preserve the merge prefix for memory reads too.
@@ -3538,18 +3537,6 @@ class GatewayRunner(
         base_url: Optional[str]
         api_key: Optional[str]
         data: Any
-
-    @dataclasses.dataclass
-    class _HygieneAttempt:
-        """One detached hygiene compression attempt. ``cleanup_deferred`` is shared mutable state: wait
-        handlers set it on raise paths; the owning ``finally`` reads it to decide on cleanup now."""
-        agent: Any
-        meta: Any
-        commit_fence: Any = None
-        future: Any = None
-        wait_started: float = 0.0
-        cleanup_deferred: bool = False
-        history: Any = None
 
     def _thread_metadata_for_source(
         self, source, reply_to_message_id: Optional[str] = None) -> Optional[dict[str, Any]]:

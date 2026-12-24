@@ -80,6 +80,24 @@ def test_cost_estimator_failure_books_the_call_with_unknown_cost(tmp_path, monke
     assert (kwargs["estimated_cost_usd"], kwargs["cost_status"]) == (None, "unknown")
 
 
+def test_a_config_backend_outage_during_pricing_is_an_unknown_cost(monkeypatch):
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: past ``except Exception`` it would end the process."""
+    from agent import turn_usage
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+
+    def fail(exc):
+        def estimate(*_a, **_k):
+            raise exc
+        monkeypatch.setattr(turn_usage, "estimate_usage_cost", estimate)
+
+    fail(ConfigBackendUnavailable("config plane down"))
+    cost = turn_usage.usage_cost_or_unknown("m", _usage(0, 0, 1))
+    assert (cost.amount_usd, cost.status) == (None, "unknown")
+    fail(SystemExit(3))  # any other exit is a real one
+    with pytest.raises(SystemExit):
+        turn_usage.usage_cost_or_unknown("m", _usage(0, 0, 1))
+
+
 def test_usage_is_queued_through_the_writer_handle_with_every_keyword(tmp_path, monkeypatch, caplog):
     """With a writer's handle beside the store, the per-call delta goes to the handle's usage queue and
     carries every keyword the store's queue receives."""

@@ -222,7 +222,7 @@ def test_abandoned_nonblocking_flush_does_not_duplicate_active_flush(monkeypatch
     assert entered.wait(5), "worker did not enter _flush_stream"
 
     # Settling an abandoned turn must not block on the stuck printer or print the tail a second time.
-    cli._flush_stream(blocking=False)
+    cli._seal_stream_writer(worker)
     release.set()
     worker.join(5)
     assert not worker.is_alive()

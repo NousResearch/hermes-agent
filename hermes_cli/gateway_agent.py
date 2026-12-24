@@ -241,6 +241,9 @@ class GatewayAgent:
         # Set by the CLI: puts the reply so far on screen before a job card opens, and when a streamed
         # reply's ``message.complete`` arrives (``_reply_before_card``).
         self.reply_before_card_callback = None
+        # Set by the CLI: prints a tool's ``inline_diff`` (``_print_inline_diff``), so a worker the CLI
+        # stopped waiting for paints none.
+        self.inline_diff_callback = None
         # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
         # input or its cache timer, so a frame landing between turns (a background compaction's new
         # size and cold cache) otherwise stays unseen until the next keypress.
@@ -1285,11 +1288,8 @@ class GatewayAgent:
             self._todo_from_result(result)
         diff = payload.get("inline_diff")
         if isinstance(diff, str) and diff:
-            from cli import _cprint
-            from hermes_cli.cli_modern_layout import diff_printer
-            emit = diff_printer(_cprint)
-            for line in diff.rstrip("\n").splitlines():
-                emit(line)
+            if self.inline_diff_callback is not None:
+                self.inline_diff_callback(diff)
             if name == "delegate_task" and self.tool_complete_callback is not None:
                 self.tool_complete_callback(call_id, name, args, result)
         elif self.tool_complete_callback is not None:

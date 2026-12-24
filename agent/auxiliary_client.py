@@ -86,45 +86,10 @@ class _OpenAIProxy:
 OpenAI = _OpenAIProxy()
 
 
-# Availability probe mode: check_fns only need to know whether a client is RESOLVABLE, so
-# inside `aux_probe_mode()` constructors return a stub instead of importing openai + building
-# httpx/SSL (~0.3s on CLI startup). Stubs are never cached (see _store_cached_client).
-_aux_probe_state = threading.local()
-
-
-class _AuxProbeClientStub:
-    """Non-functional placeholder returned while `aux_probe_mode` is active."""
-    __slots__ = ("_hermes_aux_backend_provider", "_hermes_aux_effective_provider", "api_key", "base_url")
-
-    def __init__(self, api_key: str = "", base_url: str = "") -> None:
-        self.api_key = api_key
-        self.base_url = base_url
-        self._hermes_aux_backend_provider = self._hermes_aux_effective_provider = ""
-
-    def __getattr__(self, name: str) -> Any:
-        # Loud failure if a probe stub ever leaks into a runtime call path.
-        raise RuntimeError(
-            f"_AuxProbeClientStub used as a real client (attribute {name!r}); "
-            "aux_probe_mode is for availability checks only")
-
-    def __repr__(self) -> str:
-        return "<aux availability-probe client stub>"
-
-
-def _aux_probe_active() -> bool:
-    return bool(getattr(_aux_probe_state, "active", False))
-
-
-@contextlib.contextmanager
-def aux_probe_mode():
-    """Resolve provider availability without constructing real SDK clients."""
-    prev = getattr(_aux_probe_state, "active", False)
-    _aux_probe_state.active = True
-    try:
-        yield
-    finally:
-        _aux_probe_state.active = prev
-
+# Availability probe mode (agent/auxiliary_probe.py, re-exported): inside aux_probe_mode()
+# constructors return a stub (~0.3s CLI startup); readers stay here so tests patch this module.
+from agent.auxiliary_probe import (
+    _aux_probe_active, _AuxProbeClientStub, _aux_probe_state, aux_probe_mode)
 
 from agent.credential_pool import load_pool
 from agent.credential_pool_model_cooldowns import pool_failure_reason
@@ -4030,6 +3995,7 @@ def _failed_backend_skip(
 def _try_main_agent_model_fallback(
     failed_provider: str, task: str | None = None, reason: str = "error",
     failed_model: Optional[str] = None, failed_base_url: str = "", failure_scope: Any = None,
+    *, request_is_image_bearing: bool = False,
 ) -> tuple[Optional[Any], Optional[str], str]:
     """Last-resort fallback to the main agent provider + model after the configured chain is exhausted.
     ``failed_model`` scoping per ``_failed_backend_skip``; same-URL custom endpoints serve many models,
@@ -4050,6 +4016,14 @@ def _try_main_agent_model_fallback(
         # text-only main model turns a transient 429 into a guaranteed 400 (#108349).
         logger.info("Auxiliary vision: %s on %s — main agent provider %s accepts no image input, not falling back",
                     reason, failed_provider, main_provider)
+        return None, None, ""
+    if request_is_image_bearing and (
+            main_provider in _PROVIDERS_WITHOUT_VISION
+            or not _main_model_supports_vision(main_provider, main_model)):
+        # task="mcp" rung of the same gate: an image-bearing sampling call that failed on its
+        # explicit provider gets the same screen before the main-agent-model net (#108349).
+        logger.info("Auxiliary %s: %s on %s — main agent provider %s accepts no image input, "
+                    "not falling back", task, reason, failed_provider, main_provider)
         return None, None, ""
     main_base_url = _custom_health_base_url(main_provider)
     if _failed_backend_skip(
@@ -7168,6 +7142,14 @@ def _resolve_call_client(
     return _ResolvedAuxRoute(client, final_model, resolved_provider, effective_provider)
 
 
+# Image-capability gate (agent/auxiliary_image_gate.py, re-exported): see that module's docstring
+# for the #108349 rationale and the unscreened (user-declared) surface.
+from agent.auxiliary_image_gate import (
+    _auto_target_known_text_only, _image_capable_task, _request_carries_image_parts,
+    _request_image_bearing)
+from agent.auxiliary_unavailable import ImageIncapableRouteError
+
+
 class _PreparedAuxRequest(NamedTuple):
     client: Any
     final_model: Optional[str]
@@ -7198,6 +7180,7 @@ def _prepare_aux_request(
         task, provider, model, base_url, api_key)
     if api_mode:
         resolved_api_mode = api_mode
+    route_request_is_image_bearing = _request_image_bearing(task, resolved_base_url, messages)
     effective_extra_body = _get_task_extra_body(task)
     effective_extra_body.update(extra_body or {})
     client, final_model, resolved_provider, effective_provider = _resolve_call_client(
@@ -7214,6 +7197,15 @@ def _prepare_aux_request(
         if isinstance(client, (CodexAuxiliaryClient, AsyncCodexAuxiliaryClient)) else None
     )
     request_provider = effective_provider or resolved_provider
+    # Image-capability gate (#108349 for task="mcp"; see agent/auxiliary_image_gate.py): an
+    # AUTO-routed image-bearing request refuses a KNOWN text-only target before the wire — after
+    # client resolution, so cached clients can't bypass. Pins and fallback chains stay unscreened.
+    if (task and resolved_provider == "auto" and not model and route_request_is_image_bearing
+            and _auto_target_known_text_only(request_provider, final_model)):
+        raise ImageIncapableRouteError(
+            f"Auxiliary {task}: image-bearing request auto-routed onto text-only model "
+            f"{request_provider}/{final_model or 'default'} — refusing to send images to a "
+            f"model that cannot accept them")
     if not async_mode:
         compression_config = _get_auxiliary_task_config(task) if task == "compression" else {}  # authoritative: no aux route
         _, effective_extra_body = _compression_fast_lane_controls(
@@ -7327,6 +7319,7 @@ class _LadderRoute(NamedTuple):
     main_runtime: Optional[dict[str, Any]]
     route_info: Optional[dict[str, str]]
     timeout: Optional[float]
+    request_is_image_bearing: bool = False
 
 
 def _without_temperature(kwargs: dict) -> Optional[dict]:
@@ -7637,7 +7630,8 @@ def _ladder_provider_fallback(failure: aux_errors.Failure, route: _LadderRoute, 
     elif fb_client is None and not explicit_auth_with_task_chain:
         fb_client, fb_model, fb_label = _try_main_agent_model_fallback(
             resolved_provider, task, reason=reason, failed_model=_chain_failed_model,
-            failed_base_url=route.base_info, failure_scope=_chain_failure_scope)
+            failed_base_url=route.base_info, failure_scope=_chain_failure_scope,
+            request_is_image_bearing=route.request_is_image_bearing)
     # Ordered walk: a candidate that returns None was quarantined (dead credential or a capacity error such as
     # a quota 429), so re-walking the CONFIGURED chains first lands on the next entry, then discovery where the
     # selection policy allows it (#106367). The selectors pass over tried lanes, so an entry whose refresh moved
@@ -7684,7 +7678,12 @@ def _aux_recovery_ladder(
     route = _LadderRoute(
         client, task, tag, async_mode, base_info, resolved_provider, resolved_model,
         resolved_base_url, resolved_api_key, resolved_api_mode, final_model, main_runtime, route_info,
-        kwargs.get("timeout"))
+        kwargs.get("timeout"),
+        # "The original auxiliary request carried image parts" — no base-url condition here: a
+        # custom-endpoint primary that failed must still screen its main-agent-model net.
+        # Configured fallback_chain candidates stay unscreened regardless (user-declared intent).
+        request_is_image_bearing=bool(_image_capable_task(task)
+                                      and _request_carries_image_parts(kwargs.get("messages"))))
     resp, first_err, kwargs, repairs = yield from _ladder_parameter_rungs(
         _failure(route, first_err), route, kwargs, max_tokens)
     if first_err is None:

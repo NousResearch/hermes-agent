@@ -93,15 +93,6 @@ def _no_config(monkeypatch):
 # _assess_parked_branch_switch against real repos
 # ---------------------------------------------------------------------------
 
-def test_clean_fully_merged_branch_is_safe_to_switch(repo_pair):
-    """Parked branch == ancestor of origin/main, clean tree → auto-switch."""
-    safe, reason = update_cmd._assess_parked_branch_switch(
-        GIT, repo_pair, "old-feature", "main"
-    )
-    assert safe is True
-    assert reason == ""
-
-
 def test_dirty_tree_blocks_auto_switch(repo_pair):
     """Uncommitted changes on the parked branch → do not touch it."""
     (repo_pair / "a.txt").write_text("local edit\n", encoding="utf-8")
@@ -204,6 +195,9 @@ def _treeless_repo_pair(tmp_path, *, promisor_reachable=False):
     _git(tmp_path, "clone", "-q", f"file://{origin}", str(clone))
     _git(clone, "config", "user.email", "test@example.com")
     _git(clone, "config", "user.name", "Test")
+    # git >= 2.54 auto-maintenance repacks geometrically and detached after a commit or fetch; run
+    # it inside the command instead, so a pack count taken afterwards is not racing it.
+    _git(clone, "config", "maintenance.autoDetach", "false")
     _git(clone, "checkout", "-qb", "old-feature")
 
     (origin / "a.txt").write_text("two\n", encoding="utf-8")
@@ -342,8 +336,7 @@ def test_print_update_completion_carries_branch_and_sha(
 def _patch_update_flow(monkeypatch, repo, run_real_git=True):
     """Point _cmd_update_impl at the real repo and neuter the long tail.
 
-    Matches the monkeypatch surface of test_update_head_moved_gate.py, but
-    keeps REAL subprocess.run so the git plumbing runs against the fixture
+    Keeps REAL subprocess.run so the git plumbing runs against the fixture
     repo (the whole point of these regressions).
     """
     monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)

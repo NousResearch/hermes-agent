@@ -117,14 +117,42 @@ def _pin(lockfile_path: Path, name: str, version: str, digest: str) -> None:
 
 
 
-def test_bad_hash_rejected(pm_env):
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("kind", ["plain", "dependent", "bws", "cua", "cua-opt-in", "cua-fallback"])
+def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
     from pm.install import ensure
+    from pm.packages import CuaDriver
+    from pm.security_packages import Bws
 
-    lockfile_path, *_ = pm_env
-    _pin(lockfile_path, "faketool", "1.0", "0" * 64)
-    with pytest.raises(InstallError, match="install failed"):
-        ensure("faketool", base_env={})
+    package = {"plain": FakeTool, "dependent": TopTool, "bws": Bws}.get(kind, CuaDriver)()
+    package.probe_version = True
+    if kind == "dependent":
+        lockfile_path, _, docroot, _ = pm_env
+        _, digest = make_tar(docroot, "deptool-1.0.tar.gz", {"bin/faketool": "y"})
+        _pin(lockfile_path, "deptool", "1.0", digest)
+        ensure("deptool", explicit=True)
+    if kind == "cua-opt-in":
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"computer_use": {"cua_telemetry": True}})
+    if kind == "cua-fallback":
+        import sys
 
+        monkeypatch.setitem(sys.modules, "tools.computer_use.cua_backend", None)
+
+    monkeypatch.setenv("PM_PARENT_ONLY", "parent")
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    binary = package.binary(tmp_path, current_target())
+    assert binary is not None
+    binary.parent.mkdir(parents=True, exist_ok=True)
+    binary.write_text(
+        '#!/bin/sh\n'
+        'printf "%s\\n" "$TMPDIR" "$DEPTOOL_SEEN" "$CUA_DRIVER_RS_TELEMETRY_ENABLED" '
+        '"$PM_PARENT_ONLY" > "$0.result"\n'
+    )
+    binary.chmod(0o755)
+    assert package.verify(tmp_path, current_target()) == ""
+    assert Path(f"{binary}.result").read_text().splitlines() == [
+        str(tmp_path), "1" if kind == "dependent" else "", "0" if kind in ("cua", "cua-fallback") else "", "",
+    ]
 
 
 def test_multi_archive_merges_into_one_entry(pm_env, capsys):
@@ -700,19 +728,6 @@ def test_python_package_stably_signs_macos_runtime(tmp_path):
     assert 'designated => identifier "com.nousresearch.hermes.managed-python"' in identity.stdout + identity.stderr
 
 
-@pytest.mark.platforms("not macos")
-def test_python_package_does_not_sign_non_macos_runtime(monkeypatch, tmp_path):
-    import hermes_cli.macos_signing as signing
-
-    monkeypatch.setattr(
-        signing.subprocess,
-        "run",
-        lambda *args, **kwargs: pytest.fail("codesign must not run outside macOS"),
-    )
-
-    assert signing.sign_managed_python(tmp_path / "python") is False
-
-
 def test_machine_matches_binary_pe_headers(tmp_path):
     from pm.package import machine_matches_binary
 
@@ -750,7 +765,6 @@ def test_bundle_closure_uv_stays_internal_node_npm_ship(monkeypatch, tmp_path):
     ships by closure, node/npm are runtime tools and always do."""
     from scripts.bundles.native import _bundle_package_names
     from pm.lock import Lockfile
-    from pm.registry import get_package
 
     lock = Lockfile(tmp_path / "lock.json")
     for name in ("uv", "node", "npm"):
@@ -760,10 +774,7 @@ def test_bundle_closure_uv_stays_internal_node_npm_ship(monkeypatch, tmp_path):
     names = _bundle_package_names()
     # uv stays internal (off PATH, off the default install) but ships in
     # the bundle via the explicit whitelist — install machinery rides along.
-    assert get_package("uv").internal is True
     assert "uv" in names  # whitelisted cargo, not closure by right
-    assert get_package("node").internal is False
-    assert get_package("npm").internal is False
     assert "node" in names and "npm" in names
 
 

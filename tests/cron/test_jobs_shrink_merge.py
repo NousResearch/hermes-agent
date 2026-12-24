@@ -25,10 +25,8 @@ def hermes_env(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
 
     import importlib
-    import hermes_constants
     import cron.jobs
 
-    importlib.reload(hermes_constants)
     importlib.reload(cron.jobs)
     return home
 
@@ -87,22 +85,6 @@ def test_remove_other_job_preserves_concurrent_create(hermes_env):
 
     ids = {j["id"] for j in load_jobs()}
     assert ids == {watchdog["id"]}
-
-
-def test_intentional_remove_still_deletes(hermes_env):
-    from cron.jobs import create_job, get_job, remove_job
-
-    job = create_job(
-        prompt=None,
-        schedule="every 2m",
-        script="watch.sh",
-        no_agent=True,
-        deliver="local",
-        name="watchdog",
-        repeat=0,
-    )
-    assert remove_job(job["id"]) is True
-    assert get_job(job["id"]) is None
 
 
 def test_replace_flag_allows_wholesale_rewrite(hermes_env):

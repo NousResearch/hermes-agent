@@ -191,6 +191,23 @@ def _migrate_checkpoint_identity(old_canon: str, new_canon: str) -> bool:
     return False
 
 
+def _migrate_kanban_board_owners(old_canon: str, new_canon: str) -> bool:
+    """Re-point shared Kanban boards whose project the renamed agent owns (``project_profile``):
+    the project moved with the agent's ``projects.db``, and a stale owner refuses new tasks."""
+    from hermes_cli.kanban_db_boards import retarget_project_owner
+    try:
+        changed = retarget_project_owner(old_canon, new_canon)
+    except OSError as exc:
+        print(
+            f"⚠ Profile was renamed, but Kanban board project owners were not updated ({exc}). Retry with:\n"
+            f"    hermes profile migrate-identity {old_canon} {new_canon}",
+            file=sys.stderr)
+        return False
+    if changed:
+        print(f"✓ Kanban board project owner updated: {', '.join(changed)}")
+    return True
+
+
 def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) -> bool:
     """Rekey renamed-profile identity without racing a live gateway's in-memory routing index.
 
@@ -200,6 +217,7 @@ def _migrate_profile_identity(old_canon: str, new_canon: str, live_mux: bool) ->
     by this point.
     """
     checkpoint_migrated = _migrate_checkpoint_identity(old_canon, new_canon)
+    checkpoint_migrated = _migrate_kanban_board_owners(old_canon, new_canon) and checkpoint_migrated
 
     if live_mux:
         from hermes_constants import get_default_hermes_root

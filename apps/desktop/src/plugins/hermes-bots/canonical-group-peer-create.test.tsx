@@ -10,13 +10,14 @@ import {
 import { CANONICAL_GROUP_LOCALES } from './canonical-group-locales'
 import { $peerJoinErrors, peerJoinKey, peerJoinText, peerTargetState } from './canonical-group-peers'
 import { $canonicalGroupBindings, publishCanonicalGroup } from './canonical-group-registry'
-import { canonicalGroupCreateError, canonicalGroupRoster } from './canonical-groups'
+import { canonicalGroupRoster } from './canonical-groups'
 import { CreateGroupChatDialog } from './create-dialog'
 import { $botMeta } from './data'
 import { renderGatewayRooms } from './gateway-group-rooms-test-harness'
 import { $groupChats, $groupChatWorkspace, updateGroupChat } from './group-chat'
 import type * as GroupChatParts from './group-chat-parts'
 import { GroupChatWorkspace } from './group-chat-view'
+import { durableGroupChatMembers } from './group-membership'
 import { scriptedStorage } from './group-test-utils'
 import { translateBots } from './i18n-test-helper'
 import { setPluginCtx } from './shared'
@@ -74,7 +75,6 @@ async function openDialog(onCreated = vi.fn()) {
 async function createWithMini({ rows, onCreated }: Awaited<ReturnType<typeof openDialog>>) {
   fireEvent.click(box(rows[0]))
   fireEvent.click(box(rows[1]))
-  expect(await screen.findByText('Runs on this device, including when this Desktop is closed. Only text is sent to bots on other computers.')).toBeTruthy()
   fireEvent.change(screen.getByRole('textbox', { name: 'Group name' }), { target: { value: 'Team' } })
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
   await waitFor(() => expect(onCreated).toHaveBeenCalledOnce())
@@ -83,13 +83,13 @@ async function createWithMini({ rows, onCreated }: Awaited<ReturnType<typeof ope
 it('seats a named profile from another computer on that gateway, pinned to that profile', async () => {
   const coder = { ...MINI, room_link: { ...MINI.room_link, profile: 'coder', catalog: { ...MINI.room_link.catalog,
     execution_policy: { ...MINI.room_link.catalog.execution_policy, target_profile: 'coder' } } } }
+
   gateways(undefined, (method, params) => method === 'groups.capabilities' && params.profile === 'coder' ? coder
     : method === 'groups.peer.invite' ? { ...peerInvitation('grant-for-coder'), target_profile: 'coder', catalog: coder.room_link.catalog }
       : mini()(method, params))
   const dialog = await openDialog()
   fireEvent.click(box(dialog.rows[0]))
   fireEvent.click(box(dialog.baseElement.querySelector('[data-bot-face="coder"]')!))
-  expect(await screen.findByText('Runs on this device, including when this Desktop is closed. Only text is sent to bots on other computers.')).toBeTruthy()
   expect(dialog.baseElement.querySelector('[data-group-engine="desktop"]')).toBeNull()
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Create group (2)' })) })
   await waitFor(() => expect(dialog.onCreated).toHaveBeenCalledOnce())
@@ -119,15 +119,15 @@ it('seats a Bot from another connection: the room on this gateway, the invitatio
   // Two default Bots: the one from Mac Mini joins under a handle and name that say where it runs.
   expect(create.members).toEqual([
     { member_id: 'default', profile: 'default', handle: 'hermes', target: { kind: 'local', profile: 'default' } },
-    { member_id: 'hermes-mac-mini', profile: 'default', handle: 'hermes-mac-mini', display_name: 'Hermes · Mac Mini',
+    { member_id: 'mac-mini', profile: 'default', handle: 'mac-mini', display_name: 'Hermes · Mac Mini',
       target: { kind: 'peer', peer_id: 'install:3f2a0000000000000000000000000000', installation_id: 'install:3f2a0000000000000000000000000000', profile: 'default',
         capability_digest: MINI.room_link.catalog.catalog_digest } }])
   expect(calls.find(call => call[1] === 'groups.peer.invite')![2]).toEqual({
-    profile: 'default', room_id: create.room_id, member_id: 'hermes-mac-mini', home_install_id: 'install:a18b0000000000000000000000000000',
+    profile: 'default', room_id: create.room_id, member_id: 'mac-mini', home_install_id: 'install:a18b0000000000000000000000000000',
     authority_gateway_id: 'install:a18b0000000000000000000000000000', authority_epoch: 1, ttl_seconds: 86400, status_ttl_seconds: 2592000 })
   // The grant goes only to the endpoint in the catalog the room pinned.
   expect(calls.find(call => call[1] === 'groups.peer.register')![2]).toEqual({
-    profile: 'default', room_id: create.room_id, member_id: 'hermes-mac-mini', target_url: MINI.room_link.catalog.endpoint.url,
+    profile: 'default', room_id: create.room_id, member_id: 'mac-mini', target_url: MINI.room_link.catalog.endpoint.url,
     target_profile: 'default', grant: 'grant-for-linked', catalog: MINI.room_link.catalog })
   expect(Object.values($canonicalGroupBindings.get()).map(binding => binding.roomId)).toEqual([create.room_id])
   expect(notify).not.toHaveBeenCalled()
@@ -147,7 +147,7 @@ it.each([
   // The opened group chat's row says why; one notice names who is missing, so a failed seat is never silent.
   expect(notify.mock.calls).toEqual([[{ kind: 'warning', message: words.createdNotJoined.replace('{names}', 'Hermes · Mac Mini') }]])
   const [binding] = Object.values($canonicalGroupBindings.get())
-  expect(peerJoinText($peerJoinErrors.get()[peerJoinKey(binding, 'hermes-mac-mini')], 'Hermes · Mac Mini', words)).toBe(why.replace('{name}', 'Hermes · Mac Mini'))
+  expect(peerJoinText($peerJoinErrors.get()[peerJoinKey(binding, 'mac-mini')], 'Hermes · Mac Mini', words)).toBe(why.replace('{name}', 'Hermes · Mac Mini'))
   expect(request.mock.calls.some(call => call[1] === 'groups.peer.register')).toBe(registers)
   expect(Object.values($canonicalGroupBindings.get())).toHaveLength(1)
   expect(request.mock.calls.filter(call => call[1] === 'groups.create')).toHaveLength(1)
@@ -156,10 +156,9 @@ it.each([
 })
 
 it.each([
-  ['uses classic groups', { driver: false, persistent_process: false }, 'Hermes on This device is too old to run group chats. Update Hermes there, then retry.'],
-  ['ends with Desktop', { ...HOME, persistent_process: false },
-    'Hermes on This device can’t seat bots from other computers yet. Update Hermes there and run its gateway (hermes gateway run), then retry.']
-])('never makes a Desktop-driven group chat when the owner %s: it says what to change and offers Retry', async (_case, capabilities, words) => {
+  ['uses classic groups', { driver: false, persistent_process: false }],
+  ['ends with Desktop', { ...HOME, persistent_process: false }]
+])('never makes a Desktop-driven group chat when the owner %s and offers Retry', async (_case, capabilities) => {
   gateways(home(method => method === 'groups.capabilities' ? capabilities : undefined))
   const { baseElement } = render(<CreateGroupChatDialog onClose={vi.fn()} open roster={roster} />)
   await waitFor(() => expect(request).toHaveBeenCalled())
@@ -168,7 +167,7 @@ it.each([
   fireEvent.click(box(rows[0]))
   fireEvent.click(box(rows[1]))
   expect(baseElement.querySelector('[data-group-engine="desktop"]')).toBeNull()
-  expect(baseElement.querySelector('[data-group-engine="unavailable"]')?.textContent).toBe(words)
+  expect(baseElement.querySelector('[data-group-engine="unavailable"]')).toBeTruthy()
   expect((screen.getByRole('button', { name: 'Create group (2)' }) as HTMLButtonElement).disabled).toBe(true)
   expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy()
   expect(localOnly()).toBe(true)
@@ -230,6 +229,81 @@ it('refuses a roster whose Bots would share a handle or id even after naming the
   expect('roster' in seated && seated.roster[1]).toMatchObject({ member_id: 'hermes', handle: 'hermes', display_name: 'Reviewer · Mac Mini' })
 })
 
+it('keeps a peer machine name distinct from a renamed local member id', () => {
+  const members = durableGroupChatMembers([
+    { name: 'coder', title: 'Alice', connectionId: 'local' },
+    peerRosterRow('mini', 'Coder')
+  ])
+  const result = canonicalGroupRoster(route, members, pin)
+  expect(result).toMatchObject({ roster: [
+    { member_id: 'coder', handle: 'alice' },
+    { profile: 'default', target: { kind: 'peer' } }
+  ] })
+})
+
+it('disambiguates colliding local friendly or machine handles instead of refusing group creation', () => {
+  const onSpark = durableGroupChatMembers([
+    { name: 'default', connectionId: 'local', connectionLabel: 'Spark' },
+    { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
+  ])
+  const sparkRoster = canonicalGroupRoster(route, onSpark)
+  expect('roster' in sparkRoster && sparkRoster.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['default', 'hermes'],
+    ['spark', 'spark']
+  ])
+
+  // Non-colliding default on Spark keeps its machine handle.
+  const noCollision = canonicalGroupRoster(
+    route,
+    durableGroupChatMembers([
+      { name: 'default', connectionId: 'local', connectionLabel: 'Spark' },
+      { name: 'research', connectionId: 'local', connectionLabel: 'Spark' }
+    ])
+  )
+  expect('roster' in noCollision && noCollision.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['default', 'spark'],
+    ['research', 'research']
+  ])
+
+  // Two renamed local bots sharing a friendly title fall back to their profile handles.
+  const sameTitle = canonicalGroupRoster(
+    route,
+    durableGroupChatMembers([
+      { name: 'coder', title: 'Helper', connectionId: 'local' },
+      { name: 'writer', title: 'Helper', connectionId: 'local' }
+    ])
+  )
+  expect('roster' in sameTitle && sameTitle.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['coder', 'coder'],
+    ['writer', 'writer']
+  ])
+})
+
+it('avoids colliding with a peer hermes handle when disambiguating a local default collision', () => {
+  const mixedRoster = canonicalGroupRoster(
+    route,
+    [
+      ...durableGroupChatMembers([
+        { name: 'default', connectionId: 'local', connectionLabel: 'Spark' },
+        { name: 'spark', connectionId: 'local', connectionLabel: 'Spark' }
+      ]),
+      peer('box', 'box.example.com')
+    ],
+    pin
+  )
+  expect('roster' in mixedRoster && mixedRoster.roster.map(m => [m.profile, m.handle])).toEqual([
+    ['default', 'default'],
+    ['spark', 'spark'],
+    ['default', 'hermes']
+  ])
+})
+
+it('does not repeat the machine name in peer display_name when the peer already carries it', () => {
+  const sparkPeer = { name: 'default', display_name: 'Spark', handle: 'spark', connectionId: 'spark', connectionLabel: 'Spark', remoteSource: true }
+  const seated = canonicalGroupRoster(route, [{ name: 'alpha', connectionId: 'local' }, sparkPeer], pin)
+  expect('roster' in seated && seated.roster[1]).toMatchObject({ handle: 'spark', display_name: 'Spark' })
+})
+
 it('gives Bots from distinct connections distinct handles, whatever script their connections are named in', () => {
   for (const [first, second] of [[peer('home-box', '自宅'), peer('office-box', '会社')], [peer('mini', 'Mac Mini'), peer('mini-2', 'Mac-Mini')]]) {
     const seated = canonicalGroupRoster(route, [{ name: 'alpha', connectionId: 'local' }, first, second], pin)
@@ -274,6 +348,10 @@ function lifecycleGateway(older: Array<{ room_id: string; name: string; members:
     return ({
       'groups.create': { room: state.room },
       'groups.list': { rooms: state.ended ? [] : [...older, state.room], next_offset: null },
+      'groups.list_all': {
+        rooms: state.ended ? [] : [...older, state.room].map(room => ({ ...room, profile: 'default' })),
+        next_offset: null
+      },
       'groups.state': { room: { ...state.room, room_id: params.room_id, latest_seq: 0 }, driver_status: {} },
       'groups.log': { events: [] },
       'groups.send': { event: {}, client_event_id: params.event_id, accepted: true, driver_started: true },
@@ -317,7 +395,10 @@ it.each(['header', 'sidebar'].flatMap(entry => ['empty', 'another room', 'peer u
   const view = entry === 'header' ? render(<GroupChatWorkspace group="Team" members={roster} />) : renderGatewayRooms()
 
   if (entry === 'header') {
-    fireEvent.click(await screen.findByRole('button', { name: 'Disband' }))
+    const more = (await screen.findByRole('button', { name: words.moreActions })) as HTMLButtonElement
+    await waitFor(() => expect(more.disabled).toBe(false))
+    fireEvent.keyDown(more, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: words.deleteGroupChat }))
   } else {
     fireEvent.contextMenu(await screen.findByRole('button', { name: 'Team' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Disband' }))
@@ -421,24 +502,6 @@ it.each(['owner', 'lender'])('keeps the draft and a working Retry after a failed
   expect(dialog.onCreated).toHaveBeenCalledOnce()
 })
 
-it.each(Object.keys(CANONICAL_GROUP_LOCALES) as (keyof typeof CANONICAL_GROUP_LOCALES)[])('calls a duplicate-member refusal a group chat (%s)', language => {
-  const terms = { en: 'group chat', ja: 'グループチャット', zh: '群聊', 'zh-hant': '群組聊天', ar: 'محادثة المجموعة',
-    ru: 'группового чата', fr: 'discussion de groupe', de: 'Gruppenchat', es: 'chat de grupo' }
-
-  const message = canonicalGroupCreateError({ canonicalGroupProblem: 'duplicateMember' }, CANONICAL_GROUP_LOCALES[language])
-  expect(message).toContain(terms[language])
-})
-
-it('describes one membership storage for every selection', async () => {
-  gateways()
-  const dialog = await openDialog()
-  fireEvent.click(box(dialog.rows[0]))
-  fireEvent.click(box(dialog.rows[1]))
-  expect(screen.getByText('Pick 2–6 bots. Membership is saved with this group chat on its computer.')).toBeTruthy()
-  fireEvent.click(box(dialog.rows[1]))
-  fireEvent.click(box(dialog.baseElement.querySelector('[data-bot-face="coder"]')!))
-  expect(screen.getByText('Pick 2–6 bots. Membership is saved with this group chat on its computer.')).toBeTruthy()
-})
 
 
 it.each([

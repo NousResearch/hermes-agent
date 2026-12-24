@@ -53,22 +53,95 @@ const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 
-// A turn prunes display rows, not child identities. Keep retired IDs with the
-// session's current list so late starts/rosters cannot recreate completed work.
+// A turn prunes display rows, not child runs. Keep retired batch keys
+// ((subagent_id, delegation_id) plus bare id for legacy frames) with the
+// session's current list so late starts/rosters from finished runs cannot
+// recreate completed work while still letting continued runs reuse subagent_id.
 // Clearing the session (or resetting the store) releases this history too.
 const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
 
-function setSessionSubagents(sid: string, previous: SubagentProgress[], next: SubagentProgress[]) {
+const listHeardAt = new WeakMap<SubagentProgress[], number>()
+
+/** Newest event time a session's subagent list speaks for, including children pruned from it. */
+export function subagentListHeardAt(items: SubagentProgress[]): number {
+  let at = listHeardAt.get(items) ?? 0
+
+  for (const item of items) {
+    at = Math.max(at, item.updatedAt || 0)
+  }
+
+  return at
+}
+
+const runMeta = new WeakMap<SubagentProgress, { serverAt?: number; unstarted?: boolean }>()
+const runKey = (id: string, delegationId: string) => `${id}\0run:${delegationId}`
+
+const isRetired = (retired: Set<string> | undefined, id: string, delegationId: string, active: boolean) =>
+  !!retired && !!id && (delegationId ? retired.has(runKey(id, delegationId)) : !active && retired.has(`${id}\0bare`))
+
+// Older gateways emit spawn_requested before stamping delegation_id, so a nested child
+// briefly inherits its parent's id; timed lists also supersede live-only rows.
+const canSupersedeActive = (
+  prev: SubagentProgress,
+  eventType: string,
+  rawAt: number | undefined,
+  meta: { serverAt?: number; unstarted?: boolean } | undefined
+) =>
+  (!!meta?.unstarted && prev.parentId !== null && (eventType === '' || eventType === 'subagent.start')) ||
+  (eventType === '' && rawAt !== undefined && (meta?.serverAt === undefined || rawAt > meta.serverAt))
+
+function runAction(
+  prev: SubagentProgress | undefined,
+  payload: SubagentPayload,
+  delegationId: string,
+  eventType: string
+) {
+  if (!prev) {
+    return 'keep'
+  }
+  const live = !TERMINAL.has(asStatus(payload.status, eventType === 'subagent.complete'))
+  const rawAt = eventType === '' ? num(payload.started_at) : undefined
+  const meta = runMeta.get(prev)
+  const sameOrUntagged = !delegationId || delegationId === prev.delegationId
+  if (TERMINAL.has(prev.status)) {
+    return sameOrUntagged || !live || (rawAt !== undefined && meta?.serverAt !== undefined && rawAt < meta.serverAt)
+      ? 'drop'
+      : 'supersede'
+  }
+  if (sameOrUntagged || !prev.delegationId) {
+    return 'keep'
+  }
+  return live && canSupersedeActive(prev, eventType, rawAt, meta) ? 'supersede' : 'drop'
+}
+
+function setSessionSubagents(
+  sid: string,
+  previous: SubagentProgress[],
+  next: SubagentProgress[],
+  retiredRuns?: string[]
+) {
   const retired = retiredSubagents.get(previous) ?? new Set<string>()
 
   for (const item of previous) {
     if (TERMINAL.has(item.status)) {
-      retired.add(item.id)
+      retired.add(`${item.id}\0bare`)
+      if (item.delegationId) {
+        retired.add(runKey(item.id, item.delegationId))
+      }
     }
   }
+  retiredRuns?.forEach(key => retired.add(key))
 
   if (retired.size) {
     retiredSubagents.set(next, retired)
+  }
+
+  // Pruning finished children must not erase when we last heard from them, or an
+  // older roster read listing them would read as newer and resurrect their count.
+  const heardAt = subagentListHeardAt(previous)
+
+  if (heardAt > 0) {
+    listHeardAt.set(next, heardAt)
   }
 
   $subagentsBySession.set({ ...$subagentsBySession.get(), [sid]: next })
@@ -77,10 +150,8 @@ function setSessionSubagents(sid: string, previous: SubagentProgress[], next: Su
 const hasSubagentsForSession = (map: Record<string, SubagentProgress[]>, sid: string): boolean =>
   Object.hasOwn(map, sid)
 
-const getSubagentsForSession = (
-  map: Record<string, SubagentProgress[]>,
-  sid: string
-): SubagentProgress[] | undefined => (hasSubagentsForSession(map, sid) ? map[sid] : undefined)
+const getSubagentsForSession = (map: Record<string, SubagentProgress[]>, sid: string): SubagentProgress[] | undefined =>
+  hasSubagentsForSession(map, sid) ? map[sid] : undefined
 
 const isStr = (v: unknown): v is string => typeof v === 'string'
 const str = (v: unknown) => (isStr(v) ? v : '')
@@ -208,11 +279,16 @@ function streamFromPayload(
   return out
 }
 
-function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
+function toProgress(
+  payload: SubagentPayload,
+  prev: SubagentProgress | undefined,
+  eventType = '',
+  runPrev?: SubagentProgress
+): SubagentProgress {
   const at = Date.now()
   const status = asStatus(payload.status, eventType === 'subagent.complete')
   const tool = str(payload.tool_name)
-  const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, prev?.stream ?? [])
+  const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, runPrev?.stream ?? [])
   const filesRead = strList(payload.files_read)
   const filesWritten = strList(payload.files_written)
 
@@ -221,24 +297,55 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     parentId: str(payload.parent_id) || prev?.parentId || null,
     goal: str(payload.goal) || prev?.goal || 'Subagent',
     sessionId: str(payload.child_session_id) || prev?.sessionId,
-    delegationId: str(payload.delegation_id) || prev?.delegationId,
+    delegationId: str(payload.delegation_id) || runPrev?.delegationId,
     model: str(payload.model) || prev?.model,
     status,
-    taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
-    taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? 0,
-    startedAt: prev?.startedAt ?? at,
+    taskCount: num(payload.task_count) ?? runPrev?.taskCount ?? 1,
+    taskIndex: num(payload.task_index) ?? runPrev?.taskIndex ?? 0,
+    startedAt: runPrev?.startedAt ?? at,
     updatedAt: at,
-    durationSeconds: num(payload.duration_seconds) ?? prev?.durationSeconds,
-    costUsd: num(payload.cost_usd) ?? prev?.costUsd,
-    inputTokens: num(payload.input_tokens) ?? prev?.inputTokens,
-    outputTokens: num(payload.output_tokens) ?? prev?.outputTokens,
-    toolCount: num(payload.tool_count) ?? prev?.toolCount,
-    filesRead: filesRead.length ? filesRead : (prev?.filesRead ?? []),
-    filesWritten: filesWritten.length ? filesWritten : (prev?.filesWritten ?? []),
+    durationSeconds: num(payload.duration_seconds) ?? runPrev?.durationSeconds,
+    costUsd: num(payload.cost_usd) ?? runPrev?.costUsd,
+    inputTokens: num(payload.input_tokens) ?? runPrev?.inputTokens,
+    outputTokens: num(payload.output_tokens) ?? runPrev?.outputTokens,
+    toolCount: num(payload.tool_count) ?? runPrev?.toolCount,
+    filesRead: filesRead.length ? filesRead : (runPrev?.filesRead ?? []),
+    filesWritten: filesWritten.length ? filesWritten : (runPrev?.filesWritten ?? []),
     stream,
-    summary: str(payload.summary) || timeoutSummary(payload) || prev?.summary || undefined,
-    currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool
+    summary: str(payload.summary) || timeoutSummary(payload) || runPrev?.summary || undefined,
+    currentTool: TERMINAL.has(status) ? undefined : tool || runPrev?.currentTool
   }
+}
+
+function projectSnapshotChild(
+  payload: SubagentPayload,
+  prev: SubagentProgress | undefined,
+  superseded: boolean,
+  retiredRuns: string[]
+) {
+  const runPrev = superseded ? undefined : prev
+  const rawAt = num(payload.started_at)
+  const projected = toProgress(payload, prev, '', runPrev)
+  projected.startedAt = (rawAt ?? 0) * 1000 || runPrev?.startedAt || projected.startedAt
+  projected.updatedAt = runPrev?.updatedAt ?? projected.startedAt
+
+  // A roster records the last tool, not a currently executing call. Seed cold
+  // activity only; a repeated snapshot must not append over newer live text.
+  if (!projected.stream.length && str(payload.last_tool)) {
+    projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
+  }
+
+  const stored = prev && JSON.stringify(prev) === JSON.stringify(projected) ? prev : projected
+  const serverAt = rawAt ?? (runPrev && runMeta.get(runPrev)?.serverAt)
+  if (serverAt !== undefined) {
+    runMeta.set(stored, { serverAt })
+  } else {
+    runMeta.delete(stored)
+  }
+  if (superseded && prev?.delegationId && !runMeta.get(prev)?.unstarted) {
+    retiredRuns.push(runKey(prev.id, prev.delegationId))
+  }
+  return stored
 }
 
 const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
@@ -257,34 +364,31 @@ export function reconcileSubagentSnapshot(
   const ids = new Set(children.map(p => str(p.subagent_id)).filter(Boolean))
   const next = previous.filter(item => TERMINAL.has(item.status) || ids.has(item.id))
 
+  const retired = retiredSubagents.get(previous)
+  const retiredRuns: string[] = []
+
   for (const payload of children) {
     const id = str(payload.subagent_id)
-
-    if (!id || retiredSubagents.get(previous)?.has(id)) {
-      continue
-    }
-
+    const delegationId = str(payload.delegation_id)
     const index = next.findIndex(item => item.id === id)
     const prev = next[index]
 
-    if (prev && TERMINAL.has(prev.status)) {
+    if (!id || isRetired(retired, id, delegationId, !!prev && !TERMINAL.has(prev.status))) {
       continue
     }
 
-    const projected = toProgress(payload, prev)
-    projected.startedAt = (num(payload.started_at) ?? 0) * 1000 || prev?.startedAt || projected.startedAt
-    projected.updatedAt = prev?.updatedAt ?? projected.startedAt
+    const action = runAction(prev, payload, delegationId, '')
 
-    // A roster records the last tool, not a currently executing call. Seed cold
-    // activity only; a repeated snapshot must not append over newer live text.
-    if (!projected.stream.length && str(payload.last_tool)) {
-      projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
+    if (action === 'drop') {
+      continue
     }
+
+    const projected = projectSnapshotChild(payload, prev, action === 'supersede', retiredRuns)
 
     if (index < 0) {
       next.push(projected)
     } else {
-      next[index] = JSON.stringify(prev) === JSON.stringify(projected) ? prev : projected
+      next[index] = projected
     }
   }
 
@@ -295,7 +399,7 @@ export function reconcileSubagentSnapshot(
 
     if (
       !delegationId ||
-      retiredSubagents.get(previous)?.has(id) ||
+      isRetired(retired, id, delegationId, false) ||
       next.some(item => item.id === id || (item.delegationId === delegationId && item.taskIndex === taskIndex))
     ) {
       continue
@@ -314,7 +418,7 @@ export function reconcileSubagentSnapshot(
   }
 
   if (next.length !== previous.length || next.some((item, index) => item !== previous[index])) {
-    setSessionSubagents(sid, previous, next)
+    setSessionSubagents(sid, previous, next, retiredRuns)
   }
 }
 
@@ -379,19 +483,28 @@ export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMi
   const map = $subagentsBySession.get()
   const list = getSubagentsForSession(map, sid) ?? []
   const id = idOf(payload)
+  const delegationId = str(payload.delegation_id)
   const idx = list.findIndex(item => item.id === id)
-
-  if (retiredSubagents.get(list)?.has(id) || (idx < 0 && !createIfMissing)) {
-    return
-  }
-
   const prev = idx >= 0 ? list[idx] : undefined
+  const retired = retiredSubagents.get(list)
 
-  if (prev && TERMINAL.has(prev.status)) {
+  if (isRetired(retired, id, delegationId, !!prev && !TERMINAL.has(prev.status)) || (idx < 0 && !createIfMissing)) {
     return
   }
 
-  const next = toProgress(payload, prev, eventType)
+  const action = runAction(prev, payload, delegationId, eventType ?? '')
+
+  if (action === 'drop') {
+    return
+  }
+
+  const runPrev = action === 'supersede' ? undefined : prev
+  const next = toProgress(payload, prev, eventType, runPrev)
+  const prevMeta = runPrev && runMeta.get(runPrev)
+  const unstarted = eventType === 'subagent.spawn_requested' && (!runPrev || !!prevMeta?.unstarted)
+  if (prevMeta?.serverAt !== undefined || unstarted) {
+    runMeta.set(next, { serverAt: prevMeta?.serverAt, unstarted })
+  }
   const nextList = idx >= 0 ? list.map(item => (item.id === id ? next : item)) : [...list, next]
 
   setSessionSubagents(sid, list, nextList)

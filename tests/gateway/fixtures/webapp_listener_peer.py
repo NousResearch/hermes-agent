@@ -9,6 +9,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 import traceback
 
@@ -114,11 +115,13 @@ async def probe(mode, port, dist, platform):
     from tests.gateway.fixtures.local_recovery_probe import rpc
 
     home = Path(os.environ["HERMES_HOME"])
-    webapp_block = f"webapp:\n  enabled: true\n  port: {port}\n" if mode == "on" else ""
+    webapp_block = f"webapp:\n  enabled: true\n  port: {port}\n" if mode != "off" else ""
+    if mode == "isolated":
+        webapp_block += "  isolate_listener: true\n"
     (home / "config.yaml").write_text(
         "gateway:\n  multiplex_profiles: false\nmodel:\n  provider: custom\n  default: no-inference\n"
         "  base_url: http://127.0.0.1:1/v1\nauxiliary:\n  title_generation:\n    enabled: false\n" + webapp_block)
-    if mode == "on":
+    if mode != "off":
         # Seeded user-only, as the gateway writes it: a stored token other users can read is replaced.
         (home / TOKEN_PATH).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         (home / TOKEN_PATH).write_text(SEEDED_TOKEN + "\n", encoding="utf-8")
@@ -162,6 +165,23 @@ async def probe(mode, port, dist, platform):
                     created = await rpc(ws, "session.create", request_id="browser-create", source="gui",
                                         toolsets=[])
                     report["browser_session"] = "result" in created
+                    if mode == "isolated":
+                        from gateway.webapp_listener import has_isolated_owner_marker
+                        from tests.waiting import async_wait_until
+
+                        report["owner_marker_live"] = has_isolated_owner_marker(home, os.getpid())
+                        sid = created["result"]["session_id"]
+                        acceptor = api.acceptor
+                        first = acceptor.pid
+                        second = await acceptor.replace(first)
+                        os.kill(second, signal.SIGKILL)
+                        third = await async_wait_until(lambda: acceptor.pid if acceptor.pid != second else None,
+                                                      timeout=10, what="replacement accepting connections")
+                        resumed = await rpc(ws, "session.resume", session_id=sid)
+                        report["same_session"] = resumed["result"]["session_id"] == sid
+                        report["acceptors"] = [first, second, third]
+                        async with httpx.AsyncClient(base_url=origin, timeout=10) as fresh:
+                            report["new_connection"] = (await fresh.get("/")).status_code
             launched = ask("webapp-launch")
             report["launch_ok"] = launched["ok"]
             if launched["ok"]:

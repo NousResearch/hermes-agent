@@ -79,7 +79,7 @@ test('a hand-off run is reported once as success after the restart, and deleted 
 })
 
 test('a failed run reports only a bucketed stage, never error text', async (): Promise<void> => {
-  const allowed = new Set(['download', 'verify', 'apply', 'restart', 'other'])
+  const allowed = new Set(['download', 'prepare', 'verify', 'apply', 'restart', 'other'])
   const secret = 'ENOENT /Users/alice/Hermes.app https://feed.example/v9.9.9'
 
   for (const stages of [[], ['fetch'], ['fetch', 'prepare'], ['fetch', 'prepare', 'restart', 'error'], ['weird']]) {
@@ -99,4 +99,19 @@ test('a failed run reports only a bucketed stage, never error text', async (): P
     expect(JSON.stringify(report)).not.toMatch(/alice|feed\.example|9\.9\.9|ENOENT/)
     expect(fs.readFileSync(path.join(dir, PENDING_UPDATE_RUN_FILE), 'utf8')).not.toMatch(/alice|ENOENT/)
   }
+})
+
+test('a run that dies in prepare reports the pre-apply stage, never post-apply verify', async (): Promise<void> => {
+  const dir = tempDir()
+  const recorder = new UpdateRunRecorder({ dir: () => dir, appVersion: () => '1.0.0' })
+
+  await expect(
+    recorder.track('electron-updater', null, async () => {
+      recorder.noteProgress('fetch')
+      recorder.noteProgress('prepare')
+      throw new Error('signature check failed')
+    })
+  ).rejects.toThrow()
+
+  expect(recorder.take()?.failed_stage).toBe('prepare')
 })

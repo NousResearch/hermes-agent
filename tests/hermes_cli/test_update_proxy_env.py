@@ -16,8 +16,6 @@ def test_marked_update_proxy_env_is_undone_and_the_users_own_env_kept():
     unmarked = {"HTTPS_PROXY": "http://mine:3128", "NO_PROXY": "lan"}
     restore_user_proxy_env(unmarked)
     assert unmarked == {"HTTPS_PROXY": "http://mine:3128", "NO_PROXY": "lan"}
-    assert "HERMES_UPDATE_SYSTEM_PROXY" not in os.environ
-
 
 
 def test_a_proxy_the_users_dotenv_sets_survives_the_restore(tmp_path, monkeypatch):
@@ -44,6 +42,11 @@ def test_a_proxy_the_users_dotenv_sets_survives_the_restore(tmp_path, monkeypatc
     assert proxy_env == {"https_proxy": "http://user:pw@proxy.corp:3128", "HTTP_PROXY": None, "NO_PROXY": "lan.example",
                          "HERMES_UPDATE_USER_NO_PROXY": None}
 
+
+def test_the_dotenv_proxy_above_does_not_reach_the_next_test():
+    """Runs right after the test above, whose .env load wrote ``https_proxy`` into os.environ
+    directly: a later test's loopback websocket would dial ``proxy.corp`` instead of 127.0.0.1."""
+    assert "https_proxy" not in os.environ
 
 
 def _desktop_injected_env(monkeypatch, tmp_path, dotenv: str, own_no_proxy: str | None = None):

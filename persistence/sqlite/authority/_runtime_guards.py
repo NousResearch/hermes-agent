@@ -2,9 +2,11 @@
 target, the delete target walk and its footprint, the row probes and continuation clauses they use, and the
 gateway's history-mount check."""
 
+import time
+
 from persistence.core.errors import AuthorityRefusal
 
-from ..conversation._store.sql_common import _non_continuation_child_sql
+from .._schema_ddl import _non_continuation_child_sql
 
 
 _ENDED_ROW_SQL = "SELECT ended_at, end_reason FROM sessions WHERE id = ?"
@@ -58,6 +60,63 @@ def require_idle(holder, conn, session_ids):
         if states:
             raise AuthorityRefusal('session_busy')
         _require_transcript_unleased(holder, conn, sid)
+
+
+def require_branchable(holder, conn, session_ids):
+    """Fence for a branch: an in-flight turn does not refuse it, because the child copies a prefix
+    that ends before that turn (``_mutation_publish._branch_boundary``). What still cannot be copied is a turn whose
+    outcome is unknown and a session a compression is rewriting (its summary would race the row
+    selection); a live turn lease is the running turn's and is allowed."""
+    for sid in session_ids:
+        admissions = conn.execute("SELECT status FROM session_admissions WHERE target_session_id=? AND status IN ('started','unknown')", (sid,)).fetchall()
+        workers = conn.execute("SELECT status FROM worker_executions WHERE session_id=? AND status IN ('registered','running','unknown')", (sid,)).fetchall()
+        if any(row[0] == 'unknown' for row in [*admissions, *workers]):
+            raise AuthorityRefusal('unknown_execution')
+    for sid in session_ids:
+        if _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (sid,)).fetchone()):
+            continue
+        from ..conversation._store.messages import _check_transcript_write_guards
+        _check_transcript_write_guards(holder, conn, sid, None,
+            reject_active_turn_lease=False, reject_active_compression_lock=True)
+
+
+def has_active_branch_turn(holder, conn, session_ids) -> bool:
+    """Whether a turn has written its first row on any of ``session_ids``: a ``started`` admission, a
+    live worker, or a turn lease the transcript guards would treat as active (same table, key walk
+    and staleness rule as :func:`..conversation._store.messages._check_transcript_write_guards`).
+    A ``queued`` admission is not one: it waits behind the head and has written no row, so the branch
+    copies the whole transcript. A compression-ended segment is not the live target; its successor
+    carries the lease."""
+    for sid in session_ids:
+        for sql in ("SELECT 1 FROM session_admissions WHERE target_session_id=? AND status='started' LIMIT 1",
+                    "SELECT 1 FROM worker_executions WHERE session_id=? AND status IN ('registered','running') LIMIT 1"):
+            if conn.execute(sql, (sid,)).fetchone() is not None:
+                return True
+    from ..conversation._store.compression import _session_turn_lease_key_on_conn
+    from ..conversation._store.messages_sql import _TURN_LEASE_ROW_SQL, _stale_holder
+    now = time.time()
+    for sid in session_ids:
+        if _ended_by_compression(conn.execute(_ENDED_ROW_SQL, (sid,)).fetchone()):
+            continue
+        lease = conn.execute(_TURN_LEASE_ROW_SQL,
+                             (_session_turn_lease_key_on_conn(holder, conn, sid),)).fetchone()
+        if lease is not None and not _stale_holder(lease, now):
+            return True
+    return False
+
+
+def active_turn_transcript_mark(conn, session_ids) -> int | None:
+    """The claim's ``transcript_mark`` for a started turn on ``session_ids``, or ``None``.
+
+    The mark is ``messages.id``'s high-water value at the instant the turn started (``claim``), so
+    every row that turn writes is above it and ``MAX(id) <= mark`` is the transcript exactly as it
+    stood before the turn: no interim answer, hidden row or mid-turn compaction summary can widen a
+    branch. ``None`` when the active turn holds only a lease (no admission: the legacy TUI/CLI path)
+    or predates the recorded mark; the boundary then falls back to row classification."""
+    marks = [row[0] for sid in session_ids for row in
+             conn.execute("SELECT transcript_mark FROM session_admissions WHERE target_session_id=? "
+                          "AND status='started' AND transcript_mark IS NOT NULL", (sid,))]
+    return min(marks) if marks else None
 
 
 def _continuation_edges(conn, sid):

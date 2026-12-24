@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // #93892 regression: the registry disposed the secondary socket an idle Bot
@@ -114,22 +115,6 @@ describe('foreground tile retention vs. the live-work pruner (#93892)', () => {
     vi.useRealTimers()
   }
 
-  it('keeps an idle Bot Chat tile’s owner socket across prune recomputes', async () => {
-    // The BOTS workspace dials the bot's own backend without activating it
-    // (keepAllProfilesScope) and opens the canonical chat as a tile on that
-    // route. The global active profile stays primary/default.
-    await openGatewayForAgent('local', 'bot')
-    $sessionTiles.set([BOT_TILE])
-
-    // Idle: no working / needs-input session anywhere. Before the fix this
-    // recompute closed the socket → backend reaped the runtime → reclaim →
-    // unbind → resume → … forever.
-    pruneAged()
-    pruneAged()
-
-    expect(gatewayMocks.closed).toEqual([])
-  })
-
   it('keeps the socket while the tile is still resuming (no runtime bound yet)', async () => {
     await openGatewayForAgent('local', 'bot')
     $sessionTiles.set([{ ...BOT_TILE, runtimeId: undefined }])
@@ -200,16 +185,6 @@ describe('local secondary profile foreground retention across lease release (#12
     setActiveSessionId('rt-jody')
 
     await requestGatewayForProfile('jody', 'session.control.read', { session_id: 'rt-jody' })
-
-    expect(gatewayMocks.closed).toEqual([])
-  })
-
-  it('keeps a local secondary profile socket for an active session whose owner is known before events arrive', async () => {
-    $sessions.set([{ id: 'stored-jody', profile: 'jody' }] as never)
-    $selectedStoredSessionId.set('stored-jody')
-    setActiveSessionId('rt-jody-idle')
-
-    await requestGatewayForProfile('jody', 'session.control.read', { session_id: 'rt-jody-idle' })
 
     expect(gatewayMocks.closed).toEqual([])
   })

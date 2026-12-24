@@ -15,13 +15,16 @@ import hermes_cli.auth as auth_mod
 from hermes_cli import auth_nous
 
 
-def _jwt(tag: str, seconds: int, *, issued: int | None = None, sub: str = "user-1") -> str:
+def _jwt(tag: str, seconds: int, *, issued: int | None = None, sub: str = "user-1",
+         sid: str | None = None) -> str:
     def b64(d):
         return base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
     claims = {"sub": sub, "scope": auth_mod.DEFAULT_NOUS_SCOPE, "exp": int(time.time() + seconds),
               "tag": tag}
     if issued is not None:
         claims["iat"] = int(time.time() + issued)
+    if sid is not None:
+        claims["sid"] = sid  # the Portal's refresh-session (grant) id, stable across rotation
     return ".".join([b64({"alg": "none"}), b64(claims), "sig"])
 
 
@@ -30,8 +33,8 @@ def _iso(seconds: int) -> str:
 
 
 def _state(tag: str, refresh_token: str, *, issued: int, ttl: int = 3000, sub: str = "user-1",
-           token: str | None = None) -> dict:
-    token = token or _jwt(tag, issued + ttl, issued=issued, sub=sub)
+           token: str | None = None, sid: str | None = None) -> dict:
+    token = token or _jwt(tag, issued + ttl, issued=issued, sub=sub, sid=sid)
     return {
         "portal_base_url": auth_mod.DEFAULT_NOUS_PORTAL_URL, "client_id": "hermes-cli",
         "token_type": "Bearer", "scope": auth_mod.DEFAULT_NOUS_SCOPE,
@@ -66,7 +69,7 @@ def test_older_shared_state_never_replaces_profile_and_is_healed_from_it(homes, 
     _seed(hermes_home, _state("K2", "RT2", issued=0), _state("K1", "RT1", issued=-1000))
     posted = []
 
-    def fake_refresh(*, client, portal_base_url, client_id, refresh_token):
+    def fake_refresh(*, client, portal_base_url, client_id, refresh_token, scope=None):
         posted.append(refresh_token)
         return {"access_token": _jwt("K3", 3600), "refresh_token": "RT3", "expires_in": 3600,
                 "token_type": "Bearer", "scope": auth_mod.DEFAULT_NOUS_SCOPE}
@@ -106,7 +109,7 @@ def _single_use_portal(monkeypatch, ttl: int) -> list:
     """Fake refresh POST: single-use refresh tokens with reuse detection, issuing *ttl*-second keys."""
     posted: list = []
 
-    def fake_refresh(*, client, portal_base_url, client_id, refresh_token):
+    def fake_refresh(*, client, portal_base_url, client_id, refresh_token, scope=None):
         if refresh_token in posted:
             raise auth_mod.AuthError("Refresh token reuse detected", provider="nous", code="invalid_grant",
                                      relogin_required=True)
@@ -198,3 +201,35 @@ def test_a_quarantined_profile_recovers_from_a_siblings_relogin(homes):
     _seed(hermes_home, quarantined, _state("K-login", "RT-login", issued=-5))
     auth_mod.resolve_nous_access_token()
     assert _profile_refresh_token(hermes_home) == "RT-login"
+
+
+def _profile_state(hermes_home) -> dict:
+    return json.loads((hermes_home / "auth.json").read_text())["providers"]["nous"]
+
+
+def test_a_siblings_new_approval_never_inherits_this_grants_deadline(homes):
+    """A sibling's fresh login is a NEW grant: a profile adopting it drops its old grant's expiry
+    metadata that the shared copy does not carry, instead of warning that the new grant expires."""
+    hermes_home, _ = homes
+    old_grant = {**_state("K-old", "RT-old", issued=-1000, sid="grant-old"),
+                 "grant_obtained_at": _iso(-29 * 86400), "refresh_expires_at": _iso(86400)}
+    # Written by a client that records no expiry metadata (an older Hermes, another client).
+    _seed(hermes_home, old_grant, _state("K-new", "RT-new", issued=0, sid="grant-new"))
+    auth_mod.resolve_nous_access_token()
+    adopted = _profile_state(hermes_home)
+    assert adopted["refresh_token"] == "RT-new"
+    assert "refresh_expires_at" not in adopted and "grant_obtained_at" not in adopted
+    assert not auth_nous.nous_grant_expiring(adopted)
+
+
+def test_a_rotation_of_the_same_grant_keeps_its_known_deadline(homes):
+    """A sibling's rotation of THIS grant (same Portal session id) keeps the deadline it lacks."""
+    hermes_home, _ = homes
+    approved, horizon = _iso(-29 * 86400), _iso(86400)
+    grant = {**_state("K1", "RT1", issued=-1000, sid="grant-1"),
+             "grant_obtained_at": approved, "refresh_expires_at": horizon}
+    _seed(hermes_home, grant, _state("K2", "RT2", issued=0, sid="grant-1"))
+    auth_mod.resolve_nous_access_token()
+    rotated = _profile_state(hermes_home)
+    assert rotated["refresh_token"] == "RT2"
+    assert (rotated["grant_obtained_at"], rotated["refresh_expires_at"]) == (approved, horizon)

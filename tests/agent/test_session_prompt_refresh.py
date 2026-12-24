@@ -129,15 +129,6 @@ def _assert_stale(system: str) -> None:
     assert "Project rules revision one." in system
 
 
-def test_without_the_verb_a_continuing_session_keeps_its_stored_prompt(profile):
-    srv, home, project = profile
-    history, first = _turn(srv, home, "chat-a", "hello", [])
-    _assert_stale(first)
-    _update_profile(home, project)
-    history, second = _turn(srv, home, "chat-a", "still there?", history)
-    assert second == first  # main's contract: the stored bytes are replayed until /new
-
-
 def test_the_verb_makes_the_next_turn_adopt_soul_skills_and_project_files_once(profile, monkeypatch, capsys):
     from run_agent import AIAgent
 
@@ -283,16 +274,16 @@ def _tool_description(request, name: str) -> str:
 def test_refresh_keeps_the_sessions_tools_pin(profile, monkeypatch):
     """The refresh is about instructions: tools[] stays the array the session already sends, even
     when the agent built for this turn derives a different schema for one of its tools."""
-    import model_tools
+    from tools import schemas as tool_schemas
 
     srv, home, project = profile
     history, _ = _turn(srv, home, "chat-a", "hello", [])
     pinned = srv.main_requests()[-1]["tools"]
 
     changed = "Changed after the session pinned its tools."
-    monkeypatch.setitem(model_tools._DYNAMIC_SCHEMA_REWRITERS, "clarify",
+    monkeypatch.setitem(tool_schemas._DYNAMIC_SCHEMA_REWRITERS, "clarify",
                         lambda td, _available: {**td, "function": {**td["function"], "description": changed}})
-    monkeypatch.setattr(model_tools, "_tool_defs_cache", type(model_tools._tool_defs_cache)())
+    monkeypatch.setattr(tool_schemas, "_tool_defs_cache", type(tool_schemas._tool_defs_cache)())
     _update_profile(home, project)
     _refresh_prompts(monkeypatch, home)
 

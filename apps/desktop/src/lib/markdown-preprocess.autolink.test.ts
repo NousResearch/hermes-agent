@@ -179,7 +179,10 @@ describe('preprocessMarkdown / CJK bare-URL boundaries', () => {
       '〈注〉',
       '〔注〕',
       '“说明”…',
-      '…以及'
+      '…以及',
+      '—然后',
+      '——然后',
+      '——《说明》'
     ]
 
     for (const tail of tails) {
@@ -206,7 +209,10 @@ describe('preprocessMarkdown / CJK bare-URL boundaries', () => {
       'https://example.com/ＡＢＣ１２３/ｶﾀｶﾅ/～資料?ｑ=中文',
       'https://example.com/%EF%BC%88private%EF%BC%89',
       'https://en.wikipedia.org/wiki/Foo_(bar)',
-      'https://example.com/a,b;c:d!e?f=g'
+      'https://example.com/a,b;c:d!e?f=g',
+      'https://example.com/news/rates%E2%80%94what-next',
+      'https://example.com/news/rates—what-next',
+      'https://en.wikipedia.org/wiki/2019–20_season'
     ]
 
     for (const url of urls) {

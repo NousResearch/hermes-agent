@@ -200,7 +200,8 @@
         "hermes_cli.cli_output",
         "gateway.response_filters:is_autonomous_silence_response",
         "gateway.response_filters:is_intentional_silence_response",
-        "gateway.response_filters:strip_trailing_silence_marker"
+        "gateway.response_filters:strip_trailing_silence_marker",
+        "gateway.hosted_room_discussion:is_pass_text"
       ]
     },
     {

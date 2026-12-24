@@ -83,17 +83,19 @@ def _drop_disk_verdict(server_url) -> None:
         logger.debug("Failed to drop the server_type disk entry: %s", e)
 
 
-def revalidated_disk_server_type(server_url, lmstudio_url, base_url, api_key) -> tuple[Optional[str], bool]:
-    """``(verdict, confirmed)``: the disk verdict for *server_url* if it still holds, else None (the
-    caller runs the full waterfall, which rewrites the entry). ``confirmed`` is False when the
-    revalidation could not reach the server, so the caller caches the verdict only briefly."""
+def revalidated_disk_server_type(server_url, lmstudio_url, base_url, api_key) -> tuple[Optional[str], float]:
+    """``(verdict, backdate)``: the disk verdict for *server_url* if it still holds, else None (the
+    caller runs the full waterfall, which rewrites the entry), and how many seconds to backdate its
+    in-process cache entry. An unconfirmed verdict (server unreachable) is backdated so it lasts
+    only the failure TTL, and a swap behind a restart shows within minutes, not an hour."""
     from agent.model_metadata import (
+        _ENDPOINT_PROBE_FAILURE_TTL_SECONDS, _ENDPOINT_PROBE_TTL_SECONDS,
         _LOCAL_PROBE_DISK_TTL_SECONDS, _local_probe_disk_get, _local_probe_disk_put,
     )
 
     disk_hit = _local_probe_disk_get("server_type", server_url, SERVER_TYPE_DISK_TTL_SECONDS)
     if not isinstance(disk_hit, str):
-        return None, True
+        return None, 0.0
     # Found or confirmed in the last 5 minutes: trusted as is, so a burst of short-lived processes
     # stays at zero requests.
     recent = (
@@ -101,15 +103,15 @@ def revalidated_disk_server_type(server_url, lmstudio_url, base_url, api_key) ->
         _local_probe_disk_get("server_type_checked", server_url, _LOCAL_PROBE_DISK_TTL_SECONDS),
     )
     if disk_hit in recent:
-        return disk_hit, True
+        return disk_hit, 0.0
     verdict = _revalidate(disk_hit, server_url, lmstudio_url, base_url, api_key)
     if verdict == "mismatch":
         # Drop it: if the waterfall finds nothing it writes nothing, and a stale entry would cost every
         # later cold start a revalidation on top of the waterfall for the rest of the day.
         _drop_disk_verdict(server_url)
-        return None, True
+        return None, 0.0
     if verdict == "match":
         # Recorded apart from the verdict, whose timestamp stays the waterfall's.
         _local_probe_disk_put("server_type_checked", server_url, disk_hit)
-        return disk_hit, True
-    return disk_hit, False
+        return disk_hit, 0.0
+    return disk_hit, _ENDPOINT_PROBE_TTL_SECONDS - _ENDPOINT_PROBE_FAILURE_TTL_SECONDS

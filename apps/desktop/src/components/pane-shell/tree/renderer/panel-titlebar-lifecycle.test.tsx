@@ -70,9 +70,9 @@ let chipWidth = 90
 let rightEdge = 1200
 let disposeRoutes: () => void
 
-function Panel({ enabled = true, minimized = false }: { enabled?: boolean; minimized?: boolean }) {
+function Panel({ enabled = true, minimized = false, tabCount = 0 }: { enabled?: boolean; minimized?: boolean; tabCount?: number }) {
   const ref = useRef<HTMLDivElement>(null)
-  const below = usePanelTitlebar(ref, enabled, minimized)
+  const below = usePanelTitlebar(ref, enabled, minimized, tabCount)
 
   return <div data-below={below} data-testid="panel" data-tree-group="sessions" ref={ref} />
 }
@@ -207,6 +207,34 @@ describe('titlebar reservation lifecycle', () => {
     rightEdge = 700
     act(chromeChanged)
     // panel.right (800) - cluster.left (700); no extra pad (#131729)
+    expect(reservation('right')).toBe('100px')
+  })
+
+  // A full strip scrolls INSIDE its own box: the zone's rect and the fixed
+  // clusters' rects never move just because a tab opened or closed, so the
+  // ResizeObserver above has nothing to fire on. Without this, the stale
+  // right reservation let the last tab (its close ✕ included) render under
+  // the titlebar's fixed cluster until an UNRELATED event — a window resize,
+  // a sidebar toggle — forced a remeasure.
+  it('remeasures the right reservation when only the tab count changes', () => {
+    const { rerender } = render(
+      <>
+        <Panel tabCount={1} />
+        <Clusters branch="kanban" />
+      </>
+    )
+
+    expect(reservation('right')).toBe('0px')
+
+    rightEdge = 700
+    // No resize, no chrome event, no ResizeObserver delivery — only the tab
+    // count moves, exactly like opening a tab into an already-full strip.
+    rerender(
+      <>
+        <Panel tabCount={2} />
+        <Clusters branch="kanban" />
+      </>
+    )
     expect(reservation('right')).toBe('100px')
   })
 

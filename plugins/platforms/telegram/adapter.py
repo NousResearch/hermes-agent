@@ -311,7 +311,7 @@ def check_telegram_requirements() -> bool:
 
 
 from plugins.platforms.telegram.telegram_markdown import (
-    degrade_unrenderable_links, escape_rich_currency_dollars, normalize_rich_latex, to_markdown_v2)
+    degrade_unrenderable_links, escape_rich_currency_dollars, fit_table_frame, normalize_rich_latex, to_markdown_v2)
 from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
 from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
@@ -3604,7 +3604,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._last_overflow_preview.pop(_preview_key, None)
         # Previews edit in the final's parse mode (#49536): a plain -> MarkdownV2 flip on the same message makes
         # clients draw the old layout over the new text. A rejected preview retries as raw text (nothing lost).
-        formatted = self.format_message(content)
+        formatted = fit_table_frame(content, self.format_message(content), self.MAX_MESSAGE_LENGTH)
         plain = (_strip_mdv2(content) if content else content) if finalize else content
         warn = "[%s] MarkdownV2 edit failed, falling back to plain text: %s"
         try:

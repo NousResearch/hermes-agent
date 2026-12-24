@@ -324,7 +324,35 @@ def _escape_mdv2(text: str) -> str:
     return _MDV2_ESCAPE_RE.sub(r'\\\1', text)
 
 
-def to_markdown_v2(content: str) -> str:
+# Tokens emitted by to_markdown_v2: escaped literals, code (its punctuation
+# stays visible), link targets, then the remaining style/quote delimiters.
+_FRAME_SYNTAX = re.compile(
+    r"\\(.)|```[^\n]*\n((?:\\.|[^`\\])*)```|`((?:\\.|[^`\\])*)`|\]\((?:\\.|[^)\\])*\)|[\[*_~|>]"
+)
+
+
+def fit_table_frame(content: str, formatted: str, limit: int) -> str:
+    """Keep a single edit/draft in MarkdownV2 when repeated table headers outgrow it.
+
+    These callers already bounded the raw input. Don't compact a fitting bullet
+    list just because escapes, bold markers or link destinations put it over on
+    the wire. Normal sends can split after formatting and don't need this.
+    """
+    from gateway.platforms.base import utf16_len
+
+    if '|' not in content or '-' not in content or utf16_len(formatted) <= limit:
+        return formatted
+
+    def literal(match: re.Match) -> str:
+        code = match[2] or match[3]
+        return re.sub(r"\\([`\\])", r"\1", code) if code else match[1] or ""
+
+    if utf16_len(_FRAME_SYNTAX.sub(literal, formatted)) <= limit or _wrap_markdown_tables(content) == content:
+        return formatted
+    return to_markdown_v2(content, expand_tables=False)
+
+
+def to_markdown_v2(content: str, *, expand_tables: bool = True) -> str:
     """Convert standard markdown to Telegram MarkdownV2: code is stashed behind placeholders first (never
     modified), markdown constructs become MarkdownV2 syntax, everything else is escaped."""
     if not content:
@@ -347,7 +375,7 @@ def to_markdown_v2(content: str) -> str:
     #    GFM-style pipe tables into Telegram-friendly row groups.
     if "\\" in content:
         content = map_outside_code(content, normalize_latex_macros)
-    text = _wrap_markdown_tables(content)
+    text = _wrap_markdown_tables(content) if expand_tables else content
 
     # 1) Protect fenced code blocks (``` ... ```)
     #    Per MarkdownV2 spec, \ and ` inside pre/code must be escaped.

@@ -683,6 +683,15 @@ def test_output_cap_is_reused_only_for_the_settings_it_was_sent_with(tmp_path, m
         agent._ephemeral_max_output_tokens = None
         assert _defers()
 
+        def _lower_the_cap(payload, **_kw):
+            return SimpleNamespace(payload={**payload, "max_tokens": 16}, original_payload=payload, trace=[])
+
+        agent.max_tokens = threshold * 2
+        with patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=_lower_the_cap):
+            _send_one_request()
+        assert not _defers(), "a plugin lowered the cap for that request only"
+        agent.max_tokens = 1024
+
         agent.model = "another/model"
         agent._ephemeral_max_output_tokens = 16
         _send_one_request()

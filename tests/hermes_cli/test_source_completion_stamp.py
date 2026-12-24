@@ -43,7 +43,8 @@ def _completion_dependencies(monkeypatch, maintenance):
 def test_successful_source_completion_writes_checkout_identity(tmp_path, monkeypatch):
     root = _repo(tmp_path)
 
-    def maintenance(**_kwargs):
+    def maintenance(**kwargs):
+        assert kwargs["maintenance_phase"] == "install"
         assert not (root / "install-stamp.json").exists()
         return True
 
@@ -187,6 +188,33 @@ def test_installer_wait_is_bounded(tmp_path, monkeypatch, foreign_pid):
         complete_source_checkout(root, desktop=False, assume_yes=True, lock_wait=0.5)
     assert marker.read_text(encoding="utf-8").startswith(f"{foreign_pid}\n")
     assert not (root / "install-stamp.json").exists()
+
+
+@pytest.mark.parametrize(("flags", "phase"), [([], "install"), (["--finish-update"], "post-update")],
+                         ids=["install", "finish-update"])
+def test_completion_entry_announces_the_phase_of_its_own_flow(tmp_path, monkeypatch, flags, phase):
+    """One entry point finishes an install or an interrupted update (#126855).
+
+    The maintenance tail must be announced with the wording of the flow the operator is in:
+    update wording on a fresh install, or install wording while an update is still finishing,
+    both misreport what the remaining work belongs to.
+    """
+    root = _repo(tmp_path)
+    (root / "hermes_cli").mkdir()
+    (root / "hermes_cli" / "source_completion.py").touch()
+    _sandboxed_marker(tmp_path, monkeypatch)
+    phases: list = []
+
+    def maintenance(**kwargs):
+        phases.append(kwargs["maintenance_phase"])
+        return True
+
+    _completion_dependencies(monkeypatch, maintenance)
+    monkeypatch.setattr("pm.environments.activate_dependencies", lambda root: None)
+
+    assert main(["--source", str(root), "--prepared", *flags]) == 0
+    assert phases == [phase]
+    assert (root / "install-stamp.json").is_file()
 
 
 def test_completion_runs_under_a_parents_claim_without_releasing_it(tmp_path):

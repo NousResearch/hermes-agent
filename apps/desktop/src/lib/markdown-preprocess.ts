@@ -1454,10 +1454,30 @@ function updateHtmlTagStack(line: string, htmlStack: string[]): boolean {
   return true
 }
 
+function hasSourcesHeaderOrEntry(text: string): boolean {
+  let inFence = false
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+
+    if (FENCE_TOGGLE_RE.test(line)) {
+      inFence = !inFence
+      continue
+    }
+
+    if (!inFence && (SOURCES_HEADER_RE.test(line) || SOURCE_LIST_ENTRY_RE.test(line))) {
+      return true
+    }
+  }
+
+  return false
+}
+
 function isPrefixSafeForIncrementalSplit(prefix: string): boolean {
   // Reject prefixes containing reasoning tags (paired/open runs can span blocks)
-  // or `Sources` list definitions (citation markers depend on the whole reply).
-  if (PARTIAL_OR_OPEN_REASONING_RE.test(prefix) || collectSourceListIds(prefix).size > 0) {
+  // or ANY `Sources` heading/entry (even before `[n] url` entries arrive, so a
+  // header-in-prefix + entries-in-tail split can never drop citation markers).
+  if (PARTIAL_OR_OPEN_REASONING_RE.test(prefix) || hasSourcesHeaderOrEntry(prefix)) {
     return false
   }
 
@@ -1546,15 +1566,55 @@ function upsertPreprocessLineage(entry: PreprocessLineageEntry, existingIndex: n
   }
 }
 
+function isTailSafeForIncrementalReuse(tail: string): boolean {
+  return !hasSourcesHeaderOrEntry(tail) && !PARTIAL_OR_OPEN_REASONING_RE.test(tail)
+}
+
+function preprocessFromLineage(text: string, entry: PreprocessLineageEntry, lineageIndex: number): string | null {
+  if (entry.unsafe || entry.settledRawLen <= 0) {
+    return null
+  }
+
+  const tail = text.slice(entry.settledRawLen)
+
+  if (!isTailSafeForIncrementalReuse(tail)) {
+    upsertPreprocessLineage({ raw: text, settledOut: '', settledRawLen: 0, unsafe: true }, lineageIndex)
+
+    return null
+  }
+
+  const combined = entry.settledOut + preprocessMarkdownFull(tail)
+
+  if (tail.length >= PREPROCESS_TAIL_MIN_KEEP * 2) {
+    const advance = findSettledPreprocessSplit(tail)
+
+    if (advance > 0) {
+      const nextSettledLen = entry.settledRawLen + advance
+      const nextSettledOut = entry.settledOut + preprocessMarkdownFull(tail.slice(0, advance))
+
+      upsertPreprocessLineage(
+        { raw: text, settledOut: nextSettledOut, settledRawLen: nextSettledLen, unsafe: false },
+        lineageIndex
+      )
+
+      return combined
+    }
+  }
+
+  upsertPreprocessLineage({ ...entry, raw: text }, lineageIndex)
+
+  return combined
+}
+
 /**
- * Streaming-aware wrapper around `preprocessMarkdown` (#173869).
+ * Streaming-aware markdown preprocessor (#173869).
  *
  * Reuses preprocessed output for settled leading paragraphs on monotonically
- * growing streaming replies, falling back to full `preprocessMarkdown` whenever
- * a `Sources` section, reasoning block, open fence, open `$$`, or unclosed HTML
- * tag could span across the split boundary.
+ * growing streaming replies, falling back to full `preprocessMarkdownFull`
+ * whenever a `Sources` heading/entry, reasoning block, open fence, open `$$`,
+ * or unclosed HTML tag could span across the split boundary.
  */
-export function preprocessMarkdownIncremental(text: string): string {
+export function preprocessMarkdown(text: string): string {
   const hit = preprocessExactCache.get(text)
 
   if (hit !== undefined) {
@@ -1565,7 +1625,7 @@ export function preprocessMarkdownIncremental(text: string): string {
   }
 
   if (text.length < PREPROCESS_INCREMENTAL_MIN_LEN) {
-    return rememberExactPreprocess(text, preprocessMarkdown(text))
+    return rememberExactPreprocess(text, preprocessMarkdownFull(text))
   }
 
   const lineageIndex = preprocessLineages.findIndex(
@@ -1573,60 +1633,36 @@ export function preprocessMarkdownIncremental(text: string): string {
   )
 
   if (lineageIndex !== -1) {
-    const entry = preprocessLineages[lineageIndex]
+    const reused = preprocessFromLineage(text, preprocessLineages[lineageIndex], lineageIndex)
 
-    if (!entry.unsafe && entry.settledRawLen > 0) {
-      const tail = text.slice(entry.settledRawLen)
-
-      // If the growing tail introduces a `Sources` section or a reasoning tag
-      // that could alter earlier citation markers or runs, fall back to full pass.
-      if (collectSourceListIds(tail).size === 0 && !PARTIAL_OR_OPEN_REASONING_RE.test(tail)) {
-        const tailOut = preprocessMarkdown(tail)
-        const combined = entry.settledOut + tailOut
-
-        // Advance the settled watermark when the tail has grown enough.
-        if (tail.length >= PREPROCESS_TAIL_MIN_KEEP * 2) {
-          const advance = findSettledPreprocessSplit(tail)
-
-          if (advance > 0) {
-            const nextSettledLen = entry.settledRawLen + advance
-            const nextSettledOut = entry.settledOut + preprocessMarkdown(tail.slice(0, advance))
-
-            upsertPreprocessLineage(
-              { raw: text, settledOut: nextSettledOut, settledRawLen: nextSettledLen, unsafe: false },
-              lineageIndex
-            )
-
-            return rememberExactPreprocess(text, combined)
-          }
-        }
-
-        upsertPreprocessLineage({ ...entry, raw: text }, lineageIndex)
-
-        return rememberExactPreprocess(text, combined)
-      }
-
-      upsertPreprocessLineage({ raw: text, settledOut: '', settledRawLen: 0, unsafe: true }, lineageIndex)
-
-      return rememberExactPreprocess(text, preprocessMarkdown(text))
+    if (reused !== null) {
+      return rememberExactPreprocess(text, reused)
     }
+
+    return rememberExactPreprocess(text, preprocessMarkdownFull(text))
   }
 
-  const fullOut = preprocessMarkdown(text)
+  const fullOut = preprocessMarkdownFull(text)
   const splitAt = findSettledPreprocessSplit(text)
 
-  if (splitAt > 0 && collectSourceListIds(text.slice(splitAt)).size === 0 && !PARTIAL_OR_OPEN_REASONING_RE.test(text.slice(splitAt))) {
-    const settledOut = preprocessMarkdown(text.slice(0, splitAt))
+  if (splitAt > 0 && isTailSafeForIncrementalReuse(text.slice(splitAt))) {
+    const settledOut = preprocessMarkdownFull(text.slice(0, splitAt))
 
     upsertPreprocessLineage({ raw: text, settledOut, settledRawLen: splitAt, unsafe: false }, lineageIndex)
   } else {
-    upsertPreprocessLineage({ raw: text, settledOut: '', settledRawLen: 0, unsafe: splitAt === 0 && collectSourceListIds(text).size > 0 }, lineageIndex)
+    upsertPreprocessLineage(
+      { raw: text, settledOut: '', settledRawLen: 0, unsafe: splitAt === 0 && hasSourcesHeaderOrEntry(text) },
+      lineageIndex
+    )
   }
 
   return rememberExactPreprocess(text, fullOut)
 }
 
-export function preprocessMarkdown(text: string): string {
+export const preprocessMarkdownIncremental = preprocessMarkdown
+
+/** Uncached full-text markdown preprocessing pass (reference baseline & fallback). */
+export function preprocessMarkdownFull(text: string): string {
   const cleaned = stripReasoningBlocks(text).replace(PREVIEW_MARKER_RE, '')
   const scrubbed = scrubBacktickNoise(cleaned)
   const normalizedFences = normalizeFenceBlocks(scrubbed)

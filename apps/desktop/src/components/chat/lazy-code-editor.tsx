@@ -1,6 +1,6 @@
 import { type ComponentProps, lazy, Suspense } from 'react'
 
-import type { CodeEditor as CodeEditorComponent, CodeEditorApi } from './code-editor'
+import type { CodeEditorApi, CodeEditor as CodeEditorComponent } from './code-editor'
 
 export type { CodeEditorApi }
 

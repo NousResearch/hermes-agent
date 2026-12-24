@@ -9,6 +9,8 @@
  * a lightweight `<pre><code>` element until the closing fence arrives.
  */
 
+import { REASONING_TAGS } from '@/lib/reasoning-blocks'
+
 export interface StreamingUnclosedFence {
   codeBody: string
   language: string
@@ -16,6 +18,20 @@ export interface StreamingUnclosedFence {
 }
 
 const FENCE_OPEN_RE = /^[ ]{0,3}(`{3,}|~{3,})([^\n]*)$/
+const REASONING_BLOCK_RE = new RegExp(`(?:<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\1>\\s*)+`, 'gi')
+const OPEN_REASONING_BLOCK_RE = new RegExp(`(^|\\n)[ \\t]*<(${REASONING_TAGS})>[\\s\\S]*$`, 'i')
+const ANY_REASONING_TAG_RE = new RegExp(`</?(?:${REASONING_TAGS})\\b`, 'i')
+const PREVIEW_MARKER_RE = /\[Preview:[^\]]+\]\(#preview[:/][^)]+\)/i
+
+function hasOpenReasoningBlock(text: string): boolean {
+  if (!ANY_REASONING_TAG_RE.test(text)) {
+    return false
+  }
+
+  const closed = text.replace(REASONING_BLOCK_RE, '')
+
+  return OPEN_REASONING_BLOCK_RE.test(closed) || ANY_REASONING_TAG_RE.test(closed)
+}
 
 function parseFenceOpen(line: string): { char: string; language: string; len: number } | null {
   const match = FENCE_OPEN_RE.exec(line)
@@ -59,13 +75,23 @@ function isFenceClose(line: string, openChar: string, openLen: number): boolean 
   return count >= openLen && line.slice(spaces + count).trim() === ''
 }
 
+function isSafeStreamingTailCodeBody(codeBody: string, minTailChars: number): boolean {
+  if (codeBody.length < minTailChars) {
+    return false
+  }
+
+  return !ANY_REASONING_TAG_RE.test(codeBody) && !PREVIEW_MARKER_RE.test(codeBody)
+}
+
 /**
  * If `text` ends inside an unclosed CommonMark fenced code block whose body is
  * at least `minTailChars` long, return the settled prefix, language tag, and
- * raw code body. Otherwise return `null`.
+ * raw code body. Returns `null` whenever an open reasoning block (`<think>`,
+ * `<thought>`, `<reasoning>`, ...) or preview marker is present so hidden
+ * reasoning content can never leak into the fast-path `<pre><code>` element.
  */
 export function splitStreamingUnclosedFence(text: string, minTailChars = 512): StreamingUnclosedFence | null {
-  if (!text || text.length < minTailChars) {
+  if (!text || text.length < minTailChars || hasOpenReasoningBlock(text)) {
     return null
   }
 
@@ -115,7 +141,7 @@ export function splitStreamingUnclosedFence(text: string, minTailChars = 512): S
 
   const codeBody = text.slice(bodyStart)
 
-  return codeBody.length >= minTailChars
+  return isSafeStreamingTailCodeBody(codeBody, minTailChars)
     ? { settledPrefix: text.slice(0, openLineStart), language, codeBody }
     : null
 }

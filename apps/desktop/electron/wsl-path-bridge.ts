@@ -1,8 +1,6 @@
-import { execFile, execFileSync } from 'node:child_process'
+import * as childProcess from 'node:child_process'
 import fs from 'node:fs'
 import { promisify } from 'node:util'
-
-const execFileAsync = promisify(execFile)
 
 // Bridges WSL/POSIX paths into forms the *Windows host* can open, for the case
 // where the desktop UI runs on Windows and the gateway runs inside WSL (remote
@@ -93,7 +91,7 @@ function isWslAvailable(): boolean {
 
   cachedWslAvailability = LXSS_ROOTS.some(root => {
     try {
-      const output = execFileSync('reg.exe', ['query', root.short, '/s'], {
+      const output = childProcess.execFileSync('reg.exe', ['query', root.short, '/s'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
         timeout: 1000,
@@ -187,7 +185,7 @@ export function resolveDefaultWslDistro(): string {
   }
 
   try {
-    const out = execFileSync('wsl.exe', ['-l', '-q'], {
+    const out = childProcess.execFileSync('wsl.exe', ['-l', '-q'], {
       encoding: 'utf8',
       env: { ...process.env, WSL_UTF8: '1' },
       // On WSL-less machines wsl.exe prints "The Windows Subsystem for Linux
@@ -220,9 +218,11 @@ export function warmWslBridgeCache(): Promise<void> {
     return Promise.resolve()
   }
 
-  if (wslWarmupInFlight) {
-    return wslWarmupInFlight
+  if (wslWarmupInFlight || typeof childProcess.execFile !== 'function') {
+    return wslWarmupInFlight ?? Promise.resolve()
   }
+
+  const execFileAsync = promisify(childProcess.execFile)
 
   wslWarmupInFlight = (async () => {
     try {

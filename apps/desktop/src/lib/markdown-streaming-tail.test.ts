@@ -35,4 +35,19 @@ describe('splitStreamingUnclosedFence', () => {
     const tilde = `Lead\n\n~~~\n${'x'.repeat(600)}`
     expect(splitStreamingUnclosedFence(tilde, 512)?.language).toBe('')
   })
+
+  it('returns null when an unclosed fence lives inside an open reasoning block', () => {
+    const insideThink = `<think>\nChecking code:\n\`\`\`ts\n${'const secret_reasoning_line = 1;\n'.repeat(60)}`
+    expect(splitStreamingUnclosedFence(insideThink, 128)).toBeNull()
+
+    const closedThenRealFence = `<think>done</think>\n\n\`\`\`ts\n${'const visible = 1;\n'.repeat(40)}`
+    const result = splitStreamingUnclosedFence(closedThenRealFence, 128)
+    expect(result).not.toBeNull()
+    expect(result?.codeBody).toContain('const visible = 1;')
+  })
+
+  it('returns null when the unclosed fence contains a preview marker', () => {
+    const withMarker = `Intro\n\n\`\`\`txt\n${'line\n'.repeat(120)}[Preview: secret](#preview:/tmp/a)\n`
+    expect(splitStreamingUnclosedFence(withMarker, 128)).toBeNull()
+  })
 })

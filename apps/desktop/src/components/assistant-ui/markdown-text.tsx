@@ -42,7 +42,7 @@ import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
-import { preprocessMarkdownIncremental } from '@/lib/markdown-preprocess'
+import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import { splitStreamingUnclosedFence } from '@/lib/markdown-streaming-tail'
 import {
   isBlockedRemoteFileMediaPath,
@@ -103,7 +103,7 @@ const REMARK_PLUGINS = [
 // identity is stable across renders.
 function preprocessWithTailRepair(text: string): string {
   try {
-    return tailBoundedRemend(preprocessMarkdownIncremental(text))
+    return tailBoundedRemend(preprocessMarkdown(text))
   } catch {
     return text
   }

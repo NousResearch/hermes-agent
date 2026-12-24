@@ -53,6 +53,24 @@ export function onBundledLocaleLoaded(listener: (locale: BundledLocale) => void)
   }
 }
 
+function syncTranslationsKeyOrder(): void {
+  const snapshot = new Map<BundledLocale, Translations>()
+
+  for (const locale of BUNDLED_LOCALES) {
+    if (loadedLocales.has(locale)) {
+      snapshot.set(locale, TRANSLATIONS[locale])
+    }
+  }
+
+  for (const key of Object.keys(TRANSLATIONS) as BundledLocale[]) {
+    Reflect.deleteProperty(TRANSLATIONS, key)
+  }
+
+  for (const [locale, catalog] of snapshot) {
+    TRANSLATIONS[locale] = catalog
+  }
+}
+
 export function loadBundledLocale(locale: BundledLocale): Promise<Translations> {
   if (loadedLocales.has(locale)) {
     return Promise.resolve(TRANSLATIONS[locale])
@@ -68,6 +86,7 @@ export function loadBundledLocale(locale: BundledLocale): Promise<Translations> 
     .then(catalog => {
       TRANSLATIONS[locale] = catalog
       loadedLocales.add(locale)
+      syncTranslationsKeyOrder()
 
       for (const listener of loadedListeners) {
         listener(locale)
@@ -86,4 +105,5 @@ export function loadBundledLocale(locale: BundledLocale): Promise<Translations> 
 
 export async function loadAllBundledLocales(): Promise<void> {
   await Promise.all(BUNDLED_LOCALES.map(locale => loadBundledLocale(locale)))
+  syncTranslationsKeyOrder()
 }

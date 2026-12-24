@@ -10,7 +10,7 @@
 
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
-import { type ComponentProps, type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
+import { type ComponentProps, type CSSProperties, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
@@ -185,6 +185,7 @@ import { usePetBridge } from './hooks/use-pet-bridge'
 import { PreviewSigninsBoot } from './hooks/use-preview-signins-boot'
 import { useQuickEntryBridge } from './hooks/use-quick-entry-bridge'
 import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
+import { LazyContribOverlays, LazySendDiagnosticsOverlay, LazySessionImportOverlay } from './lazy-overlays'
 import { MainWindowOverlays } from './main-window-overlays'
 import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
@@ -201,26 +202,6 @@ import {
   useOpenKeybindsListener,
   usePublishRestartPreviewServer
 } from './wiring-effects'
-
-// Rarely-opened overlays split into lazy chunks so they stay off the cold-start
-// entry bundle (#174029).
-const SendDiagnosticsHost = lazy(() =>
-  import('@/components/send-diagnostics-dialog').then(mod => ({ default: mod.SendDiagnosticsHost }))
-)
-const CommandPalette = lazy(() => import('../command-palette').then(mod => ({ default: mod.CommandPalette })))
-const ModelVisibilityOverlay = lazy(() =>
-  import('../model-visibility-overlay').then(mod => ({ default: mod.ModelVisibilityOverlay }))
-)
-const PetGenerateOverlay = lazy(() =>
-  import('../pet-generate/pet-generate-overlay').then(mod => ({ default: mod.PetGenerateOverlay }))
-)
-const SessionImportView = lazy(() =>
-  import('../session-import').then(mod => ({ default: mod.SessionImportView }))
-)
-const PluginInstallModal = lazy(() =>
-  import('../settings/plugin-install-modal').then(mod => ({ default: mod.PluginInstallModal }))
-)
-const UpdatesOverlay = lazy(() => import('../updates-overlay').then(mod => ({ default: mod.UpdatesOverlay })))
 
 // Surfaces (the four wired panes), the render context + WiredPane, and the
 // WiringActions/WiringApi contracts all live in sibling modules — this file is
@@ -1352,18 +1333,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           requestGateway={requestGateway}
         />
         <SessionPickerOverlay onResume={sessionId => openSessionFromPicker(sessionId, navigate)} />
-        <Suspense fallback={null}>
-          <ModelVisibilityOverlay
-            gateway={gateway || undefined}
-            onOpenProviders={openProviderSettings}
-            ownerConnectionId={activeConnectionId || undefined}
-            profile={activeGatewayProfile}
-          />
-          <UpdatesOverlay />
-          <CommandPalette />
-          <PluginInstallModal />
-          <PetGenerateOverlay />
-        </Suspense>
+        <LazyContribOverlays
+          gateway={gateway || undefined}
+          onOpenProviders={openProviderSettings}
+          ownerConnectionId={activeConnectionId || undefined}
+          profile={activeGatewayProfile}
+        />
         <GatewayConnectingOverlay />
         <StartupOverlay />
         <UpdateHoldOverlay />
@@ -1393,17 +1368,15 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         )}
 
         {currentView === 'session-import' && (
-          <Suspense fallback={<PageFrameFallback frame="page" onClose={closeOverlayToPreviousRoute} />}>
-            <SessionImportView
-              key={`${activeConnectionId}:${activeGatewayProfile}`}
-              onClose={closeOverlayToPreviousRoute}
-              onOpenSession={sessionId => {
-                closeOverlayToPreviousRoute()
-                openSession(sessionId, navigate, 'stack')
-              }}
-              owner={{ connectionId: activeConnectionId || 'local', profile: activeGatewayProfile }}
-            />
-          </Suspense>
+          <LazySessionImportOverlay
+            key={`${activeConnectionId}:${activeGatewayProfile}`}
+            onClose={closeOverlayToPreviousRoute}
+            onOpenSession={sessionId => {
+              closeOverlayToPreviousRoute()
+              void openSession(sessionId, navigate, 'stack')
+            }}
+            owner={{ connectionId: activeConnectionId || 'local', profile: activeGatewayProfile }}
+          />
         )}
 
         {commandCenterOpen && (
@@ -1457,9 +1430,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
         {/* Send Diagnostics consent/upload dialog — driven by $sendDiagnostics
           (error card action); renders nothing until requested. */}
-        <Suspense fallback={null}>
-          <SendDiagnosticsHost />
-        </Suspense>
+        <LazySendDiagnosticsOverlay />
 
         {/* Fallback modal when opening an external URL fails — carries the URL
           so a dead system-browser click is never silent. */}

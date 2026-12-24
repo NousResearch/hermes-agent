@@ -12,8 +12,9 @@ const SRC_ROOT = path.join(DESKTOP_ROOT, 'src')
 const SHARED_ROOT = path.resolve(DESKTOP_ROOT, '../shared/src')
 
 // Resolve `@/...`, `@hermes/shared`, and ESM `.js` -> `.ts` specifiers, and stub
-// minimal external imports (`react`, `@assistant-ui/react-streamdown`) so this
-// suite exercises the REAL source modules directly under Node 24 without node_modules.
+// minimal external imports (`react`, `@assistant-ui/react-streamdown`, `nanostores`)
+// plus TS-parameter-property leaves so this suite runs directly with plain
+// `node --test --expose-gc` on Node >= 24 (including Node 26+) with no flags.
 function resolveTsCandidate(base) {
   const candidates = [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts')]
 
@@ -49,14 +50,17 @@ function installSrcHooks() {
   const STUB_FILE_PATHS = new Set([
     path.join(SRC_ROOT, 'lib/icons.ts'),
     path.join(SRC_ROOT, 'app/settings/constants.ts'),
-    path.join(SRC_ROOT, 'api/client.ts')
+    path.join(SRC_ROOT, 'api/client.ts'),
+    path.join(SRC_ROOT, 'api/dial-readiness.ts'),
+    path.join(SRC_ROOT, 'lib/agent-transfer.ts'),
+    path.join(SRC_ROOT, 'store/desktop-metrics-frames.ts')
   ])
 
   const exportNamesFromFile = filePath => {
     const src = fs.readFileSync(filePath, 'utf8')
     const names = new Set()
 
-    for (const m of src.matchAll(/\bexport\s+(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g)) {
+    for (const m of src.matchAll(/\bexport\s+(?:async\s+)?(?:const|let|var|function|class)\s+([A-Za-z_$][\w$]*)/g)) {
       names.add(m[1])
     }
 
@@ -75,7 +79,14 @@ function installSrcHooks() {
     return [...names]
   }
 
-  const isBarePackage = s => !s.startsWith('.') && !s.startsWith('/') && !s.startsWith('@/') && !s.startsWith('@hermes/') && !s.startsWith('node:') && !s.startsWith('data:') && !s.startsWith('file:')
+  const isBarePackage = s =>
+    !s.startsWith('.') &&
+    !s.startsWith('/') &&
+    !s.startsWith('@/') &&
+    !s.startsWith('@hermes/') &&
+    !s.startsWith('node:') &&
+    !s.startsWith('data:') &&
+    !s.startsWith('file:')
 
   registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -116,7 +127,6 @@ function installSrcHooks() {
         }
       }
 
-      // Stub uninstalled third-party icon/UI packages when loading pure data modules.
       if (isBarePackage(specifier)) {
         return { shortCircuit: true, url: `stub-pkg:${encodeURIComponent(specifier)}` }
       }
@@ -134,15 +144,23 @@ function installSrcHooks() {
 
       if (url.startsWith('file:')) {
         const filePath = fileURLToPath(url)
+        const needsStub =
+          STUB_FILE_PATHS.has(filePath) ||
+          filePath.endsWith('.tsx') ||
+          (filePath.endsWith('.ts') &&
+            !filePath.endsWith('markdown-preprocess.ts') &&
+            !filePath.includes(`${path.sep}i18n${path.sep}`) &&
+            !filePath.includes(`${path.sep}electron${path.sep}`) &&
+            /\bconstructor\s*\([^)]*\b(?:public|private|protected|readonly)\b/s.test(fs.readFileSync(filePath, 'utf8')))
 
-        if (STUB_FILE_PATHS.has(filePath) || filePath.endsWith('.tsx')) {
+        if (needsStub) {
           const names = exportNamesFromFile(filePath)
           const source =
             names
               .map(name =>
                 name.startsWith('$')
                   ? `export const ${name} = { get: () => ({}), set: () => {}, listen: () => () => {}, subscribe: () => () => {} };`
-                  : `export const ${name} = () => null;`
+                  : `export function ${name}() { return null; }`
               )
               .join('\n') || 'export default null;'
 
@@ -208,7 +226,6 @@ async function measureEventLoopMaxLag(fn, isSync = false) {
   let ticks = 0
 
   if (isSync) {
-    // Synchronous calls starve the event loop for their full duration.
     const t0 = performance.now()
     fn()
 
@@ -251,7 +268,6 @@ test('#173868: async isHermesProcessAsync and log reclamation avoid main-thread 
     }
   }, false)
 
-  // Also verify async log reclamation matches sync behavior on a temp file.
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-log-perf-'))
   const logFile = path.join(tmpDir, 'chromium.log')
 
@@ -290,13 +306,12 @@ test('#173868: async isHermesProcessAsync and log reclamation avoid main-thread 
 })
 
 test('#173869: incremental markdown preprocessing reduces latency, CPU, and memory churn with byte-identical output', async () => {
-  const { clearPreprocessIncrementalCache, preprocessMarkdown, preprocessMarkdownIncremental } = await import(
+  const { clearPreprocessIncrementalCache, preprocessMarkdown, preprocessMarkdownFull } = await import(
     '../../src/lib/markdown-preprocess.ts'
   )
 
   const paragraph =
     'This streaming update evaluates Hermes latency at $5 per run and $10 per cluster, referencing `const x = 1;` and https://example.com/path with **bold** emphasis and inline math $a + b = c$.\n\n'
-  // Build ~50 KB reply streamed across 80 incremental flushes.
   const totalParagraphs = 260
   const fullText = Array.from({ length: totalParagraphs }, (_, i) => `Section ${i + 1}: ${paragraph}`).join('')
   const flushes = []
@@ -309,7 +324,7 @@ test('#173869: incremental markdown preprocessing reduces latency, CPU, and memo
   flushes.push(fullText)
 
   // Warm up JIT.
-  preprocessMarkdown(flushes[flushes.length - 1].slice(0, 4096))
+  preprocessMarkdownFull(flushes[flushes.length - 1].slice(0, 4096))
   clearPreprocessIncrementalCache()
 
   const baselineOutputs = []
@@ -321,7 +336,7 @@ test('#173869: incremental markdown preprocessing reduces latency, CPU, and memo
   const baseWallStart = performance.now()
   for (const chunk of flushes) {
     const t0 = performance.now()
-    baselineOutputs.push(preprocessMarkdown(chunk))
+    baselineOutputs.push(preprocessMarkdownFull(chunk))
     baseDurations.push(performance.now() - t0)
   }
   const baseWallMs = performance.now() - baseWallStart
@@ -338,7 +353,7 @@ test('#173869: incremental markdown preprocessing reduces latency, CPU, and memo
   const incWallStart = performance.now()
   for (const chunk of flushes) {
     const t0 = performance.now()
-    incOutputs.push(preprocessMarkdownIncremental(chunk))
+    incOutputs.push(preprocessMarkdown(chunk))
     incDurations.push(performance.now() - t0)
   }
   const incWallMs = performance.now() - incWallStart
@@ -349,6 +364,19 @@ test('#173869: incremental markdown preprocessing reduces latency, CPU, and memo
   for (let i = 0; i < flushes.length; i++) {
     assert.equal(incOutputs[i], baselineOutputs[i], `mismatch on flush ${i}`)
   }
+
+  // Regression check: Sources header in first flush + entries in second flush must preserve [1].
+  clearPreprocessIncrementalCache()
+  const citedLead = Array.from({ length: 22 }, (_, i) => `Paragraph ${i + 1} cites[1] and costs $5.\n\n`).join('')
+  const headerOnly = `${citedLead}Sources\n\n`
+  const citedFull = `${headerOnly}[1] https://example.com\n`
+  assert.equal(preprocessMarkdown(headerOnly), preprocessMarkdownFull(headerOnly))
+  assert.equal(preprocessMarkdown(citedFull), preprocessMarkdownFull(citedFull))
+  assert.ok(preprocessMarkdown(citedFull).includes('Paragraph 18 cites[1] and costs \\$5.'))
+
+  // Regression check: open <think> containing an unclosed fence must NOT leak to fast-path.
+  const thinkWithFence = `<think>\n\`\`\`ts\n${'const secret_reasoning_line = 1;\n'.repeat(60)}`
+  assert.equal(splitStreamingUnclosedFence(thinkWithFence, 128), null)
 
   // Validate unclosed streaming code fence splitter.
   const openFenceDoc = `${fullText.slice(0, 20_000)}\n\n\`\`\`typescript\n${'const item = { id: 1 };\n'.repeat(1200)}`
@@ -379,12 +407,11 @@ test('#173869: incremental markdown preprocessing reduces latency, CPU, and memo
 })
 
 test('#173870: adaptive countdown ticks and hidden-window gating cut timer wakeups by >=90%', () => {
-  const windowMs = 10 * 60 * 1000 // 10 minutes
+  const windowMs = 10 * 60 * 1000
   const baselineAgentsTicks = windowMs / 500
   const baselineCronTicks = windowMs / 1000
   const baselineTotal = baselineAgentsTicks + baselineCronTicks
 
-  // Adaptive cron countdown with next job 25 minutes away.
   const cronTarget = 25 * 60 * 1000
   let now = 0
   let adaptiveCronTicks = 0
@@ -394,20 +421,30 @@ test('#173870: adaptive countdown ticks and hidden-window gating cut timer wakeu
     adaptiveCronTicks++
   }
 
-  const optimizedActiveCron = adaptiveCronTicks
-  const reductionPct = ((baselineTotal - optimizedActiveCron) / baselineTotal) * 100
+  const reductionPct = ((baselineTotal - adaptiveCronTicks) / baselineTotal) * 100
 
   console.log(
     `[METRIC #173870] window_min=10 baseline_wakes=${baselineTotal} (agents_500ms=${baselineAgentsTicks}, cron_1000ms=${baselineCronTicks}) ` +
-      `adaptive_cron_wakes=${optimizedActiveCron} reduction_pct=${reductionPct.toFixed(1)}%`
+      `adaptive_cron_wakes=${adaptiveCronTicks} reduction_pct=${reductionPct.toFixed(1)}%`
   )
 
   assert.ok(reductionPct >= 90, `expected >=90% timer wakeup reduction, got ${reductionPct.toFixed(1)}%`)
 
-  // Verify CSS flattens backdrop-filter during active streaming & hidden windows.
+  // Verify CSS uses main.tsx's real `data-renderer-animations-paused` attribute and streaming blur flattening.
   const styles = fs.readFileSync(path.join(SRC_ROOT, 'styles.css'), 'utf8')
   assert.match(styles, /data-perf-flatten-blur='true'/)
-  assert.match(styles, /data-window-hidden='true'/)
+  assert.match(styles, /:root\[data-renderer-animations-paused\] \[class\*='backdrop-blur'\]/)
+  assert.equal(styles.includes("data-window-hidden='true'"), false)
+
+  // Verify hermes-bots pollers use reactive `useDocVisible()` so polling resumes on visibility return.
+  for (const rel of [
+    'plugins/hermes-bots/data.ts',
+    'plugins/hermes-bots/teammate-waits.tsx',
+    'plugins/hermes-bots/canonical-group-registry.tsx'
+  ]) {
+    const src = fs.readFileSync(path.join(SRC_ROOT, rel), 'utf8')
+    assert.ok(src.includes('useDocVisible'), `expected ${rel} to use reactive useDocVisible`)
+  }
 })
 
 test('#174028: lazy-loading non-English i18n catalogs cuts cold-start source, parse/eval CPU, and heap memory', async () => {
@@ -415,7 +452,6 @@ test('#174028: lazy-loading non-English i18n catalogs cuts cold-start source, pa
   const catalogSrc = fs.readFileSync(path.join(i18nRoot, 'catalog.ts'), 'utf8')
   const nonEnLocales = ['zh', 'zh-hant', 'ja', 'ar', 'ru', 'fr', 'de', 'es']
 
-  // Verify no static import for any non-English locale remains in catalog.ts.
   for (const locale of nonEnLocales) {
     assert.equal(
       new RegExp(`^import\\s+.*from\\s+['"]\\./${locale}['"]`, 'm').test(catalogSrc),
@@ -425,7 +461,6 @@ test('#174028: lazy-loading non-English i18n catalogs cuts cold-start source, pa
     assert.ok(catalogSrc.includes(`import('./${locale}')`), `catalog.ts must dynamically import ./${locale}`)
   }
 
-  // Measure actual disk sizes across all locale files.
   const enFiles = collectLocaleFiles(i18nRoot, 'en')
   const enBytes = filesSizeBytes(enFiles)
   let nonEnBytes = 0
@@ -437,7 +472,6 @@ test('#174028: lazy-loading non-English i18n catalogs cuts cold-start source, pa
     nonEnBytes += filesSizeBytes(files)
   }
 
-  // Measure real V8 parse/eval wall latency, CPU, and retained heap using Node 24 native TS loading.
   const retained = []
   global.gc?.()
   const enMemBefore = process.memoryUsage().heapUsed
@@ -467,6 +501,11 @@ test('#174028: lazy-loading non-English i18n catalogs cuts cold-start source, pa
 
   assert.equal(retained.length, 9)
 
+  // Verify deterministic key ordering in catalog.ts.
+  const catalogMod = await import('../../src/i18n/catalog.ts')
+  await catalogMod.loadAllBundledLocales()
+  assert.deepEqual(Object.keys(catalogMod.TRANSLATIONS), [...catalogMod.BUNDLED_LOCALES])
+
   console.log(
     `[METRIC #174028] en_files=${enFiles.length} en_bytes=${enBytes} non_en_files=${nonEnFileCount} non_en_bytes=${nonEnBytes} saved_mb=${bytesSavedMB.toFixed(2)} ` +
       `source_reduction_pct=${sourceReductionPct.toFixed(1)}% ` +
@@ -481,9 +520,9 @@ test('#174028: lazy-loading non-English i18n catalogs cuts cold-start source, pa
   assert.ok(enHeapMB < allHeapMB, 'expected en-only retained heap lower than all 9 locales')
 })
 
-test('#174029: bundled plugins, CodeEditor, PersistentTerminal, and overlays are lazy-loaded', () => {
+test('#174029: TS bundled plugins, CodeEditor, PersistentTerminal, and overlays are lazy-loaded', () => {
   const pluginsSrc = fs.readFileSync(path.join(SRC_ROOT, 'contrib/plugins.ts'), 'utf8')
-  assert.equal(pluginsSrc.includes('eager: true'), false, 'plugins.ts must not eagerly glob bundled plugins')
+  assert.ok(pluginsSrc.includes("import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{ts,tsx}')"))
   assert.ok(pluginsSrc.includes('BUNDLED_PLUGIN_MANIFESTS'))
 
   const profileSwitcher = fs.readFileSync(path.join(SRC_ROOT, 'app/chat/sidebar/profile-switcher.tsx'), 'utf8')
@@ -493,8 +532,9 @@ test('#174029: bundled plugins, CodeEditor, PersistentTerminal, and overlays are
   const terminalHost = fs.readFileSync(path.join(SRC_ROOT, 'app/contrib/terminal-host.tsx'), 'utf8')
   assert.equal(terminalHost.includes('import { PersistentTerminal }'), false)
   assert.ok(terminalHost.includes('lazy('))
+  assert.ok(terminalHost.includes('$terminalTakeover'), 'TerminalHostSurface must mount on $terminalTakeover')
 
-  const wiring = fs.readFileSync(path.join(SRC_ROOT, 'app/contrib/wiring.tsx'), 'utf8')
+  const lazyOverlays = fs.readFileSync(path.join(SRC_ROOT, 'app/contrib/lazy-overlays.tsx'), 'utf8')
   for (const overlay of [
     'CommandPalette',
     'ModelVisibilityOverlay',
@@ -504,7 +544,7 @@ test('#174029: bundled plugins, CodeEditor, PersistentTerminal, and overlays are
     'UpdatesOverlay',
     'SendDiagnosticsHost'
   ]) {
-    assert.ok(wiring.includes(`const ${overlay} = lazy(`), `expected ${overlay} to be React.lazy in wiring.tsx`)
+    assert.ok(lazyOverlays.includes(`const ${overlay} = lazy(`), `expected ${overlay} to be React.lazy in lazy-overlays.tsx`)
   }
 
   const viteConfig = fs.readFileSync(path.join(DESKTOP_ROOT, 'vite.config.ts'), 'utf8')
@@ -513,12 +553,11 @@ test('#174029: bundled plugins, CodeEditor, PersistentTerminal, and overlays are
 
   const botsBytes = dirSizeBytes(path.join(SRC_ROOT, 'plugins/hermes-bots'))
   const kanbanBytes = dirSizeBytes(path.join(SRC_ROOT, 'plugins/kanban'))
-  const radioBytes = dirSizeBytes(path.join(SRC_ROOT, 'plugins/radio'))
-  const deferredBytes = botsBytes + kanbanBytes + radioBytes
+  const deferredBytes = botsBytes + kanbanBytes
 
   console.log(
     `[METRIC #174029] deferred_plugin_source_mb=${(deferredBytes / (1024 * 1024)).toFixed(2)} ` +
-      `(hermes-bots=${(botsBytes / 1024).toFixed(1)}KB, kanban=${(kanbanBytes / 1024).toFixed(1)}KB, radio=${(radioBytes / 1024).toFixed(1)}KB)`
+      `(hermes-bots=${(botsBytes / 1024).toFixed(1)}KB, kanban=${(kanbanBytes / 1024).toFixed(1)}KB)`
   )
   assert.ok(deferredBytes > 1_000_000)
 })

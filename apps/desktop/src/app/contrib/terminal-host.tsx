@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { lazy, Suspense, useRef } from 'react'
 
+import { $terminalTakeover } from '@/app/right-sidebar/store'
 import { $terminals } from '@/app/right-sidebar/terminal/terminals'
 import { isBrowserWindow, isHudWindow } from '@/store/windows'
 
@@ -15,14 +16,16 @@ const LazyPersistentTerminal = lazy(() =>
  * the frame's z-40 drop sheets. The HUD (a chat bar and nothing else) and the Browser pop-out have
  * no terminal pane to chase.
  *
- * Defers loading `@xterm/*` until the user opens at least one terminal, then
- * latches mounted so shells survive hiding ("Visibility is not lifecycle", #174029).
+ * Defers loading `@xterm/*` until a persisted terminal exists OR the user opens
+ * the terminal pane (`$terminalTakeover`), then latches mounted so shells
+ * survive hiding ("Visibility is not lifecycle", #174029).
  */
 export function TerminalHostSurface({ onAddSelectionToChat }: { onAddSelectionToChat: (text: string, label?: string) => void }) {
   const terminals = useStore($terminals)
+  const terminalTakeover = useStore($terminalTakeover)
   const hasOpenedRef = useRef(false)
 
-  if (terminals.length > 0) {
+  if (terminals.length > 0 || terminalTakeover) {
     hasOpenedRef.current = true
   }
 

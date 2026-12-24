@@ -76,11 +76,13 @@
   }
 }
 
-/* Drop compositor backdrop-filter re-sampling while the window is hidden or
-   while a markdown reply is actively streaming behind frosted composer chrome
+/* Drop compositor backdrop-filter re-sampling while the window is hidden
+   (driven by main.tsx's `data-renderer-animations-paused` attribute) or while
+   a markdown reply is actively streaming behind frosted composer chrome
    (#173870). Every frosted surface already carries an opaque/alpha-mixed fill
    (--composer-fill), so legibility is unchanged. */
-[data-window-hidden='true'] *,
+:root[data-renderer-animations-paused] [class*='backdrop-blur'],
+:root[data-renderer-animations-paused] [class*='backdrop-filter'],
 [data-perf-flatten-blur='true'] [class*='backdrop-blur'],
 [data-perf-flatten-blur='true'] [class*='backdrop-filter'] {
   backdrop-filter: none !important;

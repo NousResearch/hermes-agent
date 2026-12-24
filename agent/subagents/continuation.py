@@ -233,6 +233,12 @@ def _start(
         if delegated_from := db.sessions.get(session_id).model_config.get("_delegate_from"):
             children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
+        # An unfinished run still owes the answer its task declared: validate it like the first run. A run that
+        # completed delivered it, so this message is a new request. The history already holds the contract text.
+        if record is not None and isinstance(record.get("output_schema"), dict) and not (
+                record.get("outcome") == "completed" and record.get("resume_mode") is None):
+            children[0][2]._delegate_output_schema = record["output_schema"]
+            children[0][2]._delegate_resume["output_schema"] = record["output_schema"]
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
         children[0][2]._delegate_continue_workspace = workspace
         if record is not None:  # a run that fails before it records itself hands the claim back

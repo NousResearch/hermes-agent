@@ -640,6 +640,11 @@ class _SchemaOutcome:
     errors: list[str]
     retries: int
 
+def _has_schema_answer(turn: dict[str, Any]) -> bool:
+    """A failed turn is not a replacement answer, even if it includes provider error text."""
+    return not (turn.get("failed") or turn.get("error") or turn.get("interrupted") or turn.get("completed") is False)
+
+
 def _validate_child_output_schema(
     child: Any, result: dict[str, Any], task_index: int, child_task_id: str, relay_child_text: Any
 ) -> _SchemaOutcome:
@@ -651,7 +656,8 @@ def _validate_child_output_schema(
     from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
     _first_text = result.get("final_response") or ""
     _schema_valid, _schema_errors = validate_output(_first_text, _output_schema)
-    if _schema_valid or not _first_text.strip() or result.get("interrupted", False):
+    # Auto-resume requires a literal BLOCKED: report when the last tool effect is unknown.
+    if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _has_schema_answer(result):
         return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 0)
 
     # Exactly one retry turn, continuing the child's conversation. The contract is pasted again:
@@ -676,7 +682,7 @@ def _validate_child_output_schema(
         logger.warning("Subagent %d schema-retry turn failed: %s", task_index, _retry_exc)
     if isinstance(_retry_result, dict):
         _retry_text = _retry_result.get("final_response") or ""
-        if _retry_text.strip():
+        if _retry_text.strip() and _has_schema_answer(_retry_result):
             result["final_response"] = _retry_text
         try:
             result["api_calls"] = int(result.get("api_calls", 0) or 0) + int(_retry_result.get("api_calls", 0) or 0)
@@ -694,7 +700,7 @@ def _validate_child_output_schema(
             if _start < len(_history) and _retry_messages[:len(_history)] == _history:
                 _start = len(_history)
             result["messages"] = _history + _retry_messages[_start:]
-        _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
+        _schema_valid, _schema_errors = validate_output(result.get("final_response") or "", _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 
 def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:

@@ -14,6 +14,7 @@ import {
   payloadCopyKey,
   payloadCopyPlan,
   preparePayloadCopy,
+  removeSupersededPayloadCopy,
   runnablePayloadResources,
   tallyTree,
   updateCompletedAppImagePath
@@ -25,6 +26,8 @@ const linux = test.runIf(process.platform === 'linux')
 const roots: string[] = []
 
 afterEach((): void => {
+  vi.restoreAllMocks()
+
   for (const root of roots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -518,6 +521,23 @@ posix(
     assert.deepEqual(fs.readdirSync(binDir), ['unrelated'])
   }
 )
+
+posix('a copy whose deletion is cut short is never taken for a complete one', async (): Promise<void> => {
+  const root: string = scratch()
+  const host: PayloadCopyHost = copyHost(root, mountedResources(root))
+  const old: string = path.join(host.plan.root, 'old')
+  fs.mkdirSync(path.join(old, 'agent-payload', 'bin'), { recursive: true })
+  fs.writeFileSync(path.join(old, 'complete.json'), JSON.stringify({ key: 'old', version: '0.24.0' }))
+
+  vi.spyOn(fs.promises, 'rm').mockRejectedValueOnce(new Error('the app quit'))
+  await assert.rejects(removeSupersededPayloadCopy(host, 'old'), /the app quit/)
+
+  assert.deepEqual(await listCompletedAppImageBuilds(host.plan.root), [])
+  assert.ok(!fs.existsSync(old))
+
+  await collectStalePayloadCopies({ ...host, isAlive: () => false }, true)
+  assert.deepEqual(fs.readdirSync(host.plan.root), [])
+})
 
 posix('cleanup reads a unit path the way systemd quoting spells it', async (): Promise<void> => {
   const root: string = scratch()

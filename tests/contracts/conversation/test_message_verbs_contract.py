@@ -218,6 +218,18 @@ def test_read_session_timeline_pages_the_human_prompts(backend, scope_a):
     assert (empty.entries, empty.total, empty.has_more) == ((), 0, False)
 
 
+def test_read_session_timeline_says_where_each_prompt_is_stored_and_whether_it_is_live(backend, scope_a):
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    repo.compact(S, [msg("summary", 9, role="assistant")])
+    new = repo.append(S, msg("u4", 10))
+    entries = repo.read_session_timeline(S).entries
+    assert [(e.row_id, e.first_row_id, e.session_id, e.active) for e in entries] == [
+        (ids[0], ids[0], S, False), (ids[2], ids[2], S, False), (ids[4], ids[4], S, False), (new, new, S, True)]
+    late = repo.read_session_timeline(S, after_row_id=ids[2], count=False)
+    assert late.entries == entries[2:]
+
+
 def test_read_prompt_page_starts_at_a_displayed_prompt(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages

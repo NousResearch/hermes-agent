@@ -1114,6 +1114,11 @@ class TimelineEntry:
     row_id: MessageId
     preview: str
     timestamp: float
+    #: The message's first stored row, which compaction and rotation never move (``row_id`` is its newest copy).
+    first_row_id: Optional[MessageId] = None
+    #: The session storing ``row_id``, and whether that row is in its live transcript (else compaction archived it).
+    session_id: Optional[SessionId] = None
+    active: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -1358,8 +1363,8 @@ class MessageRepository(Protocol):
         """The newest valid paired todo tool result of at most ``max_chars`` characters in the session's visible lineage, or ``None``. A result one of whose copies (same display identity or uid) was removed later in the lineage is skipped, as display reads hide it: an undo in a compression child keeps the parent's copy of that plan from coming back."""
         ...
 
-    def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0) -> SessionTimeline:
-        """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot."""
+    def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0, count: bool = True) -> SessionTimeline:
+        """The session's human prompts in display order after the ``after_row_id`` cursor, at most ``limit``, from one snapshot. ``count=False`` reads only the prompts after the cursor: ``total`` is then not the chat's total."""
         ...
 
     def read_prompt_page(

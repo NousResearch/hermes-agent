@@ -495,6 +495,18 @@ loaded command and environment (including effective drop-ins), macOS checks the
 loaded launchd job rather than assuming the on-disk plist is current, and Windows
 queries the actual task XML, principal, and installed launcher.
 
+For a managed Linux launcher or Python bootstrap with `-I -c`, `systemctl show`
+loses argument boundaries. After the account and home match,
+`ensure` uses `busctl --json=short` in the same scope to check the loaded
+`ExecStart` against the interpreter, checkout and home. If the answer
+disagrees with the displayed command, identity remains unverified. If the
+query is unavailable (no `busctl`, or systemd before 240), a managed launcher
+at this installation's own path is checked from the displayed command, and a
+Python bootstrap remains unverified.
+Managed launchers must use this installation's `.hermes/bin/hermes` or
+`libexec/hermes`. The package manager may publish through one direct
+directory link at `.hermes` or `bin`. The launcher must be a regular file.
+
 - `profile_mismatch`: the installed service selects a different home or agent.
   Inspect the selected service's `HERMES_HOME` and command-line agent selector;
   use the matching agent or explicitly repair the service configuration.

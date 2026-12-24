@@ -278,6 +278,52 @@ describe('spawnRelaunch', () => {
     }
   })
 
+  // An image that restarts itself exits 0 and hands the marker to the restarted process, whose dialog
+  // can already be open when a slow supervisor notices the exit. Deleting it restarts that timeout.
+  it.skipIf(process.platform !== 'linux')(
+    'leaves the pause marker alone when the image exits cleanly with its rollback still pending',
+    async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-relaunch-marker-'))
+      const image = path.join(dir, 'Hermes.AppImage')
+      const backup = path.join(dir, '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc')
+      const report = path.join(dir, 'supervisor')
+
+      try {
+        fs.writeFileSync(backup, 'old')
+        fs.writeFileSync(
+          image,
+          `#!/bin/sh\n: > "${backup}.rollback-requested"\necho "$PPID" > "${report}.part"\nmv "${report}.part" "${report}"\n`,
+          { mode: 0o755 }
+        )
+        const realSpawn = (await vi.importActual<typeof childProcess>('node:child_process')).spawn
+        vi.mocked(spawn).mockImplementationOnce((file, args, options) =>
+          realSpawn('/bin/sh', ['-c', EXITING_PARENT, 'sh', file, ...args], options)
+        )
+
+        spawnRelaunch(image, [], { PATH: process.env.PATH }, '/mount/hermes', {
+          rollback: { backup, current: image }
+        }).stdin!.end()
+
+        await vi.waitFor(() => expect(fs.existsSync(report)).toBe(true), { timeout: 5000 })
+        const supervisor = fs.readFileSync(report, 'utf8').trim()
+        // Gone, or a zombie its new parent has not collected yet.
+        const state = (): string => {
+          try {
+            return /\) (\S)/.exec(fs.readFileSync(`/proc/${supervisor}/stat`, 'utf8'))?.[1] ?? 'gone'
+          } catch {
+            return 'gone'
+          }
+        }
+        await vi.waitFor(() => expect(['gone', 'Z']).toContain(state()), { timeout: 5000 })
+
+        expect(fs.existsSync(`${backup}.rollback-requested`)).toBe(true)
+        expect(fs.readFileSync(backup, 'utf8')).toBe('old')
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  )
+
   it('rejects relative or NUL-containing rollback paths before spawning', () => {
     expect(() =>
       spawnRelaunch('/apps/Hermes.AppImage', [], {}, '/mount/hermes', {

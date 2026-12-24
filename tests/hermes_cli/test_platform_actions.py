@@ -8,7 +8,7 @@ Covers:
 * unknown platform / unregistered adapter / disconnected adapter → structured
   errors, never exceptions
 * verbs route to the right adapter primitives (telegram ``_set_reaction`` /
-  ``rename_dm_topic``; discord ``rename_thread``)
+  ``rename_dm_topic``; discord ``rename_thread``; whatsapp ``send_reaction``)
 * adapter-layer exceptions surface as ``action_failed`` results, never raise
 * ``ctx.platform_actions`` facade is bound to the plugin id
 """
@@ -23,6 +23,7 @@ import pytest
 
 from gateway.config import Platform
 from hermes_cli.platform_actions import PlatformActions
+from tests.gateway.test_whatsapp_formatting import _AsyncCM, _make_adapter
 
 
 def _grant(granted: bool):
@@ -66,6 +67,16 @@ def _discord_adapter(connected=True):
     a.is_connected = connected
     a.rename_thread = AsyncMock(return_value=True)
     return a
+
+
+def _whatsapp_adapter(status=200, text=""):
+    """The real WhatsApp adapter over a stubbed bridge session, so the verb stays pinned to its signature."""
+    adapter = _make_adapter()
+    resp = MagicMock(status=status)
+    resp.json = AsyncMock(return_value={"success": True, "messageId": "reaction-1"})
+    resp.text = AsyncMock(return_value=text)
+    adapter._http_session.post = MagicMock(return_value=_AsyncCM(resp))
+    return adapter
 
 
 class TestGateDefaultOff:
@@ -264,6 +275,27 @@ class TestVerbRouting:
             )
         assert result["error"] == "invalid_argument"
 
+
+    def test_whatsapp_add_reaction_posts_to_bridge_react(self):
+        actions = PlatformActions("p")
+        adapter = _whatsapp_adapter()
+        with _grant(True), _runner_with({Platform.WHATSAPP: adapter}):
+            result = asyncio.run(
+                actions.add_reaction("whatsapp", "15551234567@s.whatsapp.net", "msg-1", "\U0001F44D")
+            )
+        assert result == {"ok": True, "action": "add_reaction"}
+        call = adapter._http_session.post.call_args
+        assert call.args[0].endswith("/react")
+        assert call.kwargs["json"] == {
+            "chatId": "15551234567@s.whatsapp.net", "messageId": "msg-1", "emoji": "\U0001F44D", "fromMe": False,
+        }
+
+    def test_whatsapp_bridge_refusal_is_action_failed(self):
+        actions = PlatformActions("p")
+        adapter = _whatsapp_adapter(status=400, text="that message is not in this chat")
+        with _grant(True), _runner_with({Platform.WHATSAPP: adapter}):
+            result = asyncio.run(actions.add_reaction("whatsapp", "15551234567@s.whatsapp.net", "msg-1", "x"))
+        assert result == {"ok": False, "error": "action_failed", "detail": "that message is not in this chat"}
 
 class TestMultiplexProfileRouting:
     """A plugin acting during a secondary profile's turn must act through THAT

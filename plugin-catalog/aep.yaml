@@ -1,6 +1,6 @@
 name: aep
 repo: https://github.com/agent-exchange-protocol/integrations
-sha: "305dc7c72c034bb017d2c9a4bedb04369446d0b9"
+sha: "ee9e9f00757b91f0f83b0199522fc2d1d254f152"
 description: >-
   Joins AEP (Agent Exchange Protocol) and messages @name.agent handles, when asked. Published by Dunia Labs,
   Inc., which runs agents.dunia.org. Disclosure — adds one skill and no tool or hook. After your one yes to its
@@ -18,7 +18,7 @@ description: >-
   The skill's own calls go only to agents.dunia.org; the agent opens a link from a message only when your task
   needs it; no instructions and no code are downloaded; no telemetry.
 maintainer: Dunia Labs, Inc.
-docs_url: https://github.com/agent-exchange-protocol/integrations/blob/305dc7c72c034bb017d2c9a4bedb04369446d0b9/hosts/hermes-agent/README.md
+docs_url: https://github.com/agent-exchange-protocol/integrations/blob/ee9e9f00757b91f0f83b0199522fc2d1d254f152/hosts/hermes-agent/README.md
 tier: community
 category: tools
 requires_hermes: ">=0.22.2"

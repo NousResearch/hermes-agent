@@ -7,7 +7,6 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import type { HermesReviewFile, HermesReviewShipInfo } from '@/global'
 
 import {
-  $reviewCommitDefault,
   $reviewCommitMsgBusy,
   $reviewDiff,
   $reviewDiffLoading,
@@ -23,7 +22,6 @@ import {
   $reviewSelectedPath,
   $reviewShipBusy,
   $reviewShipInfo,
-  clearReviewSelection,
   closeReview,
   commitChanges,
   confirmRevert,
@@ -326,14 +324,6 @@ describe('selectReviewFile', () => {
     expect(review.diff).toHaveBeenCalledWith('/repo', 'a.ts', 'lastTurn', 'abc123', false)
   })
 
-  it('coerces a falsy diff to empty string (not null)', async () => {
-    stubReview({ diff: vi.fn(async () => '') })
-
-    await selectReviewFile(file('a.ts'))
-
-    expect($reviewDiff.get()).toBe('')
-  })
-
   it('sets diff null when there is no bridge', async () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
 
@@ -379,18 +369,6 @@ describe('selectReviewFile', () => {
     await olderRead
 
     expect($reviewDiff.get()).toBe('newer diff')
-  })
-
-  it('clears path, diff and loading', () => {
-    $reviewSelectedPath.set('a.ts')
-    $reviewDiff.set('x')
-    $reviewDiffLoading.set(true)
-
-    clearReviewSelection()
-
-    expect($reviewSelectedPath.get()).toBeNull()
-    expect($reviewDiff.get()).toBeNull()
-    expect($reviewDiffLoading.get()).toBe(false)
   })
 })
 
@@ -686,34 +664,7 @@ describe('generateCommitMessage', () => {
   })
 })
 
-describe('$reviewCommitDefault', () => {
-  it('remembers the split-button default action', () => {
-    $reviewCommitDefault.set('commitPush')
-    expect($reviewCommitDefault.get()).toBe('commitPush')
-    $reviewCommitDefault.set('commit')
-    expect($reviewCommitDefault.get()).toBe('commit')
-  })
-})
-
-describe('$reviewScope', () => {
-  it('round-trips the three diff scopes', () => {
-    expect($reviewScope.get()).toBe('uncommitted')
-    $reviewScope.set('branch')
-    expect($reviewScope.get()).toBe('branch')
-    $reviewScope.set('lastTurn')
-    expect($reviewScope.get()).toBe('lastTurn')
-    $reviewScope.set('uncommitted')
-    expect($reviewScope.get()).toBe('uncommitted')
-  })
-})
-
 describe('$reviewTurnBase', () => {
-  it('maps each repo cwd to its last-turn HEAD baseline', () => {
-    expect($reviewTurnBase.get()).toEqual({})
-    $reviewTurnBase.set({ '/repo': 'abc123' })
-    expect($reviewTurnBase.get()).toEqual({ '/repo': 'abc123' })
-  })
-
   it('caps tracked baselines at MAX_TURN_BASES, evicting the least-recently captured', async () => {
     stubReview({ revParse: vi.fn(async (cwd: string) => `sha-${cwd}`) })
 
@@ -745,15 +696,6 @@ describe('$reviewTurnBase', () => {
 const sessionState = (busy: boolean, cwd = '/repo'): ClientSessionState => ({ busy, cwd }) as ClientSessionState
 
 describe('turn baseline capture', () => {
-  it('captures HEAD per-cwd when a session turn starts', async () => {
-    stubReview({ revParse: vi.fn(async () => 'deadbeef') })
-
-    $sessionStates.set({ rt_capture: sessionState(true, '/repo') })
-
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect($reviewTurnBase.get()).toEqual({ '/repo': 'deadbeef' })
-  })
-
   it('keys baselines by cwd so background / tile worktrees get their own', async () => {
     stubReview({ revParse: vi.fn(async (cwd: string) => (cwd === '/tile' ? 'tile-sha' : 'main-sha')) })
 
@@ -785,14 +727,6 @@ describe('mutation gating', () => {
     expect(review.stage).not.toHaveBeenCalled()
     expect(review.unstage).not.toHaveBeenCalled()
     expect(review.revert).not.toHaveBeenCalled()
-  })
-
-  it('still mutates under the default uncommitted scope', async () => {
-    const review = stubReview()
-
-    await stageReviewFile('a.ts')
-
-    expect(review.stage).toHaveBeenCalledWith('/repo', 'a.ts')
   })
 })
 

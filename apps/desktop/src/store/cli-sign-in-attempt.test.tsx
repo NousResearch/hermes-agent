@@ -167,6 +167,26 @@ async function drive(steps: Step[]) {
 }
 
 describe('one CLI sign-in attempt', () => {
+  it('keeps the newer CLI running when a missing provider retry finishes refreshing', async () => {
+    const missing = { ...claude, id: 'other-cli', cli_missing: 'Install the other CLI' }
+    await startProviderOAuth(missing, ctx)
+    const refresh = deferred<void>()
+    const api = vi.fn(backend.api).mockImplementationOnce(async () => {
+      await refresh.promise
+
+      return { providers: [] }
+    })
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
+    const retry = retryFailedSignIn(missing, ctx)
+    await STEPS.settings('new')
+    const [session] = backend.started
+    refresh.resolve()
+    await retry
+
+    expect(backend.cancelled.has(session.id)).toBe(false)
+    expect($desktopOnboarding.get().flow).toMatchObject({ provider: claude, status: 'cli_login' })
+  })
+
   it.each<[string, Step[]]>([
     ['a failed poll, then close', ['settings:new', 'poll_error', 'close']],
     ['a failed poll, then try again', ['settings:acc001', 'poll_error', 'retry']],

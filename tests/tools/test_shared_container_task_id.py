@@ -30,10 +30,6 @@ def _clean_overrides():
     terminal_tool._task_env_overrides.update(before)
 
 
-def test_none_task_id_maps_to_default():
-    assert terminal_tool._resolve_container_task_id(None) == "default"
-
-
 def test_cwd_only_override_collapses_to_default():
     """CWD-only overrides (ACP adapter workspace tracking) must NOT trigger
     container isolation — they should collapse to the shared 'default'

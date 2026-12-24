@@ -66,6 +66,7 @@ export function DiffBody({ lines, syntax }: { lines: DiffLine[]; syntax?: boolea
       {lines.map((line, index) => (
         <span
           className={cn(DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind], !syntax && DIFF_KIND_TEXT[line.kind])}
+          data-find-row={index}
           key={`${index}-${line.text}`}
         >
           {line.text || ' '}
@@ -143,6 +144,7 @@ function PreviewDiffRows({
                   lineKey && interactive?.selectedKeys.has(lineKey) && 'ring-1 ring-(--ui-accent) ring-inset',
                   commented && 'shadow-[inset_0.375rem_0_0_var(--ui-accent)]'
                 )}
+                data-find-row={index}
                 data-review-line={interactive ? (lineKey ?? undefined) : undefined}
                 key={`${index}-${line.text}`}
                 onClick={clickable ? event => interactive?.onLineClick(line, event.shiftKey) : undefined}
@@ -259,7 +261,11 @@ function TokenizedDiffBody({
         const rowTokens = tokens[index] ?? []
 
         return (
-          <span className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])} key={`${index}-${line.text}`}>
+          <span
+            className={cn(PREVIEW_DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind])}
+            data-find-row={index}
+            key={`${index}-${line.text}`}
+          >
             {rowTokens.length > 0
               ? rowTokens.map((token, tokenIndex) => (
                   <span key={`${tokenIndex}-${token.offset}`} style={tokenStyle(token)}>
@@ -413,8 +419,15 @@ export function FileDiffPanel({
   )
 
   const lineChunks = React.useMemo(() => chunkLines(lines, PREVIEW_CHUNK_LINES), [lines])
+  // Find-in-page searches every row of the full-file preview diff, not just the
+  // mounted window. Same text each row renders (an empty row shows a space).
+  const findRows = React.useMemo(
+    () => (showLineNumbers ? lines.map(line => line.text || ' ') : undefined),
+    [lines, showLineNumbers]
+  )
 
   const { afterRows, beforeRows, endChunk, onScroll, scrollerRef, startChunk } = useFixedRowWindow({
+    findRows,
     overscanRows: PREVIEW_OVERSCAN_LINES,
     rowPx: PREVIEW_LINE_PX,
     rowsPerChunk: PREVIEW_CHUNK_LINES,

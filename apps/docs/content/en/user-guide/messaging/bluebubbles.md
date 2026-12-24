@@ -143,8 +143,12 @@ You do **not** need to create a webhook in the BlueBubbles UI. When the gateway 
 
 Two details worth knowing:
 
-- The registered URL carries the server password as a query parameter (`?password=…`) because the BlueBubbles webhook API does not support custom headers — this is how inbound events are authenticated.
+- The registered URL carries a callback token derived from the server password as a query parameter (`?password=…`) because the BlueBubbles webhook API does not support custom headers — this is how inbound events are authenticated. The server password itself is never put in the callback URL; on connect Hermes removes any older registration whose URL still carries it.
 - The webhook listener binds to `127.0.0.1` by default. That is fine when Hermes and BlueBubbles run on the same machine; if they are on different machines, set `BLUEBUBBLES_WEBHOOK_HOST` to an address the Mac running BlueBubbles can reach.
+
+BlueBubbles calls the webhook over plain HTTP unless you give it an HTTPS address. When the two machines are not on a private link (same host, VPN or Tailscale), put the listener behind a TLS reverse proxy or tunnel and set `BLUEBUBBLES_WEBHOOK_URL` (or `platforms.bluebubbles.extra.webhook_url`) to the public HTTPS callback, e.g. `https://hermes.example.com/bluebubbles-webhook`. Hermes registers that URL instead of the one built from host/port/path, and logs a warning on connect when the callback it registers is plain `http` to a non-loopback host.
+
+For a secondary profile on a shared listener, make sure the proxy forwards to `/p/<profile>/<webhook_path>`. For example, if your proxy preserves the path, use `https://hermes.example.com/p/work/bluebubbles-webhook` for the `work` profile.
 
 ## Environment Variables
 
@@ -155,13 +159,15 @@ Two details worth knowing:
 | `BLUEBUBBLES_WEBHOOK_HOST` | No | `127.0.0.1` | Webhook listener bind address |
 | `BLUEBUBBLES_WEBHOOK_PORT` | No | `8645` | Webhook listener port |
 | `BLUEBUBBLES_WEBHOOK_PATH` | No | `/bluebubbles-webhook` | Webhook URL path |
+| `BLUEBUBBLES_WEBHOOK_URL` | No | built from host/port/path | Callback URL registered with BlueBubbles (e.g. HTTPS via a TLS proxy or tunnel) |
 | `BLUEBUBBLES_HOME_CHANNEL` | No | — | Phone/email for cron delivery |
 | `BLUEBUBBLES_ALLOWED_USERS` | No | — | Comma-separated authorized users |
 | `BLUEBUBBLES_ALLOW_ALL_USERS` | No | `false` | Allow all users |
 | `BLUEBUBBLES_REQUIRE_MENTION` | No | `false` | Require a mention pattern before responding in group chats |
 | `BLUEBUBBLES_MENTION_PATTERNS` | No | Hermes wake words | JSON array, newline-separated, or comma-separated regex patterns for group mention matching |
+| `BLUEBUBBLES_SEND_READ_RECEIPTS` | No | `true` | Mark incoming messages as read once Hermes picks them up |
 
-Auto-marking messages as read is controlled by the `send_read_receipts` key under `platforms.bluebubbles.extra` in `~/.hermes/config.yaml` (default: `true`). There is no corresponding environment variable.
+Auto-marking messages as read can also be set with the `send_read_receipts` key under `platforms.bluebubbles.extra` in `~/.hermes/config.yaml` (default: `true`).
 
 ## Features
 

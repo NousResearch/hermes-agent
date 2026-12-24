@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { canonicalPromptParams } from '@/api/canonical-protocol'
 
 import {
+  answerApproval,
   approvalKindFields,
   approvalNamesNothing,
   clearAllPrompts,
@@ -85,6 +88,12 @@ describe('approvalKindFields', () => {
     })
   })
 
+  // A job card's body is its description; it names no folder or site and must still be shown.
+  it('never refuses a job card for naming no folder or site', () => {
+    expect(approvalNamesNothing(approvalKindFields({ kind: 'schedule' }))).toBe(false)
+    expect(approvalNamesNothing(approvalKindFields({ kind: 'schedule_edit' }))).toBe(false)
+  })
+
   it('reads a site target and its optional label', () => {
     expect(
       approvalKindFields({ host: 'api.keenable.ai', kind: 'network', label: 'Web search (api.keenable.ai)' }).target
@@ -153,6 +162,47 @@ describe('approvalKindFields', () => {
     expect(approvalKindFields({ kind: 'access', path: '/srv', risk: '  The agent can read this folder.  ' }).risk).toBe(
       'The agent can read this folder.'
     )
+  })
+})
+
+describe('schedule approvals', () => {
+  it('a canonical prompt\'s approval_kind reaches the card as kind "schedule"', () => {
+    const params = canonicalPromptParams('approval', 's1', {
+      approval_kind: 'schedule',
+      choices: ['once', 'session', 'always', 'deny'],
+      command: '<cronjob_manage> (schedule a new job)',
+      description: 'Schedule "Water reminder" (every 2h): remind me',
+      prompt_id: 'p1'
+    })
+
+    expect(approvalKindFields(params)).toEqual({ kind: 'schedule' })
+    expect(approvalKindFields(canonicalPromptParams('approval', 's1', { command: 'rm -rf x', prompt_id: 'p2' }))).toEqual({})
+  })
+
+  it("reads a batched card's jobs, and sends include on the approval.respond fallback of an allow only", async () => {
+    const fields = approvalKindFields({
+      kind: 'schedule',
+      jobs: [{ index: 1, name: 'a', summary: 'x' }, { index: 2, name: 'b' }, { name: 'no index' }]
+    })
+
+    expect(fields).toEqual({
+      kind: 'schedule',
+      jobs: [
+        { index: 1, name: 'a', summary: 'x' },
+        { index: 2, name: 'b', summary: '' }
+      ]
+    })
+    expect(approvalKindFields({ kind: 'schedule', jobs: [{ index: 1, name: 'a' }] })).toEqual({ kind: 'schedule' })
+
+    const request = vi.fn().mockResolvedValue({ resolved: 1 })
+    const card = { requestId: 'apr-1', sessionId: 's1' }
+    await answerApproval({ request }, card, 'session', false, undefined, [2])
+    await answerApproval({ request }, card, 'deny', false, undefined, [2])
+
+    expect(request.mock.calls.map(([method, params]) => [method, params.choice, params.include])).toEqual([
+      ['approval.respond', 'session', [2]],
+      ['approval.respond', 'deny', undefined]
+    ])
   })
 })
 

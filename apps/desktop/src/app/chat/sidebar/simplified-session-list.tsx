@@ -2,12 +2,14 @@ import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
+  type ComponentProps,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
   memo,
   type MouseEvent,
   type PointerEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useRef,
@@ -45,7 +47,7 @@ import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
-import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
+import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
 import { $sessionDotStateById, hasLiveTurn, type SessionDotState } from '@/store/session-dot-state'
 import { $focusedSessionIsTile, $focusedTreePaneId } from '@/store/session-focus'
@@ -53,6 +55,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $unreadWriteGuard, guardedUnread } from '@/store/session-unread-remote'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
@@ -87,7 +90,7 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
-import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
@@ -681,6 +684,106 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
+type RowActionProps = Omit<ComponentProps<typeof SessionActionsMenu>, 'children'>
+
+/** A row's ⋯ menu. A genuine twin only offers Unpin: the pin write names the row's own
+ *  `connection_id`/`profile`, so it can never reach the other machine's twin (HADESK-1258). Every
+ *  other verb resolves a bare id and stands down; an unpinned twin has no menu at all. */
+function unpinOnlyItems(labels: { pin: string; unpin: string }, onPin: (() => void) | undefined) {
+  return (kit: MenuKit) => renderActionItem(kit, buildSessionPinActionItem({ labels, onPin, pinned: true }))
+}
+
+function SessionRowActionsButton({
+  actions,
+  ambiguous,
+  menu,
+  pinned,
+  title
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  menu: ReturnType<typeof useRowMenuPlacement>
+  pinned: boolean
+  title: string
+}) {
+  const { t } = useI18n()
+
+  if (ambiguous && !pinned) {
+    return null
+  }
+
+  const trigger = (
+    <TooltipTrigger asChild>
+      <Button
+        aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+        className="portal-row-action"
+        ref={menu.triggerRef}
+        size="icon-xs"
+        variant="ghost"
+      >
+        <MoreHorizontal aria-hidden />
+      </Button>
+    </TooltipTrigger>
+  )
+
+  return (
+    <Tooltip>
+      {ambiguous ? (
+        <ActionsMenu
+          {...menu.placement}
+          ariaLabel={t.sidebar.row.sessionActions}
+          items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+          onOpenChange={menu.onOpenChange}
+        >
+          {trigger}
+        </ActionsMenu>
+      ) : (
+        <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
+          {trigger}
+        </SessionActionsMenu>
+      )}
+      <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** A normal row keeps its full menu; a pinned twin keeps the Unpin-only one; an unpinned twin is
+ *  wrapped in nothing, so a right-click falls through to the app (HADESK-608, HADESK-1258). */
+function SessionRowMenuWrapper({
+  actions,
+  ambiguous,
+  children,
+  pinned
+}: {
+  actions: RowActionProps
+  ambiguous: boolean
+  children: ReactNode
+  pinned: boolean
+}) {
+  const { t } = useI18n()
+
+  if (!ambiguous) {
+    return <SessionContextMenu {...actions}>{children}</SessionContextMenu>
+  }
+
+  if (!pinned) {
+    return <>{children}</>
+  }
+
+  return (
+    <ActionsContextMenu
+      ariaLabel={t.sidebar.row.sessionActions}
+      items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+    >
+      {children}
+    </ActionsContextMenu>
+  )
+}
+
+function rowShowsActions(ambiguous: boolean, pinned: boolean, hasPinMenu: boolean): boolean {
+  return !ambiguous || (pinned && hasPinMenu)
+}
+
 function StoredSessionRow({
   row,
   selected,
@@ -703,7 +806,9 @@ function StoredSessionRow({
   const title = branchParent
     ? branchDisplayTitle(liveBranchMessage ? { ...row, first_branch_message: liveBranchMessage } : row, branchParent)
     : sessionTitle(row)
-  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? 'idle')
+  // Search and project rows may not be in the loaded slices that feed the global dots.
+  const unread = useStoreSelector($unreadWriteGuard, guard => guardedUnread(row, guard.get(row.id)))
+  const dotState = useStoreSelector($sessionDotStateById, states => states[row.id] ?? (unread ? 'unread' : 'idle'))
   const activeSubagents = useStoreSelector($sessionSubagentSummaryById, map => map[row.id]?.activeCount ?? 0)
   const mode = useStore($interfaceMode)
   const popoverOpenHere = useStoreSelector($subagentPopoverTarget, target => target?.sessionId === row.id)
@@ -754,13 +859,13 @@ function StoredSessionRow({
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),
     onPin: pin.menu,
-    onToggleUnread: () => props.onUpdate(row, 'unread', row.unread !== true),
+    onToggleUnread: () => props.onUpdate(row, 'unread', !unread),
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,
     profile: row.profile,
     sessionId: row.id,
     title,
-    unread: row.unread === true
+    unread
   }
 
   // The row is the click target for the classic sidebar shortcuts, its title the one
@@ -918,7 +1023,7 @@ function StoredSessionRow({
   const item = (
     <div
       className="portal-session-item"
-      data-actions={ambiguous ? undefined : ''}
+      data-actions={rowShowsActions(ambiguous, pinned, Boolean(pin.menu)) ? '' : undefined}
       data-branch-depth={branchDepthAttr(branchDepth)}
       data-branch-row={branchParent ? 'true' : undefined}
       data-dragging={sortable?.dragging || undefined}
@@ -928,32 +1033,24 @@ function StoredSessionRow({
       style={sortable?.style}
     >
       {button}
-      {!ambiguous && (
-        <Tooltip>
-          <SessionActionsMenu {...actions} {...menu.placement} onOpenChange={menu.onOpenChange}>
-            <TooltipTrigger asChild>
-              <Button
-                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
-                className="portal-row-action"
-                ref={menu.triggerRef}
-                size="icon-xs"
-                variant="ghost"
-              >
-                <MoreHorizontal aria-hidden />
-              </Button>
-            </TooltipTrigger>
-          </SessionActionsMenu>
-          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
-        </Tooltip>
-      )}
+      <SessionRowActionsButton
+        actions={actions}
+        ambiguous={ambiguous}
+        menu={menu}
+        pinned={pinned}
+        title={title}
+      />
     </div>
   )
 
-  // A genuine twin (the same stored id under two DIFFERENT owners) keeps its menu closed: most verbs
-  // still resolve the id into that owner before mutating, so offering them could delete/rename the
-  // wrong machine's twin. `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner,
-  // so a search hit for the local row it shadows is never miscast as a twin (HADESK-608).
-  return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
+  // `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner, and folds the routes
+  // to one gateway into one machine, so a search hit for the local row it shadows — or a chat listed
+  // through an SSH connection and a direct one — is never miscast as a twin (HADESK-608, HADESK-1258).
+  return (
+    <SessionRowMenuWrapper actions={actions} ambiguous={ambiguous} pinned={pinned}>
+      {item}
+    </SessionRowMenuWrapper>
+  )
 }
 
 /** A new chat that has not been sent yet: a real, selectable row under its agent,
@@ -1104,7 +1201,8 @@ function useFocusedOwner(activeSessionId: string | null) {
   const [profile, connection, scopeConnection] = ownerKey.split('\u0000').map(decodeOwnerPart)
 
   return (row: SessionInfo) =>
-    row.id === activeSessionId &&
+    activeSessionId !== null &&
+    sessionMatchesStoredId(row, activeSessionId) &&
     (row.profile || 'default') === profile &&
     (row.connection_id || scopeConnection) === connection
 }

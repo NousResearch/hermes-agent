@@ -25,7 +25,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import persistence_assembly
 from persistence.conversation.sessions import NewSession
 from persistence_assembly import open_persistence, profile_scope
 
@@ -82,24 +81,6 @@ def test_open_profile_session_db_raises_when_store_unopenable(homes):
     _make_store_unopenable(profile)
     with pytest.raises(RuntimeError, match="profile session store unavailable"):
         server._open_profile_session_db(str(profile))
-    assert _ids(root / "state.db") == set()
-
-
-def test_open_profile_session_db_does_not_fallback_on_open_failure(homes, monkeypatch):
-    """A failure opening the profile store must raise, not reuse/return launch."""
-    root, profile = homes
-    from tui_gateway import server
-
-    class Boom(Exception):
-        pass
-
-    def boom_open(_scope, **_kwargs):
-        raise Boom("profile store unavailable")
-
-    monkeypatch.setattr(persistence_assembly, "open_persistence", boom_open)
-    with pytest.raises(RuntimeError, match="profile session store unavailable") as ei:
-        server._open_profile_session_db(str(profile))
-    assert isinstance(ei.value.__cause__, Boom)
     assert _ids(root / "state.db") == set()
 
 

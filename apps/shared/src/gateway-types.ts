@@ -1,6 +1,7 @@
 /** Typed results and events of the gateway's JSON-RPC methods, as a client reads them. */
 import type { UsageModelData } from './billing-types.js'
 import type {
+  ApprovalJob,
   ConnectionRequestPayload,
   GatewayEvent,
   GatewayEventMap,
@@ -18,6 +19,7 @@ export interface SessionInfo extends SessionLiveInfo {
   execution_epoch?: string
   execution_generation?: number
   execution_state?: string
+  queue_held?: boolean | null
   install_warning?: string
   pending_submissions?: Array<{
     admission_id: string
@@ -52,10 +54,16 @@ export interface CanonicalSharedPrompt {
 
 export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   allow_permanent?: boolean
+  /** The card to draw (`gateway/session_pending_controls.py` copies the approval `kind`); absent = command. */
+  approval_kind?: string
   choices?: string[]
   command?: string
   description?: string
+  /** A batched schedule card's jobs; the answer's `include` names the ones kept (absent = all). */
+  jobs?: ApprovalJob[]
   smart_denied?: boolean
+  /** Which policy asked and what the chat's and profile's saved choices already cover. */
+  why?: string
 }
 
 export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {
@@ -556,15 +564,6 @@ export interface SessionExportResponse {
   content: string
   filename?: string
   format: string
-}
-
-export interface ReloadMcpResponse {
-  status?: string
-  message?: string
-  /** The mcp_rev the server actually loaded (re-hashed after discovery).
-   *  The client records THIS as its accepted revision, not the one it
-   *  requested — a reload that raced a config edit reports the newer rev. */
-  loaded_rev?: string
 }
 
 export interface ReloadEnvResponse {

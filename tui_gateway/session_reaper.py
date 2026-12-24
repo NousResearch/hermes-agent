@@ -633,6 +633,8 @@ def _cache_expiry_worker() -> None:
                 future.set_result(job(*args))
             except BaseException as exc:  # health: allow BLE001 -- handed to the future's owner, which re-raises it
                 future.set_exception(exc)
+        # A worker waiting for the next job must not pin the last one (its session and agent).
+        del future, job, args
 
 
 def _cache_expiry_submit(job: Callable[..., Any], *args: Any) -> concurrent.futures.Future:

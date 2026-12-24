@@ -85,7 +85,7 @@ def test_a_trickling_catalog_download_gives_up_at_its_deadline(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr(catalog.time, "monotonic", lambda: clock[0])
     resp = _Trickle(clock)
-    with pytest.raises(TimeoutError):
+    with pytest.raises(TimeoutError, match="exceeded 60s"):
         catalog._read_capped(resp, deadline=clock[0] + catalog._DOWNLOAD_DEADLINE_SECONDS)
     assert resp.sent == int(catalog._DOWNLOAD_DEADLINE_SECONDS // 4) + 1
 

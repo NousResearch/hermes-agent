@@ -200,8 +200,6 @@ async def test_a_sqlite_failure_keeps_the_wire_error_and_logs_its_cause(tmp_path
         assert 'sqlite3.OperationalError: database is locked' in caplog.text
     finally:
         db.close()
-
-
 @pytest.mark.asyncio
 async def test_a_full_disk_is_named_beside_the_retryable_wire_error(tmp_path):
     """``storage_unavailable`` alone made the CLI blame the model connection. The reason stays (clients

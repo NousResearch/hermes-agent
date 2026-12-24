@@ -273,8 +273,10 @@ def request_effort(api_kwargs: dict[str, Any]) -> Optional[str]:
 
 
 def request_thinking(api_kwargs: dict[str, Any]) -> Optional[str]:
-    """The thinking mode a request asks for: its type, plus the budget a budget-based one is keyed on."""
-    thinking = api_kwargs.get("thinking")
+    """The thinking mode a request asks for: its type, plus the budget a budget-based one is keyed on.
+    ``extra_body`` replaces the same top-level key on the wire, and providers toggle thinking there (Kimi, Z.AI)."""
+    extra_thinking = _extra_body(api_kwargs).get("thinking")
+    thinking = extra_thinking if isinstance(extra_thinking, dict) else api_kwargs.get("thinking")
     if isinstance(thinking, dict):
         kind = _text(thinking.get("type")) or "set"
         budget = thinking.get("budget_tokens")
@@ -639,7 +641,17 @@ def export_state(agent: Any) -> Optional[dict[str, Any]]:
             key = None if _detached_fork(agent) else _session_key(agent)
             with _BY_SESSION_LOCK:
                 ledger = _BY_SESSION.get(key) if key else None
-        return _ledger_state(ledger) if isinstance(ledger, MissLedger) and ledger.requests else None
+        if not isinstance(ledger, MissLedger) or not ledger.requests:
+            return None
+        state = _ledger_state(ledger)
+        if ledger.answered is not None:
+            # Rewrite witnesses count this process's own rewrites; the next worker counts its own from zero. A
+            # rewrite no reported reply consumed yet stays the one pending rebuild, never a second one.
+            from agent.prompt_cache_clock import _compression_count
+            if _compression_count(agent) != ledger.answered.rewrites:
+                state["rewrites_pending"] = max(state["rewrites_pending"], 1)
+            state["answered"]["rewrites"] = 0
+        return state
     return None
 
 

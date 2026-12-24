@@ -1320,6 +1320,12 @@ export const en: Translations = {
       desktopReadAloudTitle: 'Read replies aloud in this app',
       desktopReadAloudDesc:
         'Speak each finished reply in Desktop. Same switch as the composer button; it applies to every open window, and turning it off stops a reply mid-sentence. "Read Responses Aloud" below is for messaging and the CLI.',
+      spokenAcknowledgementsTitle: 'Spoken acknowledgements',
+      spokenAcknowledgementsDesc:
+        'The short lines said while a voice turn is still working ("Checking that now.", "Still working on it.", "Got it."). Spoken plays them aloud; Text only shows them in the chat; Off suppresses them. Applies to every open window.',
+      spokenAcknowledgementsOn: 'Spoken',
+      spokenAcknowledgementsTextOnly: 'Text only',
+      spokenAcknowledgementsOff: 'Off',
       showOptions: 'Show options'
     },
     hudModifier: {

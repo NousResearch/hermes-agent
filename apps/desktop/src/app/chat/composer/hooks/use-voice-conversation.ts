@@ -26,7 +26,7 @@ import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
-import { $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import { $bargeInEnabled, $bargeInThresholdMultiplier, $spokenAcknowledgementMode, $voiceSilenceMs } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
@@ -189,14 +189,27 @@ const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
   }) as const
 
 /** Play a cached acknowledgement line; once its audio starts, mark the turn's timing and show
- *  the line where it was bound when it began (`show`). */
+ *  the line where it was bound when it began (`show`). All four canned-line kinds (initial ack,
+ *  progress lines, steer confirmation) funnel through here, so the spoken-acknowledgements
+ *  preference is applied in this one place: 'text' shows the line without audio, 'off' drops
+ *  it. Text-only lines are still shown, so the chat records what the gate decided. */
 function speakVoiceAck(
   text: string,
   owner: OwnerScope,
   ackLines: readonly string[],
   timing: VoiceTurnClock,
-  show: null | ((text: string) => void)
+  show: null | ((text: string) => void),
+  mode: 'off' | 'on' | 'text'
 ): Promise<boolean> {
+  if (mode === 'off') {
+    return Promise.resolve(true)
+  }
+
+  if (mode === 'text') {
+    show?.(text)
+    return Promise.resolve(true)
+  }
+
   return playSpeechText(text, {
     ...owner,
     onFirstAudio: () => {
@@ -362,7 +375,8 @@ export function useVoiceConversation({
     progressCopy,
     steerCopy: () => voiceCopy.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null)
+    speak: text =>
+      speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null, $spokenAcknowledgementMode.get())
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)
@@ -649,8 +663,8 @@ export function useVoiceConversation({
 
           if (live()) {
             setStatus('thinking')
-            // A call that cannot speak never speaks, not even the ack.
-            ackGate.arm(conversationRef.current?.speaks === false)
+            // A call that cannot speak, or acknowledgements turned off, never speaks them.
+            ackGate.arm(conversationRef.current?.speaks === false || $spokenAcknowledgementMode.get() === 'off')
           }
         } catch (error) {
           if (!live()) {
@@ -1036,8 +1050,8 @@ export function useVoiceConversation({
 
         if (live()) {
           setStatus('thinking')
-          // A call that cannot speak never speaks, not even the ack.
-          ackGate.arm(conversationRef.current?.speaks === false)
+          // A call that cannot speak, or acknowledgements turned off, never speaks them.
+          ackGate.arm(conversationRef.current?.speaks === false || $spokenAcknowledgementMode.get() === 'off')
         }
       } catch (error) {
         if (live()) {

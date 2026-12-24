@@ -1,7 +1,7 @@
 import { atom } from 'nanostores'
 
 import type { ResolvedOwner } from '@/api/client'
-import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
+import { persistBoolean, persistString, readKey, storedBoolean, storedString } from '@/lib/storage'
 import { DEFAULT_ENDPOINT_MAX_MS, DEFAULT_ENDPOINT_MS } from '@/lib/voice-endpointing'
 
 // Desktop read-aloud is local; voice.auto_tts belongs to the messaging gateway.
@@ -34,6 +34,37 @@ if (typeof window !== 'undefined') {
     if (event.key === AUTO_SPEAK_KEY) {
       autoSpeakChosen = event.newValue !== null
       $autoSpeakReplies.set(storedBoolean(AUTO_SPEAK_KEY, false))
+    }
+  })
+}
+
+// Spoken acknowledgements: the short canned lines the ack gate says while a
+// voice turn is still silent (lib/voice-acknowledgement.ts) — the initial ack,
+// long-tool and quiet progress lines, and the steer confirmation. 'on' speaks
+// them (today's behaviour), 'text' shows them in the chat without playing
+// audio, and 'off' suppresses them entirely. Desktop-local, like read-aloud;
+// the gate's speak callback is the one place all four kinds funnel through.
+export type SpokenAcknowledgementMode = 'off' | 'on' | 'text'
+
+const SPOKEN_ACK_KEY = 'hermes.desktop.spokenAcknowledgements'
+
+export function spokenAcknowledgementMode(value: null | string): SpokenAcknowledgementMode {
+  return value === 'text' || value === 'off' ? value : 'on'
+}
+
+export const $spokenAcknowledgementMode = atom<SpokenAcknowledgementMode>(
+  spokenAcknowledgementMode(storedString(SPOKEN_ACK_KEY))
+)
+
+export async function setSpokenAcknowledgementMode(mode: SpokenAcknowledgementMode): Promise<void> {
+  persistString(SPOKEN_ACK_KEY, mode)
+  $spokenAcknowledgementMode.set(mode)
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === SPOKEN_ACK_KEY) {
+      $spokenAcknowledgementMode.set(spokenAcknowledgementMode(event.newValue))
     }
   })
 }

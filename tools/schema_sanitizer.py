@@ -27,13 +27,41 @@ def _empty_object() -> dict:
     return {"type": "object", "properties": {}, "required": []}
 
 
+_SCHEMA_MAP_KEYS = frozenset({"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"})
+_SCHEMA_CHILD_KEYS = frozenset({
+    "items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties",
+    "contains", "propertyNames", "not", "if", "then", "else", "anyOf", "oneOf", "allOf", "prefixItems",
+    "contentSchema",
+})
+
+
 def _rewrite(schema: Any, fn: Callable[[dict], Any]) -> Any:
-    """Bottom-up map over a schema tree: lists/dicts recurse, then *fn* sees each dict."""
+    """Bottom-up map over JSON Schema object positions only.
+
+    Recurses into ``_SCHEMA_MAP_KEYS`` values, schema-valued ``dependencies`` entries (leaving
+    Draft-07 property-dependency arrays untouched), and ``_SCHEMA_CHILD_KEYS`` (handling single
+    schemas, schema lists such as tuple-form ``items`` and combinators, and boolean schemas), then
+    calls *fn* on each schema dict. Literal instance data (``default``, ``const``, ``enum``,
+    ``examples``) and unknown metadata keys are copied untouched so rewrites never mutate literal
+    values or property names."""
     if isinstance(schema, list):
         return [_rewrite(item, fn) for item in schema]
     if not isinstance(schema, dict):
         return schema
-    return fn({k: _rewrite(v, fn) for k, v in schema.items()})
+    rewritten: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            rewritten[key] = {k: _rewrite(v, fn) for k, v in value.items()}
+        elif key == "dependencies" and isinstance(value, dict):
+            rewritten[key] = {
+                k: _rewrite(v, fn) if isinstance(v, dict) else copy.deepcopy(v)
+                for k, v in value.items()
+            }
+        elif key in _SCHEMA_CHILD_KEYS:
+            rewritten[key] = _rewrite(value, fn)
+        else:
+            rewritten[key] = copy.deepcopy(value) if isinstance(value, (dict, list)) else value
+    return fn(rewritten)
 
 
 def sanitize_property_key(key: str) -> str:
@@ -206,7 +234,9 @@ def strip_nullable_unions(schema: Any, *, keep_nullable_hint: bool = True) -> An
     """Collapse ``anyOf``/``oneOf`` nullable unions (MCP/Pydantic optional fields) to the single
     non-null branch: Anthropic rejects the null branch and optionality already lives in the parent's
     ``required``. Only when a null branch was dropped AND exactly one non-null branch survives.
-    ``keep_nullable_hint`` sets ``nullable: true`` for runtime ``"null"`` → ``None`` coercion."""
+    ``keep_nullable_hint`` sets ``nullable: true`` for runtime ``"null"`` → ``None`` coercion;
+    when ``False``, also removes pre-existing OpenAPI ``nullable`` boolean hints from schema
+    positions (e.g. injected by earlier ``sanitize_tool_schemas`` or ``_convert_mcp_schema``)."""
     def collapse(stripped: dict) -> Any:
         for key in _UNION_KEYS:
             variants = stripped.get(key)
@@ -219,6 +249,8 @@ def strip_nullable_unions(schema: Any, *, keep_nullable_hint: bool = True) -> An
                     replacement.setdefault("nullable", True)
                 _carry_union_meta(stripped, replacement, skip_default_on_ref=True)
                 return _rewrite(replacement, collapse)  # the survivor may itself be a union
+        if not keep_nullable_hint and isinstance(stripped.get("nullable"), bool):
+            stripped.pop("nullable", None)
         return stripped
     return _rewrite(schema, collapse)
 
@@ -270,11 +302,6 @@ def collapse_const_unions(schema: Any) -> Any:
 _BARE_TYPE_NAMES = frozenset({"object", "string", "number", "integer", "boolean", "array", "null"})
 # Values that are NOT schemas (recursing would treat a required name like "path" as a bare schema).
 _NON_SCHEMA_LIST_KEYS = frozenset({"required", "enum", "examples", "dependentRequired"})
-_SCHEMA_MAP_KEYS = frozenset({"properties", "$defs", "definitions", "patternProperties", "dependentSchemas"})
-_SCHEMA_CHILD_KEYS = frozenset({
-    "items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties",
-    "contains", "propertyNames", "not", "if", "then", "else", "anyOf", "oneOf", "allOf", "prefixItems",
-})
 
 
 def _normalize_type_array(value: list, out: dict) -> None:

@@ -13,6 +13,8 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from utils.json_schema import schema_validator_class
+
 logger = logging.getLogger(__name__)
 
 
@@ -94,11 +96,10 @@ def validate_output(text: str, schema: dict[str, Any]) -> tuple[bool, list[str]]
     except (ValueError, TypeError) as exc:
         return False, [f"Response is not valid JSON: {exc}"]
     try:
-        from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+        validator = schema_validator_class(schema)(schema)
     except ImportError:
         logger.debug("jsonschema unavailable; accepting parsed JSON without validation")
         return True, []
-    validator = validator_for(schema)(schema)
     errors = sorted(validator.iter_errors(parsed), key=lambda e: list(e.absolute_path))
     rendered = [  # bound error volume for the retry prompt
         "$" + "".join(f"[{p}]" if isinstance(p, int) else f".{p}" for p in err.absolute_path) + f": {err.message}"

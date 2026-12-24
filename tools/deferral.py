@@ -42,6 +42,7 @@ from tools.tool_search_catalog import (
 from tools.connectors import CONNECTOR_BATCH_SENTINEL, is_connector_name
 from tools.connectors.search import (
     ConnectorGroup, connections_in_scope, search_connectors, connectors_unavailable, remote_schemas_for)
+from utils.json_schema import schema_validator_class
 
 logger = logging.getLogger("tools.deferral")
 
@@ -182,11 +183,10 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
             candidate_args = dict(args)
         try:
             from jsonschema.exceptions import best_match
-            from jsonschema.validators import validator_for
+            validator_cls = schema_validator_class(validation_schema)
         except ImportError:
             logger.debug("jsonschema unavailable; keeping required-only validation for %s", name)
             return None
-        validator_cls = validator_for(validation_schema)
         validator_cls.check_schema(validation_schema)
         errors = validator_cls(validation_schema).iter_errors(candidate_args)
         entry = _registry.get_entry(name)

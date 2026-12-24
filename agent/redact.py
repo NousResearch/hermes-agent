@@ -219,6 +219,8 @@ _PREFIX_PATTERNS = [
     r"glsa_[A-Za-z0-9]{10,}(?:_[A-Fa-f0-9]{8})?",  # Grafana service-account token (+ hex checksum)
     r"glc_eyJ[A-Za-z0-9+/]{29,}={0,3}",  # Grafana Cloud token: base64 of a JSON object, so "eyJ"
     r"pk-lf-[A-Za-z0-9\-]{8,}",         # Langfuse public key (sk-lf- already covered by sk- pattern)
+    # Browser Use, Vercel AI Gateway, Vercel access token, Daytona. The lookahead leaves snake_case names alone.
+    *(p + r"(?=[a-z_-]{0,40}[A-Z0-9])[A-Za-z0-9_-]{20,}" for p in ("bu_", "vck_", "vcp_", "dtn_")),
 ]
 
 # ENV assignment: KEY=value where KEY carries a secret-like name. Uppercase keys

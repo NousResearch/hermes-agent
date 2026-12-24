@@ -95,6 +95,7 @@ import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
 import { useComposerScreenshot } from './hooks/use-composer-screenshot'
 import { useComposerSubmit } from './hooks/use-composer-submit'
+import { useComposerSurfaceFocus } from './hooks/use-composer-surface-focus'
 import { triggerKeyUpHandler, useComposerTrigger } from './hooks/use-composer-trigger'
 import { useComposerUndo } from './hooks/use-composer-undo'
 import { useComposerUrlDialog } from './hooks/use-composer-url-dialog'
@@ -1586,6 +1587,11 @@ export const ChatBar = memo(function ChatBar({
     classic: t.composer.message,
     hermes: t.composer.messageHermes
   })
+  const surfaceFocusHandlers = useComposerSurfaceFocus({
+    dockRef: composerDockRef,
+    portal: surfaceMode.portal,
+    surfaceRef: composerSurfaceRef
+  })
   const inputWidthClass = composerInputWidthClassFor(redesigned, stacked)
   const blurCompositionHandlers = useEditorBlurComposition({
     activeQueueSessionKey,
@@ -1828,16 +1834,7 @@ export const ChatBar = memo(function ChatBar({
                   dragActive && COMPOSER_DROP_ACTIVE_CLASS
                 )}
                 data-slot="composer-surface"
-                onBlur={event => {
-                  if (!event.currentTarget.contains(event.relatedTarget)) {
-                    composerDockRef.current?.removeAttribute('data-surface-focused')
-                  }
-                }}
-                onFocus={() => {
-                  if (surfaceMode.portal) {
-                    composerDockRef.current?.setAttribute('data-surface-focused', '')
-                  }
-                }}
+                {...surfaceFocusHandlers}
                 ref={composerSurfaceRef}
               >
                 <ComposerSurfaceBacking guidedChat={guidedChat} />

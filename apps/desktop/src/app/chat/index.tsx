@@ -815,7 +815,7 @@ const ChatViewContent = memo(function ChatViewContent({
           {classicPrimary && <IntroCopy />}
           <ChatDiscovery primary={isPrimary} routedSessionId={routedSessionId} />
           {connection.blocksFullPane && routedSessionId && (
-            <ResumeExhaustedOverlay onRetryResume={onRetryResume} sessionId={routedSessionId} />
+            <ResumeExhaustedOverlay historySignIn={connection.historySignIn} onRetryResume={onRetryResume} sessionId={routedSessionId} />
           )}
           {showChatBar && <ScrollToBottomButton sessionId={activeSessionId} />}
           <ClassicComposerHeartField />

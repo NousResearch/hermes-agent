@@ -1,10 +1,12 @@
 import { registryBackendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import type { MutableRefObject } from 'react'
 import { useEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useChatConnectionStatus } from '@/app/chat/connection-status'
+import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
@@ -25,6 +27,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $clarifyRequests, clearClarifyRequest, setClarifyRequest } from '@/store/clarify'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $backgroundStatusBySession, type ComposerStatusItem } from '@/store/composer-status'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   activeGatewayConnectionId,
   requestGatewayForAgent,
@@ -55,11 +58,14 @@ import {
   $currentProvider,
   $currentReasoningEffort,
   $freshDraftKey,
+  $gatewayState,
   $messages,
   $messagingSessions,
   $newChatWorkspaceTarget,
+  $resumeExhaustedSessionId,
   $resumeFailedSessionId,
   $selectedStoredSessionId,
+  $sessionResumeRequest,
   $sessions,
   $sessionStartedAt,
   $turnStartedAt,
@@ -81,6 +87,7 @@ import {
   setCurrentProvider,
   setCurrentReasoningEffort,
   setCurrentServiceTier,
+  setGatewayState,
   setMessages,
   setMessagingSessions,
   setNewChatWorkspaceTarget,
@@ -114,16 +121,13 @@ import { deferred } from '../../../test/deferred'
 import { NEW_CHAT_ROUTE, sessionRoute } from '../../routes'
 import type { ClientSessionState } from '../../types'
 
+import { ResumeHarness, ResumeTimerHarness } from './resume-test-harness'
 import { pinnedOwnerCount, pinnedStoredSessionIdsForOwner, releaseStoredSessionPins } from './session-context-drift'
 import { applySessionInfoStatePatch, sessionInfoStatePatch } from './use-message-stream/utils'
 import { captureSteeringSession } from './use-prompt-actions/steering-session'
 import { useSessionActions } from './use-session-actions'
-import {
-  createPersistedDisplayTranscriptProvenance,
-  suppressTranscriptForView,
-  transcriptRowContentKey
-} from './use-session-actions/transcript-provenance'
-import type { TranscriptViewCutoff } from './use-session-actions/transcript-provenance'
+import { createPersistedDisplayTranscriptProvenance } from './use-session-actions/transcript-provenance'
+import { $historySignIn } from './use-session-actions/transcript-reauth'
 import { useSessionStateCache } from './use-session-state-cache'
 
 vi.mock('@/hermes', async importOriginal => ({
@@ -1674,142 +1678,6 @@ describe('createBackendSessionForSend profile routing', () => {
 // hook must (a) not throw out of the fallback (which stranded the loader), and
 // (b) arm $resumeFailedSessionId so use-route-resume can retry. A resume that
 // succeeds must NOT leave the flag armed.
-function ResumeHarness({
-  onStateUpdate,
-  onViewSync,
-  onReady,
-  getRouteToken = () => 'token',
-  requestGateway,
-  runtimeIdByStoredSessionIdRef,
-  selectedStoredSessionId = null,
-  sessionStateByRuntimeIdRef
-}: {
-  getRouteToken?: () => string
-  onStateUpdate?: (sessionId: string, state: ClientSessionState) => void
-  onViewSync?: (sessionId: string, state: ClientSessionState) => void
-  onReady: (
-    resume: (
-      storedSessionId: string,
-      replaceRoute?: boolean,
-      ownerRoute?: SessionProfileRoute,
-      options?: { authoritativeSnapshot?: boolean }
-    ) => Promise<unknown>
-  ) => void
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  runtimeIdByStoredSessionIdRef?: MutableRefObject<Map<string, string>>
-  selectedStoredSessionId?: string | null
-  sessionStateByRuntimeIdRef?: MutableRefObject<Map<string, ClientSessionState>>
-}) {
-  const ref = <T,>(value: T): MutableRefObject<T> => ({ current: value })
-  const runtimeMapRef = runtimeIdByStoredSessionIdRef ?? ref(new Map<string, string>())
-  const stateMapRef = sessionStateByRuntimeIdRef ?? ref(new Map<string, ClientSessionState>())
-  // Stand in for the real hook's gate: without it this stub would publish the
-  // unproven warm cache before REST authority lands. Kept here (not per-test)
-  // so every resume through this harness sees one shared suppression policy.
-  const heldCutoffsByRuntimeIdRef = ref(new Map<string, TranscriptViewCutoff>())
-
-  const actions = useSessionActions({
-    activeSessionId: null,
-    activeSessionIdRef: ref<string | null>(null),
-    busyRef: ref(false),
-    creatingSessionRef: ref(false),
-    ensureSessionState: () => ({}) as ClientSessionState,
-    getRouteToken,
-    getRoutedStoredSessionId: () => null,
-    navigate: vi.fn() as never,
-    requestGateway,
-    resetViewSync: vi.fn(),
-    routedSessionId: null,
-    runtimeIdByStoredSessionIdRef: runtimeMapRef,
-    selectedStoredSessionId,
-    selectedStoredSessionIdRef: ref<string | null>(selectedStoredSessionId),
-    sessionStateByRuntimeIdRef: stateMapRef,
-    holdSessionTranscriptView: runtimeId => {
-      const rows = stateMapRef.current.get(runtimeId)?.messages ?? []
-
-      const cutoff: TranscriptViewCutoff = {
-        cutoffIds: new Set(rows.map(message => message.id)),
-        cutoffKeys: new Set(rows.map(transcriptRowContentKey))
-      }
-
-      heldCutoffsByRuntimeIdRef.current.set(runtimeId, cutoff)
-
-      return () => {
-        heldCutoffsByRuntimeIdRef.current.delete(runtimeId)
-      }
-    },
-    syncSessionStateToView: (sessionId, state) => {
-      const cutoff = heldCutoffsByRuntimeIdRef.current.get(sessionId) ?? null
-
-      onViewSync?.(sessionId, suppressTranscriptForView(state, cutoff))
-    },
-    updateSessionState: (sessionId, updater, storedSessionId) => {
-      // Full default shape (not a bare {} cast) so seeded/derived fields like
-      // turnStartedAt behave as in production state updates.
-      const current = stateMapRef.current.get(sessionId) ?? createClientSessionState(storedSessionId ?? null)
-      const next = updater(current)
-
-      stateMapRef.current.set(sessionId, next)
-      onStateUpdate?.(sessionId, next)
-
-      return next
-    }
-  })
-
-  useEffect(() => {
-    onReady(actions.resumeSession)
-  }, [actions.resumeSession, onReady])
-
-  return null
-}
-
-function ResumeTimerHarness({
-  onReady,
-  requestGateway
-}: {
-  onReady: (resume: (storedSessionId: string, replaceRoute?: boolean) => Promise<unknown>) => void
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-}) {
-  const activeSessionId = useStore($activeSessionId)
-  const busyRef = useRef(false)
-
-  const cache = useSessionStateCache({
-    activeSessionId,
-    busyRef,
-    selectedStoredSessionId: null,
-    setAwaitingResponse,
-    setBusy,
-    setMessages
-  })
-
-  const actions = useSessionActions({
-    activeSessionId,
-    activeSessionIdRef: cache.activeSessionIdRef,
-    busyRef,
-    creatingSessionRef: useRef(false),
-    ensureSessionState: cache.ensureSessionState,
-    getRouteToken: () => 'timer-contract',
-    navigate: vi.fn() as never,
-    requestGateway,
-    resetViewSync: cache.resetViewSync,
-    runtimeIdByStoredSessionIdRef: cache.runtimeIdByStoredSessionIdRef,
-    selectedStoredSessionId: null,
-    selectedStoredSessionIdRef: cache.selectedStoredSessionIdRef,
-    sessionStateByRuntimeIdRef: cache.sessionStateByRuntimeIdRef,
-    holdSessionTranscriptView: cache.holdSessionTranscriptView,
-    syncSessionStateToView: cache.syncSessionStateToView,
-    getRoutedStoredSessionId: () => null,
-    routedSessionId: null,
-    updateSessionState: cache.updateSessionState
-  })
-
-  useEffect(() => {
-    onReady(actions.resumeSession)
-  }, [actions.resumeSession, onReady])
-
-  return null
-}
-
 describe('resumeSession failure recovery', () => {
   afterEach(() => {
     cleanup()
@@ -2022,6 +1890,101 @@ describe('resumeSession failure recovery', () => {
     // The window is no longer silently stranded: the failure latch is armed for
     // the stored session, which use-route-resume consumes to retry.
     expect($resumeFailedSessionId.get()).toBe('stored-1')
+    expect($historySignIn.get()).toBeNull()
+  })
+
+  it.each([false, true])('offers sign-in for the chat owner after a history 401 (RPC fails: %s)', async rpcFails => {
+    const previousGatewayState = $gatewayState.get()
+    const url = 'https://chat-owner.example'
+    const connectionId = 'chat-owner'
+    const oauthLoginConnectionConfig = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, connected: false, cancelled: true })
+      .mockResolvedValue({ ok: true, connected: true })
+    const oauthLogoutConnectionConfig = vi.fn().mockResolvedValue({ ok: true, connected: false })
+    vi.stubGlobal('hermesDesktop', { oauthLoginConnectionConfig, oauthLogoutConnectionConfig })
+    $connectionsRegistry.set({
+      primary: connectionId,
+      connections: [
+        { id: connectionId, kind: 'remote', authMode: 'oauth', label: 'Chat owner', url, tokenPreview: null, tokenSet: false }
+      ],
+      secureTokenStorage: true,
+      version: 2
+    })
+    setConnection({ mode: 'remote', authMode: 'oauth', baseUrl: url, connectionId } as never)
+    setGatewayState('open')
+    setSessions([storedSession({ connection_id: connectionId, profile: 'default', message_count: 4 })])
+    $sessionResumeRequest.set(null)
+    vi.mocked(getLatestSessionMessages).mockRejectedValue(
+      new Error(`Error invoking remote method 'hermes:api': Error: 401: {"error":"unauthenticated","reason":"no_cookie","login_url":"/login"}`)
+    )
+    vi.mocked(requestGatewayForAgent).mockImplementation(async (_connectionId, _profile, method) => {
+      if (method === 'session.resume' && rpcFails) {
+        throw new Error('request timed out: session.resume')
+      }
+
+      return {
+        session_id: 'runtime-1',
+        resumed: 'stored-1',
+        messages: [],
+        info: {},
+        message_count: 4,
+        messages_omitted: true
+      } as never
+    })
+
+    try {
+      await runResume(vi.fn())
+
+      function HistoryFailure() {
+        const status = useChatConnectionStatus({
+          connectionId,
+          hasPaintedTranscript: false,
+          isPrimary: true,
+          onRetryResume: vi.fn(),
+          ownerConnectionId: connectionId,
+          profile: 'default',
+          resumeError: undefined,
+          resumeId: 'stored-1'
+        })
+
+        return status.blocksFullPane ? (
+          <ResumeExhaustedOverlay historySignIn={status.historySignIn} onRetryResume={vi.fn()} sessionId="stored-1" />
+        ) : null
+      }
+
+      render(<HistoryFailure />)
+      const signIn = screen.getByRole('button', { name: 'Sign in again' })
+      expect($resumeFailedSessionId.get()).toBeNull()
+      expect($resumeExhaustedSessionId.get()).toBeNull()
+      expect(oauthLoginConnectionConfig).not.toHaveBeenCalled()
+
+      await act(async () => signIn.click())
+      expect($sessionResumeRequest.get()).toBeNull()
+      expect((signIn as HTMLButtonElement).disabled).toBe(false)
+
+      await act(async () => signIn.click())
+      expect(oauthLoginConnectionConfig).toHaveBeenCalledTimes(2)
+      expect(oauthLoginConnectionConfig).toHaveBeenLastCalledWith(url, {
+        connectionId,
+        kind: 'remote',
+        authMode: 'oauth'
+      })
+      await waitFor(() =>
+        expect($sessionResumeRequest.get()).toMatchObject({
+          sessionId: 'stored-1',
+          ownerRoute: { connectionId, profile: 'default' }
+        })
+      )
+    } finally {
+      cleanup()
+      vi.unstubAllGlobals()
+      $connectionsRegistry.set(null)
+      $historySignIn.set(null)
+      $sessionResumeRequest.set(null)
+      setGatewayState(previousGatewayState)
+      vi.mocked(requestGatewayForAgent).mockReset()
+    }
   })
 
   it('does NOT arm the failure latch when the resume RPC fails but the REST fallback paints history', async () => {

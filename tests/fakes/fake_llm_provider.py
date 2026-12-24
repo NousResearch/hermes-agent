@@ -409,6 +409,11 @@ def _handler_for(server: FakeLLMServer) -> type[BaseHTTPRequestHandler]:
                     self._sse(_chunk({"tool_calls": [{
                         "index": i, "function": {"arguments": tc["function"]["arguments"]},
                     }]}))
+            self.wfile.flush()
+            if record is not None:
+                # When the last visible output reached the client, for generation-vs-delivery timing;
+                # the stop chunk and [DONE] that follow carry nothing a user can see.
+                record["done_t"] = time.time()
             last = _chunk({}, finish)
             last["usage"] = usage
             self._sse(last)

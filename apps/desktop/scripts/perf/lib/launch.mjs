@@ -114,8 +114,29 @@ export async function buildProdRenderer() {
 }
 
 /** Attach to a renderer already listening on `port` (launched via perf:serve or with --remote-debugging-port). */
-export async function attach({ port = 9222, match } = {}) {
+export async function attach({ port = 9222, match, driverTimeoutMs = 180000 } = {}) {
   const cdp = await CDP.connect({ port, match })
+  // A dev renderer that just started may still be optimizing deps and reloading (over a minute on a
+  // loaded host); wait, bounded, for the driver before calling the renderer unusable.
+  const deadline = Date.now() + driverTimeoutMs
+  let page = null
+
+  while (Date.now() < deadline) {
+    page = await cdp
+      .eval('({ driver: !!(window.__PERF_DRIVE__ && window.__PERF_DRIVE__.stream), readyState: document.readyState })')
+      .catch(error => ({ driver: false, error: String(error?.message ?? error) }))
+
+    if (page.driver) {
+      break
+    }
+
+    await sleep(500)
+  }
+
+  if (!page?.driver) {
+    console.error(`perf driver not on the page after ${driverTimeoutMs} ms: ${JSON.stringify(page)}`)
+  }
+
   await requireDriver(cdp)
 
   return { cdp, teardown: () => cdp.close() }

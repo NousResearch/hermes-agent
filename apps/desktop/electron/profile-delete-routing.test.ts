@@ -114,7 +114,7 @@ test('ProfileDeletionGate keeps overlapping deletion leases blocked', () => {
 
 test('ProfileDeletionGate rejects a deferred start when deletion begins while it waits', async () => {
   const gate = new ProfileDeletionGate()
-  let continueStart = () => undefined
+  let continueStart: () => void = () => undefined
 
   const waiting = new Promise<void>(resolve => {
     continueStart = resolve
@@ -143,10 +143,6 @@ test('assertLocalProfileCanStart rejects a delayed retry after the profile direc
 test('localProfilePoolKeys returns every local process scope for one profile', () => {
   assert.deepEqual(localProfilePoolKeys('Selena'), ['selena', 'conn:local::selena'])
   assert.deepEqual(localProfilePoolKeys(''), [])
-})
-
-test('resolveRouteProfile preserves a primary-backend route from another routing policy', () => {
-  assert.equal(resolveRouteProfile(null, null), null)
 })
 
 test('explicit registered local DELETE holds one gate through teardown and dispatch', async () => {

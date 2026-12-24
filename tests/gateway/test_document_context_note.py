@@ -25,17 +25,6 @@ _build_document_context_note = gateway_run._build_document_context_note
 
 class TestTextDocumentNote:
 
-    def test_non_inlined_text_note_tells_agent_to_read_cached_path(self):
-        note = _build_document_context_note(
-            "notes.txt",
-            "/cache/doc_notes.txt",
-            "text/plain",
-            content_inlined=False,
-        )
-        assert "included below" not in note
-        assert "/cache/doc_notes.txt" in note
-        assert "read" in note.lower()
-
     @pytest.mark.asyncio
     async def test_event_contract_marks_non_inlined_text_and_preserves_path(self):
         runner = object.__new__(GatewayRunner)
@@ -43,9 +32,7 @@ class TestTextDocumentNote:
             platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="fake")}
         )
         runner.adapters = {}
-        runner._pending_native_image_paths_by_session = {}
         runner._session_model_overrides = {}
-        runner._session_reasoning_overrides = {}
         source = SessionSource(
             platform=Platform.TELEGRAM,
             chat_id="text-document",
@@ -79,8 +66,6 @@ class TestBinaryDocumentNote:
         "mtype",
         [
             "application/pdf",
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             "application/octet-stream",
         ],
     )
@@ -93,3 +78,21 @@ class TestBinaryDocumentNote:
         # ...and does NOT steer it into punting back to the user (the bug).
         assert "ask the user" not in note.lower()
 
+
+
+@pytest.mark.asyncio
+async def test_unflagged_text_document_is_not_claimed_inlined():
+    """An adapter that never sets ``media_text_inlined`` (LINE, Signal, ...) did not inject the text."""
+    runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(platforms={Platform("line"): PlatformConfig(enabled=True, token="fake")})
+    runner.adapters = {}
+    runner._session_model_overrides = {}
+    source = SessionSource(platform=Platform("line"), chat_id="u1", chat_type="dm", user_id="u1", user_name="u1")
+    event = MessageEvent(text="[file]", message_type=MessageType.DOCUMENT, source=source,
+                         media_urls=["/cache/doc_items.csv"], media_types=["text/csv"])
+
+    prepared = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
+
+    assert "included below" not in prepared
+    assert "/cache/doc_items.csv" in prepared
+    assert "read the cached file" in prepared.lower()

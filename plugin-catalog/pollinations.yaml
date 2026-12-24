@@ -1,0 +1,16 @@
+name: pollinations
+repo: https://github.com/greythx/hermes-pollinations
+sha: 0604483b3f21afa3b56fa226dfe1736005573215
+title: Pollinations
+description: "Pollinations image generation and editing for image_generate.\n\nThe picker is read live from the Pollinations catalog, so it lists whatever Pollinations publishes and follows changes without a plugin update. No key is needed for the free route, which watermarks images and throttles per IP. A Pollinations key unlocks the rest of the catalog and image editing. Paid-only models stay hidden behind a toggle that ships off. Disclosure — Sends text-to-image prompts in request URLs to Pollinations (image.pollinations.ai or gen.pollinations.ai). The classic route is anonymous, watermarked and throttled per IP; classic-only model IDs may use it even with a key. Requests with POLLINATIONS_API_KEY can spend Pollen. With Include paid models off, known paid-only models are refused on the keyed route; an explicit unlisted ID may still be billed. Edits upload prompts and reference images, including any local PNG/JPEG/GIF/WebP file you can read and images downloaded from public URLs through Hermes' URL guard. May fetch returned image URLs. Caches model lists and API limits under $HERMES_HOME/cache/ and images under $HERMES_HOME/cache/generated/images/. No telemetry, no shell, no background processes, no self-update."
+maintainer: greythx
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+version: "2.0.0"
+docs_url: https://github.com/greythx/hermes-pollinations#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -23,16 +23,12 @@
     {
       devShells.default = pkgs.mkShell {
         packages = with pkgs; [
-          (pkgs.runCommand "hermes" { } ''
-            mkdir -p $out/bin
-            install -Dm755 ${../hermes} $out/bin/hermes
-          '')
           self'.packages.sandbox
         ]
         # Wayland-only: cage and ghostty pull alsa-lib, which does not
         # evaluate on darwin.
         ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
-          # Headless Wayland compositor for E2E tests (test:e2e:visual).
+          # Headless Wayland compositor for E2E tests.
           # cage renders a single client with no window management, so
           # the Electron window opens at a fixed size without tiling.
           # libglvnd provides libEGL.so.1 that cage needs on NixOS.
@@ -62,7 +58,7 @@
           export NIX_SSL_CERT_FILE="$SSL_CERT_FILE"
 
           echo "Hermes Agent dev shell in $HERMES_PYTHON_SRC_ROOT"
-          echo "Ready. Run 'hermes' or 'sandbox hermes' to start."
+          echo "Ready. 'hermes-checkout' runs this checkout; 'hermes' stays your installed Hermes."
         '';
       };
     };

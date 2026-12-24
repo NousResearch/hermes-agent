@@ -86,7 +86,7 @@ def _profile_terminal_policy(profile_home) -> dict:
     unreadable profile."""
     if not profile_home:
         return {}
-    from tools.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
     try:
         return build_profile_terminal_scope(Path(profile_home))
     except TerminalPolicyUnavailable:
@@ -294,7 +294,7 @@ def _host_cwd_is_terminal_cwd(profile_home) -> bool:
     backend = _bound_terminal_backend(profile_home)
     if backend in {"local", "docker"}:
         return True
-    from tools.terminal_tool_config import _BUILTIN_BACKENDS
+    from terminal_backends.config import _BUILTIN_BACKENDS
     if backend in _BUILTIN_BACKENDS:
         return False
     # An unknown or unloaded plugin is treated as remote: sending it a host path is the failure this guards. The
@@ -511,14 +511,14 @@ def _register_session_cwd(session: dict | None) -> None:
         hints.rebind_working_dir(str(session.get("cwd")))
     with contextlib.suppress(Exception):
         from tools.terminal_tool import _ensure_terminal_env_bridged, register_task_env_overrides
-        from tools.terminal_tool_config import _tenv, _tenv_bool
+        from terminal_backends.config import _tenv, _tenv_bool
         cwd, cwd_source = _terminal_task_cwd_with_source(session)
         # The cwd/override record is keyed by the ROUTED home (#123989). session.create is a plain
         # @method, so bind the session's own profile home here or the record lands under the raw key
         # and the scoped turn (`profile:<p>:<key>`) misses it until the first `cd`. Callers already
         # inside the session's scope (the turn) bind nothing: the routed home is theirs already.
         import hermes_constants as hc
-        from tools.terminal_scope import TerminalPolicyUnavailable, install_and_reset_profile_terminal_scope
+        from terminal_backends.terminal_scope import TerminalPolicyUnavailable, install_and_reset_profile_terminal_scope
 
         with contextlib.ExitStack() as stack:
             profile_home = session.get("profile_home")
@@ -581,8 +581,8 @@ def _workdir_row_model_config(session: dict) -> tuple[str, dict]:
             model_config[flag] = True
     if isinstance(composer_profile := session.get("composer_override_profile"), dict):
         model_config["composer_override_profile"] = composer_profile
-    from tools.approval_yolo import with_session_yolo  # a /yolo toggled before the row existed
-    return row_model, with_session_yolo(model_config, session.get("session_key") or "")
+    from approval.yolo import with_session_yolo  # a /yolo toggled before the row existed
+    return row_model, with_session_yolo(model_config, session.get("session_key") or "") or model_config
 
 
 def _ensure_session_db_row(session: dict) -> bool:
@@ -598,22 +598,25 @@ def _ensure_session_db_row(session: dict) -> bool:
     See #98924.
     """
     if not (key := session.get("session_key")):
-        return
+        return True
     # Persist into the session's own profile db (global remote mode), not the launch profile's — otherwise the unified
     # list mis-tags the row and resume 404s ("session not found").
     profile_home = session.get("profile_home")
-    with _workdir_owner_db(session, "failed to open profile db for session row") as db:
+    from persistence.conversation.sessions import NewSession
+    from session_retention import emit_session_deleted
+    with _workdir_owner_db(session, "failed to open profile db for session row") as db, \
+            _persistence_for(db) as persistence:
         if db is _WORKDIR_DB_OPEN_FAILED:
             return False
-        if db is None:
-            # Fail loud ONLY when the store failed to open (_db_error records the SessionDB open exception); None with
+        if persistence is None:
+            # Fail loud ONLY when the store failed to open (_db_error records the store's open exception); None with
             # no recorded error means "no store in this context" -> True.
             # A None db with no recorded error means "no store in this context" (degraded harness, store
             # deliberately absent) — that keeps the pinned best-effort contract and stays True. See #98924.
             return _db_error is None
         row_model, model_config = _workdir_row_model_config(session)
         try:
-            db.create_session(
+            persistence.sessions.create(NewSession(
                 key, source=_session_source(session), model=row_model, model_config=model_config or None,
                 parent_session_id=session.get("parent_session_id") or None, cwd=_persisted_session_cwd(session),
                 # The login this session was opened under, in the same ``<provider>:<id>`` form the agent is
@@ -627,22 +630,29 @@ def _ensure_session_db_row(session: dict) -> bool:
                 # #94724 legacy-owner backfill exists to repair, and rows minted AFTER that one-shot
                 # backfill ran stayed NULL forever: profile-keyed matching then drops them from the sidebar
                 # and deep links can't resolve them (#99222).
-                profile_name=profile_name_for_home(profile_home) or _current_profile_name())
+                profile_name=profile_name_for_home(profile_home) or _current_profile_name()))
+            # The first prompt and teammate tools check persisted ownership, not the draft hint.
+            # Use the same title claim as session.title; a duplicate must not authorize this chat.
+            if session.get("pending_title") == "Bot Chat" and not session.get("parent_session_id"):
+                _title_read(session, persistence, key)  # ty: ignore[unresolved-reference]  # bound by method_ctx
             # Born hidden (session.create hidden=true, or set_hidden before the row existed): apply the deferred intent.
             if session.get("pending_hidden"):
                 try:
-                    if db.set_session_hidden(key, True):
+                    if persistence.sessions.set_hidden(key, True):
                         session.pop("pending_hidden", None)
                 except Exception:
                     logger.debug("failed to apply pending hidden flag", exc_info=True)
             # Same deferral for session.archive before the row existed (mirrors pending_hidden).
             if session.get("pending_archived"):
                 try:
-                    if db.set_session_archived(key, True):
+                    change = persistence.sessions.set_archived(key, True)
+                    emit_session_deleted(persistence.scope.profile_dir, change.archived_ids, reason="archive",
+                                         primary=key)
+                    if change.changed:
                         session.pop("pending_archived", None)
                 except Exception:
                     logger.debug("failed to apply pending archived flag", exc_info=True)
-            _schedule_row_git_meta(session, key, db)
+            _schedule_row_git_meta(session, key, db, persistence)
         except Exception as exc:
             # Disk-full is not a soft failure: swallowed here, prompt.submit returns {"status":"streaming"} and the
             # message vanishes silently.
@@ -650,7 +660,7 @@ def _ensure_session_db_row(session: dict) -> bool:
     return True
 
 
-def _schedule_row_git_meta(session: dict, key: str, db) -> None:
+def _schedule_row_git_meta(session: dict, key: str, db, persistence) -> None:
     """Git-enrich a lazily created row once per live session. The row lands here with its cwd on the first submit, so
     ``_hydrate_session_cwd`` (which ran when no row existed) never claimed a probe, and a desktop row kept NULL
     git_branch/git_repo_root for life: its lane fell back to a fake ``main`` label (#108784). Probes the row's own
@@ -658,18 +668,24 @@ def _schedule_row_git_meta(session: dict, key: str, db) -> None:
     if session.get("row_git_meta_checked"):
         return
     session["row_git_meta_checked"] = True
-    row = (db.get_session(key) if hasattr(db, "get_session") else None) or {}
-    cwd = str(row.get("cwd") or "").strip()
-    if cwd and not (row.get("git_branch") and row.get("git_repo_root")):
+    row = persistence.sessions.get(key)
+    cwd = str((row.cwd if row is not None else None) or "").strip()
+    if cwd and not (row.git_branch and row.git_repo_root):
         _persist_session_cwd_and_schedule_git_meta(session, cwd, db=db)
+
+
+def _store_error_text(exc: BaseException) -> str:
+    """The text a user sees for a failed store call: the store's own message an interface error carries."""
+    from persistence.core.errors import PersistenceError
+    return str(exc.__cause__ if isinstance(exc, PersistenceError) and exc.__cause__ is not None else exc)
 
 
 def _workdir_reraise_disk_full(exc: BaseException, log_msg: str) -> None:
     """Re-raise a disk-full write error (the caller must surface it); debug-log the rest."""
-    from hermes_state_errors import is_disk_full_error
+    from storage_errors import is_disk_full_error
     if is_disk_full_error(exc):
         raise exc
-    logger.debug(log_msg, exc_info=True)
+    logger.debug(log_msg, exc_info=exc)
 
 
 # Seed row fields copied from the parent transcript. display_kind/metadata: timeline markers ride as role=user;
@@ -677,6 +693,27 @@ def _workdir_reraise_disk_full(exc: BaseException, log_msg: str) -> None:
 _WORKDIR_SEED_FIELDS = (
     "content", "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
     "codex_message_items", "display_kind", "display_metadata", "timestamp")
+
+
+# Message-dict keys a transcript write reads under the record field of the same name.
+_WORKDIR_MESSAGE_FIELDS = (
+    "content", "timestamp", "tool_name", "tool_call_id", "display_kind", "api_content", "effect_disposition",
+    "finish_reason", "reasoning", "reasoning_content", "reasoning_details", "codex_reasoning_items",
+    "codex_message_items", "token_count", "message_uid", "display_metadata")
+
+
+def _new_message(msg: dict):
+    """The transcript row a write takes for one live message dict: every key the store reads off the dict."""
+    from persistence.conversation.messages import NewMessage
+    copied: dict[str, Any] = {field: msg.get(field) for field in _WORKDIR_MESSAGE_FIELDS}
+    return NewMessage(
+        role=msg.get("role", "unknown"), **copied,
+        tool_calls=tuple(msg.get("tool_calls") or ()),
+        platform_message_id=msg.get("platform_message_id") or msg.get("message_id"),
+        compressed_summary=bool(msg.get("_compressed_summary")), observed=bool(msg.get("observed")),
+        absorbed_message_uids=tuple(msg.get("_absorbed_message_uids") or ()),
+        tool_call_uids=msg.get("_tool_call_uids"), tool_call_uid=msg.get("_tool_call_uid"),
+        data_use=tuple(msg.get("data_use") or ()))
 
 
 def _persist_branch_seed(session: dict) -> None:
@@ -690,21 +727,26 @@ def _persist_branch_seed(session: dict) -> None:
         return
     from agent.message_metadata import message_identity
     from agent.transcript_repair import sync_flushed_message_markers
+    from session_rules.recovery import without_projected_orphans
     with session["history_lock"]:  # message_identity stamps the live dicts
-        live = list(session.get("history") or [])
+        live = without_projected_orphans(list(session.get("history") or []))
         seed = [{"role": msg.get("role", "user"), **{f: msg.get(f) for f in _WORKDIR_SEED_FIELDS},
                  **message_identity(msg)} for msg in live]
     if not seed:
         return
-    with _session_db(session) as db:
-        if db is None:
+    with _session_db(session) as db, _persistence_for(db) as persistence:
+        if persistence is None:
             return
         try:
             # Chunked so each BEGIN IMMEDIATE stays short (a seed can be hundreds of rows); a mid-copy failure leaves a
             # partial seed with _branch_seed_persisted unset.
             # Bounded-chunk transactions (see #23254): a branch seed can be hundreds of rows; chunking keeps
             # each BEGIN IMMEDIATE short so concurrent writers aren't starved.
-            db.append_messages_batch(key, seed, chunk_rows=500)
+            batch = persistence.messages.append_batch(key, [_new_message(row) for row in seed], chunk_rows=500)
+            if session.get("parent_session_id") and (patch_cfg := getattr(persistence.sessions, "patch_model_config", None)):
+                patch_cfg(key, {"_fork_after_row_id": max((int(o.id) for o in batch.outcomes if o.id is not None), default=0)})
+            for row, outcome in zip(seed, batch.outcomes):  # the row state the write gave each seed row
+                row.update({k: v for k, v in outcome.as_row_annotation().items() if v is not None})
             with session["history_lock"]:
                 sync_flushed_message_markers(live, seed)
             session["_branch_seed_persisted"] = True
@@ -751,35 +793,40 @@ def _submit_row_owner_key(staged: dict, session: dict) -> str:
 
 
 def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
-                           accept_metadata: dict | None = None) -> dict | None:
+                           accept_metadata: dict | None = None,
+                           display_metadata: dict | None = None) -> dict | None:
     """Write the submitted user turn to the transcript and RETURN the durable dict (stamped
     ``_DB_PERSISTED_MARKER``/``_row_id``) WITHOUT slotting it on the session. The write half of
     :func:`_persist_submit_user_row`, shared by the busy-queue accept (which attaches the dict to
     the queue envelope, never the shared session slot a possibly-still-staged in-flight turn owns).
     ``accept_metadata`` merges into ``display_metadata`` (the busy-queue accept's never-drained
-    marker, retired by ``reopen_session`` — #125577).
-    Returns None when nothing was written (no key / non-text / store unavailable / failed write)."""
+    marker, retired by ``reopen_session`` — #125577); ``display_metadata`` is the turn's committed
+    presentation (title preview, ``reply_to``). Returns None when nothing was written (no key /
+    non-text / store unavailable / failed write)."""
     # ``session_key`` is only an "is this a real session" probe — the row is written to ``target`` below,
     # which a rotation can already have moved off ``session_key`` (#123545). One guard, one value: the
     # writer must not read a different key than the one it checks.
     if not session.get("session_key") or not isinstance(text, str) or not text.strip():
         return None
     from agent.context_compressor import _DB_PERSISTED_MARKER
-    from agent.message_metadata import stamp_message_timestamp, stamp_message_uid
+    from agent.message_metadata import stamp_message_timestamp
+    from session_rules.turns import stamp_message_uid
+    from persistence.conversation.messages import NewMessage
     staged = stamp_message_timestamp({"role": "user", "content": text})
     if display_kind:
         staged["display_kind"] = display_kind
-    if accept_metadata:
-        staged["display_metadata"] = {**accept_metadata}
-    with _session_db(session) as db:
-        if db is None:
+    from session_rules.display_kinds import declare_user_presentation
+    if metadata := declare_user_presentation(display_kind, {**(accept_metadata or {}), **(display_metadata or {})}):
+        staged["display_metadata"] = metadata
+    with _session_db(session) as db, _persistence_for(db) as persistence:
+        if persistence is None:
             return None
         target = _submit_row_target_key(session)
         try:
-            staged["_row_id"] = db.append_message(
-                target, "user", content=text, display_kind=display_kind, timestamp=staged["timestamp"],
+            staged["_row_id"] = persistence.messages.append(target, NewMessage(
+                role="user", content=text, display_kind=display_kind, timestamp=staged["timestamp"],
                 message_uid=stamp_message_uid(staged),  # the live dict the turn adopts carries the row's uid
-                display_metadata=staged.get("display_metadata"))
+                display_metadata=staged.get("display_metadata")))
         except Exception as exc:
             _workdir_reraise_disk_full(exc, "submit-time user row persist failed")
             return None
@@ -791,7 +838,8 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
 
 
 def _persist_submit_user_row(session: dict, text: Any, display_kind: str | None,
-                             accept_metadata: dict | None = None) -> None:
+                             accept_metadata: dict | None = None,
+                             display_metadata: dict | None = None) -> None:
     """Write the submitted user turn at send time, before the agent build and turn: the agent's own
     crash persist only runs once the build finished, so quitting a frozen app during a slow first build
     left a session row with no message (#111868). The dict is staged on the session already stamped
@@ -800,30 +848,33 @@ def _persist_submit_user_row(session: dict, text: Any, display_kind: str | None,
     the turn's crash persist then writes the row as before. ``accept_metadata`` marks a row that
     belongs to a still-QUEUED envelope (#125577); a dispatching turn's row is never marked."""
     session.pop("_submit_user_row", None)  # a failed/unsupported write must not acknowledge an older send
-    if (staged := _write_submit_user_row(session, text, display_kind, accept_metadata)) is not None:
+    if (staged := _write_submit_user_row(session, text, display_kind, accept_metadata, display_metadata)) is not None:
         session["_submit_user_row"] = staged
 
 
-def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text: Any) -> None:
+def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text: Any) -> dict | None:
     """Hand the row written at submit to the turn as its user dict (``agent._pending_cli_user_message``,
     adopted by ``_stage_turn_user_message`` when the content matches). A prompt the prologue rewrote
     (@-expansion, image parts) first updates that row so the durable transcript replays what the model
     was sent and the ``api_content`` sidecar can address it; ``_row_id`` rides along for that stamp.
     ``text`` is THIS turn's raw submit: a staged row from an earlier send (its turn ended before the agent
-    ran) is discarded untouched, so the DB row stays the user's message and never a synthesized turn's text."""
+    ran) is discarded untouched, so the DB row stays the user's message and never a synthesized turn's text.
+
+    Returns the dict it adopted, so the turn end can address the row this turn OWNS by id instead of
+    matching its text in the store (a queued prompt may carry the same text); None when it adopted nothing."""
     staged = session.pop("_submit_user_row", None)
     if not isinstance(staged, dict) or agent is None or staged.get("content") != text:
-        return
+        return None
     if staged["content"] != persist_user_message:
-        from agent.session_persistence import _durable_content
-        with _session_db(session) as db:
-            if db is None:
+        from session_rules.turns import _durable_content
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
                 return
             try:
                 # Address the row where it was actually WRITTEN (``_write_submit_user_row`` recorded it);
                 # a rotated-away ``session_key`` would miss that row's session_id and silently skip the
                 # rewrite, leaving the transcript replaying the raw keystrokes.
-                db.set_user_message_content(
+                persistence.messages.set_user_message_content(
                     _submit_row_owner_key(staged, session), staged["_row_id"],
                     _durable_content(persist_user_message))
             except Exception:
@@ -833,6 +884,7 @@ def _adopt_submit_user_row(session: dict, agent, persist_user_message: Any, text
     from agent.session_persistence import _persist_lock
     with _persist_lock(agent):
         agent._pending_cli_user_message = staged
+    return staged
 
 
 # Yielded by _workdir_owner_db when the profile db failed to OPEN (vs "no store in this context"); row creation fails loud.
@@ -845,8 +897,8 @@ def _workdir_owner_db(session: dict, fail_log: str):
     db, close_db = None, False
     if profile_home := session.get("profile_home"):
         try:
-            from hermes_state_registry import acquire
-            db, close_db = acquire(Path(profile_home) / "state.db"), True
+            from persistence_assembly import open_persistence, profile_scope
+            db, close_db = open_persistence(profile_scope(home=Path(profile_home)), eager=True), True
         except Exception:
             logger.debug(fail_log, exc_info=True)
             db = _WORKDIR_DB_OPEN_FAILED
@@ -857,13 +909,12 @@ def _workdir_owner_db(session: dict, fail_log: str):
     finally:
         if close_db and db is not None:
             with contextlib.suppress(Exception):
-                from hermes_state_registry import release_or_close
-                release_or_close(db)
+                db.close()
 
 
 @contextlib.contextmanager
 def _session_db(session: dict):
-    """Yield the SessionDB that owns this session's row (profile-aware): a remote/profile session persists into its own
+    """Yield the store that owns this session's row (profile-aware): a remote/profile session persists into its own
     profile's ``state.db`` (fresh handle, closed on exit); else the shared ``_get_db()`` handle (left open). None if unavailable."""
     with _workdir_owner_db(session, "failed to open profile db for session") as db:
         yield None if db is _WORKDIR_DB_OPEN_FAILED else db
@@ -872,22 +923,30 @@ def _session_db(session: dict):
 def _rewind_active_session_history(
     session: dict, user_ordinal: int, *, require_retryable: bool = False) -> tuple[list[dict], dict, int]:
     """Rewind one canonical user turn while retaining carrier scaffolding. Caller holds ``history_lock``. Persistent
-    sessions go through ``SessionDB.rewind_user_turn`` (the durable transcript is the authority; memory is installed
+    sessions go through the store's ``rewind_user_turn`` (the durable transcript is the authority; memory is installed
     only after the commit); a session without a key rewinds the warm history alone."""
-    from agent.context_compressor import history_before_user_originated_turn, retryable_user_text, user_originated_turn_view
+    from session_rules.turns import (
+        history_before_user_originated_turn, retryable_user_text, user_originated_turn_view,
+    )
 
+    _require_transcript_owner(session)  # another surface may own the chat now: its transcript is not ours to cut
     history = _history_without_ephemeral_scaffolding(session.get("history", []))
     user_indices = [i for i, m in enumerate(history) if user_originated_turn_view(m) is not None]
     if user_ordinal < 0 or user_ordinal >= len(user_indices):
         raise ValueError("target user message is no longer in session history")
     session_key = str(session.get("session_key") or "").strip()
     if session_key:
-        with _session_db(session) as db:
-            if db is None:
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
                 raise RuntimeError("session database is unavailable")
-            outcome = db.rewind_user_turn(
-                session_key, user_ordinal, warm_history=history, require_retryable=require_retryable,
-                adopt_row_ids=True)
+            from persistence.core.errors import PersistenceError
+            try:
+                outcome = persistence.messages.rewind_user_turn(
+                    session_key, user_ordinal, warm_history=history, require_retryable=require_retryable,
+                    adopt_row_ids=True)
+            except PersistenceError as exc:
+                exc.args = (_store_error_text(exc),)  # the undo/retry reply shows the store's refusal text
+                raise
         installed, live_view, rewound_count = outcome.prefix, outcome.live_view, outcome.rewound_count
     else:
         target_index = user_indices[user_ordinal]
@@ -911,7 +970,7 @@ def _rewind_active_session_history(
 
 def _history_without_ephemeral_scaffolding(history: list[dict]) -> list[dict]:
     """Return the durable transcript shape without transient recovery rows."""
-    from agent.session_persistence import _is_ephemeral_scaffolding
+    from session_rules.turns import _is_ephemeral_scaffolding
     return [message.copy() for message in history if not _is_ephemeral_scaffolding(message)]
 
 
@@ -935,9 +994,9 @@ def _persist_session_git_meta(session: dict, cwd: str, generation: int) -> None:
             branch, root = git_probe.branch(cwd), git_probe.common_repo_root(cwd)
             if not (branch or root):
                 return
-            with _session_db(db_session) as db:
-                if db is not None:
-                    db.publish_session_git_metadata(session_key, cwd, generation, branch, root)
+            with _session_db(db_session) as db, _persistence_for(db) as persistence:
+                if persistence is not None:
+                    persistence.sessions.publish_git_metadata(session_key, cwd, generation, branch, root)
         except Exception:
             logger.debug("failed to persist session git metadata", exc_info=True)
 
@@ -947,10 +1006,11 @@ def _persist_session_git_meta(session: dict, cwd: str, generation: int) -> None:
 def _persist_session_cwd_and_schedule_git_meta(session: dict, cwd: str, *, db=None) -> int | None:
     """Claim a DB-backed probe generation, then start Git enrichment."""
     try:
-        with (contextlib.nullcontext(db) if db is not None else _session_db(session)) as owner_db:
-            if owner_db is None:
+        owner = contextlib.nullcontext(db) if db is not None else _session_db(session)
+        with owner as owner_db, _persistence_for(owner_db) as persistence:
+            if persistence is None:
                 return None
-            generation = owner_db.update_session_cwd(session.get("session_key", ""), cwd)
+            generation = persistence.sessions.update_cwd(session.get("session_key", ""), cwd)
     except Exception:
         logger.debug("failed to persist session cwd", exc_info=True)
         return None
@@ -971,7 +1031,7 @@ def _set_session_cwd(session: dict, cwd: str) -> str:
     # The synchronous DB write claims ordering authority; git probes may publish only for that exact generation.
     _persist_session_cwd_and_schedule_git_meta(session, resolved)
     with contextlib.suppress(Exception):
-        from tools.terminal_tool_lifecycle import cleanup_vm
+        from terminal_backends.lifecycle import cleanup_vm
         cleanup_vm(session["session_key"])
     return resolved
 

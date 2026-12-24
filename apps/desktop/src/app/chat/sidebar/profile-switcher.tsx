@@ -39,10 +39,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
+import { ErrorIcon } from '@/components/ui/error-state'
 import { edgeMask, scrollEdges } from '@/components/ui/fade-scroll'
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
 import { ProfileGlyph } from '@/components/ui/profile-glyph'
 import { Tip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { $pluginRecords } from '@/contrib/plugins-store'
 import type { DesktopRegistryConnection } from '@/global'
 import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useResizeObserver } from '@/hooks/use-resize-observer'
@@ -51,6 +53,7 @@ import { sortConnectionsForDisplay } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { hostHas } from '@/lib/host-capabilities'
 import { Loader2 } from '@/lib/icons'
+import { agentDisplayName, connectionMachineName, qualifiedAgentLabel } from '@/lib/machine-label'
 import { PROFILE_SWATCHES, profileColorSoft, resolveProfileColor } from '@/lib/profile-color'
 import { profileShortLabel } from '@/lib/profile-short-label'
 import {
@@ -61,6 +64,7 @@ import {
 } from '@/lib/reorder'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
+import { clearProfileBackend } from '@/sdk/profile-backend'
 import {
   $activeConnectionId,
   $connectionsRegistry,
@@ -68,6 +72,7 @@ import {
   selectConnection
 } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import { useMachineRowFactsOf } from '@/store/machine-status'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -94,6 +99,7 @@ import {
   refreshProfileRemoteOverrides
 } from '@/store/profile-remote-override'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
+import { $profileSwitchFailure, $profileSwitchPending } from '@/store/profile-switch-state'
 import type { ProfileInfo } from '@/types/hermes'
 
 import { CreateProfileDialog } from '../../profiles/create-profile-dialog'
@@ -104,7 +110,14 @@ import { sessionDotClassName } from '../session-status-dot'
 
 import { ConnectionGlyph } from './connection-glyph'
 import { FleetGatewayMenuGroup } from './fleet-gateway-menu-group'
-import { buildRestGroups, countRestAgents, type FleetAgent, type FleetGroup, fleetRouteKey } from './fleet-rail'
+import {
+  buildRestGroups,
+  countRestAgents,
+  type FleetAgent,
+  fleetAgentLabel,
+  type FleetGroup,
+  fleetRouteKey
+} from './fleet-rail'
 import { useLocalDeviceSwitch } from './local-device-switch'
 import { ProfileLaunchContextMenu, ProfileLaunchMenuSection } from './profile-launch-menu'
 import { ProfileRemoteOverrideDialog } from './profile-remote-override-dialog'
@@ -129,6 +142,15 @@ const ALWAYS_CONDENSED = !hostHas('profileRailSquares')
 // pill is then the plain all toggle, as on a gateway without a default.
 function servedHomeProfile(defaultProfile: ProfileInfo | undefined, unserved: ReadonlySet<string>) {
   return defaultProfile && !unserved.has(normalizeProfileKey(defaultProfile.name)) ? defaultProfile : undefined
+}
+
+// The active gateway's label, or null before the registry lists it: naming an untitled default
+// agent after the machine without adding a branch per call site in the rail.
+function connectionLabelOf(connection: DesktopRegistryConnection | null): null | string {
+  return connection
+    ? (connectionMachineName({ connectionId: connection.id, connections: [connection], isActiveConnection: true }) ??
+        null)
+    : null
 }
 
 // The threshold counts the whole fleet: fourteen squares are fourteen squares
@@ -221,6 +243,8 @@ export function ProfileRail() {
   const order = useStore($profileOrder)
   const colors = useStore($profileColors)
   const remoteOverrides = useStore($profileRemoteOverrides)
+  // A desktop plugin runs this profile's backend in a sandbox on this computer.
+  const isSandboxed = (name: string) => Boolean(remoteOverrides[normalizeProfileKey(name)]?.launcher)
   const multipleConnections = useStore($hasMultipleConnections)
   const registry = useStore($connectionsRegistry)
   const activeConnectionId = useStore($activeConnectionId)
@@ -238,21 +262,28 @@ export function ProfileRail() {
   // Route key of the at-rest square whose switch is dialing (spinner on that
   // square, not in the statusbar — the previous source stays painted).
   const [pendingRoute, setPendingRoute] = useState<null | string>(null)
+  // A local named pick (selectProfile) rides the shared multiplexer, so its
+  // pending/failed state lives with the action, not in this component.
+  const switchPending = useStore($profileSwitchPending)
+  const switchFailure = useStore($profileSwitchFailure)
   const scrollRef = useRef<HTMLDivElement>(null)
   const scrollContentRef = useRef<HTMLDivElement>(null)
   const [scrollMask, setScrollMask] = useState<string | undefined>()
   const [dragging, setDragging] = useState(false)
-  const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   useFleetRoster(multipleConnections)
   const unserved = useUnservedProfiles(profiles)
 
   const connections = registry?.connections
+  const rowFacts = useMachineRowFactsOf()
 
   const restGroups = useMemo(
     () =>
-      multipleConnections ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster }) : [],
-    [activeConnectionId, connections, multipleConnections, order, roster]
+      multipleConnections
+        ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster, rowFacts })
+        : [],
+    [activeConnectionId, connections, multipleConnections, order, roster, rowFacts]
   )
 
   // Fleet mode needs something to show beside the active gateway. Two
@@ -260,9 +291,9 @@ export function ProfileRail() {
   // keeps the rail on its single-gateway path.
   const fleet = restGroups.length > 0
 
-  // Registry order for the whole strip, active group included — the active
-  // gateway keeps its slot instead of jumping to the front on a switch.
+  // Registry order for the whole strip: the active gateway keeps its slot on a switch.
   const activeConnection = connections?.find(connection => connection.id === activeConnectionId) ?? null
+  const activeConnectionLabel = connectionLabelOf(activeConnection)
   // Named picks on This device retain the legacy profile door, which resolves
   // per-profile remote overrides. At-rest fleet actions keep their exact source.
   const namedProfileConnectionId = activeConnectionId === LOCAL_CONNECTION_ID ? null : activeConnectionId
@@ -463,7 +494,12 @@ export function ProfileRail() {
   const profileNamesKey = profileNames.join('\u0000')
 
   useEffect(() => {
-    void refreshProfileRemoteOverrides(profileNamesKey ? profileNamesKey.split('\u0000') : [])
+    const names = profileNamesKey ? profileNamesKey.split('\u0000') : []
+
+    void refreshProfileRemoteOverrides(names)
+
+    // A plugin (or Settings) can move a profile's backend without changing the list.
+    return window.hermesDesktop?.onConnectionApplied?.(() => void refreshProfileRemoteOverrides(names))
   }, [profileNamesKey])
 
   // Open the create dialog when the `profile.create` hotkey fires (the dialog
@@ -471,7 +507,7 @@ export function ProfileRail() {
   const createRequest = useStore($profileCreateRequest)
   const lastCreateRef = useRef(createRequest)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (createRequest === lastCreateRef.current) {
       return
@@ -504,20 +540,18 @@ export function ProfileRail() {
                   active={!isAll && normalizeProfileKey(profile.name) === activeKey}
                   color={resolveProfileColor(profile.name, colors)}
                   connectionId={namedProfileConnectionId}
+                  failed={switchFailure?.profile === normalizeProfileKey(profile.name)}
                   key={profile.name}
                   label={profileLabel(profile)}
                   name={profile.name}
-                  // The legacy per-profile remote override predates the
-                  // gateway registry; once the rail shows machines directly
-                  // it only confuses, so it is offered on single-gateway
-                  // setups only.
-                  onConnectRemote={multipleConnections ? undefined : () => openRemoteOverrideDialog(profile.name)}
                   onDelete={() => setPendingDelete(profile)}
                   onEditSoul={() => setPendingSoul(profile.name)}
                   onRecolor={color => setProfileColor(profile.name, color)}
                   onRename={() => setPendingRename(profile)}
                   onSelect={() => selectProfile(profile.name)}
+                  pending={switchPending === normalizeProfileKey(profile.name)}
                   remoteHost={remoteOverrides[normalizeProfileKey(profile.name)]?.host ?? null}
+                  sandboxed={isSandboxed(profile.name)}
                 />
               ))}
             </div>
@@ -563,8 +597,9 @@ export function ProfileRail() {
             active={isAll || onDefault}
             connectionId={activeConnectionId ?? undefined}
             glyph={isAll ? 'layers' : 'home'}
-            label={onDefault ? p.showAllProfiles : p.switchToProfile(profileLabel(homeProfile))}
+            label={onDefault ? p.showAllProfiles : p.switchToProfile(profileLabel(homeProfile, activeConnectionLabel))}
             onSelect={() => (onDefault ? setShowAllProfiles(true) : selectProfile(homeProfile.name))}
+            pending={switchPending === normalizeProfileKey(homeProfile.name)}
             profile={homeProfile.name}
           />
         ) : (
@@ -577,7 +612,7 @@ export function ProfileRail() {
           active
           connectionId={activeConnectionId ?? undefined}
           glyph="home"
-          label={profileLabel(defaultProfile)}
+          label={profileLabel(defaultProfile, activeConnectionLabel)}
           onSelect={() => selectProfile(defaultProfile.name)}
           profile={defaultProfile.name}
         />
@@ -592,6 +627,7 @@ export function ProfileRail() {
             activeKey={isAll ? null : activeKey}
             colors={colors}
             connectionId={namedProfileConnectionId}
+            gatewayLabel={activeConnectionLabel}
             homeConnectionId={activeConnectionId}
             onCreate={() => setCreateOpen(true)}
             onImport={() => void runImportProfileFlow()}
@@ -639,7 +675,7 @@ export function ProfileRail() {
                               active={onDefault}
                               connectionId={activeConnectionId ?? undefined}
                               glyph="home"
-                              label={profileLabel(defaultProfile)}
+                              label={profileLabel(defaultProfile, activeConnectionLabel)}
                               onSelect={() => selectProfile(defaultProfile.name)}
                               profile={defaultProfile.name}
                             />
@@ -675,8 +711,6 @@ export function ProfileRail() {
           single-profile user must be able to edit the default's persona
           without first creating a throwaway second profile. */}
       <ProfilePill active={false} glyph="ellipsis" label={p.manageProfiles} onSelect={() => navigate(PROFILES_ROUTE)} />
-
-      {localDeviceDialog}
 
       {/* Multi-gateway discoverability: before a second source exists, a plug
           pinned beside Manage deep-links to the unified Gateways page. Once
@@ -817,7 +851,10 @@ function EditSoulDialog({
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle>
-            {gatewayLabel && profileName ? p.fleet.onGateway(profileName, gatewayLabel) : profileName} · SOUL.md
+            {gatewayLabel && profileName
+              ? qualifiedAgentLabel(agentDisplayName(profileName, gatewayLabel), gatewayLabel)
+              : profileName}{' '}
+            · SOUL.md
           </DialogTitle>
         </DialogHeader>
         {missing && <p className="text-xs text-muted-foreground">{p.soulMissing}</p>}
@@ -889,6 +926,7 @@ function ProfileDropdown({
   activeKey,
   colors,
   connectionId,
+  gatewayLabel,
   homeConnectionId,
   onCreate,
   onImport,
@@ -901,6 +939,8 @@ function ProfileDropdown({
   activeKey: null | string
   colors: Record<string, string>
   connectionId: null | string
+  /** The active gateway's label, naming an untitled default agent after the machine. */
+  gatewayLabel: null | string
   /** The default row's route, like the home pill's: the active connection. */
   homeConnectionId: null | string
   onCreate: () => void
@@ -939,7 +979,7 @@ function ProfileDropdown({
                   isDefault={activeProfile.is_default}
                   name={activeProfile.name}
                 />
-                <span className="truncate">{profileLabel(activeProfile)}</span>
+                <span className="truncate">{profileLabel(activeProfile, gatewayLabel)}</span>
               </>
             ) : (
               <span className="truncate">{p.title}</span>
@@ -966,7 +1006,7 @@ function ProfileDropdown({
               hideStatus={profile.name === value}
               isDefault={profile.is_default}
               key={profile.name}
-              label={profileLabel(profile)}
+              label={profileLabel(profile, profile.is_default ? gatewayLabel : null)}
               name={profile.name}
               unserved={unserved.has(normalizeProfileKey(profile.name))}
             />
@@ -1040,47 +1080,6 @@ function ProfileDropdownItem({
         {statusText && <span className="sr-only">{`, ${statusText}`}</span>}
         {unserved && <UnservedProfileNote />}
       </DropdownMenuRadioItem>
-    </ProfileLaunchContextMenu>
-  )
-}
-
-// One at-rest gateway's profile row in the condensed dropdown — the dropdown
-// twin of RestSquare, carrying the same rollup (#91710).
-function RestDropdownItem({
-  agent,
-  colors,
-  gatewayLabel,
-  onSelect
-}: {
-  agent: FleetAgent
-  colors: Record<string, string>
-  gatewayLabel: string
-  onSelect: (agent: FleetAgent) => void
-}) {
-  const { t } = useI18n()
-  const p = t.profiles
-  const label = p.fleet.onGateway(agent.profile, gatewayLabel)
-  const summary = useProfileStatus(agent.profile, agent.connectionId)
-  const statusText = summary ? profileStatusLabel(p, summary) : null
-
-  return (
-    <ProfileLaunchContextMenu connectionId={agent.connectionId} label={label} profile={agent.profile}>
-      <DropdownMenuItem
-        aria-label={statusText ? `${label}, ${statusText}` : label}
-        className="min-w-0"
-        onSelect={() => onSelect(agent)}
-      >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <ProfileGlyph
-            aria-hidden="true"
-            color={resolveProfileColor(agent.profile, colors)}
-            isDefault={agent.isDefault}
-            name={agent.profile}
-          />
-          <span className="truncate">{agent.profile}</span>
-          {summary && <ProfileStatusDot summary={summary} />}
-        </span>
-      </DropdownMenuItem>
     </ProfileLaunchContextMenu>
   )
 }
@@ -1188,7 +1187,7 @@ function FleetDivider({
     >
       {!first && <span className="h-3 w-px bg-(--ui-stroke-tertiary)" />}
       <ConnectionGlyph connection={connection} />
-      {!reachable && <span className="size-1.5 rounded-full bg-amber-500" data-slot="profile-rail-unreachable" />}
+      {!reachable && <span className="size-1.5 rounded-full bg-ds-warning" data-slot="profile-rail-unreachable" />}
     </span>
   )
 
@@ -1248,7 +1247,7 @@ function FleetRestGroup({
           active={false}
           connectionId={group.connectionId}
           glyph={localDefault ? 'device-desktop' : 'home'}
-          label={localDefault ? p.fleet.localDevice : p.fleet.onGateway(group.defaultAgent.profile, group.label)}
+          label={localDefault ? p.fleet.localDevice : fleetAgentLabel(group.defaultAgent)}
           muted
           onSelect={() => onSelect(group.defaultAgent)}
           pending={pendingRoute === defaultKey}
@@ -1301,7 +1300,7 @@ function RestSquare({
   const p = t.profiles
   const hue = color ?? 'var(--ui-text-quaternary)'
   const [pickerOpen, setPickerOpen] = useState(false)
-  const label = p.fleet.onGateway(agent.profile, agent.connectionLabel)
+  const label = fleetAgentLabel(agent)
 
   // An at-rest gateway's square always carries its profiles' rollup — it is
   // never the active square, and its sessions are not on screen anywhere
@@ -1409,19 +1408,116 @@ interface ProfileSquareProps {
   active: boolean
   color: null | string
   connectionId: null | string
+  // The last rail pick of this profile was rejected (#81094): marked until the
+  // next switch or a dismiss, mirroring the chat's failure strip.
+  failed: boolean
   label: string
   name: string
   onSelect: () => void
   onRecolor: (color: null | string) => void
   onRename: () => void
   onEditSoul: () => void
-  // Absent on multi-gateway setups: the legacy per-profile remote override
-  // is superseded by the fleet rail there.
-  onConnectRemote?: () => void
   onDelete: () => void
+  // A rail pick of this profile is activating — same spinner as a rest square.
+  pending: boolean
   // hostname[:port] of this profile's remote override, or null when the
   // profile runs locally. Drives the "remote" badge on the square.
   remoteHost: null | string
+  // A desktop plugin runs this profile in a sandbox on this computer: badged
+  // as sandboxed, not as a remote host.
+  sandboxed?: boolean
+}
+
+// The menu entry that changes where a profile runs. A profile a plugin runs
+// has none while that plugin is loaded: the plugin's own page is the way to
+// switch. While the plugin is not loaded (removed, switched off, failed to
+// load) the entry gives the profile back to this computer; the main process
+// asks before it does. Any other profile gets the remote-host dialog.
+function useProfileRouteEntry(
+  p: Translations['profiles'],
+  profile: string
+): undefined | { label: string; run: () => void } {
+  const override = useStore($profileRemoteOverrides)[normalizeProfileKey(profile)]
+  const plugins = useStore($pluginRecords)
+  const multipleConnections = useStore($hasMultipleConnections)
+  const plugin = override?.launcher?.plugin
+  const label = p.remoteOverride.runHere
+
+  if (plugin) {
+    const run = () => void clearProfileBackend({ plugin, profile }).catch((error: unknown) => notifyError(error, label))
+
+    return plugins[plugin]?.status === 'loaded' ? undefined : { label, run }
+  }
+
+  // The legacy per-profile remote override predates the gateway registry:
+  // it is offered on single-gateway setups only.
+  if (multipleConnections) {
+    return undefined
+  }
+
+  return {
+    label: override?.host ? p.remoteOverride.badge(override.host) : p.remoteOverride.menuItem,
+    run: () => openRemoteOverrideDialog(profile)
+  }
+}
+
+// Where a profile runs when not on this computer's own backend, or null.
+function profileRunsWhere(p: Translations['profiles'], remoteHost: null | string, sandboxed: boolean): null | string {
+  if (sandboxed) {
+    return p.remoteOverride.sandboxed
+  }
+
+  return remoteHost ? p.remoteOverride.badge(remoteHost) : null
+}
+
+// The corner badge of a profile that does not run on this computer's own
+// backend, so which profiles run elsewhere is visible at a glance (#91349).
+function RunsElsewhereBadge({ sandboxed }: { sandboxed: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="absolute -right-0.5 -top-0.5 grid size-2 place-items-center rounded-full bg-(--ui-panel-background)"
+      data-slot={sandboxed ? 'profile-sandboxed-badge' : 'profile-remote-badge'}
+    >
+      <Codicon name={sandboxed ? 'shield' : 'globe'} size="0.5rem" />
+    </span>
+  )
+}
+
+interface ProfileSquareContentProps extends Pick<ProfileSquareProps, 'active' | 'failed' | 'label' | 'pending'> {
+  // The profile runs on a remote host or in a plugin's sandbox.
+  runsElsewhere: boolean
+  sandboxed: boolean
+  summary: ProfileDotSummary | null
+}
+
+function ProfileSquareContent({
+  active,
+  failed,
+  label,
+  pending,
+  runsElsewhere,
+  sandboxed,
+  summary
+}: ProfileSquareContentProps) {
+  return (
+    <>
+      {pending ? <Loader2 aria-hidden="true" className="size-3 animate-spin" /> : profileShortLabel(label)}
+      {/* The globe or shield stays at the top, separate from switch/session status. */}
+      {runsElsewhere && <RunsElsewhereBadge sandboxed={sandboxed} />}
+      {/* Failed picks take precedence over the inactive profile's session rollup. */}
+      {failed && (
+        <span aria-hidden="true" className="absolute -bottom-0.5 -right-0.5 grid place-items-center">
+          <ErrorIcon size="0.5rem" />
+        </span>
+      )}
+      {!failed && !active && summary && (
+        <span className="absolute -bottom-0.5 -right-0.5">
+          <ProfileStatusDot summary={summary} />
+        </span>
+      )}
+    </>
+  )
 }
 
 // Hold this long without moving (a drag would have started first) to open the
@@ -1439,18 +1535,22 @@ function ProfileSquare({
   active,
   color,
   connectionId,
+  failed,
   label,
   name,
-  onConnectRemote,
   onDelete,
   onEditSoul,
   onRecolor,
   onRename,
   onSelect,
-  remoteHost
+  pending,
+  remoteHost,
+  sandboxed = false
 }: ProfileSquareProps) {
   const { t } = useI18n()
   const p = t.profiles
+  const runsWhere = profileRunsWhere(p, remoteHost, sandboxed)
+  const routeEntry = useProfileRouteEntry(p, name)
   const hue = color ?? 'var(--ui-text-quaternary)'
   const [pickerOpen, setPickerOpen] = useState(false)
   const pressTimer = useRef<null | number>(null)
@@ -1464,6 +1564,7 @@ function ProfileSquare({
   // profile's own row dots (#91710).
   const summary = useProfileStatus(name, connectionId)
   const statusText = !active && summary ? profileStatusLabel(p, summary) : null
+  const failedText = failed ? t.composer.switchProfileFailed(label) : null
 
   const { attributes, isDragging, listeners, setNodeRef, transform, transition } = useSortable({
     id: name,
@@ -1505,11 +1606,13 @@ function ProfileSquare({
               <ContextMenuTrigger asChild>
                 <TooltipTrigger asChild>
                   <button
+                    aria-busy={pending || undefined}
                     className={cn(
-                      'relative grid size-5 shrink-0 cursor-grab touch-none select-none place-items-center rounded-[3px] text-[0.5625rem] font-semibold uppercase leading-none transition-opacity hover:opacity-100',
+                      'relative grid size-5 shrink-0 cursor-grab touch-none select-none place-items-center rounded-[3px] text-[0.5625rem] font-semibold uppercase leading-none transition-opacity hover:opacity-100 aria-busy:opacity-100',
                       active ? 'opacity-100' : 'opacity-55',
                       isDragging && 'z-10 cursor-grabbing opacity-100'
                     )}
+                    data-switch-failed={failed ? '' : undefined}
                     ref={setNodeRef}
                     style={{
                       backgroundColor: profileColorSoft(hue, active ? 30 : 22),
@@ -1524,7 +1627,7 @@ function ProfileSquare({
                     {...attributes}
                     {...listeners}
                     aria-label={
-                      [remoteHost ? `${label} — ${p.remoteOverride.badge(remoteHost)}` : label, statusText]
+                      [runsWhere ? `${label} — ${runsWhere}` : label, statusText, failedText]
                         .filter(Boolean)
                         .join(', ') || label
                     }
@@ -1565,32 +1668,21 @@ function ProfileSquare({
                     onPointerMove={notePointerMove}
                     onPointerUp={clearPress}
                   >
-                    {profileShortLabel(label)}
-                    {/* The "remote" badge: a tiny globe pinned to the corner of an
-                        overridden profile's square, so which profiles leave this
-                        machine is visible at a glance (#91349). */}
-                    {remoteHost && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute -right-0.5 -top-0.5 grid size-2 place-items-center rounded-full bg-(--ui-panel-background)"
-                        data-slot="profile-remote-badge"
-                      >
-                        <Codicon name="globe" size="0.5rem" />
-                      </span>
-                    )}
-                    {/* The profile's session rollup (#91710): bottom-right so it
-                        never fights the remote globe. */}
-                    {!active && summary && (
-                      <span className="absolute -bottom-0.5 -right-0.5">
-                        <ProfileStatusDot summary={summary} />
-                      </span>
-                    )}
+                    <ProfileSquareContent
+                      active={active}
+                      failed={failed}
+                      label={label}
+                      pending={pending}
+                      runsElsewhere={Boolean(runsWhere)}
+                      sandboxed={sandboxed}
+                      summary={summary}
+                    />
                   </button>
                 </TooltipTrigger>
               </ContextMenuTrigger>
             </PopoverAnchor>
             <TooltipContent>
-              {[remoteHost ? `${label} · ${p.remoteOverride.badge(remoteHost)}` : label, statusText]
+              {[runsWhere ? `${label} · ${runsWhere}` : label, statusText, failedText]
                 .filter(Boolean)
                 .join(' · ')}
             </TooltipContent>
@@ -1621,14 +1713,14 @@ function ProfileSquare({
             <Codicon name="edit" size="0.875rem" />
             <span>{p.editSoul}</span>
           </ContextMenuItem>
-          <ContextMenuItem onSelect={() => void runExportProfileFlow(name)}>
+          <ContextMenuItem onSelect={() => void runExportProfileFlow(name, { connectionId })}>
             <Codicon name="package" size="0.875rem" />
             <span>{p.exportMenu}</span>
           </ContextMenuItem>
-          {onConnectRemote && (
-            <ContextMenuItem onSelect={onConnectRemote}>
+          {routeEntry && (
+            <ContextMenuItem onSelect={routeEntry.run}>
               <Codicon name="globe" size="0.875rem" />
-              <span>{remoteHost ? p.remoteOverride.badge(remoteHost) : p.remoteOverride.menuItem}</span>
+              <span>{routeEntry.label}</span>
             </ContextMenuItem>
           )}
           <ContextMenuItem

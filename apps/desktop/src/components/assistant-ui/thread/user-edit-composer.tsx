@@ -15,6 +15,7 @@ import {
   useState
 } from 'react'
 
+import { isEmptySlashArgumentStage, slashMenuFinished } from '@/app/chat/composer/composer-utils'
 import { ComposerDirectiveActions } from '@/app/chat/composer/directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from '@/app/chat/composer/drop-affordance'
 import {
@@ -67,10 +68,10 @@ import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-te
 import {
   StickyHumanMessageContainer,
   StopGlyph,
-  USER_ACTION_ICON_BUTTON_CLASS,
-  USER_ACTION_ICON_SIZE,
-  USER_BUBBLE_BASE_CLASS
+  USER_BUBBLE_BASE_CLASS,
+  userBubbleDragClass
 } from '@/components/assistant-ui/thread/user-message'
+import { USER_ACTION_ICON_BUTTON_CLASS, USER_ACTION_ICON_SIZE } from '@/components/assistant-ui/thread/user-reply-header'
 import { Codicon } from '@/components/ui/codicon'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -88,6 +89,7 @@ import { ambientRequestFor } from '@/store/session-gone-latch'
 import { isSessionRemote, requestForOwnedSession } from '@/store/session-states'
 import { useForcedTextDirection } from '@/store/text-direction'
 import { notifyThreadEditClose } from '@/store/thread-scroll'
+import { isSecondaryWindow } from '@/store/windows'
 
 interface UserEditComposerProps {
   cwd: string | null
@@ -226,7 +228,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     [aui, rememberInitialDraft]
   )
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     draftRef.current = draft
 
@@ -253,8 +255,9 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   }, [focusEditor, focusRequestId])
 
   useEffect(() => {
-    const offFocus = onComposerFocusRequest(({ target }) => {
-      if (target === 'edit') {
+    const offFocus = onComposerFocusRequest(detail => {
+      if (detail.target === 'edit') {
+        detail.claimed = true
         setFocusRequestId(id => id + 1)
       }
     })
@@ -316,7 +319,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     const before = textBeforeCaret(editor)
     const typed = detectTrigger(before ?? composerPlainText(editor))
     // A `/` source with no adapter offers no menu (the onboarding chat before its setup ends).
-    const detected = typed?.kind === '/' && !slash.adapter ? null : typed
+    const detected = typed?.kind === '/' && (!slash.adapter || slashMenuFinished(typed.query)) ? null : typed
 
     if (detected) {
       const rect = editor.getBoundingClientRect()
@@ -883,7 +886,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
           onDrop={handleDrop}
           ref={rootRef}
         >
-          {trigger && (
+          {trigger && !isEmptySlashArgumentStage(trigger, triggerItems.length > 0) && (
             <ComposerTriggerPopover
               activeIndex={triggerActive}
               items={triggerItems}
@@ -897,6 +900,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
           <div
             className={cn(
               USER_BUBBLE_BASE_CLASS,
+              userBubbleDragClass(isSecondaryWindow()),
               'ui-prompt-input__container relative border-(--ui-stroke-secondary) data-[expanded=true]:min-h-20',
               COMPOSER_DROP_FADE_CLASS,
               dragActive && COMPOSER_DROP_ACTIVE_CLASS

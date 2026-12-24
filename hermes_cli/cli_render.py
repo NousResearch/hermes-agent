@@ -33,7 +33,7 @@ def _cli():
 _REASONING_TAGS = THINK_TAG_NAMES
 
 
-_TOOL_CALL_TAGS = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls")
+_TOOL_CALL_TAGS = ("tool_call", "tool_calls", "tool_result", "function_call", "function_calls", "toolcall")
 
 
 def _strip_reasoning_tags(text: str) -> str:
@@ -142,12 +142,14 @@ def _query_osc11_background() -> str | None:
     Fenced with a DA1 sentinel (``ESC[c``): terminals answer in order and virtually all
     answer DA1, so its reply proves our OSC 11 was processed — otherwise a late reply
     leaks into prompt_toolkit's stdin as typed text. Skipped over SSH (round-trip too
-    slow; a late BEL reads as Ctrl+G). A 50 ms drain after TCSAFLUSH catches stragglers.
+    slow; a late BEL reads as Ctrl+G). A 50 ms drain before the restore catches stragglers, a race
+    observed on VPS and container terminals under load (#40250).
 
-    After the main read + TCSAFLUSH, a short drain window (50 ms) catches late-arriving bytes that slipped
-    past the flush — a race observed on VPS and container terminals under load (#40250).
+    Never flushes the tty (``TCSAFLUSH``): what the user typed since launch is in the same queue, so
+    everything read here goes to ``end_probe``, and only the terminal's replies are dropped later.
     """
     from cli import _DA1_REPLY_RE
+    from hermes_cli.cli_typeahead import end_probe
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return None
     if any(os.environ.get(v) for v in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
@@ -160,9 +162,10 @@ def _query_osc11_background() -> str | None:
         old = termios.tcgetattr(fd)
     except Exception:
         return None
+    buf = b""
     try:
         try:
-            tty.setcbreak(fd)
+            tty.setcbreak(fd, termios.TCSANOW)
         except Exception:
             return None
         try:
@@ -173,7 +176,6 @@ def _query_osc11_background() -> str | None:
             return None
         # Read until the DA1 fence closes; the 1s deadline only covers terminals ignoring DA1.
         deadline = time.monotonic() + 1.0
-        buf = b""
         while time.monotonic() < deadline:
             r, _, _ = select.select([fd], [], [], deadline - time.monotonic())
             if not r:
@@ -199,17 +201,17 @@ def _query_osc11_background() -> str | None:
         r, g, b = norm(m.group(1)), norm(m.group(2)), norm(m.group(3))
         return f"#{r:02X}{g:02X}{b:02X}"
     finally:
-        # TCSAFLUSH discards unread input, scrubbing a partial reply before prompt_toolkit reads it.
-        with suppress(Exception):
-            termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+        # Still in cbreak: in line mode a reply without a newline is invisible to select().
         try:
             drain_deadline = time.monotonic() + 0.05
-            while time.monotonic() < drain_deadline:
-                r, _, _ = select.select([fd], [], [], drain_deadline - time.monotonic())
-                if not r or not os.read(fd, 64):
+            while (left := drain_deadline - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+                if not (chunk := os.read(fd, 64)):
                     break
+                buf += chunk
         except Exception:
             pass
+        finally:  # also on Ctrl-C in the drain, or the shell is left without echo and line editing
+            end_probe(fd, old, buf)
 
 
 def _heal_cooked_mode_drift(fd: int) -> bool:
@@ -972,20 +974,78 @@ def _panel_box_width(title: str, content_lines: list[str], min_width: int = 46, 
     return inner + 2  # leading/trailing space inside the borders
 
 
-def _wrap_panel_text(text: str, width: int, subsequent_indent: str = "", *, keep_ws: bool = False) -> list[str]:
-    """Wrap panel text; ``keep_ws`` preserves whitespace (command/detail previews). Each source
-    line wraps on its own: a newline inside a row would break the panel's right border."""
-    kw = dict(replace_whitespace=False, drop_whitespace=False) if keep_ws else dict(break_long_words=False, break_on_hyphens=False)
-    wrapped = [row for part in (text.expandtabs(4).splitlines() if keep_ws else [text])
-               for row in (textwrap.wrap(part, width=max(8, width), subsequent_indent=subsequent_indent, **kw) or [""])]
-    return wrapped or [""]
+def _cells(text: str) -> int:
+    """Terminal cells ``text`` takes: a CJK or emoji character is two, a combining mark none."""
+    from prompt_toolkit.utils import get_cwidth
+    return get_cwidth(text)
+
+
+def _clip_cells(text: str, limit: int) -> str:
+    """``text`` cut to ``limit`` terminal cells, ending in ``…`` when cut."""
+    if _cells(text) <= limit:
+        return text
+    out, used = [], 0
+    for ch in text:
+        used += _cells(ch)
+        if used > max(0, limit - 1):
+            break
+        out.append(ch)
+    return "".join(out) + "…"
+
+
+def _wrap_cells(part: str, width: int, indent: str, keep_ws: bool) -> list[str]:
+    """Greedy wrap by terminal cells, for text holding wide characters: CJK text has no spaces to
+    break at, so a word wider than the row is split wherever the row ends, never between a base
+    character and the combining marks after it. One pass that reads each character's width once,
+    so a long prompt wraps in linear time."""
+    indent_cells = _cells(indent)
+    rows, row, used = [], "", 0
+    for token in re.findall(r"\s+|\S+", part):
+        sizes = [_cells(ch) for ch in token]
+        if used + sum(sizes) > width and row.strip():
+            rows.append(row if keep_ws else row.rstrip())
+            if not keep_ws:
+                kept = token.lstrip()
+                token, sizes = kept, sizes[len(sizes) - len(kept):]
+            row, used = indent, indent_cells
+        for ch, size in zip(token, sizes):
+            if size and row and used + size > width:
+                rows.append(row)
+                row, used = indent, indent_cells
+            row += ch
+            used += size
+    return [*rows, row] if row.strip() or not rows else rows
+
+
+def _wrap_panel_text(text: str, width: int, subsequent_indent: str = "", *, keep_ws: bool = False,
+                     break_long_words: bool = False) -> list[str]:
+    """Wrap panel text to ``width`` terminal cells; ``keep_ws`` preserves whitespace (command/detail
+    previews). Each source line wraps on its own: a newline inside a row would break the panel's
+    right border. ``break_long_words`` hard-splits a word wider than the row (a URL or hash), for
+    panels that never clip their rows."""
+    width = max(8, width)
+    kw = (dict(replace_whitespace=False, drop_whitespace=False) if keep_ws
+          else dict(break_long_words=break_long_words, break_on_hyphens=False))
+    rows = []
+    for part in (text.expandtabs(4).splitlines() if keep_ws else [text]):
+        # Wide characters, wide spaces (U+3000) included, take the cell path. Other whitespace never
+        # does: get_cwidth counts \n and \t as 0, which would send plain ASCII there and keep a raw
+        # newline inside the row.
+        if any(_cells(ch) > 1 if ch.isspace() else _cells(ch) != 1 for ch in part):
+            if not keep_ws:
+                part = " ".join(part.split())  # textwrap's whitespace collapse
+            rows.extend(_wrap_cells(part, width, subsequent_indent, keep_ws) or [""])
+        else:
+            rows.extend(textwrap.wrap(part, width=width, subsequent_indent=subsequent_indent, **kw) or [""])
+    return rows or [""]
 
 
 _wrap_panel_text_keep_ws = functools.partial(_wrap_panel_text, keep_ws=True)
 
 
 def _append_panel_line(lines, border_style: str, content_style: str, text: str, box_width: int) -> None:
-    lines.extend(((border_style, "│ "), (content_style, text.ljust(max(0, box_width - 2))), (border_style, " │\n")))
+    pad = " " * max(0, box_width - 2 - _cells(text))  # by cells: a CJK row would push the border out
+    lines.extend(((border_style, "│ "), (content_style, text + pad), (border_style, " │\n")))
 
 
 def _append_blank_panel_line(lines, border_style: str, box_width: int) -> None:

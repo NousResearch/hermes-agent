@@ -11,29 +11,31 @@ from pathlib import Path
 KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
 
 
-def construct_inputs(authority, policy, chat_id):
-    """Owner side, per turn (off the owner loop: config reads)."""
+def construct_inputs(authority, policy, chat_id, source=None):
+    """Owner side, per turn (off the owner loop: config reads). *source* is the session's own, so
+    ``channel_overrides`` come from the profile serving it, as for the in-process turn."""
     from gateway.session_authorities import owner_scope
     with owner_scope(authority):
         return {'fallback_model': _fallback_chain(authority, policy),
-                'ephemeral_system_prompt': _ephemeral_prompt(authority, policy, chat_id),
+                'ephemeral_system_prompt': _ephemeral_prompt(authority, policy, chat_id, source),
                 'prefill_messages': session_prefill(authority, policy, chat_id)}
 
 
 def _fallback_chain(authority, policy):
     """The chain ``_build_fresh_agent`` gives an in-process turn. Ordinary sessions keep the
     profile refresh semantics (re-read per turn, last-known-good per home); a config-only session
-    takes its frozen explicit snapshot (never the profile); safe mode carries none."""
+    takes its frozen explicit snapshot (never the profile); a following session takes the turn's one
+    profile read, whose ``providers`` its entries name; safe mode carries none."""
     if policy.safe_mode:
         return None
-    if policy.ignore_user_config:
+    if policy.ignore_user_config or policy.followed_sections:
         from hermes_cli.fallback_config import get_fallback_chain
         return get_fallback_chain(policy.config(authority)) or None
     refresh = getattr(authority.runner, '_refresh_fallback_model', None)
     return refresh() if refresh is not None else None
 
 
-def _ephemeral_prompt(authority, policy, chat_id):
+def _ephemeral_prompt(authority, policy, chat_id, source=None):
     """``TurnRunner``'s combined ephemeral prompt for a LOCAL turn (no platform context block):
     the gateway prompt (``agent.system_prompt`` / ``display.personality`` / channel override) plus
     the frozen ``-s`` skills blocks. API-time only, never part of the persisted system prefix.
@@ -43,7 +45,7 @@ def _ephemeral_prompt(authority, policy, chat_id):
     if not policy.ignore_user_config and resolve is not None:
         from gateway.config import Platform
         with policy.client_env_scope():
-            configured = resolve(Platform.LOCAL, chat_id or '')
+            configured = resolve(Platform.LOCAL, chat_id or '', source=source)
     return '\n\n'.join(p for p in (configured, policy.skills_prompt) if p) or None
 
 
@@ -83,6 +85,10 @@ class _PrefillPublication:
     def read(self):
         """This attempt's snapshot, read by its commit before the transaction (off the owner loop)."""
         self.box = (_read_prefill(self.authority, self.policy),)
+
+    def hold(self):
+        """Hold this attempt's snapshot before its write, unless the session already has one."""
+        _held_prefill(self.authority).setdefault(self.session_id, self.box)
 
     def publish(self):
         _held_prefill(self.authority)[self.session_id] = self.box

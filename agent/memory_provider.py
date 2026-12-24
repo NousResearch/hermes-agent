@@ -7,23 +7,16 @@ prefetch / sync_turn per turn -> tool dispatch -> shutdown, plus optional ``on_*
 
 from __future__ import annotations
 
-import contextvars
 import logging
 import re
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Protocol
+
+from hermes_scope import carry as ctx_bound
 
 logger = logging.getLogger(__name__)
-
-
-def ctx_bound(fn: Callable[..., Any]) -> Callable[..., Any]:
-    """Bind ``fn`` to the CALLER's contextvars for another thread/executor. Profile isolation
-    is a ContextVar-scoped HERMES_HOME override plus the per-turn secret scope; a worker started
-    with an empty context silently lands on the default profile (or fails closed on secrets)."""
-    ctx = contextvars.copy_context()
-    return lambda *args, **kwargs: ctx.run(fn, *args, **kwargs)
 
 
 def spawn_context_thread(target: Callable[..., Any], *, name: str, daemon: bool = True,
@@ -81,6 +74,60 @@ def is_trivial_prompt(text: Optional[str]) -> bool:
     return bool(TRIVIAL_PROMPT_RE.match(stripped))
 
 
+@dataclass(frozen=True, slots=True)
+class MemoryMessage:
+    """One user or assistant message from the session."""
+
+    role: str
+    text: str
+
+
+class MemoryStore(Protocol):
+    """Read-only history of the session a memory provider is bound to."""
+
+    def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
+        """Read recent user and assistant text from the current session, oldest first."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class SessionMemory:
+    """The owner supplies a reader, not a database handle or a path."""
+
+    read: Callable[[int], tuple[tuple[str, str], ...] | None]
+
+    def recent(self, limit: int = 20) -> tuple[MemoryMessage, ...]:
+        return tuple(MemoryMessage(role, text) for role, text in (self.read(limit) or ()))
+
+
+class CommittedScopeVersions:
+    """Scopes with committed memory changes a consolidating provider has not examined yet.
+
+    ``note(target, metadata["scope_version"])`` from ``on_memory_write``; repeated notes for a
+    scope keep one pending version. Before a review take ``pending()``, and after it succeeds
+    pass that snapshot to ``mark_examined``: a scope that received a newer version meanwhile
+    stays pending for the next review.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._latest: dict[str, str] = {}
+
+    def note(self, scope: str, version: str) -> None:
+        with self._lock:
+            self._latest[scope] = version
+
+    def pending(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._latest)
+
+    def mark_examined(self, examined: dict[str, str]) -> None:
+        with self._lock:
+            for scope, version in examined.items():
+                if self._latest.get(scope) == version:
+                    del self._latest[scope]
+
+
 class MemoryProvider(ABC):
     """Abstract base class for memory providers.
 
@@ -125,7 +172,23 @@ class MemoryProvider(ABC):
         ``~/.hermes``) and ``platform``; may include ``agent_context`` ("primary" |
         "subagent" | "cron" | "flush" — skip writes for non-primary contexts),
         ``agent_identity``, ``agent_workspace``, ``parent_session_id``, ``user_id``, ``user_id_alt``.
+        Agent builds also pass ``resumed`` (bool: an earlier turn of this session id ran) and
+        ``message_count`` (int: messages already stored for it, which on TUI/Desktop can include the
+        prompt being submitted). A new session id (subagent, cron run, fresh chat) or no session
+        store gives ``False`` and a count of 0 or 1; a ``/branch`` child seeded with copied history
+        reports the copy. Read both with ``kwargs.get``: older Hermes omits them. A mid-process
+        ``/resume`` rebinds through :meth:`on_session_switch` instead. kwargs may also include
+        ``notice_callback`` — call it once with an ``AgentNotice`` (``agent.credits_tracker.AgentNotice``)
+        when the provider pauses or degrades for the session (out of credits, rejected credential).
+        Every ``AIAgent`` build passes it (a direct ``MemoryManager.initialize_all()`` call may not —
+        read with ``kwargs.get`` and guard for ``None``); it resolves against the active driver's notice
+        sink per call. Emissions are not buffered: a notice fired while no sink is attached is dropped,
+        so on gateway surfaces (the sink is wired per turn, after the build) an emit during
+        ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
+
+    def bind_store(self, store: MemoryStore) -> None:
+        """Receive the session reader before initialization. It follows session changes and expires at shutdown."""
 
     def unavailable_reason(self) -> str:
         """User-facing hint for the "provider unavailable" warning (``initialize()`` never runs then)."""
@@ -171,8 +234,16 @@ class MemoryProvider(ABC):
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
         """Per-turn tick. kwargs may include remaining_tokens, model, platform, tool_count, author_id, author_name,
-        author_is_bot. The author trio names who wrote THIS turn (None, None, False without one): a shared session
-        carries several participants, so a provider keying durable state on identity must read it per turn."""
+        author_is_bot, previous_message. ``model`` is the turn's primary model id at turn start ("" when unset; a
+        preset name under mixture-of-agents). The author trio names who wrote THIS turn (None, None, False without
+        one): a shared session carries several participants, so a provider keying durable state on identity must read
+        it per turn. ``previous_message`` is the secret-scrubbed text of the person's last message before this turn
+        ("" on a first turn or an image-only one), from the transcript Hermes holds, so a resumed process can redo
+        what a live one queued at the end of that turn. Context Hermes appended to an image turn (recalled memory,
+        plugin and gateway notes) is not part of it. Best-effort: known runtime user-role rows and /steer messages
+        are skipped, but a notice a gateway replays after a restart (cron delivery, process heartbeat, watch-disabled
+        notice) can come through, and so can the notes on an image turn an older Hermes stored or that repair or
+        compaction later merged with another turn."""
 
     def identity_signature(self) -> dict[str, Any]:
         """Identity-mapping values that must bust a cached gateway agent when they change (writer identity, alias
@@ -215,7 +286,9 @@ class MemoryProvider(ABC):
         For replace/remove, ``metadata["previous_content"]`` is the full entry selected
         under the native-store lock. A memory-tool patch arrives as a replace whose
         ``content`` is the whole entry after the edit. Notifications follow a successful complete write
-        or batch; each batch operation sees the preceding operation's result. Older
+        or batch; each batch operation sees the preceding operation's result. An add of an entry
+        already present is not sent, and ``metadata["scope_version"]`` is the target's committed
+        content version after the write (see ``CommittedScopeVersions``). Older
         callers may omit this field: ``old_text`` alone is not authoritative identity.
         """
 

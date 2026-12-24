@@ -1,0 +1,18 @@
+name: pinnfeed
+title: PinnFeed
+repo: https://github.com/pinnfeed/pinnfeed-mcp
+sha: 215e0105c8739d199289dbdee2574db4870500c9
+subdir: hermes-plugin
+description: "Pinnacle prematch and live odds through PinnFeed's hosted MCP server: decimal and American prices, no-vig fair price and probability, margin and max stake per outcome, the biggest price drops in the last 1-60 minutes and closing odds per event, with a skill that reads the plan, finds the event id, then fetches prices. Read-only. Requires PINNFEED_API_KEY; without it Hermes does not start the server and the plugin adds no tools. Disclosure — connects to PinnFeed's hosted MCP server at `pinnfeed.io` and sends it the tool names and arguments the agent picks (sport, team or league text, event ids, market, minutes), authenticated with `PINNFEED_API_KEY` and labelled with `User-Agent: pinnfeed-hermes-plugin/1.0.0`. Each call counts as one request against the key's plan."
+maintainer: pinnfeed
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/pinnfeed/pinnfeed-mcp/blob/215e0105c8739d199289dbdee2574db4870500c9/hermes-plugin/README.md
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [PINNFEED_API_KEY]

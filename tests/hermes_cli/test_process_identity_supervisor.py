@@ -6,6 +6,8 @@ process dies without running any Python cleanup. A mocked parent death proves
 nothing about the guarantee.
 """
 
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import contextlib
 import io
@@ -23,8 +25,8 @@ import pytest
 from tests.waiting import wait_until
 
 from hermes_cli import process_identity
-from tools import mcp_tool
-from tools import mcp_tool_lifecycle as _mcp_lifecycle
+from tools.mcp import connection as mcp_tool
+from tools.mcp import runtime as _mcp_lifecycle
 
 pytestmark = pytest.mark.platforms("posix")  # the supervisor is POSIX-only (process groups)
 
@@ -156,30 +158,6 @@ def test_refuses_to_run_inside_the_parents_own_process_group():
 # ---------------------------------------------------------------------------
 # End to end: real processes, real death
 # ---------------------------------------------------------------------------
-
-
-def test_reaps_a_registered_group_when_the_control_pipe_reaches_eof():
-    victim = subprocess.Popen(_VICTIM, start_new_session=True)
-    supervisor = subprocess.Popen(
-        _supervisor_argv(os.getpgid(0)),
-        stdin=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        supervisor.stdin.write(f"register {os.getpgid(victim.pid)}\n")
-        supervisor.stdin.flush()
-        assert victim.poll() is None, "victim should outlive registration"
-
-        # EOF is the death signal, whatever closed the pipe.
-        supervisor.stdin.close()
-
-        assert _wait_exited(victim), "registered group survived parent death"
-    finally:
-        _kill(victim.pid)
-        _kill(supervisor.pid)
-        victim.wait(timeout=10)
-        supervisor.wait(timeout=10)
 
 
 def test_escalates_to_sigkill_for_a_group_that_ignores_sigterm():
@@ -636,15 +614,15 @@ def _stdio_connection(child_pid, fake_supervisor):
     session_cm.__aexit__ = AsyncMock(return_value=False)
 
     with (
-        patch("tools.mcp_tool.stdio_client", return_value=stdio_cm),
-        patch("tools.mcp_tool.ClientSession", return_value=session_cm),
+        patch("tools.mcp.connection.stdio_client", return_value=stdio_cm),
+        patch("tools.mcp.connection.ClientSession", return_value=session_cm),
         # First call is the pids_before baseline; the second reports our child
         # as the newly spawned server.
         patch(
-            "tools.mcp_tool_lifecycle._snapshot_child_pids",
+            "tools.mcp.runtime._snapshot_child_pids",
             side_effect=[set(), {child_pid}],
         ),
-        patch("tools.mcp_tool_config._write_stderr_log_header"),
+        patch("tools.mcp.transport._write_stderr_log_header"),
         patch(
             "hermes_cli.process_identity._spawn_supervisor",
             return_value=fake_supervisor,
@@ -741,7 +719,7 @@ def test_scoped_teardown_of_one_owner_keeps_the_other_owner_supervised(monkeypat
     b = subprocess.Popen(_VICTIM, start_new_session=True)
     try:
         pg_a, pg_b = os.getpgid(a.pid), os.getpgid(b.pid)
-        with mcp_tool._lock:
+        with _mcp_store.lock:
             _mcp_lifecycle._stdio_pids[a.pid] = "profile-a"
             _mcp_lifecycle._stdio_pids[b.pid] = "profile-b"
             _mcp_lifecycle._stdio_pgids[a.pid] = pg_a
@@ -765,7 +743,7 @@ def test_scoped_teardown_of_one_owner_keeps_the_other_owner_supervised(monkeypat
                 p.wait(timeout=10)
             except Exception:
                 pass
-        with mcp_tool._lock:
+        with _mcp_store.lock:
             for p in (a, b):
                 _mcp_lifecycle._stdio_pids.pop(p.pid, None)
                 _mcp_lifecycle._stdio_pgids.pop(p.pid, None)

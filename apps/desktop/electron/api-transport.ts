@@ -878,6 +878,8 @@ function wireJsonHttpResponse(
   }
 ): void {
   const chunks: Buffer[] = []
+  // Capture before 'end': Node detaches res.socket back to the keep-alive agent pool on completion.
+  const responseSocket = res.socket
   res.on('error', fail)
   res.on('data', chunk => chunks.push(chunk))
   res.on('end', () => {
@@ -885,26 +887,30 @@ function wireJsonHttpResponse(
     const raw = isNotModified ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)
     const decodeAsync = !isNotModified && shouldDecodeAsync(raw, res.headers['content-encoding'])
 
-    queueOrderedResponse(cache, url, res.socket, decodeAsync, finish => {
+    queueOrderedResponse(cache, url, responseSocket, decodeAsync, finish => {
+      const complete = (run: () => JsonCacheValue): void => {
+        try {
+          settle(run())
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)))
+        } finally {
+          finish()
+        }
+      }
+
       if (isNotModified) {
         const cached = resolveNotModified(conditional, url, headerValue(res.headers, 'etag'), cache)
 
         if (cached.status === 'hit') {
-          try {
-            settle(cached.value)
-          } finally {
-            finish()
-          }
+          complete(() => cached.value)
 
           return
         }
 
         if (cached.status === 'conflict') {
-          try {
-            fail(new ConditionalCacheConflictError(url))
-          } finally {
-            finish()
-          }
+          complete(() => {
+            throw new ConditionalCacheConflictError(url)
+          })
 
           return
         }
@@ -914,42 +920,21 @@ function wireJsonHttpResponse(
         const isError = (res.statusCode || 500) >= 400
 
         void decodeResponseBodyAsync(raw, res.headers['content-encoding']).then(
-          decoded => {
-            try {
-              settle(parseDecodedJsonResponseBody(res, decoded, url, conditional, cache))
-            } catch (error) {
-              fail(error instanceof Error ? error : new Error(String(error)))
-            } finally {
-              finish()
-            }
-          },
-          error => {
-            try {
+          decoded => complete(() => parseDecodedJsonResponseBody(res, decoded, url, conditional, cache)),
+          error =>
+            complete(() => {
               if (!isError) {
-                fail(error instanceof Error ? error : new Error(String(error)))
-
-                return
+                throw error
               }
 
-              settle(parseDecodedJsonResponseBody(res, raw, url, conditional, cache))
-            } catch (statusError) {
-              fail(statusError instanceof Error ? statusError : new Error(String(statusError)))
-            } finally {
-              finish()
-            }
-          }
+              return parseDecodedJsonResponseBody(res, raw, url, conditional, cache)
+            })
         )
 
         return
       }
 
-      try {
-        settle(parseJsonResponseBody(res, raw, url, conditional, cache))
-      } catch (error) {
-        fail(error instanceof Error ? error : new Error(String(error)))
-      } finally {
-        finish()
-      }
+      complete(() => parseJsonResponseBody(res, raw, url, conditional, cache))
     })
   })
 }

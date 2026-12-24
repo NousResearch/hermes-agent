@@ -942,4 +942,66 @@ describe('ConditionalJsonCache and conditional headers', () => {
       gunzipSpy.mockRestore()
     }
   })
+
+  it('captures res.socket before end so keep-alive responses that detach res.socket on end stay FIFO', async () => {
+    const { EventEmitter } = await import('node:events')
+    const cache = new ConditionalJsonCache()
+    const bigBlob = Array.from({ length: 16_000 }, (_, i) => ((i * 2654435761) >>> 0).toString(36)).join('')
+    const bigCompressed = zlib.gzipSync(Buffer.from(JSON.stringify({ bigBlob })))
+    expect(bigCompressed.length).toBeGreaterThanOrEqual(32 * 1024)
+    const smallBody = Buffer.from(JSON.stringify({ ok: true }))
+    const sharedSocket = {} as http.IncomingMessage['socket']
+
+    const realGunzip = zlib.gunzip.bind(zlib)
+    let releaseGunzip!: () => void
+    const gunzipGate = new Promise<void>(resolve => {
+      releaseGunzip = resolve
+    })
+    const gunzipSpy = vi.spyOn(zlib, 'gunzip').mockImplementation(((buf: zlib.InputType, ...rest: unknown[]) => {
+      const cb = rest[rest.length - 1] as zlib.CompressCallback
+      const opts = rest.length > 1 ? (rest[0] as zlib.ZlibOptions) : undefined
+      void gunzipGate.then(() => {
+        if (opts) {
+          realGunzip(buf, opts, cb)
+        } else {
+          realGunzip(buf, cb)
+        }
+      })
+    }) as typeof zlib.gunzip)
+
+    const order: string[] = []
+    const sendKeepAlive = (targetUrl: string, headers: http.IncomingHttpHeaders, body: Buffer, tag: string) =>
+      new Promise<JsonCacheValue>((resolve, reject) => {
+        const res = new EventEmitter() as http.IncomingMessage
+        res.statusCode = 200
+        res.headers = headers
+        Object.defineProperty(res, 'socket', { configurable: true, writable: true, value: sharedSocket })
+        wireJsonHttpResponse(res, {
+          cache,
+          conditional: { enabled: false, scope: '' },
+          fail: reject,
+          settle: val => {
+            order.push(tag)
+            resolve(val)
+          },
+          url: targetUrl
+        })
+        res.emit('data', body)
+        // Node detaches res.socket back to the keep-alive agent pool before 'end' fires.
+        ;(res as { socket: http.IncomingMessage['socket'] | null }).socket = null
+        res.emit('end')
+      })
+
+    try {
+      const pLarge = sendKeepAlive('http://127.0.0.1/large', { 'content-encoding': 'gzip', 'content-type': 'application/json' }, bigCompressed, 'large')
+      const pSmall = sendKeepAlive('http://127.0.0.1/small', { 'content-type': 'application/json' }, smallBody, 'small')
+      await Promise.resolve()
+      await Promise.resolve()
+      releaseGunzip()
+      await Promise.all([pLarge, pSmall])
+      expect(order).toEqual(['large', 'small'])
+    } finally {
+      gunzipSpy.mockRestore()
+    }
+  })
 })

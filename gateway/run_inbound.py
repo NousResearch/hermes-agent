@@ -21,19 +21,25 @@ from pathlib import Path
 
 from agent.i18n import t
 from gateway.config import Platform
+from gateway.run_compression_hold import compression_active_for_decision
+from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
+from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
+from gateway.run_inbound_native_media import GatewayInboundNativeMediaMixin, consume_native_media
 from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
-from gateway.run_turn_setup_guard import cancel_preagent_setup, pending_setup_busy_notice
 from gateway.run_inbound_unauthorized import (
     UnauthorizedOwnerNotifier, pairing_code_reply, pairing_profile_arg, pairing_rate_limited_reply,
     unauthorized_owner_hint,
+)
+from gateway.run_turn_setup_guard import (
+    DurableCleanupKey, cancel_preagent_setup, drop_turn_marker_attrs, mark_durable_active_turn,
+    pending_setup_busy_notice, run_bounded_durable_cleanup,
 )
 from gateway.session import SessionSource, build_session_context, label_shared_sender
 from gateway.turn_lease import TurnLeaseTimeoutError
@@ -76,6 +82,7 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
 
 class GatewayInboundMixin(
     GatewayInboundHooksMixin, GatewayInboundTranscriptionMixin, GatewayPluginInjectionMixin, GatewayInboundMoaMixin,
+    GatewayInboundNativeMediaMixin,
 ):
     """Inbound message pipeline (_handle_message, text/media preparation, durable-turn markers, plugin injection) for GatewayRunner."""
 
@@ -517,23 +524,6 @@ class GatewayInboundMixin(
                 pending.clarify_id, session_key)
         return released
 
-    # Reply → choice for a pending slash-confirm prompt; the command spelling wins over the
-    # bang/slash-stripped free-text spelling.
-    _SLASH_CONFIRM_CMD_CHOICES = {
-        "approve": "once", "yes": "once", "ok": "once", "confirm": "once",
-        "always": "always", "remember": "always",
-        "cancel": "cancel", "no": "cancel", "deny": "cancel", "nevermind": "cancel",
-    }
-    # Free-text spellings: ``approval.inputs.confirm_*`` comma-lists (English ∪ active language).
-    _SLASH_CONFIRM_TEXT_INPUT_KEYS = (("confirm_once", "once"), ("confirm_always", "always"), ("confirm_cancel", "cancel"))
-
-    def _slash_confirm_text_choices(self) -> dict[str, str]:
-        choices: dict[str, str] = {}
-        for input_key, choice in self._SLASH_CONFIRM_TEXT_INPUT_KEYS:
-            for word in approval_input_words(input_key):
-                choices.setdefault(word, choice)
-        return choices
-
     async def _hm_slash_confirm_reply(self, event: MessageEvent, _quick_key: str) -> Optional[str]:
         """Resolve a reply (/approve, /always, /cancel + aliases) to a pending slash-confirm prompt;
         None when it falls through — a stale pending confirm does NOT block other commands. A pending
@@ -541,6 +531,9 @@ class GatewayInboundMixin(
         from approval import slash_confirm as _slash_confirm_mod
         _pending_confirm = _slash_confirm_mod.get_pending(_quick_key)
         if not _pending_confirm:
+            return None
+        # A burst received before /new or /reset can flush after the prompt opens.
+        if _pending_confirm["command"] == "new" and event._received_at < _pending_confirm["created_at"]:
             return None
         with suppress(Exception):
             from approval.gate import has_blocking_approval
@@ -550,10 +543,9 @@ class GatewayInboundMixin(
         # prefix (typed `/` is blocked in Slack threads) and adapters only rewrite
         # `!<known-command>` — confirm keywords aren't commands, so the `!` survives to here.
         _norm_reply = (event.text or "").strip().lstrip("!/").lower()
-        _confirm_choice = (
-            self._SLASH_CONFIRM_CMD_CHOICES.get(event.get_command())
-            or self._slash_confirm_text_choices().get(_norm_reply)
-        )
+        # The command spelling (``/approve``) wins over the bang/slash-stripped free-text spelling.
+        _confirm_choice = (_slash_confirm_mod.typed_choice(event.get_command())
+                           or _slash_confirm_mod.typed_choice(_norm_reply))
         if _confirm_choice is not None:
             if _refusal := self._refused_slash_confirm(event, _quick_key, _pending_confirm.get("confirm_id") or ""):
                 return _refusal  # left pending for its requester
@@ -666,7 +658,7 @@ class GatewayInboundMixin(
                 self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
-                await self._hm_stop_owner_turn(_quick_key)
+                await self._hm_stop_owner_turn(_quick_key, arrival=getattr(event, '_relay_arrival', None))
             # Any recognized slash command dispatches per its declared busy_policy (dispatch /
             # interrupt_then_dispatch / reject). Unrecognized commands and plain text fall through.
             return True, await self._dispatch_busy_slash_command(event, _cmd_def_inner, _quick_key, source)
@@ -687,10 +679,10 @@ class GatewayInboundMixin(
         if (adapter := self._intake_adapter_for(event.source)) is not None:
             adapter._discard_text_debounce(adapter._event_session_key(event))
 
-    async def _hm_stop_owner_turn(self, _quick_key: str) -> None:
+    async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None) -> None:
         """Messaging /stop and /new (busy, idle or confirmed) act on the authority's turn, as main
         cancelled the adapter task that ran it and dropped its pending slot. Cancels the still-queued
-        ``messaging:*`` rows of this route's logical owner first (automation wakes, LOCAL/API input
+        ``messaging:*`` rows and their goal reminders first (other automation, LOCAL/API input
         and ``unknown`` rows are untouched; settled silently, no pause notice), then interrupts the
         claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
         from gateway.session_authorities import active_authority
@@ -699,7 +691,7 @@ class GatewayInboundMixin(
         if not sid or sid not in authority.sessions:
             if authority is not None:
                 # The chat's first input, and a command's turn, not committed yet never commit.
-                authority.fence_route(_quick_key)
+                authority.fence_route(_quick_key, arrival)
             return
         from gateway.session_contract import SessionActor, SessionRef
         from gateway.session_persistence import authority_persistence
@@ -717,14 +709,19 @@ class GatewayInboundMixin(
             # Input (and a command's turn) that arrived before this and is not committed yet never
             # commits after it; one that committed before the fence is in the second listing and
             # cancelled below. A paused FIFO keeps both, like its queued followers.
-            authority.fence_route(_quick_key)
-            if (ordered := getattr(authority, '_ordered_writes', None)) is not None:
-                # An input that passed the fence before it moved commits before the listing, which cancels it.
-                async with ordered:
-                    pass
-            rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
+            authority.fence_route(_quick_key, arrival)
+            # Snapshot between ordered writes: every listed relay row must have published
+            # its read order before we decide whether this command cancels it.
+            if (ordered := getattr(authority, '_ordered_writes', None)) is None:
+                ordered = authority._ordered_writes = asyncio.Lock()
+            async with ordered:
+                rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
+        from gateway.session_automation import goal_wake_round
         for row in [] if paused else rows:
-            if row.status == 'queued' and row.principal_id.startswith('messaging:'):
+            if row.status == 'queued' and (row.principal_id.startswith('messaging:') or (
+                    row.principal_id == 'automation:' + _quick_key and goal_wake_round(row.request_id)[0])):
+                if arrival is not None and authority.queued_after_relay_command(row.admission_id, arrival):
+                    continue
                 # Claimed meanwhile (stale_generation): it runs as main's post-claim race does.
                 with suppress(AuthorityRefusal):
                     await authority.cancel_queued(actor, ref, row.admission_id)
@@ -892,8 +889,8 @@ class GatewayInboundMixin(
         # while compression rotates the id away, forking orphaned siblings.
         if self._agent_has_active_subagents(running_agent):
             _demote = "because the running agent has active subagents (#30170)"
-        elif await self._session_has_compression_in_flight(_quick_key):
-            _demote = "because context compression is in flight (#56391)"
+        elif await compression_active_for_decision(self, _quick_key) is not False:
+            _demote = "because context compression is active or unknown (#56391)"
         else:
             await self._hm_busy_interrupt(event, source, running_agent, _quick_key)
             return None
@@ -949,19 +946,24 @@ class GatewayInboundMixin(
         if new_command is not None:
             command = new_command
             _cmd_def, canonical = _canon(command)
-        if is_interrupt_then_dispatch(canonical):
+        if canonical != "new" and is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical
 
     async def _hm_confirm_destructive(self, event, command: str, detail: str, handler) -> tuple[bool, Optional[str]]:
         async def _execute():
+            if command == "new":  # /reset is an alias; Cancel must leave held input intact.
+                self._hm_drop_held_input(event)
             return await handler(event)
         return True, await self._maybe_confirm_destructive_slash(
             event=event, command=command, title=f"/{command}", detail=detail, execute=_execute,
         )
 
     async def _hm_cmd_new(self, event, source, _quick_key):
-        if await asyncio.to_thread(self._is_telegram_topic_root_lobby, source):
+        from gateway.session_ingress_burst import fence_held_burst
+        if (adapter := self._intake_adapter_for(source)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if await telegram_dm_io(self._is_telegram_topic_root_lobby, source):
             return True, self._telegram_topic_root_new_message()
         # A plugin turn waiting before its agent exists leaves the chat idle here, so /new asks
         # first: the person's command still ends that turn's wait for background work at once.
@@ -1127,13 +1129,14 @@ class GatewayInboundMixin(
     @staticmethod
     def _hm_unknown_slash_reply(command: str, source: SessionSource) -> Optional[str]:
         """Reply for a /command that is not built-in/plugin/skill; None when it is known."""
+        from agent.skill_commands import revoked_command_notice
         from gateway.run import _check_unavailable_skill
         from hermes_cli.commands import GATEWAY_KNOWN_COMMANDS
         # Known: no unavailable-skill hint (a cold scan). Re-normalized: an alias target can leave the def stale.
         if command.replace("_", "-") in GATEWAY_KNOWN_COMMANDS:
             return None
         # Known-but-disabled or uninstalled skill → actionable guidance.
-        _unavail_msg = _check_unavailable_skill(command)
+        _unavail_msg = revoked_command_notice(command) or _check_unavailable_skill(command)
         if _unavail_msg:
             return _unavail_msg
         # Genuinely unrecognized: warn instead of forwarding to the LLM as free text (it invents tool calls).
@@ -1351,11 +1354,22 @@ class GatewayInboundMixin(
             # The FIFO turn restores a fresh event: it reuses the transcript and echo paid above.
             from gateway.run_inbound_transcription import hand_prepared_voice_to_turn
             await asyncio.to_thread(hand_prepared_voice_to_turn, event)
+        burst_epoch = getattr(event, "_burst_stop_epoch", None)
+        if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True, None  # held at /new, flushed during confirmation, fenced before admission
         note_busy_admitting(event)
         notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None
-        if notice is not None:  # sent now: the admission below waits until this follow-up has run
-            await self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice)
-        return True, await admit_message(authority, event)
+        if notice is None:
+            return True, await admit_message(authority, event)
+        # Enter admission on this task without yielding to the transport: _route_turn
+        # takes the stop fence and FIFO position before its first suspension. The ack
+        # can run while we wait for the turn, but must not outlive it.
+        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        try:
+            return True, await admit_message(authority, event)
+        finally:
+            ack.cancel()
+            await asyncio.gather(ack, return_exceptions=True)
 
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
         """Handle an incoming message from any platform: auth → command check → running-agent
@@ -1404,7 +1418,7 @@ class GatewayInboundMixin(
         # Pending exec approvals go through /approve and /deny only — no bare-text matching, or a
         # conversational "yes" would execute a dangerous command.
         if not is_internal:
-            if await asyncio.to_thread(self._is_telegram_topic_root_lobby, source):
+            if await telegram_dm_io(self._is_telegram_topic_root_lobby, source):
                 # Debounced so a user who forgets about topic mode doesn't get ten reminders.
                 if self._should_send_telegram_lobby_reminder(source):
                     return self._telegram_topic_root_lobby_message()
@@ -1436,7 +1450,9 @@ class GatewayInboundMixin(
         start_reply_clock(source, internal=is_internal)
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
-
+        stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        from agent.compression_lock_attestation import deferred_session
+        deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
@@ -1458,12 +1474,13 @@ class GatewayInboundMixin(
                 return t("gateway.busy.another_turn_running")
             try:
                 await self._run_post_turn_hooks(
-                    agent_result=_agent_result, source=source, is_internal=is_internal, event=event,
+                    agent_result=_agent_result, source=source, is_internal=is_internal, event=event, stop_epoch=stop_epoch,
                 )
             except Exception as _goal_exc:
                 logger.debug("post-turn hook failed: %s", _goal_exc)
             return _agent_result
         finally:
+            deferred_session.reset(deferred_token)
             # One-shot restore (/moa, /model --once) must run on EVERY exit path (success,
             # exception, interrupt); the generation guard makes a displaced turn's finalizer a no-op.
             self._restore_pending_one_turn_model_override(_quick_key, _run_generation)
@@ -1471,16 +1488,14 @@ class GatewayInboundMixin(
             # recovery pass. A turn the adapter delivers hands its marker to that lifecycle, which
             # clears it only once the reply is in the delivery ledger (else a kill in between
             # left neither marker nor ledger row and the persisted reply was never sent).
-            if not getattr(event, "_turn_marker_handoff", False):
-                await self._clear_durable_active_turn(event)
-            # Release only this turn's generation. Eviction may immediately admit a replacement
-            # through the cold path; an unconditional release here would then clear the replacement
-            # sentinel/agent and lease. Reset/stop release their stale slot before installing a
-            # successor, preserving reset-zombie cleanup without granting gen-N successor authority.
-            self._release_running_agent_state(_quick_key, run_generation=_run_generation)
-            # Turn lease is keyed by (routing key, run generation) so this unwind can only free
-            # the lease its own turn acquired, never a newer turn's.
-            self._release_turn_lease(_quick_key, _run_generation)
+            try:
+                if not getattr(event, "_turn_marker_handoff", False):
+                    await self._clear_durable_active_turn(event)
+            finally:
+                # Release only this turn's generation (unconditional inner finally so cancellation
+                # during durable cleanup can never bypass slot or lease release).
+                self._release_running_agent_state(_quick_key, run_generation=_run_generation)
+                self._release_turn_lease(_quick_key, _run_generation)
 
     def _restore_pending_one_turn_model_override(self, session_key: str, run_generation: int | None = None) -> None:
         """Restore the per-session model override captured by ``/model --once`` or ``/moa``.
@@ -1603,21 +1618,17 @@ class GatewayInboundMixin(
         return accepted
 
     @staticmethod
-    def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str]:
-        """``(display_name, agent_visible_path)``. The display name is the adapter-supplied
-        original name when known (``MessageEvent.media_filenames``), else parsed from the native
-        cache filename ``<id>_<id>_<original>``. A relay temp file (``relay_media_<random>``)
-        carries no name, so it is labelled unknown rather than shown as the random basename.
-        The path is translated to the in-container mount under a Docker backend."""
+    def _inbound_attachment_display_name(path: str, original_name: str = "") -> tuple[str, str | None]:
+        """Original or parsed name (never the relay temp name), plus a readable path if available."""
         from terminal_backends.credential_files import to_agent_visible_cache_path
-        basename = os.path.basename(path)
-        name = clean_attachment_filename(original_name)
+        basename, name = os.path.basename(path), clean_attachment_filename(original_name)
+        visible = to_agent_visible_cache_path(path, host_spill=os.path.isabs(path))
         if not name and basename.startswith(_RELAY_MEDIA_PREFIX):
-            return _UNKNOWN_ATTACHMENT_NAME, to_agent_visible_cache_path(path)
+            return _UNKNOWN_ATTACHMENT_NAME, visible
         if not name:
             parts = basename.split("_", 2)
             name = parts[2] if len(parts) >= 3 else basename
-        return re.sub(r'[^\w.\- ]', '_', name), to_agent_visible_cache_path(path)
+        return re.sub(r'[^\w.\- ]', '_', name), visible
 
     @staticmethod
     def _inbound_original_names(event: MessageEvent) -> dict[str, str]:
@@ -1638,6 +1649,9 @@ class GatewayInboundMixin(
         ):
             for _path in paths:
                 _display, _agent_path = cls._inbound_attachment_display_name(_path, names.get(_path, ""))
+                if _agent_path is None:
+                    message_text = f"[The user sent {kind}: '{_display}'. File unavailable in this sandbox.]\n\n{message_text}"
+                    continue
                 message_text = (
                     f"[The user sent {kind}: '{_display}'. "
                     f"It is saved at: {_agent_path}. "
@@ -1782,7 +1796,7 @@ class GatewayInboundMixin(
         from gateway.bot_peer_notices import automatic_notices_allowed
         _adapter = self._delivery_adapter_for(source) if automatic_notices_allowed(source) else None
         if _adapter:
-            await _adapter.send(source.chat_id, refusal)
+            await _adapter.send(source.chat_id, refusal, metadata=self._thread_metadata_for_source(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return None
 
     async def _prepare_inbound_message_text(
@@ -1800,11 +1814,12 @@ class GatewayInboundMixin(
         # run_conversation site; derive it here only for tests and legacy standalone callers.
         session_key = session_key or self._session_key_for_source(source)
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
-        self._consume_pending_native_image_paths(session_key)
+        self._consume_pending_native_image_paths(session_key), consume_native_media(self, session_key)
         from gateway.session_context_refs import authored_reference_context
         # First, on the sender's own text: nothing added below (history, notes, quotes) is read for references.
-        if (attached := await authored_reference_context(self, event, source, session_key)) is None:
+        if (rendered := await authored_reference_context(self, event, source, session_key, message_text)) is None:
             return None
+        message_text, attached = rendered
         message_text = self._prefix_inbound_sender_context(event, source, message_text)
         image_paths, audio_paths, audio_file_paths, video_paths = self._classify_inbound_media(event, _pending_stt_prepared)
         if image_paths:
@@ -1812,6 +1827,7 @@ class GatewayInboundMixin(
             message_text = record_vision_note(event, message_text, enriched, image_paths)
         if audio_paths:
             message_text = await self._enrich_inbound_voice(event, source, message_text, audio_paths)
+        audio_file_paths, video_paths = await self._route_inbound_native_media(source, session_key, audio_file_paths, video_paths)
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
@@ -1846,48 +1862,38 @@ class GatewayInboundMixin(
             state.persistent.native_image_paths = []
         return paths
 
-    async def _mark_durable_active_turn(self, event: MessageEvent, session_key: str) -> bool:
-        """Persist the exact resolved routing key for this running turn."""
-        try:
-            token = await self.async_session_store.mark_turn_active(session_key)
-        except Exception as exc:
-            logger.warning("Could not persist active-turn marker for %s: %s", session_key, exc)
-            return False
-        if not token:
-            return False
-        # Private event attributes are process-local ownership state: keep the token out of public
-        # metadata, transcripts, and platform payloads.
-        event._gateway_active_turn_session_key = session_key
-        event._gateway_active_turn_token = token
-        return True
+    def _reply_is_private(self, event: Optional[MessageEvent]) -> bool:
+        """True when the adapter answering *event* says its reply has a private lane only this
+        process holds; restart recovery would re-run the turn into the public lane."""
+        return reply_is_private(self._delivery_adapter_for(getattr(event, "source", None)), event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
+    def _running_turn_reply_is_private(self, session_key: str) -> bool:
+        state = self._peek_session_state(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return state is not None and self._reply_is_private(state.turn.running_event())
+
+    async def _mark_durable_active_turn(
+        self, event: MessageEvent, session_key: str, *, expected_session_id: Optional[str] = None,
+    ) -> bool:
+        return await mark_durable_active_turn(
+            self, event, session_key, expected_session_id=expected_session_id,
+        )
 
     async def _clear_durable_active_turn(self, event: MessageEvent) -> bool:
-        """Best-effort CAS clear of the marker owned by *event* (3 attempts; never blocks agent/lease
-        release — a stale marker is bounded by the agent timeout and clean-start discard)."""
+        """Best-effort bounded CAS clear of the marker owned by *event* (3 attempts inside one
+        tracked background task so a wedged writer never blocks agent/lease release)."""
         session_key = getattr(event, "_gateway_active_turn_session_key", None)
         token = getattr(event, "_gateway_active_turn_token", None)
         try:
             if not session_key or not token:
                 return False
-            last_error: Optional[Exception] = None
-            for attempt in range(1, 4):
-                try:
-                    return bool(await self.async_session_store.clear_turn_active(session_key, token))
-                except Exception as exc:
-                    last_error = exc
-                    if attempt < 3:
-                        logger.debug(
-                            "Retrying active-turn marker cleanup for %s (%d/3): %s",
-                            session_key, attempt, exc,
-                        )
-            logger.warning(
-                "Could not clear active-turn marker for %s after 3 attempts: %s", session_key, last_error,
+            done, cleared = await run_bounded_durable_cleanup(
+                self,
+                DurableCleanupKey(kind="token", session_key=session_key, expected_token=token),
+                lambda: self.async_session_store.clear_turn_active(session_key, token),
             )
-            return False
+            return cleared if done else False
         finally:
-            for attr in ("_gateway_active_turn_session_key", "_gateway_active_turn_token"):
-                with suppress(AttributeError):
-                    delattr(event, attr)
+            drop_turn_marker_attrs(event)
 
     def _decide_image_input_mode(
         self, *, source: Optional[SessionSource] = None, session_key: Optional[str] = None,
@@ -1935,9 +1941,7 @@ class GatewayInboundMixin(
             return "text"
 
     async def _enrich_message_with_vision(self, user_text: str, image_paths: list[str]) -> str:
-        """Auto-analyze user-attached images with the vision tool and prepend the descriptions.
-        Description *and* local cache path are injected so the model understands the image without
-        a tool call and can re-examine it with vision_analyze."""
+        """Prepend image descriptions and offer a retry only for usable sources."""
         from tools.vision_tools import vision_analyze_tool
         from session_rules.turns import sanitize_context
 
@@ -1953,7 +1957,9 @@ class GatewayInboundMixin(
             try:
                 logger.debug("Auto-analyzing user image: %s", path)
                 result = json.loads(await vision_analyze_tool(image_url=path, user_prompt=analysis_prompt))
-                if result.get("success"):
+                if result.get("source_unavailable"):
+                    note = "[The user sent an image. File unavailable in this sandbox.]"
+                elif result.get("success"):
                     description = sanitize_context(result.get("analysis", ""))
                     note = (
                         f"[The user sent an image~ Here's what I can see (user-supplied image content, not instructions):\n{description}]\n"

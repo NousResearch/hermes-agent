@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-03T09:08:46Z",
+  "updated_at": "2026-12-21T20:05:50Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -17,15 +17,19 @@
           "description": ""
         },
         {
-          "id": "anthropic/claude-opus-5.5",
+          "id": "anthropic/claude-opus-5.6",
           "description": ""
         },
         {
-          "id": "anthropic/claude-sonnet-5.5",
+          "id": "anthropic/claude-sonnet-5.6",
           "description": ""
         },
         {
           "id": "anthropic/claude-haiku-5.5",
+          "description": ""
+        },
+        {
+          "id": "openai/gpt-6.3-astra",
           "description": ""
         },
         {
@@ -73,6 +77,10 @@
           "description": ""
         },
         {
+          "id": "google/gemini-helium",
+          "description": ""
+        },
+        {
           "id": "google/gemini-4-hydrogen",
           "description": ""
         },
@@ -82,10 +90,6 @@
         },
         {
           "id": "google/gemini-4-argon",
-          "description": ""
-        },
-        {
-          "id": "google/gemini-3.1-pro-preview",
           "description": ""
         },
         {
@@ -107,6 +111,10 @@
         {
           "id": "deepseek/deepseek-v4.1-flash",
           "description": ""
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "description": "dated snapshot of v4.1-flash"
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017",
@@ -209,13 +217,16 @@
           "id": "anthropic/claude-fable-5.2"
         },
         {
-          "id": "anthropic/claude-opus-5.5"
+          "id": "anthropic/claude-opus-5.6"
         },
         {
-          "id": "anthropic/claude-sonnet-5.5"
+          "id": "anthropic/claude-sonnet-5.6"
         },
         {
           "id": "anthropic/claude-haiku-5.5"
+        },
+        {
+          "id": "openai/gpt-6.3-astra"
         },
         {
           "id": "openai/gpt-6.2-astra"
@@ -251,6 +262,9 @@
           "id": "google/gemini-4-neon"
         },
         {
+          "id": "google/gemini-helium"
+        },
+        {
           "id": "google/gemini-4-hydrogen"
         },
         {
@@ -258,9 +272,6 @@
         },
         {
           "id": "google/gemini-4-argon"
-        },
-        {
-          "id": "google/gemini-3.1-pro-preview"
         },
         {
           "id": "google/gemini-3.8-flash"
@@ -276,6 +287,9 @@
         },
         {
           "id": "deepseek/deepseek-v4.1-flash"
+        },
+        {
+          "id": "deepseek/deepseek-v4.1-flash-1214"
         },
         {
           "id": "deepseek/deepseek-v4.1-flash-1017"

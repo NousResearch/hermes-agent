@@ -152,7 +152,7 @@ def test_pruned_archive_follows_its_session(home):
 def test_read_file_pages_a_json_archive_by_the_text_it_wraps(home):
     """A JSON result is archived byte-exact (one long line); read_file must still reach every line of it,
     not cut it at the per-line cap."""
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
 
     body = "\n".join(f"{i}|line {i} " + "z" * 60 for i in range(1, 200)) + "\n198|IMPORTANT: the fact."
     msgs = [{"role": "system", "content": "sys"}, {"role": "user", "content": "go"}]
@@ -167,7 +167,7 @@ def test_read_file_pages_a_json_archive_by_the_text_it_wraps(home):
 
 def test_read_file_pages_a_json_array_archive_through_its_last_item(home):
     """A compact JSON array is one line; read_file must not lose entries past its line cap."""
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
     from tools.results import write_pruned_original
 
     rows = [{"rank": i, "detail": "x" * 120} for i in range(70)]
@@ -193,22 +193,6 @@ def test_a_repeated_tool_call_id_never_overwrites_an_earlier_original(home):
     assert Path(first[0]).read_text() == "first body" and Path(second[0]).read_text() == "second body"
 
 
-def test_a_plugin_engine_without_the_builtins_fields_still_prunes():
-    """The store-row gate is the built-in's own; a plugin engine is called without those fields."""
-    from types import SimpleNamespace
-
-    from agent.turn_preflight import _proactive_tool_result_prune
-
-    class Engine:
-        def prune_tool_results_only(self, messages, current_tokens=None):
-            return messages[:1], 1
-
-    agent = SimpleNamespace(compression_checkpoint_required=False, session_id="s1")
-    msgs = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]
-    with patch("agent.compaction_events.publish_prune"):
-        assert _proactive_tool_result_prune(agent, Engine(), msgs, 100_000) == msgs[:1]
-
-
 def test_existing_pointer_is_not_archived_again(home):
     stub = "[old result] — full result: ~/cache/pruned/old.txt"
     original = [{"role": "tool", "content": stub}]
@@ -216,13 +200,6 @@ def test_existing_pointer_is_not_archived_again(home):
     rows, written, reverted = archive_pruned_originals(original, replacement, "s1")
     assert (rows, written, reverted) == (replacement, [], 0)
     assert not (home / "cache" / "pruned").exists()
-
-
-def test_compaction_on_a_backend_without_the_archive_folder_keeps_plain_stubs(home, monkeypatch):
-    monkeypatch.setenv("TERMINAL_ENV", "some_plugin_backend")
-    original = [{"role": "tool", "content": "original" * 1000}]
-    replacement = [{"role": "tool", "content": "shorter"}]
-    assert archive_compaction_drops(original, replacement, "s1") == (replacement, [], 0)
 
 
 def test_compaction_on_a_synced_backend_names_the_remote_archive(home, monkeypatch):

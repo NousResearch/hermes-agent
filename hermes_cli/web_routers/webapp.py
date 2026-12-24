@@ -52,9 +52,11 @@ async def host_terminal_ws(ws: WebSocket) -> None:
         return
     peer, mode, cred = gate
     if not web_host_terminal.request_allowed():
-        await ws.close(code=4403, reason="host terminal requires authenticated Webapp")
+        await ws.close(code=4403, reason="host terminal requires an authenticated or loopback listener")
         return
-    await ws.accept()
+    # A ticket offered as a subprotocol (native Desktop's dial) selects the stable public one; the
+    # ticket-bearing protocol is never reflected back.
+    await ws.accept(subprotocol=getattr(ws, "_hermes_ws_subprotocol", None))
     _log.info("host terminal accepted peer=%s mode=%s cred=%s", peer, mode, cred)
     if not _PTY_BRIDGE_AVAILABLE:
         await _pty_fail(
@@ -236,7 +238,7 @@ SOCKET_TICKETS: dict[str, tuple[str, bool]] = {
 
 async def _read_bounded_body(request: Request, limit: int) -> bytes:
     """Read *request*'s body up to *limit* bytes, answering 413 before buffering past it."""
-    too_large = f"Batch ticket body exceeds {limit} bytes"
+    too_large = f"Request body exceeds {limit} bytes"
     for raw_length in request.headers.getlist("content-length"):
         try:
             declared = int(raw_length)
@@ -252,6 +254,33 @@ async def _read_bounded_body(request: Request, limit: int) -> bytes:
             raise HTTPException(413, too_large)
         body.extend(part)
     return bytes(body)
+
+
+@router.post("/api/webapp/experiments/evaluate")
+async def evaluate_experiments(request: Request) -> JSONResponse:
+    """Use the local login only on an authenticated native request, never a browser's."""
+    from hermes_cli import experiments, webapp_sign_in
+    from hermes_cli.auth_constants import DEFAULT_NOUS_PORTAL_URL
+
+    native = getattr(request.state, "native_http_principal", None) is not None
+    if not native and not (webapp_sign_in.applies(request) and webapp_sign_in.sign_in_of(request)):
+        raise HTTPException(404, "Not Found")
+    raw = await _read_bounded_body(request, 2048)
+    try:
+        body = json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(400, "Invalid JSON") from exc
+    keys = body.get("experiments") if isinstance(body, dict) and len(body) == 1 else None
+    if not experiments.valid_experiments(keys):
+        raise HTTPException(400, "Invalid experiments")
+
+    if native:
+        variants = await experiments.evaluate_experiments(keys, surface="desktop")
+    else:
+        session = request.state.session
+        token = session.access_token if session.provider == "nous" and session.issuer == DEFAULT_NOUS_PORTAL_URL else None
+        variants = await experiments.evaluate_experiments(keys, surface="webapp", viewer_token=token)
+    return JSONResponse({"variants": variants}, headers={"Cache-Control": "no-store"})
 
 
 async def _batch_socket_names(request: Request, socket: str) -> list[str] | None:

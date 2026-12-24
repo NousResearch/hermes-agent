@@ -64,6 +64,7 @@ export const zhHantAssistant = {
       worked: '已工作',
       workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本輪耗時 ${duration}`,
+      reviewGroup: count => `${count} 次自我改進回顧`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
       copy: '複製',
@@ -71,6 +72,11 @@ export const zhHantAssistant = {
       moreActions: '更多動作',
       branchNewChat: '在新聊天中分支',
       react: '回應',
+      reply: '回覆',
+      replyingTo: author => `正在回覆 ${author}`,
+      replyTargetUser: '你',
+      replyTargetAgent: 'Hermes',
+      cancelReply: '取消回覆',
       dismissError: '關閉錯誤',
       errorGenericProvider: 'AI 服務',
       errorAuthKinds: {
@@ -95,6 +101,10 @@ export const zhHantAssistant = {
       errorChooseModelLink: '選擇其他模型',
       errorRetryAtResetShort: time => `${time} 重試`,
       errorRateLimitResetBody: (provider, time) => `你已達到 ${provider} 的速率限制，將於 ${time} 重設。`,
+      errorRateLimitQuotaTitle: provider => `已達到 ${provider} 使用上限`,
+      errorRateLimitQuotaResetBody: provider =>
+        `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
+      errorResolvedNote: title => `${title} · 已解決，後續回覆已成功送達。`,
       errorLayerBodies: {
         generic: 'Hermes 回覆時發生問題。請重試；若問題持續，請複製錯誤詳細資訊。',
         provider: 'AI 服務無法完成此請求。請稍後重試或切換服務商。',
@@ -263,7 +273,7 @@ export const zhHantAssistant = {
           title: '無法連線到本機模型伺服器',
           body: '本機模型伺服器尚未執行：它可能仍在啟動中。請稍後重試，或切換到其他模型。',
           bodyNoRetry:
-            '本機模型伺服器已關閉。請在 Hermes 桌面應用程式或終端機中的 `hermes model` 啟動它，或切換到其他模型。'
+            '在 Hermes 桌面應用程式中選擇「安裝執行環境」，若已安裝，請選擇「開啟」。也可以在終端機中執行 `hermes model` 或切換模型。'
         }
       },
       errorLayers: {
@@ -304,6 +314,8 @@ export const zhHantAssistant = {
       filesChanged: count => `${count} 個檔案已變更`,
       reviewChanges: '檢視',
       readAloudFailed: '朗讀失敗',
+      saidAloud: '語音說出',
+      youSaid: '你說：',
       preparingAudio: '正在準備音訊...',
       stopReading: '停止朗讀',
       readAloud: '朗讀',
@@ -364,13 +376,59 @@ export const zhHantAssistant = {
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
       },
       device: {
-        title: '在你的電腦上執行？',
-        allowOnce: '允許一次',
-        allowSession: '在此對話中允許',
-        deny: '拒絕',
         badge: '你的電腦',
         badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
-        sendFailed: '無法傳送你的回答'
+        askTitle: (agent, machine) => `允許 ${machine} 上的 ${agent} 使用這台電腦嗎？`,
+        askBody:
+          '它可以在這裡執行命令、編輯檔案和使用應用程式，仍需經過你平常的命令核准。選擇「不允許」會為該代理關閉此功能；之後可在它的頁面重新開啟。',
+        allow: '允許',
+        deny: '不允許',
+        askFailed: '無法儲存你的選擇'
+      },
+      schedule: {
+        title: '排定此工作？',
+        allowSession: '在此對話中允許',
+        alwaysAllowMenu: '一律允許新工作…',
+        alwaysTitle: '一律允許新的排程工作？',
+        alwaysDescription:
+          'Hermes 將不經詢問直接建立排程工作。從 config.yaml 的 command_allowlist 移除 cron_create 即可重新開啟詢問。',
+        timedOutSystemLine:
+          '審核已逾時 — 工作未建立。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        editTitle: '修改此工作？',
+        editTimedOutSystemLine:
+          '審核已逾時 — 工作未修改。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        batchTitle: '排定這些工作？',
+        batchSelected: (kept: number, total: number) => `已選 ${kept}/${total}`,
+        batchNone: '至少選擇一個工作才能允許',
+        savedJob: (name: string) => `已儲存「${name}」`,
+        undo: '復原',
+        undone: '已刪除',
+        undoFailed: '無法刪除'
+      },
+      runsOn: {
+        device: '在你的電腦上執行',
+        deviceHint: '透過此應用程式執行，在代理自己的機器或沙盒之外。只核准你希望在這台電腦上執行的操作。',
+        ssh: '在代理的 SSH 主機上執行',
+        docker: '在代理的 Docker 容器中執行',
+        sandbox: '在代理的雲端沙盒中執行',
+        other: name => `在代理的 ${name} 環境中執行`,
+        agentHint: '可能影響掛載的檔案。'
+      },
+      boundary: {
+        hostLabel: '位置',
+        toolHost: '代理的工具主機',
+        device: '你的電腦',
+        availabilityLabel: '可用性',
+        availability: { verified: '剛剛已驗證', configured: '已設定，尚未檢查', unavailable: '無法使用', unknown: '未知' },
+        unavailableNotice: '目前無法使用。此命令不會執行，Hermes 也不會改在其他地方執行它。',
+        filesLabel: '檔案',
+        files: { host: '那台機器的全部', device: '你的整台電腦', unknown: '未回報' },
+        filesNone: '未掛載資料夾',
+        filesMore: count => `另有 ${count} 個`,
+        hostAccess: '已啟用主機存取',
+        networkLabel: '網路',
+        network: { unrestricted: '無沙盒限制', on: '開啟', off: '關閉', unknown: '未回報' },
+        source: { verified: '已驗證', configured: '已設定', unknown: '未知' }
       }
     },
     clarify: {
@@ -429,6 +487,10 @@ export const zhHantAssistant = {
       statusDone: '完成',
       resultUnavailable: '結果無法使用',
       resultInterrupted: '已中斷',
+      connectorOutcome: {
+        unknown: '結果不明',
+        unknownDetail: '沒有收到回應，因此此動作可能已在應用程式中完成。如果它會變更應用程式中的內容，請先在應用程式中確認，再重試。'
+      },
       memoryWriteNoted: '已記下記憶寫入',
       previewSummary: size => `目前為預覽（共 ${size}）`,
       previewSummaryUnknown: '目前為預覽',
@@ -460,6 +522,28 @@ export const zhHantAssistant = {
         prefixedDone: (prefix, action) => `${prefix}${action}`,
         runningPrefixedTool: (prefix, action) => `正在執行${prefix}${action}`,
         runningTool: action => `正在執行 ${action}`
+      },
+      cronRow: {
+        savedNotScheduled: '已儲存，但未排程',
+        running: '正在安排工作',
+        leftOut: name => `未選取「${name}」`,
+        leftOutUnnamed: '未選取工作',
+        proposed: name => `已提議「${name}」`,
+        proposedUnnamed: '已提議工作',
+        done: {
+          create: name => `已安排「${name}」`,
+          update: name => `已更新「${name}」`,
+          remove: name => `已移除「${name}」`,
+          pause: name => `已暫停「${name}」`,
+          resume: name => `已恢復「${name}」`
+        },
+        unnamed: {
+          create: '已安排工作',
+          update: '已更新工作',
+          remove: '已移除工作',
+          pause: '已暫停工作',
+          resume: '已恢復工作'
+        }
       },
       titles: {
         browser_click: { done: '已點擊頁面元素', pending: '正在點擊頁面元素', pendingAction: '正在點擊' },

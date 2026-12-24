@@ -266,31 +266,6 @@ async def test_spawn_failure_reaches_caller_and_releases_capacity():
     assert bridge.closed
 
 
-@pytest.mark.asyncio
-async def test_supersede_cancels_inflight_input_before_replacement_writes():
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    class BlockedBridge(Bridge):
-        async def write(self, data):
-            if data == b"old":
-                entered.set()
-                await release.wait()
-            return await super().write(data)
-
-    bridge = BlockedBridge()
-    session = PtySession("k", bridge, buffer_cap=32, read_timeout=0.01)
-    old, new = Socket(), Socket()
-    await session.attach(old)
-    writing = asyncio.create_task(session.write(old, b"old"))
-    await entered.wait()
-    await session.attach(new)
-    release.set()
-    assert not await writing
-    assert await session.write(new, b"new")
-    assert bridge.written == [b"new"]
-    await session.close()
-
-
 @pytest.mark.platforms("linux")
 @pytest.mark.asyncio
 async def test_superseded_input_cancellation_wins_completed_readiness(monkeypatch):

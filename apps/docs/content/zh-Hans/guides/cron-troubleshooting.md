@@ -78,9 +78,9 @@ hermes cron list   # 将 next_run 时间与本地时间对比
 
 ### 检查 2：检查 `[SILENT]` 的使用
 
-若你的 cron 任务没有输出，或 agent 响应为 `[SILENT]`，投递会被抑制。这对监控类任务是预期行为——但请确认你的 prompt（提示词）没有意外地抑制所有输出。
+成功的任务没有输出时不会发送消息。要静默完成，请让模型只回复 `[SILENT]`。标记放在回复开头或单独占据最后一行也能阻止投递。
 
-若 prompt 中写有"如果没有变化则回复 [SILENT]"，非空响应也可能被静默吞掉。请检查你的条件逻辑。
+句子中间提到标记不会阻止投递。例如 `本应返回 [SILENT]，但出现了错误` 仍会发出。
 
 ### 检查 3：平台 token 权限
 
@@ -190,7 +190,7 @@ chmod 600 ~/.hermes/cron/jobs.json   # 应由你的用户拥有
 
 ### 过多任务重叠
 
-调度器在每次 tick 内顺序执行任务。若多个任务同时到期，它们将依次运行。考虑错开调度时间（例如用 `0 9 * * *` 和 `5 9 * * *` 代替两者都设为 `0 9 * * *`）以避免延迟。
+同时到期的任务可以并发执行。可错开运行时间，或将 `cron.max_parallel_jobs` 设为正整数来限制当前智能体的并发任务数。这不会限制可创建的定时任务总数。
 
 ### 脚本输出过大
 
@@ -202,7 +202,7 @@ chmod 600 ~/.hermes/cron/jobs.json   # 应由你的用户拥有
 
 ```bash
 hermes cron list                    # 显示所有任务、状态、next_run 时间
-hermes cron run <job_id>            # 安排在下次 tick 执行（用于测试）
+hermes cron run <job_id>            # 立即请求真实运行，可能发送消息
 hermes cron edit <job_id>           # 修复配置问题
 hermes logs                         # 查看近期 Hermes 日志
 hermes skills list                  # 确认已安装的 skill
@@ -214,7 +214,7 @@ hermes skills list                  # 确认已安装的 skill
 
 若你已按本指南逐项排查，问题仍未解决：
 
-1. 使用 `hermes cron run <job_id>` 运行任务（在下次 gateway tick 时触发），观察聊天输出中的错误
+1. 使用 `hermes cron run <job_id>` 运行任务前先确认可以安全重复执行。查看命令输出和 `hermes cron runs <job_id>` 后再决定是否重试。
 2. 查看 `~/.hermes/logs/agent.log` 中的调度器消息和 `~/.hermes/logs/errors.log` 中的警告
 3. 在 [github.com/NousResearch/hermes-agent](https://github.com/NousResearch/hermes-agent) 提交 issue，并附上：
    - 任务 ID 和调度表达式

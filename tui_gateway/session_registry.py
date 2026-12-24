@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
-from .resume import read_with_retry as _resume_read_with_retry
+from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -135,7 +135,11 @@ def _wire_session_agent(sid: str, key: str, agent) -> bool:
 
 
 def _start_session_services(sid: str, key: str, current: dict) -> None:
-    """Start the notification poller (exactly one live per session) and fire the session-reset boundary hook."""
+    """Start the notification poller, not a conversation boundary.
+
+    Eager resume and deferred agent rebuilds both enter here with the same stored id.
+    Explicit /new owns reset hooks and its old/new session identities.
+    """
     with _sessions_lock:
         if (rec := _sessions.get(sid)) is not None:
             # An agent rebuild re-enters here for the SAME session: stop the previous poller before
@@ -144,7 +148,6 @@ def _start_session_services(sid: str, key: str, current: dict) -> None:
             if (old_stop := rec.get("_notif_stop")) is not None:
                 old_stop.set()
             rec["_notif_stop"] = _start_notification_poller(sid, rec)
-    _notify_session_boundary("on_session_reset", key, _session_source(current))
 
 
 def _await_resume_history(sid: str, current: dict) -> bool:
@@ -298,6 +301,11 @@ def _start_agent_build(sid: str, session: dict) -> None:
             from agent.auxiliary_unavailable import ProviderNotConfiguredError
             from agent.error_surface import build_error_surface_from_exception
             current["agent_error"] = str(e)
+            # The client shows only the message; without this line a backend serving several profiles
+            # keeps no trace of which profile's chat could not start, or why (#162590, #159884).
+            logger.warning("agent build failed sid=%s profile_home=%s: %s",  # ty: ignore[unresolved-reference]
+                           sid, profile_home or "<launch>", e,
+                           exc_info=not isinstance(e, ProviderNotConfiguredError))
             surface = None if isinstance(e, ProviderNotConfiguredError) else build_error_surface_from_exception(e)
             auth_or_provider_surface = surface if isinstance(surface, dict) and surface.get("layer") in ("auth", "provider") else None
             current["agent_error_surface"] = auth_or_provider_surface
@@ -592,10 +600,7 @@ def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: 
     except Exception:
         logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
-        resume = persistence.messages.read_resume_conversations(stored_id)
-        prefix = persistence.lineage.ancestor_display_prefix(stored_id)
-        return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
-                [m.as_openai_message() for m in prefix])
+        return _resume_with_prefix(persistence, stored_id)
     raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]
     return raw_history, raw_history, []
 
@@ -743,14 +748,19 @@ def _fallback_session_info(session: dict) -> dict:
     }
 
 
+def _history_row_id(msg: dict) -> int | None:
+    row_id = msg.get("_row_id")
+    return row_id if isinstance(row_id, int) and not isinstance(row_id, bool) else None
+
+
 def _durable_ids(msg) -> set:
     """A row's durable identities: its ``message_uid`` (and the uids a merged turn absorbed), else ``_row_id``."""
     if not isinstance(msg, dict):
         return set()
     from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID
     ids = {("uid", uid) for uid in [msg.get(MESSAGE_UID), *(msg.get(ABSORBED_MESSAGE_UIDS) or ())] if isinstance(uid, str) and uid}
-    row_id = msg.get("_row_id")
-    return ids | ({("row", row_id)} if isinstance(row_id, int) and not isinstance(row_id, bool) else set())
+    row_id = _history_row_id(msg)
+    return ids | ({("row", row_id)} if row_id is not None else set())
 
 
 def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
@@ -769,6 +779,31 @@ def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
     return -1
 
 
+def _carried_text_key(msg: dict) -> tuple | None:
+    """A rotated copy can have a new physical row id. An edit can keep the same UID."""
+    from session_rules.turns import STEER_DISPLAY_KIND, message_uid_or_none
+    if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
+        return None
+    uid = message_uid_or_none(msg)
+    if (not uid or not isinstance(msg.get("content"), str) or msg.get("tool_calls")
+            or msg.get("_compressed_summary") or msg.get("display_kind") == STEER_DISPLAY_KIND):
+        return None
+    return uid, msg["role"], msg.get("timestamp"), msg.get("display_kind"), msg["content"]
+
+
+def _carried_text_anchor(display: list[dict], memory: list[dict], displayed: set[tuple]) -> int:
+    """An in-place carry can be the newest insert even though progress follows it on screen."""
+    newest = 0
+    for row in display:
+        row_id = _history_row_id(row)
+        if row_id is None:
+            return -1  # Without a complete physical boundary the DB could be ahead.
+        newest = max(newest, row_id)
+    # New writers show the carried row itself; older split histories show its earlier original.
+    return max((i for i, msg in enumerate(memory) if isinstance(msg, dict)
+                and (_history_row_id(msg) or 0) >= newest and _carried_text_key(msg) in displayed), default=-1)
+
+
 def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) -> list[dict]:
     """Merge the persisted DISPLAY lineage with the in-memory live history: ``db_display`` is verbatim and
     candidate-inclusive (verification rows the model history collapses out) but can lag by a flush;
@@ -784,13 +819,19 @@ def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) 
 
     anchor_ids = _durable_ids(db_display[-1])
     last_shared = max((idx for idx, msg in enumerate(in_memory) if _durable_ids(msg) & anchor_ids), default=-1)
-    if last_shared == -1:
-        if anchor_ids and any(_durable_ids(msg) for msg in in_memory):
-            return db_display
+    if last_shared == -1 and (not anchor_ids or not any(_durable_ids(msg) for msg in in_memory)):
         last_shared = _legacy_display_anchor(db_display, in_memory)
+    if last_shared == len(in_memory) - 1:
+        return db_display
+    # Compaction can leave the prompt after the anchor in model order but before it in display order.
+    # Only skip exact carried copies, never a new send of the same text or a turn without an identity.
+    displayed = {key for msg in db_display if (key := _carried_text_key(msg)) is not None}
     if last_shared == -1:
-        return db_display  # DB tail not in memory (DB ahead, or diverged) — trust it over duplicating
-    return list(db_display) + list(in_memory[last_shared + 1 :])
+        last_shared = _carried_text_anchor(db_display, in_memory, displayed)
+        if last_shared == -1:
+            return db_display  # DB ahead or diverged
+    tail = in_memory[last_shared + 1 :]
+    return db_display + [msg for msg in tail if _carried_text_key(msg) not in displayed]
 
 
 def _live_visible_history(session: dict, db, in_memory_fallback: list[dict]) -> list[dict]:

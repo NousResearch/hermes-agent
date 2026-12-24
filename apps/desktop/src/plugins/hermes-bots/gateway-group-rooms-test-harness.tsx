@@ -1,14 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render } from '@testing-library/react'
 
-import { bindGatewayGroupRoom, type CanonicalGroupOrigin, useGatewayGroupRooms } from './canonical-group-registry'
+import { bindGatewayGroupRoom, type CanonicalGroupOrigin, useGatewayGroupRoomRead } from './canonical-group-registry'
 import { CanonicalGroupRow } from './canonical-group-row'
 
 function GatewayRooms({ onOpen }: { onOpen: (key: string, origin: CanonicalGroupOrigin) => void }) {
-  const rooms = useGatewayGroupRooms()
+  const { rooms, unreadProfiles } = useGatewayGroupRoomRead()
 
   return (
     <>
+      {/* What the read could not reach, from the same query result as the rows. */}
+      <output aria-label="unread profiles" data-unread={unreadProfiles === null ? 'one profile' : unreadProfiles.join(',')} />
       {rooms.map(room => (
         <CanonicalGroupRow active={false} key={room.key} onOpen={() => onOpen(bindGatewayGroupRoom(room), 'key')} room={room} />
       ))}

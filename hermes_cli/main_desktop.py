@@ -1777,7 +1777,7 @@ def cmd_gui(args: argparse.Namespace):
             )
         elif needs_build:
             prepare_source_dependencies(PROJECT_ROOT, ("ui-tui", "web", "apps/desktop"), env=build_env,
-                                        explicit=force_build or getattr(args, "build_only", False))
+                                        explicit=force_build or getattr(args, "build_only", False), reinstall=force_build)
             built = build_prepared_desktop(desktop_dir, source_mode=source_mode, pnpm=pnpm, env=build_env)
             if not source_mode:
                 # None only when the build was skipped under its own Desktop: reopen the app it kept.
@@ -1953,14 +1953,26 @@ def _launch_bundled_desktop(
         sys.exit(1)
 
     if layout.launcher is None:
+        if layout.problem:
+            print(f"✗ Cannot start Hermes Desktop: {layout.problem}.")
+            print("  Launch the Hermes AppImage directly, or reinstall Hermes from the website.")
+            sys.exit(1)
         print(f"✗ Found no Hermes Desktop launcher in {layout.app_root}.")
         print("  The install is damaged — reinstall Hermes from the website.")
         sys.exit(1)
 
-    launch_command = _packaged_desktop_launch_command(layout.launcher)
+    # An AppImage is started exactly as a double-click would start it: its own
+    # runtime mounts the image and its sandbox helper lives inside that mount,
+    # so the unpacked-tree sandbox fixup has nothing beside the file to check.
+    if layout.appimage:
+        launch_command = [str(layout.launcher)]
+    else:
+        launch_command = _packaged_desktop_launch_command(layout.launcher)
     launch_command.extend(electron_flags)
     launch_command.extend(_explicit_profile_args())
-    pid = launch_detached(launch_command, env=env, cwd=layout.app_root)
+    # An AppImage runs from beside its own file, never from the shared store.
+    launch_cwd = layout.launcher.parent if layout.appimage else layout.app_root
+    pid = launch_detached(launch_command, env=env, cwd=launch_cwd)
     print(f"→ Launched Hermes Desktop: {' '.join(launch_command)} (pid {pid})")
     sys.exit(0)
 

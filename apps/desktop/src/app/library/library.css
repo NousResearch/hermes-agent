@@ -30,6 +30,13 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+/* Compact Library follows the zone's 48px navigation row: 8 to the title, not the page top. */
+@media (max-width: 639.98px) {
+  .library-stage {
+    padding-block-start: 0.5rem;
+  }
+}
+
 /* The tab bar takes the header's own 24 with no extra top margin (HADESK-387); the first row under
    the bar, and every row after another, stacks 20 apart. */
 .library-stage > .portal-page-sticky-bar + * {
@@ -587,6 +594,18 @@
   --portal-text-primary: var(--portal-raw-pure-white);
   --portal-text-tertiary: color-mix(in srgb, var(--portal-raw-pure-white) 72%, transparent);
   outline: none;
+}
+
+/* The self-drawn - □ × (Windows/Linux/WSLg) paints over the lightbox: start its header below the
+   34px bar, or the 54px cluster in Portal desktop (portal-shell.css), so Close never sits under it. */
+:root[data-window-controls-end] .library-lightbox {
+  padding-block-start: calc(2.125rem + 0.5rem);
+}
+
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-window-controls-end] .library-lightbox {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.5rem);
+  }
 }
 
 .library-lightbox-head {

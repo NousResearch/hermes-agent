@@ -182,7 +182,7 @@ data_dir = Path("~/.hermes/my-provider").expanduser()
 
 ## 测试
 
-完整的端到端测试模式（使用真实 SQLite provider）请参见 `tests/agent/test_memory_plugin_e2e.py`。
+端到端测试模式请参见 `tests/agent/test_memory_provider.py` 及相邻的记忆测试（`tests/agent/test_memory_session_switch.py`、`tests/agent/test_memory_user_id.py`、`tests/agent/test_memory_provider_init.py`）。
 
 ```python
 from agent.memory_manager import MemoryManager

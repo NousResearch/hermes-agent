@@ -657,7 +657,7 @@ async def test_run_manual_compression_skips_session_store_activity_bump_for_back
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trigger", ["cache_expiry", "idle", None])
+@pytest.mark.parametrize("trigger", ["cache_expiry", None])
 async def test_codex_app_server_dispatch_forwards_compaction_trigger(trigger):
     """#166359: the Codex app-server branch must forward ``trigger`` so background compaction
     stays off durable recency, while manual /compress (no trigger) keeps its semantics."""

@@ -14,20 +14,42 @@ from: run commands, read, write, edit and search files, all in the same chat.
 The agent keeps its own machine as the default. It acts on your computer only when you ask about
 or want something done there, or when the task needs your local machine.
 
-## Turning it on or off
+## The first time an agent reaches for your computer
 
-Each agent has its own setting. In the Desktop app open the agent (**Agents**, then the agent), go to
-**Settings → Safety → Your computer** and set **Execution on this computer**:
+You do not need to turn anything on. Every agent on another machine is offered your computer, and the
+first time one actually tries to use it, a card in the chat asks **Let <agent> use this computer?**,
+showing what it wants to do:
 
-| Setting | What happens |
-|---|---|
-| **Off** | This agent cannot touch this computer. |
-| **Ask every time** (default) | Each action shows a card in the chat (*Run on your computer?*) with the full command or file change: **Allow once**, **Allow for this chat** or **Deny**. |
-| **Always allow** | Actions run without a card. Hermes's own [command approvals](../security.md) still apply to dangerous commands. |
+- **Allow** turns the setting **On** for that agent and the action goes ahead. Hermes does not ask
+  again for that agent.
+- **Don't allow** turns it **Off** for that agent. The action is refused, the agent is told you said
+  no, and new chats with that agent are no longer offered your computer.
 
-An agent you have not set is on, with **Ask every time**: nothing runs on your computer until you allow
-it on a card. To keep an agent off your computer entirely (a shared code-review agent on Hermes Cloud,
-say), set that agent to **Off**; your other agents keep their own setting.
+Until you answer, nothing runs on your computer. If the agent stops or the chat is stopped while the
+card is open, the card goes away and nothing is saved, so you are asked again next time.
+
+## Turning it on or off later
+
+Each agent has its own **On/Off** switch. In the Desktop app open the agent (**Agents**, then the
+agent): the **This computer** row under **What it can use** holds it. The same switch is also under
+**Ask before acting → More settings → This computer**. Before you have answered, the switch reads
+**Off** with "Not asked yet" under it; switching it **On** there skips the question.
+
+When it is **On**, the agent's actions on your computer go through the same
+[command approvals](../security.md) as everything else it runs: its **Ask before acting** setting
+decides which commands wait for you, and `/yolo` (approvals off) skips them, exactly as on the agent's
+own machine. There is no separate card per action. To keep an agent off your computer entirely (a
+shared code-review agent on Hermes Cloud, say), switch that agent **Off**; your other agents keep their
+own setting. Updating from a build where agents were **On** by default (or had **Ask every time** /
+**Always allow**) resets every agent to not asked yet, so each asks once; an agent you had switched
+**Off** stays Off.
+
+A command approval card says which side of that line it is on. A command for your computer
+carries **Runs on your computer**: it runs through the app, outside the computer or sandbox the agent
+runs in, so approving it never means "inside the sandbox". A command for an agent on an SSH host, in
+a Docker container or in a cloud sandbox names that place instead (**Runs on the agent's SSH host**,
+and so on). A command on the agent's own machine shows no extra line. Tool rows that acted on your
+computer carry a **Your computer** badge.
 
 The setting is stored by the Desktop app on this computer, never on the agent's machine, so an agent
 cannot change it. It only appears in the Desktop app (never in the web dashboard) and only for an
@@ -42,15 +64,15 @@ cache for the chat.
 Turning an agent **Off** in a chat that already used your computer keeps the agent's tools and prompt
 as they were (no fresh cache): a `device="user"` call is refused at once, nothing reaches your
 computer, and the agent is told you turned the setting off and where to turn it back on. Turning it on
-again restores that chat's access, with no earlier "Allow for this chat" kept. A chat started while the
+again restores that chat's access. A chat started while the
 agent is Off never gets the `device` parameter.
 
 A backend older than per-agent settings (or a standalone dashboard) does not say which agent a request
 comes from. The Desktop app then never guesses from the agent on screen: such a request is refused when
-any agent on that machine is **Off**, and otherwise always asks, even for an agent set to **Always allow**.
+any agent on that machine is **Off**, and otherwise asks on a card whose answer covers that chat only.
 
 Deleting an agent from the Desktop app removes its setting, so a new agent created later under the same
-name starts on **Ask every time**; renaming it keeps the setting. Removing a connection, or pointing it at
+name is asked again; renaming it keeps the setting. Removing a connection, or pointing it at
 another machine, removes the settings of every agent on it.
 
 ## What the agent sees
@@ -91,22 +113,34 @@ process tree on a timeout or when the agent's turn is interrupted.
 
 - The Desktop app is the authority. Every action carries a grant the app itself issued for this chat
   and this agent; the app refuses anything else, and turning the agent **Off** revokes its grants at once.
-  **Allow once** covers one tool call and lapses after 2 minutes at most; **Allow for this chat**
-  lasts the working day. The agent you connected is the one you are trusting: the grant protects the
-  Off setting, other connections and other chats, not one command from the next within a call.
+  A grant lasts the working day. The agent you connected is the one you are trusting: the grant protects
+  the Off setting, other connections and other chats; which commands run is the approvals' call.
 - Requests go only to the app window that turned the setting on: another viewer of the same chat
   (the web dashboard, a second window) never receives them and cannot answer them.
+- Only chats that started in Desktop, the CLI, or the TUI (local sessions) can reach your computer,
+  and only through the Desktop window that turned the setting on. Every messaging-platform conversation
+  (a Slack channel, a Telegram group, or any messaging DM — including your own) is excluded: neither
+  its turns nor any subagents those turns start get the `device` parameter, and nothing asked there
+  runs on your computer. The same holds immediately when you `/handoff` a local chat to a messaging
+  platform: any bound device route is withdrawn and can no longer execute requests on your computer.
 - If the Desktop app is closed or disconnected, the agent's calls with `device="user"` fail with a
   clear "not connected" error; nothing falls back to running on the agent's machine.
 - Hermes's dangerous-command approvals are judged on the command text before it is sent, exactly as
   for the agent's own machine.
 
+## Connector files on your computer
+
+Ask the agent to "save the attachment to `./invoices` on my computer" or "attach `./report.pdf` from my computer". For supported tools, the agent sets `device="user"`. A relative path starts in the chat's working directory on your computer. The Hermes CLI on that computer must support `hermes connector-transfer`.
+
+For downloads, `pull_to` names a folder. An attachment can go into an existing folder without replacing a file. A whole directory needs a missing or empty folder. To download a second copy, choose another folder. Hermes does not keep a sync record.
+
+If you decline, disconnect, or lack a compatible CLI, the transfer stops. Hermes does not retry on the agent's machine. Without `device="user"`, connectors use the agent's local files or a mounted Docker path. Automatic downloads on a local agent go to `downloads/connectors` under its profile and expire after seven days.
+
 ## Computer use on your computer
 
 When the Desktop app finds [cua-driver](./computer-use.md) on your computer, `computer_use` gains the
 same `device` parameter: `computer_use(action="capture", device="user")` takes a screenshot of your
-screen, and clicks, typing and scrolling land there. Each `computer_use` call is one action under
-your setting (one card with **Ask every time**).
+screen, and clicks, typing and scrolling land there, while the agent's switch is **On**.
 
 - The driver runs on your computer as you: Hermes starts a private `cua-driver serve` daemon there on
   the first call (a socket in your temp folder) and stops it when the chat's computer-use session ends.

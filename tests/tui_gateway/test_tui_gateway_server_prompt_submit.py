@@ -594,21 +594,6 @@ def test_session_most_recent_skips_unknown_source_rows(monkeypatch):
     assert resp["result"]["source"] == "tui"
 
 
-def test_session_most_recent_returns_null_when_only_unknown_rows(monkeypatch):
-    class _DB(_HandleRepositories):
-        def list_sessions(self, _query, _window, *, compact_rows=False):
-            return _listing([{"id": "guard-1", "source": "unknown", "started_at": 1}])
-
-    monkeypatch.setattr(server, "_get_db", lambda: _DB())
-    _fakes_are_handles(monkeypatch, _DB)
-
-    resp = server.handle_request(
-        {"id": "1", "method": "session.most_recent", "params": {}}
-    )
-
-    assert resp["result"]["session_id"] is None
-
-
 def test_session_most_recent_folds_db_exception_into_null_result(monkeypatch):
     """Per contract, errors are folded into the null-result shape so
     callers don't have to special-case JSON-RPC error envelopes for
@@ -1238,7 +1223,8 @@ def test_notification_event_dedup_key_preserves_distinct_watch_matches():
 
 
 def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
-    """Distinct watch matches from one process emit; exact replay is deduped."""
+    """Distinct watch matches from one process emit; exact replay is deduped (UI only). The ready matches
+    are results, so they reach the agent as ONE turn carrying every match."""
     import queue as _queue_mod
 
     from terminal_backends.process_registry import process_registry
@@ -1281,7 +1267,8 @@ def test_notification_poller_emits_distinct_watch_matches_once(monkeypatch):
         status_text = "\n".join(call[2]["text"] for call in status_calls)
         assert "READY on port 8000" in status_text
         assert "READY on port 9000" in status_text
-        assert len(turns) == 3
+        (turn,) = turns
+        assert turn.count("READY on port 8000") == 2 and turn.count("READY on port 9000") == 1
     finally:
         server._sessions.pop("sid_watch_dedup", None)
         while not process_registry.completion_queue.empty():

@@ -188,7 +188,7 @@ export function CanonicalGroupMemberEditor({ binding, onClose, onSaved, returnFo
           const remote = member.target?.kind === 'peer'
 
           return <label className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 hover:bg-(--chrome-action-hover)" key={`${conflict ? 'unavailable' : 'seat'}:${member.member_id}`}>
-            <RoomBotAvatar name={remote ? member.handle : member.profile} size={24} />
+            <RoomBotAvatar connectionId={binding.connectionId} member={member} name={remote ? member.handle : member.profile} size={24} />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-xs font-medium text-foreground">{label}</span>
               <span className="block truncate text-xs text-(--ui-text-tertiary)">@{member.handle}</span>

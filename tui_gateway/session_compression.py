@@ -6,8 +6,6 @@ from __future__ import annotations
 
 import contextlib
 
-from utils import is_truthy_value
-
 from .method_ctx import bind_module
 
 
@@ -95,20 +93,11 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     the deferred ``get_model_context_length`` resolution).
     """
     cfg = cfg if isinstance(cfg, dict) else {}
-    compression = cfg.get("compression") if isinstance(cfg.get("compression"), dict) else {}
+    section = cfg.get("compression")
+    compression = section if isinstance(section, dict) else {}
     from agent.agent_init import config_context_length_for_runtime, set_config_context_length
-    enabled_raw = compression.get("enabled", True)
-    agent.compression_enabled = enabled_raw if isinstance(enabled_raw, bool) else str(enabled_raw).lower() in {"true", "1", "yes"}
-    agent.codex_responses_native_compaction = is_truthy_value(compression.get("codex_responses_native", False))
-    agent.compression_checkpoint_required = is_truthy_value(compression.get("checkpoint_required"), default=False)
-    native_threshold_raw = compression.get("codex_responses_compact_threshold", 200_000)
-    try:
-        if isinstance(native_threshold_raw, bool) or (native_threshold := int(native_threshold_raw)) <= 0:
-            raise ValueError
-    except (TypeError, ValueError):
-        logger.warning("Invalid compression.codex_responses_compact_threshold=%r; using 200000.", native_threshold_raw)
-        native_threshold = 200_000
-    agent.codex_responses_compact_threshold = native_threshold
+    from agent.native_compaction import apply_live_compaction_settings
+    apply_live_compaction_settings(agent, compression)
     # Absence restores the agent_init/config default (0 = disabled).
     with contextlib.suppress(TypeError, ValueError):
         agent.compression_idle_compact_after_seconds = max(0, int(compression.get("idle_compact_after_seconds", 0) or 0))
@@ -278,10 +267,14 @@ def _compress_session_history(
     ``/compress``; the shared core (``agent.conversation_compression_manual``) parses boundary forms
     (``here [N]``, ``up to here``, ``--keep N``) so a partial compress triggers on EVERY route instead of a
     FULL compress focused on the literal text. ``--preview`` returns without touching history."""
+    from dataclasses import replace
+
     from agent.conversation_compression import finalize_context_engine_compression_notification
     from agent.conversation_compression_manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
+    from agent.manual_compression_feedback import CompressionOutcome
     agent = session["agent"]
+    agent._last_compression_outcome = None  # callers report from it, also when no attempt runs below
     # Snapshot under the lock so the LLM-bound compression call does NOT hold history_lock for the
     # request — otherwise prompt.submit etc. block on the dispatcher loop while compaction runs.
     if before_messages is None or history_version is None:
@@ -313,7 +306,13 @@ def _compress_session_history(
         return 0, _get_usage(agent)
     with session["history_lock"]:
         if int(session.get("history_version", 0)) != history_version:
-            # External mutation during compaction — drop the result so we don't clobber concurrent edits.
+            # External mutation during compaction — drop the result so we don't clobber concurrent edits. The
+            # session keeps its own history either way; a save the store already committed is still reported.
+            saved = agent._last_compression_outcome
+            if isinstance(saved, CompressionOutcome) and saved.status == "committed":
+                agent._last_compression_outcome = replace(saved, saved_not_adopted=True)
+            elif not isinstance(saved, CompressionOutcome) or saved.status != "commit_failed":
+                agent._last_compression_outcome = CompressionOutcome("unchanged")
             finalize_context_engine_compression_notification(agent, committed=False)
             return 0, _get_usage(agent)
         session["history"] = result.after_messages

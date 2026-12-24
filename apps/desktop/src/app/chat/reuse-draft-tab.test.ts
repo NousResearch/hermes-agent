@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { paneMirror } from '@/app/chat/pane-mirror'
+import { useCwdActions } from '@/app/session/hooks/use-cwd-actions'
 import type { ClientSessionState } from '@/app/types'
 import * as model from '@/components/pane-shell/tree/model'
 import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { clearSessionDraft, freshDraftScope, onComposerDraftSyncRequest, stashSessionDraft } from '@/store/composer'
+import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import { $projectTree } from '@/store/project-tree'
 import * as session from '@/store/session'
 import * as states from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
@@ -39,16 +43,26 @@ beforeAll(() => {
   return disposeWorkspace
 })
 
-const TILE_IDS = ['draft-a', 'used-b', 'bot-c']
+const TILE_IDS = ['draft-a', 'used-b', 'bot-c', 'home-d', 'proj-e']
 
-function idleState(messages = 0): ClientSessionState {
-  return { busy: false, messages: Array.from({ length: messages }, (_, i) => ({ id: `m${i}` })) } as ClientSessionState
+function idleState(messages = 0, cwd = ''): ClientSessionState {
+  return {
+    busy: false,
+    cwd,
+    messages: Array.from({ length: messages }, (_, i) => ({ id: `m${i}` }))
+  } as ClientSessionState
 }
 
-function openTile(id: string, runtimeId: string, messages = 0, workspaceMode: 'bots' | 'sessions' = 'sessions') {
+function openTile(
+  id: string,
+  runtimeId: string,
+  messages = 0,
+  workspaceMode: 'bots' | 'sessions' = 'sessions',
+  cwd = ''
+) {
   states.openSessionTile(id, 'center', 'workspace', undefined, { workspaceMode })
   states.patchSessionTile(id, { runtimeId })
-  states.$sessionStates.set({ ...states.$sessionStates.get(), [runtimeId]: idleState(messages) })
+  states.$sessionStates.set({ ...states.$sessionStates.get(), [runtimeId]: idleState(messages, cwd) })
   // The create path fronts what it opened; the user is now looking at this tab.
   states.focusOpenSession(id, { workspaceMode })
 }
@@ -64,6 +78,9 @@ function reset() {
   session.$selectedStoredSessionId.set(null)
   session.$activeSessionId.set(null)
   session.setSessions([])
+  session.setNewChatWorkspaceTarget(undefined)
+  session.setCurrentCwd('')
+  $projectTree.set([])
   clearSessionDraft(freshDraftScope())
   $workspaceIsPage.set(false)
   window.localStorage.clear()
@@ -141,6 +158,67 @@ describe('the tab-strip "+" reuses an untouched New session draft (#145594)', ()
     session.$selectedStoredSessionId.set('loaded-chat')
     states.openSessionTile('draft-a', 'center', 'workspace', undefined, { workspaceMode: 'sessions' })
 
+    expect(frontUntouchedDraftTab()).toBe(false)
+  })
+})
+
+describe('the tab-strip "+" starts in Home, not in a blank project draft', () => {
+  const ATLAS = '/work/atlas'
+
+  beforeEach(() => {
+    reset()
+    tree.declareDefaultTree(model.group(['workspace'], { active: 'workspace', id: 'main' }))
+    $projectTree.set([{ id: 'p_atlas', label: 'Atlas', path: ATLAS, repos: [], sessionCount: 0 }])
+  })
+
+  afterEach(reset)
+
+  it('does not front main\'s blank draft from a project\'s "+"', () => {
+    session.setNewChatWorkspaceTarget(ATLAS)
+    session.setCurrentCwd(ATLAS)
+
+    expect(frontUntouchedDraftTab()).toBe(false)
+
+    // Back in Home, the same blank main draft is the new chat again.
+    session.setNewChatWorkspaceTarget(null)
+    expect(frontUntouchedDraftTab()).toBe(true)
+  })
+
+  it('judges a tab by the folder it was opened in, not the folder the gateway reports', () => {
+    session.$selectedStoredSessionId.set('loaded-chat')
+    // A blank project tab: never fronted for a generic new chat.
+    noteDraftTabFolder('rt-e', ATLAS)
+    openTile('proj-e', 'rt-e', 0, 'sessions', ATLAS)
+    // A tab with no recorded folder falls back to its live folder.
+    openTile('draft-a', 'rt-a', 0, 'sessions', `${ATLAS}/src`)
+
+    expect(frontUntouchedDraftTab()).toBe(false)
+
+    // A Home tab whose gateway fallback folder happens to sit inside a project is still Home.
+    noteDraftTabFolder('rt-d', '')
+    openTile('home-d', 'rt-d', 0, 'sessions', `${ATLAS}/launch-dir`)
+    openTile('bot-c', 'rt-c', 1)
+    expect(frontUntouchedDraftTab()).toBe(true)
+    expect(activePane()).toBe('session-tile:home-d')
+  })
+
+  it('stops fronting a blank Home tab once the user moves it into a project', async () => {
+    session.$selectedStoredSessionId.set('loaded-chat')
+    noteDraftTabFolder('rt-d', '')
+    openTile('home-d', 'rt-d', 0, 'sessions', '/home/user')
+    openTile('bot-c', 'rt-c', 1)
+    expect(frontUntouchedDraftTab()).toBe(true)
+
+    // The status-bar / composer folder menu moves the tab through changeSessionCwd.
+    const requestGateway = vi.fn(async () => ({ branch: '', cwd: ATLAS }))
+    const { result } = renderHook(() =>
+      useCwdActions({ activeSessionIdRef: { current: null }, requestGateway: requestGateway as never })
+    )
+
+    await act(() => result.current.changeSessionCwd(ATLAS, 'rt-d'))
+
+    expect(requestGateway).toHaveBeenCalledWith('session.cwd.set', { cwd: ATLAS, session_id: 'rt-d' })
+    states.focusOpenSession('bot-c', { workspaceMode: 'sessions' })
     expect(frontUntouchedDraftTab()).toBe(false)
   })
 })

@@ -9,7 +9,7 @@ from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
 from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage)
+                     UndoRollbackHint, Usage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 
@@ -309,6 +309,9 @@ method("session.delete", params=SessionDeleteParams, result=SessionDeleteResult,
 
 class SessionTitleParams(SessionParams):
     title: str | None = None  # absent: read; present: set (non-empty)
+    # The chat of a Desktop voice call the voice answered itself: the canonical wire carries it as
+    # ``session.mutate rename`` + ``voice_chat`` (``persistence.authority.runtime.Rename``); this wire sets the title.
+    voice_chat: bool | None = None
 
 
 class SessionTitleResult(Result):
@@ -387,7 +390,9 @@ method("session.cwd.set", params=SessionCwdSetParams, result=SessionCwdSetResult
 
 
 class SessionCloseParams(SessionParams):
-    pass
+    # Explicit /new: the replacement's LIVE id, never an unverified stored-id string.
+    # Create it first, then close the predecessor with this reference.
+    reset_to_session_id: str | None = None
 
 
 class SessionCloseResult(Result):
@@ -660,6 +665,9 @@ class CorrectionStatus(WireEnum):
 
 class SessionCorrectionParams(SessionParams):
     text: str
+    voice_aside: VoiceAside | None = None
+    # ``session.steer`` only: staged media ``[{path, mime}]``, the ``prompt.submit`` attachment shape.
+    attachments: list[dict[str, str]] | None = None
 
 
 class SessionCorrectionResult(Result):

@@ -1,6 +1,10 @@
 """Text and id-list normalizers for ``create_job`` / ``update_job`` fields (moved from cron/jobs.py unchanged)."""
 from typing import Any, Optional
 
+# Internal mark on a job whose ``enabled_toolsets`` nobody named (``cronjob_consent.pin_notify_only``): the list
+# is what was approved, and each run also stays within ``platform_toolsets.cron``. Never inferred, never shown.
+TOOLSETS_DEFAULTED = "enabled_toolsets_defaulted"
+
 
 def _normalize_job_optional_text(
     value: Any, *, strip_trailing_slash: bool = False
@@ -24,6 +28,24 @@ def _normalize_context_from(value: Any) -> Optional[list[str]]:
     if isinstance(value, str):
         value = [value]
     return _normalize_str_list(value) if isinstance(value, list) else None
+
+
+def _normalize_enabled_toolsets(value: Any) -> Optional[list[str]]:
+    """Per-job toolset allowlist. An explicitly-set EMPTY list means 'nothing allowed' and must
+    persist as [] — normalizing it to None would read back as 'no restriction' (#82010). Absent
+    or None stays None (the unrestricted default); a non-list raises before anything is stored."""
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError("enabled_toolsets must be a list of toolset names (or [] for none).")
+    return [str(j).strip() for j in value if str(j).strip()]
+
+
+def drop_default_mark_on_tool_edit(job: dict[str, Any], updated: dict[str, Any]) -> None:
+    """A different toolset list is someone's choice, no longer a default bounded by cron's settings. The same
+    list is not an edit: the dashboard form resends it with every change."""
+    if job.get(TOOLSETS_DEFAULTED) and sorted(updated.get("enabled_toolsets") or []) != sorted(job["enabled_toolsets"] or []):
+        updated.pop(TOOLSETS_DEFAULTED)
 
 
 def _normalize_failure_deliver(value: Any) -> Optional[str]:

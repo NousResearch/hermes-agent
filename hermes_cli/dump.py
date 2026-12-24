@@ -13,6 +13,7 @@ from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli.profile_env import load_env_file
 from hermes_constants import display_hermes_home
 from hermes_platform.resolver.git import inspect_git
+from agent.secret_scope import UnscopedSecretError, get_secret
 from agent.skill_utils import is_excluded_skill_path
 from datetime import UTC
 
@@ -94,9 +95,11 @@ def _gateway_status() -> str:
     """Return a short gateway status string."""
     try:
         from hermes_cli.gateway import get_gateway_runtime_snapshot
+        from hermes_cli.gateway_status_notes import gateway_manager_label
+
         snapshot = get_gateway_runtime_snapshot()
         if snapshot.running:
-            mode = "manual" if snapshot.has_process_service_mismatch else snapshot.manager
+            mode = gateway_manager_label(snapshot)
             # A supervised gateway may have no scannable PID (s6 `python -c` launcher, #125390).
             pid = f", pid {snapshot.gateway_pids[0]}" if snapshot.gateway_pids else ""
             return f"running ({mode}{pid})"
@@ -254,11 +257,22 @@ def _effective_terminal_backend(config: dict) -> str:
     return config_backend
 
 
+def _scoped_env(name: str) -> str:
+    """*name* as the profile being dumped sees it: the bound secret scope when a caller serves a
+    profile (the System page's ``?profile=`` debug share), else ``os.environ`` as before. Inside a
+    multi-profile process ``os.getenv`` holds the LAUNCH profile's values, so reading it there
+    would report another profile's keys and platforms; an unscoped read there fails closed."""
+    try:
+        return get_secret(name) or ""
+    except UnscopedSecretError:
+        return ""
+
+
 def _api_key_lines(show_keys: bool) -> list[str]:
     dotenv_keys = _dotenv_key_names()
     lines = []
     for env_var, label in _API_KEYS:
-        val = os.getenv(env_var, "")
+        val = _scoped_env(env_var)
         display = _redact(val) if show_keys and val else ("set" if val else "not set")
         # Set in this shell but absent from ~/.hermes/.env: a managed backend loads .env, not the login
         # shell, so it likely can't see this key — flag it so support doesn't chase a phantom "configured".
@@ -296,7 +310,7 @@ def run_dump(args):
     except Exception:
         profile = "(default)"
     toolsets = config.get("toolsets", ["hermes-cli"])
-    platforms = [name for name, env in _PLATFORM_ENV_VARS.items() if os.getenv(env)]
+    platforms = [name for name, env in _PLATFORM_ENV_VARS.items() if _scoped_env(env)]
     lines = [
         "--- hermes dump ---",
         f"version:          {_version_line(project_root)}",

@@ -1,7 +1,8 @@
 // Curation for the desktop "Skills & Tools → Toolsets" list.
 //
-// `GET /api/tools/toolsets` returns the full CONFIGURABLE_TOOLSETS set with no
-// desktop-specific filter — so it surfaces entries that don't belong in a flat
+// `GET /api/tools/toolsets` returns CONFIGURABLE_TOOLSETS minus the backend's
+// UNLISTED_TOOLSETS (context_engine, discord, discord_admin; older backends
+// still send them) with no desktop-specific filter — so it surfaces entries that don't belong in a flat
 // per-user toggle list on the desktop: platform-coupled toolsets (which
 // `hermes tools` already platform-restricts on the CLI) and internal plumbing
 // that isn't a user-facing capability. Mirror the curation approach used for

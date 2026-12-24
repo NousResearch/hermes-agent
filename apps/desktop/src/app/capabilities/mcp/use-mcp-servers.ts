@@ -14,6 +14,7 @@ import {
   saveMcpServerTools
 } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { completeMcpOAuth } from '@/lib/mcp-oauth-host'
 import { probeCache, probeKey } from '@/lib/mcp-probe-cache'
 import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
@@ -62,6 +63,11 @@ export interface McpServersController extends McpDraft, PublishedProbes {
   statuses: Record<string, ServerStatus>
   toggleTool: (name: string, toolName: string) => Promise<void>
 }
+
+/** Gateways up to v1.1.1 match one path segment in the single-server routes, so a name like `org/server` reaches
+ *  no route there. A route that ran and refused (its own 404, a 409) is not this. */
+const lacksRouteFor = (serverName: string, error: unknown) =>
+  serverName.includes('/') && (/(?:^\s*|error:\s*)405\b/i.test(String(error)) || isUnroutedRestPath(error))
 
 export interface UseMcpServersOptions {
   gateway: HermesGateway | null
@@ -234,9 +240,29 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   // `save` wrote one server on its own: change it here the same way, then read what else changed on disk.
-  const saveOne = async (save: () => Promise<{ ok: boolean }>, change: (doc: McpServers) => McpServers) => {
+  const saveOne = async (
+    serverName: string,
+    save: () => Promise<{ ok: boolean }>,
+    change: (doc: McpServers) => McpServers
+  ) => {
     const epoch = profileEpoch.current
-    await save()
+
+    try {
+      await save()
+    } catch (err) {
+      // After a switch, `persist` would read and write the other gateway.
+      if (!lacksRouteFor(serverName, err) || profileEpoch.current !== epoch) {
+        throw err
+      }
+
+      const saved = await persist(change)
+
+      if (saved) {
+        mirror(saved, change)
+      }
+
+      return saved !== null
+    }
 
     if (profileEpoch.current !== epoch) {
       return false
@@ -263,6 +289,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
 
     try {
       return await saveOne(
+        serverName,
         () => save(transform(base)),
         doc => (doc[serverName] ? { ...doc, [serverName]: transform(doc[serverName]) } : doc)
       )
@@ -383,6 +410,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
 
     try {
       const removed = await saveOne(
+        serverName,
         () => deleteMcpServer(serverName, profile ?? undefined),
         ({ [serverName]: _removed, ...rest }) => rest
       )

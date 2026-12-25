@@ -56,6 +56,7 @@ import copy
 import hashlib
 import logging
 import sqlite3
+import sys
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -76,7 +77,10 @@ PREPARE_BAND_RATIO = 0.12
 _FAILED_PASS_BACKOFF_SECONDS = 60.0
 # Background passes running across the process (a cancelled pass frees its slot as it unwinds; its
 # provider stream closes on the aux cancel path, normally within one chunk).
-_slots = threading.BoundedSemaphore(2)
+# Reuse the pre-update module's semaphore if an open process loaded the old path before hermes update.
+_prior_prepared = sys.modules.get("agent.prepared_compaction")
+_prior_slots = _prior_prepared.__dict__.get("_slots") if _prior_prepared is not None else None
+_slots = _prior_slots if isinstance(_prior_slots, threading.BoundedSemaphore) else threading.BoundedSemaphore(2)
 # How often a compaction waiting on a running pass re-checks cancellation and the deadline.
 _WAIT_POLL_SECONDS = 0.5
 # Compressor state a summary call leaves behind besides the summary: the main-model fallback after a
@@ -749,7 +753,7 @@ class PreparedCompaction:
                 token = self._pending = _PendingPass(window)
             # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
             # archives what it replaces once its summary is adopted (summarize first, archive after).
-            from agent.context_compressor_window import summary_view
+            from agent.compaction.context_compressor_window import summary_view
 
             source = summary_view(working, compressor._drop_blank_echoes(messages), start, end)
             worker = _worker_copy(compressor)  # the gating scan mutated the first copy
@@ -939,3 +943,15 @@ def maybe_prepare(agent: Any, messages: list[dict[str, Any]], *, origin: str) ->
     if callable(adopt := getattr(compressor, "adopt_main_credential", None)):
         adopt(agent)  # the worker copy summarizes with the key the agent sends now (#138469)
     return state.maybe_prepare(agent, compressor, messages, origin)
+
+
+# Reuse pre-update class identities when an open process loaded ``agent.prepared_compaction`` before
+# ``hermes update`` so ``isinstance(..., PreparedCompaction | _PendingPass)`` checks in newly-loaded
+# turn helpers still recognize instances built before the update.
+if _prior_prepared is not None:
+    _prior_pending = _prior_prepared.__dict__.get("_PendingPass")
+    if isinstance(_prior_pending, type):
+        _PendingPass = _prior_pending  # type: ignore[misc]
+    _prior_cls = _prior_prepared.__dict__.get("PreparedCompaction")
+    if isinstance(_prior_cls, type):
+        PreparedCompaction = _prior_cls  # type: ignore[misc]

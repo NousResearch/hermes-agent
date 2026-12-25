@@ -141,4 +141,10 @@ MOVES: dict[str, str] = {
     # Same move; an open process that outlived an update imports these lazily on its next turn.
     "agent.conversation_compression_checkpoint": "agent.compaction.conversation_compression_checkpoint",
     "agent.conversation_compression_image_shrink": "agent.compaction.conversation_compression_image_shrink",
+    "agent.context_compressor_summary": "agent.compaction.context_compressor_summary",
+    "agent.context_compressor_tail": "agent.compaction.context_compressor_tail",
+    "agent.context_compressor_window": "agent.compaction.context_compressor_window",
+    "agent.prepared_compaction": "agent.compaction.prepared_compaction",
+    "agent.replay_cleanup": "agent.compaction.replay_cleanup",
+    "agent.turn_proactive_prune": "agent.compaction.turn_proactive_prune",
 }

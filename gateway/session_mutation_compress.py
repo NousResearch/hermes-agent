@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
-from agent.prepared_compaction import PreparedCompaction, hand_over
+from agent.compaction.prepared_compaction import PreparedCompaction, hand_over
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)

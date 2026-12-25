@@ -177,10 +177,12 @@ def _(rid, request):
 def _(rid, request):
     from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
     from tools.connectors.portal.client import PortalConnectorClient
+    from awareness.consent import account_removed
     from tui_gateway.contracts.connectors import ConnectorAccountsRemoveResult, ConnectorErrorReason
 
     try:
         removed = PortalConnectorClient().delete_account(request.connection_id)
+        account_removed(request.connection_id)
     except GatewayUnavailable as exc:
         if exc.code == "connection_not_found":
             return _connector_rpc_error(rid, 4041, ConnectorErrorReason.connection_not_found, "Connector account not found.")

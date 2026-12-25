@@ -7,20 +7,23 @@ until the user says so. One cron job serves every account: the first one on crea
 
 from __future__ import annotations
 
-import re
+import logging
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from agent.runtime_scope import bind_profile_scope
 from awareness import store
 from awareness.feeds import FEEDS
 from cron import jobs
 from hermes_cli.config import load_config_readonly
-from hermes_constants import get_hermes_home, named_profile_home
+from hermes_constants import get_default_hermes_root, get_hermes_home, named_profile_home
 from hermes_time import now as hermes_now
 from tools.connectors.gateway.config import connector_allowed, update_connector_config
 from tools.connectors.gateway.config import load_config as connector_config
 from tools.connectors.portal.client import PortalConnectorClient
 from tools.connectors.read import MCP_PREFIX
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PROFILE_ONLY = "Only the default profile can watch accounts. Turn watching on there."
 BUILTIN = "awareness"
@@ -189,6 +192,19 @@ def set_watching(text: str, on: bool) -> tuple[Account, bool]:
             store.forget(account.key)
             drop_idle_job()
     return account, changed
+
+
+def account_removed(connection_id: str) -> bool:
+    """Stop watching a connected account the user removed; whether it was watched. Accounts are shared by all
+    agents, so the default profile's list is the one that counts, whichever agent the account was removed from.
+    Never raises: the account is already gone."""
+    try:
+        with bind_profile_scope(get_default_hermes_root(home=get_hermes_home()), hydrate_secrets=False):
+            account = next((a for a in watched() if a.connection_id == connection_id), None)
+            return account is not None and set_watching(account.key, False)[1]
+    except Exception:  # health: allow BLE001 -- the removal itself succeeded and must be reported as such
+        logger.exception("Watched accounts: could not stop watching a removed account")
+        return False
 
 
 def drop_idle_job() -> bool:

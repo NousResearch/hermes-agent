@@ -52,5 +52,5 @@ Messages go to your Inbox, and to your home channel if you set one.
 
 - Checks only run while Hermes is running. After a break it picks up where it stopped.
 - If an account cannot be checked twice in a row, Hermes tells you once. `hermes connectors watch` shows the reason.
-- Turning an account off deletes what Hermes kept about its items.
+- Turning an account off, or removing it from Hermes, deletes what Hermes kept about its items.
 - Only the default profile can watch accounts.

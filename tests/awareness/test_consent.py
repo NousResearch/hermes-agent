@@ -66,6 +66,26 @@ def test_a_replaced_account_can_be_told_apart_and_turned_off(apps):
     assert [a.key for a in consent.watched()] == ["gmail@ca_2"]
 
 
+@pytest.mark.parametrize("removed_from", ["default", "another agent"])
+def test_removing_an_account_stops_watching_it(apps, tmp_path, monkeypatch, removed_from):
+    """Accounts are shared by all agents; its switch goes away with it, so nothing else could stop the checks."""
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+    save_config({"tools": {"connectors": {"watch": ["gmail/work@ca_1", "gmail/work@ca_2"]}}})
+    consent._ensure_job()
+    helper = get_hermes_home() / "profiles" / "helper"
+    helper.mkdir(parents=True)
+    token = set_hermes_home_override(helper) if removed_from == "another agent" else None
+    try:
+        assert consent.account_removed("ca_1") is True
+        assert consent.account_removed("ca_other") is False
+    finally:
+        if token:
+            reset_hermes_home_override(token)
+    assert [a.key for a in consent.watched()] == ["gmail@ca_2"] and len(_jobs()) == 1
+    assert consent.account_removed("ca_2") is True and _jobs() == []
+
+
 def test_a_named_profile_cannot_watch(apps, tmp_path, monkeypatch):
     home = tmp_path / ".hermes" / "profiles" / "helper"
     home.mkdir(parents=True)

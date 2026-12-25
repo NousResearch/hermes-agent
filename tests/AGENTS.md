@@ -4,10 +4,15 @@ Applies on top of the root `AGENTS.md`. Read it before adding or changing any te
 
 ## Running tests
 
-**ALWAYS use `scripts/run_tests.sh`**, never bare `pytest`. It enforces CI parity: credential
-vars unset, `TZ=UTC`, `LANG=C.UTF-8`, `HERMES_HOME` → temp dir, and per-file subprocess
-isolation via `scripts/run_tests_parallel.py` (no xdist; workers scale with CPU count) so
-module-level dicts/ContextVars cannot leak between files.
+**Always use `scripts/run_tests.sh`**, never bare `pytest`. The wrapper clears credentials and
+sets `TZ=UTC` and `LANG=C.UTF-8`. Test fixtures isolate `HERMES_HOME`.
+
+- **Broad unit runs:** prefer `--pooled`. Linux unit CI sets `HERMES_TEST_POOLED=1`.
+  Eligible files share one pytest process per batch. Clean up module state in fixtures
+  even when a test passes alone. The runner isolates known incompatible files.
+- **Focused tests, E2E and isolation debugging:** keep the default per-file isolation.
+  Use `--no-pooled` to override the environment or compare a pooled failure in isolation.
+  A single selected file always runs alone. E2E, Windows and macOS CI keep files separate.
 
 Prepare a test interpreter with the checkout's bootstrapped Python:
 
@@ -21,19 +26,21 @@ clears `PYTHONPATH`, so PM shell activation alone does not supply pytest. For a
 fresh output outside the checkout, set `HERMES_PYTHON` to its interpreter.
 
 ```bash
-scripts/run_tests.sh                                    # full suite
-scripts/run_tests.sh tests/gateway/                     # one directory
+scripts/run_tests.sh --pooled                           # full unit suite
+scripts/run_tests.sh --pooled tests/gateway/            # one directory
+scripts/run_tests.sh --no-pooled tests/gateway/         # compare in isolation
 scripts/run_tests.sh tests/agent/test_foo.py -k test_x  # runner is file-granular; -k narrows
-scripts/run_tests.sh -v --tb=long                       # pytest flags pass through
+scripts/run_tests.sh --pooled -v --tb=long              # pytest flags pass through
 just test tests/agent/test_foo.py -k test_x             # same runner; refuses to start with no path
 ```
 
-`just test-all` is the explicit full-suite form.
+For the full unit suite with pooling, use `HERMES_TEST_POOLED=1 just test-all` in Bash.
 
 - **Flake policy:** a failing FILE is retried once in a fresh subprocess (`--file-retries`;
-  `HERMES_TEST_FILE_RETRIES=0` disables); a worker killed by signal or the file timeout is never
-  retried (relaunching a runaway doubles the damage). Pass-on-retry is green but printed under `⚠ FLAKY`
-  with both outputs — a bug to fix, not noise. Timing tests must not assume a quiet runner:
+  `HERMES_TEST_FILE_RETRIES=0` disables). `--strict-pooled` skips solo retries for batch failures.
+  Never retry a worker killed by signal or timeout (relaunching a runaway doubles the damage).
+  A pass on retry is green but reported under `⚠ FLAKY`. Investigate it as a bug.
+  Timing tests must not assume a quiet runner:
   wall-clock bounds ≥ 2s, event-based sync, no `assert not _wait_until(...)` races. A new
   non-zero `time.sleep`/`asyncio.sleep` in a test fails the ratchet (HX013): wait on an Event or
   poll with `tests.waiting.wait_until` / `async_wait_until`.

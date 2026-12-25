@@ -8,6 +8,34 @@ import pytest
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("flags, pooled", [([], True), (["--no-pooled"], False)])
+def test_shell_reports_the_mode_used_by_pytest(tmp_path, flags, pooled):
+    """The CI environment and its CLI override must agree with actual process sharing."""
+    cases = [tmp_path / f"test_worker_{i}.py" for i in range(2)]
+    for case in cases:
+        case.write_text(
+            "import os\nfrom pathlib import Path\n"
+            "def test_worker():\n"
+            "    Path(__file__).with_suffix('.pid').write_text(str(os.getpid()))\n",
+            encoding="utf-8",
+        )
+    runner = Path(__file__).resolve().parents[2] / "scripts/run_tests.sh"
+    result = subprocess.run(
+        ["bash", str(runner), "-j", "1", *flags, *cases],
+        cwd=tmp_path, capture_output=True, text=True, timeout=180,
+        env={**os.environ, "HERMES_PYTHON": sys.executable, "HERMES_TEST_POOLED": "1"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    pids = {case.with_suffix(".pid").read_text() for case in cases}
+    assert (len(pids) == 1) == pooled
+    banners = [line.lower() for line in result.stdout.splitlines()
+               if line.startswith(("▶ running", "Pooled mode:", "Per-file mode:"))]
+    assert len(banners) == 1, result.stdout
+    assert ("pooled" if pooled else "per-file") in banners[0], banners
+
+
+@pytest.mark.platforms("posix")
 def test_shell_runner_executes_tests_and_propagates_failure(tmp_path):
     case = tmp_path / "test_runner_canary.py"
     marker = tmp_path / "executed"

@@ -1,7 +1,7 @@
-"""Pre-build the bytecode cache before run_tests.sh starts the per-file runner.
+"""Pre-build the bytecode cache before run_tests.sh starts pytest workers.
 
-Every test file runs in a process of its own, so a module nobody compiled ahead
-is compiled again by each file that imports it. run_tests.sh pipes the tracked
+Isolated files and pooled batches import many of the same modules. To avoid
+compiling them concurrently, run_tests.sh pipes the tracked
 sources in (``git ls-files -z '*.py'``) and this compiles the ones a child
 reads as plain bytecode:
 

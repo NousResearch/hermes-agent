@@ -244,8 +244,7 @@ jobs:
             os-test-durations-${{ matrix.marker }}-${{ runner.arch }}-
 
       - name: Run ${{ matrix.marker }} tests
-        # scripts/run_tests.sh — the canonical runner, same as every other
-        # lane: per-file subprocess isolation (run_tests_parallel.py). It
+        # OS lanes use scripts/run_tests.sh with its default per-file isolation. It
         # natively tolerates per-file empty collections (a platform-gated
         # file collects nothing after -m filtering, exit 5, treated as a
         # pass for that file) and fails the run itself when NOTHING was

@@ -1,8 +1,8 @@
 """Regression tests for the adapter-guard cache race (empty ``ERROR:`` flake).
 
-CI runs the suite as ~96 concurrent per-file pytest subprocesses and does NOT
-install ``filelock``, so ``tests/gateway/conftest.py::pytest_configure`` runs
-its cache read/write completely lock-free there. The original code published
+Concurrent pytest workers share the cache. In the affected CI runs,
+``filelock`` was absent, so ``tests/gateway/conftest.py::pytest_configure``
+read and wrote the cache without a lock. The original code published
 the verdict with ``Path.write_text`` (open-truncate-write): a sibling process
 reading between the truncate and the write saw an empty file and raised
 ``pytest.UsageError("")`` — surfacing in the flaky-retry frames as a bare

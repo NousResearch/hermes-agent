@@ -21,7 +21,7 @@ def _run_disconnect(monkeypatch, seed):
     # Disable the grace-reap Timer: detached sessions normally schedule a
     # threading.Timer via _schedule_ws_orphan_reap, which would outlive the test
     # and fire _reap during interpreter teardown — touching _sessions/DB and
-    # producing spurious post-run errors under the per-file CI runner. Grace=0
+    # producing spurious post-run errors as the pytest worker exits. Grace=0
     # short-circuits the Timer (see _schedule_ws_orphan_reap) so the test leaves
     # no lingering thread.
     monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)

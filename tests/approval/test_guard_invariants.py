@@ -285,7 +285,7 @@ _TRACE: dict[State, Outcome] = {}
 
 @pytest.fixture
 def trace(monkeypatch) -> dict[State, Outcome]:
-    """The outcome of every state, computed once per test process (run_tests.sh runs each file in its own)."""
+    """The outcome of every state, computed once per pytest process, which may host a batch of files."""
     if _TRACE:
         return _TRACE
     # A test-sized scan budget keeps the 'unread' command short (the knob the scan-incomplete tests use).

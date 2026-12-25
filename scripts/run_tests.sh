@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Canonical test runner for hermes-agent. Run this instead of calling
-# `pytest` directly to guarantee your local run matches CI behavior.
+# Canonical test runner for hermes-agent. Use it for the same clean environment as CI.
+#
+# scripts/run_tests_parallel.py isolates files by default. For broad unit runs,
+# --pooled shares a pytest process within each batch, as in Linux unit CI.
+# Use --no-pooled to override HERMES_TEST_POOLED=1 for isolated debugging.
 #
 # What this script enforces:
-#   * Per-file isolation via scripts/run_tests_parallel.py — each test
-#     file runs in its own freshly-spawned `python -m pytest <file>`
-#     subprocess. No xdist, no shared workers, no module-level leakage
-#     between files.
 #   * TZ=UTC, LANG=C.UTF-8, PYTHONHASHSEED=0 (deterministic)
 #   * Env vars blanked (conftest.py also does this, but this
 #     is belt-and-suspenders for anyone running pytest outside our
@@ -14,9 +13,9 @@
 #   * The checkout's test environment (via scripts/run-in-hermes-env when needed)
 #
 # Usage:
-#   scripts/run_tests.sh                            # full suite
+#   scripts/run_tests.sh --pooled                   # full unit suite
 #   scripts/run_tests.sh -j 4                       # cap parallelism
-#   scripts/run_tests.sh tests/agent/               # discover only here
+#   scripts/run_tests.sh --pooled tests/agent/      # batch a directory of unit tests
 #   scripts/run_tests.sh tests/agent/ tests/acp_adapter/    # multiple roots
 #   scripts/run_tests.sh tests/foo.py               # single file
 #   scripts/run_tests.sh tests/foo.py -q            # path + bare pytest flag
@@ -26,7 +25,7 @@
 #
 # Bare pytest flags (anything starting with '-' that isn't one of this
 # runner's own options: -j/--jobs, --paths, --slice, --file-timeout, etc.)
-# are forwarded to each per-file pytest invocation automatically — no '--'
+# are forwarded to each pytest invocation automatically — no '--'
 # separator required. The explicit '--' form still works and stacks with
 # bare flags. Positional path arguments override the default discovery
 # root (tests/).
@@ -311,7 +310,7 @@ _pf86="$(awk 'BEGIN { for (name in ENVIRON) if (tolower(name) == "programfiles(x
 # The runner's own documented environment knobs must survive the hermetic
 # `env -i` below, or they are silent no-ops for anyone invoking this script:
 #
-#   * HERMES_TEST_WORKERS / PATHS / FILE_TIMEOUT / FILE_RETRIES / SLICE are
+#   * HERMES_TEST_WORKERS / PATHS / FILE_TIMEOUT / FILE_RETRIES / SLICE / POOLED are
 #     read by run_tests_parallel.py at argparse-default time — inside the
 #     stripped environment.
 #   * HERMES_TEST_IMAGE is read by tests/docker/conftest.py to skip its
@@ -375,15 +374,13 @@ done
 # No credential var can leak — you'd have to explicitly add it here.
 # Never forward HERMES_RUNTIME_DIR or UV_PYTHON_INSTALL_DIR: under a faked HOME
 # they point at the account's shared stores (see _account_tool_store).
-echo "▶ running per-file parallel test suite via run_tests_parallel.py"
+echo "▶ preparing test environment"
 echo "  (TZ=UTC LANG=C.UTF-8 PYTHONHASHSEED=0; clean env)"
 
 cd "$REPO_ROOT"
 
 # ── Pre-compile .pyc bytecode cache ─────────────────────────────────────────
-# Each test file runs in its own subprocess via run_tests_parallel.py.
-# Pre-building the bytecode cache once here (instead of each subprocess
-# compiling on first import) avoids redundant work across ~2000 processes.
+# Compile once so concurrent pytest processes don't race to compile shared imports.
 # Uses git to list tracked .py files (skips venv, node_modules, etc); which
 # ones and why a pool reading stdin: scripts/run_tests/precompile.py.
 # A failure only costs speed (children compile on import), so it warns.
@@ -391,7 +388,7 @@ echo "▶ pre-compiling bytecode cache"
 git ls-files -z '*.py' | "$PYTHON" scripts/run_tests/precompile.py \
   || echo "⚠ pre-compiling failed (exit $?); each test process compiles on import instead" >&2
 
-echo "▶ launching test runner"
+echo "▶ launching run_tests_parallel.py"
 exec env -i \
   PATH="$PATH" \
   HOME="$HOME" \

@@ -330,20 +330,27 @@ resvg-py are core dependencies. Do not commit generated PNG/ICO/ICNS outputs.
 
 ### Run tests
 
-Use the canonical runner on every host:
+Use `scripts/run_tests.sh` on every host (through Bash on Windows). It clears
+credentials and the test fixtures isolate `HERMES_HOME`. The wrapper accepts
+the explicit `HERMES_PYTHON` above when running outside an activated environment.
 
 ```bash
-just test-all
-just test tests/agent/ -v
+just test --pooled tests/agent/ -v     # broad unit run
+just test tests/scripts/test_run_tests_shell.py
+just test --no-pooled tests/agent/ -v  # compare in isolation
+HERMES_TEST_POOLED=1 just test-all      # full unit suite in Bash
 ```
 
-Both recipes call `scripts/run_tests.sh`; `just test` refuses to start
-without a path, and `just test-all` runs the full suite.
+Both recipes call the wrapper. `just test` requires a path. `just test-all`
+runs the full unit suite. By default each file runs in its own pytest process.
+E2E, Windows and macOS CI also keep files separate.
 
-On Windows, run the script through Bash. When no local `.venv` or `venv`
-contains pytest, the runner accepts the explicit `HERMES_PYTHON` above. It
-clears credentials, isolates `HERMES_HOME`, and runs each test file in a separate
-subprocess through `scripts/run_tests_parallel.py`. It does not use xdist.
+For broad unit runs, prefer `--pooled`, as in Linux unit CI
+(`HERMES_TEST_POOLED=1`). Eligible files share a pytest process per batch
+to amortize startup and imports. Tests must clean up shared state. The runner
+isolates known incompatible files and single-file selections. Use `--no-pooled`
+to override the environment when investigating a pooled failure.
+
 When `tests/conftest.py` redirects a production `HERMES_HOME` to a temporary
 session home, it sets the internal `HERMES_TEST_SANDBOX_HOME` marker. This lets
 re-imported test fixtures recognize their own sandbox instead of flagging it as
@@ -459,7 +466,7 @@ refactor/description   # Code restructuring
 
 ### Before Submitting
 
-1. **Run tests**: `scripts/run_tests.sh` for CI-parity. Use direct `python -m pytest ...` only when the wrapper is unavailable or you are intentionally debugging outside the wrapper.
+1. **Run tests** with `just test <paths>`. Prefer `just test --pooled <paths>` for broad unit runs.
 2. **Test manually**: Run `hermes` and exercise the code path you changed
 3. **Check cross-platform impact**: Consider macOS, Linux, WSL2, and native Windows. If you touch file I/O, process management, terminal handling, subprocesses, or signals, run `scripts/check-windows-footguns.py`.
 4. **Keep PRs focused**: One logical change per PR

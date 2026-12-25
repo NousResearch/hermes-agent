@@ -440,3 +440,116 @@ def strip_slash_enum(tools: list[dict]) -> tuple[list[dict], int]:
         tools, _strip,
         "schema_sanitizer: stripped %d enum keyword(s) containing '/' "
         "from tool schemas (xAI Responses grammar-compile recovery)")
+
+
+# Literal data, never schemas: a ``{"$ref": ...}`` under these is an example value, not a reference.
+_REF_LOOP_DATA_KEYS = frozenset({"const", "default", "enum", "examples", "required", "dependentRequired"})
+
+
+def _optional_edge(node: dict, key: str, child_name: str | None) -> bool:
+    """Gemini's rule: a ``$ref`` loop is allowed only through an optional or nullable property value,
+    or array ``items`` that may be empty; every other edge (required property, combinator branch,
+    ``additionalProperties``) counts as required."""
+    if key == "properties":
+        required = node.get("required")
+        return not (isinstance(required, list) and child_name in required)
+    if key == "items":
+        min_items = node.get("minItems")
+        return not (isinstance(min_items, (int, float)) and not isinstance(min_items, bool) and min_items > 0)
+    return False
+
+
+def _nullable(node: dict) -> bool:
+    """A schema node whose own ``type`` admits null ends a loop (live: ``type: X, nullable: true`` and
+    ``type: [X, "null"]`` pass); Gemini does NOT count a null ``anyOf`` branch or ``nullable`` beside
+    a ``$ref``, so those stay required."""
+    kind = node.get("type")
+    if "$ref" in node or kind is None:
+        return False
+    return node.get("nullable") is True or kind == "null" or (isinstance(kind, list) and "null" in kind)
+
+
+def _schema_edges(node: dict):
+    """Yield ``(container, key_or_index, child, optional)`` for each sub-schema of *node*."""
+    for key, value in node.items():
+        if key in _REF_LOOP_DATA_KEYS or key in ("$defs", "definitions"):
+            continue
+        if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+            for name, child in value.items():
+                yield value, name, child, _optional_edge(node, key, name)
+        elif isinstance(value, list):
+            for i, child in enumerate(value):
+                yield value, i, child, _optional_edge(node, key, None)
+        elif isinstance(value, dict):
+            yield node, key, value, _optional_edge(node, key, None)
+
+
+def _ref_target(ref: str, root: dict) -> dict | None:
+    target = resolve_local_schema_ref({"$ref": ref}, root)
+    return target if isinstance(target, dict) and target.get("$ref") != ref else None
+
+
+def _reaches_required(node: Any, start: str, root: dict, visited: set[str]) -> bool:
+    """True when *node* reaches ``$ref == start`` through required edges only (*visited*: refs
+    already explored by this query; each is expanded once, so big ``$defs`` graphs stay linear)."""
+    if not isinstance(node, dict) or _nullable(node):
+        return False
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        if ref == start:
+            return True
+        if ref not in visited:
+            visited.add(ref)
+            if _reaches_required(_ref_target(ref, root), start, root, visited):
+                return True
+    return any(not optional and _reaches_required(child, start, root, visited)
+               for _, _, child, optional in _schema_edges(node))
+
+
+def _cut_loops_from(node: dict, start: str, root: dict) -> bool:
+    """Replace, in place, each ``$ref`` in *node* (the body of *start*) that closes a required-only
+    loop back to *start* with ``{}``. Returns whether anything was cut."""
+    if _nullable(node):  # a loop re-entering a nullable node is legal
+        return False
+    cut = False
+    for container, slot, child, optional in list(_schema_edges(node)):
+        if optional or not isinstance(child, dict) or _nullable(child):
+            continue
+        ref = child.get("$ref")
+        if isinstance(ref, str) and (ref == start or _reaches_required(_ref_target(ref, root), start, root, {ref})):
+            logger.debug("schema_sanitizer: cut required $ref loop %s -> %s", start, ref)
+            container[slot] = {}
+            cut = True
+        elif _cut_loops_from(child, start, root):
+            cut = True
+    return cut
+
+
+def cut_required_ref_loops(tools: list[dict]) -> list[dict]:
+    """Gemini rejects the WHOLE request (HTTP 400 "ref loops are only supported if they include
+    optional or nullable property values, or a potentially-zero-length array items") when one tool
+    schema has a ``$ref`` cycle through required fields only, e.g. a JSON-value type
+    ``anyOf: [string, {$ref: self}]``. Cut each such loop's closing ``$ref`` to ``{}`` (any value).
+    Tools without a required loop come back as the same objects, so the request bytes and the
+    prompt-cache prefix are unchanged."""
+    if not tools:
+        return tools
+    out = None
+    for i, tool in enumerate(tools):
+        fn = tool.get("function") if isinstance(tool, dict) else None
+        if not isinstance(fn, dict):
+            continue
+        params = fn.get("parameters")
+        if not isinstance(params, dict) or not any("$ref" in node for node in _dict_nodes(params)):
+            continue
+        fixed = copy.deepcopy(params)
+        bodies = [(f"#/{k}/{name}", body) for k in ("$defs", "definitions")
+                  if isinstance(fixed.get(k), dict) for name, body in fixed[k].items()]
+        changed = False
+        for start, body in [*bodies, ("#", fixed)]:
+            if isinstance(body, dict) and _cut_loops_from(body, start, fixed):
+                changed = True
+        if changed:
+            out = out if out is not None else list(tools)
+            out[i] = {**tool, "function": {**fn, "parameters": fixed}}
+    return out if out is not None else tools

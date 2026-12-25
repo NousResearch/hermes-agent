@@ -702,10 +702,15 @@ def _split_logical_lines(text: str) -> list[str]:
 
 
 def _shlex_tokens(line: str, punctuation_chars: str = ";&|()", *, comments: bool = True) -> list[str]:
-    """POSIX-tokenize one shell line, honoring quotes and `#` comments; raises ValueError."""
-    lexer = shlex.shlex(line, posix=True, punctuation_chars=punctuation_chars)
+    """POSIX-tokenize one shell line, honoring quotes and `#` comments; raises ValueError.
+
+    Comments are masked here rather than by ``shlex``, which ends the line at ANY ``#``: a
+    word-internal one (``notes#1.txt``) would drop every command after it from the scan.
+    ``comments=False`` is for a caller that masked the text already."""
+    lexer = shlex.shlex(_mask_shell_comments(line) if comments else line, posix=True,
+                        punctuation_chars=punctuation_chars)
     lexer.whitespace_split = True
-    lexer.commenters = "#" if comments else ""
+    lexer.commenters = ""
     return list(lexer)
 
 

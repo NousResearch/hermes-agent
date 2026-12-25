@@ -95,6 +95,23 @@ def test_package_lands_its_desktop_half_under_the_agent_name_with_a_marker(home,
     assert marker["sourceMtimeMs"] > 0
 
 
+def test_a_package_whose_own_name_is_on_the_kill_list_is_refused(home, repo, tmp_path, monkeypatch):
+    """The URL is checked before the clone; the name a package gives itself is only known after it."""
+    from hermes_cli import plugin_catalog
+    catalog = tmp_path / "catalog"
+    catalog.mkdir()
+    (catalog / "removed.yaml").write_text(
+        "removed:\n- name: pulled\n  reason: recalled\n  date: '2026-01-01'\n", encoding="utf-8")
+    monkeypatch.setattr(plugin_catalog, "get_catalog_dir", lambda: catalog)
+    sha = _commit(repo, {"plugin.yaml": "name: pulled\nversion: 1.0.0\n", "__init__.py": "",
+                         "desktop/plugin.js": "export default { id: 'pulled' }\n"})
+
+    result = install.install_desktop_plugin(URL, ref=sha)
+
+    assert result["ok"] is False and "removed from the Hermes plugin catalog" in result["error"], result
+    assert not (_root(home) / "pulled").exists()
+
+
 def test_the_install_is_the_reviewed_commit_and_nothing_else(home, repo):
     reviewed = _commit(repo, {"plugin.js": "export default { v: 1 }\n"})
     _commit(repo, {"plugin.js": "export default { v: 2 }\n"})

@@ -487,9 +487,17 @@ def test_save_keeps_a_files_mode_and_gives_a_new_file_the_default_one(client, sa
 
 @pytest.mark.platforms("posix")
 def test_save_rewrites_a_file_that_cannot_be_renamed_over(client, sandboxes, monkeypatch):
-    """A file that is itself a mount point refuses the rename with EBUSY; the save still lands."""
+    """A file that is itself a mount point refuses the rename with EBUSY; the save still lands, also
+    when the file is writable for us but not ours to chmod."""
     shared = sandboxes["shared"]
-    replace = os.replace
+    replace, fchmod, mounted = os.replace, os.fchmod, (shared / "note.txt").stat().st_ino
+
+    def not_ours(fd, mode):
+        if os.fstat(fd).st_ino == mounted:
+            raise PermissionError(1, "Operation not permitted")
+        return fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchmod", not_ours)
 
     def busy(src, dst, **options):
         if os.path.basename(dst) == "note.txt":

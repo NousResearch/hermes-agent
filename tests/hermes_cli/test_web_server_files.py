@@ -105,11 +105,11 @@ def test_atomic_write_failure_preserves_original(forced_files_client, monkeypatc
     previous = target.read_bytes()
     original_replace = utils.files.os.replace
 
-    def fail_target_replace(source, destination):
-        if str(destination) == str(target):
+    def fail_target_replace(source, destination, **options):
+        if Path(destination).name == target.name:  # its full path, or its name inside the open folder
             assert target.read_bytes() == previous
             raise OSError("simulated write failure")
-        return original_replace(source, destination)
+        return original_replace(source, destination, **options)
 
     with monkeypatch.context() as patcher:
         patcher.setattr(utils.files.os, "replace", fail_target_replace)

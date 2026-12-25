@@ -149,11 +149,11 @@ def _names(config: Any, section: str, key: str, *, per_platform: str | None = No
     block = config.get(section) if isinstance(config, dict) else None
     if not isinstance(block, dict):
         return set()
-    names = set(parse_config_string_list(block.get(key)) or ())
+    names = set(parse_config_string_list(block.get(key), split_commas=False))
     platforms = block.get(per_platform) if per_platform else None
     if isinstance(platforms, dict):
         for value in platforms.values():
-            names |= set(parse_config_string_list(value) or ())
+            names |= set(parse_config_string_list(value, split_commas=False))
     return {str(n) for n in names}
 
 

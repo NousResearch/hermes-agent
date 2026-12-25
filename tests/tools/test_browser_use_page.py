@@ -101,7 +101,7 @@ class TestLivePage:
             monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
 
             def run(code: str) -> dict:
-                prelude = ("import re\ndef ref(text):\n"
+                prelude = ("import json, re\ndef ref(text):\n"
                            "    return re.search(r'^([a-z]{5}\\d+) .*' + text, page_list(), re.MULTILINE)[1]\n")
                 return json.loads(bu_cli.browser_exec(prelude + code, task_id="t", timeout_s=60))
 
@@ -231,14 +231,62 @@ print('log', js("log.textContent"), js("agree.checked"), js("location.hash"), '.
 """)["output"]
         assert "log card span  True  ." in out and "covered by 'Inner'" in out, out
 
-    def test_text_never_goes_to_a_field_inside_the_one_named(self, page):
+    def test_whatever_has_its_own_ref_is_never_pressed_through_another(self, page):
+        """Each kind of control around each kind the list gives a ref to: beside free space, and filling it."""
         out = page("""
-js("document.body.innerHTML = `<div id=ed contenteditable=true aria-label=Editor onfocus='inner.focus()'>Body <input id=inner value=keep></div>`")
+js('''window.build = (outer, inner, full) => {
+  document.body.innerHTML = '<p id=log></p>' + outer;
+  const o = document.getElementById('o'), t = document.createElement('template');
+  t.innerHTML = inner; const i = t.content.firstChild;
+  o.style.cssText = 'display:block;width:300px;height:60px;padding:0;text-align:center;line-height:60px';
+  i.style.cssText = full ? 'display:block;width:100%;height:60px' : 'display:inline-block;width:60px;height:20px;line-height:20px';
+  i.setAttribute('aria-label', 'Inner'); o.append(i);
+  i.addEventListener('click', e => { e.stopPropagation(); log.textContent += 'inner'; });
+  (document.getElementById('box') || o).addEventListener('click', () => log.textContent += 'outer');
+}''')
+outers = ['<div id=o role=button aria-label=Outer></div>', '<a id=o href="#x" aria-label=Outer></a>', '<button id=o aria-label=Outer></button>',
+          '<div id=o tabindex=0 role=option aria-label=Outer></div>', '<label id=o><input id=box type=checkbox aria-label=Outer style="display:none"></label>']
+inners = ['<span onclick="1">x</span>', '<span tabindex=0>x</span>', '<span role=button>x</span>', '<button>x</button>', '<a href="#y">x</a>',
+          '<span contenteditable=plaintext-only>x</span>', '<span contenteditable=TRUE>x</span>', '<input value=x>']
+for o in outers:
+    for i in inners:
+        for full in (False, True):
+            js(f"build({json.dumps(o)}, {json.dumps(i)}, {json.dumps(full)})")
+            both = 'Outer' in page_list() and 'Inner' in page_list()
+            try: click_ref(ref('"Outer"')); said = 'clicked'
+            except RuntimeError as e: said = "refused" if "covered by 'Inner'" in str(e) else str(e)
+            got = (both, said, js("log.textContent"))
+            if got != ((True, 'refused', '') if full else (True, 'clicked', 'outer')): print('WRONG', o, i, full, got)
+            click_ref(ref('"Inner"'))
+            if 'inner' not in js("log.textContent"): print('UNREACHABLE', o, i, full)
+print('checked')
+""")
+        assert out["success"] and out["output"].strip() == "checked", (out["output"], out.get("stderr"))
+
+    @pytest.mark.parametrize("editable", ["true", "plaintext-only"])
+    @pytest.mark.parametrize("inner", ["<input id=inner value=keep>", "<span id=inner contenteditable=plaintext-only tabindex=0>keep</span>"])
+    def test_text_never_goes_to_a_field_inside_the_one_named(self, page, editable, inner):
+        out = page(f"""
+js({json.dumps("document.body.innerHTML = " + json.dumps(f"<div id=ed contenteditable={editable} aria-label=Editor onfocus='inner.focus()'>Body <b contenteditable=false>{inner}</b></div>"))})
 try: print(fill_ref(ref('Editor'), 'x'))
 except RuntimeError as e: print(e)
-print('inner', js("inner.value"))
+print('inner', js("inner.value || inner.textContent"))
 """)["output"]
         assert "inner keep" in out and "did not keep the focus" in out, out
+
+    def test_a_moving_control_is_clicked_once_it_stops_and_not_before(self, page):
+        out = page("""
+js("document.body.innerHTML = `<div id=col style='position:absolute;top:0'></div><p id=log></p>`; window.step = 0; window.stop = 14;"
+   "for (let i = 0; i < 12; i++) { const b = document.createElement('button'); b.textContent = i == 6 ? 'Keep' : 'Delete ' + i;"
+   " b.style = 'display:block;height:40px'; b.onclick = () => log.textContent += b.textContent + ' '; col.append(b); }"
+   "setInterval(() => { if (step < stop) col.style.top = (step++ % 5) * 40 + 'px'; }, 30)")
+click_ref(ref('Keep')); print('log', js("log.textContent"), '.')
+js("window.stop = Infinity")
+try: click_ref(ref('Keep'))
+except RuntimeError as e: print(e)
+print('then', js("log.textContent"), '.')
+""")["output"]
+        assert "log Keep  ." in out and "then Keep  ." in out and "keeps moving" in out, out
 
     def test_controls_drawn_around_slotted_content_work(self, page):
         out = page("""
@@ -274,15 +322,72 @@ print('then', js(values))
         assert "FILLED" not in out and "kept 2026-01-01,20,#112233,42  ." in out and "then ,70,#aabbcc,-1.5" in out, out
         assert "such as #3366ff" in out, out
 
+    def test_a_fill_keeps_the_exact_value_or_changes_nothing(self, page):
+        """Values a browser would shorten, round, clamp or drop, against each kind of field."""
+        out = page("""
+fields = {'<input>': ['Alexandra', ' a  b ', 'a\\nb', ''], '<input maxlength=4>': ['Alexandra', 'Alex', '\U0001f600\U0001f600', '\U0001f600\U0001f600x', 'a\\n'],
+  '<textarea maxlength=4></textarea>': ['a\\r\\nbc', 'a\\nbcd', 'abcde'], '<input type=search maxlength=2>': ['abc', 'ab'], '<input type=tel maxlength=3>': ['1234', '123'],
+  '<input type=url>': ['http://a.b/c', 'x\\ny'], '<input type=email>': ['a@b.c'], '<input type=password maxlength=3>': ['abcd', 'abc'],
+  '<input type=number min=0 max=10 step=2>': ['15', '3', '1.50', '1e2', '1,5', 'x', ''],
+  '<input type=range min=0 max=10 step=2>': ['9', '15', '-1', '8', '8.0', 'x', ''], '<input type=range min=-1 max=1 step=any>': ['0.25', '1.01', ''],
+  '<input type=range min=0 max=1 step=0.1>': ['0.3', '0.35'], '<input type=color>': ['#ABCDEF', 'red', '#abc'],
+  '<input type=date min=2026-01-01>': ['2025-02-28', '2026-02-30', ''], '<input type=time>': ['14:30', '14:30:05', '25:00'],
+  '<input type=month>': ['2026-12', '2026-13'], '<input type=week>': ['2026-W52', '2026-W60'], '<input type=datetime-local>': ['2026-12-31T14:30', '2026-12-31']}
+start = {'number': '4', 'range': '0', 'color': '#112233', 'date': '2026-01-01', 'time': '01:01', 'month': '2026-01', 'week': '2026-W01', 'datetime-local': '2026-01-01T01:01'}
+for html, values in fields.items():
+    kind = (re.search('type=([a-z-]+)', html) or [0, 'text'])[1]; old = start.get(kind, 'old'[:2])
+    for value in values:
+        js("document.body.innerHTML = " + json.dumps(html) + "; window.edits = 0; window.f = document.body.firstChild; f.setAttribute('aria-label', 'F'); f.value = "
+           + json.dumps(old) + "; f.oninput = f.onchange = () => edits++")
+        try: fill_ref(ref('"F"'), value); said = 'filled'
+        except RuntimeError as e: said = 'refused' if 'was not changed' in str(e) else str(e)
+        kept, edits = js("[f.value, edits]")
+        same = kept == value.replace('\\r\\n', '\\n') or kind == 'color' and kept == value.lower() or (kind, value, kept) == ('range', '8.0', '8')
+        print(said, html, repr(value), kept) if said == 'filled' else None
+        if not (same if said == 'filled' else said == 'refused' and kept == old and not edits): print('WRONG', html, repr(value), said, repr(kept), edits)
+print('checked')
+""")
+        assert out["success"] and "WRONG" not in out["output"] and "checked" in out["output"], (out["output"], out.get("stderr"))
+        assert out["output"].count("filled ") == 28, out["output"]
+
+    def test_a_value_the_page_changes_afterwards_is_reported(self, page):
+        out = page("""
+js("document.body.innerHTML = `<input aria-label=Phone oninput=\\"this.value='(' + this.value + ')'\\"><input aria-label=Fixed value=keep oninput=\\"this.value='keep'\\">"
+   "<input type=password aria-label=Password oninput=\\"this.value='other1'\\"><select aria-label=Plan onchange='this.selectedIndex=0'><option>Free<option>Pro</select><input aria-label=Plain>`")
+for name, value in (('Phone', '555'), ('Fixed', 'new'), ('Password', 'hunter2'), ('Plan', 'Pro'), ('Plain', 'ok')): print('--', fill_ref(ref(name), value))
+""")["output"].split("--")
+        assert "holds '(555)'" in out[1] and "holds 'keep'" in out[2] and "holds 'Free'" in out[4], out
+        assert "it is not what was given" in out[3] and "other1" not in out[3] and "but the page" not in out[5], out
+
+    def test_an_option_and_a_text_are_found_as_they_are_printed(self, page):
+        out = page("""
+js("document.body.innerHTML = `<select id=s aria-label=Town><option>Los Angeles<option value=' la '>New&nbsp; York<option>Department of extremely long names, east"
+   "<option>Department of extremely long names, west<option>A single option that is much too long to be printed whole</select>"
+   "<p>Terms and&nbsp;conditions ${'word '.repeat(200)} needle</p><button>${'Long '.repeat(30)} pin</button>`")
+listed = page_list(); long = re.search('A single[^|\\n]*\u2026', listed)[0]
+for value in ('New York', 'la', long, 'los angeles'): fill_ref(ref('Town'), value); print('picked', js("s.selectedIndex"))
+try: fill_ref(ref('Town'), 'Department of\u2026')
+except RuntimeError as e: print(e)
+for text in ('terms and conditions', 'word  needle', 'pin'): print(text, '=>', page_list(find=text)[-60:])
+""")
+        assert out["success"], out["stderr"]
+        out = out["output"]
+        assert re.findall(r"picked (\d)", out) == ["1", "1", "4", "0"], out
+        assert "Options: Department of extremely long names, east | Department of extremely long names, west" in out, out
+        assert "nothing matches" not in out and out.count("needle") == 2, out
+
     @pytest.mark.parametrize("field", ["<input id=b aria-label=B value=old>", "<select id=b aria-label=B><option>old<option>new</select>"])
     def test_a_dialog_opened_by_moving_the_focus_is_reported_and_nothing_filled(self, page, field):
         out = page(f"""
-js({json.dumps("document.body.innerHTML = " + json.dumps("<input id=a>" + field) + "; a.focus(); a.onblur = () => alert('Required')")})
+js({json.dumps("document.body.innerHTML = " + json.dumps("<input id=a>" + field) + "; a.focus(); a.onblur = () => alert('Required'); b.onfocus = () => document.title = 'resumed'")})
 print(fill_ref(ref('"B"'), 'new'))
 """)
         assert out["success"] and "Required" in out["output"] and "was not filled" in out["output"], out.get("stderr")
-        after = page("cdp('Page.handleJavaScriptDialog', accept=True)\nimport time; time.sleep(0.5)\nprint('value', js('b.value'))")
-        assert "value old" in after["output"], after
+        # The held script goes on from the focus event to its end before the page can answer anything else.
+        after = page("cdp('Page.handleJavaScriptDialog', accept=True)\nimport time\nend = time.monotonic() + 20\n"
+                     "while js('document.title') != 'resumed' and time.monotonic() < end: time.sleep(0.02)\n"
+                     "print('value', js('b.value'), js('document.title'))")
+        assert "value old resumed" in after["output"], after
 
     def test_a_dialog_a_fill_opens_is_reported(self, page):
         out = page("""

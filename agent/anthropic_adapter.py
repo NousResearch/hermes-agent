@@ -483,7 +483,12 @@ def _mtls_kwargs(base_url) -> dict[str, Any]:
     ``agent.ssl_verify``; the Anthropic SDK takes an ``http_client`` rather than ``verify=``."""
     from agent.ssl_verify import mtls_settings, resolve_httpx_verify  # health: allow PLC0415 -- lazy like every client dependency here
 
-    return {"verify": resolve_httpx_verify(base_url=str(base_url or ""))} if mtls_settings() else {}
+    if not mtls_settings():
+        return {}
+    from hermes_cli.config import get_custom_provider_tls_settings, load_config_readonly  # health: allow PLC0415 -- agent.mtls only
+
+    tls = get_custom_provider_tls_settings(str(base_url or ""), config=load_config_readonly())
+    return {"verify": resolve_httpx_verify(ca_bundle=tls.get("ssl_ca_cert"), ssl_verify=tls.get("ssl_verify"))}
 
 
 def _mtls_http_client(sdk, verify, timeout):

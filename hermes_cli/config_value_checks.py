@@ -65,9 +65,13 @@ def _validate_mtls(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
                "Point ca_cert at the signing bundle for your private PKI, or clear it to use the OS store.")
     password_env = block.get("password_env")
     if isinstance(password_env, str) and password_env.strip():
-        import os
+        from agent.ssl_verify import MtlsConfigError, _mtls_password  # health: allow PLC0415 -- agent.mtls only
 
-        if not os.environ.get(password_env.strip()):
+        try:
+            unset = not _mtls_password(block)
+        except MtlsConfigError:  # no profile's secrets are bound here, so nothing can be said
+            unset = False
+        if unset:
             _issue(issues, "warning",
                    f"agent.mtls.password_env names '{password_env.strip()}', which is not set",
                    "Add it to ~/.hermes/.env, or clear password_env when the key is unencrypted.")

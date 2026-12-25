@@ -1284,16 +1284,17 @@ What the block applies to:
 | Remote MCP servers (Streamable HTTP and SSE) | Only when the server entry sets no `client_cert` | Per-server `client_cert` / `client_key` always win |
 | Browser, terminal, web tools | No — they have their own TLS stacks | — |
 
-`agent.mtls.ca_cert` is a *fallback* trust root, used only when the endpoint
-names no bundle of its own; it never overrides a provider `ssl_ca_cert` or a
-per-server `ssl_verify`. A missing or unreadable certificate is never fatal:
+`agent.mtls.ca_cert` is trusted *in addition to* the system's certificates, so
+public providers keep working. An endpoint that names its own bundle (a provider
+`ssl_ca_cert`, a per-server `ssl_verify` path) trusts only that bundle. A missing
+or unreadable certificate is never fatal:
 Hermes logs one warning per process and connects without a client certificate,
 so a typo leaves the endpoint's own TLS error as the visible symptom rather
-than taking the agent offline. `hermes config check` reports the missing file
-up front.
+than taking the agent offline. `hermes doctor` loads the certificate and
+reports what is wrong with it.
 
 Passphrases never live in `config.yaml` — `password_env` names an environment
-variable (`~/.hermes/.env`), so backups and config dumps carry no secret.
+variable (the profile's `.env`), so backups and config dumps carry no secret.
 
 ## Trusted-by-placement extension points [#trusted-by-placement]
 

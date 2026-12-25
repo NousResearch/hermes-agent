@@ -51,6 +51,9 @@ logger = logging.getLogger(__name__)
 # state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
 _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
 
+# Under a home's ``cache/``: the full tool outputs its state.db points at by path.
+SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
+
 
 def _is_store_file(path: Path) -> bool:
     """Whether *path* names a file the storage backend owns, as given or once resolved."""
@@ -684,6 +687,30 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
         except Exception as exc:  # one broken plugin must not block the rest of the restore
             logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
     return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
+
+
+def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The home (as archive parts, ``()`` for the root) a saved tool result belongs to; None for any other member."""
+    start = 2 if parts and parts[0] == "profiles" else 0
+    home = parts[start:]
+    if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
+        return parts[:start]
+    return None
+
+
+class ResultRestore:
+    """Publish databases before saved results. A retained state.db must never receive another home's outputs."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.restored: set[Path] = set()
+
+    def keep_existing(self, parts: tuple[str, ...]) -> bool:
+        home = result_home(parts)
+        if home is None:
+            return False
+        db = self.root.joinpath(*home, "state.db")
+        return db not in self.restored and db.exists()
 
 
 def _default_new_file_mode() -> Optional[int]:

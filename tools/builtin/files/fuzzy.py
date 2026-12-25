@@ -762,7 +762,15 @@ def _unicode_edit_plan(old_string: str, new_string: str) -> tuple[str, list]:
     """``(normalized old, old->new opcodes)``: independent of the file region, so
     a replace_all computes it once for every match."""
     norm_old = _unicode_normalize(old_string)
-    return norm_old, SequenceMatcher(None, norm_old, new_string).get_opcodes()
+    opcodes = SequenceMatcher(None, norm_old, new_string).get_opcodes()
+    # Even short repeats can pair a surviving quote with the one being
+    # replaced. As for line endings, prefer positions on a tie.
+    if len(norm_old) == len(new_string):
+        matched = sum(i2 - i1 for tag, i1, i2, _, _ in opcodes if tag == "equal")
+        in_place = sum(a == b for a, b in zip(norm_old, new_string))
+        if in_place >= matched:
+            opcodes = [("aligned", 0, len(norm_old), 0, len(new_string))]
+    return norm_old, opcodes
 
 
 def _preserve_unicode_in_replacement(file_region: str, new_string: str,
@@ -783,6 +791,22 @@ def _preserve_unicode_in_replacement(file_region: str, new_string: str,
             orig_start = bisect.bisect_right(file_orig_to_norm, i1) - 1
             orig_end = _norm_end_to_orig(file_orig_to_norm, orig_start, i2)
             result_parts.append(file_region[orig_start:orig_end])
+        elif tag == "aligned":
+            # Keep a glyph only when its entire expansion is unchanged.
+            for pos, char in enumerate(file_region):
+                start, end = file_orig_to_norm[pos], file_orig_to_norm[pos + 1]
+                replacement = new_string[start:end]
+                result_parts.append(char if replacement == norm_old[start:end] else replacement)
+        elif tag == "replace" and i2 == len(norm_old) and norm_old[-1] == new_string[-1]:
+            # After a length change only the common suffix is aligned. Round
+            # up to avoid turning a surviving half of "--" back into an em dash.
+            while i2 > i1 and j2 > j1 and norm_old[i2 - 1] == new_string[j2 - 1]:
+                i2 -= 1
+                j2 -= 1
+            suffix = _norm_end_to_orig(file_orig_to_norm, 0, i2)
+            j2 += file_orig_to_norm[suffix] - i2
+            result_parts.append(new_string[j1:j2])
+            result_parts.append(file_region[suffix:])
         elif tag != "delete":
             result_parts.append(new_string[j1:j2])
     return "".join(result_parts)

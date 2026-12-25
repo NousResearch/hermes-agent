@@ -282,6 +282,32 @@ class TestReplaceAll:
 class TestUnicodeNormalized:
     """Tests for the unicode_normalized strategy (Bug 5)."""
 
+    @pytest.mark.parametrize("tail", ["", " " * 240], ids=["short", "padded"])
+    def test_tied_quote_match_keeps_the_quote_at_its_position(self, tail):
+        # Both quotes normalize to an apostrophe. Only the first one is edited.
+        result, count, _, error = fuzzy_find_and_replace(
+            "‘’" + tail, "''" + tail, "x'" + tail
+        )
+        assert error is None
+        assert count == 1
+        assert result == "x’" + tail
+
+    @pytest.mark.parametrize("original, old, new, before, after", [
+        ("old", "old", "new", "", ""),
+        ("old", "old", "new", " END", " FIN"),
+        ("old—", "old--", "new-", "", ""),  # Only half a normalized dash survives.
+    ])
+    def test_repetitive_text_keeps_unchanged_typography(self, original, old, new, before, after):
+        # Long enough for SequenceMatcher to treat all repeated characters as popular.
+        text = ' “same line” — unchanged.' * 10
+        plain = ' "same line" -- unchanged.' * 10
+        result, count, _, error = fuzzy_find_and_replace(
+            original + text + before, old + plain + before, new + plain + after
+        )
+        assert error is None
+        assert count == 1
+        assert result == new + text + after
+
     def test_em_dash_matched(self):
         """Em-dash in content should match ASCII '--' in pattern."""
         content = "return value\u2014fallback"

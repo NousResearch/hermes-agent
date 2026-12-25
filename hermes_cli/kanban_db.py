@@ -314,6 +314,13 @@ KANBAN_RATE_LIMIT_EXIT_CODE = 75
 # the FIRST occurrence instead of spending ``failure_limit`` identical spawns. 78 == BSD EX_CONFIG.
 KANBAN_TERMINAL_PROVIDER_EXIT_CODE = 78
 
+# Worker exit "the provider refused this request on content-policy grounds" (safety filter).
+# Retrying the same input is not a recovery, so the dispatcher blocks the card on the FIRST
+# occurrence, sticky until a human reviews it, WITHOUT counting a failure (the refusal says
+# nothing about the worker's health) and without a second automatic worker. Not a config or
+# credential fault, so no credential/config advice. 79 == BSD EX_UNAVAILABLE.
+KANBAN_CONTENT_POLICY_EXIT_CODE = 79
+
 
 def _resolve_crash_grace_seconds() -> int:
     """``HERMES_KANBAN_CRASH_GRACE_SECONDS`` (0 = immediate, for tests) else default."""

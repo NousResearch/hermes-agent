@@ -66,6 +66,18 @@ def test_dispatcher_spawned_worker_signals_a_terminal_provider_error(monkeypatch
     assert _run_non_quiet(monkeypatch, {"failed": True, "failure_reason": reason}) == 1
 
 
+def test_dispatcher_spawned_worker_signals_content_policy_blocked(monkeypatch):
+    """Content-policy blocks are permanent for identical input: retrying unchanged would yield
+    the same refusal, so the dispatcher blocks after ONE spawn (exit 79) instead of burning
+    the failure_limit budget. The owner hint is 'rephrase', not 'fix config'."""
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_abc123")
+    from hermes_cli.kanban_db import KANBAN_CONTENT_POLICY_EXIT_CODE
+    assert _run_non_quiet(monkeypatch, {"failed": True, "failure_reason": "content_policy_blocked"}) == KANBAN_CONTENT_POLICY_EXIT_CODE
+    monkeypatch.delenv("HERMES_KANBAN_TASK")
+    # Non-kanban runs still exit 1
+    assert _run_non_quiet(monkeypatch, {"failed": True, "failure_reason": "content_policy_blocked"}) == 1
+
+
 def test_dispatcher_spawned_worker_keeps_a_plain_failure_at_one(monkeypatch):
     """Control: a task-level failure (or an unknown reason) is neither transient nor terminal —
     the worker exits 1 and the dispatcher counts it against ``kanban.failure_limit`` as before."""
@@ -107,3 +119,30 @@ def test_quiet_kanban_worker_exits_tempfail_when_credentials_are_rate_limited(mo
     with pytest.raises(SystemExit) as exc:
         cli._run_single_query_mode(stub, "do the thing", None, True, True)
     assert exc.value.code == expected
+
+
+# --- typed provider refusal -> worker exit, through the REAL classifier -------------------------
+
+
+def test_classified_policy_refusal_exits_content_policy_code_for_kanban_workers():
+    """classifier -> turn result -> ``turn_exit_code``: nothing mocked between the typed provider
+    response and the Kanban exit code. Transient/terminal/generic mappings are unchanged."""
+    from agent.error_classifier import classify_api_error
+    from hermes_cli.kanban_db import (
+        KANBAN_CONTENT_POLICY_EXIT_CODE, KANBAN_RATE_LIMIT_EXIT_CODE, KANBAN_TERMINAL_PROVIDER_EXIT_CODE,
+    )
+    from hermes_cli.turn_exit import turn_exit_code
+
+    class _Err(Exception):
+        status_code = 403
+        body = {"error": {"code": "content_filter", "message": "fixture"}}
+
+    reason = classify_api_error(_Err("synthetic response")).reason.value
+    assert reason == "content_policy_blocked"
+    refused = {"failed": True, "failure_reason": reason}
+    assert turn_exit_code(refused, kanban_worker=True) == KANBAN_CONTENT_POLICY_EXIT_CODE
+    assert turn_exit_code(refused, kanban_worker=False) == 1  # not a Kanban worker: plain failure
+    assert turn_exit_code({"failed": True, "failure_reason": "rate_limit"}, kanban_worker=True) == KANBAN_RATE_LIMIT_EXIT_CODE
+    assert turn_exit_code({"failed": True, "failure_reason": "auth"}, kanban_worker=True) == KANBAN_TERMINAL_PROVIDER_EXIT_CODE
+    assert turn_exit_code({"failed": True, "failure_reason": "format_error"}, kanban_worker=True) == 1
+    assert turn_exit_code({"failed": False}, kanban_worker=True) == 0

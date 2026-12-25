@@ -114,14 +114,24 @@ def _latest_event_ts(events: Iterable[Any], kinds: set[str]) -> int:
 
 def _latest_gave_up_is_terminal_provider(events: Iterable[Any]) -> bool:
     """True when the most recent breaker trip was a terminal provider error (credential
-    revoked, model gone) and nothing has resumed the task since."""
+    revoked, model gone) or content-policy refusal, and nothing has resumed the task since."""
+    return _latest_terminal_trip_kind(events) is not None
+
+
+def _latest_terminal_trip_kind(events: Iterable[Any]) -> str | None:
+    """Return 'terminal_provider', 'content_policy', or None based on most recent gave_up."""
     for ev in reversed(list(events)):
         kind = _event_kind(ev)
         if kind == "gave_up":
-            return bool(_parse_payload(ev).get("terminal_provider"))
+            payload = _parse_payload(ev)
+            if payload.get("terminal_provider"):
+                return "terminal_provider"
+            if payload.get("content_policy"):
+                return "content_policy"
+            return None
         if kind in {"unblocked", "promoted", "completed", "claimed"}:
-            return False
-    return False
+            return None
+    return None
 
 
 def _cli_hint(label: str, command: str, *, suggested: bool = False) -> DiagnosticAction:
@@ -381,10 +391,10 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     threshold = _positive_int(_failure_threshold(cfg), 3)
     failure_limit = _positive_int(cfg.get("failure_limit"), threshold)
     failures = _first_field(task, "consecutive_failures", "spawn_failures", 0)
-    # A terminal provider error (credential revoked, model gone) blocks the card after ONE
-    # attempt, below any threshold; it still needs an operator, so diagnose it now.
-    terminal_trip = _latest_gave_up_is_terminal_provider(events)
-    if not terminal_trip and (failures is None or failures < threshold):
+    # A terminal provider error (credential revoked, model gone) or content-policy
+    # refusal blocks the card after ONE attempt, below any threshold; diagnose it now.
+    terminal_trip_kind = _latest_terminal_trip_kind(events)
+    if not terminal_trip_kind and (failures is None or failures < threshold):
         return []
     failures = failures or 0
     last_err = _first_field(task, "last_failure_error", "last_spawn_error")
@@ -413,7 +423,16 @@ def _rule_repeated_failures(task, events, runs, now, cfg) -> list[Diagnostic]:
     severity = "critical" if failures >= threshold * 2 else "error"
     err_snippet = _error_snippet(last_err)
     outcome_label = _OUTCOME_LABELS.get(most_recent_outcome or "", "failure")
-    if terminal_trip:
+    if terminal_trip_kind == "content_policy":
+        title = "Blocked by provider policy — automatic retry stopped, human review required"
+        detail = (
+            f"The provider refused this request on content-policy grounds. The dispatcher blocked "
+            f"the task on the first occurrence instead of re-running the same input or spending the "
+            f"{failure_limit}-attempt retry budget; the failure counter was not incremented. A person "
+            f"must review the task before it is unblocked. This is not a credential or configuration "
+            f"fault. Full last error:\n\n{err_snippet}"
+        )
+    elif terminal_trip_kind == "terminal_provider":
         title = "Provider rejected this profile's credential or model — blocked after one attempt"
         detail = (
             f"The worker's provider call failed with an error a retry cannot fix (revoked or invalid "

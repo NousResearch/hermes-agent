@@ -44,6 +44,12 @@ def _dead_worker_with_log(conn, tid: str, pid: int, rc: int) -> None:
     conn.commit()
     log = kb.worker_log_path(tid)
     log.parent.mkdir(parents=True, exist_ok=True)
+    # The spawn's own step: open the log and write THIS run's start marker. Without it the
+    # attempt's log output is unknown by design (see test_kanban_run_scoped_log.py).
+    from hermes_cli import kanban_worker_log as kwl
+    claimed = kb.get_task(conn, tid)
+    with open(log, "ab") as marked:
+        assert kwl.mark_run_start(marked, tid, claimed.current_run_id, claimed.claim_lock)
     with open(log, "a", encoding="utf-8") as f:
         f.write(f"the model said something\n\nResume this session with:\n  hermes --resume x\n\n{KANBAN_WORKER_EXIT_TRAILER}{rc}\n")
 

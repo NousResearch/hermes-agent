@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 from pathlib import Path
 from typing import Optional
@@ -96,3 +97,69 @@ def open_task_worker_log(task, board: Optional[str]):
     log_path = _kb.worker_log_path(task.id, board=board)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     return open_worker_log(log_path)
+
+
+# ---------------------------------------------------------------------------
+# Run boundary. The per-task log is append-only across attempts, so text in it does not by
+# itself belong to the attempt being judged. Each spawn writes one marker line, naming the
+# task, the run and a short digest of the claim, AFTER the log is opened (and rotated) and
+# BEFORE the child starts. A diagnostic read takes only the bytes between this run's marker
+# and the next marker (or EOF), and tails THAT slice. No marker for this exact run means the
+# attempt's own output is unknown; older text is never used in its place.
+# ---------------------------------------------------------------------------
+
+RUN_START_PREFIX = "[hermes-kanban run-start "
+# Bound on how much of the file one diagnostic read scans; a marker outside it counts as absent.
+MAX_RUN_SCAN_BYTES = 16 * 1024 * 1024
+
+
+def run_start_marker(task_id: str, run_id: int, claim_lock: Optional[str]) -> str:
+    digest = hashlib.sha256(str(claim_lock or "").encode("utf-8")).hexdigest()[:12]
+    return f"{RUN_START_PREFIX}task={task_id} run={int(run_id)} claim={digest}]"
+
+
+def mark_run_start(log_f, task_id: str, run_id: Optional[int], claim_lock: Optional[str]) -> bool:
+    """Write this run's start marker to the open (append) log; False when it could not be recorded.
+
+    Failure is safe: with no marker the run's diagnostics read as unknown, never as old text."""
+    if run_id is None or not claim_lock:
+        return False
+    try:
+        log_f.write(("\n" + run_start_marker(task_id, run_id, claim_lock) + "\n").encode("utf-8"))
+        log_f.flush()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def read_run_log(
+    task_id: str, run_id: Optional[int], claim_lock: Optional[str], *,
+    board: Optional[str] = None, tail_bytes: Optional[int] = None,
+) -> Optional[str]:
+    """Log text written by exactly this run, or None when no trustworthy boundary exists.
+
+    Scope first, then tail: ``tail_bytes`` is applied to the run's own slice, so a long earlier
+    attempt can neither supply nor push out the current attempt's text."""
+    if run_id is None or not claim_lock:
+        return None
+    from hermes_cli import kanban_db as _kb
+    path = _kb.worker_log_path(task_id, board=board)
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            if size > MAX_RUN_SCAN_BYTES:
+                f.seek(size - MAX_RUN_SCAN_BYTES)
+            raw = f.read()
+    except OSError:
+        return None
+    marker = ("\n" + run_start_marker(task_id, run_id, claim_lock) + "\n").encode("utf-8")
+    at = raw.rfind(marker)
+    if at == -1:
+        return None
+    body = raw[at + len(marker):]
+    nxt = body.find(("\n" + RUN_START_PREFIX).encode("utf-8"))
+    if nxt != -1:
+        body = body[:nxt]
+    if tail_bytes is not None and len(body) > tail_bytes:
+        body = body[-tail_bytes:]
+    return body.decode("utf-8", errors="replace")

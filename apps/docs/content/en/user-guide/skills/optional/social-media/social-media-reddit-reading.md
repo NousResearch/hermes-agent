@@ -46,9 +46,9 @@ and it never posts, votes or messages.
 ## Prerequisites
 
 None. Needs the `web_search` and `web_extract` tools (both in the default toolset) and no
-entry in `~/.hermes/.env`. Reddit's anonymous `.rss` feeds return 404 and new public API
-app registrations are closed, which is why this skill carries no script and asks for no
-credentials.
+entry in the `.env` file whose path `hermes config show` prints. Reddit's anonymous `.rss`
+feeds return 404 and new public API app registrations are closed, which is why this skill
+carries no script and asks for no credentials.
 
 ## How to Run
 
@@ -66,8 +66,8 @@ web_extract(urls=["https://www.reddit.com/r/LocalLLaMA/comments/1rf48gc/hermes_a
 | Threads on a topic, all of Reddit | `web_search(query="site:reddit.com <keywords>")` |
 | Threads in one subreddit | `web_search(query="site:reddit.com/r/<sub> <keywords>")` |
 | A user's posts on a topic | `web_search(query="site:reddit.com/user/<name> <keywords>")` |
-| Post text, scores, comments | `web_extract(urls=["https://www.reddit.com/r/<sub>/comments/<id>/<slug>/"])` |
-| One comment | `web_extract(urls=["https://www.reddit.com/r/<sub>/comments/<id>/<slug>/<comment-id>/"])` |
+| Post text and comments (scores only on some backends) | `web_extract(urls=["https://www.reddit.com/r/<sub>/comments/<id>/<slug>/"])` |
+| The thread containing one comment (comment permalink) | `web_extract(urls=["https://www.reddit.com/r/<sub>/comments/<id>/<slug>/<comment-id>/"])` |
 
 ## Procedure
 
@@ -80,9 +80,10 @@ without it are subreddit, search or user pages, which extract poorly or not at a
 re-run the query, and if it still leaks, tell the user the backend did not honour the
 filter instead of presenting the results as Reddit.
 
-③ Open the threads worth reading with `web_extract`, one URL per call, in parallel when
-comparing several. Done when you have the post body and the comment text; scores and
-comment counts appear on some backends and not others.
+③ Open the threads worth reading with `web_extract`. It takes a `urls=[...]` list, so pass
+the thread URLs in one call, or a few at a time when comparing several. Done when you have
+the post body and the comment text; scores and comment counts appear on some backends and
+not others.
 
 ④ Answer from the thread bodies, not from the search snippets, and cite the thread
 permalink (`https://www.reddit.com/r/<sub>/comments/<id>/`). `grounded-citations`
@@ -99,8 +100,9 @@ thread's contents from its title.
   triage, never quote them as the thread's text.
 - `web_extract` on a subreddit front page, a search listing or a `/user/` page can fail
   with a source error or return only navigation chrome. Extract thread URLs, not listings.
-- `old.reddit.com` sometimes serves a thread when `www` does not, but the extract can come
-  back with navigation chrome and part of the page in another language. Prefer `www`.
+- `old.reddit.com` can return the same thread, but the extract may carry navigation chrome
+  and part of the page in another language, and some extract backends refuse that host.
+  Prefer `www`.
 - The extract is the page as served to a datacentre IP: comment order and how many
   comments appear can differ from a logged-in browser, and "more comments" links are not
   followed. Report what you see rather than a total.

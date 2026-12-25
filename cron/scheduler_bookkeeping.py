@@ -127,8 +127,10 @@ def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, rec
     if delivery_outcome == "queued":
         # A drain that already finished this send (cron/delivery_outcome.py) is the real outcome.
         delivery_outcome = settled_outcome(execution_id) or "queued"
-    if delivery_outcome in ("delivered", "not_configured") and not d.success:
-        # Failure ping left the process (or had a configured target): mark the incident alerted.
+    if delivery_outcome == "delivered" and not d.success:
+        # Only a failure ping that left the process marks the incident alerted. ``not_configured``
+        # sent nothing: stamping alerted_at there starts the repeat cooldown and silences later
+        # failures as suppressed_acked while the operator was never told.
         scheduler._mark_incident_alerted(d.failure_incident_id)
     from functools import partial
     from cron.executions import FIRER_FINISHED_STATES, get_execution, recover_receipted_execution

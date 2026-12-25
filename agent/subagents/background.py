@@ -40,7 +40,7 @@ from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, stalled_error_text
 from agent.subagents.receipts import mark_shared_workspace
-from agent.subagents.redaction import redact_child_result, redact_completion_event
+from agent.subagents.redaction import redact_child_result, redact_child_value, redact_completion_event
 
 logger = logging.getLogger(__name__)
 
@@ -827,8 +827,10 @@ def _finished_rows(origin_ui_session_id: str, parent_session_id: str, limit: int
 
 def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]]:
     """``(task_index, status, entry, result)`` per settled task of one unit row; a task still waiting on its
-    automatic resume is not settled."""
-    task, result = row.task, redact_child_result(row.result)
+    automatic resume is not settled. *entry* and *result* are the stored JSON as it is, and a row an older release
+    wrote may hold secrets: a caller redacts whatever child text it returns (``_failed_tasks``). Scrubbing whole
+    results here read every summary of every row only to return an index and a status."""
+    task, result = row.task, row.result
     tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
     if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
         return []
@@ -873,7 +875,7 @@ def _failed_tasks(rows, limit: int) -> list[dict[str, Any]]:
         for index, status, entry, result in _finished_tasks(row):
             if status not in _FAILED_TASK_STATES:
                 continue
-            error = entry.get("error") or result.get("error")
+            error = redact_child_value(entry.get("error") or result.get("error"))
             failed.append({
                 "delegation_id": row.delegation_id, "task_index": index, "status": status,
                 # ``goals`` is the whole call's list (split units store it too); task_index indexes it.

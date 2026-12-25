@@ -9,6 +9,7 @@ sweep are the real ones, against a temp HERMES_HOME.
 import json
 import os
 import subprocess
+import threading
 import time
 from pathlib import Path
 from unittest.mock import patch
@@ -81,7 +82,7 @@ def test_a_limit_stopped_child_is_continued_after_a_restart_on_its_own_transcrip
     assert _db_rows(parent)[sid][0] == "completed"
 
 
-@pytest.mark.parametrize("cause", ["gateway", "user"])
+@pytest.mark.parametrize("cause", ["gateway", "user", "unrecorded", "system"])
 def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(cause):
     import threading
 
@@ -92,8 +93,11 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
     started, release = threading.Event(), threading.Event()
     model = _ScriptedModel()
 
+    parent_child = []
+
     def build(**kw):
         child = model(**kw)
+        parent_child.append(child)
         ok = child.run_conversation.side_effect
 
         def run_conversation(user_message, **rest):
@@ -111,6 +115,11 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
         assert started.wait(10)
         if cause == "gateway":
             interrupt_all(reason="gateway shutdown (test)", resumable=True)  # gateway/run_shutdown.py's call
+        elif cause == "system":  # a producer that is not a person (watchdog, lease loss) stops it
+            from agent.subagents.child_run import _signal_child_stop
+            _signal_child_stop(parent_child[0], "stopped", tool_reason="lease lost")
+        elif cause == "unrecorded":  # the child is killed and nothing recorded why
+            pass
         else:
             with _active_subagents_lock:
                 assert sid in _active_subagents
@@ -121,8 +130,44 @@ def test_a_gateway_shutdown_leaves_a_resumable_record_and_a_user_stop_does_not(c
     state, pinned, record = _db_rows(parent)[sid]
     if cause == "gateway":
         assert (state, record["resume_mode"], record["stop_cause"]) == ("resumable", "AUTO_ON_BOOT", "gateway_shutdown")
+    elif cause in ("unrecorded", "system"):  # #164344: an unknown cause is not a deliberate stop
+        assert (state, record["resume_mode"]) == ("resumable", "AUTO_AT") and record["next_attempt_at"] <= time.time()
     else:
         assert (state, pinned) == ("stopped", 0)
+
+
+@pytest.mark.parametrize("when", ["running", "attaching"])
+def test_a_users_follow_up_that_soft_interrupts_the_parent_leaves_the_child_stopped(when):
+    from agent.interrupt_control import InterruptControlMixin
+    from agent.subagents.spawn import delegate_task
+
+    model, parent = _ScriptedModel(), _parent()
+    parent.quiet_mode, parent._execution_thread_id, parent._tool_worker_threads = True, None, None
+    parent._active_request_abort = None
+    parent._hard_interrupt_requested = threading.Event()  # never set: a follow-up is a soft interrupt
+
+    def follow_up():
+        InterruptControlMixin.interrupt(parent, "use the other file instead")
+
+    def build(**kw):
+        child = model(**kw)
+        ok = child.run_conversation.side_effect
+
+        def run_conversation(user_message, **rest):
+            if when == "running":
+                follow_up()
+            ok(user_message, **rest)
+            return {"final_response": "Operation interrupted.", "interrupted": True, "completed": False}
+        child.run_conversation.side_effect = run_conversation
+        if when == "attaching":  # lands before the child joins the parent's fan-out list
+            follow_up()
+        return child
+
+    with patch("run_agent.AIAgent", side_effect=build):
+        out = json.loads(delegate_task(tasks=[{"goal": "long job"}], background=False, parent_agent=parent))
+
+    (state, _pinned, record), = _db_rows(parent).values()
+    assert (state, record["resume_mode"]) == ("stopped", None), out
 
 
 @pytest.mark.parametrize("stop", ["session", "child"])

@@ -8,7 +8,7 @@ import logging
 import threading
 from typing import Any, Literal, NamedTuple, Optional
 
-from agent.interrupt_compat import request_hard_interrupt
+from agent.interrupt_compat import note_stop_cause, request_hard_interrupt
 from tools.context import request_yield as _request_yield
 from tools.context import set_interrupt as _set_interrupt
 
@@ -608,6 +608,7 @@ class InterruptControlMixin:
                 if hard_cancel:
                     request_hard_interrupt(child, message, tool_reason=tool_interrupt_reason)
                 else:
+                    note_stop_cause(child, tool_interrupt_reason)
                     child.interrupt(message)
             except Exception as e:
                 logger.debug("Failed to propagate interrupt to child agent: %s", e)

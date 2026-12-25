@@ -53,50 +53,51 @@ def recover_missing(candidates, failed) -> None:
         print("  ⚠ Relaunch with `hermes dashboard --no-open --skip-build`.")
 
 
-def verified_replacements(plan, stale, failed, *, wait=5.0) -> set[int]:
-    """Registration happens after bind. Require a new, live registration at the same endpoint.
+def lost_serves(plan, stale, failed, *, wait=5.0) -> set[int]:
+    """Planned manual serves that are gone with no verified successor at their endpoint.
 
-    A shared grace period covers startup without multiplying the wait by the fleet size.
+    Only a manual process with a recorded endpoint can be judged. A supervisor or the Desktop app
+    owns bringing its own backend back, possibly on another port. Registration happens after bind,
+    so one shared grace period covers startup without multiplying the wait by the fleet size.
     """
     if stale is None:
         return set()
     rows = [r for r in getattr(plan, "runtimes", ()) or () if r.kind in ("serve", "dashboard")]
-    pending = [r for r in rows if r.pid and r.pid not in stale and r.pid not in failed
+    pending = [r for r in rows if r.supervisor == "manual-serve" and r.pid
+               and r.pid not in stale and r.pid not in failed
                and r.detail.get("host") and r.detail.get("port")]
     from hermes_cli.main_dashboard import _dashboard_listening
 
+    def endpoint(r):
+        return r.kind, r.profile, r.detail.get("host"), r.detail.get("port"), r.detail.get("hermes_home")
+
     old = {(r.pid, r.detail.get("create_time")) for r in rows}
-    endpoints = [(r.kind, r.profile, r.detail.get("host"), r.detail.get("port"),
-                  r.detail.get("hermes_home")) for r in rows]
+    endpoints = [endpoint(r) for r in rows]
     deadline = time.monotonic() + wait
-    replaced = set()
-    while pending:
+    lost = {r.pid for r in pending}
+    while lost:
         live = identity.ledger_entries(verified_only=True)
-        replaced = set()
         for r in pending:
-            endpoint = (r.kind, r.profile, r.detail["host"], r.detail["port"], r.detail.get("hermes_home"))
-            if endpoints.count(endpoint) != 1:
+            if r.pid not in lost or endpoints.count(endpoint(r)) != 1:
                 continue  # Never credit two planned processes with one replacement.
             for e in live:
+                # The plan is collected before the checkout moves, so the first update that installs
+                # this check has rows without a home. Those match on the endpoint alone.
                 if ((e["pid"], e.get("create_time")) not in old and e.get("create_time")
                         and e.get("purpose") == r.kind and (e.get("profile") or "default") == r.profile
                         and e.get("host") == r.detail["host"] and e.get("port") == r.detail["port"]
-                        and e.get("hermes_home") == r.detail.get("hermes_home")
+                        and r.detail.get("hermes_home") in (None, e.get("hermes_home"))
                         and _dashboard_listening(e["host"], e["port"])):
-                    replaced.add(r.pid)
+                    lost.discard(r.pid)
                     break
-        if len(replaced) == len(pending) or time.monotonic() >= deadline:
+        if not lost or time.monotonic() >= deadline:
             break
         time.sleep(0.2)
-    return replaced
+    return lost
 
-def report_missing(outcomes, stale, replaced, down) -> None:
-    if stale is None:
-        return
-    for row in outcomes:
-        pid = row["pid"]
-        if (row["kind"] in ("serve", "dashboard") and row["outcome"] == "failed"
-                and pid and pid not in stale and pid not in down and pid not in replaced):
-            down.add(pid)
-            print(f"  ⚠ Could not verify a replacement for {row['kind']} [{row['profile']}] "
-                  f"pid {pid}; check its owner or relaunch `hermes {row['kind']}`.")
+
+def report_lost(plan, lost) -> None:
+    for r in getattr(plan, "runtimes", ()) or ():
+        if r.pid in lost:
+            print(f"  ⚠ Could not verify a replacement for {r.kind} [{r.profile}] "
+                  f"pid {r.pid}; check its owner or relaunch `hermes {r.kind}`.")

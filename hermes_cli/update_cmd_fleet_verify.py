@@ -457,9 +457,11 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
             # has no evidence — that runtime stays on the name-matching path (and logs it).
             _live_gateway_pids = _live_gateway_pids_from_fleet(_fleet_snapshot)
             stale = {row.get("pid") for row in _stale_serve_rows} if _stale_serve_rows is not None else None
-            replaced = set()
             with _best_effort('Could not verify dashboard replacements: %s'):
-                replaced = dashboards.verified_replacements(_pre_update_plan, stale, _dashboards_down)
+                lost = dashboards.lost_serves(_pre_update_plan, stale, _dashboards_down)
+                dashboards.report_lost(_pre_update_plan, lost)
+                _dashboards_down |= lost
+                restart.incomplete = restart.incomplete or bool(lost)
             _runtime_outcomes = match_runtime_outcomes(
                 _pre_update_plan,
                 restarted_services=restart.restarted_services,
@@ -469,7 +471,7 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
                 failed_units=restart.failed_or_stale_units,
                 # Serve/dashboard reconcile by incarnation liveness, not unit names.
                 # See #100479.
-                stale_serve_pids=stale, replaced_serve_pids=replaced,
+                stale_serve_pids=stale,
                 failed_respawn_pids=_dashboards_down,
                 # A symlinked profile served by another install's checkout (#120240).
                 external_gateway_pids={row.get("pid") for row in _fleet_snapshot if row_is_external(row)},
@@ -480,8 +482,6 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
             from hermes_cli.update_serve_obligations import defer_manual_serve
 
             _settle_idle_on_demand_gone(restart, _pre_update_plan.runtimes, _runtime_outcomes)
-            dashboards.report_missing(_runtime_outcomes, stale, replaced, _dashboards_down)
-            restart.incomplete = restart.incomplete or bool(_dashboards_down)
             for runtime, outcome in zip(_pre_update_plan.runtimes, _runtime_outcomes):
                 if outcome["outcome"] == "unaccounted" and defer_manual_serve(asdict(runtime), require_alive=True):
                     outcome["outcome"] = "deferred"

@@ -1,5 +1,6 @@
 """A dashboard may die with its gateway before cleanup sees it (#176406)."""
 
+from hermes_cli.update_dashboard_successor import lost_serves
 from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan, match_runtime_outcomes
 
 
@@ -9,29 +10,59 @@ def planned():
                                                            "create_time": 123.0})
 
 
-def test_missing_before_cleanup_is_not_restarted():
+def test_lost_dashboard_is_failed_not_restarted():
     result = match_runtime_outcomes(
         UpdatePlan(runtimes=[planned()]), restarted_services=[], relaunched_profiles=[],
-        externally_supervised_profiles=[], killed_pids=set(), failed_units=[], stale_serve_pids=set())
+        externally_supervised_profiles=[], killed_pids=set(), failed_units=[], stale_serve_pids=set(),
+        failed_respawn_pids=lost_serves(UpdatePlan(runtimes=[planned()]), set(), set(), wait=0))
     assert result[0]["outcome"] == "failed"
+
 
 def test_evidence_requires_new_identity_matching_endpoint_and_listener(monkeypatch):
     from hermes_cli import main_dashboard, update_dashboard_successor as check
 
-    plan = UpdatePlan(runtimes=[planned()])
-    row = dict(plan.runtimes[0].detail, pid=902, purpose="dashboard", create_time=456.0)
+    r = planned()
+    r.detail["hermes_home"] = "home"
+    plan = UpdatePlan(runtimes=[r])
+    row = dict(r.detail, pid=902, purpose="dashboard", create_time=456.0)
     live = []
     monkeypatch.setattr(check.identity, "ledger_entries", lambda *, verified_only: live if verified_only else None)
     monkeypatch.setattr(main_dashboard, "_dashboard_listening", lambda *args: "127.0.0.1")
     for change in ({"pid": 901, "create_time": 123.0}, {"port": 9120}, {"profile": "other"},
                    {"purpose": "serve"}, {"host": "::1"}, {"hermes_home": "other"}):
         live[:] = [dict(row, **change)]
-        assert not check.verified_replacements(plan, set(), set(), wait=0)
+        assert lost_serves(plan, set(), set(), wait=0) == {901}
     live[:] = [row]
-    assert check.verified_replacements(plan, set(), set(), wait=0) == {901}
-    assert not check.verified_replacements(plan, {901}, set(), wait=0)
+    assert not lost_serves(plan, set(), set(), wait=0)
     monkeypatch.setattr(main_dashboard, "_dashboard_listening", lambda *args: None)
-    assert not check.verified_replacements(plan, set(), set(), wait=0)
+    assert lost_serves(plan, set(), set(), wait=0) == {901}
+    assert not lost_serves(plan, {901}, set(), wait=0)
+
+
+def test_plan_from_before_the_home_was_recorded_accepts_the_replacement(monkeypatch):
+    """The first update installing this check plans with the old collector."""
+    from hermes_cli import main_dashboard, update_dashboard_successor as check
+
+    plan = UpdatePlan(runtimes=[planned()])
+    live = [dict(planned().detail, pid=902, purpose="dashboard", create_time=456.0, hermes_home="home")]
+    monkeypatch.setattr(check.identity, "ledger_entries", lambda **kw: live)
+    monkeypatch.setattr(main_dashboard, "_dashboard_listening", lambda *args: "127.0.0.1")
+    assert not lost_serves(plan, set(), set(), wait=0)
+    live.clear()
+    assert lost_serves(plan, set(), set(), wait=0) == {901}
+
+
+def test_only_manual_rows_with_an_endpoint_are_judged(monkeypatch):
+    from hermes_cli import update_dashboard_successor as check
+
+    monkeypatch.setattr(check.identity, "ledger_entries", lambda **kw: [])
+    for owner in ("desktop", "desktop-ssh", "launchd", "systemd"):
+        r = planned()
+        r.supervisor = owner
+        assert not lost_serves(UpdatePlan(runtimes=[r]), set(), set(), wait=0)
+    r = planned()
+    del r.detail["port"]
+    assert not lost_serves(UpdatePlan(runtimes=[r]), set(), set(), wait=0)
 
 
 def test_recovery_only_for_missing_local_manual_dashboard(monkeypatch):
@@ -78,13 +109,12 @@ def test_recovery_only_for_missing_local_manual_dashboard(monkeypatch):
         assert not check.missing_before_cleanup(plan)
 
 
-def test_missing_replacement_flags_followup(capsys):
-    from hermes_cli.update_dashboard_successor import report_missing
+def test_lost_dashboard_prints_how_to_relaunch(capsys):
+    from hermes_cli.update_dashboard_successor import report_lost
 
-    down = set()
-    report_missing([dict(kind="dashboard", outcome="failed", profile="default", pid=901)], set(), set(), down)
-    assert down == {901}
-    assert "hermes dashboard" in capsys.readouterr().out
+    report_lost(UpdatePlan(runtimes=[planned()]), {901})
+    assert "relaunch `hermes dashboard`" in capsys.readouterr().out
+
 
 def test_actual_listener_and_registration_are_both_required(monkeypatch):
     import socket
@@ -98,7 +128,7 @@ def test_actual_listener_and_registration_are_both_required(monkeypatch):
         server.bind(("127.0.0.1", 0))
         r.detail["port"] = server.getsockname()[1]
         server.listen()
-        assert not check.verified_replacements(plan, set(), set(), wait=0)
+        assert lost_serves(plan, set(), set(), wait=0) == {901}
         live.append(dict(r.detail, pid=902, purpose="dashboard", create_time=456.0))
-        assert check.verified_replacements(plan, set(), set(), wait=0) == {901}
-    assert not check.verified_replacements(plan, set(), set(), wait=0)
+        assert not lost_serves(plan, set(), set(), wait=0)
+    assert lost_serves(plan, set(), set(), wait=0) == {901}

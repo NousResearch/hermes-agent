@@ -2,6 +2,7 @@ import { Terminal } from '@xterm/xterm'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runInNewContext } from 'node:vm'
 
 import { describe, expect, it, vi } from 'vitest'
 
@@ -10,7 +11,7 @@ import { progressTimeline } from './perf/lib/progress.mjs'
 import { brokenState, busyToken, missingLoad, send, streamDoneAt, writesShown } from './perf/scenarios/busy-workspace.mjs'
 import firstProgress, { classifyPair, firstProgressRunId, generationDoneAt, holdGate, turnGap } from './perf/scenarios/first-progress.mjs'
 import { turnId } from './perf/lib/turn-log.mjs'
-import { cleanupAction, handBack, ownedSession } from './perf/lib/owned-turn.mjs'
+import { handBack, ownedRun, ownerWire, readOwner, stopFrame } from './perf/lib/owned-turn.mjs'
 import { makeTerminalReader } from '../src/app/right-sidebar/terminal/buffer.ts'
 
 const SUBMIT = 1_000_000
@@ -428,17 +429,115 @@ describe('first-progress attribution: the user echo is acknowledgement only', ()
   })
 })
 
+describe('owned-turn wire: the page code itself on a scripted socket (Astra r4 #1)', () => {
+  // ownerWire/readOwner/stopFrame run as the renderer runs them; frames go through the wrapped send and
+  // the socket's own message listeners, shaped like the canonical wire the real app speaks.
+  const TAG = '[turn:fpwire-1]'
+  function wire() {
+    class FakeSocket {
+      constructor() { this.sent = []; this.listeners = []; this.readyState = 1 }
+      addEventListener(type, fn) { if (type === 'message') this.listeners.push(fn) }
+    }
+    FakeSocket.prototype.send = function (data) { this.sent.push(JSON.parse(data)) }
+    const ctx = { window: {}, WebSocket: FakeSocket, JSON, Object, Math, String, Array, Set }
+    const run = src => runInNewContext(src, ctx)
+    run(ownerWire(TAG))
+    const socket = new FakeSocket()
+    const deliver = frame => socket.listeners.forEach(fn => fn({ data: JSON.stringify({ jsonrpc: '2.0', ...frame }) }))
+    return {
+      socket,
+      out: (id, method, params) => socket.send(JSON.stringify({ jsonrpc: '2.0', id, method, params })),
+      reply: (id, result) => deliver({ id, result }),
+      refuse: (id, reason) => deliver({ id, error: { code: 4009, message: 'refused', data: { reason } } }),
+      event: (type, params, payload = {}) => deliver({ method: 'event', params: { type, ...params, payload } }),
+      read: () => run(readOwner(TAG)),
+      stop: () => run(stopFrame(TAG)),
+      interrupts: () => socket.sent.filter(f => f.method === 'session.interrupt')
+    }
+  }
+  const submitA = w => {
+    w.out(7, 'prompt.submit', { session_id: 's1', text: `${TAG} [[stream: 800]]`, submission_id: 'sub1', profile: 'default' })
+    w.reply(7, { status: 'queued', admission_id: 'adm1', execution_generation: null })
+    w.event('message.start', { session_id: 's1', admission_id: 'adm1', execution_generation: 1 }, { user_submission_id: 'sub1', turn_id: 't1' })
+  }
+
+  it('stops a still-running measured run with session.interrupt fenced to its generation, no hold_queue, on its socket', () => {
+    const w = wire()
+    submitA(w)
+    w.event('message.start', { session_id: 'f1', admission_id: 'admF', execution_generation: 5 }) // another chat: not ours, no effect
+    expect(w.stop()).toEqual({ sent: true, session: 's1', generation: 1, reason: null })
+    const [frame] = w.interrupts()
+    expect(frame).toMatchObject({ jsonrpc: '2.0', method: 'session.interrupt', params: { session_id: 's1', execution_generation: 1, profile: 'default' } })
+    expect(Object.keys(frame.params).sort()).toEqual(['execution_generation', 'profile', 'session_id'])
+    expect(frame.id).toMatch(/^perf-stop-/)
+    w.reply(frame.id, { execution_state: 'idle', execution_generation: 1 })
+    expect(w.read().stop.reply).toEqual({ refused: false, state: 'idle', generation: 1 })
+  })
+
+  it('the reviewer\'s witness: once the measured run completed and the follow-up started, nothing is sent', () => {
+    const w = wire()
+    submitA(w)
+    w.event('message.complete', { session_id: 's1', admission_id: 'adm1', execution_generation: 1 }, { status: 'complete' })
+    w.out(8, 'prompt.submit', { session_id: 's1', text: 'user follow-up [[stream: 800]]', submission_id: 'sub2', profile: 'default' })
+    w.reply(8, { status: 'queued', admission_id: 'adm2' })
+    w.event('message.start', { session_id: 's1', admission_id: 'adm2', execution_generation: 2 }, { user_submission_id: 'sub2' })
+    expect(w.read()).toMatchObject({ ended: true, laterStarts: [2], laterInput: ['prompt.submit'], runs: [{ session: 's1', generation: 1 }] })
+    expect(w.stop()).toMatchObject({ sent: false, generation: 1, reason: expect.stringMatching(/already ended/) })
+    expect(w.interrupts()).toEqual([])
+  })
+
+  it('a redirect (or steer) into the measured chat makes its run not provably ours', () => {
+    const w = wire()
+    submitA(w)
+    w.out(9, 'session.redirect', { session_id: 's1', text: 'user follow-up', execution_generation: 1 })
+    expect(w.stop()).toMatchObject({ sent: false, reason: expect.stringMatching(/other input \(session.redirect\)/) })
+    expect(w.interrupts()).toEqual([])
+  })
+
+  it('binds the run by submission id when message.start arrives before the submit reply', () => {
+    const w = wire()
+    w.out(7, 'prompt.submit', { session_id: 's1', text: `${TAG} hi`, submission_id: 'sub1' })
+    w.event('message.start', { session_id: 's1', admission_id: 'adm1', execution_generation: 3 }, { user_submission_id: 'sub1' })
+    w.reply(7, { status: 'queued', admission_id: 'adm1' })
+    expect(ownedRun(w.read())).toEqual({ session: 's1', generation: 3, reason: null })
+  })
+
+  it('records the gateway\'s stale_generation refusal', () => {
+    const w = wire()
+    submitA(w)
+    w.stop()
+    w.refuse(w.interrupts()[0].id, 'stale_generation')
+    expect(w.read().stop.reply).toEqual({ refused: true, reason: 'stale_generation' })
+  })
+})
+
 describe('first-progress turn exits', () => {
   // A scripted renderer for run(): every turn starts working at Enter; the chat goes idle only after
   // `idleAfterPolls` idle checks (the live turn outlives the timeout). It logs the order of events.
-  // `owner`: what the app's prompt.submit for the turn said (null = never seen); `active`: the chat in
-  // front; `stopWorks`: whether its Stop (Escape in the composer) ends the turn.
-  function page({ settles, idleAfterPolls = 3, owner = { submits: 1, sessions: ['s1'] }, active = 's1', stopWorks = true, foreignAfterStop = false }) {
-    const p = { events: [], working: false, polls: 0, enters: 0, draft: 0, escapes: 0, stoppedWhileFront: [] }
+  // `owner`: the wire record for the turn (null = its prompt.submit was never seen); the measured run is
+  // generation 1 of session s1. The stop is the page's own decision (ownedRun) and the gateway's fence:
+  // it lands only while generation `p.gen` is the measured one. `stopWorks`: whether a landed stop ends it;
+  // `foreignAfterStop`: other work stays live; `successorAfterPolls`: the measured run ends and the user's
+  // follow-up (generation 2) starts in s1 during the grace; `raceSuccessor`: it starts between the page's
+  // decision and the gateway applying the stop.
+  const record = extra => ({
+    submits: 1, sessions: ['s1'], submissions: ['sub1'], admissions: ['adm1'], profile: 'default', envelope: { jsonrpc: '2.0' },
+    runs: [{ session: 's1', generation: 1 }], ended: false, laterStarts: [], laterInput: [], stop: null, ...extra
+  })
+  function page({ settles, idleAfterPolls = 3, owner = record(), stopWorks = true, foreignAfterStop = false, successorAfterPolls = null, raceSuccessor = false }) {
+    const p = { events: [], working: false, polls: 0, enters: 0, draft: 0, escapes: 0, stops: [], gen: 1, owner }
     p.eval = async expr => {
-      if (expr.includes('window.__PERF_OWNERS__.tags[')) return owner
-      if (expr.includes('$activeSessionId.get() !==')) return active === 's1' && p.working
-      if (expr.includes('$activeSessionId.get(), busy:')) return { active, busy: p.working && !p.foreign }
+      if (expr.includes("'perf-stop-'")) {
+        const own = ownedRun(p.owner)
+        if (!own.session) return { sent: false, generation: own.generation, reason: own.reason }
+        p.events.push('stop'); p.stops.push({ session: own.session, generation: own.generation })
+        if (raceSuccessor) { p.owner.ended = true; p.owner.laterStarts.push(2); p.gen = 2 }
+        const lands = p.working && p.gen === own.generation
+        p.owner.stop = { reply: lands ? { refused: false } : { refused: true, reason: 'stale_generation' } }
+        if (lands && foreignAfterStop) { p.foreign = true; p.owner.ended = true } else if (lands && stopWorks) { p.working = false; p.owner.ended = true }
+        return { sent: true, session: own.session, generation: own.generation, reason: null }
+      }
+      if (expr.includes('window.__PERF_OWNERS__.tags[')) return p.owner && JSON.parse(JSON.stringify(p.owner))
       if (expr.includes('freshDraftKey()') && !expr.includes('async')) return `d${p.draft}`
       if (expr.includes('freshDraftKey()')) { p.draft += 1; return true }
       if (expr.includes('sessionsSettled')) return { connected: true, sessionsSettled: true, splash: null, composer: true, inert: false, focused: true }
@@ -446,7 +545,11 @@ describe('first-progress turn exits', () => {
       if (expr.includes('querySelectorAll') && expr.endsWith('.length')) return 0
       if (expr.includes('session-states')) {
         p.events.push('idle-check')
-        if (p.working && !p.foreign && ++p.polls >= idleAfterPolls) p.working = false
+        ++p.polls
+        if (successorAfterPolls !== null && p.polls === successorAfterPolls && p.gen === 1) {
+          p.owner.ended = true; p.owner.laterStarts.push(2); p.gen = 2 // the user's follow-up runs on, unbounded
+        }
+        if (p.working && !p.foreign && p.gen === 1 && p.polls >= idleAfterPolls) p.working = false
         return !p.working
       }
       if (expr.includes('.stop(); return')) {
@@ -464,9 +567,7 @@ describe('first-progress turn exits', () => {
         p.enters += 1; p.working = true; p.polls = 0; p.submitAt = Date.now(); p.events.push('enter')
       }
       if (method === 'Input.dispatchKeyEvent' && params.key === 'Escape' && params.type === 'keyDown') {
-        p.escapes += 1; p.events.push('stop'); p.stoppedWhileFront.push(active)
-        if (foreignAfterStop) p.foreign = true // the owned turn ends, other work stays live
-        else if (stopWorks) p.working = false
+        p.escapes += 1 // the app's Stop (haltRun): never used by cleanup, it parks the queue and is unfenced
       }
     }
     return p
@@ -500,26 +601,26 @@ describe('first-progress turn exits', () => {
   const never = Number.POSITIVE_INFINITY
   const longRun = { fixtures: 'cold,warm', rounds: 1, timeoutMs: 300, 'cleanup-ms': 300, 'stop-wait-ms': 1500, 'provider-log': log }
 
-  it('a turn outliving the cleanup allowance is stopped once, as its own session, and rejected only once idle', async () => {
+  it('a turn outliving the cleanup allowance is stopped once, as its own run, and rejected only once idle', async () => {
     const p = page({ settles: false, idleAfterPolls: never })
     let caught = null
     await expect(firstProgress.run(p, longRun).catch(e => { caught = { e, working: p.working }; throw e }))
       .rejects.toThrow(/did not settle within 300 ms/)
 
     expect(caught.working).toBe(false)
-    expect(caught.e.cleanup).toMatchObject({ idle: true, stopped: true, session: 's1' })
-    expect([p.enters, p.escapes, p.stoppedWhileFront]).toEqual([1, 1, ['s1']])
+    expect(caught.e.cleanup).toMatchObject({ idle: true, stopped: true, session: 's1', generation: 1 })
+    expect([p.enters, p.escapes, p.stops]).toEqual([1, 0, [{ session: 's1', generation: 1 }]])
     expect(p.events.indexOf('stop')).toBeGreaterThan(p.events.indexOf('recorder-stopped'))
   }, 20000)
 
-  it('when Stop does not end it, the failure says explicitly that the app is not idle', async () => {
+  it('when the stop does not end it, the failure says explicitly that the app is not idle', async () => {
     const p = page({ settles: false, idleAfterPolls: never, stopWorks: false })
     const e = await firstProgress.run(p, longRun).catch(err => err)
 
     expect(e.message).toMatch(/^cleanup failed, the app is NOT idle: the owned turn was stopped but still reads mid-turn/)
     expect(e.message).toMatch(/Original failure: turn \S+ did not settle within 300 ms/)
     expect(e.cause.message).toMatch(/did not settle within 300 ms/)
-    expect([p.enters, p.escapes]).toEqual([1, 1])
+    expect([p.enters, p.stops.length]).toEqual([1, 1])
   }, 20000)
 
   it('other work still live after the owned turn stops is left running and reported', async () => {
@@ -527,37 +628,50 @@ describe('first-progress turn exits', () => {
     const e = await firstProgress.run(p, longRun).catch(err => err)
 
     expect(e.message).toMatch(/other work \(not this run's\) is still live/)
-    expect([p.enters, p.escapes]).toEqual([1, 1])
+    expect([p.enters, p.stops.length]).toEqual([1, 1])
+  }, 20000)
+
+  // Astra r4 #1: the measured run ends during the grace and the user's follow-up runs on in the same chat.
+  it('never stops the user\'s follow-up in the same chat: the measured run ended, so nothing is sent', async () => {
+    const p = page({ settles: false, idleAfterPolls: never, successorAfterPolls: 1 })
+    const e = await firstProgress.run(p, longRun).catch(err => err)
+
+    expect(e.message).toMatch(/^cleanup failed, the app is NOT idle: this turn's run \(generation 1\) already ended/)
+    expect(e.cleanup).toMatchObject({ idle: false, stopped: false })
+    expect([p.stops, p.escapes, p.working, p.gen]).toEqual([[], 0, true, 2])
+  }, 20000)
+
+  it('a follow-up that starts between the decision and the stop is refused by the generation fence', async () => {
+    const p = page({ settles: false, idleAfterPolls: never, raceSuccessor: true })
+    const e = await firstProgress.run(p, longRun).catch(err => err)
+
+    expect(e.message).toMatch(/gateway refused the stop \(stale_generation\): generation 1 was no longer the run/)
+    expect(e.cleanup).toMatchObject({ idle: false, stopped: false, generation: 1 })
+    expect([p.stops, p.working, p.gen]).toEqual([[{ session: 's1', generation: 1 }], true, 2])
   }, 20000)
 
   it.each([
-    ['another chat is in front', { active: 'x9' }, /not the one in front/],
-    ['the prompt never reached prompt.submit', { owner: null }, /no prompt.submit carrying this turn's tag/],
-    ['the tag went to two sessions', { owner: { submits: 2, sessions: ['s1', 's2'] } }, /ambiguous/]
-  ])('never presses Stop when %s', async (_, extra, reason) => {
-    const p = page({ settles: false, idleAfterPolls: never, ...extra })
+    ['the prompt never reached prompt.submit', null, /no prompt.submit carrying this turn's tag/],
+    ['the tag went to two sessions', record({ submits: 2, sessions: ['s1', 's2'] }), /ambiguous/],
+    ['its run was never seen starting', record({ runs: [] }), /no run of this turn's admission was seen starting/],
+    ['the chat got other input after the prompt (a redirect)', record({ laterInput: ['session.redirect'] }), /other input \(session.redirect\)/]
+  ])('never stops anything when %s', async (_, owner, reason) => {
+    const p = page({ settles: false, idleAfterPolls: never, owner })
     const e = await firstProgress.run(p, longRun).catch(err => err)
 
     expect(e.message).toMatch(/^cleanup failed, the app is NOT idle/)
     expect(e.message).toMatch(reason)
-    expect([p.enters, p.escapes]).toEqual([1, 0])
+    expect([p.enters, p.stops, p.escapes]).toEqual([1, [], 0])
   }, 20000)
 
   it('a settled turn submitted twice is rejected (after idle), never measured', async () => {
-    const p = page({ settles: true, owner: { submits: 2, sessions: ['s1'] } })
+    const p = page({ settles: true, owner: record({ submits: 2 }) })
     await expect(firstProgress.run(p, { fixtures: 'cold,warm', rounds: 1, timeoutMs: 5000 }))
       .rejects.toThrow(/reached prompt.submit 2 times/)
-    expect([p.enters, p.escapes]).toEqual([1, 0])
+    expect([p.enters, p.stops]).toEqual([1, []])
   }, 20000)
 
-  it('ownedSession and cleanupAction decide from the wire and the chat in front only', () => {
-    expect(ownedSession(null).session).toBeNull()
-    expect(ownedSession({ submits: 1, sessions: ['s1'] })).toEqual({ session: 's1', reason: null })
-    expect(ownedSession({ submits: 2, sessions: ['s1', 's2'] }).session).toBeNull()
-    expect(cleanupAction({ session: 's1', reason: null, active: 's1', busy: true })).toEqual({ stop: 's1', reason: null })
-    expect(cleanupAction({ session: 's1', reason: null, active: 's2', busy: true }).stop).toBeNull()
-    expect(cleanupAction({ session: 's1', reason: null, active: 's1', busy: false }).stop).toBeNull()
-    expect(cleanupAction({ session: null, reason: 'unknown', active: 's1', busy: true })).toEqual({ stop: null, reason: 'unknown' })
+  it('handBack names both failures when the app is not idle', () => {
     const original = new Error('boom')
     expect(handBack(original, { idle: true })).toBe(original)
     expect(handBack(original, { idle: false, reason: 'r' }).message).toBe('cleanup failed, the app is NOT idle: r. Original failure: boom')

@@ -74,6 +74,11 @@ class CommandDef:
     # relevant review actions with CLI-hub mutations (e.g. /skills install),
     # so offering the command doesn't widen the whole family.
     desktop_subcommands: tuple[str, ...] | None = None
+    # Gateway/messaging subcommand scope — the mirror of ``desktop_subcommands`` for surfaces
+    # whose handlers answer only a review slice (gateway /skills: staged-write review, the hub
+    # stays CLI-only).  Completion surfaces that declare the gateway scope offer only these
+    # subcommands; unset leaves the full ``subcommands`` list.
+    gateway_subcommands: tuple[str, ...] | None = None
 
     def describe(self) -> str:
         """Localized description (``slash.<name>.description``); ``description`` is the English source."""
@@ -254,6 +259,11 @@ COMMAND_REGISTRY: list[CommandDef] = [
                # CLI hub that must not be reachable from a desktop exec
                # (#98330 review).
                desktop_subcommands=("pending", "approve", "reject", "diff",
+                                    "approval"),
+               # Gateway/messaging surfaces (gateway/slash_commands.py) answer the same review
+               # slice — the hub stays CLI-only — so their completions must not offer the hub
+               # mutations the handler refuses.
+               gateway_subcommands=("pending", "approve", "reject", "diff",
                                     "approval")),
     CommandDef("memory", "Review pending memory writes / toggle the approval gate",
                "Tools & Skills", args_hint="[pending|approve|reject|approval] [id|on|off]",
@@ -352,10 +362,15 @@ def infer_argument_mode(cmd: CommandDef) -> str | None:
 
 
 def command_desktop_meta(cmd: CommandDef) -> dict[str, object]:
-    """Wire shape for ``commands.catalog`` — reads the CommandDef, nothing else."""
+    """Wire shape for ``commands.catalog`` — reads the CommandDef, nothing else.
+
+    Carries the per-surface subcommand scopes (desktop and gateway) so clients can narrow
+    arg completions to what their surface actually executes."""
     meta: dict[str, object] = {"argument_mode": infer_argument_mode(cmd), "desktop": cmd.desktop}
     if cmd.desktop_subcommands is not None:
         meta["desktop_subcommands"] = list(cmd.desktop_subcommands)
+    if cmd.gateway_subcommands is not None:
+        meta["gateway_subcommands"] = list(cmd.gateway_subcommands)
     return meta
 
 

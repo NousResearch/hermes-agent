@@ -25,7 +25,8 @@ def reply_lost(exc: BaseException, status: Optional[int]) -> bool:
     An error the server wrote itself is an answer."""
     if status is not None and 400 <= status < 500:
         return False
-    no_answer = (TimeoutError, *_optional_types("anyio", "BrokenResourceError", "ClosedResourceError", "EndOfStream"))
+    no_answer = (TimeoutError, InterruptedError, BrokenPipeError,
+                 *_optional_types("anyio", "BrokenResourceError", "ClosedResourceError", "EndOfStream"))
     for node in _iter_exception_nodes(exc):
         if isinstance(node, no_answer):
             return True

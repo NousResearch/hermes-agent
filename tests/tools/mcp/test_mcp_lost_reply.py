@@ -36,6 +36,7 @@ class _Server(ThreadingHTTPServer):
     def __init__(self, replies: list[str]) -> None:
         super().__init__(("127.0.0.1", 0), _Handler)
         self.replies, self.ran = list(replies), 0
+        self.hanging = threading.Event()  # the tool ran and its reply is being withheld
         self.release = threading.Event()  # set at teardown: a "hang" never answers while the test looks
 
 
@@ -93,6 +94,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b": ping\n\n")
         else:
+            self.server.hanging.set()
             self.server.release.wait(30)
         self.close_connection = True
 
@@ -162,7 +164,36 @@ def test_a_second_try_after_a_slow_reconnect_still_reports_a_lost_reply(serve, m
     assert out.get("outcome_uncertain") is True, out
 
 
-@pytest.mark.parametrize("closed", [anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream])
+@pytest.mark.parametrize(("tool", "replies"), [("send", ["hang"]), ("send", ["401", "hang"]), ("look", ["401", "hang"])])
+def test_a_message_from_the_user_while_a_write_runs_says_it_may_have_run(serve, monkeypatch, tool, replies) -> None:
+    from tools.context import set_interrupt
+    from tools.mcp import models
+    from tools.mcp.auth.coordinator import get_manager
+
+    async def refreshed(*_args) -> bool:
+        return True
+
+    monkeypatch.setattr(get_manager(), "handle_401", refreshed)
+    server, caller = serve(replies), threading.get_ident()
+
+    def new_message() -> None:
+        if server.hanging.wait(20):
+            set_interrupt(True, caller)
+
+    threading.Thread(target=new_message, daemon=True).start()
+    try:
+        out = call_mcp_tool(f"mcp__mail__{tool}")
+    finally:
+        set_interrupt(False, caller)
+    assert (server.replies, server.ran) == ([], 1)
+    if tool == "send":
+        assert out.get("outcome_uncertain") is True, out
+    else:
+        assert out == {"error": "MCP call interrupted: user sent a new message"}
+    assert not any(models._store.error_counts.values()), "the user's own message is not a server failure"
+
+
+@pytest.mark.parametrize("closed", [anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream, BrokenPipeError])
 def test_a_transport_that_closed_under_the_call_lost_the_reply(closed) -> None:
     assert reply_lost(closed(), None)
 

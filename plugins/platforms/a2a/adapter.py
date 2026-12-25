@@ -28,7 +28,7 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.config import Platform
 from gateway.platforms._shared import coerce_port as _to_int, get_scoped_secret as _get_scoped_secret
 
-from . import protocol, security
+from . import bot_chat, protocol, security
 
 logger = logging.getLogger(__name__)
 
@@ -295,6 +295,9 @@ class A2AAdapter(BasePlatformAdapter):
         # in this fix's PR description: open PR #98937 is actively rewriting this field's None-vs-empty-list
         # semantics.)
         self._security_context = security.A2ASecurityContext.capture()
+        self._bot_chat_targets = bot_chat.notification_targets(
+            extra.get("peers", {}), {name for _, name in self._security_context.peer_tokens},
+        )
         _port_env = _get_scoped_secret("A2A_PORT")
         self.port = int(_port_env or extra.get("port", _DEFAULT_PORT))
         self.host = self._security_context.resolve_bind_host()
@@ -633,13 +636,15 @@ class A2AAdapter(BasePlatformAdapter):
         agent = agent or self._agents[""]
         text = protocol.extract_text(params)
         forwarded = not agent.get("local", True)
-        message_id = protocol.extract_message_id(params) if forwarded else ""
-        context_id = protocol.extract_context_id(params)
         owner = self._security_context.owner_key(peer)
+        bot_chat_target = self._bot_chat_targets.get(owner)
+        wire_id = protocol.extract_message_id(params) if forwarded or bot_chat_target else ""
+        message_id = wire_id if forwarded else ""
+        context_id = protocol.extract_context_id(params)
         if not context_id:
             # A retry of a first send repeats the messageId and omits the contextId it never received.
             scope = "\0".join((*self._scope_for_agent(agent), peer))
-            context_id = protocol.message_context_id(scope, message_id) if message_id else protocol.new_context_id()
+            context_id = protocol.message_context_id(scope, wire_id) if wire_id else protocol.new_context_id()
         # Stateless checks come first, so a message refused by them reserves nothing. A named peer's
         # context is its own conversation: another client naming that contextId would otherwise be
         # dispatched into the same gateway session and read its history. Without named peers every
@@ -676,6 +681,8 @@ class A2AAdapter(BasePlatformAdapter):
         if not retry:
             protocol.persist_message(context_id, "user", text, task_id, input_id=input_id or "")
             protocol.metrics.inbound_total += 1
+            bot_chat.notify(bot_chat_target, scope=self._scope_for_agent(agent), peer=owner,
+                            context_id=context_id, message_id=wire_id or task_id)
         self._register_inline_push(task_id, params, agent=agent, peer=peer)
         if forwarded:
             self._activate_task(task_id)

@@ -74,7 +74,7 @@ class CompactionWindowMixin:
     prepared_compaction: Optional[PreparedCompaction] = None
     # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
-    # Task ids this agent's turns ran under (turn_context binds them); running processes are owned by these.
+    # Task ids this chat's turns ran under (turn_context adds them); its running processes are owned by these.
     _process_owner_ids: Collection[str] = ()
 
     def _restart_handoff_probe_bounds(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
@@ -313,7 +313,9 @@ class CompactionWindowMixin:
     def _forget_prepared_summary(self) -> None:
         """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
         touched here: a /resume or /branch switch also resets, after saving the chat it leaves
-        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``). The chat being
+        left also keeps its own background processes: the next chat's summary must not list them."""
+        self._process_owner_ids = ()
         if self.prepared_compaction is not None:
             self.prepared_compaction.discard("user reset", "user_reset")
 

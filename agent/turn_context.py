@@ -769,8 +769,8 @@ def _bind_turn_identity(
     agent._current_task_id = effective_task_id
     agent._process_owner_task_ids = {*getattr(agent, "_process_owner_task_ids", ()), effective_task_id}
     engine = getattr(agent, "context_compressor", None)
-    if isinstance(engine, CompactionWindowMixin):  # the built-in compressor lists these owners' processes
-        engine._process_owner_ids = agent._process_owner_task_ids
+    if isinstance(engine, CompactionWindowMixin):  # it lists this chat's processes, not every one the agent must close
+        engine._process_owner_ids = {*engine._process_owner_ids, effective_task_id}
     turn_id = str(getattr(agent, "_relay_pending_turn_id", "") or "") or (
         f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
     )

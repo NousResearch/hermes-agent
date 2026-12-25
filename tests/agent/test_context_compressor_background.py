@@ -8,8 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 import agent.context_compressor as cc
+from agent.context_compressor_background import _build_background_section, _strip_background_section
 from agent.prepared_compaction import PreparedCompaction
 from agent.turn_context import _bind_turn_identity
+from tests.agent.test_prepared_compaction_would_grow import _agent
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.waiting import wait_until
 from terminal_backends.process_registry import ProcessRegistry
 
@@ -50,6 +54,12 @@ def _spawn(registry, task_id, tmp_path, code="import sys; sys.stdin.read()"):
     argv = [sys.executable, "-c", code]
     proc = subprocess.Popen(argv, cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     return registry.adopt_local(proc, command=shlex.join(argv), task_id=task_id, cwd=str(tmp_path)).id
+
+
+def _register(registry, command, owner):
+    proc = registry._new_session(command, owner, owner, "", "")
+    registry._running[proc.id] = proc
+    return proc
 
 
 def _finish(registry, session_id):
@@ -134,10 +144,39 @@ def test_turn_owned_process_is_listed_with_its_command_masked_before_the_cut(reg
     _bind_turn_identity(agent, task_id, None, None, None, None)
     command = "curl --retry 100 --retry-delay 30 --output nightly.tar https://bot:hunter2longpassword@example.com/x"
     assert command.index("hunter2") < 77 < command.index("@example")
-    proc = registry._new_session(command, task_id, task_id, "", "")
-    registry._running[proc.id] = proc
+    proc = _register(registry, command, task_id)
 
     section = _section(_summary(compressor, force=True))
 
     assert proc.id in section and "curl --retry 100" in section
     assert "hunter2" not in section
+
+
+def test_each_chat_lists_its_own_processes_across_rotation_and_a_switch(registry, tmp_path):
+    """On a real store: a compaction-rotated chat still lists what its first id started, and the same agent
+    switched to another chat (/new, /resume, /branch) lists none of it, while agent close still owns it all."""
+    from hermes_cli.cli_session_switch import _sync_agent_to_session
+
+    db = storage_handle(tmp_path)
+    seed_session(db, "chat-a-root", "test", end_reason="compression")
+    seed_session(db, "chat-a", "test", parent_session_id="chat-a-root")
+    seed_session(db, "chat-b", "test")
+    agent = _agent(db, "chat-a")
+    _bind_turn_identity(agent, "run-in-a", None, None, None, None)
+    in_a = {_register(registry, "serve a", owner).id for owner in ("chat-a-root", "run-in-a")}
+    section = _build_background_section(agent.context_compressor)
+    assert all(proc_id in section for proc_id in in_a)
+
+    _sync_agent_to_session(SimpleNamespace(agent=agent, conversation_history=[]), "chat-b",
+                           parent_session_id="chat-a", reason="resume")
+    _bind_turn_identity(agent, "chat-b", None, None, None, None)
+    in_b = _register(registry, "serve b", "chat-b").id
+    section = _build_background_section(agent.context_compressor)
+    assert in_b in section and not any(proc_id in section for proc_id in in_a)
+    assert "run-in-a" in agent._process_owner_task_ids
+
+
+def test_stripping_the_old_list_keeps_text_that_follows_without_a_heading():
+    old = f"{HEADING}\nUse process_manage(action='poll'); do not start duplicates.\n- proc_old (started x): serve\n"
+    for after in ("\nThe latest summary update failed.", "[SKILL_PRUNED: reload with skill_view(name='x')]", "\n## Next\nGo."):
+        assert _strip_background_section("Goal.\n\n" + old + after).split() == ("Goal. " + after).split()

@@ -434,6 +434,7 @@ When E2EE is enabled, Hermes:
 - Stores encryption keys in `~/.hermes/platforms/matrix/store/` (legacy installs: `~/.hermes/matrix/store/`)
 - Uploads device keys on first connection
 - Decrypts incoming messages and encrypts outgoing messages automatically
+- Logs a warning naming any device a room key could not reach (a client whose one-time keys are used up), and sends it the key after a later message once that client has been online again
 - Auto-joins encrypted rooms when invited
 
 ### Matrix Tools and Controls

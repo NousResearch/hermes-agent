@@ -1,8 +1,13 @@
 import type { IpcMain } from 'electron'
 
-import { type JsonCacheValue, readStatusCode } from './api-transport'
+import { type JsonCacheValue, readJsonErrorBody, readStatusCode } from './api-transport'
 import type { PortalConnectorRulesBridge, PortalRulesSaved } from './portal-connector-rules-types'
-import { createPersonRequest, type PortalPersonDeps, type PortalRulesWrite } from './portal-person-request'
+import {
+  createPersonRequest,
+  type PortalPersonDeps,
+  type PortalRequestOptions,
+  type PortalRulesWrite
+} from './portal-person-request'
 
 const POLICY = '/api/v1/connectors/policy'
 
@@ -12,12 +17,14 @@ function invalid(): never {
 
 const record = (value: JsonCacheValue) => (value instanceof Object && !Array.isArray(value) ? value : invalid())
 
+type Answer = ReturnType<typeof record>
+
 const text = (value: JsonCacheValue): string => (value === String(value) && value.length > 0 ? value : invalid())
 
 const texts = (value: JsonCacheValue): string[] => (Array.isArray(value) ? value.map(text) : invalid())
 
 /** The write that leaves one more app on, and every other app as the person's own rules have it. */
-function appOn(body: ReturnType<typeof record>, connector: string) {
+function appOn(body: Answer, connector: string) {
   switch (body.mode) {
     case 'allow':
       return { connectors: [...new Set([...texts(body.connectors), connector])] }
@@ -32,20 +39,39 @@ function appOn(body: ReturnType<typeof record>, connector: string) {
   }
 }
 
+/** The one refusal that means the rules changed. The Portal also answers 409 when no organization is chosen. */
+const rulesChanged = (error: Error) =>
+  readStatusCode(error) === 409 && readJsonErrorBody(error)?.error === 'policy_changed'
+
 export function createPortalConnectorRules(deps: PortalPersonDeps): PortalConnectorRulesBridge {
-  const send = createPersonRequest(deps)
+  /** Checks the agent and writes on one login, so signing in as someone else meanwhile changes nobody's rules. */
+  async function asOwner(
+    agentId: string,
+    write: (ask: (path: string, options: PortalRequestOptions) => Promise<Answer>) => Promise<Answer>
+  ): Promise<PortalRulesSaved> {
+    let login: null | string | undefined
 
-  async function ask(options: Parameters<typeof send>[1]) {
-    const sent = await send(POLICY, options)
+    const send = createPersonRequest({
+      ...deps,
+      accessToken: async options => (login = login && !options?.forceRefresh ? login : await deps.accessToken(options))
+    })
 
-    return sent ? record(sent.answer) : invalid()
-  }
+    const ask = async (path: string, options: PortalRequestOptions) => {
+      const sent = await send(path, options)
 
-  async function save(run: () => Promise<ReturnType<typeof record>>): Promise<PortalRulesSaved> {
+      return sent ? record(sent.answer) : invalid()
+    }
+
     try {
-      return { kind: 'saved', revision: text((await run()).revision) }
+      const { agents } = await ask('/api/v1/grants', { method: 'GET' })
+
+      if (!Array.isArray(agents) || !agents.some(agent => record(agent).id === agentId)) {
+        return { kind: 'not-yours' }
+      }
+
+      return { kind: 'saved', revision: text((await write(ask)).revision) }
     } catch (error) {
-      if (readStatusCode(error) === 409) {
+      if (error instanceof Error && rulesChanged(error)) {
         return { kind: 'conflict' }
       }
 
@@ -54,21 +80,27 @@ export function createPortalConnectorRules(deps: PortalPersonDeps): PortalConnec
     }
   }
 
-  const put = (rules: Omit<PortalRulesWrite, 'scope'>) => ask({ body: { ...rules, scope: 'member' }, method: 'PUT' })
+  const put = (rules: Omit<PortalRulesWrite, 'scope'>): PortalRequestOptions => ({
+    body: { ...rules, scope: 'member' },
+    method: 'PUT'
+  })
 
   return {
-    saveTools: ({ connector, disabledTools, expectedRevision }) =>
+    saveTools: ({ agentId, connector, disabledTools, expectedRevision }) =>
       // No app list: the Portal keeps the one it has.
-      save(async () =>
-        put({ expectedRevision: text(expectedRevision), tools: { [text(connector)]: texts(disabledTools) } })
+      asOwner(agentId, async ask =>
+        ask(
+          POLICY,
+          put({ expectedRevision: text(expectedRevision), tools: { [text(connector)]: texts(disabledTools) } })
+        )
       ),
-    turnAppOn: connector =>
-      save(async () => {
-        const { layers } = await ask({ method: 'GET' })
+    turnAppOn: ({ agentId, connector }) =>
+      asOwner(agentId, async ask => {
+        const { layers } = await ask(POLICY, { method: 'GET' })
         const own = Array.isArray(layers) ? layers.map(record).find(({ kind }) => kind === 'member') : undefined
 
         return own
-          ? put({ ...appOn(record(own.body), text(connector)), expectedRevision: text(own.revision) })
+          ? ask(POLICY, put({ ...appOn(record(own.body), text(connector)), expectedRevision: text(own.revision) }))
           : invalid()
       })
   }
@@ -76,5 +108,5 @@ export function createPortalConnectorRules(deps: PortalPersonDeps): PortalConnec
 
 export function registerPortalConnectorRulesIpc(ipcMain: Pick<IpcMain, 'handle'>, rules: PortalConnectorRulesBridge) {
   ipcMain.handle('hermes:portal-connector-rules:save-tools', (_event, change) => rules.saveTools(change))
-  ipcMain.handle('hermes:portal-connector-rules:turn-app-on', (_event, connector) => rules.turnAppOn(connector))
+  ipcMain.handle('hermes:portal-connector-rules:turn-app-on', (_event, change) => rules.turnAppOn(change))
 }

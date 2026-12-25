@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -10,115 +11,154 @@ import type { PortalConnectorRulesBridge } from '../../../../../electron/portal-
 import { connectorsListQueryKey, connectorsPolicyQueryKey } from './keys'
 import { useConnectorSwitch, useConnectorToolsSave } from './mutations'
 
-const gateway = vi.hoisted(() => vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ revision: 'gateway' })))
+type Rules = PortalConnectorRulesBridge
+type Agent = null | { id: string }
+
+const gateway = vi.hoisted(() => vi.fn<(...args: unknown[]) => Promise<unknown>>())
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
   requestGatewayForAgent: gateway
 }))
 
-interface Access {
-  accounts?: []
-  agents?: { id: string }[]
-  kind: string
-}
+const memberRules = (body: { disabled_connectors: string[]; tools: Record<string, string[]> }, revision: string) => ({
+  layers: [{ body: { ...body, mode: 'deny' }, kind: 'member', revision }]
+})
 
-const mine: Access = { accounts: [], agents: [{ id: 'inst_1' }], kind: 'access' }
-type Rules = PortalConnectorRulesBridge
+const refused = () => new JsonRpcGatewayError('refused', { code: 4030, data: { reason: 'FORBIDDEN_SCOPE' } })
 
-/** The page as it is once the gateway has said which agent its login names. */
-function page(agent: null | { id: string }, access: Access | null = mine) {
-  const bridge = {
-    portalAgentAccess: { read: vi.fn(async () => access ?? Promise.reject(new Error('down'))) },
-    portalConnectorRules: {
-      saveTools: vi.fn<Rules['saveTools']>(async () => ({ kind: 'saved', revision: 'r2' })),
-      turnAppOn: vi.fn<Rules['turnAppOn']>(async () => ({ kind: 'saved', revision: 'r2' }))
-    }
+/** The page with a gateway whose login names this agent, or none. */
+function page(now: Agent) {
+  const portalConnectorRules = {
+    saveTools: vi.fn<Rules['saveTools']>(async () => ({ kind: 'saved', revision: 'r2' })),
+    turnAppOn: vi.fn<Rules['turnAppOn']>(async () => ({ kind: 'saved', revision: 'r2' }))
   }
 
-  vi.stubGlobal('hermesDesktop', bridge)
-  queryClient.setQueryData(connectorsListQueryKey('default'), { agent, available: true, connectors: [] })
+  gateway.mockImplementation(async (...[, , method, params]) => {
+    switch (method) {
+      case 'connectors.list':
+        return { agent: now, available: true, connectors: [] }
+      case 'connectors.policy.get':
+        return memberRules({ disabled_connectors: [], tools: { gmail: ['GMAIL_DELETE'] } }, 'r5')
+      case 'connectors.policy.set':
+        // An agent's login may switch an app for itself, and change no rule.
+        return now && JSON.stringify(params).includes('disabled_tools')
+          ? Promise.reject(refused())
+          : { revision: 'gateway' }
+    }
+  })
+  vi.stubGlobal('hermesDesktop', { portalConnectorRules })
+  queryClient.setQueryData(connectorsListQueryKey('default'), { agent: now, available: true, connectors: [] })
 
-  return bridge
+  return portalConnectorRules
 }
 
-const writes = () => gateway.mock.calls.filter(call => call[2] === 'connectors.policy.set').map(call => call[3])
+const calls = () => gateway.mock.calls.map(call => String(call[2]))
+const toolsSaver = () => renderHook(() => useConnectorToolsSave('default', 'gmail', 'r1')).result
 
-beforeEach(() => gateway.mockClear())
+beforeEach(() => gateway.mockReset())
 afterEach(() => {
   queryClient.clear()
   clearNotifications()
   vi.unstubAllGlobals()
 })
 
-it('saves tools with the person’s login when the gateway’s names one of their agents', async () => {
-  const { portalConnectorRules } = page({ id: 'inst_1' })
-  const { result } = renderHook(() => useConnectorToolsSave('default', 'gmail', 'r1'))
+it('saves tools with the person’s login when the gateway’s names an agent', async () => {
+  const rules = page({ id: 'inst_1' })
+  const saver = toolsSaver()
 
-  expect(await act(() => result.current.onSave(['GMAIL_SEND_EMAIL']))).toBe('saved')
+  expect(await act(() => saver.current.onSave(['GMAIL_SEND_EMAIL']))).toBe('saved')
   // The next change builds on the revision the Portal just gave.
-  expect(await act(() => result.current.onSave([]))).toBe('saved')
-  expect(portalConnectorRules.saveTools.mock.calls).toEqual([
-    [{ connector: 'gmail', disabledTools: ['GMAIL_SEND_EMAIL'], expectedRevision: 'r1' }],
-    [{ connector: 'gmail', disabledTools: [], expectedRevision: 'r2' }]
+  expect(await act(() => saver.current.onSave([]))).toBe('saved')
+  const change = { agentId: 'inst_1', connector: 'gmail' }
+  expect(rules.saveTools.mock.calls).toEqual([
+    [{ ...change, disabledTools: ['GMAIL_SEND_EMAIL'], expectedRevision: 'r1' }],
+    [{ ...change, disabledTools: [], expectedRevision: 'r2' }]
   ])
-  expect(writes()).toEqual([])
+  expect(calls()).not.toContain('connectors.policy.set')
+})
+
+it('saves through the gateway, asking nothing else, when its login names no agent', async () => {
+  const rules = page(null)
+  const saver = toolsSaver()
+
+  expect(await act(() => saver.current.onSave([]))).toBe('saved')
+  expect(calls()).toEqual(['connectors.policy.set'])
+  expect(rules.saveTools).not.toHaveBeenCalled()
 })
 
 it.each([
-  ['agent access is off', null, mine, 0],
-  ['the agent is someone else’s', { id: 'inst_9' }, mine, 1],
-  ['Desktop is signed out', { id: 'inst_1' }, { kind: 'signed-out' }, 1],
-  ['the Portal cannot be read', { id: 'inst_1' }, null, 1]
-])('leaves the save to the gateway when %s', async (_, agent, access, reads) => {
-  const { portalAgentAccess, portalConnectorRules } = page(agent, access)
-  const { result } = renderHook(() => useConnectorToolsSave('default', 'gmail', 'r1'))
+  ['names no agent yet', { id: 'inst_1' }, null, 'person'],
+  ['is from before agents were named', { id: 'inst_1' }, undefined, 'person'],
+  ['names an earlier login’s agent', { id: 'inst_1' }, { id: 'inst_0' }, 'person'],
+  ['still names an agent although limits are off', null, { id: 'inst_1' }, 'gateway']
+])('saves with the right login when the list on the page %s', async (_, now, listed, by) => {
+  const rules = page(now)
+  const saver = toolsSaver()
 
-  expect(await act(() => result.current.onSave([]))).toBe('saved')
-  expect(writes()).toEqual([
-    expect.objectContaining({
-      change: { connector: 'gmail', disabled_tools: [], type: 'tools' },
-      expected_revision: 'r1'
-    })
-  ])
-  expect(portalConnectorRules.saveTools).not.toHaveBeenCalled()
-  expect(portalAgentAccess.read).toHaveBeenCalledTimes(reads)
+  queryClient.setQueryData(connectorsListQueryKey('default'), { agent: listed, available: true, connectors: [] })
+  expect(await act(() => saver.current.onSave([]))).toBe('saved')
+  expect(rules.saveTools.mock.calls.map(([{ agentId }]) => agentId)).toEqual(by === 'person' ? ['inst_1'] : [])
 })
 
-it('shows someone else’s change on a conflict, and says so when the Portal refuses', async () => {
-  const { portalConnectorRules } = page({ id: 'inst_1' })
-  const { result } = renderHook(() => useConnectorToolsSave('default', 'gmail', 'r1'))
-  const body = { disabled_connectors: [], mode: 'deny', tools: { gmail: ['GMAIL_DELETE'] } }
+it('shows someone else’s change on a conflict, and says so when nothing was saved', async () => {
+  const rules = page({ id: 'inst_1' })
+  const saver = toolsSaver()
 
-  portalConnectorRules.saveTools.mockResolvedValueOnce({ kind: 'conflict' })
-  gateway.mockResolvedValueOnce({ layers: [{ body, kind: 'member', revision: 'r5' }] })
-  expect(await act(() => result.current.onSave([]))).toBe('conflict')
-  expect(result.current.theirs).toEqual(['GMAIL_DELETE'])
+  rules.saveTools.mockResolvedValueOnce({ kind: 'conflict' })
+  expect(await act(() => saver.current.onSave([]))).toBe('conflict')
+  expect(saver.current.theirs).toEqual(['GMAIL_DELETE'])
 
-  portalConnectorRules.saveTools.mockRejectedValueOnce(new Error('refused'))
-  expect(await act(() => result.current.onSave([]))).toBe('failed')
-  expect($notifications.get()).toHaveLength(1)
-  expect(writes()).toEqual([])
+  rules.saveTools.mockResolvedValueOnce({ kind: 'not-yours' })
+  expect(await act(() => saver.current.onSave([]))).toBe('failed')
+  rules.saveTools.mockRejectedValueOnce(new Error('refused'))
+  expect(await act(() => saver.current.onSave([]))).toBe('failed')
+  expect($notifications.get()).not.toEqual([])
+  expect(calls()).not.toContain('connectors.policy.set')
 })
+
+const cachedRules = (off: string[]) =>
+  queryClient.setQueryData(
+    connectorsPolicyQueryKey('default'),
+    memberRules({ disabled_connectors: off, tools: {} }, 'r1')
+  )
+
+const appSwitches = () => gateway.mock.calls.filter(call => call[2] === 'connectors.policy.set').map(call => call[3])
 
 it('lifts an app that is off for every agent before turning it on for this one', async () => {
-  const { portalConnectorRules } = page({ id: 'inst_1' })
+  const rules = page({ id: 'inst_1' })
   const { result } = renderHook(() => useConnectorSwitch('default'))
-  const rules = (off: string[]) => ({
-    layers: [{ body: { disabled_connectors: off, mode: 'deny', tools: {} }, kind: 'member', revision: 'r1' }]
-  })
 
-  queryClient.setQueryData(connectorsPolicyQueryKey('default'), rules(['gmail']))
+  cachedRules(['gmail'])
   expect(await act(() => result.current.setEnabled('gmail', true))).toEqual({ ok: true })
-  expect(portalConnectorRules.turnAppOn).toHaveBeenCalledExactlyOnceWith('gmail')
+  expect(rules.turnAppOn).toHaveBeenCalledExactlyOnceWith({ agentId: 'inst_1', connector: 'gmail' })
+  expect(appSwitches()).toMatchObject([{ change: { enabled: true }, expected_revision: 'r2' }])
 
-  queryClient.setQueryData(connectorsPolicyQueryKey('default'), rules([]))
+  cachedRules([])
   await act(() => result.current.setEnabled('gmail', false))
   await act(() => result.current.setEnabled('gmail', true))
-  expect(portalConnectorRules.turnAppOn).toHaveBeenCalledTimes(1)
-  expect(writes()).toMatchObject([
-    { change: { enabled: true }, expected_revision: 'r2' },
-    { change: { enabled: false } },
-    { change: { enabled: true } }
-  ])
+  expect(rules.turnAppOn).toHaveBeenCalledTimes(1)
+})
+
+it('lets the gateway lift an app in one change when its login names no agent', async () => {
+  const rules = page(null)
+  const { result } = renderHook(() => useConnectorSwitch('default'))
+
+  cachedRules(['gmail'])
+  expect(await act(() => result.current.setEnabled('gmail', true))).toEqual({ ok: true })
+  expect(appSwitches()).toMatchObject([{ change: { enabled: true }, expected_revision: 'r1' }])
+  expect(rules.turnAppOn).not.toHaveBeenCalled()
+})
+
+it('reads the rules again when the app was lifted but not turned on for this agent', async () => {
+  page({ id: 'inst_1' })
+  const { result } = renderHook(() => useConnectorSwitch('default'))
+
+  cachedRules(['gmail'])
+  const answer = gateway.getMockImplementation()!
+  gateway.mockImplementation(async (...args) =>
+    args[2] === 'connectors.policy.set' ? Promise.reject(new Error('gone')) : answer(...args)
+  )
+  expect(await act(() => result.current.setEnabled('gmail', true))).toMatchObject({ ok: false })
+  expect(queryClient.getQueryState(connectorsPolicyQueryKey('default'))?.isInvalidated).toBe(true)
 })

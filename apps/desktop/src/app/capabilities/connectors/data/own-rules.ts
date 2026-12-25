@@ -6,47 +6,60 @@ import { queryClient } from '@/lib/query-client'
 
 import type { PortalConnectorRulesBridge, PortalRulesSaved } from '../../../../../electron/portal-connector-rules-types'
 
-import { AGENT_ACCESS_QUERY_KEY, connectorsListQueryKey } from './keys'
-import { ConnectorRpcError } from './rpc'
+import { connectorsListQueryKey } from './keys'
+import { ConnectorRpcError, isConnectorReason, listConnectors } from './rpc'
+
+interface Savers {
+  gateway: () => Promise<{ revision: string }>
+  person: (rules: PortalConnectorRulesBridge, agentId: string) => Promise<PortalRulesSaved>
+}
 
 /**
- * Saves rules with the person's own Portal login where the gateway's login may not: it names an agent, and an agent
- * may not change the rules it is under. Null where the gateway saves them itself, or its agent is not this person's.
+ * Saves connector rules through the gateway, or with the person's own Portal login where the gateway's may not: an
+ * agent may not change the rules it is under, and a login that names one is refused.
+ *
+ * @param owner the machine the click was on
  */
-export async function saveOwnRules(
+export async function saveRules(
   scope: ProfileScope,
-  save: (rules: PortalConnectorRulesBridge) => Promise<PortalRulesSaved>
-): Promise<null | { revision: string }> {
-  const { portalAgentAccess, portalConnectorRules } = window.hermesDesktop ?? {}
-  const agent = queryClient.getQueryData<ConnectorsListResult>(connectorsListQueryKey(scope))?.agent
+  owner: ProfileScope,
+  { gateway, person }: Savers
+): Promise<{ by: 'gateway' | 'person'; revision: string }> {
+  const rules = window.hermesDesktop?.portalConnectorRules
+  const named = queryClient.getQueryData<ConnectorsListResult>(connectorsListQueryKey(scope))?.agent
+  const viaGateway = async () => ({ by: 'gateway' as const, revision: (await gateway()).revision })
 
-  if (!agent || !portalAgentAccess || !portalConnectorRules) {
-    return null
+  if (!rules) {
+    return viaGateway()
   }
 
-  const access = await queryClient
-    .fetchQuery({
-      queryFn: () => portalAgentAccess.read(),
-      queryKey: AGENT_ACCESS_QUERY_KEY,
-      retry: false,
-      staleTime: 60_000
-    })
-    .catch(() => null)
+  if (!named) {
+    try {
+      return await viaGateway()
+    } catch (error) {
+      if (!isConnectorReason(error, 'FORBIDDEN_SCOPE')) {
+        throw error
+      }
+    }
+  }
 
-  if (access?.kind !== 'access' || !access.agents.some(({ id }) => id === agent.id)) {
-    return null
+  // Asked now: the list on the page can be from an earlier session, or from before the gateway's login changed.
+  const { agent } = await listConnectors(owner)
+
+  if (!agent) {
+    return viaGateway()
   }
 
   const refused = (reason?: 'POLICY_CONFLICT') =>
     new ConnectorRpcError(translateNow('connectorsPage.dialog.rulesReadOnly'), undefined, reason)
 
-  const saved = await save(portalConnectorRules).catch(() => {
+  const saved = await person(rules, agent.id).catch(() => {
     throw refused()
   })
 
-  if (saved.kind === 'conflict') {
-    throw refused('POLICY_CONFLICT')
+  if (saved.kind !== 'saved') {
+    throw refused(saved.kind === 'conflict' ? 'POLICY_CONFLICT' : undefined)
   }
 
-  return { revision: saved.revision }
+  return { by: 'person', revision: saved.revision }
 }

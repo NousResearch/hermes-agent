@@ -19,7 +19,7 @@ import {
 } from './account-operations'
 import { accountsFor, memberDisabledTools, memberEnables, memberRevision, readPolicy } from './join'
 import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors } from './keys'
-import { saveOwnRules } from './own-rules'
+import { saveRules } from './own-rules'
 import {
   asConnectorError,
   connectAccountConnectors,
@@ -95,10 +95,11 @@ export function useConnectorToolsSave(
       }
 
       try {
-        const result =
-          (await saveOwnRules(scope, rules =>
-            rules.saveTools({ connector, disabledTools: disabled, expectedRevision: expected })
-          )) ?? (await setConnectorPolicy(owner, { connector, disabled_tools: disabled, type: 'tools' }, expected))
+        const result = await saveRules(scope, owner, {
+          gateway: () => setConnectorPolicy(owner, { connector, disabled_tools: disabled, type: 'tools' }, expected),
+          person: (rules, agentId) =>
+            rules.saveTools({ agentId, connector, disabledTools: disabled, expectedRevision: expected })
+        })
 
         written.current = remember(seenRevision, result.revision)
       } catch (error) {
@@ -149,23 +150,38 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
           const cached = queryClient.getQueryData<ConnectorPolicyGetResult>(connectorsPolicyQueryKey(scope))
           const policy = readPolicy(cached ?? (await connectorPolicy(owner)))
           const seen = memberRevision(policy)
-
-          // Off for every agent, by a rule from before each agent had its own switch.
-          const lifted =
-            enabled && !memberEnables(policy, connector)
-              ? await saveOwnRules(scope, rules => rules.turnAppOn(connector))
-              : null
-
-          const expected = lifted?.revision ?? tokenFor(written.current, seen)
+          const expected = tokenFor(written.current, seen)
 
           if (expected === undefined) {
             throw new Error(translateNow('connectorsPage.dialog.rulesReadOnly'))
           }
 
-          const result = await setConnectorPolicy(owner, { connector, enabled, type: 'connector' }, expected)
+          const change = (revision: string) =>
+            setConnectorPolicy(owner, { connector, enabled, type: 'connector' }, revision)
 
-          written.current = remember(seen, result.revision)
-          invalidateConnectors(scope, 'policy', 'list')
+          const saved = (revision: string) => {
+            written.current = remember(seen, revision)
+            invalidateConnectors(scope, 'policy', 'list')
+          }
+
+          if (enabled && !memberEnables(policy, connector)) {
+            // Off for every agent, by a rule from before each agent had its own switch. The gateway lifts that with
+            // the same change; the person's login lifts only that, and the agent's own switch still follows.
+            const lifted = await saveRules(scope, owner, {
+              gateway: () => change(expected),
+              person: (rules, agentId) => rules.turnAppOn({ agentId, connector })
+            })
+
+            saved(lifted.revision)
+
+            if (lifted.by === 'gateway') {
+              return
+            }
+
+            saved((await change(lifted.revision)).revision)
+          } else {
+            saved((await change(expected)).revision)
+          }
         })
       } finally {
         setPending(null)

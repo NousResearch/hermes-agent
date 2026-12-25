@@ -25,9 +25,11 @@ export function openItemChat(item: ArtifactRecord, chat: IndexedChat | undefined
   openSessionFromPicker(item.sessionId, navigate)
 }
 
-/** The file's owner for the save bridge; this machine's own chats keep the ambient route. */
+/** The file's owner for the save bridge. Every indexed chat names the connection that owns it —
+ *  an owner index holds chats spliced in from every connected machine, so `local` must be pinned
+ *  too rather than left to the window's ambient route. */
 export const itemOwner = (chat: IndexedChat | undefined) =>
-  chat && chat.connectionId !== 'local' ? { connectionId: chat.connectionId, profile: chat.profile } : undefined
+  chat ? { connectionId: chat.connectionId, profile: chat.profile } : undefined
 
 const owner = (item: ArtifactRecord, chat: IndexedChat | undefined) => ({
   owner: itemOwner(chat) ?? { profile: chat?.profile ?? item.profile },

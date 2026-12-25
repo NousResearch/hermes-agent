@@ -1056,7 +1056,8 @@ jobs:
   publish-light:
     name: Publish diagnostic Hermes Light feeds
     # Diagnostic only: strictly one-way downstream of publish-canary and the Light builds. Each
-    # platform's Light feed moves only when its packages staged and passed their install smoke.
+    # platform's Light feed moves only when its packages staged and passed their install smoke; with
+    # none ready it only lists on the canary page what an earlier run of this canary published.
     # Never listed in acceptance, publish-canary, publication, complete, or track-canary-red.
     needs: [admit, candidates-light, publish-canary]
     if: >-
@@ -1064,10 +1065,7 @@ jobs:
       && needs.admit.result == 'success'
       && needs.admit.outputs.policy == 'canary'
       && needs.publish-canary.result == 'success'
-      && (needs.candidates-light.outputs.macos-ready == 'true'
-          || needs.candidates-light.outputs.windows-ready == 'true'
-          || needs.candidates-light.outputs.linux-ready == 'true'
-          || contains(fromJSON(needs.admit.outputs.reused), 'candidates-light'))
+      && fromJSON(needs.admit.outputs.lanes)['light']
     continue-on-error: true
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release-signing

@@ -6,6 +6,7 @@ import subprocess
 import pytest
 
 from scripts.releases import light
+from scripts.releases.lanes import CANARY, flags
 from tests.ci.desktop_release_roles import CANARY_TAG, ROOT, SHA, SMOKE_WORKFLOW, evaluate, gate, load, needs_of
 from tests.ci.test_commit_build_staging import shell_step
 from tests.ci.test_desktop_bundle_smoke import smoke_fetch_script, transport_env
@@ -36,44 +37,42 @@ def test_a_light_failure_can_never_reach_a_release_verdict():
             assert job["with"]["diagnostic"] is True and job["with"]["variant"] == "light", name
 
 
-def test_only_a_published_canary_with_a_ready_platform_moves_light_feeds():
+def _publish_light(outputs, *, result="success", policy="canary", canary="success", lanes=CANARY, reused=()):
+    """Whether publish-light runs after these results, and the platforms it would then publish."""
     job = workflow("stable-release.yml")["jobs"]["publish-light"]
+    admit = {"policy": policy, "lanes": json.dumps(flags(lanes)), "reused": json.dumps(list(reused))}
+    needs = {"admit": {"result": "success", "outputs": admit}, "publish-canary": {"result": canary},
+             "candidates-light": {"result": result, "outputs": outputs}}
+    env = {key: str(evaluate(value, {}, needs, job_if=False)).lower() for key, value in job["env"].items()
+           if key.endswith("_READY") or key == "REUSED"}
+    script = next(step["run"] for step in job["steps"] if "releases.light publish" in step.get("run", ""))
+    ran = subprocess.run(["bash", "-euc", 'python() { echo "$@"; }\n' + script], capture_output=True, text=True, check=True,
+                         env={**os.environ, **env})
+    return gate(job["if"], {}, needs), ran.stdout.split("--ready")[1].split()
+
+
+def test_light_publishes_only_ready_platforms_and_only_after_the_canary():
     outputs = {"macos-ready": "false", "windows-ready": "false", "linux-ready": "true"}
-    needs = {"admit": {"result": "success", "outputs": {"policy": "canary", "reused": "[]"}},
-             "candidates-light": {"result": "success", "outputs": outputs}, "publish-canary": {"result": "success"}}
-    assert gate(job["if"], {}, needs)
-    assert not gate(job["if"], {}, {**needs, "candidates-light": {"result": "success", "outputs": dict.fromkeys(outputs, "false")}})
-    assert not gate(job["if"], {}, {**needs, "publish-canary": {"result": "failure"}})
-    assert not gate(job["if"], {}, {**needs, "admit": {"result": "success", "outputs": {"policy": "stable"}}})
+    assert _publish_light(outputs) == (True, ["linux"])
+    # With nothing ready it still runs: a retry rendered the canary page again, without Light's live downloads.
+    assert _publish_light(dict.fromkeys(outputs, "false")) == (True, [])
+    assert _publish_light({}, result="failure") == (True, [])
+    for held in ({"canary": "failure"}, {"policy": "stable"}, {"lanes": CANARY - {"light"}}):
+        assert not _publish_light(outputs, **held)[0], held
 
 
 def test_a_retry_publishes_the_diagnostic_builds_it_reuses():
     # A reused build's call is skipped, so it hands its feed job no outputs; admission's `reused` stands in for them.
-    release = workflow("stable-release.yml")["jobs"]
-    calls = ("candidates-light", "candidates-linux-x64", "candidates-linux-arm64")
+    assert _publish_light({}, result="skipped", reused=["candidates-light"]) == (True, ["macos", "windows", "linux"])
 
-    def needs(reused):
-        admit = {"policy": "canary", "reused": json.dumps(reused)}
-        return {"admit": {"result": "success", "outputs": admit}, "publish-canary": {"result": "success"},
-                **{call: {"result": "skipped", "outputs": {}} for call in calls}}
-
-    def ready(job, reused):
-        """The readiness flags the job would run with that come out true."""
-        values = {key: str(evaluate(value, {}, needs(reused), job_if=False)).lower() for key, value in job["env"].items()
-                  if key.endswith(("_READY", "_STAGED", "_PASSED", "REUSED"))}
-        return {key for key, value in values.items() if value == "true"}
-
-    light_job = release["publish-light"]
-    assert gate(light_job["if"], {}, needs(["candidates-light"])) and not gate(light_job["if"], {}, needs([]))
-    script = next(step["run"] for step in light_job["steps"] if "releases.light publish" in step.get("run", ""))
-    env = dict.fromkeys(("MACOS_READY", "WINDOWS_READY", "LINUX_READY", "REUSED"), "")
-    result = subprocess.run(["bash", "-euc", 'python() { echo "$@"; }\n' + script], capture_output=True, text=True, check=True,
-                            env={**os.environ, **env, **dict.fromkeys(ready(light_job, ["candidates-light"]), "true")})
-    assert result.stdout.split("--ready")[1].split() == ["macos", "windows", "linux"]
-
-    linux_job = release["publish-linux-updater"]
-    assert ready(linux_job, ["candidates-linux-x64"]) == {"LINUX_X64_STAGED", "LINUX_X64_SMOKE_PASSED"}
-    assert ready(linux_job, ["candidates-linux-arm64"]) == {"LINUX_ARM64_STAGED", "LINUX_ARM64_SMOKE_PASSED"}
+    job = workflow("stable-release.yml")["jobs"]["publish-linux-updater"]
+    for arch in ("x64", "arm64"):
+        call = f"candidates-linux-{arch}"
+        needs = {"admit": {"result": "success", "outputs": {"policy": "canary", "reused": json.dumps([call])}},
+                 "publish-canary": {"result": "success"},
+                 **{f"candidates-linux-{one}": {"result": "skipped", "outputs": {}} for one in ("x64", "arm64")}}
+        proven = {key for key, value in job["env"].items() if key.startswith("LINUX_") and evaluate(value, {}, needs, job_if=False) is True}
+        assert proven == {f"LINUX_{arch.upper()}_STAGED", f"LINUX_{arch.upper()}_SMOKE_PASSED"}
 
 
 def test_every_light_target_is_built_staged_and_smoked():

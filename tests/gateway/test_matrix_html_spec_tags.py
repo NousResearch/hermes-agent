@@ -1,0 +1,65 @@
+"""Matrix HTML sanitizer accepts the full spec-recommended tag set, safely.
+
+Spec reference: https://spec.matrix.org/latest/client-server-api/#mroommessage-msgtypes
+("The strongly suggested set of HTML tags to permit").
+"""
+
+from gateway.config import PlatformConfig
+from plugins.platforms.matrix.adapter import MatrixAdapter
+from plugins.platforms.matrix.adapter_html import _sanitize_matrix_html
+
+
+def _adapter() -> MatrixAdapter:
+    return MatrixAdapter(PlatformConfig(
+        enabled=True, token="syt_test_token",
+        extra={"homeserver": "https://matrix.example.org", "user_id": "@bot:example.org"}))
+
+
+def test_details_and_summary_pass_through():
+    out = _sanitize_matrix_html(
+        "<details><summary>More</summary><p>hidden <strong>text</strong></p></details>")
+    assert out == "<details><summary>More</summary><p>hidden <strong>text</strong></p></details>"
+
+
+def test_inline_spec_tags_pass_through():
+    html = "<p><u>u</u> H<sub>2</sub>O x<sup>2</sup> <div>d</div> <span>s</span></p>"
+    assert _sanitize_matrix_html(html) == html
+
+
+def test_caption_passes_through():
+    assert _sanitize_matrix_html("<caption>caption</caption>") == "<caption>caption</caption>"
+
+
+def test_span_spoiler_attribute_is_kept_and_unknown_attributes_dropped():
+    out = _sanitize_matrix_html(
+        '<span onclick="evil()" data-mx-spoiler="reason">secret</span>')
+    assert out == '<span data-mx-spoiler="reason">secret</span>'
+
+
+def test_img_with_mxc_source_keeps_safe_attributes():
+    out = _sanitize_matrix_html(
+        '<img src="mxc://example.org/abc" alt="cat" title="t" onerror="evil()">')
+    assert out == '<img src="mxc://example.org/abc" alt="cat" title="t">'
+
+
+def test_img_without_mxc_source_is_dropped():
+    assert _sanitize_matrix_html('<img src="https://evil.example/x.png" alt="x">') == ""
+    assert _sanitize_matrix_html("<img>") == ""
+    assert _sanitize_matrix_html('<img src="data:image/png;base64,AAA">') == ""
+
+
+def test_img_emoticon_flag_is_kept_without_value():
+    out = _sanitize_matrix_html('<img src="mxc://example.org/e" data-mx-emoticon>')
+    assert out == '<img src="mxc://example.org/e" data-mx-emoticon>'
+
+
+def test_scripts_are_still_dropped():
+    assert _sanitize_matrix_html("<script>alert(1)</script>") == ""
+    out = _sanitize_matrix_html('<details><summary>x</summary><script>evil()</script>ok</details>')
+    assert out == "<details><summary>x</summary>ok</details>"
+
+
+def test_markdown_path_renders_new_inline_tags():
+    html = _adapter()._markdown_to_html("<u>under</u> and H<sub>2</sub>O")
+    assert "<u>under</u>" in html
+    assert "H<sub>2</sub>O" in html

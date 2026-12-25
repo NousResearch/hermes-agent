@@ -12,11 +12,12 @@ from pathlib import Path
 import pytest
 from hypothesis import given, strategies as st
 
-from agent.memory_delta import _HEAD, _apply_note, _render
+from agent.memory_delta import _HEAD, _apply_note, _known_entries, _render
 from tests.agent.test_session_prompt_refresh import _agent, _system, _user_texts
 from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
 from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, ToolCall, write_hermes_home
 from tests.gateway.fixtures.storage_handles import storage_handle
+from tools.memory_tool_store import MemoryStore
 
 PORT, TABS, KEPT = "Staging uses port 8080", "Prefers tabs over spaces", "The API repo lives in ~/code/api"
 FILLER = [f"Service {i} is deployed from ~/code/service-{i} with make release" for i in range(9)]
@@ -84,6 +85,25 @@ def test_an_open_chat_hears_each_outside_change_once_and_never_its_own(chat):
 
     chat.file.write_bytes(b"\xff\xfe\xff")  # unreadable is not empty
     assert chat.send("seven") == "seven"
+
+
+@pytest.mark.parametrize("operations", [
+    [{"action": "patch", "old_text": "8080", "content": "9090 "}, {"action": "add", "content": "Uses fish shell"}],
+    [{"action": "patch", "old_text": "8080", "content": "8080 "}, {"action": "add", "content": "Uses fish shell"}],
+    [{"action": "add", "content": "One\r\nTwo"}, {"action": "patch", "old_text": "Two", "content": "Three"}],
+    [{"action": "add", "content": "One\r\nTwo"}, {"action": "remove", "old_text": "Two"}],
+    [{"action": "replace", "old_text": "8080", "content": "Staging is gone"}],  # in chats from before its removal
+])
+def test_a_chats_own_batch_replays_to_what_the_file_holds(chat, operations):
+    chat.save(PORT, KEPT)
+    store = MemoryStore()
+    store.load_from_disk()
+    result = store.apply_batch("memory", operations)
+    assert result["success"]
+    call = {"id": "c", "function": {"name": "memory", "arguments": json.dumps({"target": "memory", "operations": operations})}}
+    known = _known_entries(store.format_for_system_prompt("memory"), [
+        {"role": "assistant", "tool_calls": [call]}, {"role": "tool", "tool_call_id": "c", "content": json.dumps(result)}])
+    assert set(known["memory"]) == set(store.saved_entries("memory", []))
 
 
 def test_an_image_turn_carries_the_note_without_changing_what_the_user_sent(chat):

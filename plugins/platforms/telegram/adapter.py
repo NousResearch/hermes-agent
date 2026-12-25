@@ -3517,6 +3517,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         await _await_with_thread_deadline(
             self._bot.edit_message_text(**kwargs), timeout=_TEXT_SEND_DEADLINE, label="telegram-send", dump_on_blocked_loop=False)
 
+    @staticmethod
+    def _is_dead_edit_target(error: Exception) -> bool:
+        text = str(error).casefold()
+        return "message to edit not found" in text or "message can't be edited" in text
+
     async def _edit_markdown_or_plain(self, chat_id: str, message_id: str, formatted: str, plain: str, warn_fmt: str) -> bool:
         """MarkdownV2 edit, plain fallback on a parse error; True on a "not modified" no-op. Errors propagate."""
         try:
@@ -3526,6 +3531,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return True
             if getattr(fmt_err, "retry_after", None) is not None or "retry after" in str(fmt_err).lower():
                 raise  # flood, not formatting: a plain re-edit is one more call into the penalty (#76494)
+            if self._is_dead_edit_target(fmt_err) or self._looks_like_network_error(fmt_err):
+                raise
             logger.warning(warn_fmt, self.name, _redact_telegram_error_text(fmt_err))
             await self._edit_text(chat_id, message_id, plain)
         return False
@@ -3657,6 +3664,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                             float(retry_wait) if retry_wait is not None else wait)
                     return SendResult(success=False, error=safe_retry_error)
             safe_error = _redact_telegram_error_text(e)
+            if self._is_dead_edit_target(e):
+                return SendResult(success=False, error=safe_error, error_kind="not_found")
             # Transient network errors must not permanently disable progress-message editing.
             _transient_markers = (
                 "connecterror", "connect error", "connection error", "networkerror", "network error", "timed out", "readtimeout",

@@ -107,8 +107,8 @@ test('Light names its own updater only where a Canary publishes a feed for it', 
   assert.equal(mechanism('win32', canary), 'app-installer')
   assert.equal(mechanism('linux', canary), 'electron-updater')
   assert.equal(mechanism('darwin', canary), 'electron-updater')
-  // No stable Light feed exists: a self-built Light must not poll one.
-  for (const platform of ['win32', 'linux']) {
+  // No stable Light feed exists: a self-built Light must not poll one (#165315).
+  for (const platform of ['win32', 'linux', 'darwin']) {
     assert.equal(mechanism(platform, 'v0.29.0'), 'external')
     assert.equal(mechanism(platform), 'external')
   }

@@ -1,6 +1,6 @@
 import { atom, computed } from 'nanostores'
 
-import { MOUSE_TRACKING } from '../config/env.js'
+import { INLINE_MODE, MOUSE_TRACKING } from '../config/env.js'
 import { ZERO } from '../domain/usage.js'
 import { t } from '../i18n/runtime.js'
 import { bootTheme } from '../lib/themeBoot.js'
@@ -51,6 +51,42 @@ export const $uiTheme = computed($uiState, state => state.theme)
 export const $uiSessionId = computed($uiState, state => state.sid)
 export const $uiInlineImages = computed($uiState, state => state.inlineImages)
 
+// Whether a folded diff row can be opened: Ink only dispatches transcript clicks
+// inside the alternate screen, and `mouse_tracking: off` silences them too.
+export const $uiDiffsFoldable = computed(
+  $uiState,
+  state => !INLINE_MODE && state.mouseTracking !== 'off'
+)
+
+// Per-file fold state survives row unmounts (virtual history) and resize remounts,
+// keyed by message identity so a new patch never inherits another's rows.
+const DIFF_OPEN_LIMIT = 200
+export const $diffOpen = atom<ReadonlyMap<string, ReadonlySet<number>>>(new Map())
+
+export const toggleDiffOpen = (key: string, index: number) => {
+  const next = new Map($diffOpen.get())
+  const files = new Set(next.get(key) ?? [])
+
+  if (files.has(index)) {
+    files.delete(index)
+  } else {
+    files.add(index)
+  }
+
+  if (files.size) {
+    next.delete(key)
+    next.set(key, files)
+  } else {
+    next.delete(key)
+  }
+
+  while (next.size > DIFF_OPEN_LIMIT) {
+    next.delete(next.keys().next().value!)
+  }
+
+  $diffOpen.set(next)
+}
+
 export const getUiState = () => $uiState.get()
 
 // The folder a user-typed path is relative to: the session's, else the one `hermes --tui` was
@@ -60,4 +96,7 @@ export const sessionCwd = (): string | undefined => $uiState.get().info?.cwd || 
 export const patchUiState = (next: Partial<UiState> | ((state: UiState) => UiState)) =>
   $uiState.set(typeof next === 'function' ? next($uiState.get()) : { ...$uiState.get(), ...next })
 
-export const resetUiState = () => $uiState.set(buildUiState())
+export const resetUiState = () => {
+  $diffOpen.set(new Map())
+  $uiState.set(buildUiState())
+}

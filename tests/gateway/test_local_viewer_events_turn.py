@@ -199,6 +199,10 @@ def test_a_local_write_ships_its_inline_diff_snapshotted_before_the_tool_ran(tmp
     complete = next(payload for kind, payload in published if kind == 'tool.complete')
     diff = complete['inline_diff']
     assert isinstance(diff, str) and '-beta' in diff and '+gamma' in diff, diff
+    # The TUI's per-file fold parses this rendering, not a raw unified diff: the
+    # `---`/`+++` pair is replaced by one arrow header (see agent/display.py).
+    header = next(line for line in diff.splitlines() if ' → ' in line)
+    assert header.startswith('a/') and ' → b/' in header, diff
     from tui_gateway.contracts.registry import EVENTS
     EVENTS['tool.complete'].payload.model_validate({k: complete[k] for k in ('tool_id', 'name', 'duration_s', 'inline_diff')})
 

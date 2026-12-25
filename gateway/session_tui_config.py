@@ -16,7 +16,7 @@ from persistence.core.errors import AuthorityRefusal
 from speech.voice.live_engines import normalize_voice_chat_mode
 
 _SESSION_CONTROL_KEYS = frozenset({'busy', 'verbose', 'yolo', 'show_reasoning', 'service_tier', 'model'})
-_DETAIL_SECTIONS = ('thinking', 'tools', 'subagents', 'activity')
+_DETAIL_SECTIONS = ('thinking', 'tools', 'subagents', 'activity', 'diffs')
 _DETAIL_MODES = frozenset({'hidden', 'collapsed', 'expanded'})
 _STATUSBAR_MODES = ('off', 'top', 'bottom')
 _BOOL_WORDS = {'on': True, 'true': True, 'yes': True, 'off': False, 'false': False, 'no': False}

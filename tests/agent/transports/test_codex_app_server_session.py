@@ -1203,3 +1203,15 @@ def test_only_current_turn_progress_reaches_hermes_activity_clock():
     assert result.error is None and not result.interrupted
     assert agent._turn_liveness_activity_generation == generation + 1
     assert agent._last_activity_desc == "codex app-server: item/agentMessage/delta"
+
+
+@pytest.mark.parametrize("info, exceeded", [("contextWindowExceeded", True), ("serverOverloaded", False), (None, False)])
+def test_failed_turn_records_whether_the_thread_overflowed_its_window(info, exceeded):
+    """codex-rs TurnError.codexErrorInfo is the typed overflow verdict; Hermes keeps it, not a message guess."""
+    client = FakeClient()
+    client.queue_notification("turn/completed", threadId="t", turn={
+        "id": "tu1", "status": "failed",
+        "error": {"message": "Codex ran out of room in the model's context window.", "codexErrorInfo": info}})
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.error is not None
+    assert r.context_window_exceeded is exceeded

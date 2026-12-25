@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.codex_runtime import _record_codex_app_server_usage
+from agent.codex_runtime import _finish_codex_turn, _record_codex_app_server_usage
+from agent.context_engine.contract import ContextEngine
 from agent.turn_usage import unlatch_compressor_on_usage_less_response
 from agent.usage_pricing import CostResult
 
@@ -143,7 +144,7 @@ def test_codex_usage_less_turn_uses_lock_and_shared_compressor_unlatch():
 
     assert agent.session_api_calls == 1
     assert agent.context_compressor.awaiting_real_usage_after_compression is False
-    assert agent.context_compressor.updates == [{}]
+    assert agent.context_compressor.updates == [{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}]
     assert agent.context_compressor.usage_less_calls == 1
     assert len(db.queued) == 1
     assert db.queued[0][0] == "sess-codex-1"
@@ -159,7 +160,7 @@ def test_unlatch_compressor_on_usage_less_response_respects_accepted_flag():
 
     unlatch_compressor_on_usage_less_response(comp, accepted=True)
     assert comp.awaiting_real_usage_after_compression is False
-    assert comp.updates == [{}]
+    assert comp.updates == [{"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}]
     assert comp.usage_less_calls == 1
 
 
@@ -188,3 +189,70 @@ def test_compact_only_turn_accounts_the_call_but_leaves_the_verdict_pending(read
     _record_codex_app_server_usage(agent, real)
     assert agent.context_compressor.awaiting_real_usage_after_compression is False
     assert agent.context_compressor.updates[-1]["prompt_tokens"] == 20_000
+
+class _PluginEngine(ContextEngine):
+    """A contract-following plugin: tracks tokens from ``prompt_tokens`` and knows nothing of the host's latch."""
+
+    def __init__(self) -> None:
+        self.updates: list[dict] = []
+        self.context_length = 128_000
+
+    @property
+    def name(self) -> str:
+        return "plugin"
+
+    def update_from_response(self, usage: dict) -> None:
+        self.updates.append(dict(usage))
+        self.last_prompt_tokens = usage["prompt_tokens"]
+
+    def should_compress(self, prompt_tokens=None) -> bool:
+        return False
+
+    def compress(self, messages, current_tokens=None, focus_topic=None, force=False, memory_context=""):
+        return messages
+
+
+@pytest.mark.parametrize("usage, prompt_tokens", [
+    ({"inputTokens": 70_000, "outputTokens": 50, "totalTokens": 70_050}, 70_000),
+    (None, 0),
+])
+def test_host_consumes_its_compaction_latch_on_a_plugin_engine(usage, prompt_tokens):
+    """The host arms awaiting_real_usage_after_compression on any engine, so it must also consume it: a plugin
+    that only tracks tokens would otherwise keep gateway hygiene at skipped:awaiting-usage forever."""
+    agent, _, _ = _make_codex_agent()
+    agent.context_compressor = engine = _PluginEngine()
+    engine.awaiting_real_usage_after_compression = True
+
+    _record_codex_app_server_usage(agent, SimpleNamespace(token_usage_last=usage, model_context_window=None))
+
+    assert engine.awaiting_real_usage_after_compression is False
+    assert engine.updates[-1]["prompt_tokens"] == prompt_tokens  # the contract's keys, even without usage
+
+
+def _finish(agent, **turn):
+    turn = SimpleNamespace(**{"token_usage_last": None, "model_context_window": None, "compacted": False,
+                              "tool_iterations": 0, "final_text": "", "interrupted": False, "error": None, **turn})
+    _finish_codex_turn(agent, turn, [], original_user_message="next", should_review_memory=False, final_response="")
+
+
+@pytest.mark.parametrize("turn, settles", [
+    (dict(interrupted=True, error="turn timed out after 600s"), False),
+    (dict(interrupted=True), False),
+    (dict(error="turn ended status=failed: server overloaded"), False),
+    (dict(error="turn ended status=failed: out of room", context_window_exceeded=True), True),
+    (dict(), True),  # a completed reply without usage still ends the wait (#2153)
+    (dict(interrupted=True, token_usage_last={"inputTokens": 20_000, "outputTokens": 5, "totalTokens": 20_005}), True),
+])
+def test_only_a_turn_that_measured_the_thread_settles_the_compaction_verdict(turn, settles):
+    agent, db, _ = _make_codex_agent(awaiting=True)
+    for name, value in dict(_iters_since_skill=0, _skill_nudge_interval=0, _turns_since_memory=0,
+                            valid_tool_names=set()).items():
+        setattr(agent, name, value)
+    compressor = agent.context_compressor
+
+    _finish(agent, **turn)
+
+    assert agent.session_api_calls == 1 and len(db.queued) == 1
+    assert compressor.awaiting_real_usage_after_compression is (not settles)
+    # A stopped or failed turn without usage is no evidence that the provider omits usage.
+    assert compressor.usage_less_calls == (1 if settles and not turn.get("token_usage_last") else 0)

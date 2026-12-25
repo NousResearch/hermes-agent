@@ -19,6 +19,7 @@ import logging
 import re
 from typing import Any
 
+from agent.message_metadata import typed_ask_text
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger("run_agent")
@@ -86,14 +87,32 @@ def _parse(note: str) -> _Delta:
     return frozenset(added), frozenset(removed)
 
 
+def _injected_text(msg: dict) -> str:
+    """Only replay text appended after a known ask. An unmarked legacy row may
+    cost one repeat announcement, but cannot hide a later change."""
+    content = msg.get("content")
+    sidecar = msg.get("api_content")
+    if isinstance(sidecar, str) and isinstance(content, str):
+        # compose_user_api_content prefixes the injection with the entire user message.
+        boundary = content + "\n\n"
+        return sidecar[len(boundary):] if sidecar.startswith(boundary) else ""
+
+    ask = typed_ask_text(msg)
+    if ask is None:
+        return ""
+    # Multimodal notes are appended as text parts. An image-only ask is empty,
+    # and the durable projection can put a screenshot placeholder before the ask.
+    text = flatten_message_text(content)
+    return text.partition(ask + "\n")[2] if ask else text
+
+
 def _announced(conversation_history: Any) -> _Delta:
     """The difference named by the newest skills note anywhere in the transcript: a note far back
     still describes the current state when nothing changed since it was sent."""
     for msg in reversed(conversation_history or []):
         if not isinstance(msg, dict) or msg.get("role") != "user":
             continue
-        sidecar = msg.get("api_content")
-        text = (sidecar if isinstance(sidecar, str) else "") + "\n" + flatten_message_text(msg.get("content"))
+        text = _injected_text(msg)
         if _NOTE_PREFIX in text:
             return _parse(text.rsplit(_NOTE_PREFIX, 1)[1])
     return frozenset(), frozenset()

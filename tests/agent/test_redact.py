@@ -887,6 +887,15 @@ class TestStrictUrlCredentialRedaction:
         assert (redact_sensitive_text(text, redact_url_credentials=True)
                 == "https://x.test/cb?access_token%5B0%5D=***&view=public")
 
+    @pytest.mark.parametrize("key", [
+        "user%5Bprivate_key%5D", "aws%5Bsecret_access_key%5D", "user%5Bprivate%5D%5Bkey%5D",
+        "user%5Bprivate_key%5D%5B%5D", "user%5Bprivate_key%5D%5B0%5D",
+    ])
+    def test_encoded_nested_key_keeps_its_named_segments_for_classification(self, key):
+        """Only an array suffix is dropped: a named segment can be the part that says the value is secret."""
+        assert (redact_sensitive_text(f"https://x.test/cb?{key}=NESTED_KEY_SECRET&view=public", redact_url_credentials=True)
+                == f"https://x.test/cb?{key}=***&view=public")
+
     def test_long_run_of_encoded_bracket_pairs_classifies_in_linear_time(self):
         # A name that ends in something else after the run: each pair restarted the suffix scan (quadratic).
         text = "/m?a" + "%5B%5D" * 40_000 + "x=1"

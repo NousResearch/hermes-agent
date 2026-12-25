@@ -23,6 +23,7 @@ from agent.message_metadata import (
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
+from session_rules.results import without_live_turn_keys
 from session_rules.turn_spans import holds_only_durable_turns, splice_turn_constituent
 from session_rules.turns import (
     MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
@@ -472,7 +473,7 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
             row.update((key, value) for key, value in outcome.as_row_annotation().items() if value is not None)
     else:
         agent._session_db.append_messages_batch(
-            session_id=agent.session_id, messages=batch_rows,
+            session_id=agent.session_id, messages=without_live_turn_keys(batch_rows),
             compression_lock_holder=getattr(agent, "_active_compression_lock_holder", None), **guards)
     sync_flushed_message_markers(batch_msgs, batch_rows)
     issued, pending = _db_flush_uid_sets(agent)

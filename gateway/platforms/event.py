@@ -469,3 +469,14 @@ def text_batch_slot(pending: dict[TextBatchKey, MessageEvent], key: str, event: 
         return alternate
     held = pending.get(key)
     return alternate if held is not None and shared_sender_suffix(held) != sender else key
+
+
+def inbound_platform_message_id(event: MessageEvent | None) -> str | None:
+    """The event's platform message id for the persisted mid-turn row (#176284): the id is known at
+    delivery, so a busy steer/redirect carries it onto the user row it becomes, like a turn-opening
+    row. An internal wake's message_id is its producer identity, never a platform id (#139611); None
+    when the event carries no id (a client-submitted steer)."""
+    if event is None or getattr(event, "internal", False):
+        return None
+    message_id = getattr(event, "message_id", None)
+    return str(message_id) if message_id else None

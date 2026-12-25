@@ -22,7 +22,7 @@ from approval.slash_confirm import approval_input_words  # catalog plugins impor
 from gateway.config import Platform
 from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
 from gateway.platforms.base import EphemeralReply
-from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType, inbound_platform_message_id
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.turn_setup_io import ExecutorShutdownError, run_compression_probe_io
@@ -672,10 +672,11 @@ class GatewayBusySessionMixin:
                 logger.warning("Steer into subagent %r failed: %s", getattr(child, "_subagent_id", child), exc)
         return accepted
 
-    def _steer_running_agent(self, running_agent: Any, text: str) -> bool:
+    def _steer_running_agent(self, running_agent: Any, text: str, *, platform_message_id: Optional[str] = None) -> bool:
         """``running_agent.steer(text)`` plus fan-out to its active subagents (see
-        :meth:`_steer_active_subagents`); True when the parent or any child queued it."""
-        accepted = bool(running_agent.steer(text))
+        :meth:`_steer_active_subagents`); True when the parent or any child queued it.
+        ``platform_message_id`` rides the parent's buffered part only, never a subagent's (#176284)."""
+        accepted = bool(running_agent.steer(text, **({"platform_message_id": platform_message_id} if platform_message_id else {})))
         return bool(self._steer_active_subagents(running_agent, text)) or accepted
 
     async def _session_has_compression_in_flight(self, session_key: str) -> bool:
@@ -992,9 +993,7 @@ class GatewayBusySessionMixin:
             effective_mode = self._demote_interrupt(session_key, "context compression active or unknown (#56391)")
         steered = redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
-        plain_text = (
-            event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
-        )
+        plain_text = event.message_type == MessageType.TEXT and not event.media_urls and not event.media_types
         if effective_mode == "steer":
             steer_text = await self._prepare_busy_steer_text(event)
             # Steerable: plain text, OR every attachment is voice media folded into steer_text.
@@ -1002,25 +1001,17 @@ class GatewayBusySessionMixin:
             # STT-eligible voice media whose transcript was just folded into steer_text — otherwise a voice
             # note in steer mode silently degrades to queue mode (#58780).
             _steer_media_urls = getattr(event, "media_urls", None) or []
-            _steer_all_voice = bool(_steer_media_urls) and (
-                len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)
-            )
+            _steer_all_voice = bool(_steer_media_urls) and len(self._pending_event_audio_paths(event)) == len(_steer_media_urls)
             if steer_text and (plain_text or _steer_all_voice) and agent_live and hasattr(running_agent, "steer"):
-                steered = self._try_agent_verb(
-                    running_agent, "steer", steer_text, session_key, event=event
-                )
+                steered = self._try_agent_verb(running_agent, "steer", steer_text, session_key, event=event)
             if steered:
                 self._fold_into_running_turn(running_agent, session_key, event)
             else:
                 effective_mode = "queue"
-        elif (
-            effective_mode == "interrupt" and plain_text and agent_live
-            and getattr(running_agent, "_supports_active_turn_redirect", False) is True
-            and hasattr(running_agent, "redirect")
-        ):
-            redirected = self._redirect_active_turn(
-                running_agent, (event.text or "").strip(), session_key, event
-            )
+        elif (effective_mode == "interrupt" and plain_text and agent_live
+              and getattr(running_agent, "_supports_active_turn_redirect", False) is True
+              and hasattr(running_agent, "redirect")):
+            redirected = self._redirect_active_turn(running_agent, (event.text or "").strip(), session_key, event)
         return self._BusySteerOutcome(
             effective_mode=effective_mode, demoted_for_subagents=demoted_for_subagents,
             demoted_for_compression=compression is True, steered=steered, redirected=redirected,
@@ -1031,15 +1022,15 @@ class GatewayBusySessionMixin:
         logger.info("Demoting busy_input_mode 'interrupt' to 'queue' for session %s because %s", session_key, why)
         return "queue"
 
-    def _try_agent_verb(
-        self, running_agent, verb: str, text: str, session_key: str, *, event: Optional[MessageEvent] = None
-    ) -> bool:
-        """Call ``running_agent.<verb>(text)`` (steer/redirect); False + warning on failure."""
+    def _try_agent_verb(self, running_agent, verb: str, text: str, session_key: str, *, event: Optional[MessageEvent] = None) -> bool:
+        """Call ``running_agent.<verb>(text)`` (steer/redirect); False + warning on failure. The inbound
+        event's platform message id rides the call, so the persisted mid-turn row keeps it (#176284)."""
         try:
             call_text = self._steer_text_with_origin(text, event) if event else text
+            platform_message_id = inbound_platform_message_id(event)
             if verb == "steer":
-                return self._steer_running_agent(running_agent, call_text)
-            return bool(getattr(running_agent, verb)(call_text))
+                return self._steer_running_agent(running_agent, call_text, platform_message_id=platform_message_id)
+            return bool(getattr(running_agent, verb)(call_text, **({"platform_message_id": platform_message_id} if platform_message_id else {})))
         except Exception as exc:
             logger.warning("Gateway %s failed for session %s: %s", verb, session_key, exc)
             return False
@@ -1532,7 +1523,7 @@ class GatewayBusySessionMixin:
         if not running_agent or not hasattr(running_agent, "steer"):
             return await _queue_fallback(t("gateway.steer.queued_no_agent"))
         try:
-            accepted = self._steer_running_agent(running_agent, self._steer_text_with_origin(steer_text, event))
+            accepted = self._steer_running_agent(running_agent, self._steer_text_with_origin(steer_text, event), platform_message_id=inbound_platform_message_id(event))
         except Exception as exc:
             logger.warning("Steer failed for session %s: %s", quick_key, exc)
             return t("gateway.steer.failed", error=exc)

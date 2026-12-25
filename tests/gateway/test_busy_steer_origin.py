@@ -35,9 +35,11 @@ async def test_busy_injection_preserves_original_routing_fields(route, platform,
     class Receiver:
         _supports_active_turn_redirect = True
         payload = None
+        platform_message_id = None
 
-        def steer(self, text):
+        def steer(self, text, *, platform_message_id=None):
             self.payload = text
+            self.platform_message_id = platform_message_id
             return True
 
         redirect = steer
@@ -70,6 +72,9 @@ async def test_busy_injection_preserves_original_routing_fields(route, platform,
     assert origin == expected
     assert asdict(source) == original_source
     assert event.text == ("/steer request" if route == "explicit" else "request")
+    # The id the row will be keyed on rides the same call (#176284): every busy entry point passes
+    # the inbound event's platform message id through to the running agent.
+    assert receiver.platform_message_id == event.message_id
 
 
 def test_origin_is_lossless_data_not_new_prompt_lines_or_a_guessed_target():

@@ -159,11 +159,15 @@ class SteerPart(NamedTuple):
     """One buffered steer. ``ticket`` names one submission (a gateway transfer); ``voice`` is the mode the
     surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed.
     ``submission`` is the id the gateway acknowledged it with; the row it becomes carries it, so a client
-    can tell its own bubble from an equal message."""
+    can tell its own bubble from an equal message. ``platform_message_id`` is the inbound platform message
+    the part arrived as (a busy delivery's ``MessageEvent.message_id``); the row it becomes carries it too,
+    so the id-keyed readers (restart drain-window recovery dedup, reply ingress) see mid-turn rows like
+    turn-opening ones (#176284)."""
     ticket: Any
     text: str
     voice: Optional[str] = None
     submission: Optional[str] = None
+    platform_message_id: Optional[str] = None
 
 
 def _steer_parts(agent) -> list:
@@ -287,7 +291,19 @@ def hand_back_unapplied_redirect(agent) -> None:
     parts = vars(agent).pop("_redirect_unapplied_parts", None) or ([SteerPart(None, text)] if text else [])
     for part in parts:
         agent.steer(part.text, **({"voice": part.voice} if part.voice else {}),
-                    **({"submission": part.submission} if part.submission else {}))
+                    **({"submission": part.submission} if part.submission else {}),
+                    **({"platform_message_id": part.platform_message_id} if part.platform_message_id else {}))
+
+
+def _platform_message_id_of(parts: list) -> Optional[str]:
+    """The platform message id a row built from *parts* carries: the NEWEST part's. Several mid-turn
+    messages can merge into one row (steer concatenation, redirect's ``[Additional user correction]``
+    join) and one row holds one id, so it keeps the newest — the one reply ingress and restart
+    drain-window recovery compare against the newest row (#176284)."""
+    for part in reversed(parts):
+        if part.platform_message_id:
+            return part.platform_message_id
+    return None
 
 
 def _submission_metadata(parts: list[SteerPart]) -> dict:
@@ -310,6 +326,11 @@ def _stage_drained_row(agent, drain_attr: str, expected_text: str, row: dict) ->
         drained, parts = vars(agent).get(drain_attr, (None, None))
         if drained != expected_text or not parts:
             return
+        if platform_message_id := _platform_message_id_of(parts):
+            # The flush writes this column (session_persistence._db_flush_row); it is load-bearing for
+            # restart drain-window recovery dedup and reply ingress, which missed mid-turn rows before
+            # the buffers could carry the id (#176284).
+            row["platform_message_id"] = platform_message_id
         if named := _submission_metadata(parts):
             row["display_metadata"] = {**(row.get("display_metadata") or {}), **named}
         if any(part.ticket is not None for part in parts):
@@ -661,27 +682,30 @@ class InterruptControlMixin:
         return TurnEndSettlement(leftover, user_stop)
 
     def steer(self, text: str, *, ticket=None, voice: Optional[str] = None,
-              submission: Optional[str] = None) -> bool:
+              submission: Optional[str] = None, platform_message_id: Optional[str] = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
         interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
-        ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES)."""
+        ``voice``: the surface heard it said aloud, in that mode (voice_turn_route.VOICE_ASIDE_MODES).
+        ``platform_message_id``: the inbound platform message this text arrived as; the row the drain
+        builds carries it, like a turn-opening row does (#176284)."""
         if not text or not text.strip():
             return False
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, submission)])
+            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, submission, platform_message_id)])
             self._turn_user_steered = True
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
 
     def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None,
-                 submission: Optional[str] = None) -> bool:
+                 submission: Optional[str] = None, platform_message_id: Optional[str] = None) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
         correction is appended as a real user message, the loop retries); during tool execution it degrades
-        to ``steer()``; Codex app-server uses native ``turn/steer``. False when no live turn / empty text."""
+        to ``steer()``; Codex app-server uses native ``turn/steer``. False when no live turn / empty text.
+        ``platform_message_id`` rides the buffered correction, so the row it becomes keeps it (#176284)."""
         if not text or not text.strip():
             return False
         cleaned = text.strip()
@@ -721,7 +745,9 @@ class InterruptControlMixin:
         # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
         # process to the background registry and returns; tools that don't yield are unaffected.
         if getattr(self, "_executing_tools", False):
-            accepted = self.steer(cleaned, voice=voice, submission=submission, **({"ticket": ticket} if ticket is not None else {}))
+            accepted = self.steer(cleaned, voice=voice, submission=submission,
+                                  platform_message_id=platform_message_id,
+                                  **({"ticket": ticket} if ticket is not None else {}))
             if accepted:
                 tracker = getattr(self, "_tool_worker_threads", None)
                 tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
@@ -742,7 +768,7 @@ class InterruptControlMixin:
             # Until the next iteration takes this correction, Stop may still erase the draft.
             # Leave its admission withdrawable even if the redirect is cleared without a drain.
             earlier = vars(self).get("_pending_redirect_parts") or ([SteerPart(None, existing)] if existing else [])
-            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice, submission)]
+            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice, submission, platform_message_id)]
             self._pending_redirect = _redirect_text(self._pending_redirect_parts)
             if ticket is not None:
                 with _ic_lock(self, "_pending_steer_lock"):

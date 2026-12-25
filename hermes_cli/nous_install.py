@@ -29,15 +29,11 @@ MAX_KEY_CHARS = 128
 
 
 def install_fields(portal_base_url: str, access_token: Optional[str] = None) -> dict[str, str]:
-    """The fields for one token request. A refresh passes the *access_token* it renews and sends that
-    account's key; a sign-in cannot know who will approve it, so it sends the last one signed in."""
     key = _key_of(portal_base_url, _account_of(access_token)) if access_token else _key_of(portal_base_url)
     return {"install_name": _machine_name(), **({"install_resume_key": key} if key else {})}
 
 
 def keep_install_key(portal_base_url: str, token_data: dict[str, Any]) -> None:
-    """Save the resume key a token response carries. Never raises: the tokens beside it matter more, and
-    the Portal sends a new key to a Hermes that comes back without one."""
     key, account = token_data.get("install_resume_key"), _account_of(token_data.get("access_token"))
     if not _is_key(key) or account is None:
         return
@@ -85,7 +81,6 @@ def _store_path() -> Path:
 
 
 def _key_of(portal_base_url: str, *account: Optional[str]) -> Optional[str]:
-    """The key held for *account*, or for the last one signed in when none is named."""
     try:
         latest, keys = _kept(_read_store(), portal_base_url)
     except (OSError, RuntimeError) as exc:
@@ -108,7 +103,6 @@ def _read_store() -> dict[str, Any]:
 
 
 def _kept(store: dict[str, Any], portal_base_url: str) -> tuple[Optional[str], dict[Optional[str], str]]:
-    """The last account signed in to this Portal, and the usable key held for each."""
     entry = store.get(portal_base_url.rstrip("/"))
     if not isinstance(entry, dict) or not isinstance(entry.get("keys"), dict):
         return None, {}

@@ -16,8 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CardModel(BaseModel):
-    """Base of everything a card puts on the wire."""
-
     model_config = ConfigDict(extra="forbid", defer_build=True)
 
 
@@ -26,14 +24,11 @@ D = TypeVar("D", bound=CardModel)
 
 class CardState(StrEnum):
     open = "open"
-    # An answer was taken and its effect is running (a sign-in page is open, an install runs).
     working = "working"
     done = "done"
     declined = "declined"
-    # The person sent a message instead of answering.
     dismissed = "dismissed"
     expired = "expired"
-    # The turn ended first (Stop, the session closed).
     withdrawn = "withdrawn"
 
 
@@ -46,8 +41,6 @@ class CardFact(CardModel):
 
 
 class CardField(CardModel):
-    """One input. ``secret`` is masked, and its value travels only in the answer frame."""
-
     id: str
     label: str
     kind: Literal["text", "secret", "toggle", "select"]
@@ -69,8 +62,6 @@ class CardAction(CardModel):
 
 
 class CardLink(CardModel):
-    """Where a surface that cannot answer the card itself sends the person."""
-
     label: str
     url: str
 
@@ -92,16 +83,13 @@ class CardView(CardModel):
 
 
 class CardAnswer(CardModel):
-    """``action`` is one of the view's action ids, or null when the person sent a message instead.
-    ``rev`` is the revision they were looking at."""
-
     rev: int
     action: str | None
     values: dict[str, str | bool] = Field(default_factory=dict, repr=False)
 
 
 class InvalidAnswer(ValueError):
-    """The answer does not fit the card as it stands now."""
+    pass
 
 
 @dataclass(frozen=True)
@@ -123,7 +111,6 @@ def card_type(name: str, *, data: type[D], view: Callable[[D], CardView]) -> Car
 
 
 def check_answer(view: CardView, rev: int, answer: CardAnswer) -> None:
-    """Raise :class:`InvalidAnswer` unless *answer* fits *view* at *rev*."""
     if answer.rev != rev:
         raise InvalidAnswer("the card changed after it was shown")
     if answer.action is None:

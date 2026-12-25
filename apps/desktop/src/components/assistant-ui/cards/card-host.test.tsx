@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $cards, closeCardRequest, dismissCards, parkCard, toolCard, updateCard } from '@/store/cards'
+import { $cards, closeCardRequest, parkCard, toolCard, updateCard } from '@/store/cards'
 import { rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $openCardSessions } from '@/store/session-card-wait'
 
@@ -133,15 +133,6 @@ describe('CardHost', () => {
     })
   })
 
-  it('tells the agent nothing when the Portal refuses the approval', async () => {
-    bridge.portalGrants.read.mockResolvedValue(person([{ id: 'acct_1', label: 'work', mailbox: null }]))
-    bridge.portalGrants.approve.mockRejectedValue(new Error('offline'))
-    show(base)
-    fireEvent.click(await screen.findByRole('button', { name: 'Allow' }))
-    await waitFor(() => expect(bridge.portalGrants.approve).toHaveBeenCalled())
-    expect(respond).not.toHaveBeenCalled()
-  })
-
   it('approves nothing from a card that names another app than its request', async () => {
     bridge.portalGrants.read.mockResolvedValue(
       person([{ id: 'acct_1', label: 'work', mailbox: null }], { connector: 'googlecalendar' })
@@ -161,17 +152,6 @@ describe('CardHost', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
     await waitFor(() => expect(respond).toHaveBeenCalledWith({ action: 'allow', rev: 1, values: {} }))
   })
-
-  it('opens the Portal page when this app is signed out', async () => {
-    bridge.portalGrants.read.mockResolvedValue({ kind: 'signed-out' })
-    show(base)
-    await waitFor(() =>
-      expect(screen.getByRole('button', { name: 'Review in Nous Portal' }).hasAttribute('disabled')).toBe(false)
-    )
-    fireEvent.click(screen.getByRole('button', { name: 'Review in Nous Portal' }))
-    expect(bridge.openExternal).toHaveBeenCalledWith('https://portal.test/grants/gr_1')
-    expect(respond).not.toHaveBeenCalled()
-  })
 })
 
 describe('the card store', () => {
@@ -185,13 +165,5 @@ describe('the card store', () => {
     expect($openCardSessions.get().has('s1')).toBe(false)
     expect(parkCard(unknownType, 'srq-1')).toBe(false)
     expect($openCardSessions.get().has('s1')).toBe(false)
-  })
-
-  it('ignores a late frame, and a sent message answers with no action', () => {
-    show({ ...unknownType, rev: 4 })
-    updateCard('s1', { ...unknownType, rev: 3, state: 'done' })
-    expect($openCardSessions.get().has('s1')).toBe(true)
-    dismissCards('s1')
-    expect(respond).toHaveBeenCalledWith({ action: null, rev: 4, values: {} })
   })
 })

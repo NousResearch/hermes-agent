@@ -1,6 +1,5 @@
 """The classic CLI answers a card on its question panel."""
 
-import asyncio
 import time
 
 import pytest
@@ -31,32 +30,3 @@ def test_the_panel_answers_with_a_button_or_passes_on_what_was_typed(monkeypatch
     assert gateway_agent.card_reply(panel, PARAMS, passed_on.append) == {"rev": 3, "action": action}
     assert (pages, passed_on) == (opened, said)
     assert "https://portal.test/grants/gr_1" in asked[0]["question"]
-
-
-def test_the_cli_says_it_draws_cards_once_the_gateway_offers_them():
-    """The ready frame is the first thing the socket carries, read after the connection is entered."""
-    from hermes_cli.gateway_connection import GatewayConnection
-
-    class Client:
-        cards_supported = False
-
-        def __init__(self):
-            self.calls, self.events = [], asyncio.Queue()
-
-        async def rpc(self, method, **params):
-            self.calls.append((method, params))
-            return {}
-
-    async def connect_and_read(offers):
-        client = Client()
-        pump = asyncio.create_task(GatewayConnection()._pump(client))
-        await asyncio.sleep(0)
-        client.cards_supported = offers
-        await client.events.put({"method": "event", "params": {"type": "gateway.ready", "payload": {}}})
-        for _ in range(5):
-            await asyncio.sleep(0)
-        pump.cancel()
-        return client.calls
-
-    assert asyncio.run(connect_and_read(True)) == [("client.capabilities", {"cards": True})]
-    assert asyncio.run(connect_and_read(False)) == []

@@ -1,5 +1,3 @@
-// The renderer's view of an agent's access request (electron/portal-grants.ts reads and answers it).
-
 export type PortalGrantPermissions = Record<'delete' | 'read' | 'watch' | 'write', boolean>
 export type PortalGrantStatus = 'approved' | 'denied' | 'expired' | 'pending'
 

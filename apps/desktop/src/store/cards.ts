@@ -12,7 +12,6 @@ import { respondToServerRequest } from './server-requests'
 import { setCardOpen } from './session-card-wait'
 
 export interface ChatCard extends CardUpdatePayload {
-  /** The open server request an answer goes to; null while the backend works, or once the card settled. */
   requestId: null | string
   sessionId: string
 }
@@ -30,8 +29,6 @@ function put(card: ChatCard): void {
   setCardOpen(card.sessionId, openCardsOf(card.sessionId).length > 0)
 }
 
-/** A `card` request: the card as it can be answered now. A replayed request replaces the one it repeats. False for
- *  one older than what is held: nothing on screen may change for it. */
 export function parkCard({ session_id: sessionId, ...card }: CardRequestParams, requestId: string): boolean {
   const held = $cards.get()[card.card_id]
 
@@ -44,7 +41,6 @@ export function parkCard({ session_id: sessionId, ...card }: CardRequestParams, 
   return true
 }
 
-/** False for a frame that is not newer than the card held. */
 export function updateCard(sessionId: string, update: CardUpdatePayload): boolean {
   const held = $cards.get()[update.card_id]
 
@@ -57,7 +53,6 @@ export function updateCard(sessionId: string, update: CardUpdatePayload): boolea
   return true
 }
 
-/** `request.cancel`: the question is closed. Its `card.update` says how the card ended. */
 export function closeCardRequest(requestId: string): boolean {
   const card = Object.values($cards.get()).find(entry => entry.requestId === requestId)
 
@@ -68,7 +63,6 @@ export function closeCardRequest(requestId: string): boolean {
   return Boolean(card)
 }
 
-/** Answer with one of the card's actions, or null for "I sent a message instead". False when it cannot be sent. */
 export function answerCard(card: ChatCard, action: null | string, values: CardAnswerResult['values'] = {}): boolean {
   const answer: CardAnswerResult = { action, rev: card.rev, values }
 
@@ -81,11 +75,9 @@ export function answerCard(card: ChatCard, action: null | string, values: CardAn
   return true
 }
 
-/** The person sent a message: every card waiting in that chat steps aside, granting nothing. */
 export const dismissCards = (sessionId: string): void =>
   openCardsOf(sessionId).forEach(card => void answerCard(card, null))
 
-/** A turn that is over leaves no card waiting: a backend that died sends no frame that settles one. */
 export function forgetOpenCards(sessionId: string): void {
   const gone = new Set(openCardsOf(sessionId).map(card => card.card_id))
 
@@ -95,12 +87,15 @@ export function forgetOpenCards(sessionId: string): void {
   }
 }
 
-/** The card a tool row draws: the newest one its call opened. */
 export const toolCard = (sessionId: null | string, toolCallId: string) =>
-  computed(
-    $cards,
-    cards =>
-      Object.values(cards)
-        .filter(card => card.sessionId === sessionId && card.tool_call_id === toolCallId)
-        .at(-1) ?? null
-  )
+  computed($cards, cards => {
+    let found: ChatCard | null = null
+
+    for (const card of Object.values(cards)) {
+      if (card.sessionId === sessionId && card.tool_call_id === toolCallId) {
+        found = card
+      }
+    }
+
+    return found
+  })

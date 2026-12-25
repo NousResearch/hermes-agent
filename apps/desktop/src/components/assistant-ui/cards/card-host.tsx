@@ -8,7 +8,6 @@ import { answerCard, type ChatCard, isCardSettled } from '@/store/cards'
 import { CardShell } from './card-shell'
 import { GrantBody } from './grant-body'
 
-/** A type that draws itself; every other type is drawn from its `view`. */
 const BODIES: Partial<Record<ChatCard['card']['type'], FC<{ card: ChatCard }>>> = { grant: GrantBody }
 
 export function CardHost({ card }: { card: ChatCard }) {

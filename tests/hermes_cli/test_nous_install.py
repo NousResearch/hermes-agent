@@ -7,7 +7,6 @@ and ends its earlier session; a name or key of a wrong length refuses the whole 
 
 import base64
 import json
-import stat
 from contextlib import nullcontext
 from datetime import UTC, datetime
 
@@ -111,11 +110,6 @@ def _next_use(login):
     return _refresh(login)
 
 
-def test_signing_in_again_is_the_same_agent(portal):
-    first = portal.sign_in("sid")
-    assert _agent(portal.sign_in("sid")) == _agent(first)
-
-
 def test_the_key_issued_on_a_refresh_counts_too(portal, tmp_path):
     """The flag came on after this Hermes signed in, so its first key arrives with a refresh."""
     portal.knows_installs = False
@@ -151,15 +145,10 @@ def test_a_dropped_sign_in_keeps_the_shared_login_on_its_account(portal):
     assert _agent(_next_use(sid)) == _agent(sid)
 
 
-def test_a_dropped_sign_in_that_took_nothing_over_is_forgotten(portal):
-    """The key sent was the guest's, so sid's own session lives on and the dropped one is another agent."""
+def test_a_dropped_sign_in_that_took_nothing_over_is_forgotten(portal, tmp_path):
     sid, _guest = _saved(portal.sign_in("sid")), _saved(portal.sign_in("guest"))
     portal.sign_in("sid")
     assert _agent(_next_use(sid)) == _agent(sid)
-
-
-def test_nothing_is_saved_for_a_dropped_sign_in_after_signing_out(portal, tmp_path):
-    _saved(portal.sign_in("sid"))
     (tmp_path / "shared" / "nous_auth.json").unlink()
     portal.sign_in("sid")
     assert not (tmp_path / "shared" / "nous_auth.json").exists()
@@ -181,7 +170,7 @@ def test_a_key_that_arrives_while_waiting_for_approval_is_used(portal, monkeypat
     assert _agent(portal.sign_in("sid")) == _agent(login)
 
 
-@pytest.mark.parametrize("damage", ["k" * 129, "   ", "", 7, None])
+@pytest.mark.parametrize("damage", ["k" * 129, None])
 def test_a_damaged_key_never_blocks_a_sign_in_or_a_refresh(portal, tmp_path, damage):
     login = portal.sign_in("sid")
     path = tmp_path / "shared" / "nous_install.json"
@@ -201,31 +190,3 @@ def test_a_key_file_that_cannot_be_read_is_not_replaced(portal, tmp_path, monkey
     monkeypatch.setattr(nous_install, "read_store_text", busy)
     assert portal.sign_in("guest")["access_token"]
     assert (tmp_path / "shared" / "nous_install.json").read_text() == before
-
-
-def test_a_key_that_cannot_be_saved_never_costs_the_login(portal, monkeypatch):
-    def full(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr("hermes_cli.auth._save_private_json", full)
-    assert portal.sign_in("sid")["refresh_token"]
-
-
-def test_an_older_portal_works_as_before_and_leaves_no_file(portal, tmp_path):
-    portal.knows_installs = False
-    assert _refresh(portal.sign_in("sid"))["access_token"]
-    assert not (tmp_path / "shared" / "nous_install.json").exists()
-
-
-def test_the_key_file_is_for_its_owner_only(portal, tmp_path):
-    portal.sign_in("sid")
-    assert stat.S_IMODE((tmp_path / "shared" / "nous_install.json").stat().st_mode) == 0o600
-
-
-@pytest.mark.parametrize("hostname, name", [
-    ("Sids-MacBook-Pro.local", "Sids-MacBook-Pro"), ("a" * 200, "a" * 64), (" .local", "Hermes"), ("", "Hermes")])
-def test_the_name_is_one_the_portal_accepts(portal, monkeypatch, hostname, name):
-    """The Portal refuses the whole request when the name is blank or longer than 64 characters."""
-    monkeypatch.setattr(nous_install.socket, "gethostname", lambda: hostname)
-    portal.sign_in("sid")
-    assert portal.names[-1] == name

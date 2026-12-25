@@ -6583,7 +6583,6 @@ export interface CardFact {
   label: string
   value: string
 }
-/** One input. ``secret`` is masked, and its value travels only in the answer frame. */
 export interface CardField {
   id: string
   label: string
@@ -6597,7 +6596,6 @@ export interface CardAction {
   label: string
   role: 'primary' | 'secondary' | 'decline'
 }
-/** Where a surface that cannot answer the card itself sends the person. */
 export interface CardLink {
   label: string
   url: string

@@ -1,13 +1,9 @@
-"""Chat cards for the clients of one sidecar session."""
-
 from __future__ import annotations
 
 from tui_gateway import server_requests
 
 
 class SessionCards:
-    """``tools.cards.run.CardChannel`` over the sidecar's server requests."""
-
     def __init__(self, sid: str):
         self._sid = sid
 
@@ -20,7 +16,6 @@ class SessionCards:
 
 
 def session_card_channel(sid: str) -> SessionCards | None:
-    """The channel when every client of this session draws cards, else None."""
     from tui_gateway import server
     # Bound onto server by session_transports.register, which ty cannot see.
     clients = server._session_live_transports(server._sessions.get(sid))  # ty: ignore[missing-attribute]

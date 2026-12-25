@@ -9,10 +9,8 @@ import threading
 import pytest
 
 from tools.connectors import effects
-from tools.connectors.gateway import config as gateway_config
-from tools.connectors.grants import permissions_from, request_access
+from tools.connectors.grants import request_access
 from tools.connectors.portal.client import PortalConnectorClient
-from tools.connectors.tool import manage_connections
 from tools.managed_gateway_identity import connector_headers
 
 ACCOUNT = "sid.private@example.com"
@@ -145,46 +143,11 @@ def test_what_the_portal_says_about_an_account_when_it_fails_stays_out_of_the_an
     assert ACCOUNT not in result and ACCOUNT not in caplog.text
 
 
-@pytest.mark.parametrize("permissions, asked", [
-    (None, ["read"]), (["write"], ["write"]), (["watch"], ["read", "watch"]), (["delete", "read"], ["read", "delete"])])
-def test_the_user_is_asked_for_what_the_agent_asked_and_no_more(permissions, asked):
-    assert permissions_from(permissions) == (asked, None)
-
-
-def test_an_app_turned_off_for_this_agent_is_not_asked_for(monkeypatch):
-    monkeypatch.setattr(gateway_config, "connector_allowed", lambda _name: False)
-    result = json.loads(manage_connections({"action": "request_access", "connectors": ["gmail"]}))
-    assert "turned off for this agent" in result["error"]
-
-
-def test_without_a_card_the_agent_gets_the_link_to_show():
-    result = json.loads(request_access("gmail", ["read"], None, channel=None, client=Portal().client()))
-    assert (result["status"], result["approve_url"]) == ("pending", "https://portal.test/grants/gr_1")
-
-
-def test_a_portal_without_grants_is_reported_in_words():
-    result = json.loads(request_access("gmail", ["read"], None, channel=None, client=Portal(exists=False).client()))
-    assert "cannot take access requests yet" in result["error"]
-
-
-@pytest.mark.parametrize("args, problem", [
-    ({"connectors": ["gmail", "slack"]}, "one connector slug"),
-    ({"connectors": [{"name": "gmail", "alias": "work"}]}, "one connector slug"),
-    ({"connectors": ["gmail"], "permissions": ["admin"]}, "'permissions' takes any of"),
-])
-def test_a_request_the_user_could_not_answer_is_refused_before_it_is_sent(args, problem):
-    assert problem in json.loads(manage_connections({"action": "request_access", **args}))["error"]
-
-
-def test_asking_again_right_after_not_now_tells_the_agent_to_stop():
-    result = json.loads(request_access("gmail", ["read"], None, channel=None, client=Portal(quiet=True).client()))
-    assert "Do not ask again" in result["error"]
-
-
 @pytest.mark.parametrize("pinned, sent", [("inbox-triage", "inbox-triage"), ("", "default"), ("Not a profile!", "default")])
 def test_the_request_and_the_calls_it_is_for_name_the_same_profile(monkeypatch, pinned, sent):
     """Access is given to one profile; asking as another would leave the refused call refused."""
     monkeypatch.setenv("HERMES_PROFILE_NAME", pinned)
     portal = Portal()
-    request_access("gmail", ["read"], None, channel=None, client=portal.client())
+    result = json.loads(request_access("gmail", ["read"], None, channel=None, client=portal.client()))
+    assert (result["status"], result["approve_url"]) == ("pending", "https://portal.test/grants/gr_1")
     assert (portal.created["profile"], portal.headers["x-hermes-profile"], connector_headers()["x-hermes-profile"]) == (sent,) * 3

@@ -7,10 +7,16 @@ import { useI18n } from '@/i18n'
 import { answerCard, type ChatCard } from '@/store/cards'
 import { notifyError } from '@/store/notifications'
 
-import type { PortalGrantRequest } from '../../../../electron/portal-grants-types'
+import type { PortalGrantPermissions, PortalGrantRequest } from '../../../../electron/portal-grants-types'
 
-import { accessLabel } from './access-label'
 import { CardShell } from './card-shell'
+
+function accessLabel({ delete: remove, read, watch, write }: PortalGrantPermissions): string {
+  const changes = [read && 'Read', write && 'Write', remove && 'Delete'].filter(Boolean)
+  const level = changes.length === 3 ? 'Full' : changes.join(' + ')
+
+  return watch ? `${level} + Watch` : level
+}
 
 /**
  * Agent Grant. The backend's card only names the request. What is asked for, by which agent, and the accounts come from

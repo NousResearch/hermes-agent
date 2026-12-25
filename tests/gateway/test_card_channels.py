@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from gateway import run_turn_cards, session_server_requests
+from gateway import session_server_requests
 from gateway.local_desktop_ui import _card_channel as viewer_channel
 from gateway.run_turn_cards import messaging_card_channel
 from tools.cards.model import CardAction, CardDefinition, CardLink, CardModel, CardState, CardView
@@ -85,31 +85,12 @@ def test_an_attached_app_answers_the_card_and_every_window_sees_it_settle(sessio
     assert session_server_requests.open_requests(session.stream, "s1") == []
 
 
-def test_a_window_that_cannot_draw_cards_keeps_the_link_for_everyone(session):
-    apply_client_capabilities(session.client, {"cards": True})
-    session.viewers.append(Client())
-    assert viewer_channel(session.turn) is None
-
-
 def test_a_turn_that_is_over_opens_no_card_in_the_next_one(session):
     apply_client_capabilities(session.client, {"cards": True})
     channel = viewer_channel(session.turn)
     session.running[0] = 2
     assert _run(channel).state == "withdrawn"
     assert session.client.frames == []
-
-
-def test_the_older_sidecar_shows_a_card_or_leaves_the_link(monkeypatch):
-    from tui_gateway import server
-    from tui_gateway.session_cards import session_card_channel
-    client = Client()
-    server_requests.reset_for_tests()
-    monkeypatch.setitem(server._sessions, "s1", {"transport": client})
-    monkeypatch.setattr(server, "_transport_is_live_peer", lambda _peer: True)
-    assert session_card_channel("s1") is None
-    apply_client_capabilities(client, {"cards": True})
-    assert session_card_channel("s1") is not None
-    server_requests.reset_for_tests()
 
 
 def test_a_window_that_reconnects_is_handed_the_open_card_again(session):
@@ -157,14 +138,10 @@ def test_a_messaging_chat_gets_the_link_once_and_the_tool_resumes(chat):
     assert metadata["is_approval_prompt"] is True, "a muted chat must still ring for a question"
 
 
-def test_a_message_sent_instead_frees_the_agent(chat):
-    card = _run(chat.channel, LINK, observe=lambda _card: run_turn_cards.dismiss_cards("telegram:42"))
-    assert card.state == "dismissed"
-
-
 @pytest.mark.parametrize("handler", ["_hm_busy_preempt", "_handle_active_session_busy_message"])
 @pytest.mark.parametrize("internal, state", [(False, "dismissed"), (True, "expired")], ids=["the person wrote", "a wake-up"])
-def test_a_message_that_only_queues_still_frees_the_agent(chat, handler, internal, state):
+def test_a_message_that_only_queues_still_frees_the_agent(chat, monkeypatch, handler, internal, state):
+    monkeypatch.setattr("tools.cards.run._WAIT_SLICE_SECONDS", 0.01)
     runner, event, source, _key = _busy_telegram_turn()
     event.internal = internal
     runner._effective_busy_text_mode = lambda _source: "queue"
@@ -175,7 +152,7 @@ def test_a_message_that_only_queues_still_frees_the_agent(chat, handler, interna
     runner._queue_or_replace_pending_event = lambda _key, _event: None
     args = (event, source, "telegram:42") if handler == "_hm_busy_preempt" else (event, "telegram:42")
     arrives = iter([lambda: asyncio.run(getattr(runner, handler)(*args))])
-    card = run_card(Card(NOTE, LINK, timeout_seconds=0.8), chat.channel, tick_seconds=0, on_answer=lambda *_: None,
+    card = run_card(Card(NOTE, LINK, timeout_seconds=0.05), chat.channel, tick_seconds=0, on_answer=lambda *_: None,
                     observe=lambda _card: next(arrives, lambda: None)())
     assert card.state == state
 

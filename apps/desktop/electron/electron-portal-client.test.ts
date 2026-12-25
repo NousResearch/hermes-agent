@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { createPortalGrants } from './portal-grants'
+import { createElectronPortalClient, PortalRateLimitError } from './electron-portal-client'
 
 const REQUEST = {
   accounts: [{ id: 'acct_1', label: 'work', mailbox: 'sid@example.com' }],
@@ -11,15 +11,40 @@ const REQUEST = {
   status: 'pending'
 }
 
-/** A Portal that serves the human routes to the person's login and to nobody else. */
-function portal({ token = 'person', answered = false }: { answered?: boolean; token?: null | string } = {}) {
+function portal({
+  answered = false,
+  error,
+  refreshed,
+  token = 'person'
+}: {
+  answered?: boolean
+  error?: Error
+  refreshed?: null | string
+  token?: null | string
+} = {}) {
   const calls: string[] = []
+  let activeToken = token
 
-  const grants = createPortalGrants({
-    accessToken: async () => token,
+  const client = createElectronPortalClient({
+    accessToken: async options => {
+      if (options?.forceRefresh) {
+        activeToken = refreshed ?? null
+      }
+
+      return activeToken
+    },
+    now: () => Date.parse('2026-12-25T00:00:00Z'),
     portalBaseUrl: () => 'https://portal.test',
     request: async (url, { bearer, body, method }) => {
       calls.push(`${method} ${url.replace('https://portal.test/api/v1/grants/requests', '')} ${JSON.stringify(body)}`)
+
+      if (error) {
+        throw error
+      }
+
+      if (bearer === 'expired') {
+        throw Object.assign(new Error('401'), { statusCode: 401 })
+      }
 
       if (bearer !== 'person') {
         throw Object.assign(new Error('403'), { statusCode: 403 })
@@ -35,12 +60,12 @@ function portal({ token = 'person', answered = false }: { answered?: boolean; to
     }
   })
 
-  return { calls, grants }
+  return { calls, grants: client.grants }
 }
 
 const approval = { accountId: 'acct_1', permissions: REQUEST.permissions, requestId: 'gr_1' }
 
-describe('portal grants', () => {
+describe('ElectronPortalClient', () => {
   it('reads the accounts and approves one with the login of the person', async () => {
     const { calls, grants } = portal()
 
@@ -53,18 +78,38 @@ describe('portal grants', () => {
     )
   })
 
-  it('says so when this app is signed out, and approves nothing', async () => {
+  it('refreshes once on 401 and succeeds with the renewed login', async () => {
+    const { calls, grants } = portal({ refreshed: 'person', token: 'expired' })
+
+    expect(await grants.read('gr_1')).toMatchObject({ kind: 'request', request: { connector: 'gmail' } })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('says signed-out when signed out or when login lacks grants scope, and approves nothing', async () => {
     const { calls, grants } = portal({ token: null })
 
     expect(await grants.read('gr_1')).toEqual({ kind: 'signed-out' })
     await expect(grants.approve(approval)).rejects.toThrow('Sign in')
     expect(calls).toEqual([])
-  })
-
-  it('leaves the answer to the browser when the login may not approve', async () => {
     expect(await portal({ token: 'login from before grants:approve' }).grants.read('gr_1')).toEqual({
       kind: 'signed-out'
     })
+  })
+
+  it('scrubs raw transport errors so account mailboxes never leak, and handles 429 Retry-After', async () => {
+    const leaked = Object.assign(new Error('500: {"mailbox":"sid.secret@example.com"}'), { statusCode: 500 })
+    const failed = await portal({ error: leaked }).grants.read('gr_1').catch(e => e)
+    expect(failed.message).not.toContain('sid.secret@example.com')
+
+    const limited = Object.assign(new Error('429: {"mailbox":"sid.secret@example.com"}'), {
+      retryAfter: '17',
+      statusCode: 429
+    })
+    const rateErr = await portal({ error: limited }).grants.approve(approval).catch(e => e)
+    expect(rateErr).toBeInstanceOf(PortalRateLimitError)
+    expect(rateErr.retryAfterSeconds).toBe(17)
+    expect(rateErr.message).toContain('17 seconds')
+    expect(rateErr.message).not.toContain('sid.secret@example.com')
   })
 
   it('reports the answer that stands when someone else answered first', async () => {

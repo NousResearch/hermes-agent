@@ -17,9 +17,8 @@ Permission = Literal["read", "write", "delete", "watch"]
 class GrantData(CardModel):
     request_id: str
     connector: str
-    app: str  # the connector's display name
+    app: str
     permissions: list[Permission]
-    # The agent's own words for why it asks.
     reason: str | None = None
     approve_url: str
 

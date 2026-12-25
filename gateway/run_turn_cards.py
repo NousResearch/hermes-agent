@@ -16,19 +16,15 @@ from tools.cards.text import card_text
 
 logger = logging.getLogger(__name__)
 
-# session key -> closes that chat's open card. A turn runs one card at a time.
 _open: dict[str, Callable[[], None]] = {}
 
 
 def dismiss_cards(session_key: str) -> None:
-    """The person sent a message instead of answering: free the tool that waits, granting nothing."""
     if (dismiss := _open.pop(session_key, None)) is not None:
         dismiss()
 
 
 class MessagingCards:
-    """``tools.cards.run.CardChannel`` for the chat a turn answers in."""
-
     def __init__(self, turn):
         self._turn = turn
         self._session_key = str(turn._ctx.session_key or "")
@@ -43,7 +39,7 @@ class MessagingCards:
         return lambda reason: _open.pop(self._session_key, None)
 
     def publish(self, update):
-        """The agent's own reply says how it ended."""
+        pass
 
     def _send(self, text: str | None, undelivered: Callable[[], None]) -> None:
         context = self._turn._ctx

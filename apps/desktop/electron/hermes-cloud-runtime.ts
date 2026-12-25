@@ -30,9 +30,9 @@ import {
   type LocalGatewayCall
 } from './cloud-gateway-machines'
 import { cloudMachineLink } from './cloud-machines-types'
+import { createElectronPortalClient, registerElectronPortalIpc } from './electron-portal-client'
 import type { NativeTokenSet } from './native-oauth'
 import { isUserWake } from './oauth-rest-request'
-import { createPortalGrants, registerPortalGrantsIpc } from './portal-grants'
 import { createPortalSession } from './portal-session'
 
 export interface HermesCloudRuntimeDeps {
@@ -158,15 +158,15 @@ export function createHermesCloudRuntime(deps: HermesCloudRuntimeDeps) {
     hasLivePortalSession: () => portalSession.hasLivePortalSession()
   })
 
-  const portalGrants = createPortalGrants({
-    accessToken: () => portalSession.getPortalAccessToken(),
+  const portalClient = createElectronPortalClient({
+    accessToken: options => portalSession.getPortalAccessToken(options),
     portalBaseUrl: deps.portalBaseUrl,
     request: (url, options) => deps.fetchJson(url, null, { ...options, timeoutMs: 15_000 })
   })
 
   return {
     portalSession,
-    portalGrants,
+    portalClient,
     agentRegistry,
     agentAuth,
     discover,
@@ -221,7 +221,7 @@ export function registerHermesCloudIpc(
 ) {
   const session = cloud.portalSession
 
-  registerPortalGrantsIpc(ipcMain, cloud.portalGrants)
+  registerElectronPortalIpc(ipcMain, cloud.portalClient)
   ipcMain.handle('hermes:cloud:status', async () => ({
     portalBaseUrl: deps.portalBaseUrl(),
     signedIn: session.hasLivePortalSession()

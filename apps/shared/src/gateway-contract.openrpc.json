@@ -13627,7 +13627,6 @@
       },
       "CardField": {
         "additionalProperties": false,
-        "description": "One input. ``secret`` is masked, and its value travels only in the answer frame.",
         "properties": {
           "id": {
             "title": "Id",
@@ -13685,7 +13684,6 @@
       },
       "CardLink": {
         "additionalProperties": false,
-        "description": "Where a surface that cannot answer the card itself sends the person.",
         "properties": {
           "label": {
             "title": "Label",

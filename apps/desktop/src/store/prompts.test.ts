@@ -25,7 +25,7 @@ import {
 import { isSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
 import { resetServerRequestsForTests } from './server-requests'
 import { $activeSessionId, setActiveSessionId } from './session'
-import { setConnectionCardOpen } from './session-card-wait'
+import { setCardOpen } from './session-card-wait'
 
 // Prompts are parked per-session; the exported $*Request views are scoped to the
 // active session, so each test focuses the session it's asserting on.
@@ -437,13 +437,13 @@ describe('$activeSessionAwaitingInput', () => {
     const waiting = () =>
       [$activeSessionAwaitingInput, sessionAwaitingInput('s1'), sessionAwaitingInput('s2')].map(store => store.get())
 
-    setConnectionCardOpen('s1', true)
+    setCardOpen('s1', true)
     expect(waiting()).toEqual([true, true, false])
 
-    setConnectionCardOpen('s1', false)
+    setCardOpen('s1', false)
     expect(waiting()).toEqual([false, false, false])
 
-    setConnectionCardOpen('s1', true)
+    setCardOpen('s1', true)
     clearAllPrompts('s1', 'turn-end')
     expect(waiting()).toEqual([false, false, false])
   })

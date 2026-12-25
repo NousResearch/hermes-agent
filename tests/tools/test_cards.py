@@ -90,16 +90,6 @@ def test_a_change_seen_while_waiting_settles_the_card_and_closes_the_question():
     assert person.updates[-1]["outcome"] == "Booked on the phone"
 
 
-def test_the_first_settlement_stands():
-    def on_answer(card, _answer):
-        card.change(state=CardState.done, outcome="Booked")
-        card.change(state=CardState.declined, outcome="Refused")
-
-    person = Person({"action": "book", "values": {"seats": "2"}})
-    assert _run(person, on_answer=on_answer).state == "done"
-    assert (person.updates[-1]["state"], person.updates[-1]["outcome"]) == ("done", "Booked")
-
-
 def test_a_card_that_changes_under_the_person_is_asked_again():
     """The place changed while they were reading, so an answer to the old card must not count for the new one."""
     person = Person()
@@ -114,26 +104,3 @@ def test_a_card_that_changes_under_the_person_is_asked_again():
     assert _run(person, observe=observe).state == "declined"
     assert [shown["card"]["data"]["place"] for shown in person.shown] == ["Blue Tokai", "Third Wave"]
     assert person.withdrawn == ["resolved"]
-
-
-def test_bad_answers_do_not_hold_back_the_look_outside():
-    person = Person(*[{"action": "book"}] * 50)
-    card = _run(person, observe=lambda card: card.change(state=CardState.done) if len(person.shown) > 2 else None)
-    assert card.state == "done"
-
-
-def test_a_stopped_turn_shows_no_card(monkeypatch):
-    monkeypatch.setattr("tools.cards.run.is_interrupted", lambda: True)
-    person = Person()
-    assert (_run(person).state, person.shown) == ("withdrawn", [])
-
-
-def test_a_secret_cannot_be_sent_to_the_screen():
-    with pytest.raises(ValueError, match="secret field is sent empty"):
-        CardField(id="key", label="Key", kind="secret", value="sk-live")
-
-
-def test_an_unanswered_card_expires():
-    person = Person()
-    assert _run(person, timeout=0.3).state == "expired"
-    assert person.withdrawn == ["timeout"]

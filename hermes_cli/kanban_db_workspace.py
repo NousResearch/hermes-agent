@@ -346,26 +346,43 @@ def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]
 
 
 def _anchor_relative_artifacts(
-    conn: sqlite3.Connection, task_id: str, metadata: Optional[dict],
+    conn: sqlite3.Connection, task_id: str, metadata: Optional[dict], caller_cwd: Optional[str] = None,
 ) -> Optional[dict]:
     """``metadata`` with relative ``artifacts`` made absolute under the task's own workspace, whatever
     directory the completing process runs in. An entry that leaves the workspace (``..``, a symlink)
-    stays as declared, so staging and the notifier refuse it; URLs are not paths."""
-    declared = metadata.get("artifacts") if isinstance(metadata, dict) else None
+    stays as declared, so staging and the notifier refuse it; URLs are not paths.
+
+    ``caller_cwd`` is the folder the worker stands in, when the entry point knows it. Inside the
+    workspace, a file that exists only relative to it is the one meant. If the workspace root holds a
+    different file of that name, raise: cleanup deletes whichever one is not picked."""
+    if not isinstance(metadata, dict):
+        return metadata
+    declared = metadata.get("artifacts")
     row = conn.execute("SELECT workspace_path FROM tasks WHERE id = ?", (task_id,)).fetchone()
     if not isinstance(declared, (list, tuple)) or not row or not row["workspace_path"]:
         return metadata
     workspace = Path(row["workspace_path"]).expanduser()
     root = workspace.resolve()
-    anchored: list[Any] = []
+    stands_in = Path(caller_cwd).expanduser().resolve() if caller_cwd else root
+    bases = [workspace]
+    if stands_in != root and stands_in.is_relative_to(root):
+        bases.append(workspace / stands_in.relative_to(root))
+    anchored: dict[Any, Any] = {}  # resolved file -> entry: one file listed under two names is sent once
     for item in declared:
+        key: Any = str(item)
         if isinstance(item, str) and item.strip() and "://" not in item:
             path = Path(item.strip()).expanduser()
-            if not path.is_absolute() and (workspace / path).resolve().is_relative_to(root):
-                item = str(workspace / path)
-        if item not in anchored:
-            anchored.append(item)
-    return {**metadata, "artifacts": anchored}
+            inside = [p for p in (base / path for base in bases) if p.resolve().is_relative_to(root)]
+            files = {p.resolve(): p for p in inside if p.is_file()}
+            if len(files) > 1:
+                raise _kb.ArtifactPreservationError(
+                    f"{item!r} could be either of two files: {' or '.join(map(str, files.values()))}. "
+                    "List the full path of the one you mean")
+            if inside:
+                chosen = next(iter(files.values()), inside[0])
+                item, key = str(chosen), chosen.resolve()
+        anchored.setdefault(key, item)
+    return {**metadata, "artifacts": list(anchored.values())}
 
 
 def _artifact_event_fields(metadata: Any) -> dict[str, list[str]]:

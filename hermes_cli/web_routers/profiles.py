@@ -230,7 +230,7 @@ def _previews_added(store, unchanged: Callable[[], bool], rows: list[dict[str, A
     try:
         _add_previews(store, rows)
         return unchanged()
-    except Exception:
+    except Exception:  # health: allow BLE001 -- retry through the existing profile error boundary; traceback at debug only
         _log.debug("preview read failed; the profile is listed again in one read", exc_info=True)
         return False
 

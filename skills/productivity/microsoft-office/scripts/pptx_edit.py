@@ -122,6 +122,26 @@ def iter_text_frames(slide):
         yield slide.notes_slide.notes_text_frame
 
 
+def iter_deck_text_frames(prs):
+    """(location, text frame) for every frame a deck template can carry text in:
+    slide masters, their layouts, then each slide's shapes, tables and notes.
+    Template extraction and pptx_from_template.py both walk this, so every
+    field extraction creates is one the filler reaches."""
+    for master_no, master in enumerate(prs.slide_masters, start=1):
+        for shape in master.shapes:
+            if shape.has_text_frame:
+                yield f"master {master_no} {shape.name}", shape.text_frame
+        for layout in master.slide_layouts:
+            for shape in layout.shapes:
+                if shape.has_text_frame:
+                    yield f"layout {layout.name!r} {shape.name}", shape.text_frame
+    for number, slide in enumerate(prs.slides, start=1):
+        notes = slide.notes_slide.notes_text_frame._txBody if slide.has_notes_slide else None
+        for tf in iter_text_frames(slide):
+            where = "notes" if tf._txBody is notes else "body"
+            yield f"slide {number} {where}", tf
+
+
 def replace_text(prs, old, new):
     total = 0
     for slide in prs.slides:

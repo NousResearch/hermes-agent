@@ -64,6 +64,8 @@ export class AppImageStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[] } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  private lastDownloadPercent: number | null = null
+  private preparingUnpacking = false
 
   constructor(private readonly deps: AppImageStrategyDeps) {}
 
@@ -103,6 +105,8 @@ export class AppImageStrategy implements UpdaterStrategy {
     } finally {
       if (this.preparing === run) {
         this.preparing = null
+        this.lastDownloadPercent = null
+        this.preparingUnpacking = false
       }
     }
   }
@@ -126,14 +130,40 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== info.version) {
       this.prepared = null
-      const files = await this.deps.updater.downloadUpdate()
+      this.lastDownloadPercent = null
+      this.preparingUnpacking = false
+
+      const onProgress = ({ percent }: { percent: number }): void => {
+        this.lastDownloadPercent = percent
+
+        if (this.applying) {
+          this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
+        }
+      }
+
+      this.deps.updater.on('download-progress', onProgress)
+
+      let files: string[]
+
+      try {
+        files = await this.deps.updater.downloadUpdate()
+      } finally {
+        this.deps.updater.removeListener('download-progress', onProgress)
+      }
 
       if (files.length === 1 && this.deps.unpackDownload) {
+        this.preparingUnpacking = true
+        this.lastDownloadPercent = 100
+
         if (this.applying) {
           this.deps.emitProgress({ stage: 'prepare', message: 'Unpacking the update.', percent: null })
         }
 
-        await this.deps.unpackDownload(files[0])
+        try {
+          await this.deps.unpackDownload(files[0])
+        } finally {
+          this.preparingUnpacking = false
+        }
       }
 
       this.prepared = { version: info.version, files }
@@ -180,15 +210,18 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     this.applying = true
 
-    const progress = ({ percent }: { percent: number }): void => {
-      this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
-    }
-
-    this.deps.updater.on('download-progress', progress)
-
     try {
       if (this.preparing) {
-        this.deps.emitProgress({ stage: 'prepare', message: 'Preparing the update.', percent: null })
+        if (this.preparingUnpacking) {
+          this.deps.emitProgress({ stage: 'prepare', message: 'Unpacking the update.', percent: null })
+        } else {
+          this.deps.emitProgress({
+            stage: 'fetch',
+            message: 'Downloading the Hermes update.',
+            percent: this.lastDownloadPercent
+          })
+        }
+
         await this.preparing.catch(() => null)
       }
 
@@ -242,7 +275,6 @@ export class AppImageStrategy implements UpdaterStrategy {
         }
       )
     } finally {
-      this.deps.updater.removeListener('download-progress', progress)
       this.applying = false
     }
   }

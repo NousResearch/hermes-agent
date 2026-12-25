@@ -71,6 +71,8 @@ export class MacStrategy implements UpdaterStrategy {
   private applying = false
   private prepared: { version: string; files: string[]; nativePrepared: boolean } | null = null
   private preparing: Promise<{ version: string } | null> | null = null
+  private lastDownloadPercent: number | null = null
+  private preparingVerifying = false
 
   constructor(private readonly deps: MacStrategyDeps) {
     this.canPrestage = !deps.expectedVersion
@@ -110,6 +112,8 @@ export class MacStrategy implements UpdaterStrategy {
     } finally {
       if (this.preparing === run) {
         this.preparing = null
+        this.lastDownloadPercent = null
+        this.preparingVerifying = false
       }
     }
   }
@@ -135,15 +139,43 @@ export class MacStrategy implements UpdaterStrategy {
 
     if (this.prepared?.version !== version) {
       this.prepared = null
-      const files = await this.deps.updater.downloadUpdate()
+      this.lastDownloadPercent = null
+      this.preparingVerifying = false
+
+      const onProgress = ({ percent }: { percent: number }): void => {
+        this.lastDownloadPercent = percent
+
+        if (this.applying) {
+          this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
+        }
+      }
+
+      this.deps.updater.on('download-progress', onProgress)
+
+      let files: string[]
+
+      try {
+        files = await this.deps.updater.downloadUpdate()
+      } finally {
+        this.deps.updater.removeListener('download-progress', onProgress)
+      }
+
       await this.deps.verifyDownload?.(files)
 
       if (this.deps.light) {
-        if (emitProgress) {
-          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: null })
+        this.preparingVerifying = true
+        this.lastDownloadPercent = 100
+
+        if (emitProgress || this.applying) {
+          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: 100 })
         }
 
-        await this.deps.prepareInstall()
+        try {
+          await this.deps.prepareInstall()
+        } finally {
+          this.preparingVerifying = false
+        }
+
         this.prepared = { version, files, nativePrepared: true }
       } else {
         // Defer nativeUpdater.checkForUpdates() until apply() after D7b passes so an incompatible
@@ -197,14 +229,18 @@ export class MacStrategy implements UpdaterStrategy {
 
     this.applying = true
 
-    const progress = ({ percent }: { percent: number }): void => {
-      this.deps.emitProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent })
-    }
-
-    this.deps.updater.on('download-progress', progress)
-
     try {
       if (this.preparing) {
+        if (this.preparingVerifying) {
+          this.deps.emitProgress({ stage: 'prepare', message: 'Verifying the signed macOS update.', percent: 100 })
+        } else {
+          this.deps.emitProgress({
+            stage: 'fetch',
+            message: 'Downloading the Hermes update.',
+            percent: this.lastDownloadPercent
+          })
+        }
+
         await this.preparing.catch(() => null)
       }
 
@@ -290,7 +326,6 @@ export class MacStrategy implements UpdaterStrategy {
         }
       )
     } finally {
-      this.deps.updater.removeListener('download-progress', progress)
       this.applying = false
     }
   }

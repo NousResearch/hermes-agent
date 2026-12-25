@@ -36979,6 +36979,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "is_running": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Is Running"
           }
         },
         "required": [

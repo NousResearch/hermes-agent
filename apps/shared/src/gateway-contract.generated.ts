@@ -3055,6 +3055,7 @@ export interface ProjectTreeSession {
   _lineage_ids?: string[] | null
   continuation_kind?: string | null
   profile?: string | null
+  is_running?: boolean | null
   [key: string]: unknown
 }
 export interface ProjectsProjectSessionsParams {

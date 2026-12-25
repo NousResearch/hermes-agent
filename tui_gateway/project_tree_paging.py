@@ -218,6 +218,7 @@ def _copy_session_row(session: dict[str, Any], running_ids: set[str]) -> dict[st
     row = dict(session)
     if _session_matches_ids(row, running_ids):
         row["is_active"] = True
+        row["is_running"] = True
     return row
 
 
@@ -233,7 +234,10 @@ def _collect_shelf_sessions(
         if sid in page_ids:
             continue
         is_pinned = bool(session.get("pinned")) or _session_matches_ids(session, pinned_ids)
-        is_running = bool(session.get("is_active")) or _session_matches_ids(session, running_ids)
+        is_running = (
+            bool(session.get("is_running") or session.get("is_active"))
+            or _session_matches_ids(session, running_ids)
+        )
         if is_pinned or is_running:
             shelf.append(_copy_session_row(session, running_ids))
     return shelf

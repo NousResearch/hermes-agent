@@ -86,6 +86,7 @@ import {
   portalCarrySourceIsCurrent,
   reconcilePortalCarriedSessions,
   setPortalNoProjectPreviewSessions,
+  tagPortalProjectTreeSession,
   visiblePortalCarriedRows
 } from '@/store/portal-projects-carried'
 import { $activeGatewayProfile, $profilesByConnection } from '@/store/profile'
@@ -751,17 +752,6 @@ async function moveWorkspaceSession(owner: AgentSidebarOwner, sessionId: string,
   )
   refreshActiveProjectStores(owner)
 }
-function tagPortalProjectSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSidebarOwner): SessionInfo[] {
   const seen = new Map<string, SessionInfo>()
 
@@ -769,7 +759,7 @@ function flattenProjectTreeSessions(project: SidebarProjectTree, owner: AgentSid
     for (const group of repo.groups ?? []) {
       for (const row of group.sessions ?? []) {
         if (row?.id && !seen.has(row.id)) {
-          seen.set(row.id, tagPortalProjectSession(row, owner))
+          seen.set(row.id, tagPortalProjectTreeSession(row, owner))
         }
       }
     }
@@ -865,7 +855,7 @@ export function fetchPortalProjectSessions(
 
     const rows = dropTombstonedPortalRows(node ? flattenProjectTreeSessions(node, owner) : [], removalSnapshot)
     const shelfRows = dropTombstonedPortalRows(
-      (node?.shelfSessions ?? []).map(row => tagPortalProjectSession(row, owner)),
+      (node?.shelfSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner)),
       removalSnapshot
     )
     const sessionIds = node?.sessionIds?.length ? node.sessionIds.filter(Boolean) : rows.map(row => row.id)

@@ -667,7 +667,7 @@ function rowBelongsInPagedWindow(
   optimisticTarget: string | null | undefined,
   projectId: string
 ): boolean {
-  if (backendRowIds.has(row.id) || optimisticTarget === projectId || row.is_active || !tail) {
+  if (backendRowIds.has(row.id) || optimisticTarget === projectId || row.is_running || !tail) {
     return true
   }
 
@@ -716,4 +716,21 @@ export function seedMergedLiveRows(params: {
   }
 
   return mergedById
+}
+
+/** Tag a `projects.tree` / `projects.project_sessions` row with its owner and truthful live-turn
+ *  flag. Project-tree endpoints set `is_active` only for live running sessions (never the 300s
+ *  activity window), so promoting it to `is_running` at this boundary preserves older gateways
+ *  while preventing `session.list` rows from ever matching the Working filter (#175950). */
+export function tagPortalProjectTreeSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
+  const profile = session.profile?.trim() || owner.profile || 'default'
+  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
+  const isRunning = session.is_running !== undefined ? Boolean(session.is_running) : Boolean(session.is_active)
+
+  return {
+    ...session,
+    is_running: isRunning,
+    profile,
+    ...(connectionId ? { connection_id: connectionId } : {})
+  }
 }

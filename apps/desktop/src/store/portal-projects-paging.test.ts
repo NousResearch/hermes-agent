@@ -646,6 +646,16 @@ describe('store/portal-projects S4 paged sync, shelf, filter, and lifecycle', ()
 
     const filteredWorking = filterPortalSessions(extraShelf, ['working'], {})
     expect(filteredWorking.map(r => r.id).sort()).toEqual(['auto-run-1', 'home-run-1'])
+
+    // A normal session.list row with 300s is_active=true (never stamped by projects.tree) is idle, not working.
+    const recentFinished = makeSession('recent-finished', 1_700_000_999, { is_active: true })
+    expect(filterPortalSessions([recentFinished, ...extraShelf], ['working'], {}).map(r => r.id).sort()).toEqual([
+      'auto-run-1',
+      'home-run-1'
+    ])
+    expect(filterPortalSessions([recentFinished, ...extraShelf], ['idle'], {}).map(r => r.id)).toEqual([
+      'recent-finished'
+    ])
   })
 
   it('blocks pin-hint bleed across non-foreground, null-descriptor, and mismatched-socket scopes (A6)', async () => {

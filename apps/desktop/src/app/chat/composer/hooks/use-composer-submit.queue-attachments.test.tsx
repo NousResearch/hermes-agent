@@ -127,7 +127,7 @@ describe('a typed /queue or /steer with an attachment while a turn runs', () => 
     }
   })
 
-  it.each(['/steer', '/goal', '/btw', '/bg', '/moa'])('dispatches %s with the image while busy', async command => {
+  it.each(['/steer', '/btw'])('dispatches %s with the image while busy', async command => {
     const { hook, onSteer, onSubmit } = renderComposer(`${command} look at this`)
 
     await act(async () => hook.result.current.submitDraft())

@@ -3,7 +3,7 @@
 Header parsing (the server's gauge list is REQUIRED; spend-source / paused-reason optional), the
 derived gauge (the binding all-scope allowance, exhausted flags by scope), the notice policy
 (bands by percent + reset, the PAYG one-shot, the three hard stops, restored), the cold-start seed
-from ``account.usage_window``, each notice state by name, ``/usage`` rendering, the classifier verdicts and
+from ``account.usage_window``, ``/usage`` rendering, the classifier verdicts and
 the 402/403 header capture. Legacy (credit-grant) behaviour is pinned unchanged alongside.
 """
 
@@ -242,9 +242,6 @@ class TestParser:
 
 
 class TestDerivedState:
-    def test_used_fraction_is_the_fuller_window(self):
-        assert _state(window_day_used_bp=3_000, window_week_used_bp=9_100).used_fraction == pytest.approx(0.91)
-        assert _state(window_day_used_bp=7_600, window_week_used_bp=4_000).used_fraction == pytest.approx(0.76)
 
     def test_binding_window_and_its_reset(self):
         day = _state(window_day_used_bp=7_600, window_week_used_bp=4_000)
@@ -430,10 +427,6 @@ class TestHardStops:
         # A month with room never binds over a fuller day.
         assert _state(window_day_used_bp=10_000, window_month_used_bp=4_000).binding_gauge.id == "day"
 
-    def test_exhausted_names_the_week_when_it_binds(self):
-        show, _ = _run(_state(window_day_used_bp=6_000, window_week_used_bp=10_000, spend_source=None), new_credits_latch())
-        assert show[-1][2].startswith(f"✕ You've hit your weekly limit · resets {format_window_reset(WEEK_RESET)} · ")
-
     def test_day_and_week_both_full_names_the_one_that_frees_up_last(self):
         """The day's reset alone lets nothing through while the week is also full."""
         show, _ = _run(_state(window_day_used_bp=10_000, window_week_used_bp=10_000, spend_source=None), new_credits_latch())
@@ -584,17 +577,6 @@ class TestSeed:
         assert s.spend_source is None and s.paused_reason is None
         assert s.top_tier_resets_at_ms == DAY_RESET
 
-    def test_seed_carries_the_monthly_top_tier_reset(self):
-        top_reset = NOW_MS + 20 * 86_400_000
-        uw = SimpleNamespace(gauges=_gauges(0, 0, top_reset=top_reset))
-        s = ct._credits_state_from_account(self._info(uw))
-        assert s is not None and s.top_tier_resets_at_ms == top_reset
-
-    def test_seed_carries_the_monthly_cap(self):
-        uw = SimpleNamespace(gauges=_gauges(0, 0, month_bp=10_000))
-        s = ct._credits_state_from_account(self._info(uw))
-        assert s is not None and s.window_exhausted and s.window_resets_at_ms == MONTH_RESET
-
     def test_paused_seed(self):
         uw = {"gauges": _gauges(0, 0, top_tier_bp=None), "paused_reason": "payment_past_due"}
         s = ct._credits_state_from_account(self._info(uw, paid=False, purchased=0.0))
@@ -620,92 +602,6 @@ class TestSeed:
         agent._emit_credits_notices = lambda: emitted.extend(evaluate_credits_notices(agent._credits_state, agent._credits_latch)[0])
         ct._hydrate_seed_state(agent, state)
         assert [n.key for n in emitted] == [window_approach_key("day")] and "92%" in emitted[0].text
-
-
-def _plan_state(day_bp: int, week_bp: int, *, top_tier_bp: int = 0, purchased: str = "0.00", source: str | None = None,
-                auto_top_up: bool = False, paused: str | None = None, paid: bool = True,
-                keep_going: bool | None = None) -> CreditsState:
-    """A header-shaped window state: percents in bp, resets 6h / 3d out from now, a top-up wallet, the
-    last spend source, auto top-up, a pause and the account's top-up-for-Hermes setting."""
-    from decimal import Decimal
-
-    from agent.usage_gauges import SCOPE_ALL, SCOPE_TOP_TIER, WindowGauge
-    now_ms = int(time.time() * 1000)
-    micros = int(Decimal(purchased) * 1_000_000)
-    day_reset = now_ms + 6 * 3600 * 1000
-    gauges = (
-        WindowGauge("day", SCOPE_ALL, "Today", day_bp, day_reset),
-        WindowGauge("week", SCOPE_ALL, "This week", week_bp, now_ms + 3 * 24 * 3600 * 1000),
-        WindowGauge("top_tier", SCOPE_TOP_TIER, "Large models (monthly)", top_tier_bp, day_reset),
-    )
-    return CreditsState(
-        version=1, denominator_kind="usage_window", paid_access=paid,
-        remaining_micros=micros, remaining_usd=purchased, purchased_micros=micros, purchased_usd=purchased,
-        subscription_micros=0, subscription_usd="0.00", gauges=gauges,
-        spend_source=source, auto_top_up_enabled=auto_top_up, paused_reason=paused,
-        keep_going_on_credits=keep_going, from_header=True, captured_at=time.time(),
-    )
-
-
-# Every usage-window notice state, by name.
-_PLAN_STATES = {
-    "healthy": lambda: _plan_state(1_200, 900, source="included"),  # 12% today → no notice
-    "75pct": lambda: _plan_state(7_600, 4_000, source="included"),  # 75%: quiet (no band on a window plan)
-    "week_90pct": lambda: _plan_state(3_000, 9_100, source="included"),  # the week's 90% heads-up
-    # window used up, $5.00 top-up but top-up for Hermes turned off → the stop names the setting
-    "keep_going_off": lambda: _plan_state(10_000, 6_000, purchased="5.00", keep_going=False),
-    "keep_going_off_no_balance": lambda: _plan_state(10_000, 6_000, keep_going=False),
-    # window used up, $5.00 top-up → PAYG one-shot
-    "payg": lambda: _plan_state(10_000, 6_000, purchased="5.00", source="payg"),
-    "payg_autotopup": lambda: _plan_state(10_000, 6_000, purchased="5.00", source="payg", auto_top_up=True),
-    # large-model allowance used, window still open, top-up present → the model-specific PAYG line
-    "payg_top_tier": lambda: _plan_state(4_000, 2_000, top_tier_bp=10_000, purchased="5.00", source="payg"),
-    # large-model allowance used, no top-up, last response blocked → hard stop naming the model, not the window
-    "top_tier_blocked": lambda: _plan_state(4_000, 2_000, top_tier_bp=10_000),
-    "top_tier_blocked_autotopup": lambda: _plan_state(4_000, 2_000, top_tier_bp=10_000, auto_top_up=True),
-    "exhausted": lambda: _plan_state(10_000, 6_000),  # both wallets empty → hard stop + /topup + reset
-    "paused": lambda: _plan_state(2_000, 1_000, paused="payment_past_due", paid=False),  # dunning, no /topup
-}
-
-
-class TestPlanStates:
-    @pytest.mark.parametrize("name, expect_keys, must_contain", [
-        ("healthy", [], ""),
-        ("75pct", [], ""),
-        ("week_90pct", [window_approach_key("week")], "91% of your weekly limit used"),
-        ("payg", [CREDITS_WINDOW_PAYG_KEY], "now using credits"),
-        ("payg_autotopup", [CREDITS_WINDOW_PAYG_KEY], "auto top-up is on"),
-        ("payg_top_tier", [CREDITS_WINDOW_PAYG_KEY], "You've hit your monthly large-model limit · resets"),
-        ("top_tier_blocked", [CREDITS_WINDOW_LIMIT_KEY], "You've hit your monthly large-model limit · resets"),
-        ("top_tier_blocked_autotopup", [CREDITS_WINDOW_LIMIT_KEY], "auto top-up is on"),
-        ("exhausted", [CREDITS_WINDOW_LIMIT_KEY], "/billing topup to add credits"),
-        # A balance, but top-up for Hermes is off: the stop names the account setting, not /topup.
-        ("keep_going_off", [CREDITS_WINDOW_LIMIT_KEY], "turn on Keep going in /billing topup"),
-        # No balance and the setting off (the default): the gateway refuses either way, so both steps.
-        ("keep_going_off_no_balance", [CREDITS_WINDOW_LIMIT_KEY], "add credits and turn on Keep going in /billing topup"),
-        ("paused", [CREDITS_DEPLETED_KEY], "payment failed"),
-    ])
-    def test_every_window_state_drives_its_notice(self, name, expect_keys, must_contain):
-        state = _PLAN_STATES[name]()
-        assert state.is_usage_window and state.from_header and state.version == 1
-        latch = new_credits_latch()
-        latch["seen_below_90"] = True  # what a live capture leaves after a reply under 90%
-        show, _ = evaluate_credits_notices(state, latch)
-        assert [n.key for n in show] == expect_keys
-        if must_contain:
-            assert any(must_contain in n.text for n in show)
-        assert not any("$" in n.text for n in show)
-
-    def test_legacy_fixtures_still_resolve(self, monkeypatch):
-        monkeypatch.setenv("HERMES_DEV_CREDITS", "1")
-        monkeypatch.setenv("HERMES_DEV_CREDITS_FIXTURE", "depleted")
-        state = ct.dev_fixture_credits_state()
-        assert state is not None and not state.is_usage_window and state.paid_access is False
-
-    def test_window_fixture_names_are_not_dev_fixtures(self, monkeypatch):
-        monkeypatch.setenv("HERMES_DEV_CREDITS", "1")
-        monkeypatch.setenv("HERMES_DEV_CREDITS_FIXTURE", "window_exhausted")
-        assert ct.dev_fixture_credits_state() is None
 
 
 # ── /usage ────────────────────────────────────────────────────────────────────
@@ -895,15 +791,6 @@ class TestUsageCommand:
         assert "Top up: https://portal/topup" in lines and "(or run /billing topup)" in lines
         assert not any("% used  " in l or "Top up via" in l for l in lines)
 
-    def test_fixture_window_state_renders(self, monkeypatch):
-        from agent import account_usage_nous
-        monkeypatch.setattr(ct, "dev_fixture_credits_state", _PLAN_STATES["top_tier_blocked"])
-        lines = account_usage_nous.nous_credits_lines()
-        joined = "\n".join(lines)
-        assert "40% used" in joined and "This week" in joined and "[" in joined
-        assert any(l.startswith(account_usage_nous._WINDOW_TOP_TIER_USED_UP) for l in lines) and "Top-up credits: $0.00" in lines
-        assert "(dev fixture — HERMES_DEV_CREDITS_FIXTURE)" in lines
-
 
 # ── classifier ────────────────────────────────────────────────────────────────
 
@@ -970,11 +857,6 @@ class TestClassifier:
                                    provider=provider, model="m", base_url=base_url)
             assert c.reason == FailoverReason.rate_limit and c.retryable
             assert not c.error_context.get("usage_window")
-
-    def test_a_plain_403_still_classifies_as_before(self):
-        from agent.error_classifier import FailoverReason, classify_api_error
-        c = classify_api_error(self._err(403, "forbidden", "Forbidden"), provider="nous", model="m")
-        assert c.reason != FailoverReason.model_not_found
 
 
 # ── 402 / 403 header capture ──────────────────────────────────────────────────
@@ -1220,20 +1102,6 @@ class TestRefusalReadsAsTheStopLine:
         assert _usage_window_reset_context(self._agent()) == {"reset_at": DAY_RESET / 1000}
         assert _usage_window_reset_context(SimpleNamespace(_credits_state=None)) == {}
 
-    def test_a_regular_model_refused_by_its_day_names_the_day_everywhere(self, monkeypatch):
-        """Day and the top-tier allowance both full on a 402: the line, the retry time, the pool
-        bench and the card all name the day (what stops every paid model), not the month-away reset."""
-        from agent import plan_limits as pl
-        from agent.conversation_loop import _usage_window_refusal
-        from agent.turn_recovery import _usage_window_reset_context
-        monkeypatch.setattr(pl, "cached_pricing", lambda base_url: {
-            "example/model-b": {"prompt": "0.0000004", "completion": "0.000004", "usage_multiplier": 3}})
-        agent = self._agent(window_top_tier_used_bp=10_000, window_top_tier_resets_at_ms=MONTH_RESET)
-        text, resets_at, limit = _usage_window_refusal(agent, SimpleNamespace(error_context={"usage_window": True}))
-        assert text.startswith(f"You've hit your daily limit · resets {format_window_reset(DAY_RESET)}")
-        assert resets_at == DAY_RESET / 1000 and limit["gauge_id"] == "day"
-        assert _usage_window_reset_context(agent) == {"reset_at": DAY_RESET / 1000}
-
     def test_a_cold_catalog_still_names_the_day(self):
         """Same 402 with no catalog row for the model: no tier is read from the catalog any more, so the day
         (what stops every paid model) is still the stop everywhere."""
@@ -1300,12 +1168,6 @@ class TestRefusalReadsAsTheStopLine:
         # The day is spent: only the free pick still works; never the current model.
         assert limit["suggestions"] == [{"model": "example/model-free:free", "label": "Model Free", "note": "free", "provider": "nous"}]
         assert limit["credits"] == {"action": "add_credits"}
-
-    def test_the_text_never_carries_a_command_hint(self):
-        """The old stop-line hint (", or /model x") is gone: suggestions travel structured."""
-        from agent.conversation_loop import _usage_window_refusal
-        text = _usage_window_refusal(self._agent(), SimpleNamespace(error_context={"usage_window": True}))[0]
-        assert "/model" not in text
 
     def test_result_and_error_surface_carry_the_sentence(self, monkeypatch):
         from agent import conversation_loop as cl

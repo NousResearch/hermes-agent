@@ -1403,30 +1403,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
     ) -> None:
         """Load config and stage/defer all eligible adapters for one profile without awaiting connect()."""
         profile_cfg = await self._load_secondary_profile_config(profile_name, profile_home)
-        configs = getattr(self, "_profile_configs", None)
-        if configs is None:
-            configs = self._profile_configs = {}
-        rescan = profile_name in configs
-        configs[profile_name] = profile_cfg
-        if rescan:  # retire what is no longer wanted or was built from inputs that changed since
-            await self._retire_stale_profile_platforms(profile_name, profile_home, profile_cfg, claimed)
-        multiplex = self._multiplex_on()
-        profile_map = self._profile_adapters.setdefault(profile_name, {})
-        checkpoint = batch.checkpoint()
-        try:
-            for platform, platform_config in profile_cfg.platforms.items():
-                if platform_config.enabled:
-                    self._renew_systemd_boot_during_prep(batch, platform)
-                adapter = await self._prepare_one_profile_platform(
-                    profile_name, profile_home, platform, platform_config, multiplex, profile_map,
-                    defer_install=batch.defer_installs)
-                if adapter is not None:
-                    self._stage_or_defer_adapter(
-                        _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch,
-                    )
-        except BaseException:
-            batch.rollback(self._release_secondary_claims, checkpoint)
-            raise
+        wanted = None
+        if profile_name in (getattr(self, "_profile_configs", None) or {}):  # a rescan retires what changed since
+            wanted = await self._secondary_wanted_prints(profile_home, profile_cfg.platforms)  # ty: ignore[missing-attribute]
+        await self._execute_secondary_plan(  # ty: ignore[missing-attribute]
+            profile_name, profile_home, profile_cfg, wanted, claimed, batch)
 
     async def _connect_prepared_profile_adapter(
         self, item: _StagedProfileAdapter, claimed: dict[tuple, str],

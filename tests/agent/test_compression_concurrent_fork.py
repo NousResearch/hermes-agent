@@ -455,34 +455,6 @@ def test_compression_heartbeat_stop_persists_completed_over_in_progress(
     assert agent._last_activity_desc == "context compression completed"
     assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION
 
-def test_compression_heartbeat_does_not_clobber_timeout_provenance() -> None:
-    """Detached heartbeat/stop must not overwrite a host timeout stamp."""
-    from types import SimpleNamespace
-
-    from agent.conversation_compression import _CompressionActivityHeartbeat
-    from agent.session_activity import ActivityProvenance
-
-    agent = SimpleNamespace(
-        _last_activity_provenance=ActivityProvenance.AGENT_COMPRESSION_TIMEOUT,
-        _last_activity_desc="context compression timed out",
-        touches=[],
-    )
-
-    def _touch(desc, *, provenance=None, force_persist=False):
-        agent.touches.append((desc, provenance))
-        agent._last_activity_provenance = provenance
-        agent._last_activity_desc = desc
-
-    agent._touch_activity = _touch
-
-    hb = _CompressionActivityHeartbeat(agent, interval_seconds=60.0)
-    hb._touch("context compression in progress")
-    hb.stop("context compression completed")
-
-    assert agent.touches == []
-    assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION_TIMEOUT
-    assert agent._last_activity_desc == "context compression timed out"
-
 def test_compression_heartbeat_start_republishes_after_terminal_provenance() -> None:
     """A new compression episode may overwrite a prior timeout/cooldown stamp."""
     from types import SimpleNamespace

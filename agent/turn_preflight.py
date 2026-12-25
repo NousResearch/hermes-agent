@@ -20,11 +20,13 @@ from agent.conversation_compression import (
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
 )
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
+from agent.prepared_compaction import defer_for_running_prepared
 from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
 )
+from agent.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -56,10 +58,39 @@ class PreflightGateVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _compaction_committed(agent: Any, result_messages: Any, input_messages: Any) -> bool:
+    """True iff ``_compress_context`` committed a summary (not aborted/unchanged)."""
+    try:
+        status = agent._last_compression_outcome.status
+    except AttributeError:
+        status = None
+    if isinstance(status, str):
+        return status == "committed"
+    return result_messages is not input_messages
+
+
+def _pre_compress_window_or_pause(
+    agent: Any, v: PreflightGateVerdict, compressor: Any, request_pressure_tokens: int,
+    provider_overflow_preflight: bool, turn_compaction_guard: Any, grow_fn: Any,
+) -> Optional[str]:
+    """Grow a managed local window first; otherwise return ``fallthrough`` when this turn's paused
+    guard admits sending without the elective pass (the request plus output reserve fits the window;
+    never for provider-proven overflow recovery)."""
+    grown = grow_fn(agent, compressor, request_pressure_tokens)
+    if grown:
+        _apply_grown_window(agent, compressor, grown)
+        v.api_call_count = _refund_api_call(agent, v.api_call_count)
+        return "continue"
+    if not provider_overflow_preflight and turn_compaction_guard.admits_skip(agent, request_pressure_tokens):
+        return "fallthrough"
+    return None
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
     system_message: Any, user_message: Any, max_compression_attempts: int, effective_task_id: Any,
+    turn_compaction_guard: TurnCompactionGuard,
 ) -> PreflightGateVerdict:
     """Mirror of the turn-prologue guard chain (defer on noisy estimate → skip in failure
     cooldown → ``should_compress``), rebinding the loop locals on ``v`` and setting
@@ -68,7 +99,8 @@ def run_preflight_compression(
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
     that fits the window (sent uncompressed), refunds the attempt and leaves the progress
     blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
-    closed (llama.cpp may silently truncate)."""
+    closed (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
+    pass for the rest of the turn (#163542); a provider-proven overflow pass never consults it."""
     from agent.conversation_loop import (
         _COMPRESSION_TIMEOUT_FINAL_RESPONSE, _HANDOFF_SKIP_FINAL_RESPONSE,
         _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
@@ -85,6 +117,7 @@ def run_preflight_compression(
             max_compression_attempts,
         )
 
+    agent._deferred_prepared_pass = None
     _eligible = (
         agent.compression_enabled
         and len(v.messages) > 1
@@ -108,18 +141,21 @@ def run_preflight_compression(
             if provider_overflow_preflight and accepts_keyword_argument(compressor.should_compress, "ignore_cooldown")
             else compressor.should_compress(request_pressure_tokens)
         )
+        and not defer_for_running_prepared(
+            agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight
+        )
     ):
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
-        _grown_window = _maybe_grow_local_window(agent, compressor, request_pressure_tokens)
-        if _grown_window:
-            # Bigger window granted: recalibrate and skip compression this pass. Never
-            # reached the provider — refund like the compression path does.
-            _apply_grown_window(agent, compressor, _grown_window)
-            v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            return _done("continue")
+        _pre_action = _pre_compress_window_or_pause(
+            agent, v, compressor, request_pressure_tokens, provider_overflow_preflight,
+            turn_compaction_guard, _maybe_grow_local_window,
+        )
+        if _pre_action is not None:
+            return _done(_pre_action)
         if moa_prepared_request is not None:
             v.pending_moa_prepared_request = moa_prepared_request
+        agent._deferred_prepared_pass = None
         v.compression_attempts += 1
         # Compression is running: reset the blocked-overflow warning dedup so a
         # later blocked turn warns again.
@@ -152,69 +188,84 @@ def run_preflight_compression(
             agent._emit_status(_pre_api_status)
         v._last_preflight_pressure = request_pressure_tokens
         _pre_api_input = v.messages
-        v.messages, v.active_system_prompt = agent._compress_context(
-            v.messages, system_message, approx_tokens=request_pressure_tokens,
-            task_id=effective_task_id, trigger="pre_api",
-            **({"bypass_cooldown": True} if provider_overflow_preflight else {}),
+        from agent.interrupt_control import (
+            detach_undispatched_steer_rows,
+            reattach_undispatched_steer_rows,
         )
-        if is_interrupt_requested(agent):
-            # Stop wins: a pass cut short by Stop proves nothing (even if a timeout raced
-            # the unwind), so never mark _compression_timeout_exhausted or fail closed.
-            # begin_iteration then breaks as interrupted.
-            v.compression_attempts -= 1
-            v._last_preflight_pressure = None
-            v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            v.conversation_history = conversation_history_after_compression(
-                agent, v.messages, v.conversation_history
+        _detached_steers = detach_undispatched_steer_rows(agent, v.messages)
+        try:
+            v.messages, v.active_system_prompt = agent._compress_context(
+                v.messages, system_message, approx_tokens=request_pressure_tokens,
+                task_id=effective_task_id, trigger="pre_api",
+                **({"bypass_cooldown": True} if provider_overflow_preflight else {}),
             )
-            return _done("continue")
-        _timed_out = context_compression_timed_out(agent)
-        # A provider-proven overflow is not refuted by the local estimate fitting the window.
-        _send_uncompressed = (
-            _timed_out and not provider_overflow_preflight
-            and timed_out_request_fits_window(agent, request_pressure_tokens)
-        )
-        if _timed_out and not _send_uncompressed:
-            # Progress-aware timeout: never reached the provider — refund the
-            # call/budget and stop; an overflow retry would only re-compress.
-            v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            v.final_response = _COMPRESSION_TIMEOUT_FINAL_RESPONSE
-            v.failed = True
-            v._compression_timeout_exhausted = True
-            v._turn_exit_reason = "context_compression_timeout"
-            return _done("break")
-        if _send_uncompressed or (v.messages is _pre_api_input and (
-            compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)
-        )):
-            # No summary committed (timed out on a fitting request, lock held, cooldown):
-            # refund the attempt and leave the progress blocker unarmed.
-            v.compression_attempts -= 1
-            v._last_preflight_pressure = None
-            if v.pending_moa_prepared_request is moa_prepared_request:
-                v.pending_moa_prepared_request = None
-        else:
-            _reset_retry_state_after_compaction(agent)
-            # Re-baseline the flush cursor: rotation returns None (child flushes
-            # whole); in-place returns list(messages) — None would re-append
-            # persisted rows. See conversation_history_after_compression().
-            v.conversation_history = conversation_history_after_compression(
-                agent, v.messages, v.conversation_history
-            )
-            # Never reaches the provider on skip or re-run — refund the call/budget
-            # in BOTH cases, else budget leaks and api_call_count over-reports.
-            v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            if _should_skip_model_call_for_reference_handoff(v.messages, user_message):
-                # Reference-only handoff must not become the active turn after a
-                # completed assistant response.
-                logger.info(
-                    "Skipping post-compaction model call: reference-only "
-                    "handoff would be the sole active user turn (#80622)"
+            if is_interrupt_requested(agent):
+                # Stop wins: a pass cut short by Stop proves nothing (even if a timeout raced
+                # the unwind), so never mark _compression_timeout_exhausted or fail closed.
+                # begin_iteration then breaks as interrupted.
+                v.compression_attempts -= 1
+                v._last_preflight_pressure = None
+                v.api_call_count = _refund_api_call(agent, v.api_call_count)
+                v.conversation_history = conversation_history_after_compression(
+                    agent, v.messages, v.conversation_history
                 )
-                if not v.final_response:
-                    v.final_response = _HANDOFF_SKIP_FINAL_RESPONSE
-                v._turn_exit_reason = "compaction_handoff_not_actionable"
+                return _done("continue")
+            _timed_out = context_compression_timed_out(agent)
+            # A provider-proven overflow is not refuted by the local estimate fitting the window.
+            _send_uncompressed = (
+                _timed_out and not provider_overflow_preflight
+                and timed_out_request_fits_window(agent, request_pressure_tokens)
+            )
+            if _timed_out and not _send_uncompressed:
+                # Progress-aware timeout: never reached the provider — refund the
+                # call/budget and stop; an overflow retry would only re-compress.
+                v.api_call_count = _refund_api_call(agent, v.api_call_count)
+                v.final_response = _COMPRESSION_TIMEOUT_FINAL_RESPONSE
+                v.failed = True
+                v._compression_timeout_exhausted = True
+                v._turn_exit_reason = "context_compression_timeout"
                 return _done("break")
-            return _done("continue")
+            if _send_uncompressed or (v.messages is _pre_api_input and (
+                compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)
+            )):
+                # No summary committed (timed out on a fitting request, lock held, cooldown):
+                # refund the attempt and leave the progress blocker unarmed.
+                v.compression_attempts -= 1
+                v._last_preflight_pressure = None
+                if v.pending_moa_prepared_request is moa_prepared_request:
+                    v.pending_moa_prepared_request = None
+            else:
+                _reset_retry_state_after_compaction(agent)
+                turn_compaction_guard.note_compaction(
+                    agent,
+                    elective=not provider_overflow_preflight,
+                    committed=_compaction_committed(agent, v.messages, _pre_api_input),
+                )
+                # Re-baseline the flush cursor BEFORE reattaching unpersisted staged steer rows:
+                # in-place compaction returns list(messages), so including staged rows here would
+                # mark them already durable and drop them from SQLite on the next flush.
+                v.conversation_history = conversation_history_after_compression(
+                    agent, v.messages, v.conversation_history
+                )
+                reattach_undispatched_steer_rows(v.messages, _detached_steers)
+                _detached_steers = []
+                # Never reaches the provider on skip or re-run — refund the call/budget
+                # in BOTH cases, else budget leaks and api_call_count over-reports.
+                v.api_call_count = _refund_api_call(agent, v.api_call_count)
+                if _should_skip_model_call_for_reference_handoff(v.messages, user_message):
+                    # Reference-only handoff must not become the active turn after a
+                    # completed assistant response.
+                    logger.info(
+                        "Skipping post-compaction model call: reference-only "
+                        "handoff would be the sole active user turn (#80622)"
+                    )
+                    if not v.final_response:
+                        v.final_response = _HANDOFF_SKIP_FINAL_RESPONSE
+                    v._turn_exit_reason = "compaction_handoff_not_actionable"
+                    return _done("break")
+                return _done("continue")
+        finally:
+            reattach_undispatched_steer_rows(v.messages, _detached_steers)
     elif provider_overflow_preflight and _compression_cooldown:
         # Provider proved the request cannot fit and the compressor is unavailable:
         # don't resend; let the next user turn retry after cooldown.
@@ -271,14 +322,15 @@ def compress_after_tool_results(
     agent: Any, *, messages: list[dict[str, Any]], system_message: Any, user_message: Any,
     active_system_prompt: Any, conversation_history: Any, compression_attempts: int,
     max_compression_attempts: int, effective_task_id: Any, final_response: Any,
-    turn_exit_reason: Any, current_turn_user_idx: int,
+    turn_exit_reason: Any, current_turn_user_idx: int, turn_compaction_guard: TurnCompactionGuard,
 ) -> PostToolCompressionVerdict:
     """Post-tool-call compression decision. Pressure comes from API-reported
     ``prompt_tokens`` (a tight lower bound; thinking models inflate completion tokens),
     ``0`` right after compression (no real count yet), else the route-aware
     overhead-inclusive estimate. Over threshold but blocked → deduped warning plus the
     deterministic tool-result-only prune, committed only when the engine returns a NEW
-    list (never rebuild ``conversation_history`` for it)."""
+    list (never rebuild ``conversation_history`` for it). Elective, so ``turn_compaction_guard``
+    can pause it for the rest of the turn (#163542)."""
     from agent.conversation_loop import (
         _HANDOFF_SKIP_FINAL_RESPONSE, _midturn_request_pressure_tokens,
         _should_skip_model_call_for_reference_handoff,
@@ -293,6 +345,7 @@ def compress_after_tool_results(
             current_turn_user_idx=current_turn_user_idx,
         )
 
+    agent._deferred_prepared_pass = None
     _compressor = agent.context_compressor
     # A new checkpoint must reach the provider before stale usage can trigger
     # local compression, overflow warnings, or destructive tool-result pruning.
@@ -328,8 +381,12 @@ def compress_after_tool_results(
         and not bool(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )
+        and not turn_compaction_guard.admits_skip(agent, _real_tokens)
         and _compressor.should_compress(_real_tokens)
     ):
+        if defer_for_running_prepared(agent, messages, _real_tokens):
+            return _verdict(False)
+        agent._deferred_prepared_pass = None
         compression_attempts += 1
         # Compression is running: reset blocked-overflow warning dedup so a
         # future blocked turn can warn again.
@@ -338,40 +395,30 @@ def compress_after_tool_results(
         _post_tool_input = messages
         # Pass overhead-aware _real_tokens, not last_prompt_tokens (0 in the
         # no-usage fallback), so the overflow guard sees the true size.
-        messages, active_system_prompt = agent._compress_context(
-            messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger="post_tool",
+        from agent.interrupt_control import (
+            detach_undispatched_steer_rows,
+            reattach_undispatched_steer_rows,
         )
-        if messages is _post_tool_input and compression_skipped_due_to_lock(agent):
-            # Lock-skip no-op is a temporary defer, not evidence about compressibility:
-            # refund so a lock-loser loop doesn't burn the budget toward exhausted.
-            # #69870 lock-skip / #97488 transient-block: this pass no-oped for a TEMPORARY reason (another
-            # path holds the compression lock, or a timed cooldown/backoff guard is active). That is a
-            # temporary DEFER, not evidence about compressibility — refund the attempt (it must not burn the
-            # shared overflow-recovery budget toward compression_exhausted → gateway auto-reset,
-            # #9893/#35809) and leave the insufficient-progress blocker unarmed. Proceed with the current
-            # request: if it truly does not fit, the provider's 413/overflow handler returns the soft
-            # compression_deferred result with that stronger signal.
-            # #69870 lock-skip: the provider proved the request does not fit, but this compression pass
-            # no-oped only because another path holds the session's compression lock. Temporary defer, not
-            # exhaustion — refund the attempt and end the turn softly so the gateway does NOT auto-reset the
-            # session (#9893/#35809).
-            # #97488 transient-block: compression no-oped because a timed guard (host-timeout cooldown /
-            # structural backoff) is active — a temporary defer, not evidence of incompressibility. Never
-            # classify it as compression_exhausted (gateway auto-reset).
-            # bypass_cooldown=True,  # #100661 provider-proven overflow
-            # #97488: timed transient guard — defer, never exhaustion (gateway auto-reset).
-            # #69870 lock-skip: the provider proved the request does not fit, but this compression pass
-            # no-oped only because another path holds the session's compression lock. Temporary defer, not
-            # exhaustion — refund the attempt and end the turn softly so the gateway does NOT auto-reset the
-            # session (#9893/#35809).
-            # #97488 transient-block: a timed guard (host-timeout cooldown / structural backoff) no-oped
-            # this pass — defer softly, never compression_exhausted (which would auto-reset the session).
-            # #69870 lock-skip: this pass no-oped because another path holds the session's compression lock
-            # — a temporary defer, not evidence about compressibility.
-            compression_attempts -= 1
-        else:
-            conversation_history = conversation_history_after_compression(
-                agent, messages, conversation_history
+        _detached_steers = detach_undispatched_steer_rows(agent, messages)
+        _post_tool_committed = False
+        try:
+            messages, active_system_prompt = agent._compress_context(
+                messages, system_message, approx_tokens=_real_tokens, task_id=effective_task_id, trigger="post_tool",
+            )
+            if messages is _post_tool_input and compression_skipped_due_to_lock(agent):
+                compression_attempts -= 1
+            else:
+                # Re-baseline BEFORE reattaching unpersisted staged steer rows so in-place
+                # compaction does not treat them as already durable in SQLite.
+                conversation_history = conversation_history_after_compression(
+                    agent, messages, conversation_history
+                )
+                _post_tool_committed = True
+        finally:
+            reattach_undispatched_steer_rows(messages, _detached_steers)
+        if _post_tool_committed:
+            turn_compaction_guard.note_compaction(
+                agent, elective=True, committed=_compaction_committed(agent, messages, _post_tool_input)
             )
             if _should_skip_model_call_for_reference_handoff(messages, user_message):
                 logger.info(
@@ -388,17 +435,26 @@ def compress_after_tool_results(
         # Over threshold but compression blocked (cooldown/anti-thrash): deduped
         # warning so context can't silently overflow. ``attempts_spent`` names the
         # attempts_exhausted lockout when the engine says RUN but the per-turn
-        # budget is spent (#101889).
+        # budget is spent (#101889). A turn-paused guard already warned once: no attempts claim.
         _block_reason = _blocked_compress_reason(
-            _compressor, _real_tokens, attempts_spent=compression_attempts
+            _compressor, _real_tokens,
+            attempts_spent=None if turn_compaction_guard.paused else compression_attempts,
         )
         if _block_reason:
             agent._warn_context_overflow_blocked(
                 _block_reason, _real_tokens, int(getattr(_compressor, "threshold_tokens", 0) or 0)
             )
-        messages = _proactive_tool_result_prune(
-            agent, _compressor, messages, _real_tokens, turn_start=current_turn_user_idx,
-            effective_task_id=effective_task_id)
+        from agent.interrupt_control import (
+            detach_undispatched_steer_rows,
+            reattach_undispatched_steer_rows,
+        )
+        _detached_steers = detach_undispatched_steer_rows(agent, messages)
+        try:
+            messages = _proactive_tool_result_prune(
+                agent, _compressor, messages, _real_tokens, turn_start=current_turn_user_idx,
+                effective_task_id=effective_task_id)
+        finally:
+            reattach_undispatched_steer_rows(messages, _detached_steers)
     return _verdict(False)
 
 

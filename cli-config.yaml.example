@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 60
+_config_version: 61
 
 # =============================================================================
 # Database Configuration
@@ -80,6 +80,10 @@ plugins:
   # unattended through the same scan and consent checks as `hermes plugins update`; updates that
   # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):
   # auto_apply: false
+  # Characters all plugin system-prompt sections share in one prompt. 0 = the limit a context
+  # file such as AGENTS.md gets for the session's model. A section that does not fit is replaced
+  # by a short note naming the file with its full text.
+  # system_prompt_sections_max_chars: 0
 
 # =============================================================================
 # Model Configuration

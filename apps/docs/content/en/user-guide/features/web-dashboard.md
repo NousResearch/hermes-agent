@@ -1080,6 +1080,23 @@ A reverse proxy on another loopback port that rewrites `Host` to the backend's a
 too; other loopback ports still are not. The same rules apply on a `0.0.0.0` or `::` bind: sign-in
 cookies are `SameSite=Lax`, and browsers send them from a page on another port of the same host.
 
+If the dashboard is reachable under more than one hostname (for example a Tailscale
+host plus a custom domain behind Cloudflare Access), keep `public_url` as the
+canonical address and list the others in `dashboard.extra_public_urls`:
+
+```yaml
+dashboard:
+  public_url: "https://hermes.tailnet.ts.net"
+  extra_public_urls:
+    - "https://hermes.example.com"
+```
+
+Each entry's hostname is accepted as an exact `Host` / WebSocket `Origin` and
+engages the auth gate like `public_url` does. The OAuth callback is still built
+from `public_url` alone. Entries use the same validation as `public_url`
+(http(s) scheme required; malformed ones are logged and skipped), there is no
+env var, and wildcards are not supported. List only addresses you control.
+
 A desktop dev build passes the variable to the backends it starts over SSH, and replaces a backend
 it started earlier for a different renderer URL. The sockets Desktop opens to a gateway on the same
 machine are one-use, ticketed native dials that carry no Origin, so a dev build can use a local

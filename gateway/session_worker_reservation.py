@@ -6,6 +6,7 @@ this returns. Public worker.register remains idle-only for unreserved callers.
 import os
 import secrets
 import subprocess
+import threading
 from dataclasses import asdict
 
 from gateway.session_persistence import authority_persistence, owner_rule
@@ -51,12 +52,28 @@ def verify_worker_identity(process, hello):
     return pid, birth
 
 
+_owner_sid_cache: tuple[int, str] | None = None
+_owner_sid_lock = threading.Lock()
+
+
 def owner_worker_subject():
     """The subject a managed worker's adoption ticket carries: the owner's own OS identity. The
     control channel mints a worker ticket only for a same-user peer (``uid:<n>`` / ``sid:<sid>``)."""
+    global _owner_sid_cache
     if os.name == 'nt':
-        from gateway.runtime_bootstrap_windows import _process_sid
-        return 'sid:' + _process_sid(os.getpid())
+        pid = os.getpid()
+        cached = _owner_sid_cache
+        if cached is not None and cached[0] == pid:
+            return cached[1]
+        with _owner_sid_lock:
+            cached = _owner_sid_cache
+            if cached is not None and cached[0] == pid:
+                return cached[1]
+            from gateway.runtime_bootstrap_windows import _process_sid
+            # Only cache our own process token. A failed lookup must still raise and retry.
+            subject = 'sid:' + _process_sid(pid)
+            _owner_sid_cache = (pid, subject)
+            return subject
     return f'uid:{os.getuid()}'  # windows-footgun: ok — POSIX branch
 
 

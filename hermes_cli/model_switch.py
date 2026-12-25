@@ -1820,7 +1820,7 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
 
     base_url/api_mode are freshly resolved for the target route, so they are always synced —
     ``None`` when the target has none — otherwise the OLD provider's endpoint/wire-protocol lingers
-    (#25106). A context pin is dropped only when its route identity changed (fail-closed).
+    (#25106), and ``None`` for a per-model-wire provider. A context pin is dropped only when its route identity changed (fail-closed).
     Non-custom targets resolve credentials from env/auth.json/the pool, so an inline
     ``model.api_key`` is a leftover that would contaminate later custom resolution. For custom
     targets the inline key belongs to ONE endpoint: it survives only a same-route re-pick (same
@@ -1834,10 +1834,13 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
     (``model_assignment.apply_main_model_assignment`` / ``_resolve_assignment_credentials``). ``alias_credential``
     (the picked alias's own on-disk key field, ``alias_credential_on_disk``) is applied last, over the clears."""
     from hermes_cli.route_identity import ENDPOINT_CREDENTIAL_KEYS, ENDPOINT_KEY_POINTER_KEYS, should_clear_context_pin
+    from hermes_cli.runtime_provider import selection_derives_wire_per_model
     model_cfg = current_model_cfg if isinstance(current_model_cfg, dict) else {}
+    per_model_wire = selection_derives_wire_per_model(result.target_provider, result.new_model)  # never pin its other models
     updates: dict[str, Any] = {
         "default": result.new_model, "provider": result.target_provider,
-        "base_url": result.base_url or None, "api_mode": result.api_mode or None,
+        "base_url": result.base_url or None,
+        "api_mode": None if per_model_wire else (result.api_mode or None),
     }
     if "context_length" in model_cfg:
         if should_clear_context_pin(

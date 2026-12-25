@@ -408,11 +408,14 @@ def _apply_identity_header(server_name: str, config: dict, headers: dict) -> dic
 
 
 def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = False,
-                                   configured_header_names: set[str] | frozenset[str] = frozenset()):
+                                   configured_header_names: set[str] | frozenset[str] = frozenset(),
+                                   origin_header_names: set[str] | frozenset[str] = frozenset()):
     """Client factory enforcing the redirect credential boundary: on a cross-origin redirect
     follow-up it strips ``Authorization``; with *strict* (Agent Plugins v1 ``strict_redirect_headers``)
     every configured header (lowercase names in *configured_header_names*) is stripped too — v1 forbids
-    forwarding them cross-origin.
+    forwarding them cross-origin. *origin_header_names* (lowercase) go only when the redirect leaves the
+    MCP origin: a separate authorization server's own redirect never carried them, so a same-named
+    ``Content-Type`` or ``User-Agent`` there is the SDK's and stays.
 
     The factory builds ``httpx_mod.AsyncClient(**kwargs)`` — resolved at call time, so the proxy
     ``mounts=`` / ``transport=`` the caller passes reach the SDK's real client class (and anything a
@@ -440,7 +443,10 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
                 headers = next_request.headers
                 headers.pop("authorization", None)
                 headers.pop("Authorization", None)
-                for _name in configured_header_names if strict else ():
+                source = request.url
+                leaving = (source.scheme, source.host, source.port) == origin
+                for _name in (configured_header_names if strict else frozenset()) | (
+                        origin_header_names if leaving else frozenset()):
                     while _name in headers:
                         del headers[_name]
             return next_request

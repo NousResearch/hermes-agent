@@ -141,14 +141,13 @@ def _build_mcp_http_client(
     mounts = _mcp_proxy_mounts(httpx_mod, url, effective_verify, None, server_name)
     # An OAuth server's configured headers also ride its OAuth requests to the MCP origin
     # (stamp_configured_headers), and discovery often redirects to another host: strip them on any
-    # cross-origin redirect even without strict_redirect_headers, or a proxy secret follows it.
-    oauth_forwards = oauth_auth is not None and bool(headers)
+    # redirect off that origin even without strict_redirect_headers, or a proxy secret follows it.
     build_client = _make_redirect_header_stripper(
         httpx_mod,
         httpx_mod.URL(url),
-        strict=strict_redirect_headers or oauth_forwards,
-        configured_header_names=set(configured_header_names or ()) | (
-            {name.lower() for name in headers} if oauth_forwards else set()),
+        strict=strict_redirect_headers,
+        configured_header_names=set(configured_header_names or ()),
+        origin_header_names={name.lower() for name in headers} if oauth_auth is not None and headers else set(),
     )
     kwargs: dict = {
         "follow_redirects": True,

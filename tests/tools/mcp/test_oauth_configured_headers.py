@@ -181,3 +181,43 @@ async def test_configured_headers_never_leave_the_mcp_origin(tmp_path, monkeypat
                                           ssl_verify=True, client_cert=None, oauth_auth=httpx.Auth()) as client:
             assert (await client.get(f"{origin}/.well-known/oauth-authorization-server")).status_code == 200
     assert landed and not {"cf-access-client-id", "cf-access-client-secret"} & {k.lower() for k in landed[0]}, landed
+
+
+@pytest.mark.asyncio
+async def test_auth_server_redirect_keeps_the_sdk_headers():
+    """A separate authorization server that redirects ``/token`` to ``/token/`` still gets the form's
+    ``Content-Type`` when the MCP config sets one: that request never carried configured headers."""
+    from tools.mcp.connection import sdk_httpx
+    from tools.mcp.transport import _build_mcp_http_client
+
+    httpx = sdk_httpx()
+    landed: list = []
+
+    def auth_server(h, path, raw):
+        if path == "/token":
+            return h.reply(307, headers={"Location": "/token/"})
+        landed.append((h.headers.get("Content-Type"), h.headers.get("User-Agent"), raw))
+        return h.reply(200, {})
+
+    form = "application/x-www-form-urlencoded"
+    with _serve(auth_server) as auth:
+        async with _build_mcp_http_client(
+                httpx, "http://127.0.0.1:1/mcp", headers={"Content-Type": "application/json", "User-Agent": "configured"},
+                timeout=10, ssl_verify=True, client_cert=None, oauth_auth=httpx.Auth()) as client:
+            request = httpx.Request("POST", f"{auth}/token", content=b"grant_type=x",
+                                    headers={"Content-Type": form, "User-Agent": "Hermes-Agent"})
+            assert (await client.send(request)).status_code == 200
+    assert landed == [(form, "Hermes-Agent", b"grant_type=x")]
+
+
+def test_device_login_names_the_unset_header_variable(tmp_path, monkeypatch, capsys):
+    """An unset ``${VAR}`` in ``headers`` stops device login by name, before anything is sent."""
+    from hermes_cli.mcp_config import _reauth_oauth_server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("FIXTURE_ACCESS_SECRET", raising=False)
+    seen: list = []
+    with _serve(_access_fronted_host(seen)) as base:
+        config = {"url": f"{base}/mcp", "auth": "oauth", "headers": {"CF-Access-Client-Secret": "${FIXTURE_ACCESS_SECRET}"}}
+        assert _reauth_oauth_server("behind-access", config, flow="device") is False
+    assert "FIXTURE_ACCESS_SECRET" in capsys.readouterr().out and not seen, seen

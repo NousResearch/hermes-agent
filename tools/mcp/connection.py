@@ -1114,13 +1114,19 @@ class MCPServerTask:
 
     async def _serve_transport(self, transport_cm, label: str, connect_timeout: float) -> str:
         result: Optional[str] = None
+        serve_exc: Optional[BaseException] = None
         teardown = anyio.CancelScope()
         try:
             with teardown:
                 async with transport_cm as streams:
                     async with ClientSession(streams[0], streams[1], **self._session_kwargs()) as session:
-                        result = await self._serve_session(session, connect_timeout, label)
-                        teardown.deadline = anyio.current_time() + _models._TRANSPORT_TEARDOWN_TIMEOUT
+                        try:
+                            result = await self._serve_session(session, connect_timeout, label)
+                        except BaseException as exc:
+                            serve_exc = exc
+                            raise
+                        finally:
+                            teardown.deadline = anyio.current_time() + _models._TRANSPORT_TEARDOWN_TIMEOUT
         except BaseExceptionGroup as eg:
             return self._reconnect_or_reraise_group(eg)
         if teardown.cancelled_caught:
@@ -1130,8 +1136,12 @@ class MCPServerTask:
                 self.name,
                 label,
                 _models._TRANSPORT_TEARDOWN_TIMEOUT,
-                result,
+                result if serve_exc is None else type(serve_exc).__name__,
             )
+            if serve_exc is not None:
+                if isinstance(serve_exc, BaseExceptionGroup):
+                    return self._reconnect_or_reraise_group(serve_exc)
+                raise serve_exc
         return result or "reconnect"
 
     def _reconnect_or_reraise_group(self, eg: BaseExceptionGroup) -> str:

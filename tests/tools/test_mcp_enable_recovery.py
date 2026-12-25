@@ -26,7 +26,14 @@ def test_recover_enabled_mcp_server_tears_down_parked_and_toolless_entries_and_c
     store = mcp_models.get_runtime_store()
     torn_down: list[dict] = []
     reprobed: list[int] = []
-    monkeypatch.setattr(mcp_runtime, "shutdown_mcp_servers", lambda **kw: torn_down.append(kw))
+
+    def _fake_shutdown(**kw):
+        torn_down.append(kw)
+        with store.lock:
+            for name in kw.get("names") or ():
+                store.servers.pop(name, None)
+
+    monkeypatch.setattr(mcp_runtime, "shutdown_mcp_servers", _fake_shutdown)
     monkeypatch.setattr(tool_snapshot, "reprobe_tool_availability", lambda: reprobed.append(1))
 
     parked = SimpleNamespace(
@@ -67,6 +74,8 @@ def test_recover_enabled_mcp_server_tears_down_parked_and_toolless_entries_and_c
         assert "remote" not in store.connect_errors
         assert torn_down == [{"scope": None, "names": {"remote"}}]
         assert len(reprobed) == 1
+        assert mcp_runtime.recover_enabled_mcp_server("remote") is False, "second enable must be a no-op"
+        assert len(torn_down) == 1
 
         assert mcp_runtime.recover_enabled_mcp_server("healthy") is False
         assert len(torn_down) == 1, "healthy server with tools must not be bounced"
@@ -146,6 +155,141 @@ def test_reconcile_tears_down_wedged_task_and_wakes_parked_server(monkeypatch, t
                 store.scope_keys.pop(name, None)
 
 
+def test_reconcile_does_not_loop_on_still_down_parked_server(monkeypatch, tmp_path):
+    """Periodic 60s reconcile ticks wake a freshly parked peer once, then respect park backoff."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools.mcp import manager as mcp_manager
+    from tools.mcp import models as mcp_models
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp import transport as mcp_transport
+
+    store = mcp_models.get_runtime_store()
+    monkeypatch.setattr(
+        mcp_transport,
+        "_load_mcp_config",
+        lambda: {
+            "down": {"url": "http://127.0.0.1:9/mcp", "enabled": True},
+            "quiet": {"url": "http://127.0.0.1:9/mcp", "enabled": True},
+        },
+    )
+    woken: list[str] = []
+    monkeypatch.setattr(mcp_runtime, "_signal_reconnect", lambda srv: woken.append(srv.name) or True)
+    monkeypatch.setattr(mcp_manager, "discover_mcp_tools", lambda *a, **k: [])
+    monkeypatch.setattr(mcp_manager, "_connect_cooldown_active", lambda _name: False)
+
+    down = SimpleNamespace(
+        name="down",
+        session=None,
+        _was_parked=True,
+        _park_quiet=False,
+        _parked_probe_failures=0,
+        _auth_park=None,
+        _header_auth_park=None,
+        _config={"url": "http://127.0.0.1:9/mcp", "enabled": True},
+        _task=SimpleNamespace(done=lambda: False),
+    )
+    quiet = SimpleNamespace(
+        name="quiet",
+        session=None,
+        _was_parked=True,
+        _park_quiet=True,
+        _parked_probe_failures=0,
+        _auth_park=None,
+        _header_auth_park=None,
+        _config={"url": "http://127.0.0.1:9/mcp", "enabled": True},
+        _task=SimpleNamespace(done=lambda: False),
+    )
+
+    with store.lock:
+        for srv in (down, quiet):
+            store.servers[srv.name] = srv
+            store.scope_keys[srv.name] = None
+    try:
+        mcp_runtime.reconcile_mcp_servers_with_config()
+        assert woken == ["down"], "freshly parked peer wakes once; quiet park does not wake"
+
+        # Simulate `_park()` recording the failed revival probe and re-parking.
+        down._parked_probe_failures = 1
+        mcp_runtime.reconcile_mcp_servers_with_config()
+        assert woken == ["down"], "second reconcile tick must not wake a still-down parked peer"
+    finally:
+        with store.lock:
+            for name in ("down", "quiet"):
+                store.servers.pop(name, None)
+                store.scope_keys.pop(name, None)
+
+
+def test_reconcile_does_not_wake_401_or_oauth_parked_server_when_credentials_unchanged(
+    monkeypatch, tmp_path
+):
+    """401 header-auth and OAuth-parked servers stay parked across reconcile ticks until credentials change."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from tools.mcp import manager as mcp_manager
+    from tools.mcp import models as mcp_models
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp import transport as mcp_transport
+
+    store = mcp_models.get_runtime_store()
+    monkeypatch.setattr(
+        mcp_transport,
+        "_load_mcp_config",
+        lambda: {
+            "header401": {"url": "http://127.0.0.1:9/mcp", "enabled": True},
+            "oauth401": {"url": "http://127.0.0.1:9/mcp", "enabled": True},
+        },
+    )
+    woken: list[str] = []
+    monkeypatch.setattr(mcp_runtime, "_signal_reconnect", lambda srv: woken.append(srv.name) or True)
+    monkeypatch.setattr(mcp_manager, "discover_mcp_tools", lambda *a, **k: [])
+    monkeypatch.setattr(mcp_manager, "_connect_cooldown_active", lambda _name: False)
+
+    header_unchanged = {"value": True}
+    oauth_stamp = {"value": "stamp-1"}
+    header401 = SimpleNamespace(
+        name="header401",
+        session=None,
+        _was_parked=True,
+        _park_quiet=False,
+        _parked_probe_failures=0,
+        _auth_park=None,
+        _header_auth_park="401",
+        _header_auth_inputs_unchanged=lambda: header_unchanged["value"],
+        _config={"url": "http://127.0.0.1:9/mcp", "enabled": True},
+        _task=SimpleNamespace(done=lambda: False),
+    )
+    oauth_provider = SimpleNamespace(credential_stamp=lambda: oauth_stamp["value"])
+    oauth401 = SimpleNamespace(
+        name="oauth401",
+        session=None,
+        _was_parked=True,
+        _park_quiet=False,
+        _parked_probe_failures=0,
+        _auth_park=(oauth_provider, "stamp-1"),
+        _header_auth_park=None,
+        _config={"url": "http://127.0.0.1:9/mcp", "enabled": True},
+        _task=SimpleNamespace(done=lambda: False),
+    )
+
+    with store.lock:
+        for srv in (header401, oauth401):
+            store.servers[srv.name] = srv
+            store.scope_keys[srv.name] = None
+    try:
+        mcp_runtime.reconcile_mcp_servers_with_config()
+        assert woken == [], "unchanged 401 header-auth and OAuth parks must not be woken by reconcile"
+
+        # Rotating credentials / changing header inputs makes each eligible to wake.
+        header_unchanged["value"] = False
+        oauth_stamp["value"] = "stamp-2"
+        mcp_runtime.reconcile_mcp_servers_with_config()
+        assert set(woken) == {"header401", "oauth401"}
+    finally:
+        with store.lock:
+            for name in ("header401", "oauth401"):
+                store.servers.pop(name, None)
+                store.scope_keys.pop(name, None)
+
+
 def test_revival_tool_registration_invalidates_availability_cache(monkeypatch):
     from agent import tool_snapshot
     from tools.mcp import handlers as mcp_handlers
@@ -178,22 +322,24 @@ def test_explicit_reconnect_wake_resets_retry_budget_unlike_self_probe(monkeypat
     server = MCPServerTask("remote")
     server._reconnect_retries = mcp_models._MAX_RECONNECT_RETRIES
     budget = _RetryBudget()
+    monkeypatch.setattr(server, "_still_configured_enabled", lambda: True)
+    monkeypatch.setattr(server, "_header_auth_probe_gated", AsyncMock(return_value=False))
 
     async def _run():
-        async def _park_self(_reason):
-            server._last_park_wake = "self-probe"
-            return False
+        outcomes = iter(["self-probe", "reconnect"])
 
-        monkeypatch.setattr(server, "_park", _park_self)
+        async def _fake_wait(*, timeout=None):
+            return next(outcomes)
+
+        monkeypatch.setattr(server, "_wait_for_reconnect_or_shutdown", _fake_wait)
         assert await server._park_and_rearm("from park", budget) is True
+        assert server._last_park_wake == "self-probe"
+        assert server._parked_probe_failures == 1
         assert server._reconnect_retries == mcp_models._MAX_RECONNECT_RETRIES
 
-        async def _park_explicit(_reason):
-            server._last_park_wake = "reconnect"
-            return False
-
-        monkeypatch.setattr(server, "_park", _park_explicit)
         assert await server._park_and_rearm("from park", budget) is True
+        assert server._last_park_wake == "reconnect"
+        assert server._parked_probe_failures == 2
         assert server._reconnect_retries == 0
 
     asyncio.run(_run())

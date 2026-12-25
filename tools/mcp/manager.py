@@ -410,15 +410,7 @@ def _select_new_servers(servers: dict[str, dict]) -> dict[str, dict]:
             else:
                 _store.parallel_safe.discard(own_key)
     for srv in stale_cached:
-        auth_park = getattr(srv, "_auth_park", None)
-        if auth_park is not None:
-            wake = auth_park[0].credential_stamp() != auth_park[1]
-        elif getattr(srv, "_header_auth_park", None) is not None:
-            with _owner_secret_scope():
-                wake = not srv._header_auth_inputs_unchanged()
-        else:
-            wake = not (getattr(srv, "_park_quiet", False) or getattr(srv, "_parked_probe_failures", 0))
-        if wake:
+        if _loop._should_wake_parked_server(srv, owner_secret_scope=_owner_secret_scope):
             _loop._signal_reconnect(srv)
     return new_servers
 

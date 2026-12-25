@@ -165,6 +165,26 @@ def _signal_reconnect(server: Any) -> bool:
     return True
 
 
+def _should_wake_parked_server(srv: Any, *, owner_secret_scope: Any = None) -> bool:
+    """Whether a parked/disconnected cached server should be woken by background discovery or reconcile.
+
+    Shared by ``reconcile_mcp_servers_with_config()`` and ``_select_new_servers()`` so
+    periodic housekeeping ticks respect park backoff and rejected credentials:
+    - OAuth auth park wakes only when the credential stamp changed.
+    - Header-auth park wakes only when its header-auth inputs changed.
+    - Ordinary parks wake at most once (while not ``_park_quiet`` and ``_parked_probe_failures == 0``).
+    """
+    auth_park = getattr(srv, "_auth_park", None)
+    if auth_park is not None:
+        return bool(auth_park[0].credential_stamp() != auth_park[1])
+    if getattr(srv, "_header_auth_park", None) is not None:
+        if owner_secret_scope is not None:
+            with owner_secret_scope():
+                return not srv._header_auth_inputs_unchanged()
+        return not srv._header_auth_inputs_unchanged()
+    return not (getattr(srv, "_park_quiet", False) or getattr(srv, "_parked_probe_failures", 0))
+
+
 def _can_proactively_wake(server: Any) -> bool:
     if getattr(server, "_in_connect_attempt", False) is True:
         return False
@@ -890,7 +910,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     for key in lazy:
         _discovery._forget_lazy_server(key)
     with _store.lock:
-        parked_to_wake = [
+        parked_candidates = [
             _store.servers[key]
             for name in wanted
             if (key := _resolve_server_key(name, scope, current=False)) in _store.servers
@@ -899,8 +919,9 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
             and getattr(_store.servers[key], "session", None) is None
             and not _discovery._connect_cooldown_active(name)
         ]
-    for srv in parked_to_wake:
-        _signal_reconnect(srv)
+    for srv in parked_candidates:
+        if _should_wake_parked_server(srv, owner_secret_scope=_discovery._owner_secret_scope):
+            _signal_reconnect(srv)
     _registration.reconcile_adopter_utilities(servers, scope)
     added = _discovery._awaiting_connect(wanted, scope)
     if added:

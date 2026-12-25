@@ -92,3 +92,78 @@ def test_serving_itself_is_not_bounded(monkeypatch):
 
     monkeypatch.setattr(MCPServerTask, "_serve_session", slow_serve_session)
     assert asyncio.run(_serve(task, _clean())) == "shutdown"
+
+
+@asynccontextmanager
+async def _hanging_finally_exit():
+    """Simulates a streamable-HTTP transport whose closing DELETE hangs in ``finally`` even on error."""
+    try:
+        yield (object(), object())
+    finally:
+        await anyio.sleep_forever()
+
+
+@asynccontextmanager
+async def _hanging_sdk_shaped_transport():
+    """SDK-shaped transport: TaskGroup + AsyncExitStack whose finally blocks before cancelling the group."""
+    from contextlib import AsyncExitStack
+
+    async with AsyncExitStack() as stack:
+        tg = await stack.enter_async_context(anyio.create_task_group())
+        tg.start_soon(anyio.sleep_forever)
+        try:
+            yield (object(), object())
+        finally:
+            try:
+                await anyio.sleep_forever()
+            finally:
+                tg.cancel_scope.cancel()
+
+
+@pytest.mark.parametrize("transport", [_hanging_finally_exit, _hanging_sdk_shaped_transport])
+def test_raising_serve_session_with_hanging_teardown_reraises_original_error(monkeypatch, caplog, transport):
+    """When ``_serve_session`` raises (e.g. ``tools/list`` fails) and exit hangs, teardown is still bounded and re-raises."""
+    task = _task(monkeypatch, _clean)
+
+    async def failing_serve_session(self, session, timeout, label):
+        raise RuntimeError("tools/list failed")
+
+    monkeypatch.setattr(MCPServerTask, "_serve_session", failing_serve_session)
+    with caplog.at_level(logging.WARNING, logger="tools.mcp.client"):
+        with pytest.raises(RuntimeError, match="tools/list failed"):
+            asyncio.run(_serve(task, transport()))
+    assert "teardown exceeded" in caplog.text
+
+
+def test_raising_serve_session_with_clean_teardown_reraises_without_warning(monkeypatch, caplog):
+    task = _task(monkeypatch, _clean)
+
+    async def failing_serve_session(self, session, timeout, label):
+        raise RuntimeError("tools/list failed")
+
+    monkeypatch.setattr(MCPServerTask, "_serve_session", failing_serve_session)
+    with caplog.at_level(logging.WARNING, logger="tools.mcp.client"):
+        with pytest.raises(RuntimeError, match="tools/list failed"):
+            asyncio.run(_serve(task, _clean()))
+    assert "teardown exceeded" not in caplog.text
+
+
+def test_outer_cancellation_propagates_without_being_swallowed(monkeypatch):
+    task = _task(monkeypatch, _clean)
+    entered = asyncio.Event()
+
+    async def blocking_serve_session(self, session, timeout, label):
+        entered.set()
+        await anyio.sleep_forever()
+        return "shutdown"
+
+    monkeypatch.setattr(MCPServerTask, "_serve_session", blocking_serve_session)
+
+    async def _run():
+        runner = asyncio.create_task(task._serve_transport(_clean(), "HTTP", 1.0))
+        await entered.wait()
+        runner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner
+
+    asyncio.run(_run())

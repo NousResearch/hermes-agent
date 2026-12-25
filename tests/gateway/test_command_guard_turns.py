@@ -19,7 +19,7 @@ async def _interrupted(adapter, key, *, current, seconds=0.5):
     gateway._delivery_adapter_for = lambda _source: adapter
     turn = TurnContext(session_key=key, agent_holder=[agent], streaming_tts_consumer_holder=[speech], _run_still_current=lambda: current)
     monitor = asyncio.create_task(gateway._run_agent_monitor_for_interrupt(turn, asyncio.Event()))
-    await asyncio.sleep(seconds)  # it looks every 0.2 s
+    await asyncio.sleep(seconds)  # it looks every 0.2 s  # health: allow HX013 -- the monitor polls on a 0.2 s timer; the fixed window is the poll window under test
     monitor.cancel()
     await asyncio.gather(monitor, return_exceptions=True)
     return agent.interrupt.called, speech.abort.called
@@ -57,7 +57,7 @@ async def test_an_interrupt_during_a_refused_command_still_reaches_the_running_t
     async def handle(event):
         reply = await runner.handle(event)  # a member who may not run /stop is told no
         await adapter.interrupt_session_activity(key, ROOM)
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.5)  # health: allow HX013 -- keep the refusal reply in flight while the monitor's 0.2 s poll observes the interrupt
         return reply
     adapter.set_message_handler(handle)
     interrupted, _ = await asyncio.gather(

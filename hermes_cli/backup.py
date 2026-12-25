@@ -1041,7 +1041,10 @@ def _parse_snapshot_staging_name(name: str) -> tuple[str, int] | None:
     match = _SNAPSHOT_STAGING_NAME.fullmatch(name)
     if match is None:
         return None
-    return match.group("snapshot_id"), int(match.group("pid"))
+    owner_pid = int(match.group("pid"))
+    if owner_pid > 2_147_483_647:
+        return None
+    return match.group("snapshot_id"), owner_pid
 
 
 def _discard_staging(staging_dir: Path) -> None:

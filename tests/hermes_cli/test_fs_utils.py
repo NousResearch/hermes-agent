@@ -111,6 +111,17 @@ def test_rmtree_force_is_a_noop_when_path_is_already_gone(tmp_path: Path) -> Non
     assert not missing.exists()
 
 
+@pytest.mark.platforms("posix")
+def test_rmtree_force_removes_dangling_symlink(tmp_path: Path) -> None:
+    link = tmp_path / "dangling"
+    link.symlink_to(tmp_path / "missing-target")
+
+    rmtree_force(link)
+
+    assert not link.exists()
+    assert not link.is_symlink()
+
+
 @pytest.mark.platforms("windows")  # POSIX unlinks open files; no retry window
 def test_rmtree_force_rides_out_a_handle_that_closes_mid_flight(tmp_path: Path) -> None:
     """The outer retry loop, not the chmod hook, is what saves a closing handle.

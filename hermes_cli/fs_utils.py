@@ -60,6 +60,17 @@ def rmtree_force(path: Path) -> None:
     once every attempt fails.
     """
     target = Path(path)
+    try:
+        target_stat = target.lstat()
+    except FileNotFoundError:
+        return
+    except OSError:
+        target_stat = None
+    if target_stat is not None:
+        reparse = getattr(target_stat, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        if stat.S_ISLNK(target_stat.st_mode) or reparse:
+            target.unlink(missing_ok=True)
+            return
     last_exc: OSError | None = None
     for attempt in range(_RMTREE_ATTEMPTS):
         if not target.exists():

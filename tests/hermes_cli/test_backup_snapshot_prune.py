@@ -113,17 +113,22 @@ def test_prune_quick_snapshots_ignores_malformed_partial_entries(tmp_path: Path)
     root.mkdir()
     unrelated = root / ".notes.partial"
     malformed = root / ".20261212-pre-update.4648.partial"
+    oversized_pid = root / ".20261212-000000-pre-update.999999999999999999999.partial"
     for entry in (unrelated, malformed):
         entry.mkdir()
         (entry / "keep.txt").write_text("keep", encoding="utf-8")
+    oversized_pid.mkdir()
+    (oversized_pid / "keep.txt").write_text("keep", encoding="utf-8")
     _age(unrelated, _STALE_STAGING_SECONDS + 60)
     _age(malformed, _STALE_STAGING_SECONDS + 60)
+    _age(oversized_pid, _STALE_STAGING_SECONDS + 60)
 
     deleted = _prune_quick_snapshots(root, keep=20)
 
     assert deleted == 0
     assert unrelated.exists()
     assert malformed.exists()
+    assert oversized_pid.exists()
 
 
 def test_prune_quick_snapshots_ignores_non_snapshot_entries(tmp_path: Path) -> None:

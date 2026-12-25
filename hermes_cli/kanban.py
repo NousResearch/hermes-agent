@@ -945,24 +945,48 @@ def _cmd_complete(args: argparse.Namespace) -> int:
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:
+    from hermes_cli.kanban_db_contract_edit import set_completion_contract
+
     result = getattr(args, "result", None)
     raw_metadata = getattr(args, "metadata", None)
     summary = getattr(args, "summary", None)
     title = getattr(args, "title", None)
     body = getattr(args, "body", None)
     priority = getattr(args, "priority", None)
+    contract = getattr(args, "completion_contract", None)
+    fields = (title, body, priority, result)
     if result is None and (summary is not None or raw_metadata is not None):
         return _err("kanban edit: --summary and --metadata require --result", 2)
-    if all(value is None for value in (title, body, priority, result)):
-        return _err("kanban edit: provide --title, --body, --priority, or --result", 2)
+    if all(value is None for value in (*fields, contract)):
+        return _err(
+            "kanban edit: provide --title, --body, --priority, --result,"
+            " or --completion-contract",
+            2,
+        )
     metadata, rc = _parse_metadata_flag(raw_metadata)
     if rc:
         return rc
     with kbc.connect_closing() as conn:
-        ok = kb.edit_task(
-            conn, args.task_id, title=title, body=body, priority=priority,
-            result=result, summary=summary, metadata=metadata,
-        )
+        if contract is not None:
+            # The contract is a gate, not a field: it carries its own fence (a
+            # live worker's card must not be re-graded mid-run) and audit event.
+            try:
+                applied = set_completion_contract(conn, args.task_id, contract)
+            except kb.LiveClaimError:
+                return _err(
+                    f"cannot edit {args.task_id}: it is running under a live worker claim; "
+                    "change the completion contract once the worker has released the card"
+                )
+            except ValueError as e:
+                return _err(f"kanban edit: {e}")
+            if not applied:
+                return _err(f"cannot edit {args.task_id} (unknown id, or an archived card)")
+        ok = True
+        if any(value is not None for value in fields):
+            ok = kb.edit_task(
+                conn, args.task_id, title=title, body=body, priority=priority,
+                result=result, summary=summary, metadata=metadata,
+            )
     return _ok_or_err(
         ok,
         f"cannot edit {args.task_id} (unknown id, or --result used on a task that is not done)",

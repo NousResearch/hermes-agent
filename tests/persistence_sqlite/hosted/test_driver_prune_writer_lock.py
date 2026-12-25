@@ -1,8 +1,7 @@
 """``prune_published_terminal_tasks`` enters the store's writer only when a retained terminal task is prunable.
 
-A hosted room's supervisor calls the prune on every preparation cycle (0.25 s while a turn runs), and a room whose
-retained history is all within its bounds has nothing to delete. Answering that from a read keeps the writer free for
-the session activity, turn leases and transcript appends that otherwise queue behind a delete that never happens.
+Room preparation can call the prune even when the retained history is within its bounds and nothing can be deleted.
+Answering that from a read leaves the writer available for session activity, turn leases and transcript appends.
 
 The bound each candidate must satisfy is unchanged: a terminal task is prunable only once the policy checkpoint has
 recorded its outcome as published, and then only past the retention age or beyond the newest ``retain``. An aged task

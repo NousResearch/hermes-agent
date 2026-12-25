@@ -1392,8 +1392,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     --global-nav-width: max(var(--portal-rail-reserve), var(--window-native-start, 0px));
   }
 
-  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-simple-panel-toggle-wrap {
+  :root[data-shell='portal']
+    [data-tree-group][data-window-top][data-window-end]:not([data-window-controls-overlap])
+    > .portal-simple-panel-toggle-wrap {
     padding-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+  }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-window-top][data-window-controls-overlap='end']
+    > .portal-simple-panel-toggle-wrap {
+    padding-inline-end: max(0.75rem, calc(var(--zone-window-controls-end, 0px) + 0.5rem));
   }
 }
 
@@ -1896,8 +1904,16 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 /* Windows/Linux/WSLg top-right caption guard for window-edge panel headers on desktop widths;
    compact (<640px) frames already start below --window-native-top (HADESK-303). */
 @media (min-width: 640px) {
-  :root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > [data-panel-header] {
+  :root[data-shell='portal']
+    [data-tree-group][data-window-top][data-window-end]:not([data-window-controls-overlap])
+    > [data-panel-header] {
     padding-inline-end: max(0.5rem, var(--window-controls-right, 0px));
+  }
+
+  :root[data-shell='portal']
+    [data-tree-group][data-window-top][data-window-controls-overlap='end']
+    > [data-panel-header] {
+    padding-inline-end: max(0.5rem, calc(var(--zone-window-controls-end, 0px) + 0.5rem));
   }
 }
 /* ── Safe areas (browser host, viewport-fit=cover: app/redesign/browser-chrome.ts) ──────────────

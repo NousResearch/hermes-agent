@@ -298,8 +298,8 @@ export function TreeSplit({
     }
 
     const sideFor = (child: LayoutNode, wrapper: HTMLElement, edge: 'start' | 'end') => {
-      const fixed = fixedTrackSize(child, axis, trackCtx) !== null
-      const zone = fixed ? edgeFixedZone(child, edge, axis, trackCtx) : null
+      const fixed = fixedTrackSize(child, axis, trackCtx, axis) !== null
+      const zone = fixed ? edgeFixedZone(child, edge, axis, trackCtx, axis) : null
       const zoneEl = zone ? container.querySelector<HTMLElement>(`[data-tree-group="${zone.id}"]`) : null
       // Clamps live on the zone's split-child WRAPPER (where we render them).
       // For a nested section this is the INNER flex item, not the seam partner.
@@ -784,7 +784,7 @@ export function TreeSplit({
         [node.children[aIndex], 'end'],
         [node.children[bIndex], 'start']
       ] as const) {
-        const zone = edgeFixedZone(child, edge, axis, trackCtx)
+        const zone = edgeFixedZone(child, edge, axis, trackCtx, axis)
 
         for (const paneId of zone ? shownPaneIds(zone, trackCtx) : []) {
           resetOverride(paneId)
@@ -803,7 +803,7 @@ export function TreeSplit({
 
         // Fixed tracks size themselves from the declared width (override
         // cleared above) — weights only matter for FLEX zones.
-        if (child.type !== 'group' || fixedTrackSize(child, axis, trackCtx) !== null) {
+        if (child.type !== 'group' || fixedTrackSize(child, axis, trackCtx, axis) !== null) {
           continue
         }
 
@@ -883,7 +883,7 @@ export function TreeSplit({
   const tracks = node.children.map((child, i) => {
     const minimized = isMinimized(child)
     const collapsed = isCollapsed(child) || sideGone(i)
-    const track = minimized || collapsed ? null : fixedTrackSize(child, axis, trackCtx)
+    const track = minimized || collapsed ? null : fixedTrackSize(child, axis, trackCtx, axis)
     const sizing = minimized || collapsed ? null : sizingFor(child, track)
     // Narrow-collapse UNMOUNTS (the edge overlay owns the live instance) — but
     // only for panes the breakpoint collapsed, not ones a chrome toggle hid.

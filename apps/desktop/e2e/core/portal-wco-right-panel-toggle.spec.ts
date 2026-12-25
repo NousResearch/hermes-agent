@@ -20,6 +20,7 @@ interface FixtureState {
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
   stackedChats?: boolean
+  layout?: 'default' | 'minimized-right-rail' | 'minimized-right-column'
 }
 
 interface Box {
@@ -597,6 +598,80 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
 
       expect(sizes).toEqual([`${expected}px`, `${expectedSquare}px`, `${expected}px`])
     }
+  } finally {
+    await page.close()
+  }
+})
+
+test('minimized right-edge rail keeps neighbor header controls and its vertical tab clear of window controls (#176385)', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-rail', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const measured = await page.evaluate(() => {
+      const cluster = document.querySelector<HTMLElement>('[data-window-controls]')!.getBoundingClientRect()
+      const side = document.querySelector<HTMLElement>('[data-tree-group="side-zone"]')!
+      const sideHeader = side.querySelector<HTMLElement>(':scope > [data-panel-header]')!
+      const sideMinimize = sideHeader.querySelector<HTMLElement>('[data-slot="zone-minimize"]')?.getBoundingClientRect()
+      const rail = document.querySelector<HTMLElement>('[data-tree-group="rail-zone"]')!
+      const railTab = rail.querySelector<HTMLElement>('[role="tab"]')!.getBoundingClientRect()
+
+      return {
+        clusterBottom: Math.round(cluster.bottom),
+        clusterLeft: Math.round(cluster.left),
+        railTabTop: Math.round(railTab.top),
+        railWidth: Math.round(rail.getBoundingClientRect().width),
+        sideHeaderPaddingEnd: Number.parseFloat(getComputedStyle(sideHeader).paddingInlineEnd),
+        sideMinimizeRight: sideMinimize ? Math.round(sideMinimize.right) : null,
+        sideOverlapAttr: side.getAttribute('data-window-controls-overlap'),
+        sideRight: Math.round(side.getBoundingClientRect().right),
+        sideWindowEnd: side.getAttribute('data-window-end')
+      }
+    })
+
+    expect(measured.sideWindowEnd).toBeNull()
+    expect(measured.sideOverlapAttr).toBe('end')
+    expect(measured.railWidth).toBe(28)
+    expect(measured.sideRight).toBeGreaterThan(measured.clusterLeft)
+    expect(measured.sideHeaderPaddingEnd).toBeGreaterThanOrEqual(measured.sideRight - measured.clusterLeft)
+    if (measured.sideMinimizeRight !== null) {
+      expect(measured.sideMinimizeRight).toBeLessThanOrEqual(measured.clusterLeft)
+    }
+    expect(measured.railTabTop).toBeGreaterThanOrEqual(measured.clusterBottom)
+  } finally {
+    await page.close()
+  }
+})
+
+test('minimized right column keeps its width and Restore button inside the viewport and clear of window controls (#176385)', async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })
+
+  try {
+    await page.goto(url)
+    await setState(page, { layout: 'minimized-right-column', mode: 'advanced', panelOpen: true, wcoWidth: 144 })
+
+    const measured = await page.evaluate(() => {
+      const cluster = document.querySelector<HTMLElement>('[data-window-controls]')!.getBoundingClientRect()
+      const zone = document.querySelector<HTMLElement>('[data-tree-group="rail-zone"]')!
+      const header = zone.querySelector<HTMLElement>(':scope > [data-panel-header]')!
+      const restore = header.querySelector<HTMLElement>('[data-slot="zone-minimize"]')!.getBoundingClientRect()
+      const tab = header.querySelector<HTMLElement>('[role="tab"]')!.getBoundingClientRect()
+
+      return {
+        clusterLeft: Math.round(cluster.left),
+        restoreRight: Math.round(restore.right),
+        tabRight: Math.round(tab.right),
+        viewportWidth: window.innerWidth,
+        zoneWidth: Math.round(zone.getBoundingClientRect().width)
+      }
+    })
+
+    expect(measured.zoneWidth).toBeGreaterThan(28)
+    expect(measured.restoreRight).toBeLessThanOrEqual(measured.viewportWidth)
+    expect(measured.restoreRight).toBeLessThanOrEqual(measured.clusterLeft)
+    expect(measured.tabRight).toBeLessThanOrEqual(measured.clusterLeft)
   } finally {
     await page.close()
   }

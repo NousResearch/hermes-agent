@@ -44,6 +44,8 @@ awareness:
   max_alerts_per_day: 12
 ```
 
+The watched accounts themselves are listed under `tools.connectors.watch` in the same file. Use the command above to change them: it also starts and stops the checks.
+
 Messages go to your Inbox, and to your home channel if you set one.
 
 ## Good to know

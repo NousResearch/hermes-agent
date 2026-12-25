@@ -135,6 +135,7 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
   return createPortal(
     <div
       className="fixed z-(--z-over-modal) -translate-y-full pb-1"
+      data-modal-inert=""
       data-slot="composer-directive-action"
       data-value={anchor.value}
       onMouseEnter={cancelHide}

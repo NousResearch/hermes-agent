@@ -845,6 +845,12 @@
   }
 
   body {
+    /* Match react-remove-scroll-bar's lock baseline so opening/closing Radix modal layers does
+       not flip body from static to relative or introduce a new inherited custom property across
+       the whole document. */
+    position: relative;
+    overscroll-behavior: contain;
+    --removed-body-scroll-bar-size: 0px;
     margin: 0;
     background: var(--ui-chat-surface-background);
     color: var(--dt-foreground);
@@ -1514,11 +1520,73 @@
    hit-tests window-drag regions before the page sees the click, so a press on
    a drag strip (the empty part of a tab bar, the titlebar band) moved the
    window and never reached the layer's outside-click dismiss: the menu stayed
-   open. Nothing drags the window while such a layer is up. */
-body[data-scroll-locked] *,
-body[data-scroll-locked] *::before,
-body[data-scroll-locked] *::after {
+   open. Nothing drags the window while such a layer is up.
+
+   Scoped to the actual drag-region selectors instead of `* / *::before / *::after`
+   so toggling `data-scroll-locked` does not invalidate style for every element in
+   the document. Uses class selectors (not `[data-slot='...']`) so Blink does not
+   mark every `[data-slot]` element dirty on attribute-name invalidation. Guarded
+   against drift by `styles-scroll-lock.test.ts`. */
+body[data-scroll-locked] .\[-webkit-app-region\:drag\],
+body[data-scroll-locked] .portal-sidebar-head,
+body[data-scroll-locked] .portal-nav-header,
+body[data-scroll-locked] .portal-session-tab-cluster,
+body[data-scroll-locked] .portal-simple-panel-toggle-wrap,
+body[data-scroll-locked] .portal-overview[data-top-drag]::before,
+body[data-scroll-locked] [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised]::before,
+body[data-scroll-locked] [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before,
+body[data-scroll-locked] [data-contrib-shell]::before,
+body[data-scroll-locked] .portal-global-nav::before {
   -webkit-app-region: no-drag !important;
+}
+
+@property --removed-body-scroll-bar-size {
+  syntax: '<length-percentage>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* Keep Radix DismissableLayer's inline `body.style.pointerEvents = 'none'` from
+   inheriting across every node in `#root` on modal open/close. Keep `body`
+   computed `pointer-events` at `auto`, trap `#root`'s stacking contexts below a
+   fixed `z-49` backdrop pseudo-element while the inline pointer lock is active
+   (including modal layers without `RemoveScroll`, and releasing immediately
+   when a dismissing sheet clears the inline lock before `data-scroll-locked`
+   unmounts), disable `<webview>`/`<iframe>` hit-testing inside `#root`, and
+   disable non-Radix direct-body portals unless they already opt into
+   `pointer-events: auto` on `main`. Radix's own `modal={true}`, `FocusScope`,
+   `RemoveScroll`, and `aria-hidden` stay intact. */
+body {
+  pointer-events: auto !important;
+}
+
+body[style*='pointer-events: none']::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+body[style*='pointer-events: none'] > #root {
+  isolation: isolate;
+}
+
+body[style*='pointer-events: none'] > #root :is(webview, iframe) {
+  pointer-events: none;
+}
+
+/* Explicit subject selectors (avoid `:not(...)` or `[data-slot=...]` so Blink does
+   not add `style` to the whole-subtree invalidation set during transcript scroll). */
+body[style*='pointer-events: none'] > .github-pr-card,
+body[style*='pointer-events: none'] > .linear-issue-card,
+body[style*='pointer-events: none'] > .portal-subagent-popover,
+body[style*='pointer-events: none'] > .discovery-spotlight,
+body[style*='pointer-events: none'] > [data-model-picker-portal],
+body[style*='pointer-events: none'] > [data-floating-composer-target],
+body[style*='pointer-events: none'] > [data-modal-inert] {
+  pointer-events: none;
 }
 
 /* Button variant styling lives entirely in the cva in components/ui/button.tsx
@@ -2230,11 +2298,11 @@ body.guest-pointer-lock :is(webview, iframe) {
   transition: translate 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.fit-text > [aria-hidden] {
+.fit-text > .fit-text-measure {
   visibility: hidden;
 }
 
-.fit-text > :not([aria-hidden]) {
+.fit-text > .fit-text-visible {
   flex-grow: 1;
   container-type: inline-size;
 
@@ -2242,7 +2310,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   --fit-available-space: var(--fit-captured-length);
 }
 
-.fit-text > :not([aria-hidden]) > * {
+.fit-text > .fit-text-visible > * {
   --fit-support-sentinel: inherit;
   --fit-captured-length: 100cqi;
   --fit-ratio: tan(atan2(var(--fit-available-space), var(--fit-available-space) - var(--fit-captured-length)));
@@ -2257,7 +2325,7 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 @container (inline-size > 0) {
-  .fit-text > :not([aria-hidden]) > * {
+  .fit-text > .fit-text-visible > * {
     white-space: nowrap;
   }
 }
@@ -4296,7 +4364,7 @@ html[data-hud-window] [data-slot='popover-content'] {
    universal subject makes the engine restyle the whole subtree of ANY element whose inline style
    changes: a transcript scroll writes one per frame (the sticky prompt's clip), which restyled the
    entire reply under it every frame (96k elements against 37k over the same scroll). */
-body[style*='pointer-events: none'] {
+body[style*='pointer-events: none'] > [data-browser-portal-host] {
   --browser-popper-pointer-events: none;
 }
 

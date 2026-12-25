@@ -268,7 +268,7 @@ describe('ContribWiring background queue: independent remote owner', () => {
         </MemoryRouter>
       )
       const shell = container.querySelector<HTMLElement>('[data-testid="wired-shell"]')!
-      const cluster = container.querySelector<HTMLElement>('[data-window-controls]')
+      const cluster = window.document.body.querySelector<HTMLElement>('[data-window-controls]')
 
       expect(shell).not.toBeNull()
       expect(cluster).not.toBeNull()

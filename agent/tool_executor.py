@@ -709,6 +709,75 @@ def _p0_tool_block(agent, tool_name: str) -> dict[str, Any] | None:
         return None
 
 
+# G3 Readonly Lane Enforcement & Tool Classification (KAN-496)
+READONLY_FORBIDDEN_WRITE_TOOLS = frozenset({
+    "write_file",
+    "patch",
+    "write_to_file",
+    "replace_file_content",
+    "edit_file",
+    "delete_file",
+    "terminal",
+    "run_command",
+    "delegate_task",
+    "execute_code",
+})
+
+_READONLY_DENIAL_LOCK = threading.Lock()
+_READONLY_DENIAL_COUNT = 0
+
+
+def get_readonly_denial_count() -> int:
+    """Return total number of write-tool calls denied in readonly_lane."""
+    with _READONLY_DENIAL_LOCK:
+        return _READONLY_DENIAL_COUNT
+
+
+def reset_readonly_denial_count() -> None:
+    """Reset readonly_lane denial counter (for isolated tests)."""
+    global _READONLY_DENIAL_COUNT
+    with _READONLY_DENIAL_LOCK:
+        _READONLY_DENIAL_COUNT = 0
+
+
+def filter_advertised_tools_for_readonly(
+    tool_definitions: list[dict[str, Any]],
+    *,
+    readonly_lane: bool = False,
+) -> list[dict[str, Any]]:
+    """Strip write/mutating tools from advertised tool schema when readonly_lane is active."""
+    if not readonly_lane or not tool_definitions:
+        return list(tool_definitions or [])
+    filtered: list[dict[str, Any]] = []
+    for td in tool_definitions:
+        if not isinstance(td, dict):
+            continue
+        fn = td.get("function") if isinstance(td.get("function"), dict) else {}
+        name = str(fn.get("name") or td.get("name") or "")
+        if name in READONLY_FORBIDDEN_WRITE_TOOLS:
+            continue
+        filtered.append(td)
+    return filtered
+
+
+def _readonly_lane_tool_block(agent, tool_name: str) -> Optional[dict[str, Any]]:
+    """Fail-closed block + denial counter when readonly_lane attempts a write tool."""
+    global _READONLY_DENIAL_COUNT
+    is_ro = bool(getattr(agent, "readonly_lane", False)) or (
+        str(getattr(agent, "execution_lane", "") or "").lower() == "readonly_lane"
+    )
+    if not is_ro:
+        return None
+    if tool_name in READONLY_FORBIDDEN_WRITE_TOOLS:
+        with _READONLY_DENIAL_LOCK:
+            _READONLY_DENIAL_COUNT += 1
+        return {
+            "reason": f"READONLY_LANE_DENIED: write tool '{tool_name}' is forbidden in readonly_lane",
+            "exit": 3,
+        }
+    return None
+
+
 def _dispatch_authorized_once(
     agent,
     state: _ManagedToolResult,
@@ -758,6 +827,12 @@ def _dispatch_authorized_once(
         if p0_block is not None:
             block_body = {"error": p0_block["reason"], "message": p0_block["reason"]}
             block_error_type = "p0_tool_block"
+
+    if block_body is None:
+        ro_block = _readonly_lane_tool_block(agent, ref.name)
+        if ro_block is not None:
+            block_body = {"error": ro_block["reason"], "message": ro_block["reason"]}
+            block_error_type = "readonly_lane_block"
 
     guardrail_decision = None
     if block_body is None:

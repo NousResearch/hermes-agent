@@ -12,6 +12,8 @@ Residual insight extracted from closed PR #84191 (@MaximCrabbe).
 
 import asyncio
 
+import pytest
+
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from hermes_cli import kanban_db as kb
@@ -201,3 +203,52 @@ def test_wake_only_failure_cap_drops_subscription(tmp_path, monkeypatch):
     assert runner._kanban_sub_fail_counts == {}, (
         "counter entry must clear when the subscription is dropped"
     )
+
+
+class UploadRecordingAdapter(RecordingAdapter):
+    """Push adapter that also records native file uploads."""
+
+    def __init__(self):
+        super().__init__()
+        self.uploads = []
+
+    @staticmethod
+    def extract_local_files(content):
+        return [], content
+
+    async def send_document(self, *, chat_id, file_path, metadata=None):
+        with open(file_path, encoding="utf-8") as fh:
+            self.uploads.append((chat_id, fh.read()))
+
+
+@pytest.mark.parametrize("handoff", ["completed", "review_requested"])
+@pytest.mark.parametrize("delivery_mode, pings", [("notify+wake", 1), ("wake", 0)])
+def test_handoff_attachment_rides_the_passive_ping(tmp_path, monkeypatch, handoff, delivery_mode, pings):
+    """The native upload belongs to the passive ping: `wake` alone sends neither, but still wakes."""
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "attachment.db"))
+    kb.init_db()
+    report = tmp_path / "report.txt"
+    report.write_text("synthetic attachment", encoding="utf-8")
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(
+            conn, title="attachment task", assignee="worker", session_id="agent:main:telegram:dm:chat-1",
+        )
+        kbn.add_notify_sub(
+            conn, task_id=tid, platform="telegram", chat_id="chat-1", chat_type="dm", delivery_mode=delivery_mode,
+        )
+        kb.claim_task(conn, tid)
+        finish = kb.complete_task if handoff == "completed" else kb.request_review
+        assert finish(
+            conn, tid, summary="report attached", metadata={"artifacts": [str(report)]},
+            expected_run_id=kb.get_task(conn, tid).current_run_id,
+        ) is True
+    finally:
+        conn.close()
+
+    adapter = UploadRecordingAdapter()
+    asyncio.run(_run_one_notifier_tick(monkeypatch, _make_runner(adapter)))
+
+    assert len(adapter.sent) == pings
+    assert adapter.uploads == [("chat-1", "synthetic attachment")] * pings
+    assert len(adapter.handled) == 1, "both modes wake the agent exactly once"

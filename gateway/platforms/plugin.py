@@ -138,7 +138,7 @@ class PluginAdapter(BasePlatformAdapter):
             self._set_fatal_error("multiplex_no_shared_listener", "This platform opens its own port, so only the "
                                   "default profile can run it when one gateway serves several profiles", retryable=False)
             return False
-        if self._token and not self._acquire_platform_lock(
+        if self._token and not await self._acquire_platform_lock_async(
                 f"{self.platform.value}-credential", self._token, f"{self.platform.value} account"):
             return False
         connected = False

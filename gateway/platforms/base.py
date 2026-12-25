@@ -19,10 +19,11 @@ import uuid
 import weakref
 from abc import ABC, abstractmethod
 from contextvars import ContextVar, copy_context
-from hermes_dir_acl import make_user_dir, unusable_dir_remedy
+from hermes_dir_acl import make_user_dir
 from gateway.platforms.base_log_safety import _log_safe_path, describe_proxy_error, env_proxy_for_redaction, safe_proxy_url_for_log, safe_url_for_log
 from gateway.platforms.base_image_sniff import _looks_like_image
 from gateway.platforms.base_media_flags import pad_inline_flags
+from gateway.platforms.base_platform_lock import acquire_lock_off_loop, park_lock_dir_unusable
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
@@ -2027,8 +2028,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     task.add_done_callback(_consume_detached_handler_exception)
                 raise
 
+    _platform_lock_acquire_gen: int = 0  # bumped per off-loop acquire, so a cancelled one cannot free a newer lock
+
+    async def _acquire_platform_lock_async(self, scope: str, identity: str, resource_desc: str) -> bool:
+        """:meth:`_acquire_platform_lock` for coroutines: the blocking acquire runs off the event loop."""
+        return await acquire_lock_off_loop(self, scope, identity, resource_desc)
+
     def _acquire_platform_lock(self, scope: str, identity: str, resource_desc: str) -> bool:
-        """Acquire a scoped lock for this adapter; True on success. A live cross-HERMES_HOME
+        """Acquire a scoped lock for this adapter; True on success. BLOCKING (file I/O, and up to ~15 s on
+        the takeover path): coroutines must call :meth:`_acquire_platform_lock_async`. A live cross-HERMES_HOME
         holder is replaced only when the runner armed this adapter for its initial
         ``--replace`` connect (the status module validates ownership and terminates)."""
         from gateway.status import acquire_scoped_lock, take_over_scoped_lock_holder
@@ -2039,19 +2047,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         try:
             acquired, existing = acquire_scoped_lock(scope, identity, metadata=lock_meta)
         except ScopedLockDirUnusable as exc:
-            # An ACL an elevated install left on the lock dir (#134889 W2): name the repair. Stay
-            # RETRYABLE: the dir is shared by every token-locked adapter, so a non-retryable park
-            # on a gateway that runs only those exits 78 and takes cron and the Desktop attach
-            # endpoint down with it. The status module logs the WARNING once per dir (DEBUG after),
-            # so the watcher's backoff retries quietly and picks the repair up without a restart.
-            self._platform_lock_identity = None
-            self._set_fatal_error(
-                "lock_dir_unusable",
-                f"{resource_desc} lock cannot be taken: the gateway lock directory {exc.filename} is not "
-                f"usable by this user (likely created by an elevated Hermes). To repair, "
-                f"{unusable_dir_remedy(exc.filename)}; the gateway retries on its own.",
-                retryable=True)
-            return False
+            return park_lock_dir_unusable(self, resource_desc, exc)
         if acquired:
             return True
         if (self._platform_lock_takeover_allowed and not self._platform_lock_takeover_attempted

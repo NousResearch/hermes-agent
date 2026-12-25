@@ -419,6 +419,24 @@ def _parse_search_context_line(line: str) -> tuple[str, int, str] | None:
     return line[:match.start()], int(match.group(1)), line[match.end():]
 
 
+# ``:<line>:`` (match row) or ``-<line>-`` (context row); a lookahead, so overlapping ones are all seen.
+_ROW_NUMBER_RE = re.compile(r"(?=([-:])([0-9]{1,20})\1)")
+
+
+def _adjacent_row_path_end(row: str, following: str) -> Optional[int]:
+    """Where the path ends in two consecutive lines of one file, else None. Paths and line text can
+    both hold ``-12-`` or ``:32:`` (dates, clock times), so one row alone is ambiguous; in a pair only
+    the real line number follows the same path in both rows and goes up by one."""
+    shared = len(os.path.commonprefix([row, following]))
+    for m in _ROW_NUMBER_RE.finditer(row, 1):
+        if m.start() > shared:
+            return None
+        after = _ROW_NUMBER_RE.match(following, m.start())
+        if after and int(after[2]) == int(m[2]) + 1:
+            return m.start()
+    return None
+
+
 _REGEX_NEWLINE_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*\\n")
 
 
@@ -486,6 +504,36 @@ def _match_window(segment: str, half: int, span: int) -> Optional[str]:
     return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
 
 
+def _parse_content_rows(lines: list[str], context: int) -> list[SearchMatch]:
+    matches = []
+    path_end = None  # carried forward: the last row of a block only has the row before it
+    for i, line in enumerate(lines):
+        if line == "--":
+            continue
+        if context > 0:
+            next_end = _adjacent_row_path_end(line, lines[i + 1]) if i + 1 < len(lines) else None
+            end, path_end = next_end or path_end, next_end
+            number = _ROW_NUMBER_RE.match(line, end) if end else None
+            if number:
+                matches.append(SearchMatch(path=line[:end], line_number=int(number[2]),
+                                           content=line[number.end(2) + 1:][:_PREVIEW_CHARS],
+                                           is_context=number[1] == "-"))
+                continue
+        m = _MATCH_LINE_RE.match(line)
+        if m:
+            matches.append(SearchMatch(
+                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
+            ))
+            continue
+        # Context lines only when requested, to avoid false positives on dashy paths.
+        if context > 0:
+            parsed = _parse_search_context_line(line)
+            if parsed:
+                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS],
+                                           is_context=True))
+    return matches
+
+
 def _parse_search_output(result, output_mode: str, limit: int, offset: int,
                          context: int, warning: Optional[str] = None) -> SearchResult:
     """Parse rg/grep ``| head`` output into a SearchResult (shared by both engines).
@@ -548,27 +596,7 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
             counts=dict(list(counts.items())[offset:]), total_count=sum(counts.values()),
             truncated=len(lines) > offset + limit or bool(limit_reason), limit_reason=limit_reason,
             warning=warning, **skip)
-    matches = []
-    for line in lines:
-        if line == "--":
-            continue
-        m = _MATCH_LINE_RE.match(line)
-        if m:
-            matches.append(SearchMatch(
-                path=(m.group(1) or '') + m.group(2), line_number=int(m.group(3)), content=m.group(4)[:_PREVIEW_CHARS],
-            ))
-            continue
-        # Context lines only when requested, to avoid false positives on dashy paths.
-        if context > 0:
-            parsed = _parse_search_context_line(line)
-            if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS],
-                                           is_context=True))
-    if context > 0:
-        # A context row quoting ``10:32:11`` parses as a match in ``<file>-<n>-...10``: not a file to re-read.
-        paths = {m.path for m in matches}
-        for m in matches:
-            m.is_context = m.is_context or any(m.path[:s.start()] in paths for s in re.finditer(r"-\d+-", m.path))
+    matches = _parse_content_rows(lines, context)
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,

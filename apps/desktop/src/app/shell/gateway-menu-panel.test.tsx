@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type { StatusResponse } from '@/types/hermes'
+
 const mocks = vi.hoisted(() => ({
   notifyError: vi.fn(),
   reconnectGateway: vi.fn<() => Promise<void>>()
@@ -19,6 +21,7 @@ vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {
       commandCenter: { restartGateway: 'Restart gateway' },
+      messaging: { unknown: 'Unknown' },
       shell: {
         gatewayMenu: {
           checkingInference: 'Checking inference',
@@ -53,14 +56,14 @@ vi.mock('@/store/system-actions', () => ({
 
 import { GatewayMenuPanel } from './gateway-menu-panel'
 
-const renderPanel = (gatewayState: string) =>
+const renderPanel = (gatewayState: string, platforms?: StatusResponse['gateway_platforms']) =>
   render(
     <GatewayMenuPanel
       gatewayState={gatewayState}
       inferenceStatus={null}
       onClose={vi.fn()}
       onOpenSystem={vi.fn()}
-      statusSnapshot={null}
+      statusSnapshot={platforms ? { gateway_platforms: platforms } : null}
     />
   )
 
@@ -71,6 +74,15 @@ describe('GatewayMenuPanel reconnect action', () => {
   })
 
   afterEach(() => cleanup())
+
+  it('shows a platform row without a reported state as unknown instead of throwing', async () => {
+    const updated_at = '2026-01-01T00:00:00Z'
+    renderPanel('open', { sms: { updated_at }, telegram: { state: 'connected', updated_at } })
+    await act(async () => undefined)
+
+    expect(screen.getByText('sms').closest('li')?.textContent).toContain('Unknown')
+    expect(screen.getByText('telegram').closest('li')?.textContent).toContain('Connected')
+  })
 
   it('shows reconnect while disconnected and disables it in flight', async () => {
     let finish: (() => void) | undefined

@@ -30,6 +30,8 @@ export type NotificationPlacement = 'default' | 'bottom-right'
 
 export interface AppNotification {
   id: string
+  /** Stable for in-place updates, fresh when the same id returns during its exit animation. */
+  cardKey: string
   kind: NotificationKind
   /** When set, renders this codicon instead of the default kind icon. */
   icon?: string
@@ -520,10 +522,13 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     void recordFriction('error_toast', errorCategory)
   }
 
-  const id = input.id ?? `${Date.now()}-${notificationCounter++}`
+  const sequence = notificationCounter++
+  const id = input.id ?? `${Date.now()}-${sequence}`
+  const current = $notifications.get()
 
   const notification: AppNotification = {
     id,
+    cardKey: current.find(item => item.id === id)?.cardKey ?? String(sequence),
     kind,
     icon: input.icon,
     accentColor: input.accentColor,
@@ -543,7 +548,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
   globalThis.clearTimeout(timers.get(id))
   timers.delete(id)
   // Visual depth is capped by CardStack, not by discarding queued notifications.
-  $notifications.set([notification, ...$notifications.get().filter(item => item.id !== id)])
+  $notifications.set([notification, ...current.filter(item => item.id !== id)])
 
   const duration = input.durationMs ?? defaultDuration(kind)
 

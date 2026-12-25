@@ -158,7 +158,9 @@ function TopCenterStack({
               // Clears every transient toast, as before; persistent cards in
               // this stack go too, since Clear all is the explicit dismissal.
               clearNotifications()
-              notifications.filter(notification => notification.persistent).forEach(notification => dismissNotification(notification.id))
+              notifications
+                .filter(notification => notification.persistent)
+                .forEach(notification => dismissNotification(notification.id))
             }}
             size="xs"
             type="button"
@@ -234,7 +236,7 @@ export function NotificationDeck({
   return (
     <CardStack
       expanded={expanded}
-      getKey={notification => notification.id}
+      getKey={notification => notification.cardKey}
       items={notifications}
       onSwipe={(notification, _side, action) => {
         void action.depart(() => userDismiss(notification.id))

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearNotifications, notify } from '@/store/notifications'
@@ -45,5 +45,40 @@ describe('toast titles', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByText('It failed')).toBeNull())
     expect(onClick).toHaveBeenCalledOnce()
+  })
+
+  it.each(['action', 'secondaryAction'] as const)(
+    'lets users retry when a toast returns before its %s finishes dismissing it',
+    async slot => {
+      const retry = vi.fn()
+      const notice = { id: 'provider-auth', message: 'Sign in again', durationMs: 0 }
+      notify({ ...notice, [slot]: { label: 'Refresh', onClick: vi.fn() } })
+      render(<NotificationStack />)
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+
+      // A provider can report the same failure again before the departing card unmounts.
+      act(() => {
+        notify({ ...notice, [slot]: { label: 'Retry', onClick: retry } })
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+
+      expect(retry).toHaveBeenCalledOnce()
+      await waitFor(() => expect(screen.queryByText(notice.message)).toBeNull())
+    }
+  )
+
+  it('preserves focus when a visible toast is updated in place', () => {
+    const notice = { id: 'provider-auth', action: { label: 'Sign in', onClick: vi.fn() }, durationMs: 0 }
+    notify({ ...notice, message: 'Checking sign-in' })
+    render(<NotificationStack />)
+    const button = screen.getByRole('button', { name: 'Sign in' })
+    button.focus()
+
+    act(() => {
+      notify({ ...notice, message: 'Sign in again' })
+    })
+
+    expect(screen.getByText('Sign in again')).toBeTruthy()
+    expect(button.ownerDocument.activeElement).toBe(screen.getByRole('button', { name: 'Sign in' }))
   })
 })

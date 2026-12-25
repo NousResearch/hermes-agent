@@ -12,11 +12,12 @@ Bodies are rebound onto server.py's globals (``method_ctx.bind_module``) and ref
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import logging
 import threading
 import weakref
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -275,6 +276,19 @@ def _redact_tabs_for_non_holder(tabs: list[dict[str, Any]]) -> list[dict[str, An
     return [{**tab, "url": "", "title": ""} for tab in tabs]
 
 
+def _bot_desktop_human_holds(profile_key: Optional[str] = None) -> bool:
+    """True when the Linux Bot Desktop lease is held by a human for *profile_key*."""
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- optional Linux Bot Desktop module
+        from bots.desktop import lease as _bd_lease
+        return bool(_bd_lease.human_holds(profile_key=profile_key))
+    return False
+
+
+def _endpoint_shares_bot_desktop(backend: Optional[str]) -> bool:
+    """Cloud and remote CDP override browsers do not run on the local Bot Desktop Xvnc display."""
+    return backend not in ("cloud", "cdp_override")
+
+
 def _can_see_tab_metadata(viewer_id: str, lease_before, lease_after) -> bool:
     """True only when neither the pre-read nor post-read lease denies visibility and no foreign
     human takeover (including an A -> B -> A jump) could have occurred between the two reads."""
@@ -305,10 +319,17 @@ def _(rid, params: dict) -> dict:
         only_owned = bool(params.get("only_owned"))
         viewer_id = str(params.get("viewer_id") or "").strip()
         lease_before = _bs_lease.get()
+        bd_before = _bot_desktop_human_holds()
         running, tabs = _bs_screen.list_profile_tabs(session_id=session_id, only_owned=only_owned)
         lease = _bs_lease.get()
+        bd_after = _bot_desktop_human_holds()
         if not _can_see_tab_metadata(viewer_id, lease_before, lease):
             tabs = _redact_tabs_for_non_holder(tabs)
+        elif bd_before or bd_after:
+            tabs = [
+                ({**t, "url": "", "title": ""} if _endpoint_shares_bot_desktop(t.get("backend")) else t)
+                for t in tabs
+            ]
         home_key = hermes_home_key()
         return _ok(
             rid,
@@ -363,6 +384,7 @@ def _(rid, params: dict) -> dict:
             "viewer_id": viewer_id,
             "target_id": target_id,
             "cdp_url": endpoint.cdp_url,
+            "backend": endpoint.backend,
             "max_width": max_w,
             "max_height": max_h,
             "quality": quality,
@@ -374,7 +396,9 @@ def _(rid, params: dict) -> dict:
         _bs_screen.note_observer_interest(home_key, ttl_s=30.0, cdp_url=endpoint.cdp_url)
         _bs_screen.touch_profile_browser_activity(home_key, cdp_url=endpoint.cdp_url)
         lease = _bs_lease.get()
-        if not _can_see_tab_metadata(viewer_id, lease_before, lease):
+        if not _can_see_tab_metadata(viewer_id, lease_before, lease) or (
+            _endpoint_shares_bot_desktop(endpoint.backend) and _bot_desktop_human_holds(home_key)
+        ):
             tab_info = {**tab_info, "url": "", "title": ""}
         return _ok(
             rid,
@@ -406,7 +430,7 @@ def _(rid, params: dict) -> dict:
         {
             "profile_key": hermes_home_key(),
             "lease": _bs_lease.public_view(lease),
-            "by_you": _is_holder_for_connection(viewer_id, lease),
+            "by_you": _is_holder_for_connection(viewer_id, lease) and not _bot_desktop_human_holds(),
         },
     )
 
@@ -441,11 +465,19 @@ def _(rid, params: dict) -> dict:
     home_key = hermes_home_key()
     target_id = str(params.get("target_id") or "").strip() or None
     reason = str(params.get("reason") or "")
+    cached_ep = _cached_endpoint(home_key, target_id) if target_id else None
+    shares_desktop = _endpoint_shares_bot_desktop(getattr(cached_ep, "backend", None))
+    if shares_desktop and _bot_desktop_human_holds(home_key):
+        return _err(rid, _BROWSER_SCREEN_ERR, "a human holds the Bot Desktop screen", data={"code": "human_has_control"})
     with _browser_ids_lock:
         if state.closed:
             return _err(rid, _BROWSER_SCREEN_ERR, "connection closed during control acquire", data={"code": "not_holder"})
     _bs_screen.touch_profile_browser_activity(home_key)
     lease = _bs_lease.acquire(viewer_id, target_id=target_id, reason=reason)
+    # Re-check after acquire to prevent a dual-holder race across the two separate lease files.
+    if shares_desktop and _bot_desktop_human_holds(home_key):
+        _bs_lease.release(viewer_id, profile_key=home_key, epoch=lease.epoch)
+        return _err(rid, _BROWSER_SCREEN_ERR, "a human holds the Bot Desktop screen", data={"code": "human_has_control"})
     already_closed = False
     clean_close = False
     with _browser_ids_lock:
@@ -548,6 +580,8 @@ def _require_holder(rid, params: dict, *, touch_activity: bool = True):
         checked = _bs_lease.get(profile_key=home_key)
     if checked.holder != _bs_lease.HUMAN or checked.viewer_id != viewer_id or checked.epoch != admitted_epoch:
         return None, _not_holder_err(rid)
+    if _endpoint_shares_bot_desktop(getattr(endpoint, "backend", None)) and _bot_desktop_human_holds(home_key):
+        return None, _err(rid, _BROWSER_SCREEN_ERR, "a human holds the Bot Desktop screen", data={"code": "human_has_control"})
     return (home_key, viewer_id, admitted_epoch, target_id, endpoint), None
 
 
@@ -569,6 +603,8 @@ def _(rid, params: dict) -> dict:
             return _err(rid, _BROWSER_SCREEN_ERR, "events must be a list")
 
         def _still_holder() -> bool:
+            if _endpoint_shares_bot_desktop(getattr(endpoint, "backend", None)) and _bot_desktop_human_holds(home_key):
+                return False
             return _bs_lease.viewer_may_send_input(viewer_id, profile_key=home_key, epoch=admitted_epoch)
 
         with _target_order_lock(home_key, target_id):
@@ -609,6 +645,8 @@ def _(rid, params: dict) -> dict:
         home_key, viewer_id, admitted_epoch, target_id, endpoint = ctx
 
         def _still_holder() -> bool:
+            if _endpoint_shares_bot_desktop(getattr(endpoint, "backend", None)) and _bot_desktop_human_holds(home_key):
+                return False
             return _bs_lease.viewer_may_send_input(viewer_id, profile_key=home_key, epoch=admitted_epoch)
 
         with _target_order_lock(home_key, target_id):

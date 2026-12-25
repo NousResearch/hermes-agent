@@ -66,12 +66,14 @@ def _(rid, params: dict) -> dict:
     already be the human's session, so it is dropped rather than shipped to every client."""
     try:
         from bots.desktop import lease as _bd_lease
+        from browser import screen_lease as _bs_lease
         before = _bd_lease.get()
-        if before.holder == _bd_lease.HUMAN:
+        before_bs = _bs_lease.get()
+        if before.holder == _bd_lease.HUMAN or before_bs.holder == _bs_lease.HUMAN:
             return _ok(rid, {"data_url": None, "suppressed": "human_has_control"})
         from bots.desktop.thumbnail import thumbnail_data_url
         data_url = thumbnail_data_url()
-        if _bd_lease.get().epoch != before.epoch:
+        if _bd_lease.get().epoch != before.epoch or _bs_lease.get().epoch != before_bs.epoch:
             return _ok(rid, {"data_url": None, "suppressed": "human_has_control"})
         return _ok(rid, {"data_url": data_url})
     except Exception as e:
@@ -96,10 +98,14 @@ def _(rid, params: dict) -> dict:
     """Stopping kills the screen under whoever is on it, so it obeys the same rule as a bare
     display.lease.release: refused while a human holds unless the caller says ``force``."""
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    from browser import screen_lease as _bs_lease
     force = bool(params.get("force"))
     # Refusal and release are ONE lease transition: a takeover landing between a separate human_holds()
     # check and the release would be acknowledged to the human and then silently revoked here.
-    if _bd_lease.release(unless_human=not force).holder == _bd_lease.HUMAN:
+    if (
+        _bd_lease.release(unless_human=not force).holder == _bd_lease.HUMAN
+        or _bs_lease.release(unless_human=not force).holder == _bs_lease.HUMAN
+    ):
         return _err(rid, _DISPLAY_ERR, "a human holds this screen; pass force: true to stop it anyway",
                     data={"code": "viewer_mismatch"})
     try:
@@ -242,16 +248,23 @@ def _(rid, params: dict) -> dict:
 @_profile_scoped
 def _(rid, params: dict) -> dict:
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    from browser import screen_lease as _bs_lease
     viewer_id = str(params.get("viewer_id") or "").strip()
     if not viewer_id:
         return _err(rid, _DISPLAY_ERR, "viewer_id required")
     if (refused := _foreign_viewer_id(rid, viewer_id)) is not None:
         return refused
+    if _bs_lease.human_holds():
+        return _err(rid, _DISPLAY_ERR, "a human holds control of the browser screen", data={"code": "human_has_control"})  # ty: ignore[unresolved-reference]
     # A takeover is use, stamped before the lease is written: an idle check (here or in the screen's launcher)
     # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
     # the human who just took it.
     _bd_runtime.touch_activity()
     lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+    # Re-check after acquire to prevent a dual-holder race across the two separate lease files.
+    if _bs_lease.human_holds():
+        _bd_lease.release(viewer_id)
+        return _err(rid, _DISPLAY_ERR, "a human holds control of the browser screen", data={"code": "human_has_control"})  # ty: ignore[unresolved-reference]
     return _ok(rid, {"lease": _bd_lease.public_view(lease)})
 
 

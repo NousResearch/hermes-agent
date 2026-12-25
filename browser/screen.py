@@ -158,7 +158,7 @@ def has_active_viewer(home_key: Optional[str] = None, *, cdp_url: Optional[str] 
         return False
     for hb in entries:
         try:
-            raw = hb.read_text(encoding="utf-8").strip()
+            raw = hb.read_text(encoding="utf-8-sig").strip()
             parts = raw.split("\t", 1) if raw else []
             ts = float(parts[0]) if parts and parts[0] else hb.stat().st_mtime
             watched_url = parts[1] if len(parts) > 1 and parts[1] else None
@@ -229,7 +229,7 @@ def has_pending_observer(home_key: Optional[str] = None, *, cdp_url: Optional[st
                 _observer_until.pop(key, None)
     path = _viewers_dir(key) / _OBSERVER_DEADLINE_NAME
     try:
-        raw = path.read_text(encoding="utf-8").strip()
+        raw = path.read_text(encoding="utf-8-sig").strip()
         parts = raw.split("\t", 1) if raw else []
         deadline = float(parts[0])
         watched_url = parts[1] if len(parts) > 1 and parts[1] else None
@@ -254,12 +254,11 @@ def _session_matches_cdp_url(session_info: dict[str, Any], cdp_url: Optional[str
     if sup is not None and getattr(sup, "cdp_url", None) == cdp_url:
         return True
     if (session_info.get("features") or {}).get("local"):
-        from browser import session_lifecycle
+        from browser.launcher import get_browser
         lkey = session_info.get("launcher_key")
         if lkey:
-            with session_lifecycle._launched_lock:
-                lb = session_lifecycle._launched_browsers.get(lkey)
-            if lb is not None and getattr(lb, "ws_url", None) == cdp_url:
+            lb = get_browser(lkey)
+            if lb is not None and getattr(lb, "cdp_url", None) == cdp_url:
                 return True
     return False
 

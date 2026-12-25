@@ -116,6 +116,17 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
     last_stamp = [0.0]
     lease_tasks: set[asyncio.Task] = set()
 
+    backend = str(info.get("backend") or "local")
+    shares_desktop = backend not in ("cloud", "cdp_override")
+
+    def _bd_human_holds() -> bool:
+        if not shares_desktop:
+            return False
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- optional Linux Bot Desktop module
+            from bots.desktop import lease as _bd_lease
+            return bool(_bd_lease.human_holds(profile_key=profile_home))
+        return False
+
     lease_state_lock = threading.Lock()
 
     def _block(reason: str) -> bool:
@@ -125,6 +136,8 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
 
     def _check_lease(lease) -> bool:
         with lease_state_lock:
+            if _bd_human_holds():
+                return _block("control-taken" if held_state["ever"] else "human-has-control")
             is_mine = lease.holder == _lease.HUMAN and lease.viewer_id == viewer_id
             if lease.holder == _lease.HUMAN and not is_mine:
                 return _block("control-taken" if held_state["ever"] else "human-has-control")
@@ -190,17 +203,29 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
 
     # Subscribe BEFORE reading the initial lease so no in-process takeover can slip between read and subscribe.
     unsubscribe = _lease.on_change(_on_lease)
+    unsubscribe_bd = lambda: None
+    if shares_desktop:
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- optional Linux Bot Desktop module
+            from bots.desktop import lease as _bd_lease
+
+            def _on_bd_lease(key: str, bd_lease) -> None:
+                if key == profile_key and bd_lease.holder == _bd_lease.HUMAN:
+                    _block("control-taken" if held_state["ever"] else "human-has-control")
+
+            unsubscribe_bd = _bd_lease.on_change(_on_bd_lease)
     stream_token: Optional[str] = None
     try:
         initial_lease = await asyncio.to_thread(_lease.get, profile_home)
         if not _apply_lease_update(initial_lease, False):
             unsubscribe()
+            unsubscribe_bd()
             await ws.close(code=_CLOSE_CONTROL_TAKEN, reason=blocked_reason[0] or "human-has-control")
             return
         stream_token = f"s-{secrets.token_urlsafe(12)}"
         await asyncio.to_thread(_bs_screen.register_viewer, profile_key, stream_token, cdp_url=cdp_url)
     except BaseException:
         unsubscribe()
+        unsubscribe_bd()
         if stream_token is not None:
             _bs_screen.unregister_viewer(profile_key, stream_token)
         raise
@@ -308,6 +333,7 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         unsubscribe()
+        unsubscribe_bd()
         for t in list(lease_tasks):
             t.cancel()
         if lease_tasks:

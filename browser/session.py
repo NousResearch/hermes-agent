@@ -28,6 +28,7 @@ from typing import Any, Callable, Optional
 
 from agent.control_lease import control_moved
 from bots.desktop import placement, runtime as desktop_runtime
+from browser.launcher import get_browser
 from browser import lightpanda, screen as _bs_screen, screen_lease as _bs_lease, session_real_profile
 from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
 from hermes_cli import browser_connect
@@ -112,12 +113,10 @@ def _session_cdp_url(session_info: dict[str, Any]) -> Optional[str]:
     if isinstance(sup_url, str) and sup_url:
         return sup_url
     if (session_info.get("features") or {}).get("local"):
-        from browser import session_lifecycle
         lkey = session_info.get("launcher_key")
         if lkey:
-            with session_lifecycle._launched_lock:
-                lb = session_lifecycle._launched_browsers.get(lkey)
-            ws_url = getattr(lb, "ws_url", None) if lb is not None else None
+            lb = get_browser(lkey)
+            ws_url = getattr(lb, "cdp_url", None) if lb is not None else None
             if isinstance(ws_url, str) and ws_url:
                 return ws_url
     return None

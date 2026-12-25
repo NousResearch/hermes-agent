@@ -682,3 +682,72 @@ def test_watching_one_endpoint_does_not_keep_unrelated_cloud_session_alive(tmp_p
     finally:
         browser_screen.unregister_viewer(home_key, stream_tok)
         reset_hermes_home_override(tok)
+
+
+def test_browser_and_bot_desktop_leases_respect_each_other(tmp_path, monkeypatch, fake_cdp):
+    """For a local browser sharing Bot Desktop, browser/screen_lease and bots/desktop/lease must
+    mutually gate tab redaction, acquire, thumbnail, and display stop while leaving cloud tabs unblocked."""
+    from bots.desktop import lease as bd_lease
+    from tui_gateway import server
+
+    tok = set_hermes_home_override(tmp_path)
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
+    local_ep = _ep(fake_cdp.url, owner="local-1", driven="T1")
+    cloud_ep = browser_screen.BrowserEndpoint(
+        cdp_url="wss://cloud.example/sess",
+        backend="cloud",
+        resizable=False,
+        owner_task_ids=frozenset({"cloud-1"}),
+        owned_target_ids=frozenset({"T-cloud"}),
+        driven_target_ids=frozenset(),
+        session_by_target={"T-cloud": "cloud-1"},
+        fallback_session_id="cloud-1",
+    )
+    monkeypatch.setattr(
+        browser_screen,
+        "list_profile_tabs",
+        lambda **_kw: (
+            True,
+            [
+                {"target_id": "T1", "url": "https://bank.example/login", "title": "Bank", "backend": "local", "resizable": True},
+                {"target_id": "T-cloud", "url": "https://cloud.example/", "title": "Cloud", "backend": "cloud", "resizable": False},
+            ],
+        ),
+    )
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [local_ep, cloud_ep])
+    try:
+        # Direction 1: Bot Desktop human holds -> local browser redacted & acquire refused; cloud tab unredacted.
+        bd_lease.acquire("bd-viewer-1")
+        try:
+            peer = _Peer()
+            tabs = _rpc(server, peer, "browser.tabs", {})["result"]["tabs"]
+            by_id = {t["target_id"]: t for t in tabs}
+            assert by_id["T1"]["url"] == "" and by_id["T1"]["title"] == ""
+            assert by_id["T-cloud"]["url"] == "https://cloud.example/"
+            acq_err = _rpc(server, peer, "browser.control.acquire", {"target_id": "T1"})
+            assert acq_err["error"]["data"]["code"] == "human_has_control"
+        finally:
+            bd_lease.release("bd-viewer-1")
+
+        # Direction 2: Browser human holds -> display.thumbnail suppressed, display.stop & display.lease.acquire refused.
+        peer_b = _Peer()
+        acq_b = _rpc(server, peer_b, "browser.control.acquire", {"target_id": "T1"})["result"]
+        assert acq_b["by_you"] is True
+        try:
+            monkeypatch.setattr("bots.desktop.thumbnail.thumbnail_data_url", lambda: "data:image/jpeg;base64,SECRET")
+            thumb = _rpc(server, peer_b, "display.thumbnail", {})["result"]
+            assert thumb["data_url"] is None
+            assert thumb["suppressed"] == "human_has_control"
+
+            stop_err = _rpc(server, peer_b, "display.stop", {})
+            assert stop_err["error"]["data"]["code"] == "viewer_mismatch"
+
+            # Mint a valid display viewer_id on peer_b so _foreign_viewer_id passes and cross-lease check runs.
+            from tui_gateway import methods_display
+            methods_display._minted_viewer_ids.setdefault(peer_b, set()).add("disp-v1")
+            disp_acq = _rpc(server, peer_b, "display.lease.acquire", {"viewer_id": "disp-v1"})
+            assert disp_acq["error"]["data"]["code"] == "human_has_control"
+        finally:
+            screen_lease.release(acq_b["viewer_id"])
+    finally:
+        reset_hermes_home_override(tok)

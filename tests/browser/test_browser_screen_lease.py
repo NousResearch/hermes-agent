@@ -997,7 +997,7 @@ def test_mouse_hover_sends_buttons_zero_and_drag_tracks_held_button(monkeypatch)
             {"kind": "mouse", "action": "up", "x": 50, "y": 60},
         ],
     )
-    drag_move = [e for e in mouse_events if e["type"] == "mouseMoved" and e["x"] == 50.0][0]
+    drag_move = next(e for e in mouse_events if e["type"] == "mouseMoved" and e["x"] == 50.0)
     assert drag_move["buttons"] == 1
     assert drag_move["button"] == "left"
     assert sess.held_button is None

@@ -1392,7 +1392,7 @@ def list_authenticated_providers(
     With ``for_picker``, expired OAuth providers have ``reauth_required`` and no selectable
     models (otherwise omitted). ``reauth_email`` is present only for an email-labeled account.
     ``force_fresh_nous_tier`` bypasses the short Nous tier cache (account-sensitive flows only);
-    ``refresh`` busts the model-id disk cache up front (explicit user action only);
+    ``refresh`` marks every cached model list for a live check up front (explicit user action only);
     ``probe_custom_providers`` enables live ``/models`` discovery for saved custom endpoints (CLI
     true, GUI false); ``probe_current_custom_provider`` probes only the selected custom endpoint.
     ``non_blocking_catalogs`` is the GUI read path (``model.options``): provider catalogs come from
@@ -1407,9 +1407,8 @@ def list_authenticated_providers(
 
     non_blocking_catalogs = bool(non_blocking_catalogs)
 
-    # Explicit refresh: drop every cached list so the calls below re-fetch live. A stale cache
-    # can fall back to the curated static list when its live fetch fails, silently dropping
-    # live-only models the user had seen.
+    # Explicit refresh: have the calls below ask every provider again. A list whose provider can't
+    # be reached stays as it was, so live-only models the user had seen are not dropped.
     if refresh:
         non_blocking_catalogs = False  # an explicit refresh is allowed to block on live probes
         try:

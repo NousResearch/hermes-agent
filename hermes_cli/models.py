@@ -22,13 +22,11 @@ import urllib.request
 import urllib.error
 import time
 from pathlib import Path
-from typing import Any, NamedTuple, Optional, TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from typing import TypeGuard
+from typing import Any, NamedTuple, Optional
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.models_cache_lock import _cache_entry, _cache_entry_valid, rows_to_recheck
 from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
@@ -1760,11 +1758,6 @@ _swr_refresh_inflight: set = set()
 _swr_refresh_lock = threading.Lock()
 
 
-def _cache_entry(fp: str, models: list[str], at: Optional[float] = None) -> dict:
-    """One provider row of the disk cache: credential fingerprint, write time, model ids."""
-    return {"fp": fp, "at": time.time() if at is None else at, "models": list(models)}
-
-
 def _live_result_entry(fp: str, live: list[str], existing: Any, at: Optional[float] = None) -> Optional[dict]:
     """Row to store for a ``provider_model_ids`` result, or ``None`` to keep *existing*: a curated
     fallback never replaces the account's real catalog for the same credentials, and when it is
@@ -1947,14 +1940,18 @@ def _save_provider_models_cache(data: dict) -> None:
         pass
 
 
-def _store_cache_entry(cache_key: str, entry: dict) -> None:
-    """Write one row into the disk cache, re-reading it under the thread + cross-process locks: a slow
-    fetch worker or another process must never write back the snapshot it loaded before fetching."""
+def _store_cache_entry(cache_key: str, entry: Optional[dict]) -> None:
+    """Write one row into the disk cache (``None`` removes it), re-reading it under the thread +
+    cross-process locks: a slow fetch worker or another process must never write back the snapshot it
+    loaded before fetching."""
     from hermes_cli.models_cache_lock import write_under_cache_lock
 
     def write_row() -> None:
         cache = _load_provider_models_cache()
-        cache[cache_key] = entry
+        if entry is None:
+            cache.pop(cache_key, None)
+        else:
+            cache[cache_key] = entry
         _save_provider_models_cache(cache)
 
     write_under_cache_lock(_provider_models_cache_path(), write_row)
@@ -2036,8 +2033,9 @@ def cached_provider_model_ids(
 
 
 def clear_provider_models_cache(provider: Optional[str] = None) -> None:
-    """Drop one provider's cache entry, or wipe the whole cache (``provider=None``). Used by
-    ``/model --refresh`` and ``hermes model --refresh``."""
+    """Drop one provider's cache entry, or (``provider=None``) have every provider asked again. The
+    latter backs ``/model --refresh`` and ``hermes model --refresh`` and keeps each last good list
+    until its provider answers: a stopped endpoint must not lose its models to a refresh."""
     try:
         from hermes_cli.model_catalog import clear_fetch_backoff
         clear_fetch_backoff()  # a recovered catalog is fetched now, not after the offline backoff
@@ -2056,19 +2054,23 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
         # Under the cache lock like every other writer: a locked writer that loaded the cache
         # before this clear would otherwise save its snapshot after it, bringing the row back.
         def clear_file() -> None:
+            cache = _load_provider_models_cache()
             if provider is None:
                 if path.exists():
-                    path.unlink()
+                    _save_provider_models_cache(rows_to_recheck(cache))
                 return
-            cache = _load_provider_models_cache()
             normalized = _normalized_cache_slug(provider)
             if normalized in cache:
                 del cache[normalized]
                 _save_provider_models_cache(cache)
 
         write_under_cache_lock(path, clear_file)
-        if provider is None or _normalized_cache_slug(provider) == "openrouter":
-            _openrouter_catalog_disk_path().unlink(missing_ok=True)
+        openrouter_path = _openrouter_catalog_disk_path()
+        if provider is not None:
+            if _normalized_cache_slug(provider) == "openrouter":
+                openrouter_path.unlink(missing_ok=True)
+        elif saved := _read_json_cache(openrouter_path):  # no manifest: read live, this list if offline
+            _write_json_cache(openrouter_path, {**saved, "manifest_at": None})
     except Exception:
         pass
 
@@ -2522,20 +2524,6 @@ def _custom_endpoint_fingerprint(
     return hashlib.blake2b(blob.encode("utf-8", errors="replace"), digest_size=8).hexdigest()
 
 
-def _cache_entry_valid(
-    entry: Any, fp: str, *, allow_empty: bool = False) -> TypeGuard[dict[str, Any]]:
-    """Well-formed cache row for fingerprint *fp*. Requires a numeric ``at`` so corrupt disk state
-    degrades to a cache miss instead of raising; empty model lists are valid only when the caller
-    opts into an authoritative empty catalog."""
-    return (
-        isinstance(entry, dict)
-        and entry.get("fp") == fp
-        and isinstance(entry.get("models"), list)
-        and (allow_empty or bool(entry["models"]))
-        and isinstance(entry.get("at"), (int, float))
-        and not isinstance(entry.get("at"), bool))
-
-
 def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,
                      ttl_seconds: int = _PROVIDER_MODELS_CACHE_TTL) -> Optional[str]:
     """How :func:`cached_provider_model_ids` serves *entry* without the network.
@@ -2543,11 +2531,11 @@ def _disk_serve_tier(entry: Any, fp: str, now: float, *, is_ollama: bool,
     ``"fresh"`` inside the row's TTL (a curated fallback row only for
     ``_PROVIDER_MODELS_FALLBACK_TTL``), ``"stale"`` for a non-empty, non-fallback row inside
     ``_PROVIDER_MODELS_STALE_SERVE_MAX`` (served while an SWR thread revalidates), else ``None``:
-    the call would block on a live fetch. Empty native catalogs are authoritative only inside the
-    short native TTL, never through the stale window."""
+    the call would block on a live fetch, as it does for a row an explicit refresh flagged. Empty
+    native catalogs are authoritative only inside the short native TTL, never through the stale window."""
     if is_ollama:
         ttl_seconds = min(ttl_seconds, _OLLAMA_LOCAL_MODELS_CACHE_TTL)
-    if not _cache_entry_valid(entry, fp, allow_empty=is_ollama):
+    if not _cache_entry_valid(entry, fp, allow_empty=is_ollama) or entry.get("recheck"):
         return None
     age = now - entry["at"]
     if age < (_PROVIDER_MODELS_FALLBACK_TTL if entry.get("fallback") else ttl_seconds):
@@ -2597,10 +2585,11 @@ def cached_fetch_api_models(
     now = time.time()
     native_row = isinstance(entry, dict) and entry.get("native_catalog") is True
     valid = not force_refresh and _cache_entry_valid(entry, fp, allow_empty=native_row)
+    recheck = _cache_entry_valid(entry, fp) and bool(entry.get("recheck"))
 
-    if valid:
+    if valid and (cache_only or not recheck):  # after an explicit refresh only a cache-only read skips the probe
         age = now - entry["at"]
-        if age < ttl_seconds:
+        if age < ttl_seconds and not recheck:
             return _catalog(entry)
         # An empty native catalog is authoritative only inside the TTL (as in
         # cached_provider_model_ids): never stale-serve it, or an Ollama that was model-less at
@@ -2625,6 +2614,9 @@ def cached_fetch_api_models(
         stored = _entry(live, now)
         _store_cache_entry(cache_key, stored)
         return _catalog(stored)
+    if recheck and live is not None:  # the endpoint answered an explicit refresh: it has no models now
+        _store_cache_entry(cache_key, None)
+        return _chat_catalog_rows(live)
     # Live returned nothing (offline, timeout, auth hiccup): a stale same-fingerprint entry beats it
     # (non-empty only: an empty native row is not worth resurrecting over the generic fallback).
     if _cache_entry_valid(entry, fp):

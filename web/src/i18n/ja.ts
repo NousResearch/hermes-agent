@@ -797,6 +797,9 @@ export const ja: Translations = {
       "ワークスペースのパス（任意、空の場合は担当者から導出）",
     logTruncated: "（最後の 100 KB を表示中 — 完全なログは ",
     logAt: "）",
+    lineageGroupTitle:
+      "派生グループ：{root}（ルートタスク {id}）· この列 {inColumn} 件 / グループ全体 {total} 件",
+    lineageChipTitle: "派生グループ：{root}（ルートタスク {id}、計 {total} 件）",
   },
   channelsCatalog: {
     title: "インストール可能",

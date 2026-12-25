@@ -641,9 +641,6 @@ def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int,
     return settled, retry
 
 
-MISSING_DIR_MARK = "__HERMES_MISSING_DIR__"
-
-
 def similar_names(names: list, filename: str, dir_path: str) -> list:
     """Up to 5 entries of ``names`` (one directory's listing) that look like ``filename``, best first."""
     basename_no_ext = os.path.splitext(filename)[0].lower()

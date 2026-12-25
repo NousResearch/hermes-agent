@@ -30,7 +30,7 @@ from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
-    MISSING_DIR_MARK, ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
+    ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
     page_chunks, settle_tail, similar_names, skip_dense_prefix, tail_offset, tail_start)
@@ -159,6 +159,7 @@ MISSING_SENTINEL = "__hermes_missing__"
 _READ_SENTINEL_PREFIX = "__HERMES_RF_"
 _WRITE_SENTINEL_PREFIX = "__HERMES_WF_"
 _BYTES_SENTINEL_PREFIX = "__HERMES_RB_"
+_MISSING_DIR_SENTINEL_PREFIX = "__HERMES_MD_"
 
 # read_file_raw loads the whole file into memory (no paging). Cap it so a huge
 # target - reached via the write path's per-path lock, among others - can't
@@ -1448,15 +1449,16 @@ class ShellFileOperations(FileOperations):
         from the wrong place), name the first missing folder and its nearest existing ancestor
         instead, so the model fixes the folder rather than guessing file names. One shell call."""
         dir_path = os.path.dirname(path) or "."
-        quoted = self._escape_shell_arg(dir_path)
+        quoted, mark = self._escape_shell_arg(dir_path), _new_sentinel(_MISSING_DIR_SENTINEL_PREFIX)
+        # An ancestor we may not search hides whether the next folder exists: no claim then (-x).
         ls_result = self._exec(
             f"ls -1 -- {quoted} 2>/dev/null | head -50; d={quoted}; if [ ! -d \"$d\" ]; then c=$d; "
             "while [ ! -d \"$d\" ]; do c=$d; p=$(dirname -- \"$d\"); [ \"$p\" = \"$d\" ] && break; d=$p; done; "
-            f"k=missing; [ -e \"$c\" ] && k=file; "
-            f"printf '%s\\n%s\\n%s\\n%s\\n' {MISSING_DIR_MARK} \"$k\" \"$c\" \"$d\"; ls -1 -- \"$d\" 2>/dev/null | head -50; fi")
+            "k=missing; [ -e \"$c\" ] && k=file; "
+            f"[ -x \"$d\" ] && {{ printf '%s\\n%s\\n%s\\n%s\\n' {mark} \"$k\" \"$c\" \"$d\"; ls -1 -- \"$d\" 2>/dev/null | head -50; }}; fi")
         lines = ls_result.stdout.strip().split("\n") if ls_result.exit_code == 0 and ls_result.stdout.strip() else []
-        if MISSING_DIR_MARK in lines and len(lines) >= lines.index(MISSING_DIR_MARK) + 4:
-            at = lines.index(MISSING_DIR_MARK)
+        if mark in lines and len(lines) >= lines.index(mark) + 4:
+            at = lines.index(mark)
             kind, missing, nearest = lines[at + 1:at + 4]
             why = (f"{missing} is a file, not a folder." if kind == "file" else
                    f"The folder {missing} does not exist. The nearest folder that does is {nearest}.")

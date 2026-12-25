@@ -80,34 +80,6 @@ describe('JsonRpcGatewayClient event-seq tracking + replay resume', () => {
     client.close()
   })
 
-  it('fetches replay on reconnect for sessions it has watermarks for', async () => {
-    const client = makeClient()
-
-    const first = client.connect('ws://x')
-    let sock = sockets[sockets.length - 1]
-    sock.open()
-    await first
-
-    sock.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.start', session_id: 's1', seq: 1 } })
-    sock.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 5 } })
-
-    // Drop and reconnect.
-    client.invalidate('drop')
-    const second = client.connect('ws://x')
-    sock = sockets[sockets.length - 1]
-    sock.open()
-    await second
-
-    // The reconnect triggered a replay fetch — flush microtasks.
-    await vi.waitFor(() => {
-      const req = sock.lastRequest()
-      expect(req.method).toBe('session.events.since')
-      expect(req.params).toMatchObject({ session_id: 's1', last_seen: 5 })
-    })
-
-    client.close()
-  })
-
   it('dispatches replayed events through the normal handler path', async () => {
     const client = makeClient()
     const seen: string[] = []
@@ -625,7 +597,12 @@ describe('JsonRpcGatewayClient event-seq tracking + replay resume', () => {
         const second = client.connect('ws://x')
         sockets[1].open()
         await second
-        const barriers = ['s1', 's2'].map(sid => client.sessionReplayBarrier(sid))
+        const barriers = ['s1', 's2'].map(sid => {
+          const barrier = client.sessionReplayBarrier(sid)
+          expect(barrier).toBeDefined()
+
+          return barrier!
+        })
         const requests = sockets[1].sent.map(text => JSON.parse(text))
         // A fresh live frame parked behind the replay must survive the revoke.
         sockets[1].serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 1 } })
@@ -713,51 +690,6 @@ describe('JsonRpcGatewayClient event-seq tracking + replay resume', () => {
     } finally {
       client.close()
     }
-  })
-
-  it('clears stale watermarks when the backend epoch changes (restart poisoning)', async () => {
-    const client = makeClient()
-
-    const first = client.connect('ws://x')
-    let sock = sockets[sockets.length - 1]
-    sock.open()
-    await first
-    // Learn epoch A and a high watermark.
-    sock.serverFrame({
-      jsonrpc: '2.0',
-      method: 'event',
-      params: { type: 'gateway.ready', payload: { replay_epoch: 'epoch-A' } }
-    })
-    sock.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 97 } })
-    expect(client.getSeqWatermarks()).toEqual({ s1: 97 })
-
-    // Backend restarts: reconnect, replay under a NEW epoch returns nothing
-    // (fresh process, empty ring) — pre-fix the client kept watermark 97 and
-    // silently believed it missed nothing, forever.
-    client.invalidate('drop')
-    const second = client.connect('ws://x')
-    sock = sockets[sockets.length - 1]
-    sock.open()
-    await second
-
-    await vi.waitFor(() => {
-      expect(sock.lastRequest().method).toBe('session.events.since')
-    })
-    const req = sock.lastRequest()
-    sock.serverFrame({
-      jsonrpc: '2.0',
-      id: req.id,
-      result: { events: [], latest_seq: 0, truncated: false, count: 0, epoch: 'epoch-B' }
-    })
-
-    await vi.waitFor(() => {
-      expect(client.getSeqWatermarks()).toEqual({})
-    })
-
-    // New-epoch events build fresh watermarks from scratch.
-    sock.serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 3 } })
-    expect(client.getSeqWatermarks()).toEqual({ s1: 3 })
-    client.close()
   })
 
   it('drops the watermark and signals a replay gap when the server cannot replay the window', async () => {

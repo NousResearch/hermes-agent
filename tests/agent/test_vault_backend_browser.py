@@ -51,15 +51,39 @@ def _seed_login_data(copy_dir: Path, origin: str = "https://example.com/login",
     con.close()
 
 
+def _live_root(tmp_path):
+    (tmp_path / "chrome-data" / "Default").mkdir(parents=True, exist_ok=True)
+    return str(tmp_path / "chrome-data")
+
+
 @pytest.fixture
 def real_profile(tmp_path, monkeypatch):
     """Scratch HERMES_HOME with a seeded snapshot for the 'chrome' default browser and consent on."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
     _seed_login_data(copy_dir)
+    (copy_dir / ".hermes-snapshot-complete").write_text("Default")
     with patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+         patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=_live_root(tmp_path)), \
          patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)):
         yield copy_dir
+
+
+@pytest.fixture(autouse=True)
+def _browser_installed(monkeypatch):
+    monkeypatch.setattr("hermes_cli.browser_connect.chromium_executable", lambda browser, system=None: "/usr/bin/x")
+
+
+@pytest.mark.parametrize("refusal", ["uninstalled", "engine"])
+def test_no_logins_are_listed_for_a_browser_every_launch_refuses(real_profile, monkeypatch, refusal):
+    from agent.vault_backends.browser import BrowserProfileLoginBackend
+    assert len(BrowserProfileLoginBackend().list_items()) == 1
+    if refusal == "engine":
+        monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: True)
+    else:
+        monkeypatch.setattr("hermes_cli.browser_connect.chromium_executable", lambda browser, system=None: None)
+    with patch("browser.session_real_profile.real_profile_cdp", return_value=(None, "refused")):
+        assert BrowserProfileLoginBackend().list_items() == []
 
 
 def _set_consent(on: bool):
@@ -71,7 +95,7 @@ def test_source_present_and_routes_only_with_consent(real_profile):
         names = [b.name for b in enabled_backends()]
         assert "browser" in names
         b = next(b for b in enabled_backends() if b.name == "browser")
-        assert b.display_name == "Browser profile — Chrome"
+        assert b.display_name == "Browser profile — Google Chrome"
         handle = b.list_items()[0].id
         assert handle.startswith("browser:")
         assert backend_for_handle(handle) is not None
@@ -109,10 +133,11 @@ def test_fill_is_password_blind_and_redaction_registered(real_profile):
     registered: list[str] = []
     # The real browser autofills + we read it over CDP; mock that one hop, assert blindness downstream.
     with _set_consent(True), \
-         patch("tools.browser_real_profile_logins.resolve_login_password", return_value=_PASSWORD), \
-         patch("tools.browser_session_real_profile.real_profile_cdp", return_value=("ws://x", None)), \
+         patch("browser.real_profile_logins.resolve_login_password", return_value=_PASSWORD), \
+         patch("browser.session_real_profile.real_profile_cdp", return_value=("ws://x", None)), \
          patch("agent.redact.register_vault_redaction_value", side_effect=registered.append), \
-         patch("tools.browser_vault_tool._bound_page_origin", return_value="https://example.com"), \
+         patch("tools.browser_vault_tool._bound_page_origin",
+               return_value=browser_vault_tool._CheckedPage("https://example.com")), \
          patch("tools.browser_vault_tool._eval_js", return_value={"success": True, "result": json.dumps(
              [{"index": 0, "tag": "input", "type": "password", "name": "password", "autocomplete": "current-password"}])}), \
          patch("tools.browser_vault_tool._eval_js_secret", return_value={"success": True, "result": json.dumps({"filled": 1})}):
@@ -129,7 +154,7 @@ def test_resolve_refuses_wrong_account_on_multi_account_origin():
     """A saved login carrying a username only yields its password when the browser autofilled THAT
     username — otherwise a site with several saved accounts could hand back a different account's
     password. The CDP read + autofill hop is mocked at the DOM-read boundary."""
-    from tools import browser_real_profile_logins as rpl
+    from browser import real_profile_logins as rpl
 
     calls = {}
 
@@ -163,7 +188,7 @@ def test_resolve_refuses_when_page_redirected_off_saved_origin():
     """The saved root redirects to another site that has its OWN saved login; Chrome autofills THAT
     site's password. The resolver must refuse because the final page's origin is not the handle's
     saved origin, so a redirect can never leak a different site's password for this handle."""
-    from tools import browser_real_profile_logins as rpl
+    from browser import real_profile_logins as rpl
 
     def fake_cdp_call(ws, mid, method, params=None):
         if method == "Runtime.evaluate":
@@ -205,7 +230,7 @@ def test_handle_preserves_saved_login_path_and_resolve_navigates_there(real_prof
     """A login saved at ``https://example.com/login`` must list with an origin of
     ``https://example.com`` (for the exact-origin fill guard) yet resolve by navigating to the full
     saved URL (path included), not the bare root which may have no form."""
-    from tools import browser_real_profile_logins as rpl
+    from browser import real_profile_logins as rpl
 
     with _set_consent(True):
         b = next(b for b in enabled_backends() if b.name == "browser")
@@ -221,7 +246,7 @@ def test_handle_preserves_saved_login_path_and_resolve_navigates_there(real_prof
             return "pw"
 
         monkeypatch.setattr(rpl, "resolve_login_password", fake_resolve)
-        monkeypatch.setattr("tools.browser_session_real_profile.real_profile_cdp",
+        monkeypatch.setattr("browser.session_real_profile.real_profile_cdp",
                             lambda: ("ws://x", None))
         assert b.resolve_password(item.id) == "pw"
     # The full saved URL (with its path) drives navigation; the normalized origin guards the match.
@@ -240,6 +265,7 @@ def test_list_prepares_snapshot_when_none_exists(tmp_path, monkeypatch):
 
     def prepare_snapshot():
         _seed_login_data(copy_dir)  # the lifecycle call is what materialises the snapshot
+        (copy_dir / ".hermes-snapshot-complete").write_text("Default")
         return ("ws://x", None)
 
     prepared = {"n": 0}
@@ -249,8 +275,9 @@ def test_list_prepares_snapshot_when_none_exists(tmp_path, monkeypatch):
         return prepare_snapshot()
 
     with patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+         patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=_live_root(tmp_path)), \
          patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
-         patch("tools.browser_session_real_profile.real_profile_cdp", side_effect=counted), \
+         patch("browser.session_real_profile.real_profile_cdp", side_effect=counted), \
          _set_consent(True):
         b = next(b for b in enabled_backends() if b.name == "browser")
         items = b.list_items()
@@ -263,7 +290,7 @@ def test_list_prepares_snapshot_when_none_exists(tmp_path, monkeypatch):
 def test_page_target_closes_the_tab_on_exit():
     """``_page_target`` opens a tab for the autofill and must close it with ``Target.closeTarget`` on
     exit — on both success and failure — so repeated fills never leak live pages."""
-    from tools import browser_real_profile_logins as rpl
+    from browser import real_profile_logins as rpl
 
     closed = []
     created = {"id": "TARGET-123"}
@@ -339,7 +366,7 @@ class _FakeAutofillWS:
 
 
 def test_resolve_drives_real_autofill_mechanism_over_cdp_level_fake():
-    from tools import browser_real_profile_logins as rpl
+    from browser import real_profile_logins as rpl
 
     ws = _FakeAutofillWS(origin="https://example.com", username="jane@example.com",
                          password="s3cret-from-browser")
@@ -365,7 +392,7 @@ def test_resolve_returns_none_without_the_trusted_click_mutant():
     """Mutant-proof for finding 6: with the trusted click suppressed (PasswordAutofillAgent never
     fires), the real resolver reads an empty password and returns None — proving the test exercises
     the click mechanism, not a stubbed value."""
-    from tools import browser_real_profile_logins as rpl
+    from browser import real_profile_logins as rpl
 
     ws = _FakeAutofillWS(origin="https://example.com", username="jane@example.com",
                          password="s3cret-from-browser")
@@ -403,7 +430,7 @@ def test_read_login_metadata_sees_committed_wal_changes(tmp_path):
     """The real browser mutates its own ``Login Data`` while running: a saved/changed login is
     committed into the WAL file first. ``immutable=1`` tells SQLite to ignore the WAL, so such a login
     would be missing or stale in the picker. Reading with ``mode=ro`` (no immutable) must see it."""
-    from tools.browser_real_profile_logins import read_login_metadata
+    from browser.real_profile_logins import read_login_metadata
 
     default = tmp_path / "Default"
     default.mkdir()
@@ -437,7 +464,7 @@ def test_read_login_metadata_with_hash_in_path(tmp_path):
     (common in cloned Chrome profiles, synced folders) makes a bare ``f"file:{db}?mode=ro"`` truncate
     at the '#' fragment, so SQLite opens the wrong/empty path and EVERY login silently drops. Building
     the URI with ``Path.as_uri`` percent-escapes the '#', so the real logins are read."""
-    from tools.browser_real_profile_logins import read_login_metadata
+    from browser.real_profile_logins import read_login_metadata
 
     base = tmp_path / "Profile #1 (work)" / "copy"
     default = base / "Default"
@@ -461,7 +488,7 @@ def test_read_login_metadata_with_relative_copy_dir(tmp_path, monkeypatch):
     relative path, which escapes the ``sqlite3.Error`` handler and makes listing fail for EVERY
     source once a snapshot exists. Resolving the path to absolute first must let the real logins
     read back — the picker WORKS, not merely swallows the error."""
-    from tools.browser_real_profile_logins import read_login_metadata
+    from browser.real_profile_logins import read_login_metadata
 
     base = tmp_path / "copy"
     default = base / "Default"
@@ -517,7 +544,7 @@ def test_list_refreshes_when_pin_changed_to_another_profile(tmp_path, monkeypatc
     _write_snapshot(copy_dir, source="Default", origin="https://alice.example/login", username="alice")
 
     # Config pins the source to 'Profile 2' now.
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Profile 2")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Profile 2"))
 
     def refresh():
         # The lifecycle rebuild: re-snapshot from the pinned 'Profile 2' (bob) and re-stamp the marker.
@@ -536,7 +563,7 @@ def test_list_refreshes_when_pin_changed_to_another_profile(tmp_path, monkeypatc
          patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
          patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
          patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=str(live_root)), \
-         patch("tools.browser_session_real_profile.real_profile_cdp", side_effect=counted):
+         patch("browser.session_real_profile.real_profile_cdp", side_effect=counted):
         backend = next(b for b in enabled_backends() if b.name == "browser")
         items = backend.list_items()
 
@@ -555,14 +582,14 @@ def test_list_does_not_refresh_when_snapshot_source_still_matches(tmp_path, monk
     copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
     _write_snapshot(copy_dir, source="Default", origin="https://alice.example/login", username="alice")
 
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Default")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Default"))
     refreshed = {"n": 0}
 
     with patch("agent.vault_backends.base._browser_profile_enabled", return_value=True), \
          patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
          patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
          patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=str(live_root)), \
-         patch("tools.browser_session_real_profile.real_profile_cdp",
+         patch("browser.session_real_profile.real_profile_cdp",
                side_effect=lambda: refreshed.__setitem__("n", refreshed["n"] + 1) or ("ws://x", None)):
         backend = next(b for b in enabled_backends() if b.name == "browser")
         items = backend.list_items()
@@ -588,7 +615,7 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     BOB. Only ``get_browser`` / ``_launch`` / ``stop_browser`` are stubbed — the attach-vs-relaunch
     decision is the production code's.
     """
-    import tools.browser_session_real_profile as rpf
+    import browser.session_real_profile as rpf
     from agent.vault_backends import enabled_backends
 
     live_root = tmp_path / "chrome-data"
@@ -597,7 +624,6 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
     _write_snapshot(copy_dir, source="Default", origin="https://alice.example/login", username="alice")
 
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Profile 2")
 
     # Browser lifecycle state: a browser is running, attached to the old (alice) snapshot.
     state = {"running": True}
@@ -608,7 +634,7 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     def fake_stop_browser(key):
         state["running"] = False  # terminate_real_profile_browser's effect
 
-    def fake_launch(browser_name):
+    def fake_launch(browser_name, choice):
         # A real relaunch re-snapshots from the now-pinned 'Profile 2' (bob) and re-stamps the marker.
         import shutil
         shutil.rmtree(copy_dir, ignore_errors=True)
@@ -616,10 +642,11 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
         state["running"] = True
         return ("ws://relaunched", None)
 
-    monkeypatch.setattr("tools.browser_session_cloud.use_real_profile", lambda: True)
-    monkeypatch.setattr("tools.browser_lightpanda.using_lightpanda_engine", lambda: False)
-    monkeypatch.setattr("tools.browser_launcher.get_browser", fake_get_browser)
-    monkeypatch.setattr("tools.browser_launcher.stop_browser", fake_stop_browser)
+    monkeypatch.setattr("browser.session_cloud.browser_section",
+                        lambda: {"use_real_profile": True, "real_profile_pin": "Profile 2"})
+    monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: False)
+    monkeypatch.setattr("browser.launcher.get_browser", fake_get_browser)
+    monkeypatch.setattr("browser.launcher.stop_browser", fake_stop_browser)
     monkeypatch.setattr(rpf, "_launch", fake_launch)
 
     with patch("agent.vault_backends.base._browser_profile_enabled", return_value=True), \
@@ -632,3 +659,89 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     origins = {m.origin for m in items}
     assert origins == {"https://bob.example"}, (
         f"profile switch with a running browser listed the stale profile's logins: {origins}")
+
+
+def _backend_on(store: Path, live_root: Path, cdp):
+    from agent.vault_backends.browser import BrowserProfileLoginBackend
+    return (patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"),
+            patch("hermes_cli.browser_connect.get_hermes_home", return_value=store.parent),
+            patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=str(live_root)),
+            patch("browser.session_real_profile.real_profile_cdp", side_effect=cdp)), BrowserProfileLoginBackend
+
+
+def test_list_uses_a_matching_copy_under_its_old_name_when_no_browser_can_start(tmp_path, monkeypatch):
+    live_root, store = tmp_path / "chrome-data", tmp_path / "home" / "browser-profile"
+    (live_root / "Profile 2").mkdir(parents=True)
+    _write_snapshot(store / "chrome", source="Profile 2", origin="https://bob.example/login", username="bob")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Profile 2"))
+    patches, backend = _backend_on(store, live_root, lambda: (None, "locked"))
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert {m.origin for m in backend().list_items()} == {"https://bob.example"}
+        monkeypatch.setattr("hermes_cli.browser_connect._snapshot_source", lambda _m: "Default")
+        assert backend().list_items() == []
+
+
+def test_list_reads_again_when_the_copy_is_deleted_under_it(tmp_path, monkeypatch):
+    from hermes_cli.browser_connect import delete_real_profile_snapshot
+    import browser.real_profile_logins as logins
+    live_root, store = tmp_path / "chrome-data", tmp_path / "home" / "browser-profile"
+    (live_root / "Default").mkdir(parents=True)
+    copy = store / "chrome"
+    _write_snapshot(copy, source="Default", origin="https://alice.example/login", username="alice")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, None))
+    real_read, reads = logins.read_login_metadata, []
+
+    def read(copy_dir):
+        reads.append(copy_dir)
+        if len(reads) == 1:
+            delete_real_profile_snapshot(copy_dir, lambda: True)
+        return real_read(copy_dir)
+
+    def relaunch():
+        _write_snapshot(copy, source="Default", origin="https://alice.example/login", username="alice")
+        return "ws://x", None
+
+    monkeypatch.setattr(logins, "read_login_metadata", read)
+    patches, backend = _backend_on(store, live_root, relaunch)
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert {m.origin for m in backend().list_items()} == {"https://alice.example"}
+
+
+def test_a_copy_without_its_done_marker_is_nobodys(tmp_path, monkeypatch):
+    """Being built, rebuilt or deleted: its logins may still be the previous profile's."""
+    live_root, store = tmp_path / "chrome-data", tmp_path / "home" / "browser-profile"
+    (live_root / "Default").mkdir(parents=True)
+    _write_snapshot(store / "chrome@Default", source="Default", origin="https://alice.example/login", username="alice")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, None))
+    patches, backend = _backend_on(store, live_root, lambda: (None, "busy"))
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert backend().list_items()
+        (store / "chrome@Default" / ".hermes-snapshot-complete").unlink()
+        assert backend().list_items() == []
+
+
+def test_list_never_returns_a_copy_replaced_while_it_is_checked(tmp_path, monkeypatch):
+    """An older Hermes puts another profile in the shared dir after the source check, before the version is taken."""
+    from agent.vault_backends.browser import BrowserProfileLoginBackend as Backend
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
+    _seed_login_data(copy_dir, username="jane@example.com")
+    marker = copy_dir / ".hermes-snapshot-complete"
+    marker.write_text("Default")
+    real_version, replaced = Backend._copy_version, []
+
+    def replace_first(path):
+        if not replaced:
+            replaced.append(True)
+            (copy_dir / "Default" / "Login Data").unlink()
+            _seed_login_data(copy_dir, username="other@example.com")
+            marker.write_text("Profile 2")
+        return real_version(path)
+
+    monkeypatch.setattr(Backend, "_copy_version", staticmethod(replace_first))
+    with patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+         patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=_live_root(tmp_path)), \
+         patch("browser.session_real_profile.real_profile_cdp", return_value=(None, "cannot start")), \
+         _set_consent(True):
+        items = Backend().list_items()
+    assert replaced and "other@example.com" not in str(items)

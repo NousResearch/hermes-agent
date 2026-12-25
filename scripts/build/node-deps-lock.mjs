@@ -20,7 +20,7 @@ import { Worker } from 'node:worker_threads'
 // under a watcher that re-reads the lock every `watch` ms and kills them once it is no longer this
 // run's; a run that broke a lock waits `grace` ms (longer than `watch`) before it touches the
 // trees, so the watcher of the run it broke kills that run's pnpm first. Exported for tests only.
-export const lockTiming = { beat: 1_000, stale: 30_000, wait: 10 * 60_000, watch: 250, grace: 2_000 }
+export const lockTiming = { beat: 1_000, stale: 30_000, wait: 10 * 60_000, watch: 250, grace: 2_000, poll: 500 }
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 
 function readText(path) {
@@ -218,7 +218,7 @@ export function lockCheckout(source) {
     }
     if (!announced) console.log(`node-deps: waiting up to ${limit} for another install in this checkout (${describeOwner(text)})`)
     announced = true
-    sleep(500)
+    sleep(lockTiming.poll)
   }
 }
 

@@ -43,6 +43,7 @@ class ProjectInfo(Result):
     archived: bool = False
     created_at: int
     folders: list[ProjectFolder] = Field(default_factory=list)
+    agents: list[str] | None = None
 
 
 class ProjectsPayload(Result):
@@ -84,6 +85,7 @@ class ProjectsCreateParams(ProfileParams):
     color: str | None = None
     board_slug: str | None = None
     use: bool = False
+    agents: list[str] | None = None
 
 
 method("projects.create", params=ProjectsCreateParams, result=OptionalProjectResult,
@@ -132,6 +134,16 @@ method("projects.archive", params=ProjectsArchiveParams, result=ProjectsPayload,
        doc="Archive (or with ``restore`` un-archive) a project; answers the full listing.")
 method("projects.delete", params=ProjectIdParams, result=ProjectsPayload,
        doc="Delete a project and its folders; answers the full listing.")
+
+
+class ProjectsSetAgentsParams(ProjectIdParams):
+    """The full set of agents (profiles) the project should be shared with; never empty."""
+
+    agents: list[str]
+
+
+method("projects.set_agents", params=ProjectsSetAgentsParams, result=ProjectResult,
+       doc="Share a project with exactly these agents, or unshare it from the omitted ones.")
 
 
 class ProjectsSetActiveParams(ProfileParams):
@@ -253,6 +265,8 @@ class ProjectTreeLane(Result):
     # so the renderer never offers `git switch` on it (#61362).
     isGit: bool = True
     sessions: list[ProjectTreeSession] = Field(default_factory=list)
+    #: Exact total sessions in this lane across all pages (emitted in paged responses).
+    sessionCount: int | None = None
 
 
 class ProjectTreeRepo(Result):
@@ -273,6 +287,8 @@ class ProjectTreeNode(Result):
     icon: str | None = None
     isAuto: bool = False
     isNoProject: bool = False
+    #: An explicit project's declared folder paths. Absent on auto projects and Home.
+    folders: list[str] | None = None
     sessionCount: int = 0
     lastActive: float = 0.0
     totalTokens: int = 0
@@ -280,11 +296,22 @@ class ProjectTreeNode(Result):
     repos: list[ProjectTreeRepo] = Field(default_factory=list)
     previewSessions: list[ProjectTreeSession] = Field(default_factory=list)
     sessionIds: list[str] = Field(default_factory=list)
+    #: Emitted only when the caller opted into paging (``per_project_limit`` / ``limit`` / ``cursor``).
+    hasMore: bool | None = None
+    #: Opaque keyset+snapshot cursor pointing after the last session of this page, or None at end.
+    nextCursor: str | None = None
+    #: Pinned or currently running sessions belonging to this project that fell outside page 1.
+    shelfSessions: list[ProjectTreeSession] | None = None
 
 
 class ProjectsTreeParams(ProfileParams):
     preview_limit: int | None = None
     session_limit: int | None = None
+    #: Opt into S4 paged mode: exact totals + up to this many newest chats per project,
+    #: ``shelfSessions``, ``hasMore`` and ``nextCursor`` (clamped to 1..200).
+    per_project_limit: int | None = None
+    #: Client-known pinned session ids (honored alongside DB ``sessions.pinned``) for ``shelfSessions``.
+    pinned_ids: list[str] | None = None
 
 
 class ProjectsTreeResult(Result):
@@ -300,6 +327,13 @@ method("projects.tree", params=ProjectsTreeParams, result=ProjectsTreeResult,
 class ProjectsProjectSessionsParams(ProfileParams):
     project_id: str
     session_limit: int | None = None
+    #: Opt into S4 paged mode: return at most this many chats for this page (clamped to 1..200;
+    #: defaults to 25 when ``cursor`` is passed without ``limit``).
+    limit: int | None = None
+    #: Opaque cursor from a prior paged ``projects.tree`` or ``projects.project_sessions`` reply.
+    cursor: str | None = None
+    #: Client-known pinned session ids (honored on page 1 alongside DB ``sessions.pinned``).
+    pinned_ids: list[str] | None = None
 
 
 class ProjectsProjectSessionsResult(Result):

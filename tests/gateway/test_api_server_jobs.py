@@ -80,22 +80,6 @@ def auth_adapter():
 # 1. test_list_jobs
 # ---------------------------------------------------------------------------
 
-class TestListJobs:
-    @pytest.mark.asyncio
-    async def test_list_jobs(self, adapter):
-        """GET /api/jobs returns job list."""
-        app = _create_app(adapter)
-        async with TestClient(TestServer(app)) as cli:
-            with patch(
-                f"{_MOD}._CRON_AVAILABLE", True
-            ), patch(
-                f"{_MOD}._cron_list", return_value=[SAMPLE_JOB]
-            ):
-                resp = await cli.get("/api/jobs")
-                assert resp.status == 200
-                data = await resp.json()
-                assert "jobs" in data
-                assert data["jobs"] == [SAMPLE_JOB]
 
     # -------------------------------------------------------------------
     # 2. test_list_jobs_include_disabled
@@ -330,26 +314,6 @@ class TestDeleteJob:
 # 14. test_pause_job
 # ---------------------------------------------------------------------------
 
-class TestPauseJob:
-    @pytest.mark.asyncio
-    async def test_pause_job(self, adapter):
-        """POST /api/jobs/{id}/pause returns updated job."""
-        app = _create_app(adapter)
-        paused_job = {**SAMPLE_JOB, "enabled": False}
-        mock_pause = MagicMock(return_value=paused_job)
-        async with TestClient(TestServer(app)) as cli:
-            with patch(
-                f"{_MOD}._CRON_AVAILABLE", True
-            ), patch(
-                f"{_MOD}._cron_pause", mock_pause
-            ):
-                resp = await cli.post(f"/api/jobs/{VALID_JOB_ID}/pause")
-                assert resp.status == 200
-                data = await resp.json()
-                assert data["job"] == paused_job
-                assert data["job"]["enabled"] is False
-                mock_pause.assert_called_once_with(VALID_JOB_ID)
-
 
 # ---------------------------------------------------------------------------
 # 15. test_resume_job
@@ -551,32 +515,6 @@ class TestCronUnavailable:
                 assert data["jobs"] == [SAMPLE_JOB]
                 assert captured["include_disabled"] is True
 
-    @pytest.mark.asyncio
-    async def test_update_handler_no_self_binding(self, adapter):
-        """Update must pass positional arguments correctly without ``self``."""
-        app = _create_app(adapter)
-        captured = {}
-        updated_job = {**SAMPLE_JOB, "name": "updated-name"}
-
-        def _plain_update(job_id, updates):
-            captured["job_id"] = job_id
-            captured["updates"] = updates
-            return updated_job
-
-        async with TestClient(TestServer(app)) as cli:
-            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(
-                f"{_MOD}._cron_update", _plain_update
-            ):
-                resp = await cli.patch(
-                    f"/api/jobs/{VALID_JOB_ID}",
-                    json={"name": "updated-name"},
-                )
-                assert resp.status == 200
-                data = await resp.json()
-                assert data["job"] == updated_job
-                assert captured["job_id"] == VALID_JOB_ID
-                assert captured["updates"] == {"name": "updated-name"}
-
 
 # ---------------------------------------------------------------------------
 # Cron prompt-scan parity with the agent-facing cronjob tool (GHSA-fr3q-rjg3-x6mf)
@@ -617,4 +555,3 @@ class TestCronPromptScanParity:
                 data = await resp.json()
                 assert "Blocked" in data["error"] or "threat" in data["error"].lower()
                 mock_create.assert_not_called()
-

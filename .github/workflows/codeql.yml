@@ -1,0 +1,228 @@
+name: CodeQL
+
+# Weekly CodeQL scan of main (and on manual dispatch). Findings land in the
+# Security tab (Code scanning > CodeQL), one category per language.
+# Tests are excluded: everything under tests/ and tests-js/ (not shipped code).
+#
+# After a scheduled or dispatched scan, the `drift` job compares each category's alert
+# counts with the scan before it and flags large moves (scripts/ci/codeql_alert_drift.py).
+#
+# codeql-canaries.yml calls this file with `canaries: true`. That run also scans the
+# detection canaries in .github/codeql/canaries, checks each one, compares its counts with
+# main, and uploads nothing. How the pieces fit: .github/codeql/README.md.
+
+on:
+  schedule:
+    # Mondays, 07:45 UTC.
+    - cron: '45 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      notify:
+        description: Report a failure of this run in the maintenance issue, as a scheduled run does. For testing the notification.
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      canaries:
+        description: Scan and check the detection canaries, and upload nothing.
+        type: boolean
+        default: false
+      notify:
+        description: Report a failure in the maintenance issue even when the run is not scheduled.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }}${{ matrix.category-suffix }})
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # The slowest leg (Python) takes ~13 min on this repo; a hung extractor would otherwise bill the 6 h default.
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # custom-queries is substituted into the config below at column 0, so it must be a
+          # whole top-level key.
+          - language: actions
+            custom-queries: |-
+              queries:
+                - uses: ./.github/codeql/suites/actions-extra.qls
+          - language: javascript-typescript
+            custom-queries: |-
+              queries:
+                - uses: ./.github/codeql/suites/javascript-extra.qls
+          # Rust is the bootstrap installer, which ships for two targets. CodeQL analyses
+          # one target per database and skips code gated to any other (#[cfg(windows)],
+          # #[cfg(target_os = "macos")]), so each shipped target gets its own scan. The
+          # runner's own Linux target would analyse neither.
+          - language: rust
+            rust-target: x86_64-pc-windows-msvc
+            category-suffix: '-windows'
+            custom-queries: ''
+          - language: rust
+            rust-target: aarch64-apple-darwin
+            category-suffix: '-macos'
+            custom-queries: ''
+          - language: python
+            custom-queries: |-
+              queries:
+                - uses: ./.github/codeql/suites/python-extra.qls
+                - uses: ./.github/codeql/queries/hermes-python
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Read by the Rust extractor; the other languages have no target.
+      - name: Select the Rust target
+        if: matrix.rust-target
+        env:
+          RUST_TARGET: ${{ matrix.rust-target }}
+        run: |
+          rustup target add "$RUST_TARGET"
+          echo "CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET=$RUST_TARGET" >> "$GITHUB_ENV"
+
+      # On a pull request the action reports many queries only on changed lines
+      # (diff-informed analysis). The canaries are rarely among them, so a canary run
+      # needs the whole tree analysed.
+      - name: Analyse the whole tree, not only the pull request's changes
+        if: inputs.canaries
+        run: echo "CODEQL_ACTION_DIFF_INFORMED_QUERIES=false" >> "$GITHUB_ENV"
+
+      # The Actions canary is a workflow, and CodeQL reads workflows only from .github/workflows.
+      - name: Put the Actions canary where CodeQL reads workflows
+        if: inputs.canaries && matrix.language == 'actions'
+        run: cp .github/codeql/canaries/actions/*.yml .github/workflows/
+
+      - name: Init CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          # paths-ignore and query-filters are config-file keys, not action inputs.
+          config: |
+            paths-ignore:
+              - 'tests/**'
+              - 'tests-js/**'
+              # Tests that sit next to the code they test.
+              - '**/*.test.ts'
+              - '**/*.test.tsx'
+              - '**/*.test.mjs'
+              - '**/*.spec.ts'
+              - '**/__tests__/**'
+              # Developer evaluation harnesses; not part of the shipped package.
+              - 'evals/**'
+              # Contributor email mappings, one file per address. Some addresses end in a
+              # source-file extension (.rs, .sh); they are data, not code.
+              - 'contributors/**'
+              # Detection canaries are flagged on purpose. A canary run swaps this entry for a
+              # path that matches nothing, so the canaries are scanned there and only there.
+              - '${{ inputs.canaries && '.github/codeql/no-canaries-ignored-in-this-run' || '.github/codeql/canaries/**' }}'
+              # Committed build output; the source is scanned instead.
+              - 'plugins/*/dashboard/dist/**'
+            ${{ matrix.custom-queries }}
+            query-filters:
+              - exclude:
+                  id:
+                    # Replaced by hermes/py/credential-in-output in the local query pack.
+                    - py/clear-text-logging-sensitive-data
+                    # Replaced by hermes/py/credential-in-storage in the local query pack.
+                    - py/clear-text-storage-sensitive-data
+                    # Replaced by hermes/py/path-injection in the local query pack.
+                    - py/path-injection
+                    # Replaced by hermes/py/weak-sensitive-data-hashing in the local query pack.
+                    - py/weak-sensitive-data-hashing
+
+      - name: CodeQL Analysis
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
+          # A canary run reports canaries as alerts by design, so it must never upload.
+          upload: ${{ inputs.canaries && 'never' || 'always' }}
+          # `upload: never` covers alerts only. On the default branch the action would still
+          # store the run's CodeQL database, replacing the weekly scan's with one that
+          # contains the canaries.
+          upload-database: ${{ !inputs.canaries }}
+          output: ${{ runner.temp }}/codeql-sarif
+
+      - name: Check the canaries
+        if: inputs.canaries
+        env:
+          LANGUAGE: ${{ matrix.language }}
+          VARIANT: ${{ matrix.category-suffix }}
+        run: python3 scripts/ci/check_codeql_canaries.py --language "$LANGUAGE" --variant="$VARIANT" "$RUNNER_TEMP/codeql-sarif"
+
+      # Advisory. A change to the CodeQL setup is meant to move counts; the summary shows
+      # by how much, so an exclusion that hides more than intended is seen in review.
+      - name: Compare alert counts with the default branch
+        if: ${{ !cancelled() && inputs.canaries }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATEGORY: '/language:${{ matrix.language }}${{ matrix.category-suffix }}'
+          # A schedule event carries no repository object; its ref is the default branch.
+          BASELINE: refs/heads/${{ github.event.repository.default_branch || github.ref_name }}
+        run: >-
+          python3 scripts/ci/codeql_alert_drift.py --sarif "$RUNNER_TEMP/codeql-sarif"
+          --category "$CATEGORY" --baseline-ref "$BASELINE"
+
+  # Scheduled and dispatched scans only: compares what was just uploaded with the scan before.
+  drift:
+    name: Alert-count drift
+    needs: analyze
+    if: ${{ !cancelled() && !inputs.canaries }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare each category with its previous scan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci/codeql_alert_drift.py --ref "$GITHUB_REF" --fail-on-drift
+
+  # A scheduled run has no pull request to turn red, so a failure opens an issue (or adds to
+  # one opened in the last day).
+  # A manual run does the same when dispatched with `notify`, which is how to test this job.
+  notify:
+    name: Report a failed run
+    needs: [analyze, drift]
+    if: ${{ failure() && (github.event_name == 'schedule' || inputs.notify) }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open the maintenance issue, or add to today's
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # org/team-slug to mention, set as a repository variable. Empty: no mention.
+          CODEQL_NOTIFY_TEAM: ${{ vars.CODEQL_NOTIFY_TEAM }}
+          REASON: >-
+            ${{ inputs.canaries && 'The CodeQL canary run failed' ||
+            (needs.analyze.result == 'failure' && 'The CodeQL scan failed' ||
+            'The CodeQL scan reported alert-count drift') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/ci/codeql_maintenance_issue.py --reason "$REASON" --run-url "$RUN_URL"

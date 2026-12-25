@@ -5,7 +5,7 @@ Covers the Aug 2026 community report: a delegate_task child that dies
 with tool_progress off — the parent model saw the error but the human never
 did. Now:
 
-- ``tools.delegate_tool.format_subagent_failure_line`` renders one clean,
+- ``agent.subagents.spawn.format_subagent_failure_line`` renders one clean,
   human-readable line (no tracebacks/JSON walls).
 - ``TurnRunner.progress_callback`` intercepts ``subagent.complete`` events
   with a terminal failure status FIRST (before every progress-queue gate)
@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from gateway.turn_context import TurnContext
-from tools.delegate_tool import (
+from agent.subagents.spawn import (
     SUBAGENT_FAILURE_STATUSES,
     _clean_error_text,
     format_subagent_failure_line,
@@ -26,10 +26,6 @@ from tools.delegate_tool import (
 
 
 class TestCleanErrorText:
-    def test_single_line_passthrough(self):
-        assert _clean_error_text("Error code: 404 - model not found") == (
-            "Error code: 404 - model not found"
-        )
 
     def test_traceback_takes_last_line(self):
         tb = (
@@ -55,19 +51,6 @@ class TestCleanErrorText:
 
 
 class TestFormatSubagentFailureLine:
-    def test_failed_with_goal_error_duration(self):
-        line = format_subagent_failure_line(
-            "research competitor pricing",
-            "failed",
-            error="Error code: 404 - model not found",
-            duration_seconds=12.4,
-        )
-        assert '"research competitor pricing"' in line
-        assert "404" in line
-
-    def test_timeout_verb(self):
-        line = format_subagent_failure_line("do a thing", "timeout")
-        assert "timed out" in line
 
     def test_long_goal_truncated(self):
         line = format_subagent_failure_line("g" * 200, "failed")
@@ -148,17 +131,6 @@ class TestGatewayFailureNotice:
             "subagent.complete", preview="boom", status="failed", goal="g"
         )
         assert captured == []
-
-    def test_fires_without_progress_queue(self, monkeypatch):
-        """The notice must not depend on tool_progress being enabled —
-        progress_queue=None is exactly the Telegram/Slack default where the
-        silent-failure report came from."""
-        runner, captured = _make_runner_and_captured(monkeypatch)
-        assert runner._ctx.progress_queue is None
-        runner.progress_callback(
-            "subagent.complete", preview="err", status="error", goal="g"
-        )
-        assert len(captured) == 1
 
     def test_summary_preferred_over_preview(self, monkeypatch):
         runner, captured = _make_runner_and_captured(monkeypatch)

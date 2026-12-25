@@ -27,6 +27,7 @@ export function createMocks() {
     dropLeftoverProfilePrefs: vi.fn(),
     /** Flipped off to model a desktop build that predates the live surface. */
     hasCapabilitiesView: { value: true },
+    newChat: vi.fn(),
     notify: vi.fn(),
     notifyError: vi.fn(),
     request: vi.fn(),
@@ -60,6 +61,7 @@ export function sdkMock(original: Record<string, any>, mocks: CreateAgentMocks, 
       },
       connections: mocks.connections,
       dropLeftoverProfilePrefs: mocks.dropLeftoverProfilePrefs,
+      newChat: mocks.newChat,
       notify: mocks.notify,
       notifyError: mocks.notifyError,
       request: mocks.request,
@@ -77,9 +79,6 @@ export function sdkMock(original: Record<string, any>, mocks: CreateAgentMocks, 
 
   return mocked
 }
-
-/** A catalog entry that needs an API key — the only row that renders setup. */
-export const catalog = { auth: null, installed: false, name: 'linear', requires: ['LINEAR_API_KEY'] }
 
 const roster: RosterRow[] = [{ connectionId: 'local', name: 'default' }]
 
@@ -131,14 +130,11 @@ export function createAgentHarness(mocks: CreateAgentMocks) {
     mocks.requestProfile.mockResolvedValue({})
     mocks.request.mockImplementation(async (method: string) => {
       switch (method) {
-        case 'mcp.catalog':
-          return { servers: [catalog] }
-
         case 'mcp.servers.test':
           return { ok: true }
 
         case 'profiles.describe':
-          return { mcp_servers: [], skills: [], toolsets: [] }
+          return { mcp_servers: [{ enabled: true, name: 'linear' }], skills: [], toolsets: [] }
 
         default:
           return {}

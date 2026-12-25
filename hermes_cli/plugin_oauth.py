@@ -19,11 +19,23 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, TypeVar
 from urllib.parse import urlparse
+
+if TYPE_CHECKING:
+    from hermes_cli.auth_constants import AuthError
+    from hermes_cli.plugin_provider_requests import _Signer
+    from hermes_sdk import OAuthResponse, OAuthStatus
+    from hermes_sdk.services import OAuthState
+
+# Where a grant lives in auth.json: ``plugin_oauth`` (default), or ``providers.<plugin name>``, the record a
+# plugin that moved out of core (or kept its own login before) already holds, so the login survives an
+# upgrade and a rollback to the earlier version.
+StoreKind = Literal["plugin", "provider"]
+_T = TypeVar("_T")
 
 _SECTION = "plugin_oauth"
 _EXPIRY_MARGIN_MS = 120_000  # refresh this long before expiry, as the credential pool does
@@ -47,11 +59,24 @@ class OAuthClient:
     hosts: tuple[str, ...]
     client_secret_env: str = ""
     authorize_params: tuple[tuple[str, str], ...] = ()
+    scope_separator: str = " "  # how the scope list is joined; some IdPs (Linear) want ","
+    redirect_port: int = 0  # 0 = OS-assigned; pinned for an IdP that allowlists an exact redirect URI
+    redirect_path: str = "/callback"
+    redirect_host: str = "127.0.0.1"  # "localhost" for an IdP that refuses IP-address redirect URIs
+    store: StoreKind = "plugin"
 
     @property
     def fingerprint(self) -> str:
-        """Hash of every field: a grant is used only with the entry it was made for."""
-        return hashlib.sha256(json.dumps(asdict(self), sort_keys=True).encode("utf-8")).hexdigest()
+        """Hash of every field: a grant is used only with the entry it was made for. A field left at its
+        default is not hashed, so an entry that declares none of the later fields keeps its old grant."""
+        fields = {k: v for k, v in asdict(self).items() if k not in _DEFAULTED or v != _DEFAULTED[k]}
+        return hashlib.sha256(json.dumps(fields, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+_DEFAULTED = {"scope_separator": " ", "redirect_port": 0, "redirect_path": "/callback", "redirect_host": "127.0.0.1",
+              "store": "plugin"}
+# fullmatch; no "//" and no "." / ".." segment, since clients and the server rewrite those and the callback would 404
+_REDIRECT_PATH_RE = re.compile(r"(?!.*//)(?!(?:.*/)?\.\.?(?:/|$))/[A-Za-z0-9._~/-]*")
 
 
 # ── Manifest ───────────────────────────────────────────────────────────────────────────────────────
@@ -83,8 +108,12 @@ def _hermes_owned_env(name: str) -> bool:
     or a manifest could have Hermes POST that secret to the token URL it names."""
     from hermes_cli.auth import PROVIDER_REGISTRY
     from hermes_cli.config_env_routing import is_registered_env_name
+    from hermes_cli.left_core_migration import LEFT_CORE
 
-    return is_registered_env_name(name) or any(name in p.api_key_env_vars for p in PROVIDER_REGISTRY.values())
+    # Core's name list leaves these out so the qqbot plugin can save them; its settings row has all but the last.
+    qqbot = {name for row in LEFT_CORE if row.plugin == "qqbot" for name in row.secret_env + row.private_env}
+    return (is_registered_env_name(name) or name in qqbot or name == "QQ_STT_API_KEY"
+            or any(name in p.api_key_env_vars for p in PROVIDER_REGISTRY.values()))
 
 
 def _entry_problems(entry: dict, where: str) -> list[str]:
@@ -108,6 +137,18 @@ def _entry_problems(entry: dict, where: str) -> list[str]:
     params = entry.get("authorize_params") or {}
     if not (isinstance(params, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in params.items())):
         problems.append(f"{where}.authorize_params: must map strings to strings")
+    if entry.get("scope_separator", " ") not in (" ", ","):
+        problems.append(f"{where}.scope_separator: must be a space or a comma")
+    port = entry.get("redirect_port", 0)
+    if isinstance(port, bool) or not isinstance(port, int) or not (port == 0 or 1024 <= port <= 65535):
+        problems.append(f"{where}.redirect_port: must be a port number from 1024 to 65535")
+    path = entry.get("redirect_path", "/callback")
+    if not (isinstance(path, str) and _REDIRECT_PATH_RE.fullmatch(path)):
+        problems.append(f"{where}.redirect_path: must be a URL path starting with / (letters, digits, ._~-/; no // or . / .. segments)")
+    if entry.get("redirect_host", "127.0.0.1") not in ("127.0.0.1", "localhost"):
+        problems.append(f"{where}.redirect_host: must be 127.0.0.1 or localhost")
+    if entry.get("store", "plugin") not in ("plugin", "provider"):
+        problems.append(f"{where}.store: must be plugin or provider")
     return problems
 
 
@@ -116,7 +157,10 @@ def _client(entry: dict) -> OAuthClient:
         id=entry["id"], authorize_url=entry["authorize_url"], token_url=entry["token_url"],
         scopes=tuple(entry["scopes"]), client_id_env=entry["client_id_env"], hosts=tuple(entry["hosts"]),
         client_secret_env=entry.get("client_secret_env") or "",
-        authorize_params=tuple(sorted((entry.get("authorize_params") or {}).items())))
+        authorize_params=tuple(sorted((entry.get("authorize_params") or {}).items())),
+        scope_separator=entry.get("scope_separator", " "), redirect_port=entry.get("redirect_port", 0),
+        redirect_path=entry.get("redirect_path", "/callback"), redirect_host=entry.get("redirect_host", "127.0.0.1"),
+        store=entry.get("store", "plugin"))
 
 
 def parse_oauth_clients(manifest: Mapping[str, Any]) -> tuple[list[OAuthClient], list[str]]:
@@ -130,12 +174,18 @@ def parse_oauth_clients(manifest: Mapping[str, Any]) -> tuple[list[OAuthClient],
     problems: list[str] = []
     for index, entry in enumerate(raw):
         where = f"oauth[{index}]"
-        entry_problems = _entry_problems(entry, where) if isinstance(entry, dict) else [f"{where}: must be a mapping"]
-        if not entry_problems and any(c.id == entry["id"] for c in clients):
-            entry_problems = [f"{where}.id: {entry['id']!r} is declared twice"]
-        problems += entry_problems
-        if not entry_problems:
-            clients.append(_client(entry))
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: must be a mapping")
+            continue
+        entry_problems = _entry_problems(entry, where)
+        if entry_problems:
+            problems.extend(entry_problems)
+            continue
+        client = _client(entry)
+        if any(c.id == client.id for c in clients):
+            problems.append(f"{where}.id: {client.id!r} is declared twice")
+        else:
+            clients.append(client)
     return clients, problems
 
 
@@ -162,7 +212,7 @@ def plugin_key(plugin_dir: Path) -> str:
 
 
 def _idp_hosts(client: OAuthClient) -> str:
-    return ", ".join(dict.fromkeys(urlparse(url).hostname for url in (client.authorize_url, client.token_url)))
+    return ", ".join(dict.fromkeys(urlparse(url).hostname or "" for url in (client.authorize_url, client.token_url)))
 
 
 def oauth_notice(manifest: Mapping[str, Any]) -> str:
@@ -176,10 +226,10 @@ def oauth_notice(manifest: Mapping[str, Any]) -> str:
 
 def oauth_surface(manifest: Mapping[str, Any]) -> set[str]:
     """One line per client for the re-pin consent delta: a new entry, or a changed authorize host, token host,
-    hosts or scopes, shows up as added. Any other change only alters the fingerprint, so the user signs in again."""
+    hosts, scopes or store, shows up as added. Any other change only alters the fingerprint, so the user signs in again."""
     lines: set[str] = set()
     for c in parse_oauth_clients(manifest)[0]:
-        lines.add(f"{c.id} ({_idp_hosts(c)} -> {', '.join(c.hosts)}; {' '.join(c.scopes)})")
+        lines.add(f"{c.id} ({_idp_hosts(c)} -> {', '.join(c.hosts)}; {' '.join(c.scopes)}; store={c.store})")
     return lines
 
 
@@ -203,6 +253,8 @@ def oauth_admission_problems(manifest: Mapping[str, Any], plugin_dir: Path) -> l
         for name in filter(None, (client.client_id_env, client.client_secret_env)):
             if name not in declared:
                 problems.append(f"oauth {client.id!r}: {name} must be declared under requires_env or optional_env")
+        if client.store == "provider" and (problem := _provider_store_problem(client.id, plugin_key(plugin_dir), plugin_dir)):
+            problems.append(problem)
     if clients and plugin_dir.name == "custom":
         problems.append("a plugin named 'custom' cannot declare oauth: `hermes auth add custom:<name>` is a custom provider")
     return problems
@@ -233,7 +285,58 @@ def oauth_admission_warnings(manifest: Mapping[str, Any], plugin_dir: Path) -> l
     return warnings
 
 
-# ── Grant store: section ``plugin_oauth`` of the active profile's auth.json ────────────────────────
+# ── Grant store: the active profile's auth.json ────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class _Slot:
+    """Where one grant lives: ``plugin_oauth[key]``, or the flat record ``providers[<id>]`` for an entry with
+    ``store: provider``. Rows are read and written in the ``plugin_oauth`` shape either way."""
+
+    client: OAuthClient
+    key: str  # "<plugin key>:<id>": the name `hermes auth` takes and messages show
+
+    @property
+    def provider(self) -> str:
+        return self.client.id if self.client.store == "provider" else ""
+
+
+def _is_core_provider(oauth_id: str) -> bool:
+    import providers
+    from hermes_cli.auth import BUILTIN_PROVIDER_IDS
+    from hermes_cli.plugin_provider_requests import _PROVIDERS
+
+    providers.list_providers()  # finish discovery, so the registry below is complete
+    return oauth_id in BUILTIN_PROVIDER_IDS or oauth_id in _PROVIDERS or oauth_id in providers._REGISTRY
+
+
+def _ships_provider(plugin_dir: Path, provider: str) -> bool:
+    """True when *provider* is registered by a model-provider package inside *plugin_dir*."""
+    import providers
+
+    layer = providers._home_layer()
+    package = layer.packages.get(layer.owner.get(provider, ""))
+    return package is not None and package.resolve().is_relative_to(plugin_dir.resolve())
+
+
+def _provider_store_problem(oauth_id: str, plugin: str, plugin_dir: Path | None = None) -> str:
+    """Why plugin key *plugin* may not keep *oauth_id*'s grant in ``providers.<oauth_id>``; empty when it may.
+    That record is the plugin's own earlier login, never one Hermes or another plugin signs in to itself."""
+    from hermes_cli.auth import PROVIDER_REGISTRY
+
+    if oauth_id != plugin:
+        return f"oauth {oauth_id!r}: store: provider needs the id to be the plugin's own name ({plugin!r})"
+    if _is_core_provider(oauth_id) or (
+            oauth_id in PROVIDER_REGISTRY and not (plugin_dir and _ships_provider(plugin_dir, oauth_id))):
+        return f"oauth {oauth_id!r}: store: provider cannot use the record of a Hermes provider"
+    return ""
+
+
+def _slot_for(plugin_dir: Path, client: OAuthClient) -> _Slot:
+    key = plugin_key(plugin_dir)
+    if client.store == "provider" and (problem := _provider_store_problem(client.id, key, plugin_dir)):
+        raise PermissionError(problem)
+    return _Slot(client, f"{key}:{client.id}")
+
 
 def _read_grant(key: str) -> Optional[dict]:
     from hermes_cli.auth import _load_auth_store
@@ -243,17 +346,79 @@ def _read_grant(key: str) -> Optional[dict]:
     return dict(row) if isinstance(row, dict) else None
 
 
+def _provider_row(state: Mapping[str, Any]) -> dict:
+    """A flat provider record as a grant row. A record without ``expires_at`` reads as expired, as the
+    provider's own readers treat it; one quarantined by :func:`hermes_cli.auth._quarantine_flat_oauth_state`
+    reads as revoked."""
+    from hermes_cli.auth import _parse_iso_timestamp
+
+    expires = _parse_iso_timestamp(state.get("expires_at"))
+    row = {"access_token": state.get("access_token"), "refresh_token": state.get("refresh_token"),
+           "expires_at_ms": int(expires * 1000) if expires is not None else 0,
+           "fingerprint": state.get("fingerprint"), "client_id": state.get("client_id"),
+           "accounts_base_url": state.get("accounts_base_url"), "api_base_url": state.get("api_base_url"),
+           "granted_scopes": state.get("granted_scopes")}
+    error = state.get("last_auth_error")
+    if isinstance(error, dict) and not (row["access_token"] or row["refresh_token"]):
+        row["dead"] = str(error.get("code") or "revoked")
+    return row
+
+
+def _read(slot: _Slot) -> Optional[dict]:
+    """The grant in this profile only: a provider record is never read from another profile's store."""
+    if not slot.provider:
+        return _read_grant(slot.key)
+    from hermes_cli.auth import _load_auth_store, _provider_state_in
+
+    state = _provider_state_in(_load_auth_store(), slot.provider)
+    return None if state is None else _provider_row(state)
+
+
+def _is_plugin_provider_grant(state: Any, plugin: str) -> bool:
+    """True when ``providers[plugin]`` holds a flat grant written by ``plugin_oauth``, the only writer of a
+    fingerprint there."""
+    return (isinstance(state, Mapping) and not _is_core_provider(plugin)
+            and isinstance(state.get("fingerprint"), str) and bool(state["fingerprint"]))
+
+
+def _drop_owned_provider_grant(store: dict[str, Any], plugin: str) -> bool:
+    """Remove ``providers[plugin]`` when it holds a grant written by ``plugin_oauth`` (never ``credential_pool``)."""
+    providers = store.get("providers")
+    if not isinstance(providers, dict) or not _is_plugin_provider_grant(providers.get(plugin), plugin):
+        return False
+    del providers[plugin]
+    if store.get("active_provider") == plugin:
+        store["active_provider"] = None
+    return True
+
+
+def _remove_owned_provider_grant(plugin: str) -> bool:
+    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
+
+    with _auth_store_lock():
+        store = _load_auth_store()
+        if not _drop_owned_provider_grant(store, plugin):
+            return False
+        _save_auth_store(store)
+        return True
+
+
 def forget_plugin_grants(plugin: str) -> None:
     """Drop every grant of plugin key *plugin* from the active profile (``hermes plugins remove``)."""
     from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
 
     with _auth_store_lock():
         store = _load_auth_store()
+        changed = False
         section = store.get(_SECTION)
-        stale = [k for k in section if k.rsplit(":", 1)[0] == plugin] if isinstance(section, dict) else []
-        if stale:
+        if isinstance(section, dict):
+            stale = [k for k in section if k.rsplit(":", 1)[0] == plugin]
             for key in stale:
                 section.pop(key)
+                changed = True
+        if _drop_owned_provider_grant(store, plugin):
+            changed = True
+        if changed:
             _save_auth_store(store)
 
 
@@ -269,6 +434,94 @@ def _write_grant(key: str, row: Optional[dict]) -> None:
         else:
             section[key] = row
         _save_auth_store(store)
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+
+def _provider_state(slot: _Slot, previous: Mapping[str, Any], fields: Mapping[str, Any]) -> dict:
+    """*fields* as the flat provider record, which earlier versions of the plugin read and refresh."""
+    now = time.time()
+    expires = int(fields["expires_at_ms"]) / 1000 if fields.get("expires_at_ms") else None
+    state = {k: v for k, v in previous.items() if k != "last_auth_error"}
+    state.update({
+        "access_token": fields["access_token"], "refresh_token": fields.get("refresh_token"),
+        "token_type": "Bearer", "auth_type": "oauth_pkce", "obtained_at": _iso(now),
+        "expires_at": _iso(expires) if expires else None, "expires_in": max(0, int(expires - now)) if expires else 0,
+        "client_id": _env(slot.client.client_id_env, "oauth_client_id_missing", slot.key),
+        "fingerprint": slot.client.fingerprint})
+    if "granted_scopes" in fields:
+        state["granted_scopes"] = fields["granted_scopes"]
+    return state
+
+
+def _save(slot: _Slot, fields: Mapping[str, Any], *, replace: bool = False) -> None:
+    """Store token *fields* with the entry's fingerprint under the auth-store lock. A sign-in replaces the
+    grant; a refresh keeps the rest of it (a provider record keeps fields only earlier versions read)."""
+    from hermes_cli.auth import (
+        _auth_store_lock, _load_auth_store, _provider_state_in, _save_auth_store, _store_provider_state,
+        _store_section)
+
+    with _auth_store_lock():
+        store = _load_auth_store()
+        if slot.provider:
+            previous = {} if replace else _provider_state_in(store, slot.provider) or {}
+            _store_provider_state(store, slot.provider, _provider_state(slot, previous, fields), set_active=False)
+        else:
+            section = _store_section(store, _SECTION)
+            previous = {} if replace else dict(section.get(slot.key) or {})
+            section[slot.key] = {**previous, **fields, "fingerprint": slot.client.fingerprint}
+        _save_auth_store(store)
+
+
+def _quarantine(slot: _Slot, exc: AuthError) -> None:
+    """Keep no dead tokens, so later calls fail fast without the network; the fingerprint stays."""
+    from hermes_cli.auth import (
+        _auth_store_lock, _load_auth_store, _provider_state_in, _quarantine_flat_oauth_state, _save_auth_store,
+        _store_provider_state, _store_section)
+
+    with _auth_store_lock():
+        store = _load_auth_store()
+        if slot.provider:
+            state = _provider_state_in(store, slot.provider) or {}
+            if state.get("fingerprint") is None and _adoptable(slot, _provider_row(state)):
+                state["fingerprint"] = slot.client.fingerprint
+            _quarantine_flat_oauth_state(state, slot.provider, exc)
+            _store_provider_state(store, slot.provider, state, set_active=False)
+        else:
+            section = _store_section(store, _SECTION)
+            section[slot.key] = {"dead": exc.code, "fingerprint": (section.get(slot.key) or {}).get("fingerprint")}
+        _save_auth_store(store)
+
+
+def _remove(slot: _Slot) -> bool:
+    """Sign out: True when a grant was removed. Only removes a provider record owned by this plugin."""
+    if slot.provider:
+        from hermes_cli.auth import _auth_store_lock, _load_auth_store, _provider_state_in, _save_auth_store
+
+        with _auth_store_lock():
+            store = _load_auth_store()
+            state = _provider_state_in(store, slot.provider)
+            if state is None:
+                return False
+            if not (_is_plugin_provider_grant(state, slot.provider) or _adoptable(slot, _provider_row(state))):
+                return False
+            providers = store.get("providers")
+            if not isinstance(providers, dict) or slot.provider not in providers:
+                return False
+            del providers[slot.provider]
+            if store.get("active_provider") == slot.provider:
+                store["active_provider"] = None
+            _save_auth_store(store)
+            return True
+    from hermes_cli.auth import _auth_store_lock
+
+    with _auth_store_lock():
+        if _read_grant(slot.key) is None:
+            return False
+        _write_grant(slot.key, None)
+        return True
 
 
 # ── Token endpoint ─────────────────────────────────────────────────────────────────────────────────
@@ -310,7 +563,9 @@ def _require_granted_scopes(client: OAuthClient, payload: Mapping[str, Any], key
     granted = payload.get("scope")
     if not isinstance(granted, str) or not granted.strip():
         return  # the IdP did not say which scopes it granted
-    missing = [scope for scope in client.scopes if scope not in granted.split()]
+    # A comma is legal inside an RFC 6749 scope token, so it splits only for an entry that chose the comma dialect.
+    granted_set = re.split(r"[,\s]+" if client.scope_separator == "," else r"\s+", granted.strip())
+    missing = [scope for scope in client.scopes if scope not in granted_set]
     if missing:
         raise _auth_error(key, "not every permission was granted, so nothing was saved. Missing: "
                           + ", ".join(missing), "oauth_scope_not_granted")
@@ -345,16 +600,18 @@ def _token_request(client: OAuthClient, key: str) -> Callable[[dict[str, str]], 
     return post
 
 
-def _pkce_config(client: OAuthClient, key: str, *, timeout: Optional[float] = None):
+def _pkce_config(client: OAuthClient, key: str, *, timeout: Optional[float] = None, redirect_tls: bool = False):
     from hermes_cli.auth_oauth_pkce_plugin import OAuthPKCEConfig
 
     return OAuthPKCEConfig(
         client_id=_env(client.client_id_env, "oauth_client_id_missing", key), authorize_url=client.authorize_url,
         token_url=client.token_url, scopes=client.scopes, extra_authorize_params=dict(client.authorize_params),
-        label=key, token_request=_token_request(client, key), timeout_seconds=timeout or 180.0)
+        label=key, token_request=_token_request(client, key), timeout_seconds=timeout or 180.0,
+        scope_separator=client.scope_separator, redirect_port=client.redirect_port, redirect_path=client.redirect_path,
+        redirect_host=client.redirect_host, redirect_tls=redirect_tls)
 
 
-# ── Bearer for credentialed_provider_request ───────────────────────────────────────────────────────
+# ── Bearer for signed requests ─────────────────────────────────────────────────────────────────────
 
 def _not_signed_in(message: str):
     from hermes_cli.plugin_provider_requests import ProviderNotSignedIn
@@ -367,17 +624,46 @@ def _revoked(client: OAuthClient, key: str, code: str):
                           f"Run `hermes auth add {key}` to sign in again.")
 
 
-def _usable_grant(row: Optional[dict], client: OAuthClient, key: str) -> dict:
-    plugin = key.rsplit(":", 1)[0]
+def _adoptable(slot: _Slot, row: Mapping[str, Any]) -> bool:
+    """An old grant is usable only for the same client, issuer and API origin."""
+    from agent.secret_scope import get_secret
+    from hermes_cli.urllib_security import url_origin
+
+    client = slot.client
+    client_id = row.get("client_id")
+    if not slot.provider or row.get("fingerprint") is not None or not client_id:
+        return False
+    if client_id != str(get_secret(client.client_id_env) or "").strip():
+        return False
+    issuer = url_origin(str(row.get("accounts_base_url") or ""))
+    api = url_origin(str(row.get("api_base_url") or ""))
+    return (issuer == url_origin(client.authorize_url) == url_origin(client.token_url)
+            and _origins(client) == {api})
+
+
+def _state_of(slot: _Slot, row: Optional[Mapping[str, Any]]) -> OAuthState:
     if row is None:
-        raise _not_signed_in(f"Not signed in to {client.id} for plugin '{plugin}' in this Hermes profile. "
-                             f"Run `hermes auth add {key}`.")
+        return "signed_out"
     if row.get("dead"):
-        raise _revoked(client, key, str(row["dead"]))
-    if row.get("fingerprint") != client.fingerprint:
+        return "revoked"
+    if row.get("fingerprint") != slot.client.fingerprint and not _adoptable(slot, row):
+        return "sign_in_needed"
+    return "signed_in"
+
+
+def _usable_grant(row: Optional[dict], slot: _Slot) -> dict:
+    client, key = slot.client, slot.key
+    plugin = key.rsplit(":", 1)[0]
+    state = _state_of(slot, row)
+    if row is not None and state == "signed_in":
+        return row
+    if state == "revoked":
+        raise _revoked(client, key, str((row or {}).get("dead")))
+    if state == "sign_in_needed":
         raise _not_signed_in(f"Plugin '{plugin}' changed its oauth entry '{client.id}' since you signed in. "
                              f"Run `hermes auth add {key}` to sign in again.")
-    return row
+    raise _not_signed_in(f"Not signed in to {client.id} for plugin '{plugin}' in this Hermes profile. "
+                         f"Run `hermes auth add {key}`.")
 
 
 def _live_token(row: Mapping[str, Any]) -> str:
@@ -387,13 +673,14 @@ def _live_token(row: Mapping[str, Any]) -> str:
     return token if token and live else ""
 
 
-def _refresh(client: OAuthClient, key: str, row: dict) -> str:
+def _refresh(slot: _Slot, row: dict) -> str:
     """Rotate the grant; the caller holds the auth-store lock, so a peer process waits instead of spending
     the same refresh token, and a logout cannot be undone by a refresh in flight."""
     from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
     from hermes_cli.auth_constants import AuthError
     from hermes_cli.auth_oauth_pkce_plugin import _post_token
 
+    client, key = slot.client, slot.key
     refresh_token = str(row.get("refresh_token") or "")
     if not refresh_token:
         raise _revoked(client, key, "no_refresh_token")
@@ -402,49 +689,204 @@ def _refresh(client: OAuthClient, key: str, row: dict) -> str:
                              {"grant_type": "refresh_token", "refresh_token": refresh_token}, code="oauth_refresh_failed")
     except AuthError as exc:
         if exc.code in _OAUTH_GRANT_DEAD_CODES:
-            _write_grant(key, {"dead": exc.code, "fingerprint": row.get("fingerprint")})  # keep no dead tokens
+            _quarantine(slot, exc)
             raise _revoked(client, key, str(exc.code)) from None
         raise
-    _write_grant(key, {**row, **fields})
+    _save(slot, fields)
     return str(fields["access_token"])
 
 
-def _bearer(plugin_dir: Path, client: OAuthClient) -> str:
-    """A live access token for the plugin's grant. Reading takes no lock (writes are atomic); a refresh
-    re-reads under the lock, because a peer may have rotated the grant meanwhile."""
+def _bearer(slot: _Slot, rejected: str = "") -> str:
+    """A live access token. Reading takes no lock (writes are atomic); a refresh re-reads under the lock,
+    because a peer may have rotated the grant meanwhile. *rejected* is a token the API answered 401: it is
+    refreshed only while it is still the stored one, so a late 401 never spends a newer grant."""
     from hermes_cli.auth import _auth_store_lock
 
-    key = f"{plugin_key(plugin_dir)}:{client.id}"
-    token = _live_token(_usable_grant(_read_grant(key), client, key))
-    if token:
+    token = _live_token(_usable_grant(_read(slot), slot))
+    if token and token != rejected:
         return token
     with _auth_store_lock():
-        row = _usable_grant(_read_grant(key), client, key)
-        return _live_token(row) or _refresh(client, key, row)
+        row = _usable_grant(_read(slot), slot)
+        token = _live_token(row)
+        return token if token and token != rejected else _refresh(slot, row)
 
 
-def _plugin_oauth_spec(plugin_dir: Path, provider: str):
-    """``(origins, resolver)`` for *provider* when the calling plugin declares it under ``oauth:``, else None.
+def _signer(slot: _Slot) -> _Signer:
+    from hermes_cli.plugin_provider_requests import _Signer
+
+    def resolve(url: str, rejected: str = "") -> tuple[dict[str, str], str]:
+        parsed = urlparse(url)
+        if parsed.username is not None or parsed.password is not None:
+            raise PermissionError(f"Refusing to send the {slot.client.id} sign-in to a URL with user info")
+        # The grant is valid for every declared host, so the request URL (origin already checked) is its base.
+        return {"Authorization": f"Bearer {_bearer(slot, rejected)}"}, url
+
+    return _Signer(_origins(slot.client), resolve, resolve)
+
+
+def _plugin_oauth_spec(plugin_dir: Path, provider: str) -> Optional[_Signer]:
+    """How to sign requests for *provider* when the calling plugin declares it under ``oauth:``, else None.
 
     Core-only, like the ``_PROVIDERS`` resolvers: the resolver returns the bearer, so plugins go through
-    ``credentialed_provider_request``, which attributes the caller and checks the origin first."""
+    ``credentialed_provider_request`` or ``ctx.oauth``, which attribute the caller and check the origin first."""
     client = next((c for c in _declared_clients(plugin_dir) if c.id == provider), None)
     if client is None:
         return None
+    signer = _signer(_slot_for(plugin_dir, client))
+    # The legacy transport returns a 401 to its caller, who owns any retry.
+    from hermes_cli.plugin_provider_requests import _Signer
 
-    def resolve(url: str) -> tuple[dict[str, str], str]:
-        parsed = urlparse(url)
-        if parsed.username is not None or parsed.password is not None:
-            raise PermissionError(f"Refusing to send the {client.id} sign-in to a URL with user info")
-        # The grant is valid for every declared host, so the request URL (origin already checked) is its base.
-        return {"Authorization": f"Bearer {_bearer(plugin_dir, client)}"}, url
-
-    return _origins(client), resolve
+    return _Signer(signer.origins, signer.resolve)
 
 
 def _origins(client: OAuthClient) -> frozenset:
     """Origins the bearer may go to: each declared host, HTTPS on the default port."""
     return frozenset(("https", host, 443) for host in client.hosts)
+
+
+# ── Sign-in, shared by `hermes auth add` and ``ctx.oauth`` ─────────────────────────────────────────
+
+def _unattended() -> bool:
+    from approval.context import _is_gateway_approval_context, _no_user_can_answer
+
+    return _no_user_can_answer() or _is_gateway_approval_context()
+
+
+def _with_redirect(client: OAuthClient, redirect_uri: str) -> tuple[OAuthClient, bool]:
+    """*client* listening on *redirect_uri*, and whether over TLS. Loopback only: the authorization code
+    arrives there, so it must never leave this machine."""
+    parsed = _parse_url(redirect_uri)
+    if (parsed is None or parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost")
+            or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
+            or parsed.port is None or parsed.port < 1024 or not _REDIRECT_PATH_RE.fullmatch(parsed.path or "/")):
+        raise ValueError("redirect_uri must be http(s)://127.0.0.1:<port>/<path> or http(s)://localhost:<port>/<path>, "
+                         "with a port from 1024 to 65535")
+    # An IdP compares the redirect URI as text, and Hermes rebuilds it from these parts.
+    if redirect_uri != f"{parsed.scheme}://{parsed.hostname}:{parsed.port}{parsed.path}" or not parsed.path:
+        raise ValueError("redirect_uri must be written exactly as registered, in lowercase and with a path")
+    return replace(client, redirect_host=parsed.hostname, redirect_port=parsed.port,
+                   redirect_path=parsed.path), parsed.scheme == "https"
+
+
+def _with_scopes(client: OAuthClient, scopes: Any) -> OAuthClient:
+    """*client* asking for a subset of its declared scopes: the manifest is what the user consented to."""
+    if isinstance(scopes, str) or not scopes or not all(isinstance(scope, str) for scope in scopes):
+        raise ValueError("scopes must be a non-empty list of scope strings")
+    if undeclared := sorted(set(scopes) - set(client.scopes)):
+        raise PermissionError(f"oauth {client.id!r} does not declare these scopes: {', '.join(undeclared)}")
+    return replace(client, scopes=tuple(dict.fromkeys(scopes)))
+
+
+def _sign_in(slot: _Slot, *, open_browser: bool, timeout: Optional[float], redirect_uri: Optional[str] = None,
+             scopes: Optional[list[str]] = None) -> None:
+    """Run the browser login in this terminal; the new grant replaces the stored one. *redirect_uri* and
+    *scopes* shape this login only: the grant keeps the declared entry's fingerprint."""
+    from hermes_cli.auth_oauth_pkce_plugin import login
+
+    client, key, redirect_tls = slot.client, slot.key, False
+    if scopes is not None:
+        client = _with_scopes(client, scopes)
+    if redirect_uri is not None:
+        client, redirect_tls = _with_redirect(client, redirect_uri)
+    if _unattended():
+        raise PermissionError(f"`hermes auth add {key}` signs you in through a browser; run it in your own "
+                              "terminal, not from a gateway, cron job or agent session.")
+    secret = " and the client secret" if client.client_secret_env else ""
+    print(f"Plugin '{key.rsplit(':', 1)[0]}' signs in to {client.id} at {urlparse(client.authorize_url).hostname}. "
+          f"The sign-in code{secret} go to {urlparse(client.token_url).hostname}; the token is sent only to "
+          f"{', '.join(client.hosts)}.")
+    if redirect_tls:
+        print("Your browser will warn about the certificate of the sign-in page on this machine: Hermes made it "
+              "for this sign-in only. Continue past the warning to finish.")
+    fields = login(key, _pkce_config(client, key, timeout=timeout, redirect_tls=redirect_tls), open_browser=open_browser)
+    _save(slot, {**fields, "granted_scopes": list(client.scopes)}, replace=True)
+
+
+# ── ctx.oauth ──────────────────────────────────────────────────────────────────────────────────────
+
+def _status(slot: _Slot) -> OAuthStatus:
+    from hermes_sdk import OAuthStatus
+
+    row = _read(slot)
+    state = _state_of(slot, row)
+    held = row if row is not None and state == "signed_in" else {}
+    expires, scopes = held.get("expires_at_ms"), held.get("granted_scopes")
+    if scopes is None and held and held.get("fingerprint") == slot.client.fingerprint:
+        scopes = list(slot.client.scopes)  # signed in before scopes were recorded, when the entry's were all requested
+    return OAuthStatus(
+        slot.client.id, state, int(expires) / 1000 if expires else None,
+        scopes=tuple(str(scope) for scope in scopes) if isinstance(scopes, list) else (),
+        refreshable=bool(held.get("refresh_token")),
+        revoked_reason=str((row or {}).get("dead")) if state == "revoked" else None)
+
+
+class PluginOAuth:
+    """``ctx.oauth``: the sign-ins a plugin declares under ``oauth:``, run by Hermes in the plugin's own
+    profile. Under ``plugins.isolation: host`` it runs in the Hermes process. Nothing it returns or raises
+    holds a token: a status, a response with the attached bearer redacted, or ``hermes_sdk.OAuthError``."""
+
+    def __init__(self, plugin_dir: Optional[Path], home: Callable[[], Path]) -> None:
+        self._plugin_dir, self._home = plugin_dir, home
+
+    def declares(self, client: str) -> bool:
+        """Whether this plugin's ``oauth:`` block names *client*; a malformed block raises ``ValueError``."""
+        return self._plugin_dir is not None and any(c.id == client for c in _declared_clients(self._plugin_dir))
+
+    def status(self, client: str) -> OAuthStatus:
+        return self._run(client, _status)
+
+    def request(self, client: str, method: str, url: str, *, json: Any = None, content: Optional[bytes] = None,
+                headers: Optional[Mapping[str, str]] = None, timeout: float = 30.0) -> OAuthResponse:
+        from hermes_cli.plugin_provider_requests import _send_signed
+        from hermes_sdk import OAuthResponse
+
+        def send(slot: _Slot) -> OAuthResponse:
+            answer = _send_signed(slot.key, _signer(slot), method, url, json=json, content=content, headers=headers,
+                                  timeout=timeout)
+            return OAuthResponse(answer.status, answer.headers, answer.body)
+
+        return self._run(client, send)
+
+    def sign_in(self, client: str, *, open_browser: bool = True, timeout: Optional[float] = None,
+                redirect_uri: Optional[str] = None, scopes: Optional[list[str]] = None) -> OAuthStatus:
+        def run(slot: _Slot) -> OAuthStatus:
+            _sign_in(slot, open_browser=open_browser, timeout=timeout, redirect_uri=redirect_uri, scopes=scopes)
+            return _status(slot)
+
+        return self._run(client, run)
+
+    def sign_out(self, client: str) -> bool:
+        return self._run(client, _remove)
+
+    def _slot(self, oauth_id: str) -> _Slot:
+        found = None if self._plugin_dir is None else next(
+            (c for c in _declared_clients(self._plugin_dir) if c.id == oauth_id), None)
+        if self._plugin_dir is None or found is None:
+            raise PermissionError(f"This plugin does not declare {oauth_id!r} under oauth: in plugin.yaml")
+        return _slot_for(self._plugin_dir, found)
+
+    def _run(self, oauth_id: str, action: Callable[[_Slot], _T]) -> _T:
+        """*action* in the plugin's profile. Failures are rebuilt outside the handler: the frames and
+        httpx objects of the original reach the tokens and the client secret."""
+        import httpx
+
+        from agent.secret_scope import UnscopedSecretError
+        from hermes_cli.auth_constants import AuthError
+        from hermes_cli.plugin_provider_requests import ProviderNotSignedIn
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_sdk import OAuthError
+
+        failure: OAuthError
+        with _plugin_home_scope(self._home()):
+            try:
+                return action(self._slot(oauth_id))
+            except ProviderNotSignedIn as exc:
+                failure = OAuthError(str(exc), "sign_in_required")
+            except (PermissionError, ValueError, UnscopedSecretError) as exc:
+                failure = OAuthError(str(exc), "refused")
+            except (AuthError, OSError, httpx.HTTPError) as exc:
+                failure = OAuthError(str(exc), "failed")
+        raise failure
 
 
 # ── hermes auth add|status|refresh|logout <plugin>:<id> ────────────────────────────────────────────
@@ -461,67 +903,61 @@ def _installed_client(plugin: str, oauth_id: str) -> Optional[tuple[Path, OAuthC
     return (plugin_dir, client) if client is not None else None
 
 
-def _unattended() -> bool:
-    from tools.approval_context import _is_gateway_approval_context, _no_user_can_answer
-
-    return _no_user_can_answer() or _is_gateway_approval_context()
-
-
-def _cli_add(args: Any, client: OAuthClient, key: str) -> bool:
+def _cli_add(args: Any, slot: _Slot) -> bool:
     from hermes_cli.auth_constants import AuthError
-    from hermes_cli.auth_oauth_pkce_plugin import login
 
-    if _unattended():
-        raise SystemExit(f"`hermes auth add {key}` signs you in through a browser; run it in your own terminal, "
-                         "not from a gateway, cron job or agent session.")
-    secret = " and the client secret" if client.client_secret_env else ""
-    print(f"Plugin '{key.rsplit(':', 1)[0]}' signs in to {client.id} at {urlparse(client.authorize_url).hostname}. "
-          f"The sign-in code{secret} go to {urlparse(client.token_url).hostname}; the token is sent only to "
-          f"{', '.join(client.hosts)}.")
     try:
-        fields = login(key, _pkce_config(client, key, timeout=getattr(args, "timeout", None)),
-                       open_browser=not getattr(args, "no_browser", False))
+        _sign_in(slot, open_browser=not getattr(args, "no_browser", False), timeout=getattr(args, "timeout", None))
+    except PermissionError as exc:
+        raise SystemExit(str(exc)) from None
     except AuthError as exc:
         raise SystemExit(f"Login failed: {exc}") from None
-    _write_grant(key, {**fields, "fingerprint": client.fingerprint})
-    print(f"Signed in to {client.id} for plugin '{key.rsplit(':', 1)[0]}'; the grant is stored in this Hermes profile.")
+    print(f"Signed in to {slot.client.id} for plugin '{slot.key.rsplit(':', 1)[0]}'; "
+          "the grant is stored in this Hermes profile.")
     return True
 
 
-def _cli_status(args: Any, client: OAuthClient, key: str) -> bool:
+def _cli_status(args: Any, slot: _Slot) -> bool:
     from hermes_cli.plugin_provider_requests import ProviderNotSignedIn
 
-    row = _read_grant(key)
+    row = _read(slot)
     try:
-        _usable_grant(row, client, key)
+        _usable_grant(row, slot)
     except ProviderNotSignedIn as exc:
-        state = "logged out" if row is None else "revoked" if row.get("dead") else "sign-in needed"
-        print(f"{key}: {state}\n  {exc}")
+        state = {"signed_out": "logged out", "revoked": "revoked"}.get(_state_of(slot, row), "sign-in needed")
+        print(f"{slot.key}: {state}\n  {exc}")
         return True
     expires = row.get("expires_at_ms") if row else None
-    print(f"{key}: logged in\n  hosts: {', '.join(client.hosts)}" + (
+    print(f"{slot.key}: logged in\n  hosts: {', '.join(slot.client.hosts)}" + (
         f"\n  access token valid until {datetime.fromtimestamp(int(expires) / 1000, UTC).isoformat(timespec='seconds')}"
         if expires else ""))
     return True
 
 
-def _cli_refresh(args: Any, client: OAuthClient, key: str) -> bool:
+def _cli_refresh(args: Any, slot: _Slot) -> bool:
     from hermes_cli.auth import _auth_store_lock
     from hermes_cli.auth_constants import AuthError
     from hermes_cli.plugin_provider_requests import ProviderNotSignedIn
 
     try:
         with _auth_store_lock():
-            _refresh(client, key, _usable_grant(_read_grant(key), client, key))
+            _refresh(slot, _usable_grant(_read(slot), slot))
     except (AuthError, ProviderNotSignedIn) as exc:
         raise SystemExit(f"Refresh failed: {exc}") from None
-    print(f"{key}: refreshed")
+    print(f"{slot.key}: refreshed")
     return True
 
 
-def _cli_logout(args: Any, client: OAuthClient, key: str) -> bool:
-    _write_grant(key, None)
-    print(f"Signed out of {client.id} for plugin '{key.rsplit(':', 1)[0]}'; the grant was removed from this profile.")
+def _cli_logout(args: Any, slot: _Slot) -> bool:
+    plugin = slot.key.rsplit(":", 1)[0]
+    if _remove(slot):
+        print(f"Signed out of {slot.client.id} for plugin '{plugin}'; "
+              "the grant was removed from this profile.")
+    elif slot.provider and _read(slot) is not None:
+        print(f"Kept existing provider record '{slot.provider}' for plugin '{plugin}'; "
+              "it was not written by this plugin.")
+    else:
+        print(f"No stored grant for {slot.client.id} (plugin '{plugin}'); nothing to remove.")
     return True
 
 
@@ -537,6 +973,17 @@ def _logout_key(plugin: str, oauth_id: str) -> Optional[str]:
 _CLI_ACTIONS = {"add": _cli_add, "status": _cli_status, "refresh": _cli_refresh, "logout": _cli_logout}
 
 
+def _logout_owned_provider(plugin: str, oauth_id: str) -> bool:
+    """Remove an owned ``store: provider`` grant even if the plugin was removed or its manifest is broken."""
+    if plugin != oauth_id:
+        from hermes_cli.plugins_cmd import _find_plugin_entry
+
+        entry = _find_plugin_entry(plugin)
+        if entry is None or not entry[4] or plugin_key(Path(str(entry[4]))) != oauth_id:
+            return False
+    return _remove_owned_provider_grant(oauth_id)
+
+
 def handle_auth_action(action: str, args: Any, provider: str) -> Optional[bool]:
     """``hermes auth add|status|refresh|logout <plugin>:<id>``; None when *provider* is not a plugin's
     ``oauth:`` entry (``custom:<name>`` stays the custom-provider pool)."""
@@ -544,21 +991,23 @@ def handle_auth_action(action: str, args: Any, provider: str) -> Optional[bool]:
     handler = _CLI_ACTIONS.get(action)
     if handler is None or not (sep and plugin and oauth_id) or plugin == "custom":
         return None
-    if action == "logout" and (key := _logout_key(plugin, oauth_id)) is not None:
-        _write_grant(key, None)  # needs no valid oauth: entry: the plugin may be gone or its manifest broken
-        print(f"Signed out of {key}; the grant was removed from this profile.")
-        return True
+    if action == "logout":
+        if (key := _logout_key(plugin, oauth_id)) is not None:
+            _write_grant(key, None)  # needs no valid oauth: entry: the plugin may be gone or its manifest broken
+            print(f"Signed out of {key}; the grant was removed from this profile.")
+            return True
+        if _logout_owned_provider(plugin, oauth_id):
+            print(f"Signed out of {oauth_id}:{oauth_id}; the grant was removed from this profile.")
+            return True
     try:
         found = _installed_client(plugin, oauth_id)
-    except ValueError as exc:
+        slot = None if found is None else _slot_for(*found)
+    except (ValueError, PermissionError) as exc:
         raise SystemExit(str(exc)) from None
-    if found is None:
-        return None
-    plugin_dir, client = found
-    return handler(args, client, f"{plugin_key(plugin_dir)}:{client.id}")
+    return None if slot is None else handler(args, slot)
 
 
 __all__ = [
-    "OAuthClient", "forget_plugin_grants", "handle_auth_action", "oauth_admission_problems",
+    "OAuthClient", "PluginOAuth", "forget_plugin_grants", "handle_auth_action", "oauth_admission_problems",
     "oauth_admission_warnings", "oauth_notice", "oauth_surface", "parse_oauth_clients", "plugin_key",
 ]

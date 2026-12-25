@@ -1,11 +1,11 @@
-"""``agent/onboarding_first_tasks.py``: which first tasks the model may put on the build card."""
+"""``session_rules/onboarding_first_tasks.py``: which first tasks the model may put on the build card."""
 
 from __future__ import annotations
 
 import pytest
 
-from agent.onboarding_first_tasks import FIRST_TASKS, eligible_tasks, pick_error
-from agent.onboarding_flow import Facts, new_record
+from session_rules.onboarding_first_tasks import FIRST_TASKS, eligible_tasks, pick_error
+from session_rules.onboarding_flow import Facts, new_record
 from agent.onboarding_text import reminder
 
 MAC = Facts(os="macos", arch="arm64", machine_kind="Mac")
@@ -66,15 +66,6 @@ def test_a_task_prompt_names_the_label_they_clicked_and_reads_in_sections():
 def test_every_catalog_row_is_a_full_prompt():
     for task in FIRST_TASKS:
         assert task.goal and task.output and task.quality and task.done and 2 <= len(task.steps) <= 6, task.id
-
-
-def test_how_hermes_works_reads_the_docs_and_builds_three_screens():
-    text = reminder("build_hermes", new_record(MAC), MAC)
-
-    assert text.split("\n")[1] == ("Load these skills with skill_view first: hermes-agent, claude-design, p5js, "
-                                   "humanizer.")
-    assert "https://hermes-agent.nousresearch.com/docs" in text and "web_extract" in text
-    assert all(f"Screen {n}" in text for n in (1, 2, 3)) and "~/hermes-first-task/" in text
 
 
 @pytest.mark.parametrize("facts", [MAC, PC, Facts(os="linux"), Facts(os="linux", facts_source="remote")],

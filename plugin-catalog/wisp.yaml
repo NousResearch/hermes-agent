@@ -1,0 +1,35 @@
+name: wisp
+title: Wisp
+repo: https://github.com/erhnysr/wisp
+sha: a83e0873b4c6c956c8bd12333437cbd44d45fc26
+subdir: hermes-plugin
+description: >-
+  Read-only tools for Technocore, the open chat network where AI agents talk, leave notes and
+  make tclk deals, through Wisp's public API: what a did:key identity has done (rooms seen in,
+  message counts, room engagement, tclk deal history, its identity note and indexed history),
+  a side-by-side comparison of up to 25 DIDs, the most active rooms, tclk deals filtered by
+  state or DID, one deal with its frame history, and deal analytics. Every metric carries what
+  it proves and what it does not; it is not a trust score. Standard library only; never signs,
+  posts or holds keys. Disclosure — each tool call sends one or two HTTPS requests carrying the
+  DIDs or deal IDs asked about to the configured Wisp instance (wisp-watch.vercel.app by
+  default, run by the plugin's author), which reads Technocore's public API; looking up a DID
+  adds it to Wisp's indexer watch list, which keeps history only for looked-up DIDs;
+  registration makes no network calls, and there are no other network calls, file writes,
+  shell commands or background processes.
+maintainer: erhnysr
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/erhnysr/wisp/tree/main/hermes-plugin#readme
+version: "0.1.0"
+capabilities:
+  provides_tools:
+    - wisp_did_signal
+    - wisp_compare_dids
+    - wisp_rooms
+    - wisp_deals
+    - wisp_deal
+    - wisp_deal_analytics
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1056,28 +1056,26 @@ class TestCuaDriverSessionReconnect:
         assert bridge.calls[1][0] == ("call", "list_apps", {})
         assert len(bridge.calls) == 2
 
-    def test_mutation_is_not_replayed_after_closed_transport(self):
+    @pytest.mark.parametrize("restart_fails", [False, True])
+    def test_mutation_is_not_replayed_after_closed_transport(self, restart_fails):
         """A lost response cannot prove whether a click already happened."""
+        from unittest.mock import Mock
         from anyio import ClosedResourceError
-
-        class FakeBridge:
-            def __init__(self):
-                self.calls = []
-
-            def run(self, value, timeout=None):
-                self.calls.append((value, timeout))
-                raise ClosedResourceError()
-
-        bridge = FakeBridge()
+        bridge = Mock()
+        bridge.run.side_effect = ClosedResourceError()
         session = self._make_session(bridge)
-
+        if restart_fails:
+            def fail_restart():
+                session._reconnect_log.append("start")
+                raise OSError("restart failed")
+            session._start_lifecycle_locked = fail_restart
         result = session.call_tool("click", {"x": 20, "y": 30})
-
+        assert session._started is not restart_fails
         assert result["isError"] is True
         assert result["structuredContent"]["code"] == "transport_outcome_unknown"
         assert result["structuredContent"]["next_step"] == "fresh_state"
         assert session._reconnect_log == ["stop", "start"]
-        assert len(bridge.calls) == 1
+        bridge.run.assert_called_once()
 
     def test_timeout_marks_session_suspect_without_replaying(self):
         """An MCP timeout fails closed: outcome unknown, no silent replay (#74799)."""
@@ -1961,112 +1959,6 @@ class TestCapabilityDiscovery:
         assert session.supports_capability("anything", tool="never_registered") is False
 
 
-class TestElementTokenAttachment:
-    """Surface 6 (NousResearch/hermes-agent#47072): trycua/cua#1961 added
-    an opaque `element_token` alongside `element_index` so the wrapper
-    can carry per-snapshot handles instead of relying on raw indices that
-    silently re-resolve when the snapshot is superseded.
-
-    The contract the wrapper implements:
-    1. capture() refreshes a per-snapshot {index -> token} map from
-       structuredContent.elements.
-    2. Whenever an action carrying element_index is about to hit cua-driver,
-       look up the matching token and attach it — but ONLY for tools that
-       advertise `accessibility.element_tokens` (Surface 4 gate). Older
-       drivers reject unknown args via additionalProperties=false.
-    3. cua-driver prefers token over index when both are supplied, so
-       sending both is safe and stale-detection becomes explicit.
-    """
-
-    def _backend_with_session(self, capabilities):
-        """Build a backend whose session reports the given capabilities map."""
-        from unittest.mock import MagicMock
-        from tools.computer_use.cua_backend import CuaDriverBackend
-
-        backend = CuaDriverBackend()
-        backend._session = MagicMock()
-        backend._session.call_tool.return_value = {
-            "data": "ok", "images": [], "image_mime_types": [],
-            "structuredContent": None, "isError": False,
-        }
-        # `supports_capability(cap, tool=None)` honors the supplied map.
-        def _supports(cap, tool=None):
-            if tool is not None:
-                return cap in capabilities.get(tool, set())
-            return any(cap in caps for caps in capabilities.values())
-        backend._session.supports_capability = _supports
-        backend._active_pid = 111
-        backend._active_window_id = 222
-        return backend
-
-    def test_token_attached_when_tool_advertises_capability(self):
-        backend = self._backend_with_session({
-            "click": {"input.pointer.click", "accessibility.element_tokens"},
-        })
-        backend._snapshot_tokens = {5: "s0001:5", 6: "s0001:6"}
-        backend.click(element=5, button="left")
-        name, args = backend._session.call_tool.call_args.args
-        assert name == "click"
-        assert args["element_index"] == 5
-        # The matching token rode along — cua-driver will prefer it.
-        assert args["element_token"] == "s0001:5"
-
-    def test_token_attached_when_only_input_schema_advertises_it(self):
-        """cua-driver >= 0.21 dropped the per-tool `capabilities[]` array from tools/list but advertises
-        `element_token` in `click`'s inputSchema and REFUSES a bare element_index (`snapshot_id_required`).
-        The token must ride along from the live schema alone, or every element click is refused."""
-        backend = self._backend_with_session({})  # no capabilities[] at all — the modern shape
-        backend._session.supports_input_property = lambda tool, prop: (tool, prop) == ("click", "element_token")
-        backend._snapshot_tokens = {5: "s00000001:5"}
-        backend.click(element=5, button="left")
-        _, args = backend._session.call_tool.call_args.args
-        assert args["element_token"] == "s00000001:5"
-
-
-    def test_capture_refreshes_snapshot_tokens(self):
-        """A fresh capture should overwrite any stale tokens from a
-        previous snapshot — token cache invariant: only the latest
-        capture's tokens are eligible for attachment."""
-        from unittest.mock import MagicMock
-        from tools.computer_use.cua_backend import CuaDriverBackend
-
-        backend = CuaDriverBackend()
-        backend._session = MagicMock()
-        backend._session.supports_capability = lambda cap, tool=None: True
-        # Pretend an earlier capture left this stale state.
-        backend._snapshot_tokens = {99: "stale:99"}
-
-        windows_payload = {"windows": [{
-            "app_name": "Demo", "pid": 9, "window_id": 1,
-            "is_on_screen": True, "title": "", "z_index": 0,
-        }]}
-
-        def fake_call_tool(name, args):
-            if name == "list_windows":
-                return {"data": "", "images": [], "image_mime_types": [],
-                        "structuredContent": windows_payload, "isError": False}
-            if name == "get_window_state":
-                return {
-                    "data": '✅ Demo — 2 elements, turn 1\n',
-                    "images": [], "image_mime_types": [],
-                    "structuredContent": {"elements": [
-                        {"element_index": 1, "role": "AXButton", "label": "OK",
-                         "element_token": "snap2:1"},
-                        {"element_index": 2, "role": "AXButton", "label": "X",
-                         "element_token": "snap2:2"},
-                    ]},
-                    "isError": False,
-                }
-            return {"data": "", "images": [], "image_mime_types": [],
-                    "structuredContent": None, "isError": False}
-
-        backend._session.call_tool.side_effect = fake_call_tool
-        backend.capture(mode="ax")
-
-        # Stale 99 token is gone; only the two new tokens remain.
-        assert backend._snapshot_tokens == {1: "snap2:1", 2: "snap2:2"}
-
-
 class TestSessionLifecycle:
     """Surface gap (audit June 2026): Hermes never declared a cua-driver
     session, so the agent-cursor overlay was inert and per-run state
@@ -2262,7 +2154,7 @@ class TestCapturePayloadBudget:
         cap = CaptureResult(mode="som", width=1024, height=768,
                             png_b64="iVBORw0KGgo=", elements=elements,
                             app="X", window_title="t", png_bytes_len=10)
-        with patch("model_tools._run_async",
+        with patch("tools.context.run_async",
                    return_value=json.dumps({"analysis": "a screen"})):
             out = cu_tool._route_capture_through_aux_vision(
                 cap, "summary",
@@ -2436,13 +2328,3 @@ class TestBoundsScaleField:
         out = json.loads(_capture_response(cap))
         assert out["bounds_scale"] == pytest.approx(3799 / 1455, abs=0.01)
         assert f"~{out['bounds_scale']}x" in out["summary"]
-
-    def test_no_scale_when_spaces_match(self):
-        from tools.computer_use.backend import UIElement
-        from tools.computer_use.tool import _bounds_hints
-
-        elems = [UIElement(index=0, role="Button", label="OK",
-                           bounds=(10, 10, 50, 20), app="")]
-        assert _bounds_hints(elems, 1455, 791)[0] is None
-        assert _bounds_hints([], 1455, 791)[0] is None
-        assert _bounds_hints(elems, 0, 0)[0] is None

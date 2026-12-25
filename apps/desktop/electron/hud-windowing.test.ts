@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { hudWindowingView, linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
+import { hudWindowingView, resolveHudWindowing } from './hud-windowing'
 
 const X11_SESSION = { DISPLAY: ':0', XDG_SESSION_TYPE: 'x11' }
 const WAYLAND_SESSION = { WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
@@ -94,13 +94,6 @@ test('a backend nobody recognises follows the session, not a silent X11 default'
   assert.equal(input('linux', X11_SESSION, ['--ozone-platform=headless']), 'solid')
   assert.equal(input('linux', WAYLAND_SESSION, ['--ozone-platform=headless']), 'click-through')
   assert.equal(input('linux', {}, []), 'solid')
-})
-
-test('linuxOzoneBackend is the session/argv normalizer', () => {
-  assert.equal(linuxOzoneBackend(X11_SESSION, []), 'x11')
-  assert.equal(linuxOzoneBackend(WAYLAND_SESSION, []), 'wayland')
-  assert.equal(linuxOzoneBackend(WAYLAND_SESSION, ['--ozone-platform=x11']), 'x11')
-  assert.equal(linuxOzoneBackend(X11_SESSION, ['--ozone-platform-hint=auto']), 'x11')
 })
 
 test('the renderer view is a boolean slice of the profile', () => {

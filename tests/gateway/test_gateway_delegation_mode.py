@@ -30,6 +30,9 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
 from tests.fakes.fake_llm_provider import FakeLLMServer, Hang, Text, ToolCall, write_hermes_home
+from tests.fixtures.storage_read import session_row
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.gateway.test_run_progress_topics import _make_runner
 from tests.waiting import wait_until
 
@@ -100,7 +103,7 @@ def _delegate_def(request: dict) -> dict:
 @pytest.fixture
 def dispatches(monkeypatch):
     """Every hand-off to the async completion registry (the background path)."""
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     calls = []
     real = async_delegation.dispatch_async_delegation_batch
@@ -116,7 +119,7 @@ def dispatches(monkeypatch):
 async def _turn(monkeypatch, config: dict, *, platform=Platform.WHATSAPP, model=None, during=None):
     """One inbound message through the real gateway turn; returns (chat, the parent's model requests)."""
     import gateway.run as gateway_run
-    from tools import async_delegation
+    from agent.subagents import background as async_delegation
 
     home = Path(os.environ["HERMES_HOME"])
     chat = _Chat(platform)
@@ -178,7 +181,7 @@ async def test_interim_off_joins_the_children_and_the_chat_gets_one_completed_an
 
 @pytest.mark.asyncio
 async def test_interim_on_keeps_the_background_path_and_its_schema_byte_identical(monkeypatch, dispatches):
-    import model_tools
+    from tools import schemas as tool_schemas
 
     chat, requests = await _turn(monkeypatch, {})
 
@@ -186,7 +189,7 @@ async def test_interim_on_keeps_the_background_path_and_its_schema_byte_identica
     assert len(dispatches) == 1
     delegate = _delegate_def(requests[0])
     assert END_TURN in delegate["description"]
-    registry_delegate = next(t["function"] for t in model_tools.get_tool_definitions(
+    registry_delegate = next(t["function"] for t in tool_schemas.get_tool_definitions(
         enabled_toolsets=["delegation", "todo"], quiet_mode=True) if t["function"]["name"] == "delegate_task")
     assert delegate == registry_delegate
     assert '"dispatched"' in requests[-1]["messages"][-1]["content"]
@@ -233,7 +236,7 @@ async def test_stop_during_the_inline_wait_cancels_the_children(monkeypatch, dis
     """``/stop`` hard-interrupts the running parent and a follow-up message under the default
     ``busy_input_mode: interrupt`` soft-interrupts it; inline children are attached to the parent, so either
     reaches the child's in-flight request and the turn ends without waiting for the provider."""
-    from tools import delegate_tool
+    from agent.subagents import spawn as delegate_tool
 
     parents, stops = [], []
     real_build = delegate_tool._build_child_agent
@@ -282,7 +285,7 @@ def test_each_profile_resolves_its_own_mode_under_the_multiplexer(monkeypatch, t
     """A -> B -> A through ``_profile_scope_for_source`` (the seam every turn enters): the mode comes from the
     routed profile's own config, never from whichever profile resolved last."""
     from agent import secret_scope
-    from tools.delegate_tool_config import gateway_delegation_inline
+    from agent.subagents.config import gateway_delegation_inline
 
     root = tmp_path / "hermes"
     beta = root / "profiles" / "beta"
@@ -311,14 +314,14 @@ def test_each_profile_resolves_its_own_mode_under_the_multiplexer(monkeypatch, t
 
 async def _two_turns(monkeypatch, config: dict, *, first_heartbeat: bool, restart_between=False):
     """Two turns on one Telegram chat through a runner WITH an agent cache (the second turn reuses the first turn's
-    agent) and a real SessionDB in the temp HERMES_HOME (the tools[] pin is persisted). ``restart_between`` drops
+    agent) and a real store in the temp HERMES_HOME (the tools[] pin is persisted). ``restart_between`` drops
     the cache between the turns, so the second turn builds a fresh agent that restores the session's pin.
     Returns (chat, the delegate_task definition of each parent request, the persisted pin)."""
     import json
 
     import gateway.run as gateway_run
-    from hermes_state import SessionDB
-    from tools import async_delegation
+    from gateway.run import _SESSION_DB_UNPINNED
+    from agent.subagents import background as async_delegation
 
     home = Path(os.environ["HERMES_HOME"])
     platform = Platform.TELEGRAM
@@ -336,8 +339,9 @@ async def _two_turns(monkeypatch, config: dict, *, first_heartbeat: bool, restar
             "api_key": "sk-fake-e2e", "base_url": srv.base_url, "provider": "custom", "api_mode": "chat_completions"})
         runner = _make_runner(chat)
         runner.config.streaming = StreamingConfig(enabled=False)
-        runner._session_db = SessionDB(home / "state.db")
-        runner._session_db.create_session("s1", source=platform.value)  # the session store creates the row first
+        runner._session_db_pinned = _SESSION_DB_UNPINNED  # the turn's agent writes through runner.persistence
+        runner.session_store.persistence = db = storage_handle(home)
+        seed_session(db, "s1", platform.value)  # the session store creates the row first
         runner._agent_cache, runner._agent_cache_lock = {}, threading.Lock()
         heartbeats, history = [first_heartbeat, False], []
 
@@ -357,7 +361,7 @@ async def _two_turns(monkeypatch, config: dict, *, first_heartbeat: bool, restar
             event = MessageEvent(text=f"How is billing doing? ({i})", source=source, message_type=MessageType.TEXT)
             await asyncio.wait_for(chat._process_message_background(event, session_key), timeout=60)
             await asyncio.to_thread(wait_until, lambda: async_delegation.active_count() == 0, 30, 0.02, "async units")
-        row = runner._session_db.get_session("s1") or {}
+        row = session_row(db, "s1") or {}
         pin = json.loads(row["tool_names"]) if row.get("tool_names") else None
     schemas = [_delegate_def(r["body"]) for r in srv.requests if r["kind"] == "main" and GOAL not in _first_user_text(r)]
     return chat, schemas, pin
@@ -398,7 +402,7 @@ async def test_a_heartbeat_built_agent_pins_the_configured_mode_across_a_restart
 @pytest.mark.parametrize("platform_key", ["api_server", "local", "webhook"])
 def test_auto_never_joins_on_a_surface_that_is_not_a_chat(platform_key):
     """``auto`` is about a pause message reaching a person: API, local and webhook turns keep today's path."""
-    from tools.delegate_tool_config import gateway_delegation_inline
+    from agent.subagents.config import gateway_delegation_inline
 
     assert gateway_delegation_inline(_interim(False), platform_key, interim_enabled=False) is False
     assert gateway_delegation_inline({"delegation": {"gateway_mode": "inline"}}, platform_key, interim_enabled=True)

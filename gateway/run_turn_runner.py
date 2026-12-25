@@ -671,7 +671,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         agent.request_overrides = overrides
         agent._gateway_turn_request_overrides = turn_overrides
 
-    def _wire_turn_agent_callbacks(self, agent, turn_route, reasoning_config,
+    def _wire_turn_agent_callbacks(self, agent, turn_route, reasoning_config, reasoning_pinned,
                                    stream_delta_cb, interim_assistant_cb, want_interim_messages):
         """Per-message state (callbacks, reasoning, voice route) — never baked into the cached agent."""
         ctx = self._ctx
@@ -709,6 +709,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
         agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None
         agent.reasoning_config, agent.service_tier = reasoning_config, turn_route.get("service_tier")
+        agent.reasoning_pinned = reasoning_pinned
         _load_daybreak = getattr(runner, "_load_daybreak", None)  # absent on minimal test runners
         agent.daybreak = callable(_load_daybreak) and _load_daybreak(ctx.source) is True
         _surface = getattr(runner, "_daybreak_surface", None)  # read by Daybreak delegation routes
@@ -1694,7 +1695,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         reasoning_config = (policy.current_reasoning_config(runner, ctx.session_key) if policy else
             runner._resolve_session_reasoning_config(source=ctx.source, session_key=ctx.session_key, model=model))
         from gateway.session_cli_turn import one_turn_reasoning
-        reasoning_config = one_turn_reasoning(self, reasoning_config)  # `/model --once --reasoning X`
+        session_reasoning, reasoning_config = reasoning_config, one_turn_reasoning(self, reasoning_config)
+        # Explicit levels (the session's, `/model --once --reasoning X`, a request's below) outrank a
+        # fallback model's config; one_turn_reasoning returns its input unchanged when no level applies.
+        reasoning_pinned = reasoning_config is not session_reasoning or (
+            policy.reasoning_pinned(runner, ctx.session_key) if policy else runner._session_reasoning_pinned(ctx.session_key))
         service_tier = (policy.current_service_tier(runner, ctx.session_key) if policy else
             runner._resolve_session_service_tier(source=ctx.source, session_key=ctx.session_key))
         from gateway.session_api_turn import api_execution
@@ -1703,7 +1708,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.platforms.api_server import _request_reasoning_config, _request_service_tier, _REQUEST_OPTION_MISSING
             requested_reasoning = _request_reasoning_config(api['settings'].get('model_options'))
             if requested_reasoning is not None:
-                reasoning_config = requested_reasoning
+                reasoning_config, reasoning_pinned = requested_reasoning, True
             tier = _request_service_tier(api['settings'].get('model_options'))
             if tier is not _REQUEST_OPTION_MISSING:
                 service_tier = tier
@@ -1729,7 +1734,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Set every turn (None clears it): a cached agent must not keep a login failure that resolved.
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
-        self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
+        self._wire_turn_agent_callbacks(
+            agent, turn_route, reasoning_config, reasoning_pinned, stream_delta_cb, interim_cb, want_interim)
         if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
             raise TurnAbandoned(ctx.session_key)
         from gateway.run_turn_progress import local_viewer_turn

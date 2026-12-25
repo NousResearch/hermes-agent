@@ -57,7 +57,7 @@ def _wire(user_config, **runner_attrs):
         _notice_callback_sync=lambda *a, **k: None,
         _attach_session_title_callback=lambda agent, ctx: None,
     )
-    TurnRunner._wire_turn_agent_callbacks(holder, agent, {}, None, None, None, False)
+    TurnRunner._wire_turn_agent_callbacks(holder, agent, {}, None, False, None, None, False)
     return agent
 
 

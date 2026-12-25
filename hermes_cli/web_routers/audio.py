@@ -36,6 +36,10 @@ from hermes_cli.web_models import (
 from typing import Any, Dict, Optional
 
 _log = logging.getLogger("hermes_cli.web_server")
+# Some TTS providers cap concurrent synthesis requests (ElevenLabs: 2 on lower tiers).
+# Mobile clients request reply audio in parallel chunks; serialize them so the provider
+# does not reject the extras with HTTP 429 and drop their audio.
+_SPEAK_TTS_SLOT = asyncio.Semaphore(1)
 router = APIRouter()
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
@@ -367,7 +371,8 @@ async def speak_text(payload: TTSSpeakRequest, profile: Optional[str] = None):
     with http_failure("Desktop voice TTS failed", 500, "Speech synthesis failed"):
         from tools.tts_tool import text_to_speech_tool
 
-        result_json = await _run_config_scoped(profile, lambda: text_to_speech_tool(text))
+        async with _SPEAK_TTS_SLOT:
+            result_json = await _run_config_scoped(profile, lambda: text_to_speech_tool(text))
 
     try:
         result = json.loads(result_json) if isinstance(result_json, str) else result_json

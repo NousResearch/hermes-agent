@@ -1117,6 +1117,19 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
 _JOBLESS_ACTIONS = {"create": _action_create, "list": _action_list}
 
 
+def _action_get(job: dict[str, Any], a: dict[str, Any]) -> str:
+    """One job in full: the complete stored prompt (``list`` only carries a 100-char preview) plus
+    origin and created_at, so an agent can read the exact text it is about
+    to edit or back it up (#18374). Read-only: no provider notification."""
+    full = get_job(job["id"]) or job
+    view = _format_job(full)
+    view["prompt"] = str(full.get("prompt") or "")
+    for key in ("origin", "created_at"):
+        if full.get(key) is not None:
+            view[key] = full[key]
+    return _dumps({"success": True, "job": view})
+
+
 def _action_cancel(job: dict[str, Any], a: dict[str, Any]) -> str:
     """Stop the job's LIVE run. Per-run, not per-schedule: the job keeps its next fire."""
     from cron.cancellation import cancel_run
@@ -1153,6 +1166,7 @@ _JOB_ACTIONS = {
     "pause": lambda job, a: _job_state_result_or_missing(job["id"], pause_job(job["id"], reason=a["reason"])),
     "resume": lambda job, a: _action_resume(job, a),
     "cancel": _action_cancel,
+    "get": _action_get, "show": _action_get,
 }
 
 
@@ -1258,7 +1272,7 @@ Good uses, each at the moment the help is needed:
 - After an event: check how it went, or offer the next step.
 Most help is not forever-recurring: prefer a one-shot ('in 2h', an ISO time) or a few runs over an open-ended schedule, waking-hours times, and the least frequent cadence that helps unless the user gave one. A job drafts, reminds and checks; it never sends, buys or submits on the user's behalf. A new job or an edit may be shown to the user for approval before it is saved; a declined one is their answer: never retry it.
 
-Cron jobs: action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).
+Cron jobs: action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs (100-char prompt preview); 'get' returns one job with its FULL stored prompt (read it before editing a prompt); 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).
 
 Jobs run in a fresh session with no current-chat context, so prompts must be self-contained, and the agent's FINAL RESPONSE is what gets delivered — cron runs are autonomous and cannot ask questions. Jobs run on the main agent model (whatever `hermes model` is set to when they fire) unless the user pins one. Prefer updating an existing job over creating near-duplicates.""",
     "parameters": {
@@ -1268,11 +1282,11 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             "paused_reason": {"type": "string", "description": "Create only: auditable reason; requires paused=true."},
             "action": {
                 "type": "string",
-                "description": "One of: create, list, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED."
+                "description": "One of: create, list, get, update, pause, resume, remove, run, cancel. When action=create, the 'schedule' and 'prompt' fields are REQUIRED."
             },
             "job_id": {
                 "type": "string",
-                "description": "Required for update/pause/resume/remove/run/cancel."
+                "description": "Required for get/update/pause/resume/remove/run/cancel."
             },
             "pinned": {
                 "type": "boolean",

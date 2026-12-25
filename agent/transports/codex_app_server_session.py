@@ -56,6 +56,8 @@ class TurnResult:
     token_usage_last: Optional[dict[str, Any]] = None
     model_context_window: Optional[int] = None
     compacted: bool = False
+    # turn/completed failed with codexErrorInfo=contextWindowExceeded: the thread itself is over the window.
+    context_window_exceeded: bool = False
     # Codex likely wedged (turn timeout, dead subprocess, token refresh failure): caller respawns next turn.
     should_retire: bool = False
 
@@ -559,6 +561,8 @@ class CodexAppServerSession:
             if turn_status and turn_status not in {"completed", "interrupted"} and turn_obj.get("error"):
                 err_msg = _format_responses_error(turn_obj["error"], str(turn_status))
                 self._set_classified_error(result, f"turn ended status={turn_status}", err_msg, err_msg)
+                result.context_window_exceeded = (
+                    isinstance(turn_obj["error"], dict) and turn_obj["error"].get("codexErrorInfo") == "contextWindowExceeded")
             return True
 
         self._drive_turn(

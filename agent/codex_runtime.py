@@ -163,11 +163,13 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
     the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
     estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381).
-    ``adjudicate=False`` (a compact-only turn) accounts the call but neither feeds the compressor, anchors,
-    nor consumes the pending post-compaction verdict: no request was sampled on the compacted thread."""
+    ``adjudicate=False`` (a compact-only turn, or a stopped/failed turn without usage) accounts the call but
+    neither feeds the compressor, anchors, nor consumes the pending post-compaction verdict: nothing measured
+    the compacted thread."""
     from agent.prompt_cache_lifecycle import session_totals_lock
     from agent.turn_usage import (
-        add_session_usage, cache_clock_column, unlatch_compressor_on_usage_less_response, usage_cost_or_unknown,
+        add_session_usage, cache_clock_column, feed_compressor_usage, unlatch_compressor_on_usage_less_response,
+        usage_cost_or_unknown,
     )
 
     usage = getattr(turn, "token_usage_last", None)
@@ -209,7 +211,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
     if compressor is not None:
         try:
             if adjudicate:
-                compressor.update_from_response(usage_dict)
+                feed_compressor_usage(compressor, usage_dict)
             context_window = getattr(turn, "model_context_window", None)
             if isinstance(context_window, int) and context_window > 0:
                 compressor.context_length = context_window
@@ -781,7 +783,11 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     # run_conversation() already bumped _turns_since_memory / _user_turn_count; only _iters_since_skill is ours.
     agent._iters_since_skill = getattr(agent, "_iters_since_skill", 0) + turn.tool_iterations
     _record_codex_app_server_compaction(agent, turn)
-    usage_result = _record_codex_app_server_usage(agent, turn, messages=messages)
+    # A stopped or transiently failed turn without usage measured nothing on the thread: it must not settle
+    # the compaction verdict or mark the provider usage-less. An overflow failure is itself the verdict.
+    adjudicate = (bool(getattr(turn, "token_usage_last", None)) or getattr(turn, "context_window_exceeded", False)
+                  or (not turn.interrupted and turn.error is None))
+    usage_result = _record_codex_app_server_usage(agent, turn, messages=messages, adjudicate=adjudicate)
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
     should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
                             and "skill_manage" in agent.valid_tool_names)

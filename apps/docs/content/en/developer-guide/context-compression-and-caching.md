@@ -497,8 +497,11 @@ mechanism instead:
 - After a Hermes-initiated compaction (manual or automatic), Hermes waits for
   the thread's next real turn to report usage before its threshold can start
   another one; the compaction turn's own usage report describes the old
-  history or an estimate, not the compacted thread. Gateway hygiene's hard
-  message-count limit still applies.
+  history or an estimate, not the compacted thread. A turn that is stopped or
+  fails before reporting usage keeps the wait; a completed turn without usage
+  or a context-window overflow ends it. Hermes ends the wait itself, so plugin
+  context engines need not track it. Gateway hygiene's hard message-count
+  limit still applies.
 
 Hermes' local transcript is never rewritten on this runtime — state.db records
 the compaction boundary while the visible transcript stays intact. Codex OAuth

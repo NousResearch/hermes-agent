@@ -346,6 +346,14 @@ def flush_pending_moa_usage(
     return book_moa_advisor_usage(agent, ref_usage, ref_cost, model=model, session_id=session_id)
 
 
+def feed_compressor_usage(compressor: Any, usage: dict[str, Any]) -> None:
+    """Hand an accepted response's usage to the context engine and consume the pending compaction verdict.
+    The host arms ``awaiting_real_usage_after_compression`` on any engine, so the host consumes it: a plugin
+    engine only tracks tokens (``ContextEngine`` contract) and never clears it itself."""
+    compressor.update_from_response(usage)
+    compressor.awaiting_real_usage_after_compression = False
+
+
 def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool = True) -> None:
     """A response without ``usage`` cannot adjudicate a pending compaction verdict; unlatch
     preflight deferral and notify the compressor (accepted output only)."""
@@ -354,8 +362,9 @@ def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool
     if getattr(compressor, "awaiting_real_usage_after_compression", False):
         # No usage -> cannot adjudicate the prior compaction; consume the
         # pending verdict so later readings aren't charged to it and
-        # preflight deferral isn't latched indefinitely.
-        compressor.update_from_response({})
+        # preflight deferral isn't latched indefinitely. Zeros, not {}: the
+        # contract promises engines prompt/completion/total_tokens.
+        feed_compressor_usage(compressor, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
     _note_usage_less = getattr(compressor, "note_usage_less_response", None)
     if callable(_note_usage_less):
         _note_usage_less()
@@ -520,7 +529,7 @@ def record_response_usage(
         _completed_compaction_pending = bool(
             getattr(compressor, "_verify_compaction_cleared_threshold", False)
         )
-        compressor.update_from_response(usage_dict)
+        feed_compressor_usage(compressor, usage_dict)
         # Usage-anchored accounting: snapshot exact provider usage against the durable
         # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
         # anchors on the turn's FIRST response: later same-turn responses inflate

@@ -33,10 +33,32 @@ import json
 import sys
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 
 from docx_common import iter_all_paragraphs, replace_in_paragraph
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+class EditError(ValueError):
+    """An invalid edit argument."""
+
+
+def _check_index(index: int, size: int, label: str, *, allow_end: bool = False) -> None:
+    if not 0 <= index < size + int(allow_end):
+        raise EditError(f"{label} index {index} is out of range ({size} entries)")
+
+
+def _paragraph_style(doc, name):
+    if name is None:
+        return None
+    try:
+        style = doc.styles[name]
+    except KeyError as exc:
+        raise EditError(f"paragraph style {name!r} is not defined") from exc
+    if style.type != WD_STYLE_TYPE.PARAGRAPH:
+        raise EditError(f"{name!r} is not a paragraph style")
+    return style
 
 
 def _q(tag: str) -> str:
@@ -51,30 +73,45 @@ def cmd_replace(doc, args) -> dict:
 
 
 def cmd_set_cell(doc, args) -> dict:
-    cell = doc.tables[args.table].cell(args.row, args.col)
+    tables = doc.tables
+    _check_index(args.table, len(tables), "table")
+    rows = tables[args.table].rows
+    _check_index(args.row, len(rows), "row")
+    row = rows[args.row]
+    cells = row.cells
+    # A row can omit leading or trailing grid columns.
+    offset = args.col - row.grid_cols_before
+    if not 0 <= offset < len(cells):
+        raise EditError(f"column index {args.col} has no cell in row {args.row}")
+    cell = cells[offset]
     cell.text = args.text
     return {"table": args.table, "row": args.row, "col": args.col}
 
 
 def cmd_insert(doc, args) -> dict:
     paras = doc.paragraphs
+    _check_index(args.index, len(paras), "paragraph", allow_end=True)
+    style = _paragraph_style(doc, args.style)
     if args.index < len(paras):
         anchor = paras[args.index]
-        new_para = anchor.insert_paragraph_before(args.text, style=args.style)
+        new_para = anchor.insert_paragraph_before(args.text, style=style)
     else:
-        new_para = doc.add_paragraph(args.text, style=args.style)
+        new_para = doc.add_paragraph(args.text, style=style)
     return {"inserted_at": args.index, "text": new_para.text}
 
 
 def cmd_delete(doc, args) -> dict:
-    para = doc.paragraphs[args.index]
-    el = para._element
+    paras = doc.paragraphs
+    _check_index(args.index, len(paras), "paragraph")
+    el = paras[args.index]._element
     el.getparent().remove(el)
     return {"deleted_index": args.index}
 
 
 def cmd_style(doc, args) -> dict:
-    doc.paragraphs[args.index].style = doc.styles[args.style]
+    paras = doc.paragraphs
+    _check_index(args.index, len(paras), "paragraph")
+    paras[args.index].style = _paragraph_style(doc, args.style)
     return {"index": args.index, "style": args.style}
 
 
@@ -141,6 +178,7 @@ def _add_field(para, instr: str, placeholder: str) -> None:
 
 def cmd_toc(doc, args) -> dict:
     paras = doc.paragraphs
+    _check_index(args.index, len(paras), "paragraph", allow_end=True)
     if args.index < len(paras):
         para = paras[args.index].insert_paragraph_before("")
     else:
@@ -247,4 +285,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except EditError as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        sys.exit(1)

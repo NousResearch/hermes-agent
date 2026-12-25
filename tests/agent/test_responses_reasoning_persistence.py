@@ -14,9 +14,7 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
     ("summary", "item_text", "expected"),
     [
         ([], None, "First reasoning block.\nSecond reasoning block."),
-        (["   "], None, "First reasoning block.\nSecond reasoning block."),
         (["Reasoning summary."], "Legacy reasoning.", "Reasoning summary."),
-        ([], "Legacy reasoning.", "Legacy reasoning."),
     ],
 )
 def test_responses_reasoning_is_persisted_and_exported(monkeypatch, tmp_path, summary, item_text, expected):

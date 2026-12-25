@@ -84,11 +84,12 @@ def _canonical_issuer_kind(kind: Any) -> Any:
 
 def _takes_plaintext_reasoning(issuer_kind: Any) -> bool:
     """Third-party ``other:<url>`` endpoint: a ``reasoning_text`` item it returned may be sent back to it. Official
-    OpenAI / Codex / xAI / Azure routes (and profile-declared issuers) carry continuity in ``encrypted_content`` only."""
+    OpenAI / Codex / xAI / Azure / Copilot routes (and profile-declared issuers) carry continuity in ``encrypted_content`` only."""
     from utils import base_url_host_matches
 
+    official = ("openai.com", "chatgpt.com", "x.ai", "azure.com", "githubcopilot.com")
     return isinstance(issuer_kind, str) and issuer_kind.startswith("other:") and not any(
-        base_url_host_matches(issuer_kind[len("other:"):], host) for host in ("openai.com", "azure.com")
+        base_url_host_matches(issuer_kind[len("other:"):], host) for host in official
     )
 
 

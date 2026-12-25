@@ -329,10 +329,15 @@ class AuthorityConnection:
         """Connection bound to the sibling authority a ``profile`` param names, or None for our own
         home. Only a host-scoped grant (the Desktop's shared-primary socket, the dashboard gate)
         reaches a sibling; a profile-bound ticket naming any other profile is a mismatch, exactly
-        like a profile nobody here serves. Never a fallback, never a rewritten profile_id."""
+        like a profile nobody here serves. Never a fallback, never a rewritten profile_id.
+        Our own home (also a *profile* of None) counts as a sibling once its authority retired: a
+        host-scoped grant follows the profile to the authority that serves it now."""
         from hermes_cli.profiles import profile_matches_home
-        if profile_matches_home(profile, Path(self.authority.profile_id)):
-            return None
+        own = not profile or profile_matches_home(profile, Path(self.authority.profile_id))
+        if own:
+            if not (self.host_scoped and getattr(self.authority, 'retired', False)):
+                return None
+            profile = Path(self.authority.profile_id).name  # the launch profile never retires alone
         if not self.host_scoped:
             raise AuthorityRefusal('profile_mismatch')
         registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
@@ -354,16 +359,14 @@ class AuthorityConnection:
             # A shared socket holds such a frame until the start ends (``awaits_profile_start``); this
             # answers one whose wait ran out.
             raise AuthorityRefusal('runtime_draining', field='profile', detail='the profile is still starting')
-        raise AuthorityRefusal('profile_mismatch')
+        raise AuthorityRefusal('runtime_retired' if own else 'profile_mismatch')
 
     def serving_connection(self, params):
         """The connection ``dispatch`` hands a request with *params* to: this one, or the sibling a
         served ``profile`` names (``_sibling_for``); None when dispatch would refuse the profile."""
         profile = params.get('profile') if isinstance(params, dict) else None
-        if not (isinstance(profile, str) and profile):
-            return self
         try:
-            return self._sibling_for(profile) or self
+            return self._sibling_for(profile if isinstance(profile, str) else None) or self
         except AuthorityRefusal:
             return None
 
@@ -494,15 +497,15 @@ class AuthorityConnection:
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
         profile = params.get('profile')
+        try:
+            routed = self._sibling_for(profile if isinstance(profile, str) else None)
+        except AuthorityRefusal as exc:
+            _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
+            return {'jsonrpc': '2.0', 'id': rid, 'error': {
+                'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
+        if routed is not None:
+            return await routed.dispatch(request)
         if isinstance(profile, str) and profile:
-            try:
-                routed = self._sibling_for(profile)
-            except AuthorityRefusal as exc:
-                _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
-                return {'jsonrpc': '2.0', 'id': rid, 'error': {
-                    'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
-            if routed is not None:
-                return await routed.dispatch(request)
             # Our own home: the scope is implicit for the strict session verbs, which refuse
             # unknown keys; every other handler validates ``profile`` itself.
             if method in _PROFILE_IMPLICIT:
@@ -1417,7 +1420,8 @@ class AuthorityConnection:
             # Deletion may already have evicted a subscribed session; its membership died
             # with it, and one retired ID must not leave the others (or the transport) attached.
             # A sibling's teardown runs under the primary socket's scope: detach as this owner, as dispatch does.
-            if self.subscriptions or self.handed_back:
+            # A retired authority's store is closed: nothing can be read or detached there any more.
+            if (self.subscriptions or self.handed_back) and not getattr(self.authority, 'retired', False):
                 from gateway.session_authorities import async_owner_scope
                 async with async_owner_scope(self.authority):
                     for session_id, subscription in list(self.subscriptions.items()):

@@ -429,12 +429,18 @@ platforms:
     extra:
       ws_reconnect_interval: 120   # 重连尝试间隔秒数（默认：120）
       ws_ping_interval: 30         # WebSocket ping 间隔秒数（可选；未设置时使用 SDK 默认值）
+      ws_connect_timeout: 30       # 单次重连尝试的超时上限（默认：30）
+      ws_max_reconnect_failures: 5 # 连续失败多少次后退出进程交给 systemd 重启（默认：5）
 ```
 
 | 设置 | 配置键 | 默认值 | 说明 |
 |---------|-----------|---------|-------------|
 | 重连间隔 | `ws_reconnect_interval` | 120s | 两次重连尝试之间的等待时间 |
 | Ping 间隔 | `ws_ping_interval` | _（SDK 默认）_ | WebSocket 保活 ping 的频率 |
+| 单次尝试超时 | `ws_connect_timeout` | 30s | 一次重连尝试（获取接入点 + WebSocket 握手）的超时上限；超时即放弃本次并继续重试 |
+| 最大连续失败次数 | `ws_max_reconnect_failures` | 5 | 连续失败达到该次数后进程主动退出，交由 systemd（`Restart=always`）拉起全新的 gateway |
+
+之所以需要「单次尝试超时」：SDK 自身的重连循环没有任何超时，网络抖动时获取接入点的请求或 TLS 握手可能永久挂起，WebSocket 线程卡死而 gateway 进程看起来仍然健康（事件循环只是在空等，`WatchdogSec` 不会触发）。重连期间适配器通过 `sd_notify(STATUS=...)` 上报状态，因此 `systemctl --user status hermes-gateway-<profile>` 能直接看到类似 `Status: "Feishu WebSocket reconnect failing: ..."` 的字样。
 
 ## 按群访问控制
 

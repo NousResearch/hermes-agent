@@ -306,6 +306,8 @@ class FeishuAdapterSettings:
     ws_reconnect_interval: int = 120
     ws_ping_interval: Optional[int] = None
     ws_ping_timeout: Optional[int] = None
+    ws_connect_timeout: int = 30
+    ws_max_reconnect_failures: int = 5
     admins: frozenset[str] = frozenset()
     default_group_policy: str = ""
     group_rules: Dict[str, FeishuGroupRule] = field(default_factory=dict)
@@ -1040,6 +1042,11 @@ def _install_lark_ws_isolation(ws_client_module: Any) -> None:
         _dispatch_connect.__wrapped__ = real_connect
         _dispatch_connect.__name__ = getattr(real_connect, "__name__", "connect")
         ws_client_module.websockets.connect = _dispatch_connect
+        # The SDK's reconnect loop has no timeout on its endpoint-discovery POST; a stalled
+        # network would wedge the WS thread forever. Bound it process-wide (see ws_resilience).
+        from plugins.platforms.feishu.ws_resilience import install_http_timeout
+
+        install_http_timeout(ws_client_module)
         _WS_ISOLATION_INSTALLED = True
 
 
@@ -1047,10 +1054,24 @@ def _run_official_feishu_ws_client(ws_client: Any, adapter: Any) -> None:
     """Run the official Lark WS client in its own thread-local loop (see isolation notes above)."""
     import lark_oapi.ws.client as ws_client_module
 
+    from plugins.platforms.feishu.ws_resilience import (
+        DEFAULT_ATTEMPT_TIMEOUT,
+        DEFAULT_MAX_CONSECUTIVE_FAILURES,
+        FeishuWSReconnectGuard,
+    )
+
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     adapter._ws_thread_loop = loop
     original_configure = getattr(ws_client, "_configure", None)
+    reconnect_guard = FeishuWSReconnectGuard(
+        ws_client,
+        attempt_timeout=float(getattr(adapter, "_ws_connect_timeout", None) or DEFAULT_ATTEMPT_TIMEOUT),
+        max_consecutive_failures=int(
+            getattr(adapter, "_ws_max_reconnect_failures", None) or DEFAULT_MAX_CONSECUTIVE_FAILURES
+        ),
+        retry_delay=float(getattr(adapter, "_ws_reconnect_interval", None) or 120),
+    )
 
     def _apply_runtime_ws_overrides() -> None:
         try:
@@ -1080,11 +1101,13 @@ def _run_official_feishu_ws_client(ws_client: Any, adapter: Any) -> None:
     if original_configure is not None:
         setattr(ws_client, "_configure", _configure_with_overrides)
     _apply_runtime_ws_overrides()
+    reconnect_guard.install()
     try:
         ws_client.start()
     except Exception:
         pass
     finally:
+        reconnect_guard.uninstall()
         _ws_isolation_state.loop = None
         _ws_isolation_state.connect_kwargs = None
         if original_configure is not None:
@@ -1327,6 +1350,8 @@ class FeishuAdapter(BasePlatformAdapter):
             ws_reconnect_interval=_coerce_required_int(extra.get("ws_reconnect_interval"), default=120, min_value=1),
             ws_ping_interval=_coerce_int(extra.get("ws_ping_interval"), default=None, min_value=1),
             ws_ping_timeout=_coerce_int(extra.get("ws_ping_timeout"), default=None, min_value=1),
+            ws_connect_timeout=_coerce_required_int(extra.get("ws_connect_timeout"), default=30, min_value=1),
+            ws_max_reconnect_failures=_coerce_required_int(extra.get("ws_max_reconnect_failures"), default=5, min_value=1),
             admins=frozenset(_id_set(extra.get("admins", []))),
             default_group_policy=str(extra.get("default_group_policy", "")).strip().lower(),
             group_rules=group_rules, allow_bots=allow_bots, allow_all_dm=allow_all_dm,

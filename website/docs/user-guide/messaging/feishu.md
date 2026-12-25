@@ -487,12 +487,23 @@ platforms:
     extra:
       ws_reconnect_interval: 120   # Seconds between reconnect attempts (default: 120)
       ws_ping_interval: 30         # Seconds between WebSocket pings (optional; SDK default if unset)
+      ws_connect_timeout: 30       # Upper bound for a single reconnect attempt (default: 30)
+      ws_max_reconnect_failures: 5 # Consecutive failures before exiting for a restart (default: 5)
 ```
 
 | Setting | Config key | Default | Description |
 |---------|-----------|---------|-------------|
 | Reconnect interval | `ws_reconnect_interval` | 120s | How long to wait between reconnection attempts |
 | Ping interval | `ws_ping_interval` | _(SDK default)_ | Frequency of WebSocket keepalive pings |
+| Connect attempt timeout | `ws_connect_timeout` | 30s | Upper bound for one reconnect attempt (endpoint discovery + WebSocket handshake); a timed-out attempt is abandoned and retried |
+| Max consecutive failures | `ws_max_reconnect_failures` | 5 | After this many failed attempts in a row the process exits so systemd (`Restart=always`) starts a fresh gateway |
+
+The reconnect attempt timeout matters because the SDK's reconnect loop has none of
+its own: a stalled endpoint-discovery request or TLS handshake otherwise wedges the
+WebSocket thread forever while the gateway still looks healthy (the asyncio loop is
+idle-waiting, so the systemd watchdog never fires). While reconnecting, the adapter
+reports progress via `sd_notify(STATUS=...)`, so `systemctl --user status
+hermes-gateway-<profile>` shows e.g. `Status: "Feishu WebSocket reconnect failing: ..."`.
 
 ## Per-Group Access Control
 

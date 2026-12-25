@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createPluginContext } from '@/contrib/plugin'
 import { type PluginSettingsRoute, resolvePluginSettingsTarget } from '@/contrib/settings-pages'
 import { $agentPlugins, $agentPluginsStatus, type AgentPluginRow } from '@/store/agent-plugins'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { OverlayNav } from '../overlays/overlay-split-layout'
 
@@ -154,5 +155,73 @@ describe('Settings ▸ Plugins', () => {
 
     await waitFor(() => expect(screen.getByText('No plugin has settings yet.')).toBeTruthy())
     expect(screen.getByRole('link', { name: /Manage plugins/ }).getAttribute('href')).toBe('#/capabilities?tab=plugins')
+  })
+
+  it('offers a sub-page switcher in the redesign, where no rail lists the children', async () => {
+    const previousChoice = $shellChoice.get()
+    $shellChoice.set(true)
+
+    try {
+      const ctx = createPluginContext('notes', dispose => disposers.push(dispose))
+
+      ctx.registerSettingsPage({
+        children: [{ id: 'history', render: () => <p>History content</p>, title: 'History' }],
+        id: 'main',
+        render: () => <p>Notes home</p>,
+        title: 'Notes'
+      })
+
+      render(<Harness />)
+
+      await waitFor(() => expect(railItem('plugins:desktop:notes:main')).toBeTruthy())
+      fireEvent.click(railItem('plugins:desktop:notes:main')!)
+
+      expect(screen.getByText('Notes home')).toBeTruthy()
+
+      const switcher = () => screen.getByTestId('plugin-settings-subpages-desktop:notes:main')
+      const tab = (name: string) => within(switcher()).getByRole('button', { name }) as HTMLButtonElement
+
+      // The landing page is the first segment; the folded config_schema form
+      // (this row's own plugin) joins its child sub-page.
+      expect(tab('Notes').getAttribute('aria-pressed')).toBe('true')
+      expect(tab('History').getAttribute('aria-pressed')).toBe('false')
+      expect(tab('Agent settings').getAttribute('aria-pressed')).toBe('false')
+
+      fireEvent.click(tab('History'))
+      expect(screen.getByText('History content')).toBeTruthy()
+      expect(tab('History').getAttribute('aria-pressed')).toBe('true')
+
+      fireEvent.click(tab('Agent settings'))
+      await waitFor(() => expect(screen.getByLabelText(/Region/)).toBeTruthy())
+      expect(tab('Agent settings').getAttribute('aria-pressed')).toBe('true')
+
+      fireEvent.click(tab('Notes'))
+      expect(screen.getByText('Notes home')).toBeTruthy()
+    } finally {
+      $shellChoice.set(previousChoice)
+    }
+  })
+
+  it('keeps sub-pages on the classic rail without drawing the switcher', async () => {
+    const previousChoice = $shellChoice.get()
+    $shellChoice.set(false)
+
+    try {
+      const ctx = createPluginContext('weather', dispose => disposers.push(dispose))
+
+      ctx.registerSettingsPage({
+        children: [{ id: 'units', render: () => <p>Units content</p>, title: 'Units' }],
+        id: 'main',
+        render: () => <p>Weather home</p>,
+        title: 'Weather'
+      })
+
+      render(<Harness />)
+      fireEvent.click(railItem('plugins:desktop:weather:main')!)
+      expect(screen.getByText('Weather home')).toBeTruthy()
+      expect(screen.queryByTestId('plugin-settings-subpages-desktop:weather:main')).toBeNull()
+    } finally {
+      $shellChoice.set(previousChoice)
+    }
   })
 })

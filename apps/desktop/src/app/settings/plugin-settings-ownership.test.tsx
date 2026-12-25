@@ -312,6 +312,10 @@ describe('Settings ▸ Plugins ownership (review of #133182)', () => {
     renderSettings(pluginSettingsHref('weather', 'config'))
     await waitFor(() => expect(screen.getByText('CONFIG CHILD CONTENT')).toBeTruthy())
     expect(screen.queryByText('Weather home')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Configuration child' })).toBeTruthy()
+    // The rail entry keeps its own id; the redesign also draws the same page as a
+    // switcher segment in the detail pane, so the accessible name alone is not unique.
+    expect(document.querySelector('[data-tour="nav-plugins:desktop:weather:main:config"]')?.textContent).toBe(
+      'Configuration child'
+    )
   })
 })

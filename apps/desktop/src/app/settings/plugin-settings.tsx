@@ -1,10 +1,11 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { setEnvVar } from '@/api/config'
 import { Button } from '@/components/ui/button'
 import { Codicon, codiconIcon } from '@/components/ui/codicon'
+import { SegmentedControl, type SegmentedControlOption } from '@/components/ui/segmented-control'
 import { $pluginRecords } from '@/contrib/plugins-store'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -378,11 +379,12 @@ function PluginSettingsOverview({
   )
 }
 
-function PluginSettingsLoading() {
+function PluginSettingsLoading({ header }: { header?: ReactNode } = {}) {
   const redesign = usePortalShell()
 
   return (
     <SettingsContent>
+      {header}
       <SettingsProfileScope className="mb-5" />
       {redesign ? (
         <SettingsCardSkeleton rows={3} />
@@ -404,7 +406,16 @@ function PluginSettingsLoading() {
  *  (profile, plugin) so a scope switch remounts it (the draft goes with the
  *  old profile), it renders only rows loaded for that profile, and its save
  *  writes that profile or nothing. */
-function PluginSchemaSettingsPage({ agentKey, owner }: { agentKey: string; owner: null | string }) {
+function PluginSchemaSettingsPage({
+  agentKey,
+  header,
+  owner
+}: {
+  agentKey: string
+  /** Sub-page switcher shown above the form (redesign only). */
+  header?: ReactNode
+  owner: null | string
+}) {
   const { t } = useI18n()
   const p = t.skills.plugins
   const requestGateway = useSettingsGatewayRequest()
@@ -415,11 +426,12 @@ function PluginSchemaSettingsPage({ agentKey, owner }: { agentKey: string; owner
   const busy = useStore($agentPluginBusy) === agentKey
 
   if (!row?.settings_schema?.length) {
-    return <PluginSettingsLoading />
+    return <PluginSettingsLoading header={header} />
   }
 
   return (
     <SettingsContent>
+      {header}
       <SettingsProfileScope className="mb-5" />
       <PluginSettingsForm
         disabled={busy}
@@ -461,6 +473,41 @@ function PluginSchemaSettingsPage({ agentKey, owner }: { agentKey: string; owner
   )
 }
 
+/** Segment id of the entry's own landing page in the switcher below. */
+const SUBPAGE_LANDING_ID = 'landing'
+
+/** Redesign sub-page switcher. The portal shell draws no rail under the
+ *  Plugins row, so a multi-page entry navigates its own pages from the top of
+ *  the detail pane. Classic keeps the rail's folded children. */
+function PluginSettingsSubpageSwitcher({
+  entry,
+  onOpen,
+  target
+}: {
+  entry: PluginSettingsEntry
+  onOpen: OpenPluginSettings
+  target: PluginSettingsTarget
+}) {
+  const options: SegmentedControlOption<string>[] = [
+    { id: SUBPAGE_LANDING_ID, label: entry.title },
+    ...entry.children.map(child => ({ id: pluginSettingsNavId(entry, child), label: child.title }))
+  ]
+
+  return (
+    <div className="mb-4" data-testid={`plugin-settings-subpages-${entry.uid}`}>
+      <SegmentedControl
+        onChange={id => {
+          const child = entry.children.find(candidate => pluginSettingsNavId(entry, candidate) === id)
+          onOpen(pluginSettingsRouteOf(entry, child))
+        }}
+        options={options}
+        sizing="content"
+        value={target.child ? pluginSettingsNavId(entry, target.child) : SUBPAGE_LANDING_ID}
+      />
+    </div>
+  )
+}
+
 /** Right-hand side of Settings ▸ Plugins: the selected page, or the overview
  *  (every plugin with settings) when nothing — or something stale — is
  *  selected. */
@@ -481,6 +528,7 @@ export function PluginSettingsPane({
 }) {
   const selectedProfile = useStore($settingsRequestProfile)
   const owner = settingsScopeProfile(useSettingsRequestScope(ownerKey(selectedProfile)))
+  const redesign = usePortalShell()
 
   if (!target) {
     return pending ? (
@@ -491,12 +539,23 @@ export function PluginSettingsPane({
   }
 
   const node = target.child ?? target.entry
+  // Classic reaches sub-pages through the Settings rail's folded children;
+  // the redesign has no rail there, so the detail pane offers the switcher.
+  const switcher =
+    redesign && target.entry.children.length > 0 ? (
+      <PluginSettingsSubpageSwitcher entry={target.entry} onOpen={onOpen} target={target} />
+    ) : null
 
   if (node.agentKey) {
     // Keyed by (profile, plugin): a scope switch remounts the form, so a
     // draft never outlives the profile it was typed against.
     return (
-      <PluginSchemaSettingsPage agentKey={node.agentKey} key={JSON.stringify([owner, node.agentKey])} owner={owner} />
+      <PluginSchemaSettingsPage
+        agentKey={node.agentKey}
+        header={switcher}
+        key={JSON.stringify([owner, node.agentKey])}
+        owner={owner}
+      />
     )
   }
 
@@ -510,6 +569,7 @@ export function PluginSettingsPane({
   // hook state, fresh error boundary) instead of reconciling across pages.
   return (
     <SettingsContent key={JSON.stringify([target.entry.uid, target.child?.id ?? null])}>
+      {switcher}
       <ContribBoundary id={target.entry.key}>
         <ContribRender render={render} />
       </ContribBoundary>

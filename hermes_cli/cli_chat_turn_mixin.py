@@ -27,6 +27,7 @@ from hermes_cli.cli_abandoned_turn import (
     wait_for_abandoned_turn,
 )
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.ide_pairing.terminal import take_editor_context
 
 
 def _program_outcome(result):
@@ -550,7 +551,8 @@ class CLIChatTurnMixin:
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
-        for _note_attr in ("_pending_model_switch_note", "_pending_skills_reload_note"):
+        take_editor_context(self)  # a paired editor's queued text/selections (/ide), API-local like the notes
+        for _note_attr in ("_pending_model_switch_note", "_pending_skills_reload_note", "_pending_ide_context_note"):
             _note = getattr(self, _note_attr, None)
             if _note:
                 agent_message = _prepend_note_to_message(agent_message, _note)

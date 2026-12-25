@@ -1950,7 +1950,7 @@ export const shouldPassThroughToGlobalHandler = (
 ): boolean =>
   (key.ctrl && input === 'c') ||
   (key.ctrl && input === 'x') ||
-  (key.ctrl && input === 'o') ||
+  (key.ctrl && (input === 'o' || input === 'n')) ||
   (key.ctrl && (input === 'p' || input === 'r' || input === 't')) ||
   key.tab ||
   (key.shift && key.tab) ||

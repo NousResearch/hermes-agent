@@ -21,6 +21,7 @@ const buildOverlayState = (): OverlayState => ({
   agents: false,
   agentsInitialHistoryIndex: 0,
   approval: null,
+  artifacts: false,
   billing: null,
   clarify: null,
   confirm: null,
@@ -50,6 +51,7 @@ export const $overlayState = atom<OverlayState>(buildOverlayState())
 const BLOCKING_KEYS = [
   'agents',
   'approval',
+  'artifacts',
   'billing',
   'clarify',
   'confirm',
@@ -139,6 +141,7 @@ export const $isBlocked = computed([$overlayState, $writingPastCard], (overlay, 
  */
 export const hasFloatingPanel = (overlay: OverlayState): boolean =>
   Boolean(
+    overlay.artifacts ||
     overlay.connectors ||
     overlay.modelPicker ||
     overlay.pager ||
@@ -192,6 +195,7 @@ export const resetFlowOverlays = () =>
     agents: $overlayState.get().agents,
     agentsInitialHistoryIndex: $overlayState.get().agentsInitialHistoryIndex,
     ambient: $overlayState.get().ambient,
+    artifacts: $overlayState.get().artifacts,
     connection: $overlayState.get().connection,
     connectors: $overlayState.get().connectors,
     widget: $overlayState.get().widget,

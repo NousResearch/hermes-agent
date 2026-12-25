@@ -96,9 +96,11 @@ const captureExchange = (ctx: SlashRunCtx) => {
   const start = rows.findLastIndex(row => row.role === 'user' && !row.userSource)
   // A truncated transcript may show only the tail of the exchange. Keep notices and slash echoes.
   const target = new Set(
-    rows.slice(Math.max(0, start)).filter(row =>
-      row.role === 'system' ? row.kind === 'trail' || row.kind === 'image' : row.userSource !== 'shell'
-    )
+    rows
+      .slice(Math.max(0, start))
+      .filter(row =>
+        row.role === 'system' ? row.kind === 'trail' || row.kind === 'image' : row.userSource !== 'shell'
+      )
   )
 
   return (current: Msg[]) => current.filter(row => !target.has(row))
@@ -125,6 +127,7 @@ export const coreCommands: SlashCommand[] = [
             ['/connectors', t('slashCmd.core.help.connectors')],
             ['/verbose details [hidden|collapsed|expanded|cycle]', t('slashCmd.core.help.detailsGlobal')],
             ['/verbose details <section> [hidden|collapsed|expanded|reset]', t('slashCmd.core.help.detailsSection')],
+            ['/artifacts', t('slashCmd.core.help.artifacts')],
             ['/fortune [random|daily]', t('slashCmd.core.help.fortune')],
             ['/grid-test [cols]x[rows]', t('slashCmd.core.help.gridTest')],
             ['/dialog-test [zone]', t('slashCmd.core.help.dialogTest')]
@@ -330,7 +333,6 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-
   {
     aliases: ['ts'],
     help: 'toggle [HH:MM] timestamps on transcript messages [on|off|status]',
@@ -388,6 +390,14 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
+  {
+    help: 'browse saved plans by heading (Ctrl+N keeps your draft)',
+    name: 'artifacts',
+    run: (_arg, ctx) => {
+      patchOverlayState({ artifacts: true })
+      ctx.ran?.()
+    }
+  },
 
   {
     help: 'local fortune',
@@ -656,14 +666,15 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-
   {
     aliases: ['sb'],
     help: 'status bar position (on|off|top|bottom)',
     name: 'statusbar',
     run: (arg, ctx) => {
       const [sub = '', ...rest] = arg.trim().split(/\s+/)
-      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase()) ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()] : undefined
+      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase())
+        ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()]
+        : undefined
 
       if (owner) {
         const subArg = rest.join(' ')
@@ -692,7 +703,6 @@ export const coreCommands: SlashCommand[] = [
       saveDisplayPref(ctx, 'statusbar', next)
     }
   },
-
 
   {
     aliases: ['q'],

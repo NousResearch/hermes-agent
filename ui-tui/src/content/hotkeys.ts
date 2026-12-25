@@ -35,6 +35,7 @@ export function hotkeys(): [string, string][] {
     ['Ctrl+P', h.pasteExpand],
     ['Ctrl+R / F7', h.collapseAgents],
     ['Ctrl+O', h.modelPicker],
+    ['Ctrl+N / /artifacts', h.artifacts],
     [action + '+A/E', h.homeEnd],
     [action + '+Z / ' + action + '+Y', h.undoRedo],
     [action + '+W', h.deleteWord],

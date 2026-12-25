@@ -52,6 +52,7 @@ export const chromeEn = {
     pasteExpand: 'expand / collapse a pasted-text chip (sent pastes when the composer has none)',
     collapseAgents: 'collapse / restore live agent preview',
     modelPicker: 'open model picker (keeps your draft; applies to next turn mid-stream)',
+    artifacts: 'browse saved plans by heading (keeps your draft)',
     homeEnd: 'home / end of line',
     undoRedo: 'undo / redo input edits',
     deleteWord: 'delete word',

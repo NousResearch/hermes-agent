@@ -166,17 +166,31 @@ def _mailbox_position(read: Reader) -> str:
     return str(history_id)
 
 
-def _mail_since(read: Reader, since: float) -> Page:
-    """Gmail no longer keeps the changes after the cursor: start again from now, with the mail received since."""
-    cursor = _mailbox_position(read)
-    found = read("GMAIL_FETCH_EMAILS", user_id="me", query=f"in:inbox after:{int(since)}", max_results=_MAX_MESSAGES,
-                 include_payload=True)
-    return Page([_mail(read, str(m.get("messageId") or m.get("id")), m) for m in _list(found.get("messages"))], cursor)
+def _mail_since(read: Reader, state: dict[str, Any]) -> Page:
+    """Gmail no longer keeps the changes after the cursor: read the mail received since the last good check
+    (``query``), over several checks if need be, then go on from where the mailbox stood at the start (``then``)."""
+    items: list[Item] = []
+    token = state.get("page")
+    for _ in range(_MAX_PAGES):
+        try:
+            found = read("GMAIL_FETCH_EMAILS", user_id="me", query=state["query"], max_results=_MAX_MESSAGES,
+                         include_payload=True, page_token=token)
+        except ConnectorReadError:
+            if token and token == state.pop("page", None):  # a kept page may expire: ask again from the first
+                return _mail_since(read, state)
+            raise
+        items += [_mail(read, str(m.get("messageId") or m.get("id")), m) for m in _list(found.get("messages"))]
+        token = found.get("nextPageToken")
+        if not token:
+            return Page(items, state["then"])
+    return Page(items, json.dumps({**state, "page": token}))
 
 
 def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
     if cursor is None:
         return Page([], _mailbox_position(read))
+    if cursor.startswith("{"):
+        return _mail_since(read, json.loads(cursor))
     records: list[dict[str, Any]] = []
     token, latest = None, cursor
     for _ in range(_MAX_PAGES):
@@ -185,7 +199,7 @@ def gmail(read: Reader, cursor: Optional[str], since: float) -> Page:
                         max_results=100, page_token=token)
         except ConnectorReadError as exc:
             if _GONE.search(str(exc)):
-                return _mail_since(read, since)
+                return _mail_since(read, {"query": f"in:inbox after:{int(since)}", "then": _mailbox_position(read)})
             raise
         records += _list(page.get("history"))
         token = page.get("nextPageToken")
@@ -270,6 +284,7 @@ def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
 # --- Slack ---------------------------------------------------------------------------------------
 
 _INDEX_LAG = 600.0  # Slack's search may list a message minutes after it was sent
+_LOOK_BACK = 86400.0  # never further than this, so a told message is not listed again once its row is dropped
 
 
 def _slack_page(read: Reader, number: int, size: int) -> tuple[list[dict[str, Any]], int]:
@@ -278,22 +293,28 @@ def _slack_page(read: Reader, number: int, size: int) -> tuple[list[dict[str, An
     return _list(found.get("matches")), int(_dict(found.get("paging")).get("pages") or 1)
 
 
+def _slack_cursor(floor: float, newest: float) -> str:
+    return f"{floor:.6f} {max(newest, time.time() - _LOOK_BACK):.6f}"
+
+
 def slack(read: Reader, cursor: Optional[str], since: float) -> Page:
     """Slack's ``to:me`` search, newest first: direct messages and mentions, never the user's own."""
     if cursor is None:
         newest = _slack_page(read, 1, 1)[0]
         start = float(newest[0].get("ts") or 0) if newest else time.time()
         return Page([], f"{start:.6f} {start:.6f}")
-    floor, last = (float(part) for part in cursor.split())
+    # "<start> <newest seen>", plus "<page> <newest of this backlog>" while a backlog takes several checks.
+    floor, last, *backlog = (float(part) for part in cursor.split())
     after = max(floor, last - _INDEX_LAG)
     items: list[Item] = []
-    newest_seen = last
-    for number in range(1, _MAX_PAGES + 1):
+    first, newest_seen = (int(backlog[0]), backlog[1]) if backlog else (1, last)
+    # New messages push the older ones to later pages, so going on from the last page read skips none.
+    for number in range(first, first + _MAX_PAGES):
         matches, pages = _slack_page(read, number, 100)
         for match in matches:
             ts, channel = float(match.get("ts") or 0), _dict(match.get("channel"))
             if ts <= after:
-                return Page(items, f"{floor:.6f} {newest_seen:.6f}")
+                return Page(items, _slack_cursor(floor, newest_seen))
             newest_seen = max(newest_seen, ts)
             direct = bool(channel.get("is_im") or channel.get("is_mpim"))
             text = str(match.get("text") or "")
@@ -302,8 +323,8 @@ def slack(read: Reader, cursor: Optional[str], since: float) -> Page:
                 "where": "direct message" if direct else f"#{channel.get('name') or ''}"[:200],
                 "text": clean_body(text)}, skip="" if direct or "<@" in text else "not to the user", at=ts))
         if number >= pages:
-            break
-    return Page(items, f"{floor:.6f} {newest_seen:.6f}")
+            return Page(items, _slack_cursor(floor, newest_seen))
+    return Page(items, f"{floor:.6f} {last:.6f} {number} {newest_seen:.6f}")
 
 
 FEEDS: Mapping[str, Callable[[Reader, Optional[str], float], Page]] = {

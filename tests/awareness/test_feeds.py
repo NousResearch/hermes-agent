@@ -53,6 +53,33 @@ def test_an_expired_gmail_cursor_restarts_from_the_last_good_check():
     assert (_kept(page), page.cursor) == (["m"], "900")
 
 
+def test_mail_from_a_long_break_is_all_read_before_the_cursor_moves_on():
+    """Gmail forgot the changes since the cursor; the mail received since fills more pages than one check reads."""
+    total, stale = 180, set()
+
+    def answer(tool, args):
+        if tool == "GMAIL_LIST_HISTORY":
+            if args["start_history_id"] != "900":
+                raise ConnectorReadError("PROVIDER_ERROR", "404 Requested entity was not found.")
+            return {"historyId": "901", "history": []}
+        if tool == "GMAIL_GET_PROFILE":
+            return {"historyId": "900"}
+        assert args["query"] == "in:inbox after:1000"  # the same question on every check
+        first = int(args.get("page_token") or 0)
+        if first in stale:
+            raise ConnectorReadError("PROVIDER_ERROR", "400 Invalid pageToken")
+        rows = [{"messageId": f"m{n}", "labelIds": ["INBOX"]} for n in range(first, min(first + args["max_results"], total))]
+        return {"messages": rows, **({"nextPageToken": str(first + len(rows))} if first + len(rows) < total else {})}
+
+    first = feeds.gmail(_reader(answer), "5", 1000.0)
+    second = feeds.gmail(_reader(answer), first.cursor, 2000.0)
+    assert 0 < len(first.items) < total
+    assert {*_kept(first), *_kept(second)} == {f"m{n}" for n in range(total)}
+    assert feeds.gmail(_reader(answer), second.cursor, 3000.0).cursor == "901"
+    stale.add(len(first.items))  # the kept page expired: ask again from the first page
+    assert "m0" in _kept(feeds.gmail(_reader(answer), first.cursor, 2000.0))
+
+
 def test_calendar_resumes_its_pages_and_ignores_a_mere_answer_to_an_invitation():
     start = (datetime.now(UTC) + timedelta(days=1)).isoformat()
     event = {"id": "e", "sequence": 1, "status": "confirmed", "start": {"dateTime": start}, "summary": "Review",
@@ -91,3 +118,34 @@ def test_slack_rereads_a_little_for_late_messages_but_never_before_the_start():
     assert _kept(page) == [f"D1:{listed[0]['ts']}"]
     listed.insert(1, message(15))  # indexed late, older than the newest one seen
     assert len(_kept(feeds.slack(read, page.cursor, 0.0))) == 2
+
+
+def test_slack_stops_listing_an_old_message_before_its_row_is_dropped():
+    """A told item's row lives a week; a quiet workspace must not list it as new after that."""
+    base = time.time()
+    old = {"ts": f"{base - 5 * 86400:.6f}", "text": "hi", "channel": {"id": "D1", "is_im": True}}
+    read = _reader(lambda _tool, _args: {"messages": {"matches": [old], "paging": {"pages": 1}}})
+    page = feeds.slack(read, f"{base - 9 * 86400:.6f} {base - 9 * 86400:.6f}", 0.0)
+    assert len(_kept(page)) == 1
+    assert _kept(feeds.slack(read, page.cursor, 0.0)) == []
+
+
+def test_slack_reads_a_whole_backlog_over_several_checks():
+    base = time.time()
+    listed = []
+    read = _reader(lambda _tool, args: {"messages": {
+        "matches": listed[(args["page"] - 1) * args["count"]:args["page"] * args["count"]],
+        "paging": {"pages": -(-len(listed) // args["count"])}}})
+
+    def message(number):
+        return {"ts": f"{base + 3 * number:.6f}", "text": "hi", "channel": {"id": "D1", "is_im": True}}
+
+    listed[:] = [message(0)]
+    cursor, seen = feeds.slack(read, None, 0.0).cursor, set()
+    listed[:] = [message(number) for number in range(1150, -1, -1)]
+    for check in range(4):
+        page = feeds.slack(read, cursor, 0.0)
+        cursor = page.cursor
+        seen.update(_kept(page))
+        listed.insert(0, message(1151 + check))  # still arriving meanwhile
+    assert seen == {f"D1:{message(number)['ts']}" for number in range(1, 1154)}

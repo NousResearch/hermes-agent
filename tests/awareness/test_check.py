@@ -61,6 +61,38 @@ def test_quiet_hours_and_the_daily_cap_send_items_to_one_summary(apps, verdicts,
     assert fire() is None
 
 
+def test_a_busy_day_fits_one_summary_and_leaves_nothing_behind(apps, verdicts, fire, monkeypatch):
+    consent.set_watching("mcp:mail", True)
+    midday = real_now().replace(hour=12, minute=0, second=0, microsecond=0)
+    clock = {"now": midday.replace(hour=6)}
+    monkeypatch.setattr(check, "hermes_now", lambda: clock["now"])
+    config = {"mcp_servers": {"mail": {"command": "x"}}, "tools": {"connectors": {"watch": ["mcp:mail"]}}}
+    save_config({**config, "awareness": {"max_alerts_per_day": 0}})
+    fire()
+    for number in range(60):
+        apps.add(f"mail {number}", internalDate=(midday - timedelta(hours=8, minutes=-number)).timestamp() * 1000)
+    assert [fire(), fire(), fire()] == [None, None, None]  # read before the summary is due
+    clock["now"] = midday
+    first, again = fire(ok=False), fire()  # the retry holds every item again
+    assert again == first and len(first["items"]) == 40
+    told = [*_subjects(first), *(line.rpartition(": ")[2] for line in first["also"]["mcp:mail"])]
+    assert told == [f"mail {number}" for number in range(60)]
+    clock["now"] = midday + timedelta(days=1)
+    assert fire() is None
+
+def test_an_item_told_before_a_long_silence_is_not_told_again(apps, verdicts, fire):
+    """Slack's search returns the last messages again; the row that says "told" must outlive them."""
+    consent.set_watching("mcp:mail", True)
+    fire()
+    apps.add("only one")
+    assert _subjects(fire()) == ["only one"]
+    fire()
+    with store._write() as conn:  # Hermes was off for ten days, so the account was last read then
+        conn.execute("UPDATE items SET seen_at = seen_at - 864000")
+        conn.execute("UPDATE accounts SET last_ok_at = last_ok_at - 864000, cursor = '0'")
+    assert fire() is None
+
+
 def test_a_broken_account_is_told_once_and_stops_nothing(apps, verdicts, fire):
     consent.set_watching("mcp:mail", True)
     consent.set_watching("mcp:mail2", True)

@@ -44,7 +44,6 @@ _WEB_SERVER_INITIAL_SESSION_TOKEN: str | None = None
 _UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 _uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
-_INITIAL_SIGHUP = signal.getsignal(signal.SIGHUP) if hasattr(signal, "SIGHUP") else None  # windows-footgun: ok — guarded
 _SESSION_SSL_CONTEXT = ssl.SSLContext
 _SESSION_SIGNAL_HANDLERS = {
     sig: signal.getsignal(sig)
@@ -58,6 +57,7 @@ _SOURCE_BOUND_REEXPORTS = (
     ("hermes_cli.config", "get_env_value"),
     ("hermes_constants", "get_hermes_home"),
     ("hermes_constants", "get_default_hermes_root"),
+    ("gateway.config", "load_gateway_config"),
 )
 _TESTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + os.sep
 # agent.model_metadata's in-process per-endpoint verdicts (probe path, TCP blackhole, local
@@ -152,6 +152,7 @@ def capture_initial_singletons_before_test() -> None:
     global _WEB_SERVER_INITIAL_SESSION_TOKEN
     if not _uvicorn_before_file:  # the first test of a file
         _restore_signal_handlers()
+        _bind_botocore_to_current_ssl_context()
         for name in _UVICORN_NAMES:
             logger = logging.getLogger(name)
             _uvicorn_before_file[name] = (list(logger.handlers), logger.level, logger.propagate, logger.disabled)
@@ -170,6 +171,18 @@ def _restore_signal_handlers() -> None:
     for sig, handler in _SESSION_SIGNAL_HANDLERS.items():
         if handler is not None and signal.getsignal(sig) != handler:
             signal.signal(sig, handler)
+
+
+def _bind_botocore_to_current_ssl_context() -> None:
+    """Let botocore build whichever ``SSLContext`` is installed when it builds one.
+
+    Production injects ``truststore`` before botocore is imported. Here an earlier file, or the batch's
+    collection, imports ``botocore.httpsession`` first and it keeps the stdlib class; once a provider
+    client injects, ssl.py's ``options`` setter recurses on that class until RecursionError.
+    """
+    httpsession = loaded_module("botocore.httpsession")
+    if httpsession is not None:
+        httpsession.SSLContext = lambda *args, **kwargs: ssl.SSLContext(*args, **kwargs)
 
 
 def _restore_uvicorn_logging() -> None:
@@ -209,6 +222,9 @@ def _reset_web_server() -> None:
     wsg = loaded_module("hermes_cli.web_server_gateway")
     if wsg is not None:
         wsg._TOPOLOGY_CACHE.update(ts=0.0, data=None, fn=None)
+        # A fake import left "running" would refuse the next file's import with 409.
+        for actions in (wsg._ACTION_PROCS, wsg._ACTION_COMMANDS, wsg._ACTION_IDS, wsg._ACTION_RESULTS):
+            actions.clear()
 
 
 def _no_gateway_runner() -> None:
@@ -293,6 +309,11 @@ def _reset_i18n() -> None:
 
 
 def _reset_persistence() -> None:
+    schema = loaded_module("persistence.sqlite._schema")
+    if schema is not None:
+        # Built once per process from the first home's column cache; a file that plants a cache with
+        # an extra column would make every later file's store read as "behind this Hermes version".
+        schema._READ_PROBE_STATEMENTS = None
     pa = loaded_module("persistence_assembly")
     if pa is None:
         return
@@ -522,6 +543,22 @@ def _reset_startup_snapshots() -> None:
     environments = loaded_module("pm.environments")
     if environments is not None and hasattr(environments, "_inherited_path"):
         environments._inherited_path = None
+    # The built-in packages register while their module is first imported. When that happens under a
+    # test's temporary registry, undoing the patch loses them for the rest of the process.
+    registry = loaded_module("pm.registry")
+    if registry is not None:
+        for name in registry._BUILTIN_MODULES:
+            for cls in list(vars(loaded_module(name) or types.SimpleNamespace()).values()):
+                if (isinstance(cls, type) and issubclass(cls, registry.Package) and cls.__module__ == name
+                        and getattr(cls, "name", "") and cls.name not in registry._packages):
+                    registry.register(cls)
+
+
+def _reset_code_kernels() -> None:
+    """End the ``execute_code`` sessions a file left open; production ends them at process exit."""
+    kernels = loaded_module("tools.code_kernel")
+    if kernels is not None:
+        kernels.shutdown_all_kernels()
 
 
 def _reset_process_registry() -> None:
@@ -585,11 +622,6 @@ def _reset_process_owners() -> None:
     if runtime is not None:
         # The booted engine answers hardware probes ahead of the next file's configured one.
         runtime._SUPERVISOR = runtime._SERVING_ENGINE = None
-    if (_INITIAL_SIGHUP is not None and threading.current_thread() is threading.main_thread()
-            and signal.getsignal(signal.SIGHUP) is not _INITIAL_SIGHUP):
-        # ``cmd_update`` ignores SIGHUP for the rest of its process, and children inherit that: the
-        # next file's terminal programs then outlive their closed terminal.
-        signal.signal(signal.SIGHUP, _INITIAL_SIGHUP)
 
 
 def _restore_module_bindings() -> None:
@@ -762,6 +794,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         _reset_approval_state()
         _reset_retirement_and_receipts()
         _reset_startup_snapshots()
+        _reset_code_kernels()
         _reset_process_registry()
         _reset_process_owners()
         _reset_contextvars()

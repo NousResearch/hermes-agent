@@ -460,20 +460,6 @@ def test_cross_file_teardown_forgets_the_owners_an_update_or_boot_left(tmp_path)
     assert process_ownership.homes == ()
 
 
-@pytest.mark.platforms("posix")
-def test_cross_file_teardown_restores_the_hangup_an_update_ignores():
-    """``cmd_update`` ignores SIGHUP for its process, and the next file's child programs inherit that."""
-    import signal
-
-    hangup = signal.getsignal(signal.SIGHUP)
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    try:
-        _cross_file()
-        assert signal.getsignal(signal.SIGHUP) == hangup
-    finally:
-        signal.signal(signal.SIGHUP, hangup)
-
-
 def test_cross_file_teardown_restores_module_bindings_monkeypatch_cannot(monkeypatch):
     """Both sides of ``import a.b`` name one module again, and ``pm``'s lazy API resolves afresh."""
     import hermes_cli.config
@@ -547,3 +533,41 @@ def test_cross_file_teardown_rebinds_a_from_import_of_a_dicts_get(monkeypatch):
     monkeypatch.setattr(hermes_cli.gateway, "get_env_value", {"H3": "stale"}.get)
     _cross_file()
     assert hermes_cli.gateway.get_env_value is hermes_cli.config.get_env_value
+
+
+def test_cross_file_teardown_forgets_what_a_file_loaded_or_left_running(monkeypatch):
+    """One file's column cache, import job, ``execute_code`` session and package registry never answer the next."""
+    from hermes_cli import web_server_gateway
+    from persistence.sqlite import _schema
+    from pm import registry
+    from tools import code_kernel
+
+    builtin = registry._builtins_loaded()
+    monkeypatch.setattr(registry, "_packages", {name: package for name, package in builtin.items() if name != "bws"})
+    monkeypatch.setattr(_schema, "_READ_PROBE_STATEMENTS", ('SELECT "state_meta"."planted" FROM "state_meta"',))
+    web_server_gateway._ACTION_PROCS["import"] = types.SimpleNamespace(poll=lambda: None)
+    ended = []
+    key = ("leftover-session",)
+    code_kernel._KERNELS[key] = types.SimpleNamespace(teardown=lambda: ended.append(key))
+    _cross_file()
+    assert registry.get_package("bws").name == "bws"
+    assert _schema._READ_PROBE_STATEMENTS is None
+    assert web_server_gateway._ACTION_PROCS == {}
+    assert ended == [key] and not code_kernel._KERNELS
+
+
+def test_a_files_first_test_gives_botocore_the_installed_ssl_context(monkeypatch):
+    """botocore imported before truststore is injected still builds the injected class, not the one it imported."""
+    import ssl
+
+    httpsession = types.ModuleType("botocore.httpsession")
+    httpsession.SSLContext = ssl.SSLContext
+    monkeypatch.setitem(sys.modules, "botocore.httpsession", httpsession)
+    monkeypatch.setattr(reset, "_uvicorn_before_file", {})
+    capture_initial_singletons_before_test()
+
+    class Injected:
+        def __init__(self, protocol):
+            self.protocol = protocol
+    monkeypatch.setattr(ssl, "SSLContext", Injected)
+    assert isinstance(httpsession.SSLContext(ssl.PROTOCOL_TLS_CLIENT), Injected)

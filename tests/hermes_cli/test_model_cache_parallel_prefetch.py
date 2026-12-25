@@ -64,7 +64,8 @@ class TestStoreCacheEntry:
     @pytest.mark.parametrize("cleared", ["openrouter", None])
     def test_clear_is_not_undone_by_a_concurrent_locked_write(self, tmp_path, monkeypatch, cleared):
         """``--refresh`` clears under the same lock: a writer that loaded the cache before the clear
-        must not save its snapshot afterwards and bring the cleared row back."""
+        must not save its snapshot afterwards and undo it. Clearing one provider drops its row;
+        clearing all keeps the rows but marks each for a live check."""
         import threading
 
         import hermes_cli.models as mod
@@ -105,7 +106,11 @@ class TestStoreCacheEntry:
         writer.join(5)
         clearer.join(5)
 
-        assert "openrouter" not in mod._load_provider_models_cache()
+        cache = mod._load_provider_models_cache()
+        if cleared:
+            assert cleared not in cache
+        else:
+            assert {name: row.get("recheck") for name, row in cache.items()} == {"openrouter": True, "anthropic": True}
 
 # ---------------------------------------------------------------------------
 # Parallel prefetch (hermes_cli/model_switch.py)

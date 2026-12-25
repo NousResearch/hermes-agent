@@ -108,3 +108,12 @@ def saved_catalog_lists(provider: str, model: str, api_key: str, base_url: Optio
     # These logins have a fingerprint of their own that a token refresh does not change.
     login = provider == "openai-codex" or getattr(get_provider_profile(provider), "auth_type", "") == "external_process"
     return login and entry.get("fp") == _m._credential_fingerprint(provider)
+
+
+def rows_to_recheck(cache: dict) -> dict:
+    """The rows an explicit refresh keeps: real catalogs, flagged so the next read that may use the
+    network asks the provider first. A successful answer replaces the row; if the provider can't be
+    reached, its last good list is still there to serve."""
+    return {
+        key: {**row, "recheck": True} for key, row in cache.items()
+        if isinstance(row, dict) and isinstance(row.get("models"), list) and row["models"] and not row.get("fallback")}

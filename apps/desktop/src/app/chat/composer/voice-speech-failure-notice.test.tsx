@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TtsProviderError } from '@/lib/voice-client-direct'
-import { clearVoiceSpeechFailure, reportVoiceSpeechFailure } from '@/lib/voice-speech-failure'
+import { clearVoiceSpeechFailure, reportVoiceSpeechFailure, reportVoiceSpeechUnavailable } from '@/lib/voice-speech-failure'
 
 import { VoiceSpeechFailureNotice } from './voice-speech-failure-notice'
 
@@ -39,5 +40,26 @@ describe('voice speech failure notice', () => {
 
     act(() => clearVoiceSpeechFailure())
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('an agent with no voice says so with the Voice settings fix one click away', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    render(
+      <MemoryRouter initialEntries={['/chat']}>
+        <VoiceSpeechFailureNotice />
+        <Routes>
+          <Route element={<span data-testid="route">chat</span>} path="/chat" />
+          <Route element={<span data-testid="route">voice settings</span>} path="*" />
+        </Routes>
+      </MemoryRouter>
+    )
+
+    act(() => reportVoiceSpeechUnavailable({ connectionId: null, profile: null }))
+    expect(screen.getByRole('alert').textContent).toBe(
+      "Can't speak replies: no voice is set up for this agent. Replies stay in the chat."
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Voice settings' }))
+    expect(screen.getByTestId('route').textContent).toBe('voice settings')
   })
 })

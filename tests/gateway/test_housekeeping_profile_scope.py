@@ -311,7 +311,8 @@ def test_multiplexed_plugin_update_check_visits_every_served_profiles_plugins(tw
     from hermes_cli import plugins_cadence
 
     a, b = two_homes
-    (a / "config.yaml").write_text("plugins:\n  auto_update_check_hours: 1\n", encoding="utf-8")
+    (a / "config.yaml").write_text(
+        "plugins:\n  auto_update_check_hours: 1\n  auto_apply: false\n", encoding="utf-8")
     (b / "config.yaml").write_text(
         "plugins:\n  auto_update_check_hours: 1\n  auto_apply: true\n", encoding="utf-8")
     checked: list = []

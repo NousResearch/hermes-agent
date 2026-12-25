@@ -117,7 +117,8 @@ export const GROUP_SURFACE_CS = {
     retryNow: 'Zkusit znovu',
     rosterUnavailable: reason =>
       `Seznam není dostupný: ${reason}. Pokud vaše brána nezná profiles.list, aktualizujte Hermes a restartujte bránu.`,
-    waitingForGateway: 'Čekání na připojení k bráně… (vzdálené brány mohou chvíli trvat; zkouší se automaticky)'
+    loadingGatewayBots: 'Načítání botů brány',
+    waitingForGateway: 'Čeká se na připojení k bráně… U vzdálených bran to může chvíli trvat. Pokus se automaticky opakuje.'
   },
   sections: {
     newSection: 'Nová sekce',

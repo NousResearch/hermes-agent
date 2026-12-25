@@ -1655,6 +1655,9 @@ export const CANONICAL_GROUP_LOCALES = {
     noPurpose: 'Añadir un propósito o notas compartidas'
   },
   cs: {
+    memberAdded: 'Do skupinového chatu přibyl člen {name}',
+    memberRemoved: 'Ze skupinového chatu byl odebrán člen {name}',
+    stopShort: 'Zastavit',
     roomStopped: 'Zastavení vyžádáno',
     roomDisbanded: 'Skupina rozpuštěna',
     authorityLost: 'Správce skupiny se změnil',

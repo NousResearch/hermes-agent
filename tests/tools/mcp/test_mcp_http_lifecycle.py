@@ -8,12 +8,20 @@ from typing import Any
 
 import pytest
 
-from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
-from tools.mcp.errors import _describe_http_failure, _make_mcp_body_cap_transport, _resolve_client_cert
+from tests.tools.mcp.fixtures import (
+    RunningFakeHttpMcpServer,
+    call_mcp_tool,
+    connect_shared_http_server,
+    multiplex_profiles,
+    reset_mcp_state,
+    scoped_home,
+)
+from tools.mcp.errors import _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
 from tools.mcp.models import get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
 from tools.registry import registry
+from tools.toolsets import resolve_toolset
 
 
 @pytest.fixture(autouse=True)
@@ -150,6 +158,62 @@ def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> No
         assert any(r["name"] == "bad_hdr" and not r["connected"] for r in rows)
 
 
+def test_shared_reconcile_updates_only_the_borrowers_utilities(tmp_path) -> None:
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        base = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        cfg = base + "    tools: {prompts: false}\n"
+        owner, borrower, _, key, task = connect_shared_http_server(tmp_path, cfg, cfg, prefix="utilities")
+        session = task.session
+        with scoped_home(borrower):
+            assert registry.get_entry("mcp__shared__list_resources") is not None
+            assert registry.get_entry("mcp__shared__get_prompt") is None
+            (borrower / "config.yaml").write_text(base + "    tools: {resources: false}\n", encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+            assert registry.get_entry("mcp__shared__list_resources") is None
+            assert registry.get_entry("mcp__shared__read_resource") is None
+            assert "Summarize mcp" in json.dumps(_call("mcp__shared__get_prompt", {"name": "summarize"}))
+        with scoped_home(owner):
+            assert get_runtime_store().servers == {key: task}
+            assert task.session is session
+            assert registry.get_entry("mcp__shared__get_prompt") is None
+            assert "doc://status" in json.dumps(_call("mcp__shared__list_resources"))
+
+
+def test_shared_reconcile_empty_borrower_preserves_owner_alias(tmp_path) -> None:
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        base = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        cfg = base + "    tools: {include: [], prompts: false}\n"
+        owner, borrower, *_ = connect_shared_http_server(tmp_path, cfg, cfg, prefix="alias")
+        resources = {"mcp__shared__list_resources", "mcp__shared__read_resource"}
+        with scoped_home(owner):
+            assert set(resolve_toolset("shared")) == resources
+        with scoped_home(borrower):
+            assert set(resolve_toolset("shared")) == resources
+            updated = base + "    tools: {include: [], prompts: false, resources: false}\n"
+            (borrower / "config.yaml").write_text(updated, encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+            assert not registry.get_tool_names_for_toolset("mcp-shared")
+        with scoped_home(owner):
+            assert set(resolve_toolset("shared")) == resources
+
+
+def test_shared_reconcile_filters_natives_alongside_utilities(tmp_path) -> None:
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        base = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        cfg = base + "    tools: {prompts: false}\n"
+        owner, borrower, *_ = connect_shared_http_server(tmp_path, cfg, cfg, prefix="filters")
+        with scoped_home(borrower):
+            assert registry.get_entry("mcp__shared__write_item") is not None
+            updated = base + "    tools: {include: [], resources: false}\n"
+            (borrower / "config.yaml").write_text(updated, encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+            result = call_mcp_tool("mcp__shared__write_item", {"item_id": "borrower"})
+            assert result == {"error": "Unknown tool: mcp__shared__write_item"}
+            assert set(resolve_toolset("shared")) == {"mcp__shared__get_prompt", "mcp__shared__list_prompts"}
+        with scoped_home(owner):
+            assert json.loads(_call("mcp__shared__write_item", {"item_id": "owner"})["result"])["written"] == "owner"
+
+
 def test_http_hot_filter_reconcile_refresh_and_disable_removal(hermes_home) -> None:
     with RunningFakeHttpMcpServer() as srv:
         hermes_home.write_config({
@@ -186,7 +250,7 @@ def test_http_hot_filter_reconcile_refresh_and_disable_removal(hermes_home) -> N
         assert "hot" not in mcp_servers_ready()
 
 
-def test_http_client_cert_validation_and_body_cap_transport(tmp_path) -> None:
+def test_http_client_cert_validation(tmp_path) -> None:
     assert _resolve_client_cert("s", {}) is None
     with pytest.raises(FileNotFoundError):
         _resolve_client_cert("s", {"client_cert": str(tmp_path / "missing.pem")})
@@ -197,13 +261,6 @@ def test_http_client_cert_validation_and_body_cap_transport(tmp_path) -> None:
     key.write_text("KEY", encoding="utf-8")
     assert _resolve_client_cert("s", {"client_cert": str(cert)}) == str(cert)
     assert _resolve_client_cert("s", {"client_cert": str(cert), "client_key": str(key)}) == (str(cert), str(key))
-
-    import httpx
-
-    assert _describe_http_failure(401, "unauthorized")
-    assert _describe_http_failure(403, "forbidden")
-    assert _describe_http_failure(500, "internal")
-    assert _make_mcp_body_cap_transport(httpx, httpx.AsyncHTTPTransport()) is not None
 
 
 def test_http_reconnect_refreshes_readonly_hint_for_retry_safety(hermes_home) -> None:

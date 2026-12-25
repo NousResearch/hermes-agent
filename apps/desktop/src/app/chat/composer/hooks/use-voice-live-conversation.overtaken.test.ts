@@ -249,3 +249,62 @@ describe('Live voice: an answer the user changed is never read out', () => {
     expect(said()).toContain('Paris reaches 11.')
   })
 })
+
+describe('Live voice: a side question while Hermes works', () => {
+  beforeEach(() => {
+    transport.handlers.length = 0
+    transport.sessions.length = 0
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  // Hermes answers questions (Teknium): GPT-Live only acknowledges one asked mid-task, and the words
+  // join the running turn as one aside note; nothing restarts, cancels or answers it beside Hermes.
+  it('joins the running task as one aside: no new request, no cancel, nothing spoken for it', async () => {
+    const onAside = vi.fn(async () => true)
+    const onInterrupt = vi.fn()
+    const onSubmit = vi.fn()
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {},
+          enabled: true,
+          onAside,
+          onInterrupt,
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    const request = { endMs: 1, speaker: 'user' as const, startMs: 0, text: "Compare this weekend's highs in Lisbon and Rome" }
+    act(() => {
+      handlers.onDelegation('d1', [request])
+    })
+    hook.rerender({ busy: true })
+    const side = { endMs: 3, speaker: 'user' as const, startMs: 2, text: "What's the capital of Australia?" }
+    const ack = { endMs: 4, speaker: 'assistant' as const, startMs: 3, text: "Good question, I'll find that out too." }
+    await act(async () => {
+      await handlers.onDelegation('d1', [request, side, ack], { action: 'aside', request: side.text, utterance: 2 })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000)
+    })
+
+    expect(onAside.mock.calls).toEqual([["What's the capital of Australia?"]])
+    expect(onSubmit).toHaveBeenCalledOnce()
+    expect(onInterrupt).not.toHaveBeenCalled()
+    expect(session.speak).not.toHaveBeenCalled()
+  })
+})
+

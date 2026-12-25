@@ -3,6 +3,37 @@ import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
+  cs: {
+    back: 'Zpět do chatu',
+    overview: 'Přehled',
+    history: 'Historie',
+    openChat: 'Chatovat s agentem',
+    behavior: 'Chování',
+    instructions: 'Pokyny',
+    channels: 'Kanály',
+    viewHistory: 'Zobrazit vše v historii',
+    capabilities: 'Schopnosti',
+    tools: 'Nástroje',
+    skills: 'Dovednosti',
+    connectors: 'Konektory a MCP',
+    memory: 'Paměť',
+    provider: 'Poskytovatel',
+    connections: 'Připojení',
+    voice: 'Hlas',
+    model: 'Model',
+    primary: 'Hlavní',
+    fallbacks: 'Záložní modely',
+    approvals: 'Přístup',
+    approvalMode: 'Režim schvalování',
+    recent: 'Nedávná aktivita',
+    openAgent: 'Otevřít agenta',
+    openAgentDescription: 'Otevřete tohoto agenta, zobrazíte si jeho přehled a změníte nastavení.',
+    unavailable: 'Nedostupné',
+    retry: 'Zkusit znovu',
+    configured: 'Nastaveno',
+    connected: 'Připojeno',
+    disconnected: 'Odpojeno'
+  },
   en: {
     back: 'Back to chat',
     overview: 'Overview',

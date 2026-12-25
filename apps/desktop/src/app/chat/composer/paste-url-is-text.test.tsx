@@ -18,22 +18,14 @@ afterEach(cleanup)
 // THE INVARIANT: a pasted URL is never swallowed.
 //
 // A GitHub PR-comment deep link (`…/pull/1#issuecomment-2`) used to be
-// special-cased inside ChatBar's paste handler: it called
-// `onAttachPrCommentUrl`, ran `event.preventDefault()`, and returned — so the
-// clipboard payload never reached the editor (proven: with this harness the
-// editor ends up EMPTY and the hook is called once) and the user saw only an
-// attachment pill above the composer. Removing that interception is what makes
-// the two URLs behave identically again.
+// special-cased inside ChatBar's paste handler, which attached it and swallowed
+// the event, so the payload never reached the editor and the user saw only an
+// attachment pill above the composer.
 //
 // The handler is driven through the REAL ChatBar with a real paste event on the
 // contentEditable, focused first (an unfocused ⌘V routes through paste-to-focus,
 // which shares this insertion path). jsdom has no clipboard, so the event
 // carries the fake DataTransfer shape the sibling paste-to-focus tests use.
-//
-// `onAttachPrCommentUrl` is spread in under a cast deliberately: the prop was
-// deleted along with the interception, and passing it anyway is what proves the
-// handler no longer consults it. On the pre-fix tree it is called once and the
-// payload is dropped; here it must never be called and the URL must survive.
 //
 // `composerPlainText` round-trips a `@url:` chip to its directive text, so the
 // assertions hold whether the link lands chipped or raw — the chip form is
@@ -46,7 +38,7 @@ const state: ChatBarState = {
   voice: { enabled: false, active: false }
 }
 
-function Harness({ onAttachPrCommentUrl }: { onAttachPrCommentUrl: (url: string) => boolean }) {
+function Harness() {
   // The adapter's message generic infers to `never` from an empty array, so the
   // empty store is typed explicitly. The runtime itself is only here to satisfy
   // ChatBar's provider; nothing in this test reads it.
@@ -68,7 +60,6 @@ function Harness({ onAttachPrCommentUrl }: { onAttachPrCommentUrl: (url: string)
             onCancel={vi.fn()}
             onSubmit={vi.fn(async () => true)}
             state={state}
-            {...({ onAttachPrCommentUrl } as Record<string, unknown>)}
           />
         </I18nProvider>
       </MemoryRouter>
@@ -107,9 +98,7 @@ describe('a pasted URL survives the paste', () => {
   })
 
   it('keeps a GitHub PR-comment deep link in the composer and attaches nothing', () => {
-    const onAttachPrCommentUrl = vi.fn(() => true)
-
-    const { container } = render(<Harness onAttachPrCommentUrl={onAttachPrCommentUrl} />)
+    const { container } = render(<Harness />)
 
     const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
 
@@ -117,10 +106,8 @@ describe('a pasted URL survives the paste', () => {
 
     // The payload reached the editor instead of being consumed by the handler…
     expect(composerPlainText(editor)).toContain(PR_COMMENT_URL)
-    // …nothing was attached above the composer…
+    // …and nothing was attached above the composer.
     expect(mainComposerScope.$attachments.get()).toEqual([])
-    // …and the interception hook was never consulted.
-    expect(onAttachPrCommentUrl).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(true)
   })
 })

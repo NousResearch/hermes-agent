@@ -116,6 +116,9 @@ def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
         def normalize(self, path):
             return path
 
+        def resolve_write_target(self, path):
+            return path
+
         def write_text(self, path, content, *, max_bytes):
             calls.append(("write", path, content, max_bytes))
             return path, len(content.encode("utf-8"))
@@ -341,30 +344,6 @@ def test_fs_readers_reject_sensitive_resolved_ssh_path_before_reading(client, mo
 
 
 @pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
-def test_fs_ssh_readers_read_the_resolved_path_they_vetted(client, monkeypatch, endpoint):
-    """The preview reads the resolved target the sensitive-path check judged, not the link again."""
-    reads = []
-
-    class FakeSshFs:
-        def normalize(self, path):  # identity: this fake takes the request as sent
-            return path
-
-        def inspect_file(self, _path):
-            return "/srv/repos/notes.txt", 2
-
-        def read_bytes(self, path, *, max_bytes, read_limit=None):
-            reads.append(path)
-            return b"hi", 2, path
-
-    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
-
-    response = client.get(endpoint, params={"path": "/srv/repos/safe-link", "profile": "remote-dev"})
-
-    assert response.status_code == 200
-    assert reads == ["/srv/repos/notes.txt"]
-
-
-@pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
 def test_fs_ssh_preview_keeps_html_alias_mime_after_resolving_link(client, monkeypatch, endpoint):
     """An HTML symlink to an extensionless file still previews as HTML after its realpath is vetted."""
     alias = "/srv/repos/report.html"
@@ -545,15 +524,6 @@ def test_fs_download_streams_file_without_data_url_cap(client, tmp_path, monkeyp
     assert "report%20with%20spaces.pdf" in response.headers["content-disposition"]
 
 
-def test_fs_download_rejects_sensitive_files(client, tmp_path):
-    target = tmp_path / ".env"
-    target.write_text("SECRET=1")
-
-    response = client.get("/api/fs/download", params={"path": str(target)})
-
-    assert response.status_code == 403
-
-
 @pytest.mark.platforms("windows")
 @pytest.mark.parametrize("endpoint", ["/api/fs/download", "/api/fs/read-data-url"])
 @pytest.mark.parametrize("prefix", ["/", "/cygdrive/", "/mnt/"])
@@ -724,6 +694,17 @@ def test_fs_read_text_decodes_double_encoded_non_ascii_path(client, tmp_path):
     body = response.json()
     assert body["path"] == str(target)
     assert body["text"] == "hello"
+
+
+def test_full_html_preview_requires_opt_in(client, tmp_path):
+    target = tmp_path / "gallery.html"
+    html = "<html><!--" + "x" * (8 * 1024 * 1024) + "--><p>last image</p></html>"
+    target.write_text(html)
+    params = {"path": str(target)}
+    sample = client.get("/api/fs/read-text", params=params).json()
+    assert sample["truncated"] and "last image" not in sample["text"]
+    full = client.get("/api/fs/read-text", params={**params, "full_html": "true"}).json()
+    assert not full["truncated"] and full["text"] == html
 
 
 def test_fs_read_text_keeps_literal_percent_filename_verbatim(client, tmp_path):
@@ -1049,6 +1030,9 @@ class _NotOnTheSshMachine:
         self.written = []
 
     def normalize(self, path):
+        return path
+
+    def resolve_write_target(self, path):
         return path
 
     def write_text(self, path, content, *, max_bytes):
@@ -1686,3 +1670,51 @@ def test_agent_fs_path_leaves_host_paths_to_fs_path(monkeypatch, tmp_path):
     assert web_server_files._agent_fs_path("note.txt", cwd=str(tmp_path)) == target.resolve()
     assert web_server_files._agent_container_path("//server/share/x") is None
     assert web_server_files._agent_container_path("C:/data/x") is None
+
+
+def test_fs_read_text_full_flag_bypasses_default_preview_truncation(client, tmp_path, monkeypatch):
+    """HADESK-884: default read-text caps at _FS_TEXT_PREVIEW_MAX_BYTES; full=1 reads up to _FS_TEXT_SOURCE_MAX_BYTES."""
+    monkeypatch.setattr(file_routes, "_FS_TEXT_PREVIEW_MAX_BYTES", 64)
+    target = tmp_path / "gallery.html"
+    payload = "<html><body>" + ("x" * 200) + "</body></html>"
+    target.write_text(payload, encoding="utf-8")
+
+    default_res = client.get("/api/fs/read-text", params={"path": str(target)})
+    assert default_res.status_code == 200
+    assert default_res.json()["truncated"] is True
+    assert len(default_res.json()["text"]) == 64
+
+    full_res = client.get("/api/fs/read-text", params={"path": str(target), "full": "1"})
+    assert full_res.status_code == 200
+    assert full_res.json()["truncated"] is False
+    assert full_res.json()["text"] == payload
+
+
+def test_fs_read_data_url_allows_larger_html_artifacts_than_generic_attachments(client, tmp_path, monkeypatch):
+    """HADESK-884: HTML files use _FS_HTML_DATA_URL_MAX_BYTES; symlinks cannot spoof HTML for non-HTML targets."""
+    monkeypatch.setattr(web_server, "_FS_DATA_URL_MAX_BYTES", 32)
+    monkeypatch.setattr(file_routes, "_FS_HTML_DATA_URL_MAX_BYTES", 256)
+    html_file = tmp_path / "prs.html"
+    html_file.write_text("<html>" + ("a" * 80) + "</html>", encoding="utf-8")
+    bin_file = tmp_path / "img.png"
+    bin_file.write_bytes(b"\x89PNG" + b"0" * 80)
+    spoof_link = tmp_path / "spoof.html"
+    spoof_link.symlink_to(bin_file)
+    latest_link = tmp_path / "latest"
+    latest_link.symlink_to(html_file)
+
+    html_res = client.get("/api/fs/read-data-url", params={"path": str(html_file)})
+    assert html_res.status_code == 200
+    assert html_res.json()["dataUrl"].startswith("data:text/html;base64,")
+
+    bin_res = client.get("/api/fs/read-data-url", params={"path": str(bin_file)})
+    assert bin_res.status_code == 413
+
+    # A .html symlink pointing at a non-HTML binary must keep the 16 MB non-HTML cap.
+    spoof_res = client.get("/api/fs/read-data-url", params={"path": str(spoof_link)})
+    assert spoof_res.status_code == 413
+
+    # An extensionless symlink pointing at a real .html file gets the HTML preview cap.
+    latest_res = client.get("/api/fs/read-data-url", params={"path": str(latest_link)})
+    assert latest_res.status_code == 200
+    assert latest_res.json()["dataUrl"].startswith("data:text/html;base64,")

@@ -355,7 +355,6 @@
  "tests/hermes_cli/test_serve_skill_maintenance.py": 16,
  "tests/hermes_cli/test_sessions_adopt.py": 16,
  "tests/hermes_cli/test_sessions_repair_profiles.py": 16,
- "tests/hermes_cli/test_shared_profile_warning.py": 8,
  "tests/hermes_cli/test_source_build.py": 16,
  "tests/hermes_cli/test_source_channel_integration.py": 16,
  "tests/hermes_cli/test_source_check.py": 32,

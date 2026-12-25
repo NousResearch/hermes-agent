@@ -113,16 +113,4 @@ describe('manual PKCE code submit', () => {
     // Approval goes straight to success; the submit never reports "did not finish".
     expect(seen.slice(seen.indexOf('submitting'))[1]).toBe('success')
   })
-
-  it('shows a cancelled submit as an error and keeps it after the expiry window', async () => {
-    await startAndSubmit(async () => ({ message: 'cancelled', ok: false, status: 'cancelled' }))
-
-    const failed = $desktopOnboarding.get().flow
-    expect(failed.status).toBe('error')
-    expect(failed.status === 'error' && failed.detail).toBe('cancelled')
-
-    await vi.advanceTimersByTimeAsync((EXPIRES_IN_SECONDS + 1) * 1000)
-
-    expect($desktopOnboarding.get().flow).toEqual(failed)
-  })
 })

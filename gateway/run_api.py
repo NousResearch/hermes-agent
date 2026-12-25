@@ -14,17 +14,20 @@ process that already imported it mount it before the listener starts, exactly as
 """
 
 import asyncio
-import dataclasses
 from dataclasses import dataclass
 import errno
 import logging
 import os
+from pathlib import Path
 import socket
 import sys
 import types
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from gateway.windows_proactor_accept import install_proactor_accept_guard
+
+if TYPE_CHECKING:
+    from gateway.listener.owner import ListenerOwner
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +51,7 @@ class GatewayAPIHandle:
     socket: socket.socket
     #: A specific-address Webapp bind's loopback socket on the same port (``loopback_companion``).
     companion: socket.socket | None = None
+    acceptor: "ListenerOwner | None" = None
 
 
 class ListenerAddressError(OSError):
@@ -129,21 +133,6 @@ class GatewayDashboardMount:
             elif hasattr(web.app.state, "provisioned_session_token"):
                 delattr(web.app.state, "provisioned_session_token")
             web._SESSION_TOKEN = token
-
-    def refresh_public_url(self, public_url: str) -> None:
-        """A warm-pool claim set ``webapp.public_url`` under the running listener: trust its host as
-        the mount did. The sign-in gate was built into the server at start, so a URL that would turn
-        it on or off is refused."""
-        webapp = getattr(self._state, "webapp", None)
-        if webapp is None or self.web is None:
-            return
-        from hermes_cli.web_server_boundary import listener_auth_required, public_url_hosts
-        state, host = self.web.app.state, self._state.bound_host
-        if listener_auth_required(host, public_url_hosts(public_url)) != state.auth_required:
-            raise RuntimeError("this listener needs a restart to change whether its public address requires sign-in")
-        self._state.webapp = dataclasses.replace(webapp, public_url=public_url)
-        state.listener_public_url = public_url
-        self.web._configure_auth_gate(host, False, None, None)
 
     def _unbind_state(self) -> None:
         undo_own_sign_in, self._undo_own_sign_in = self._undo_own_sign_in, None
@@ -307,6 +296,9 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
     if _ACTIVE_RUNNER is not None or (
             loaded_app is not None and getattr(loaded_app.state, "gateway_runner", None) is not None):
         raise RuntimeError("gateway API already started")
+    isolated = getattr(webapp, "isolate_listener", False) is True
+    if isolated and (host != "127.0.0.1" or not port):
+        raise ValueError("An isolated listener requires a fixed 127.0.0.1 port")
     public_url = _listener_public_url(webapp)
     if public_url is None:
         trusted = _dashboard_public_hosts()
@@ -331,6 +323,8 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
                                 dual_stack=family == socket.AF_INET6 and address[0] == "::")
     _ACTIVE_RUNNER = runner
     companion = None
+    acceptor = None
+    marker = None
     try:
         _bind_primary(listener, address, state.loopback_companion)
         if port:
@@ -339,7 +333,7 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
             # back at once instead of after the mount is up.
             listener.listen(config.backlog)
         listener.setblocking(False)
-        state.bound_port = listener.getsockname()[1]
+        bound_ip, state.bound_port = listener.getsockname()[:2]
         if state.loopback_companion:
             companion = _companion_socket(state.loopback_companion, state.bound_port, config.backlog)
         # Loading the ASGI graph may fail too; it owns the same bound socket.
@@ -354,10 +348,23 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
         server.lifespan = config.lifespan_class(config)
         install_proactor_accept_guard(asyncio.get_running_loop())
         sockets = [listener] if companion is None else [listener, companion]
-        await server.startup(sockets=sockets)
+        # An empty list starts the same ASGI server without registering a competing accept loop.
+        await server.startup(sockets=[] if isolated else sockets)
         if not server.started or server.should_exit:
             raise RuntimeError("gateway API lifespan startup failed")
+        if isolated:
+            from gateway.listener.owner import ListenerOwner
+            from gateway.webapp_listener import mark_isolated_owner
+            from hermes_constants import get_hermes_home
+            marker = mark_isolated_owner(Path(get_hermes_home()))
+            acceptor = ListenerOwner(listener, server)
+            await acceptor.replace(None)
     except BaseException:
+        if acceptor is not None:
+            await acceptor.close()
+        if marker is not None:
+            from gateway.webapp_listener import clear_isolated_owner
+            clear_isolated_owner(marker)
         listener.close()
         if companion is not None:
             companion.close()
@@ -371,8 +378,13 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
             await server.main_loop()
         finally:
             try:
-                await server.shutdown(sockets=sockets)
+                if acceptor is not None:
+                    await acceptor.close()
+                await server.shutdown(sockets=[] if isolated else sockets)
             finally:
+                if marker is not None:
+                    from gateway.webapp_listener import clear_isolated_owner
+                    clear_isolated_owner(marker)
                 listener.close()
                 if companion is not None:
                     companion.close()
@@ -385,8 +397,8 @@ async def start_gateway_api(runner, *, host: str = "127.0.0.1", port: int = 0, w
     return GatewayAPIHandle(
         # The address the socket bound, never a name: native clients accept only a numeric loopback
         # origin, and ``localhost`` may resolve to either family.
-        api_origin=dial_origin(listener.getsockname()[0], state.bound_port),
-        server=server, task=task, app=mount, socket=listener, companion=companion,
+        api_origin=dial_origin(bound_ip, state.bound_port),
+        server=server, task=task, app=mount, socket=listener, companion=companion, acceptor=acceptor,
     )
 
 
@@ -529,6 +541,10 @@ async def _restart_wait_socket_ticket(runner, scope, receive) -> tuple[bool, Any
     return False, receive
 
 
+def runtime_ready(runner) -> bool:
+    return runner.session_runtime_descriptor['state'] == 'ready' and not runner._draining
+
+
 class GatewayRuntimeAPI:
     """Redeem private local tickets at the existing WS subprotocol boundary.
 
@@ -584,7 +600,7 @@ class GatewayRuntimeAPI:
         draining_socket = (descriptor['state'] in {'ready', 'draining'}
             and (self.runner._draining or descriptor['state'] == 'draining')
             and scope['type'] == 'websocket' and scope['path'] == '/api/ws')
-        if (descriptor['state'] != 'ready' or self.runner._draining) and not draining_socket:
+        if not runtime_ready(self.runner) and not draining_socket:
             admitted = _restart_wait_read(self.runner, scope)
             if not admitted:
                 admitted, receive = await _restart_wait_socket_ticket(self.runner, scope, receive)
@@ -596,6 +612,11 @@ class GatewayRuntimeAPI:
                     await JSONResponse({'error': 'gateway_not_ready', 'state': descriptor['state']},
                                        status_code=503)(scope, receive, send)
                 return
+        if scope['type'] == 'http' and scope['path'] == '/api/pool/claim':
+            # A slot has no user session yet. Authenticate only this exact path with its launch secret.
+            from gateway.pool_claim.http import claim_pool_instance
+            response = await claim_pool_instance(self.runner, scope, receive)
+            return await response(scope, receive, send)
         # Capture before Uvicorn's proxy middleware rewrites scope.client (native grants, both kinds).
         scope['hermes.gateway_socket_peer'] = scope.get('client')
         from gateway.run_idle_exit import attached_client, note_client_activity

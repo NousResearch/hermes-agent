@@ -472,6 +472,15 @@ export const GROUP_CHAT_LOCALES = {
   },
 
   cs: {
+    memberUnavailable: 'Už není k dispozici. Před uložením zrušte výběr nebo počkejte, až bude zase dostupný.',
+    memberNameConflict: 'Toto jméno nebo přezdívku už v tomto skupinovém chatu někdo používá.',
+    nonePicked: 'Zatím nejsou vybráni žádní boti',
+    remoteMemberLocked: 'Na jiné bráně · zůstává v tomto skupinovém chatu',
+    memberEditFailed: 'Členy skupinového chatu se nepodařilo uložit. Zkuste to znovu.',
+    cannotJoinHere: 'Tito boti se zde nemohou připojit ke skupinovému chatu:',
+    memberEditBusy: 'Před úpravou členů dokončete nebo zastavte probíhající práci ve skupinovém chatu.',
+    unseatableHere: 'tato brána ho do skupinových chatů nepřidává, protože ho neobsluhuje nebo ho vyřazuje z provozu',
+    noSeatableBots: 'Zatím se zde nemůže ke skupinovému chatu připojit žádný z vašich botů:',
     createAndJoin: 'Vytvořit a připojit se',
     deleting: 'Mazání…',
     deletedLabel: 'Smazáno',

@@ -47,6 +47,55 @@ export interface SettingsHomeCopy {
 }
 
 const COPY: Record<BundledLocale, SettingsHomeCopy> = {
+  cs: {
+    description: {
+      firstVisit:
+        'Jak Hermes funguje pro vás, napříč všemi agenty. Nastavení jednotlivého agenta najdete na jeho stránce.',
+      dismissed:
+        'Tato nastavení platí pro všechny vaše agenty. Každý agent má vlastní nastavení modelu, který používá, a poskytovatelů, ke kterým se připojuje.'
+    },
+    agentSettingsLink: 'Přejít do nastavení agenta',
+    banner: {
+      title: 'Tato nastavení platí pro každého agenta',
+      body: 'Každý agent má také vlastní nastavení: svůj model AI, pokyny, nástroje a kdy se vás má nejdřív zeptat. Změňte je na stránce agenta.',
+      dismiss: 'Rozumím',
+      agentSettings: 'Přejít do nastavení agenta'
+    },
+    sections: {
+      account: {
+        title: 'Váš účet a data',
+        description: 'Kdo je přihlášen, váš tarif, co jste využili a vaše minulé chaty.'
+      },
+      models: {
+        title: 'Modely',
+        description: 'Zvolte hlavní model, záložní modely, podagenty a klíče poskytovatelů.'
+      },
+      look: { title: 'Vzhled a dojem', description: 'Jak Hermes vypadá a jak na sebe upozorňuje.' },
+      computers: { title: 'Vaše počítače', description: 'Kde běží vaši agenti a zda tam Hermes běží správně.' },
+      help: {
+        title: 'Nápověda a pokročilé',
+        description: 'Aktualizace, návody a volby pro pokročilé. Většina lidí pokročilé nastavení nikdy nepotřebuje.'
+      }
+    },
+    modelsRowLabel: 'Modely a záložní varianty',
+    rows: {
+      billing: 'Váš účet Nous, tarif a fakturace',
+      usage: 'Kolik AI jste spotřebovali, podle modelu a podle agenta',
+      sessions: 'Archivace starých chatů a kde začínají nové chaty',
+      models: 'Hlavní model, řetězec záložních modelů, delegování na podagenty a pomocné modely',
+      backup: 'Zálohujte nastavení nebo je přeneste na jiný počítač',
+      providers: 'Spravujte účty a klíče API, které aktivní agent používá pro přístup k modelům AI.',
+      appearance: 'Světlý nebo tmavý režim, velikost textu, jazyk a pozadí',
+      notifications: 'Upozornění, když vás Hermes potřebuje, a jeho zvuky',
+      keybinds: 'Klávesy pro běžné akce a jak je změnit',
+      gateway: 'Počítače, na kterých běží vaši agenti, a připojení dalších',
+      system: 'Ověřte, že Hermes na tomto počítači běží správně, a řešte problémy',
+      about: 'Vaše verze a jak získat tu nejnovější',
+      documentation: 'Návody a odpovědi na webu Hermes',
+      plugins: 'Stránky nastavení přidané nainstalovanými pluginy',
+      advanced: 'Spouštění, limity, import a export a další technické volby'
+    }
+  },
   en: {
     description: {
       firstVisit:

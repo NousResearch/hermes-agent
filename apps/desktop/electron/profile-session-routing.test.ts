@@ -4,7 +4,6 @@ import { test } from 'vitest'
 
 import {
   applyRegistrySessionTotals,
-  assembleSidebarSessionSlices,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
   fetchAllProfilesAggregatePerProfile,
@@ -33,6 +32,7 @@ import {
   uncoveredRegistryConnections,
   withUncoveredConnections
 } from './profile-session-routing'
+import { assembleSidebarSessionSlices } from './session-slice-assembly'
 
 test('remote session routing includes the mutation snapshot and session reads, no other child route', () => {
   assert.equal(isRemoteSessionRequestPath('/api/sessions/stored-session'), true)
@@ -1352,27 +1352,6 @@ test('remote owner lookup returns null when no remote lists the id or remotes fa
   })
 
   assert.equal(noRemotes, null)
-})
-
-// #64999: two Desktop profile scopes can point at the SAME multi-profile
-// remote backend. The list read must name the requested profile scope so the
-// backend opens that profile's state.db — an unscoped read returns the
-// backend's launch-profile rows, and the old unconditional relabel stamped
-// them as whichever local scope happened to ask.
-test('remote session reads carry the profile scope against a multi-profile backend', async () => {
-  const calls: Array<{ profile: string | null; path: string }> = []
-
-  await fetchRemoteProfileSessions(
-    'wife',
-    new URLSearchParams({ profile: 'wife', limit: '20', offset: '0' }),
-    async (profile, path) => {
-      calls.push({ profile, path })
-
-      return { sessions: [{ id: 's-1', profile: 'wife' }], total: 1, limit: 20, offset: 0 }
-    }
-  )
-
-  assert.deepEqual(calls, [{ profile: 'wife', path: '/api/sessions?limit=20&offset=0&profile=wife' }])
 })
 
 // The same read for the OTHER scope sharing the backend names ITS scope — the

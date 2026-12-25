@@ -1,6 +1,16 @@
 # Hermes static-message catalog -- Czech
 # Source: locales/en.yaml. Keep keys and placeholders in sync.
 approval:
+  why:
+    chained: 'Uložené pravidlo tohoto profilu `{rule}` na něj nemůže sedět: uložená pravidla příkazů nikdy neplatí pro příkazy spojené shellovými operátory.'
+    manual: 'Ptáme se, protože schvalování je nastavené na Ruční a žádné uložené schválení pro tento chat ani profil to nepokrývá. Schválení v relaci platí jen pro chat, ve kterém bylo dáno.'
+    near_rule: 'Uložené pravidlo tohoto profilu `{rule}` nesedí na přesně tento příkaz.'
+    one_run: 'Ptáme se, protože tento druh příkazu se schvaluje vždy jen na jedno spuštění, takže uložená schválení ho nikdy nepokrývají.'
+    partial: 'Uložené schválení už pokrývá {covered}, ale ne {pending}.'
+    scope_permanent: 'Trvalé schválení, tento profil'
+    scope_session: 'Schválení v relaci, jen tento chat'
+    smart_denied: 'Ptáme se, protože chytrá kontrola to vyhodnotila jako rizikové, takže je nabídnuta jen jednorázová odpověď.'
+    smart_escalated: 'Ptáme se, protože chytrá kontrola to nedokázala sama uvolnit a žádné uložené schválení pro tento chat ani profil to nepokrývá. Schválení v relaci platí jen pro chat, ve kterém bylo dáno.'
   dangerous_header: '⚠️ NEBEZPEČNÝ PŘÍKAZ: {description}'
   choose_long: '      [o] jednou  |  [s] pro tuto relaci  |  [a] vždy  |  [d] zamítnout'
   choose_short: '      [o] jednou  |  [s] pro tuto relaci  |  [d] zamítnout'
@@ -22,9 +32,9 @@ approval:
     deny: 'deny,no,reject,cancel,n,zamitnout,ne'
     always: 'always,approve always,always approve,vzdy'
     session: 'session,approve session,session approve,relace'
-    confirm_once: 'approve,approve once,once,yes,ok,confirm,potvrdit,jednou'
+    confirm_once: "approve,approve once,once,yes,y,ok,confirm,potvrdit,jednou"
     confirm_always: 'always,always approve,remember,vzdy,zapamatovat'
-    confirm_cancel: 'cancel,nevermind,no,deny,zrusit,ne'
+    confirm_cancel: "cancel,nevermind,no,n,deny,zrusit,ne"
   summary:
     denied: 'Zamítli jste tento {noun} — nebyl spuštěn.'
     timeout: 'Žádná odpověď do {window} — tento {noun} nebyl spuštěn.'
@@ -32,6 +42,7 @@ approval:
     cancelled: 'Výzva ke schválení byla stažena nebo se k vám nikdy nedostala — tento {noun} nebyl spuštěn.'
     blocked: 'Tento {noun} není v relaci bez dozoru povolen — nebyl spuštěn.'
     default: 'Tento {noun} nebyl spuštěn.'
+    preapproved: 'Tento chat spouští jen předem schválené akce — krok {noun} byl přeskočen.'
   noun:
     command: 'příkaz'
     code: 'kód'
@@ -43,6 +54,8 @@ approval:
     minute_other: '{count} minut'
     second_one: '{count} sekunda'
     second_other: '{count} sekund'
+  schedule_edit_header: "⏰  Změnit tuto úlohu? {description}"
+  schedule_header: "⏰  Naplánovat tuto úlohu? {description}"
 gateway:
   nous_grant:
     expiring: '⚠️ Přihlášení tohoto gatewaye do Nous Portal vyprší {when} (přibližně za {days} dní). Poté tu modely Nous a nástroje Tool Gateway přestanou fungovat. Pro obnovení mi pošlete /login v přímé zprávě nebo na hostiteli spusťte `hermes auth add nous --type oauth`.'
@@ -111,6 +124,12 @@ gateway:
     session_plural: '✅ Příkazy schváleny (vzor schválen pro tuto relaci; počet: {count}). Agent pokračuje...'
     always_singular: '✅ Příkaz schválen (vzor schválen trvale). Agent pokračuje...'
     always_plural: '✅ Příkazy schváleny (vzor schválen trvale; počet: {count}). Agent pokračuje...'
+    choose_card: "Čeká na vás schválení příkazu i návrh úlohy, takže nebylo nic schváleno. Upřesněte, co chcete: /approve command (nebo tlačítka karty příkazu) schválí příkaz, /approve jobs nebo /approve 1,3 schválí úlohy. /deny příkaz stále zamítne."
+    job_allowed: "✅ Povoleno. Agent pokračuje..."
+    kept_jobs: "Ponechány všechny úlohy ({count}): {names}."
+    kept_some_jobs: "Ponecháno {kept} z {total} úloh: {names}."
+    no_such_jobs: "Tato karta nemá úlohu {numbers}; nic nebylo zodpovězeno."
+    suggestion_waiting: "Návrh úlohy stále čeká: /approve jobs (nebo /approve 1,3) úlohy ponechá, /deny jobs jej odmítne."
   background:
     usage: "Použití: /bg <prompt>\nPříklad: /bg Shrňte dnešní nejzajímavější články na HN\n\nSpustí zadání v samostatné relaci. Můžete pokračovat v chatu – výsledek se zobrazí po dokončení."
     started: "🔄 Úloha na pozadí spuštěna: \"{preview}\"\nID úlohy: {task_id}\nMůžete pokračovat v chatu – výsledky se zobrazí po dokončení."
@@ -187,6 +206,8 @@ gateway:
     denied_plural: '❌ Příkazy zamítnuty (počet: {count}).'
     denied_reason_singular: '❌ Příkaz zamítnut. Důvod předán agentovi: "{reason}"'
     denied_reason_plural: '❌ Příkazy zamítnuty ({count} příkazů). Důvod předán agentovi: "{reason}"'
+    job_declined: "❌ Odmítnuto: nic nebylo uloženo."
+    job_declined_reason: "❌ Odmítnuto: nic nebylo uloženo. Agentovi byl předán důvod: \"{reason}\""
   fast:
     not_supported: '⚡ /fast je k dispozici pouze pro modely OpenAI, které podporují prioritní zpracování.'
     status: "⚡ Prioritní zpracování\n\nAktuální režim: `{mode}`\n\n_Použití:_ `/fast <normal|fast|auto|cold|ultrafast|status>`"
@@ -220,6 +241,8 @@ gateway:
     invalid: 'Neplatný cíl: {error}'
     set: "⊙ Cíl nastaven (rozpočet na {budget} tahů): {goal}\nBudu pracovat, dokud cíl nesplním, dokud ho nepozastavíte/nevymažete nebo dokud se nevyčerpá rozpočet.\nOvládání: /goal status · /goal pause · /goal resume · /goal clear"
     gate_add_admin_only: '⛔ /goal gate add vyžaduje výslovně nakonfigurovaného správce brány (allow_admin_from pro přímé zprávy, group_allow_admin_from pro skupiny).'
+    continue_range: '/goal continue: N musí být 1–{max} tahů.'
+    round_budget: 'Ještě {turns} tahů, než se znovu pozastaví.'
   help:
     header: "📖 **Příkazy Hermes**\n"
     skill_header: "\n⚡ **Příkazy dovedností** ({count} aktivních):"
@@ -323,6 +346,8 @@ gateway:
     none_connected: 'Nejsou připojeny žádné servery MCP.'
     tools_available: "\n🔧 Počet dostupných nástrojů: {tools} (z {servers} serverů)"
     failed: '❌ Opětovné načtení MCP se nezdařilo: {error}'
+    always_save_failed: '⚠️ Tuto volbu se nepodařilo uložit, takže `/reload mcp` se příště zeptá znovu. Trvale to ztišíte nastavením `approvals.mcp_reload_confirm: false` v config.yaml.'
+    not_connected: '⚠️ Nepřipojeno: {names}'
   reload_skills:
     header: "🔄 **Dovednosti znovu načteny**\n"
     no_new: 'Nebyly zjištěny žádné nové dovednosti.'
@@ -454,6 +479,32 @@ gateway:
       assumed: 'odhad'
       declared: 'deklarováno'
       proven: 'ověřeno'
+    cache_miss_cause:
+      compaction: "komprese"
+      effort_changed: "změna úsilí uvažování"
+      expired: "mezipaměť vypršela"
+      history_changed: "dřívější zprávy se změnily"
+      new_session: "nová relace"
+      route_change: "přepnutí modelu nebo trasy"
+      scope_changed: "změna rozsahu mezipaměti"
+      system_changed: "systémové zadání se změnilo"
+      thinking_changed: "změna režimu přemýšlení"
+      tools_changed: "seznam nástrojů se změnil"
+      unexplained: "na straně Hermesu nebyla zjištěna žádná změna"
+      upstream_changed: "požadavek obsloužil jiný upstream"
+    cache_miss_children: "Netrefení mezipaměti u subagentů: {expected} očekávaných, {surprises} neočekávaných."
+    cache_miss_confidence:
+      expected: "očekávané"
+      likely: "pravděpodobné"
+      possible: "možné"
+      unknown: "příčina neznámá"
+    cache_miss_counts: "Netrefení mezipaměti: {expected} očekávaných, {surprises} neočekávaných ({written} zapsaných tokenů podle hlášení; ~{recached} odhadem znovu uloženo do mezipaměti)."
+    cache_miss_counts_writes_not_reported: "Netrefení mezipaměti: {expected} očekávaných, {surprises} neočekávaných (zápisy nebyly vykázány; ~{recached} odhadem znovu uloženo do mezipaměti)."
+    cache_miss_counts_writes_unknown: "Netrefení mezipaměti: {expected} očekávaných, {surprises} neočekávaných ({written} zapsaných tokenů podle hlášení; {unknown} z nich nevykázalo zápisy; ~{recached} odhadem znovu uloženo do mezipaměti)."
+    cache_miss_last: "Poslední netrefení mezipaměti v {at}: {cause} ({confidence})."
+    cache_miss_none: "Zatím žádné netrefení mezipaměti."
+    cache_miss_reply_unreported: "Poslední odpověď nevykázala čtení z mezipaměti."
+    cache_miss_unreported: "Netrefení mezipaměti: neznámé (tento poskytovatel nevykazuje čtení z mezipaměti)."
   status:
     header: '📊 **Stav Hermes Gateway**'
     matrix_scope_header: '**Rozsah v Matrixu:**'
@@ -476,6 +527,8 @@ gateway:
     state_no: 'Ne'
     queued: '**Navazující zprávy ve frontě:** {count}'
     platforms: '**Připojené platformy:** {platforms}'
+    network_wait: '**Zaznamenáno čekání na síť:** {since}; původní limit {deadline}.'
+    network_wait_interrupted: '**Nevyřešený tah:** čekání na síť zaznamenáno {since}.'
   discard:
     done: '🗑️ Zahozeno {count} ztracených tahů; znovu se nespustily. Na uložené zprávy se teď odpoví.'
     nothing: 'Není co zahodit: tento chat nemá žádný tah ztracený při restartu.'
@@ -585,6 +638,8 @@ gateway:
     cache_cold: 'studená (další zpráva znovu zpracuje celý prompt)'
     cache_live: 'aktivní, zbývá {remaining} (do {until})'
     label_prompt_cache: 'Cache promptu: {state}'
+    account_unknown: '📈 Využití účtu: neznámé ({provider} nenahlásil tarif, útratu ani časy obnovení).'
+    private_only: '🔒 Využití účtu (tarif, útrata a obnovení) vidí jen vlastník v soukromém chatu. Napište mi {command} v přímé zprávě a uvidíte ho.'
   credits:
     not_logged_in: 'Nejste přihlášeni k portálu Nous. Přihlaste se, abyste viděli zůstatek svého kreditu a dobili jej.'
   verbose:
@@ -670,6 +725,30 @@ gateway:
     text_prompt_deny_only: 'Úplná výzva ke schválení je pro tuto platformu příliš dlouhá, proto je nabídnuto jen Zamítnout. Prohlédněte si ji v CLI nebo desktopové aplikaci.'
     truncated_deny_only: 'Náhled zkrácen ({total} znaků) a úplný příkaz zde nelze zobrazit, proto je nabídnuto jen Zamítnout. Prohlédněte si jej v CLI nebo desktopové aplikaci.'
     truncated_full_above: 'Náhled zkrácen: úplný příkaz ({total} znaků) je ve zprávě výše.'
+    audience_listed: 'Kdo může odpovědět: uvedený schvalovatel nebo správce.'
+    audience_requester: 'Kdo může odpovědět: {requester}, uvedený schvalovatel nebo správce.'
+    audience_reviewer: 'Kdo může schválit: uvedený schvalovatel nebo správce. Kdokoli tady může zamítnout.'
+    schedule_action_always: "Vždy povolit nové úlohy"
+    schedule_action_once: "Povolit"
+    schedule_action_session: "Povolit v tomto chatu"
+    schedule_batch_deadline: "Pokud neodpovíte do {window}, úlohy se NEVYTVOŘÍ."
+    schedule_batch_header: "Hermes chce naplánovat tyto úlohy"
+    schedule_batch_text_choice_once: "Odpovězte `{prefix}approve` pro jejich vytvoření"
+    schedule_batch_timed_out_notice: "⌛ Časový limit schválení vypršel po {window} — úlohy nebyly vytvořeny. Pokud je stále chcete, požádejte mě o nový pokus, nebo zvyšte approvals.timeout v config.yaml."
+    schedule_deadline: "Pokud neodpovíte do {window}, úloha se NEVYTVOŘÍ."
+    schedule_edit_deadline: "Pokud neodpovíte do {window}, úloha se NEZMĚNÍ."
+    schedule_edit_header: "Hermes chce změnit naplánovanou úlohu"
+    schedule_edit_text_choice_once: "Odpovězte `{prefix}approve` pro provedení změny"
+    schedule_edit_timed_out_notice: "⌛ Časový limit schválení vypršel po {window} — úloha nebyla změněna. Pokud ji stále chcete, požádejte mě o nový pokus, nebo zvyšte approvals.timeout v config.yaml."
+    schedule_header: "Hermes chce naplánovat úlohu"
+    schedule_text_body: "{heading}\n```\n{command}\n```\n\n"
+    schedule_text_choice_always: "`{prefix}approve always` pro trvalé povolení nových úloh"
+    schedule_text_choice_once: "Odpovězte `{prefix}approve` pro vytvoření úlohy"
+    schedule_text_choice_session: "`{prefix}approve session` pro povolení nových úloh po zbytek tohoto chatu"
+    schedule_timed_out_card_body: "{notice}\n```\n{command}\n```"
+    schedule_timed_out_notice: "⌛ Časový limit schválení vypršel po {window} — úloha nebyla vytvořena. Pokud ji stále chcete, požádejte mě o nový pokus, nebo zvyšte approvals.timeout v config.yaml."
+    schedule_truncated_deny_only: "Náhled byl zkrácen ({total} znaků) a celou úlohu zde nebylo možné zobrazit, proto je nabídnuto pouze Odmítnout. Zkontrolujte ji v CLI nebo v aplikaci Desktop."
+    schedule_truncated_full_above: "Náhled byl zkrácen: celá úloha ({total} znaků) je ve zprávě výše."
   notify:
     media_kind:
       audio: 'zvuk'
@@ -791,6 +870,7 @@ gateway:
     set: "Režim vstupu při zaneprázdnění nastaven na **`{mode}`** (uloženo).\n_{behavior}_"
     setup_timeout: '⏳ Příprava tahu se zablokovala bez aktivity agenta, a proto byla zrušena. Pošlete prosím zprávu znovu.'
     setup_waiting: '⏳ Tento tah se stále spouští ({minutes} min, zatím žádná aktivita agenta). Vaše zpráva čeká ve frontě. Pomocí /stop zrušíte ji i vše ve frontě.'
+    compressing_history: "⏳ Historie konverzace se stále komprimuje. Tato zpráva nebyla zpracována. Pošlete ji prosím za chvíli znovu."
   pause:
     resumed: '▶️ Obnoveno — nová práce je opět přijímána.'
     not_paused: 'Hermes nebyl pozastaven.'
@@ -1061,6 +1141,10 @@ platform:
       resolved_session: 'Schváleno pro relaci'
       resolved_always: 'Schváleno natrvalo'
       resolved_deny: 'Zamítnuto'
+      schedule_batch_question: "Chcete, aby Hermes vytvořil tyto naplánované úlohy?"
+      schedule_edit_question: "Chcete, aby Hermes změnil tuto naplánovanou úlohu?"
+      schedule_question: "Chcete, aby Hermes vytvořil tuto naplánovanou úlohu?"
+      schedule_requested_command_label: "Úloha:"
     slash_confirm:
       already_resolved: 'Tato výzva již byla vyřešena~'
       approve_once: 'Schválit jednou'
@@ -1253,6 +1337,9 @@ platform:
       resolved_by_user: 'Rozhodnutí uživatele {user}: {label}'
       expired: '⌛ Schválení vypršelo'
       expired_detail: '{label} — nečekal žádný příkaz. Již vypršel (a byl zamítnut) nebo byl vyřešen jinde.'
+      schedule_action_always: "✅ Vždy povolit nové úlohy"
+      schedule_action_once: "✅ Povolit"
+      schedule_action_session: "✅ Povolit v tomto chatu"
     slash_confirm:
       approve_once: '✅ Schválit jednou'
       always_approve: '🔒 Vždy schválit'
@@ -1348,6 +1435,9 @@ platform:
       resolved_session: '✅ Schváleno pro relaci uživatelem {user}'
       resolved_always: '✅ Schváleno trvale uživatelem {user}'
       resolved_deny: '❌ Zamítnuto uživatelem {user}'
+      schedule_batch_fallback_text: "⚠️ Hermes chce naplánovat tyto úlohy: {command}"
+      schedule_edit_fallback_text: "⚠️ Hermes chce změnit naplánovanou úlohu: {command}"
+      schedule_fallback_text: "⚠️ Hermes chce naplánovat úlohu: {command}"
     confirm:
       default_title: 'Potvrdit'
       approve_once: 'Schválit jednou'
@@ -1409,6 +1499,11 @@ platform:
       legend_deny: '❎ = zamítnout'
       invalid_reaction: 'Tato reakce není pro tuto výzvu ke schválení platná.'
       expired: 'Tato výzva ke schválení vypršela. Pokud ji stále chcete schválit, spusťte příkaz znovu.'
+      schedule_batch_typed_hint_once: "Odpovězte `!approve` pro jejich vytvoření nebo `!deny` pro zrušení."
+      schedule_edit_typed_hint_once: "Odpovězte `!approve` pro provedení změny nebo `!deny` pro zrušení."
+      schedule_typed_hint_always: "Odpovězte `!approve session` pro povolení nových úloh po zbytek tohoto chatu, `!approve always` pro trvalé povolení nových úloh, `!approve` pro vytvoření úlohy nebo `!deny` pro zrušení."
+      schedule_typed_hint_once: "Odpovězte `!approve` pro vytvoření úlohy nebo `!deny` pro zrušení."
+      schedule_typed_hint_session: "Odpovězte `!approve session` pro povolení nových úloh po zbytek tohoto chatu, `!approve` pro vytvoření úlohy nebo `!deny` pro zrušení."
     picker:
       no_models: 'Pro tuto relaci nejsou k dispozici žádné modely s ověřeným přístupem.'
       title: '⚙ **Konfigurace modelu**'
@@ -1500,6 +1595,8 @@ slash:
     help-pages: 'Procházet všechny příkazy a dovednosti (stránkovaně)'
     model-runtime: 'Přepnout runtime codex app-server pro modely OpenAI/Codex'
     status-egress: 'Zobrazit stav odchozí proxy v Dockeru'
+    reload-mcp: 'Znovu načíst servery MCP z konfigurace'
+    reload-skills: 'Znovu prohledat {home}/skills/ kvůli novým nebo odebraným dovednostem'
   billing:
     description: 'Váš zůstatek a tarif Nous; `topup` přidá kredity, `upgrade` změní tarif'
   backup:
@@ -2173,6 +2270,15 @@ cli:
     session_deleted: '✓ Relace {session_id} smazána'
     session_delete_missing: '✗ Relace {session_id} nenalezena ke smazání'
     vscode_images_hint: 'VS Code zde umí zobrazit obrázky v plném rozlišení: zapněte terminal.integrated.enableImages v nastavení.'
+    auto_attached_audio: '📎 Automaticky připojeno audio: {name} ({duration})'
+    auto_attached_video: '📎 Automaticky připojeno video: {name} ({duration})'
+    approval_schedule_always: "Vždy povolit nové úlohy"
+    approval_schedule_once: "Povolit"
+    approval_schedule_session: "Povolit v tomto chatu"
+    approval_schedule_truncated: "… (celá úloha byla vypsána výše)"
+    approval_title_schedule: "⏰  Naplánovat tuto úlohu?"
+    approval_title_schedule_batch: "⏰  Naplánovat tyto úlohy?"
+    approval_title_schedule_edit: "⏰  Změnit tuto úlohu?"
   voice:
     err_termux_app_missing: "Byl zjištěn balíček příkazů Termux:API, ale chybí aplikace pro Android.\nNainstalujte nebo aktualizujte aplikaci Termux:API pro Android a poté zkuste znovu /voice on."
     err_mic_access: "Hlasový režim potřebuje přístup k mikrofonu.\nSpusťte pkg install termux-api a nainstalujte aplikaci Termux:API pro Android a poté zkuste znovu /voice on."
@@ -2338,6 +2444,16 @@ cli:
     outcome_session: 'povoleno pro relaci'
     outcome_always: 'přidáno na seznam povolených'
     outcome_deny: 'zamítnuto'
+    jobs_none_kept: "Nebyla ponechána žádná úloha: schválením nyní zamítnete všechny."
+    jobs_toggle_hint: "Stiskněte 1–{last} pro ponechání nebo vyřazení úlohy, poté zvolte."
+    schedule_edit_outcome_deny: "zamítnuto — úloha nebyla změněna"
+    schedule_edit_timeout: "⏱ Časový limit vypršel — úloha nebyla změněna."
+    schedule_label: "Naplánovat"
+    schedule_outcome_deny: "zamítnuto — úloha nebyla vytvořena"
+    schedule_outcome_deny_batch: "zamítnuto — úlohy nebyly vytvořeny"
+    schedule_timeout: "⏱ Časový limit vypršel — úloha nebyla vytvořena."
+    schedule_timeout_batch: "⏱ Časový limit vypršel — úlohy nebyly vytvořeny."
+    schedule_truncated_enlarge: "… (zvětšete výšku terminálu, abyste viděli celou úlohu)"
   clarify:
     bell_context: 'upřesnění'
     label: 'Upřesnění'
@@ -2381,7 +2497,6 @@ cli:
     unrecognized_choice: "🟡 Nerozpoznaná volba '{raw}'. /{command} zrušeno."
     cancelled: '🟡 /{command} zrušeno. {unchanged}'
     re_enable_hint: '   Znovu zapnete pomocí `approvals.{setting}: true` v config.yaml.'
-    persist_opt_out_failed: '⚠️  Nepodařilo se uložit vypnutí potvrzování — {once_verb} jednou.'
     persist_failed_proceeding: '⚠️  Nepodařilo se uložit vypnutí potvrzování — pokračuji pouze tentokrát.'
     choice_prompt: 'Volba [1/2/3]:'
     destructive_title: '⚠️  /{command} — zničí stav konverzace'
@@ -2469,6 +2584,7 @@ cli:
     queued: '⏩ Nasměrování zařazeno — dorazí po dalším volání nástroje: {preview}'
     rejected_empty: 'Nasměrování zamítnuto (prázdný obsah).'
     no_agent_queued: 'Není spuštěn žádný agent; zařazeno jako další tah: {preview}'
+    unconfirmed: "Doručení opravy se nepodařilo potvrdit; aby nevznikly duplicity, nebylo odesláno znovu. V případě potřeby stiskněte šipku nahoru a vyvolejte svůj text."
   title:
     session_id: 'ID relace: {session_id}'
     current: 'Název: {title}'
@@ -2531,7 +2647,6 @@ cli:
     provider_setup_incomplete: "Nastavení poskytovatele nebylo dokončeno. Spusťte 'hermes model' a zkuste to znovu."
     unknown_toolsets: 'Upozornění: Neznámé sady nástrojů: {names}'
     stdin_unusable: "\nChyba: stdin nelze použít ({error}).\nMůže k tomu dojít u některých instalací Pythonu (např. cPython spravovaný přes uv na macOS),\nkde kqueue nedokáže zaregistrovat fd 0.\nZkuste přeinstalovat Python přes pyenv nebo Homebrew a poté znovu spusťte: hermes setup"
-    warning: 'Upozornění: {warning}'
   chat:
     initializing_agent: 'Inicializuji agenta...'
     context_refs: '[@ kontext: počet odkazů: {count}, počet tokenů: {tokens}]'
@@ -2553,6 +2668,8 @@ cli:
     your_provider: 'váš poskytovatel'
     billing_cta_switch: 'Nebo přepněte poskytovatele pomocí [bold]/model <model> --provider <provider>[/].'
     out_of_credits_title: '⚡ Došly kredity'
+    attaching_media_natively: '📎 posílám {count} příloh nativně (model umí audio/video): {names}'
+    media_sent_as_path: '⚠ {name} odešlo jako cesta k souboru: {reason}'
   session:
     fresh_start: '✨ (◕‿◕)✨ Nový začátek! Obrazovka vyčištěna a konverzace resetována.'
     model_reset_default: '(model nastaven zpět na výchozí hodnotu z konfigurace: {model})'
@@ -3000,6 +3117,7 @@ cli:
       paused: '(^_^)b Úloha pozastavena: {name} ({job_id})'
       resumed: '(^_^)b Úloha obnovena: {name} ({job_id})'
       triggered: '(^_^)b Úloha spuštěna: {name} ({job_id})'
+      paused_tag: "pozastaveno"
     suggestions:
       failed: 'Příkaz pro návrhy selhal: {error}'
     blueprint:
@@ -3296,8 +3414,6 @@ cli:
     choice_cancel: 'Zrušit'
     choice_cancel_hint: 'ponechat nástroje MCP beze změny'
     unchanged: 'Nástroje MCP beze změny.'
-    always_msg: '🔒 Budoucí volání /reload-mcp proběhnou bez potvrzení.'
-    once_verb: 'znovu načítám'
     reloading: '🔄 Znovu načítám servery MCP...'
     reconnected: '♻️  Znovu připojeno: {names}'
     added: '➕ Přidáno: {names}'
@@ -3560,6 +3676,11 @@ display:
     aux_failure_label: 'revize na pozadí'
   notice:
     uncompressed_context_overflow: '⚠️ Kontext relace (~{tokens} tokenů) překračuje kontextové okno modelu (~{context_length} tokenů) s vypnutou kompresí (compression.enabled: false). Použijte /compact pro komprimaci historie nebo zapněte kompresi v config.yaml.'
+    jobs_left_out: "Vynecháno: {names}"
+    jobs_none_saved: "Nic nebylo uloženo: {names}"
+    jobs_not_saved: "Nepodařilo se uložit (její první spuštění prošlo nebo bylo odmítnuto): {names}"
+    jobs_saved: "Uloženo: {names}"
+    jobs_unregistered: "Uloženo, ale plánovač je ještě nepřijal (pro nový pokus je pozastavte a obnovte): {names}"
 explainer:
   no_reply_prefix: '⚠️ Bez odpovědi: '
   empty_response: '{model} tentokrát nevygeneroval odpověď, a to ani po opakovaných pokusech. Pošlete `continue` pro další pokus, nebo přepněte model pomocí /model.'
@@ -3588,10 +3709,9 @@ explainer:
     fts_index: 'tah byl zastaven, protože index vyhledávání v relacích (FTS5) je poškozený a nemohl být odpojen, takže tato zpráva nebyla uložena. Samotné úložiště zpráv není poškozeno: nespouštějte nástroje pro obnovu ani neobnovujte zálohu. Spusťte `hermes {profile_arg}doctor --fix` (nebo restartujte Hermes, který index při otevření opraví) a poté pošlete zprávu znovu.'
     disk: 'Hermes nemohl uložit tuto konverzaci na disk, a tak se zastavil, místo aby ztratil vaše zprávy. Disk je pravděpodobně plný: uvolněte místo (nebo opravte oprávnění k {home}/state.db) a poté pošlete zprávu znovu.'
     default: 'Hermes nemohl uložit tuto konverzaci, a tak se zastavil, místo aby ztratil vaše zprávy. Možné příčiny: na disku není místo, nebo databázi drží jiný proces Hermes. Zavřete ostatní okna Hermes, spusťte `hermes {profile_arg}doctor` pro kontrolu úložiště a poté pošlete zprávu znovu.'
-  file_mutation:
-    header: '⚠️ Ověřovatel změn souborů: v tomto tahu SELHALO {count} úprav souborů, navzdory jakémukoli znění výše, které by mohlo naznačovat opak. Spusťte `git status` nebo `read_file` pro potvrzení, co skutečně proběhlo.'
-    entry: '  • `{path}` — [{tool}] {preview}'
-    failed: 'selhalo'
+    tool_round: 'Hermes tuto rundu nástrojů nemohl uložit. Některé nástroje se mohly spustit. Než cokoli zopakujete, ověřte, co se stalo.'
+    tool_round_busy: 'Úložiště relace bylo zaneprázdněné. Některé nástroje se mohly spustit. Než cokoli zopakujete, ověřte, co se stalo.'
+    tool_round_check: 'některé nástroje se mohly spustit. Než cokoli zopakujete, ověřte, co se stalo.'
   shared:
     and_more: '  • … a další {count}'
     the_model: 'Model'
@@ -3662,7 +3782,7 @@ tips:
   t064: 'hermes sessions browse otevře interaktivní výběr relací s vyhledáváním.'
   t065: 'hermes sessions stats zobrazí počty relací podle platformy a velikost databáze.'
   t066: 'hermes sessions prune --older-than 30 vyčistí staré relace.'
-  t067: 'hermes skills search react --source skills-sh prohledá veřejný adresář skills.sh.'
+  t067: "Příkaz hermes skills search airbnb --source browse-sh prohledá veřejný adresář browse.sh."
   t068: 'hermes skills check prohledá nainstalované dovednosti z hubu kvůli aktualizacím z upstreamu.'
   t069: 'hermes skills tap add myorg/skills-repo přidá vlastní zdroj dovedností z GitHubu.'
   t070: 'hermes skills snapshot export setup.json exportuje vaši konfiguraci dovedností pro zálohu nebo sdílení.'

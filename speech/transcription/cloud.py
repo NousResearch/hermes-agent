@@ -494,9 +494,9 @@ def _direct_openai_credentials(cfg_api_key: str, cfg_base_url: str) -> Optional[
 
 def _resolve_openai_audio_client_config() -> tuple[str, str]:
     """``(api_key, base_url)`` for the OpenAI STT client, strict on the stored ``stt`` selection:
-    ``"nous"`` -> managed gateway ONLY (a direct OPENAI_API_KEY must NOT override it); any other
-    stored provider -> direct credentials ONLY (no silent managed fallback); never-configured ->
-    legacy ladder: direct credentials, then the managed gateway. Failures raise ValueError."""
+    ``"nous"`` and never-configured -> managed gateway ONLY (unset is the free default, so a direct
+    OPENAI_API_KEY must not bill it); any other stored provider -> direct credentials ONLY (no
+    silent managed fallback). Failures raise ValueError."""
     from speech.transcription.transcriber import _load_stt_config
     from tools.managed_tool_gateway import resolve_managed_tool_gateway
     from tools.tool_backend_helpers import (
@@ -517,29 +517,19 @@ def _resolve_openai_audio_client_config() -> tuple[str, str]:
             raise ValueError(selection_error("stt", NOUS_MANAGED_PROVIDER,
                                              "the Nous Tool Gateway is not available (not entitled or unreachable)"))
         return managed
+    if selected is None:
+        managed = _managed()
+        if managed is None:
+            message = "Speech-to-text is not set to OpenAI and no Nous Portal sign-in serves it"
+            if managed_nous_tools_enabled():
+                message += ". " + nous_tool_gateway_unavailable_message("managed OpenAI audio for transcription")
+            raise ValueError(message)
+        return managed
     direct = _direct_openai_credentials(openai_cfg.get("api_key", ""), openai_cfg.get("base_url", ""))
     if direct is not None:
         return direct
-    if selected is not None:
-        raise ValueError(selection_error(
-            "stt", selected,
-            "neither stt.openai.api_key in config nor VOICE_TOOLS_OPENAI_KEY/OPENAI_API_KEY is set"))
-    managed = _managed()
-    if managed is None:
-        message = "Neither stt.openai.api_key in config nor VOICE_TOOLS_OPENAI_KEY/OPENAI_API_KEY is set"
-        if managed_nous_tools_enabled():
-            message += ". " + nous_tool_gateway_unavailable_message("managed OpenAI audio for transcription")
-        raise ValueError(message)
-    return managed
-
-
-def unset_openai_audio_route(openai_cfg: dict) -> str:
-    """Which credential an UNSET ``stt.provider`` that resolved to ``openai`` bills: ``"openai"`` (the
-    user's direct key, the ladder's first rung in :func:`_resolve_openai_audio_client_config`) or
-    ``"nous"`` (the managed gateway it falls back to). Passive: reads credentials only."""
-    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER  # health: allow PLC0415 -- call-time, as the resolver's own
-    direct = _direct_openai_credentials(openai_cfg.get("api_key", ""), openai_cfg.get("base_url", ""))
-    return "openai" if direct is not None else NOUS_MANAGED_PROVIDER
+    raise ValueError(selection_error(
+        "stt", selected, "neither stt.openai.api_key in config nor VOICE_TOOLS_OPENAI_KEY/OPENAI_API_KEY is set"))
 
 
 def _unwrap_json_transcript_layers(text: str) -> str:

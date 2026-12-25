@@ -42,9 +42,20 @@ export interface ConnectionsCopy {
   }
   categories: Record<ConnectionCategoryId, { name: string; subtitle: string }>
   disconnect: {
+    /** The accounts an app-level disconnect signs out, by name. */
+    accounts: (names: string) => string
     body: (name: string) => string
     cancel: string
+    /** The accounts changed under an open confirmation: it shows the new set and asks again. */
+    changed: string
+    chooseOne: string
+    /** The accounts are still loading; nothing can be confirmed yet. */
+    loading: string
+    /** A connected app whose account list could not be read: nothing was disconnected. */
+    unavailable: (app: string) => string
     confirm: string
+    /** What disconnecting leaves behind: nothing in Hermes is deleted, and the app's own grant list. */
+    keeps: (name: string) => string
     title: (name: string) => string
   }
   errors: {
@@ -123,6 +134,8 @@ export interface ConnectionsCopy {
     close: string
     connected: string
     connectedOn: (date: string) => string
+    /** An account name several accounts share, numbered in list order. */
+    numberedAccount: (name: string, n: number) => string
     disconnectFailed: (app: string) => string
     facetDescriptions: Record<ToolFacet, string>
     finishSignIn: string
@@ -266,9 +279,16 @@ export const en: ConnectionsCopy = {
     }
   },
   disconnect: {
+    accounts: names => `Accounts that stop working: ${names}.`,
     body: name => `Every agent loses access to ${name}. You can connect again anytime.`,
     cancel: 'Cancel',
+    chooseOne: 'Remove one account instead',
+    changed: 'The accounts changed since you opened this. Check the list, then confirm again.',
+    loading: 'Loading the accounts this disconnect signs out…',
+    unavailable: app => `Couldn’t load the ${app} accounts, so nothing was disconnected.`,
     confirm: 'Disconnect',
+    keeps: name =>
+      `Disconnecting deletes nothing in Hermes: chats and files that already used ${name} stay until you delete them. To make sure ${name} no longer lists Hermes, check the security settings of your ${name} account.`,
     title: name => `Disconnect ${name}?`
   },
   errors: {
@@ -347,13 +367,14 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
-    availableToAgents: 'Available to agents',
+    availableSubtitle: "When off, this agent stops seeing and using the app's tools. The account stays connected and other agents keep it.",
+    availableToAgents: 'Available to this agent',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
     close: 'Close',
     connected: 'Connected',
     connectedOn: date => `Connected ${date}`,
+    numberedAccount: (name, n) => `${name} (${n})`,
     disconnectFailed: app => `Couldn’t disconnect ${app}. Check your connection and `,
     facetDescriptions: {
       destructive: 'Permanent deletion',
@@ -380,7 +401,7 @@ export const en: ConnectionsCopy = {
     startsOn: 'Starts on',
     toolPermissions: 'Tool permissions',
     tools: 'Tools',
-    toolsCount: count => `${count} tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     waiting: 'Waiting for sign-in',
     waitingFor: app => `Waiting for ${app}…`
   },
@@ -445,12 +466,12 @@ export const en: ConnectionsCopy = {
     off: 'Off',
     on: 'On',
     pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+      `${on} of ${total} ${total === 1 ? 'tool' : 'tools'} on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,
     searchPlaceholder: 'Search tools',
-    showTools: count => `Show ${count} tools`,
+    showTools: count => `Show ${count} ${count === 1 ? 'tool' : 'tools'}`,
     subtitle: name => `Choose what ${name} can do.`,
     summary: (on, total) => `${on} of ${total} on`,
     title: 'All tools',
@@ -463,6 +484,247 @@ export const en: ConnectionsCopy = {
 const COPY: Record<BundledLocale, ConnectionsCopy> = {
   ar,
   de,
+  cs: {
+    badges: { destructive: 'Destruktivní', off: 'Vypnuto', read: 'Čtení', write: 'Zápis' },
+    bulk: { someOn: 'Některé zapnuté', turnAllOff: 'Vypnout vše', turnAllOn: 'Zapnout vše', undo: 'Zpět' },
+    card: {
+      add: 'Přidat',
+      connect: 'Připojit',
+      connected: 'Připojeno',
+      disconnect: 'Odpojit',
+      manage: 'Spravovat',
+      menu: 'Další možnosti',
+      notConnected: 'Nepřipojeno',
+      reconnect: 'Připojit znovu',
+      refreshTools: 'Obnovit seznam nástrojů',
+      remove: 'Odebrat',
+      rename: 'Přejmenovat',
+      toolsOff: count => `${count} nástrojů vypnuto`,
+      toolsOn: count => `${count} nástrojů zapnuto`,
+      toolsSomeOn: (on, total) => `${on} z ${total} nástrojů zapnuto`,
+      waiting: 'Čekání na přihlášení'
+    },
+    categories: {
+      google: { name: 'Google', subtitle: 'Gmail, Kalendář, Disk a zbytek vašeho účtu Google.' },
+      'model-providers': {
+        name: 'Poskytovatelé modelů',
+        subtitle: 'Přihlaste se k předplatnému AI a používejte jeho modely v Hermes.'
+      },
+      'customers-growth': { name: 'Zákazníci a růst', subtitle: 'Marketing, prodej a podpora.' },
+      'data-analytics': { name: 'Data a analytika', subtitle: 'Poznejte svůj produkt a svá data.' },
+      'design-content': { name: 'Design a obsah', subtitle: 'Tvořte, navrhujte a publikujte.' },
+      engineering: { name: 'Vývoj', subtitle: 'Sestavujte, hostujte a sledujte.' },
+      money: { name: 'Peníze', subtitle: 'Platby, bankovnictví a investice.' },
+      reference: { name: 'Reference', subtitle: 'Vyhledávejte informace, aniž byste opustili chat.' },
+      'travel-fitness': { name: 'Cestování a fitness', subtitle: 'Plánujte cesty a sledujte svůj trénink.' },
+      'work-productivity': {
+        name: 'Práce a produktivita',
+        subtitle: 'Dokumenty, projekty, schůzky a aplikace, v nichž váš tým žije.'
+      }
+    },
+    disconnect: {
+      accounts: names => `Účty, které přestanou fungovat: ${names}.`,
+      body: name => `Každý agent ztratí přístup k ${name}. Připojit můžete kdykoli znovu.`,
+      cancel: 'Zrušit',
+      chooseOne: 'Místo toho odebrat jen jeden účet',
+      changed: 'Účty se od otevření změnily. Zkontrolujte seznam a potvrďte znovu.',
+      loading: 'Načítám účty, které toto odpojení odhlásí…',
+      unavailable: app => `Účty ${app} se nepodařilo načíst, takže se nic neodpojilo.`,
+      confirm: 'Odpojit',
+      keeps: name =>
+        `Odpojení v Hermesu nic nesmaže: chaty a soubory, které ${name} už používaly, zůstanou, dokud je nesmažete. Aby ${name} Hermese už neuváděl, zkontrolujte nastavení zabezpečení svého účtu ${name}.`,
+      title: name => `Odpojit ${name}?`
+    },
+    errors: {
+      connectBody: 'Zkontrolujte, že jste přihlášení dokončili, a zkuste to znovu.',
+      connectTitle: name => `Nepodařilo se připojit ${name}`,
+      dismiss: 'Zavřít',
+      loadBody: 'Aplikace nešlo zkontrolovat. Co se načetlo dříve, je stále zde.',
+      loadTitle: 'Připojení se nepodařilo načíst',
+      tryAgain: 'Zkusit znovu'
+    },
+    facetTooltips: {
+      destructive: 'Ničivé: může mazat data nebo rušit práci.',
+      read: 'Čtení: může nahlížet do vašich dat, ale nemůže je měnit.',
+      write: 'Zápis: může vytvářet a měnit data.'
+    },
+    filters: {
+      activeFilters: count => `${count} filtrů`,
+      addMcpServer: 'Přidat server MCP',
+      all: 'Vše',
+      allCategories: 'Všechny kategorie',
+      apply: 'Zobrazit výsledky',
+      backToConnections: 'Připojení',
+      button: 'Filtry',
+      categories: 'Kategorie',
+      categoryChipLabel: 'Kategorie',
+      chooseOne: 'Vyberte jednu',
+      clear: 'Vymazat vše',
+      close: 'Zavřít',
+      findCategory: 'Najít kategorii',
+      noResultsBody: 'Těmto filtrům nic neodpovídá. Vymažte je a uvidíte všechny aplikace.',
+      noResultsQuery: query => `Výrazu „${query}“ nic neodpovídá. Zkuste jiné hledání nebo vymažte filtry.`,
+      noResultsTitle: 'Žádné připojení neodpovídá',
+      resultCount: count => `${count} připojení`,
+      searchCategory: name => `Hledat v kategorii ${name}`,
+      selectedCount: count => `Vybráno: ${count}`,
+      showConnections: count => `Zobrazit ${count} připojení`,
+      status: 'Stav',
+      statusAny: 'Vše',
+      statusChipLabel: 'Stav',
+      statusConnected: 'Připojeno',
+      statusNotConnected: 'Nepřipojeno',
+      title: 'Filtry'
+    },
+    page: {
+      appsTab: 'Aplikace',
+      subtitle:
+        'Připojte aplikace, které už používáte. Připojení sledují váš účet; kteří agenti je používají, zvolte v nastavení agenta.',
+      title: 'Připojení'
+    },
+    provider: {
+      account: name => `Účet ${name}`,
+      chooseMainModel: 'Zvolit hlavní model',
+      descriptions: { chatgpt: 'Používejte modely ze svého plánu ChatGPT Plus nebo Pro' },
+      disconnectBody: name =>
+        `Tímto odhlásíte všechny účty ${name} uložené pro tohoto agenta na tomto stroji a jeho modely zmizí z nabídky modelů. Agenti, kteří sdílejí přihlášení ${name} tohoto agenta, o ně přijdou také. Připojit můžete kdykoli znovu.`,
+      models: 'Modely',
+      modelsBody: name =>
+        `V nabídce modelů je ${name} modelů. Vyberte jeden pro jakýkoli chat, nebo si jeden nastavte jako hlavní model.`
+    },
+    removeAccount: {
+      body: name =>
+        `Účet ${name} bude z tohoto připojení odebrán. Aplikace zůstane připojena přes vaše ostatní účty.`,
+      cancel: 'Zrušit',
+      confirm: 'Odebrat',
+      title: 'Odebrat tento účet?'
+    },
+    search: { clear: 'Vymazat hledání', placeholder: 'Hledat aplikace a klíčová slova' },
+    sections: {
+      connected: 'Připojeno',
+      other: 'Další aplikace',
+      seeAll: count => `Zobrazit vše (${count})`,
+      shownAbove: 'Již uvedeno výše',
+      suggested: 'Doporučeno pro vás'
+    },
+    sheet: {
+      account: 'Účet',
+      accounts: 'Účty',
+      addAnAccount: '+ Přidat účet',
+      addAnotherAccount: '+ Přidat další účet',
+      availableLocalSubtitle:
+        'Když je vypnuto, tento agent přestane vidět nástroje serveru. Server zůstane nainstalovaný a nastavený.',
+      availableLocalTitle: 'Dostupné pro tohoto agenta',
+      availableSubtitle:
+        'Když je vypnuto, agenti přihlášení k tomuto účtu přestanou vidět nástroje aplikace. Účet zůstane připojen.',
+      availableToAgents: 'Dostupné pro agenty',
+      cancelConnection: 'Zrušit připojení',
+      changeAfterConnect: 'Toto můžete změnit po připojení.',
+      close: 'Zavřít',
+      connected: 'Připojeno',
+      connectedOn: date => `Připojeno ${date}`,
+      numberedAccount: (name, n) => `${name} (${n})`,
+      disconnectFailed: app => `Nepodařilo se odpojit ${app}. Zkontrolujte připojení a `,
+      facetDescriptions: { destructive: 'Trvalé smazání', read: 'Jen pro čtení', write: 'Vytváření a úpravy' },
+      finishSignIn: 'Dokončit přihlášení',
+      finishSignInBody: app => `Schvalte přístup na stránce ${app} v prohlížeči a vraťte se sem.`,
+      notConnected: 'Nepřipojeno',
+      permissionsTooltip: app =>
+        `${app} určuje, zda je každý nástroj pro čtení, zápis, nebo ničivý. Vy volíte, které budou zapnuté.`,
+      previewAll: count => `Náhled všech (${count})`,
+      removeAccountBody: app => `Agenti už nemohou používat tento účet ${app}. Ostatní účty zůstanou připojené.`,
+      removeAccountTitle: alias => `Odebrat „${alias}“?`,
+      removeFailed: alias => `Nepodařilo se odebrat „${alias}“. Zkontrolujte připojení a `,
+      removedSuccess: alias => `Úspěšně odebráno: „${alias}“`,
+      renamePlaceholder: 'Název účtu',
+      reopenSignIn: 'Znovu otevřít přihlašovací stránku',
+      reviewAll: count => `Zkontrolovat vše (${count})`,
+      reviewTools: 'Zkontrolovat všechny nástroje',
+      signInBody: app => `Otevře ${app} ve vašem prohlížeči. Hermes nikdy nevidí vaše heslo.`,
+      signInWith: app => `Přihlásit se přes ${app}`,
+      startsOff: 'Výchozí: vypnuto',
+      startsOn: 'Výchozí: zapnuto',
+      toolPermissions: 'Oprávnění nástrojů',
+      tools: 'Nástroje',
+      toolsCount: count => `${count} nástrojů`,
+      waiting: 'Čekání na přihlášení',
+      waitingFor: app => `Čekání na ${app}…`
+    },
+    subgroups: {
+      'google-workspace': 'Google Workspace',
+      'ai-subscriptions': 'Předplatná AI',
+      'ai-media-presentations': 'AI, média a prezentace',
+      'automation-ai-apis': 'Automatizace, AI a API',
+      'bi-search-warehouses': 'BI, vyhledávání a datové sklady',
+      'code-review-ci': 'Revize kódu a CI',
+      communication: 'Komunikace',
+      'customer-support': 'Zákaznická podpora',
+      'design-whiteboards': 'Design a tabule',
+      'docs-files': 'Dokumenty a soubory',
+      'docs-knowledge': 'Dokumenty a znalosti',
+      'hiring-people': 'Nábor a lidé',
+      'hosting-databases': 'Hosting a databáze',
+      'marketing-seo': 'Marketing a SEO',
+      'meetings-scheduling': 'Schůzky a plánování',
+      'monitoring-incidents': 'Monitoring a incidenty',
+      'outdoors-fitness': 'Outdoor a fitness',
+      'payments-commerce': 'Platby a obchod',
+      'product-analytics': 'Produktová analytika',
+      'projects-tasks': 'Projekty a úkoly',
+      'sales-crm': 'Prodej a CRM',
+      'spend-investing-crypto': 'Výdaje, investice a krypto',
+      travel: 'Cestování',
+      'websites-assets': 'Weby a assety'
+    },
+    toast: {
+      connected: name => `${name} je připojeno.`,
+      disconnected: name => `${name} je odpojeno.`,
+      removed: name => `${name} bylo odebráno.`,
+      renamed: name => `Přejmenováno na ${name}.`,
+      toolsOff: count => `${count} nástrojů vypnuto.`,
+      toolsOn: count => `${count} nástrojů zapnuto.`
+    },
+    toolFilters: {
+      all: 'Vše',
+      apply: 'Zobrazit výsledky',
+      areas: 'Oblasti',
+      behavior: 'Chování',
+      clear: 'Vymazat vše',
+      close: 'Zavřít',
+      status: 'Stav',
+      title: 'Filtrovat nástroje',
+      uncategorised: 'Nezařazené'
+    },
+    tools: {
+      allAreas: 'Všechny oblasti',
+      areaChipLabel: 'Oblast',
+      emptyBody: 'Tato aplikace nesdílí žádné nástroje.',
+      emptyTitle: 'Zatím žádné nástroje',
+      errorBody: 'Seznam nástrojů se nepodařilo načíst. Zkuste to znovu.',
+      errorTitle: 'Nástroje se nepodařilo načíst',
+      filter: 'Filtry',
+      findArea: 'Najít oblast',
+      loading: 'Načítání nástrojů',
+      lockedByOrg: 'Vypnuto vaší organizací',
+      noResultsBody: 'Tomuto hledání ani těmto filtrům nic neodpovídá.',
+      noResultsTitle: 'Žádný nástroj neodpovídá',
+      off: 'Vypnuto',
+      on: 'Zapnuto',
+      pageSummary: (on, total, app) =>
+        `Zapnuto ${on} z ${total} nástrojů. Změny platí pro každého agenta, který používá ${app}.`,
+      pageTitle: app => `Nástroje ${app}`,
+      permissionChipLabel: 'Oprávnění',
+      searchAppTools: app => `Hledat v nástrojích ${app}`,
+      searchPlaceholder: 'Hledat nástroje',
+      showTools: count => `Zobrazit ${count} nástrojů`,
+      subtitle: name => `Zvolte, co ${name} umí.`,
+      summary: (on, total) => `Zapnuto ${on} z ${total}`,
+      title: 'Všechny nástroje',
+      toolNamePrefix: 'Název nástroje:',
+      whatItDoes: 'Co dělá',
+      whatItDoesHint: 'Vyberte jednu nebo více. Volba Vše vymaže ostatní volby.'
+    }
+  },
   en,
   es,
   fr,

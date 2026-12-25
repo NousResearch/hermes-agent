@@ -8,6 +8,8 @@ inside each method (``from cli import ...``) — never at module load time (impo
 from __future__ import annotations
 
 import contextlib
+import errno
+import functools
 import os
 import shutil
 import sys
@@ -29,6 +31,30 @@ def _user_turn_indices(history: list) -> list[int]:
     return [
         i for i, m in enumerate(history)
         if not _is_ephemeral_scaffolding(m) and user_originated_turn_view(m) is not None]
+
+
+def _tolerate_lost_stdout(print_summary):
+    """Exit summaries print last, and a closed terminal (EIO after SIGHUP) or a reader that left
+    (EPIPE, ``hermes chat -q … | head``) means nobody can read them: drop the summary and point
+    stdout at /dev/null so the shutdown flush cannot fail too. Raising made the exit a crash
+    (``crash_class=os_error``) with exit code 120. Any other OSError still raises."""
+
+    @functools.wraps(print_summary)
+    def wrapper(*args, **kwargs):
+        try:
+            print_summary(*args, **kwargs)
+            sys.stdout.flush()  # a pipe buffers the summary: its loss must surface here, not at shutdown
+        except OSError as exc:
+            if exc.errno not in (errno.EIO, errno.EPIPE):
+                raise
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+            except (OSError, ValueError, AttributeError):  # no real fd: drop the stream instead
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")
+
+    return wrapper
 
 
 def _timestamp_or(value, default):
@@ -213,6 +239,11 @@ class CLISessionMixin:
     """Session lifecycle for the interactive CLI: new/resume/save, undo/retry rewinds, yolo
     persistence, manual compression, and exit summary."""
 
+    # Set by CLIInitMixin before the compact startup line is rendered.
+    api_key: Any
+    base_url: str | None
+    _provider_source: str | None
+
     def _restore_session_cwd(self, session_meta: dict, *, quiet: bool = False) -> None:
         """Relaunch a resumed session in the directory it was started from.
 
@@ -287,10 +318,14 @@ class CLISessionMixin:
                                          disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
             tool_status = t("cli.session.status_tools_count", count=len(tools) if tools else 0)
 
-        model_short = self.model.split("/")[-1] if "/" in self.model else self.model
+        from hermes_cli.cli_info_mixin import startup_info
+        info = startup_info(self)
+        model_short = (info.get("model") or self.model).split("/")[-1]
         if len(model_short) > 30:
             model_short = model_short[:27] + "..."
         api_indicator = "[green bold]●[/]" if self.api_key else "[red bold]●[/]"
+        if not self.api_key and self.base_url and self._provider_source is None:
+            api_indicator = "[dim]○[/]"
         try:
             from hermes_cli.skin_engine import get_active_skin
             skin = get_active_skin()
@@ -303,8 +338,10 @@ class CLISessionMixin:
         toolsets_info = ""
         if self.enabled_toolsets and "all" not in self.enabled_toolsets:
             toolsets_info = f"{sep}[{label_color}]{_escape(t('cli.session.status_toolsets', toolsets=', '.join(self.enabled_toolsets)))}[/]"
-        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=self.provider))}[/]"
-        if self._provider_source:
+        local_provider = getattr(self, "provider", None)
+        provider = info.get("provider") or local_provider
+        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=provider))}[/]"
+        if self._provider_source and provider == local_provider:
             provider_info += f"{sep}[dim]{_escape(t('cli.session.status_auth', source=self._provider_source))}[/]"
         self._console_print(
             f"  {api_indicator} [{accent_color}]{model_short}[/]{sep}"
@@ -1175,6 +1212,7 @@ class CLISessionMixin:
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Could not persist active CLI session before close: %s", e)
 
+    @_tolerate_lost_stdout
     def _print_exit_summary(self, clear_screen: bool = True):
         """Print session resume info on exit. ``clear_screen`` (interactive TUI teardown)
         wipes screen + scrollback first; single-query mode passes False to keep the answer.
@@ -1225,21 +1263,32 @@ class CLISessionMixin:
             with contextlib.suppress(Exception):
                 session_title = self._session_db.get_session_title(self._title_session_id())
 
-        print(t("cli.session.exit_resume_hint"))
-        # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
-        # the hint ("default"/"custom" use the standard HERMES_HOME).
-        try:
-            from hermes_cli.profiles import get_active_profile_name
-            _active_profile = get_active_profile_name()
-        except Exception:
-            _active_profile = "default"
-        profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
-        print(f"  hermes --resume {self.session_id}{profile_flag}")
-        if session_title:
-            print(f"  hermes -c \"{session_title}\"{profile_flag}")
+        _print_resume_hint(self, session_title)
         print()
         print(t("cli.session.exit_label_session", session_id=self.session_id))
         if session_title:
             print(t("cli.session.exit_label_title", title=session_title))
         print(t("cli.session.exit_label_duration", duration=duration_str))
         print(t("cli.session.exit_label_messages", count=msg_count, user=user_msgs, tool_calls=tool_calls))
+
+
+def _print_resume_hint(cli, session_title):
+    """How to resume this session, unless one of its replies never reached the store: then
+    resuming would not bring it back, and saying so replaces the command."""
+    sid, cause = getattr(cli, "_unsaved_reply", None) or (None, None)
+    if cause and sid == cli.session_id:
+        from storage_user_copy import unsaved_exit_notice
+        print(unsaved_exit_notice(cause))
+        return
+    print(t("cli.session.exit_resume_hint"))
+    # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
+    # the hint ("default"/"custom" use the standard HERMES_HOME).
+    try:
+        from hermes_cli.profiles import get_active_profile_name
+        _active_profile = get_active_profile_name()
+    except Exception:  # health: allow BLE001 -- moved from _print_exit_summary: the epilogue never fails on it
+        _active_profile = "default"
+    profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
+    print(f"  hermes --resume {cli.session_id}{profile_flag}")
+    if session_title:
+        print(f"  hermes -c \"{session_title}\"{profile_flag}")

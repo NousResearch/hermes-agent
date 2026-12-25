@@ -1,8 +1,9 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { expect, it, vi } from 'vitest'
 
+import { clearReconciledPickRoute, modelPickKey, noteReconciledPickRoute } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
 import { $daybreakByProfile, daybreakKey } from '@/store/daybreak'
 import { $notifications } from '@/store/notifications'
@@ -44,6 +45,50 @@ it('a level picked while a reply streams applies from the next message instead o
     )
   )
   expect($notifications.get().some(n => n.kind === 'error')).toBe(false)
+})
+
+it.each([false, true])('applies family options to a large-context pick (reconciled: %s)', async reconciled => {
+  const sessionId = 'large-context'
+  const row = { isActive: true, model: 'gpt-6-sol', provider: 'openai-codex' }
+  const pick = { model: `${row.model}-900k`, provider: row.provider }
+  const live = reconciled ? { model: 'resolved-model', provider: 'resolved-provider' } : pick
+  const key = modelPickKey(sessionId, undefined, 'default')
+
+  $activeSessionId.set(sessionId)
+  $currentModel.set(live.model)
+  $currentProvider.set(live.provider)
+  if (reconciled) {
+    noteReconciledPickRoute(key, 1, pick, live)
+  }
+
+  const requestGateway = vi.fn(async () => ({ providers: [] }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { result, unmount } = renderHook(
+    () => useModelMenuController({ onSelectModel: vi.fn(), requestGateway: requestGateway as never }),
+    { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+  )
+
+  try {
+    act(() => {
+      result.current.controller.setOptions({ fast: true }, row)
+      result.current.controller.setOptions({ effort: 'high' }, row)
+    })
+
+    await waitFor(() => {
+      expect(requestGateway).toHaveBeenCalledWith('config.set', { key: 'fast', session_id: sessionId, value: 'fast' })
+      expect(requestGateway).toHaveBeenCalledWith('config.set', {
+        key: 'reasoning',
+        session_id: sessionId,
+        value: 'high'
+      })
+    })
+    expect($currentModel.get()).toBe(live.model)
+    expect($currentProvider.get()).toBe(live.provider)
+  } finally {
+    unmount()
+    clearReconciledPickRoute(key)
+    client.clear()
+  }
 })
 
 it('a queued Daybreak flip goes to the connection that was clicked, not the one focused later', async () => {

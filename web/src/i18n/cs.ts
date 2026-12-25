@@ -100,7 +100,7 @@ export const cs = defineLocale({
     managingProfile: 'Správa profilu',
     currentProfileOption: 'tento řídicí panel ({name})',
     managingProfileBanner:
-      'Na tento profil se vztahuje správa profilu \\u201c{name}\\u201d \\u2014 konfigurace, klíče, dovednosti, MCP, model a nové chaty.',
+      'Spravujete profil „{name}“ – jeho nastavení, klíče, dovednosti, MCP, model a nové chaty.',
     memoryOomRestartBanner:
       'Váš agent se neočekávaně restartoval, nejspíš proto, že mu došla paměť. Dlouhé relace a mnoho souběžných úloh zvyšují její spotřebu.',
     memoryCriticalBanner:
@@ -110,9 +110,25 @@ export const cs = defineLocale({
     diskElevatedBanner:
       'Na disku vašeho agenta ubývá volné místo. Zvažte odstranění starých relací nebo rozšíření úložiště.',
     dismiss: 'Zavřít',
-    sharedMetricsTitle: 'Pomozte vylepšit Hermes?',
+    dashboardDeprecatedBanner: 'Webový panel končí. Nahrazují ho webová aplikace brány (`hermes webapp`) a Hermes Desktop. Dopady přechodu zjistíte příkazem `hermes gateway migrate --backends`.',
+    dashboardMovingTitle: 'Váš panel se přesouvá',
+    dashboardMovingMeta: 'Původní panel / ukončení provozu',
+    dashboardMovingNotice: 'Od {date} najdete tento panel ve webové aplikaci Hermes.',
+    dashboardMovingBody: 'Vaši agenti, chaty, dovednosti a rutiny se přesunou s vámi. Přihlaste se jako obvykle.',
+    dashboardMovingOpen: 'Otevřít ve webové aplikaci',
+    dashboardMovingLater: 'Později',
+    dashboardMovingSettingsTitle: 'Pokročilá nastavení',
+    dashboardMovingSettingsDetail: 'Najdete je v nastavení agenta',
+    dashboardMovingMachineTitle: 'Váš cloudový počítač',
+    dashboardMovingMachineDetail: 'Pokračujte v práci v nové aplikaci',
+    dashboardMovingMachineReady: 'Připraveno',
+    dashboardMovingMachineStarting: 'Spouští se',
+    dashboardMovingMachineDown: 'Odpojeno',
+    dashboardMovingMachineNotAvailable: 'Zatím není k dispozici',
+    dashboardMovingMachineNotAvailableDetail: 'Na tomto počítači ještě není webová aplikace',
+    sharedMetricsTitle: 'Pomůžete vylepšit Hermes?',
     sharedMetricsBody:
-      'Sdílené metriky jsou jen omezené čítače – nikdy výzvy, soubory, cesty ani text chyb. Shromažďování zůstává na tomto počítači; odesílání do Nous je samostatná volba.',
+      'Při sdílení se do Nous jednou denně odesílají jen souhrnné počty. Zahrnují i rozvržení aplikace Desktop (klasické nebo nové rozhraní, uložený styl postranního panelu a hustotu rozhraní a seznamu relací včetně výchozích nastavení). Nikdy se neposílají vaše zadání, soubory, cesty ani texty chyb.',
     sharedMetricsShare: 'Odeslat do Nous',
     sharedMetricsOff: 'Ne, děkuji',
     sharedMetricsDetails: 'Podrobnosti',
@@ -344,7 +360,21 @@ export const cs = defineLocale({
     schedulerLastTicked: 'Plánovač naposledy běžel {when} — úlohy, jejichž čas od té doby nastal, se nespustily'
   },
 
+  channelsCatalog: {
+    title: 'K dispozici k instalaci',
+    hint: 'Komunikační platformy z katalogu pluginů Hermes. Po instalaci se plugin zapne a otevře se jeho nastavení.',
+    install: 'Nainstalovat',
+    installing: 'Instaluje se…',
+    installed: title => `Instalace ${title} je hotová. Pro připojení zadejte přihlašovací údaje.`,
+    installFailed: title => `Nepodařilo se nainstalovat ${title}`,
+    badgeVerified: 'Ověřeno',
+    badgeOfficial: 'Oficiální',
+    disclosure: 'Upozornění:',
+    lazyInstallsOff: 'Automatická instalace pluginů je vypnutá (security.allow_lazy_installs).',
+    run: 'Spusťte:'
+  },
   profiles: {
+    unfinishedDelete: 'Odstranění se nedokončilo',
     newProfile: 'Nový profil',
     name: 'Název',
     namePlaceholder: 'např. coder, writer atd.',

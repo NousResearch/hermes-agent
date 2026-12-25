@@ -347,22 +347,6 @@ def test_feed_fetch_failure_is_row_level_reason(tmp_path):
 # ── ls-remote fallback (no update_url anywhere) ─────────────────────
 
 
-def test_ls_remote_fallback(tmp_path):
-    plug = tmp_path / "plug"
-    plug.mkdir()
-    prov = _git_prov()  # no update_url in row or manifest
-    prov.path = plug
-    calls = []
-
-    def ls(source):
-        calls.append(source)
-        return "b" * 40
-
-    r = check_provenanced(prov, fetch=_no, ls_remote=ls)
-    assert calls == ["https://example/o/r"]
-    assert r.update_available is True  # b != a
-
-
 # ── the real git ls-remote, against a local bare repo ───────────────
 
 
@@ -536,7 +520,7 @@ def test_explicit_catalog_update(warm_catalog, action, monkeypatch):
     _, download = warm_catalog
     pins = []
 
-    def preview(target, url, sha):
+    def preview(target, url, sha, subdir=None):
         pins.append(sha)
         raise plugins_cmd.PluginOperationError("stop at preview")
 

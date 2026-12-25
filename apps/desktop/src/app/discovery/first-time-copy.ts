@@ -1600,7 +1600,166 @@ const ar: FirstTimeCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, FirstTimeCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, FirstTimeCopy> = { cs: {
+    splash: {
+      eyebrow: 'Hermes Agent',
+      title: 'Vítejte v Hermes',
+      subtitle: 'Zadejte mu úkol. Učí se, jak pracujete, a pokračuje dál, i když nejste u toho.',
+      listLabel: 'Co Hermes umí',
+      placeNames: { connections: 'Připojení' },
+      lines: {
+        chats: {
+          line: 'Neptejte se, zadávejte.',
+          example: 'např. „prozkoumej mých 5 největších konkurentů, porovnej jejich ceny, uveď zdroje“'
+        },
+        agents: {
+          line: 'Tým expertů. Každý z nich je časem chytřejší.',
+          example: 'např. výzkumný agent, který zná vaše odvětví'
+        },
+        routines: {
+          line: 'Nastavte to jednou. Hermes to hlídá dál.',
+          example: 'např. uvolnění stolu pro dva, vyprodaná věc znovu skladem'
+        },
+        connections: {
+          line: 'Propojte své každodenní aplikace.',
+          example:
+            'např. „zkontroluj můj gmail, přidej schůzku do kalendáře, pošli poznámky na slack a vytvoř úkoly v Linearu“'
+        }
+      },
+      style: {
+        title: 'Vyberte si styl',
+        line: 'Zvolte motiv a výtvarnou podobu svého Hermes.',
+        action: 'Přizpůsobte si to'
+      },
+      theme: {
+        eyebrow: 'Váš Hermes',
+        title: 'Přizpůsobte si to',
+        subtitle: 'Zadejte mu úkol. Učí se, jak pracujete, a pokračuje dál, i když nejste u toho.',
+        back: 'Zpět',
+        color: 'Barva',
+        colors: {
+          blue: 'Modrá',
+          violet: 'Fialová',
+          pink: 'Růžová',
+          red: 'Červená',
+          orange: 'Oranžová',
+          yellow: 'Žlutá',
+          green: 'Zelená',
+          cyan: 'Tyrkysová'
+        },
+        artwork: {
+          title: 'Ať to je krásné',
+          selected: 'Vybráno',
+          names: {
+            ascend: 'Vzestup',
+            cathedral: 'Katedrála',
+            forest: 'Les',
+            angel: 'Anděl',
+            sword: 'Meč',
+            throne: 'Trůn',
+            lattice: 'Mříž',
+            wing: 'Křídlo',
+            karborn: 'Karborn',
+            vanilla: 'Vanilla'
+          }
+        }
+      },
+      ready: 'Jste připraveni začít?',
+      footnote: 'Zavřete kliknutím kamkoli v navigaci. Znovu to najdete v oznámeních.',
+      signUp: 'Zaregistrovat se',
+      lookAround: 'Rozhlédněte se',
+      start: 'Jdeme na to',
+      webApp: {
+        title: 'Hermes funguje i ve vašem prohlížeči',
+        body: 'Otevřete agenty svého cloudového stroje z jakéhokoli prohlížeče, klidně i z telefonu.',
+        open: 'Otevřít v prohlížeči',
+        dismiss: 'Zavřít'
+      }
+    },
+    tray: {
+      signUp: {
+        title: 'Jste připraveni začít?',
+        description: 'Váš vlastní Hermes, připravený zhruba za minutu.',
+        action: 'Zaregistrujte se a začněte'
+      },
+      meet: { title: 'Seznamte se s Hermes', description: 'Podívejte se, co váš agent umí.', action: 'Otevřít' },
+      checkIn: {
+        title: 'Jak se vám zatím s Hermes daří?',
+        description: 'Pokračujte v tom, co funguje, nebo zkuste něco nového.',
+        action: 'Otevřít'
+      }
+    },
+    landing: {
+      title: 'Vítejte v Hermes Agent',
+      titlePortal: 'Vítejte v Hermes Portal',
+      signUp: 'Zaregistrujte se a začněte',
+      placeholderIdeas: 'Zadejte Hermes úkol',
+      placeholderRetired: 'Zadejte svému agentovi úkol',
+      back: 'Vítejte zpět.',
+      subtitleRetired: 'Na čem by měl váš agent pracovat?',
+      awayTitle: 'Rád vás zase vidím.',
+      awayLine: 'Vaše chaty a knihovna jsou tady, kdykoli je budete potřebovat.'
+    },
+    account: {
+      title: 'Vytvořte si účet',
+      body: 'Získejte přístup k více než 200 špičkovým modelům a vestavěným nástrojům.'
+    },
+    held: {
+      you: 'Vy',
+      hermes: 'Hermes',
+      justNow: 'Právě teď',
+      title: 'To zvládnu',
+      body: 'Zaregistrujte se a hned na tom začnu. Váš vlastní agent bude hotový zhruba za minutu.',
+      signUp: 'Zaregistrujte se a začněte'
+    },
+    recovery: {
+      eyebrow: 'Přihlášení / Obnova',
+      title: 'Zkusme se přihlásit znovu',
+      subtitleHeld: 'Okno přihlášení se zavřelo dřív, než jsme to mohli dokončit. Váš požadavek je stále uložen.',
+      subtitle: 'Okno přihlášení se zavřelo dřív, než jsme to mohli dokončit.',
+      listLabel: 'Jak to vypadá s přihlášením',
+      account: 'Váš účet',
+      accountLine: 'Jeden účet pro Hermes a Nous',
+      unverified: 'Neověřeno',
+      request: 'Váš požadavek',
+      saved: 'Uloženo',
+      opening: 'Otevírá se Hermes',
+      openingLine: 'Mělo by to chvíli trvat',
+      waiting: 'Čeká se',
+      tryAgain: 'Zkusit znovu',
+      otherEmail: 'Použít jiný e-mail',
+      expired: 'Platnost odkazu v e-mailu vypršela?',
+      requestNew: 'Požádejte o nový.'
+    },
+    checkIn: {
+      eyebrow: 'Návrat / Ohlédnutí',
+      title: 'Jak se vám zatím s Hermes daří?',
+      subtitle: 'Pokračujte v tom, co funguje, nebo zkuste něco nového.',
+      listLabel: 'Co vyzkoušet',
+      video: 'Proměňte video ve stránku',
+      videoLine: 'Užitečný způsob, jak si uložit, co se naučíte',
+      weekly: 'Posílejte mi týdenní přehled',
+      weeklyLine: 'Nechte naplánovanou úlohu sledovat téma za vás',
+      tour: 'Proveďte mě znovu',
+      tourLine: 'Znovu otevřít představení produktu',
+      try: 'Vyzkoušet',
+      open: 'Otevřít',
+      goingWell: 'Jde to dobře',
+      couldBeBetter: 'Může to být lepší',
+      dismiss: 'Zavřít'
+    },
+    developerView: {
+      eyebrow: 'Kontextová nabídka / Zjištěn kód',
+      title: 'Chcete vývojářský pohled?',
+      body: 'Sledujte, jak váš agent pracuje: terminál, soubory a diffy, které používá, vedle konverzace.',
+      preview: 'Sledujte práci, jak vzniká',
+      previewLine: 'Terminál, soubory a diffy vedle konverzace',
+      turnOn: 'Zapnout vývojářský pohled',
+      notNow: 'Teď ne',
+      settingsNote: 'Kdykoli to změníte v Nastavení.'
+    }
+  },
+  en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const firstTimeCopy = redesignCopy('firstTime', COPY)
 

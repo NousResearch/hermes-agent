@@ -15,7 +15,7 @@ description: "开箱即用的自动化蓝图——定时任务、GitHub 事件�
 :::tip[三种触发类型]
 | 触发方式 | 方式 | 工具 |
 |---------|-----|------|
-| **定时** | 按周期运行（每小时、每晚、每周） | `cronjob` 工具或 `/cron` 斜杠命令 |
+| **定时** | 按周期运行（每小时、每晚、每周） | `cronjob_manage` 工具或 `/cron` 斜杠命令 |
 | **GitHub 事件** | PR 开启、推送、issue、CI 结果时触发 | Webhook 平台（`hermes webhook subscribe`） |
 | **API 调用** | 外部服务向你的端点 POST JSON | Webhook 平台（config.yaml 路由或 `hermes webhook subscribe`） |
 
@@ -77,7 +77,7 @@ Review for:
 - Missing tests for new behavior
 
 Post a concise review. If the PR is a trivial docs/typo change, say so briefly." \
-  --skill github-code-review \
+  --skills requesting-code-review \
   --deliver github_comment
 ```
 
@@ -100,7 +100,7 @@ platforms:
             Author: {pull_request.user.login}
             Diff URL: {pull_request.diff_url}
             Review for security, performance, and code quality.
-          skills: ["github-code-review"]
+          skills: ["requesting-code-review"]
           deliver: "github_comment"
           deliver_extra:
             repo: "{repository.full_name}"
@@ -439,7 +439,7 @@ If action is 'closed' and pull_request.merged is true:
 5. Reference the original PR in the new PR description
 
 If action is not 'closed' or not merged, respond with [SILENT]." \
-  --skill github-pr-workflow \
+  --skills github \
   --deliver log
 ```
 

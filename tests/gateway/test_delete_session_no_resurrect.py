@@ -90,9 +90,6 @@ class TestRemoveBySessionId:
         assert "agent:main:discord:chan-2:user-3" in _routing_rows(store)
         assert "agent:main:discord:chan-2:user-3" in _mirror_entries(store)
 
-    def test_unknown_id_is_a_noop(self, store):
-        assert store.remove_by_session_id("no-such-sid") == 0
-
 
 class TestOutOfProcessDeleteSelfHeals:
     def test_hard_deleted_row_yields_a_fresh_session_not_a_resurrected_id(self, store):

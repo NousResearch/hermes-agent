@@ -1,5 +1,6 @@
 import {
   type GatewayEvent,
+  type GatewayEventName,
   type ProjectsChangedPayload,
   registryBackendScopeKey,
   type SessionsChangedPayload
@@ -9,6 +10,7 @@ import type { HermesSkin } from '@hermes/shared/skin'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
 import { clearClarifyRequest } from '@/store/clarify'
+import { $focusedWindowProfile } from '@/store/focused-agent'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   noteChangeNoticeConnectionReady,
@@ -25,6 +27,7 @@ import {
 } from '@/store/live-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
+import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -49,13 +52,18 @@ function onGatewayReady(
   connectionId: null | string
 ): void {
   const activeConn = fromActiveConnection(event)
-  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const activeProfile = $focusedWindowProfile.get()
   const launchProfile = ready?.skin_profile?.trim()
     ? normalizeProfileKey(ready.skin_profile)
     : event.profile?.trim()
       ? normalizeProfileKey(event.profile)
       : null
-  const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+  const launchIsActive = launchProfile ? launchProfile === activeProfile : activeSource
+
+  if (activeSource || connectionId) {
+    const hydrateProfile = launchProfile && launchProfile !== 'default' ? launchProfile : undefined
+    void hydrateProviderAuthHealth(hydrateProfile, connectionId)
+  }
 
   // Seed the active skin into the desktop theme registry without applying,
   // so a fresh connect never overrides the user's persisted desktop theme.
@@ -163,18 +171,52 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
 
   if (wireProfile) {
     if (fromActiveConnection(event)) {
-      const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
+      const matchesActive = wireProfile === $focusedWindowProfile.get()
       ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive, connectionId })
     } else if (event.connectionId?.trim()) {
       // Another gateway's switch: kept for that gateway, painted once it is the one on screen.
       ingestBackendSkin(skin, { apply: false, profile: wireProfile, activeConnection: false, connectionId })
     }
   } else if (fromActiveSource()) {
-    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null, connectionId })
+    // Older senders only identify the socket's profile, which may not be the focused agent.
+    const profile = normalizeProfileKey(event.profile ?? $activeGatewayProfile.get())
+    const background = profile !== $focusedWindowProfile.get()
+    ingestBackendSkin(skin, { apply: !background, profile, background, connectionId })
   }
 }
 
+const DIRECT_LIFECYCLE_EVENTS: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'provider.auth.changed': ({ event }) => handleProviderAuthChanged(event.payload, event.connectionId ?? null),
+  'skin.changed': ({ event, fromActiveSource, payload }) => onSkinChanged(event, payload, fromActiveSource)
+}
+
+/** Change-watcher broadcasts (server._broadcast_watched_changes): the backend's on-disk signature
+ *  moved. Most route to the live-sync ticks the former pollers now subscribe to. */
+const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'cron.changed': () => notifyCronChanged(),
+  'model_catalog.changed': ({ deps: { queryClient } }) => {
+    // TanStack reuses a pending first read on invalidation when the query has no data yet.
+    const filters = { queryKey: ['model-options'] }
+    void queryClient.cancelQueries(filters).then(() => queryClient.invalidateQueries(filters))
+  },
+  'pairing.changed': () => notifyPairingChanged(),
+  'pet.changed': ({ payload }) => notifyPetChanged(payload as PetChangeMeta | undefined),
+  'platforms.changed': () => notifyPlatformsChanged()
+}
+
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
+function healReclaimedRuntime(runtimeId: string): void {
+  // Healing synchronously unbinds tiles, so capture the reader first.
+  const held = $sessionTiles.get().some(tile => tile.runtimeId === runtimeId)
+  markRuntimeGone(runtimeId)
+
+  if (held) {
+    return
+  }
+
+  dropSessionState(runtimeId)
+}
+
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
 
@@ -182,6 +224,14 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     const active = fromActiveSource()
     const connId = event.connectionId?.trim() || (active ? activeGatewayConnectionId() : null)
     onGatewayReady((event as GatewayEvent<'gateway.ready'>).payload, event, active, connId)
+
+    return true
+  }
+
+  const onDirect = DIRECT_LIFECYCLE_EVENTS[event.type]
+
+  if (onDirect) {
+    onDirect(ctx)
 
     return true
   }
@@ -200,39 +250,19 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  if (event.type === 'skin.changed') {
-    onSkinChanged(event, payload, fromActiveSource)
-
-    return true
-  }
-
   if (event.type === 'sessions.changed' || event.type === 'projects.changed') {
     routeScopedChangeNotice(event.type, event, payload, fromActiveSource())
 
     return true
   }
 
-  if (
-    event.type === 'pet.changed' ||
-    event.type === 'cron.changed' ||
-    event.type === 'platforms.changed' ||
-    event.type === 'pairing.changed'
-  ) {
-    // Change-watcher broadcasts (server._broadcast_watched_changes): the
-    // backend's on-disk signature moved. Route to the live-sync ticks the
-    // former pollers now subscribe to. Only the active source+profile's
-    // changes apply — background profile sockets (and other connections'
-    // gateways) watch their own homes.
+  const onChangeNotice = CHANGE_NOTICES[event.type]
+
+  if (onChangeNotice) {
+    // Only the active source+profile's changes apply — background profile
+    // sockets (and other connections' gateways) watch their own homes.
     if (fromActiveSource()) {
-      if (event.type === 'pet.changed') {
-        notifyPetChanged(payload as PetChangeMeta | undefined)
-      } else if (event.type === 'cron.changed') {
-        notifyCronChanged()
-      } else if (event.type === 'platforms.changed') {
-        notifyPlatformsChanged()
-      } else {
-        notifyPairingChanged()
-      }
+      onChangeNotice(ctx)
     }
 
     return true
@@ -279,10 +309,9 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     const reclaimedStoredId = String((payload as { stored_session_id?: string } | undefined)?.stored_session_id ?? '')
 
     if (reclaimedRuntimeId) {
-      // Heal while the cached stored-id mapping is still intact, then drop.
-      markRuntimeGone(reclaimedRuntimeId)
+      // Heal while the cached stored-id mapping is still intact, then drop if unheld.
+      healReclaimedRuntime(reclaimedRuntimeId)
       invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
-      dropSessionState(reclaimedRuntimeId)
       // A prompt keyed to the dead runtime must not outlive it. The runtime id
       // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
       // new runtime's turn-end clears can never remove an entry keyed to THIS

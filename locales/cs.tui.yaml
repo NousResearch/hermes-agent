@@ -118,6 +118,7 @@ canonical.launch.unsupportedOptions: 'brána nepodporuje volby spuštění TUI: 
 canonical.launch.unsupportedSessionOptions: 'gateway nepodporuje tyto možnosti relace: {0}'
 canonical.queue.clipboardImageFailed: 'obrázek ze schránky se nezdařil: {0}'
 canonical.queue.discardFailed: 'zahození se nezdařilo: {0}'
+canonical.queue.imagesNotRestored: "Počet obrázků z upravovaného zadání, které se znovu nepřiložily: {0} (koncept se změnil)"
 canonical.queue.invalidRecord: 'Neplatný záznam čekajícího vstupu: {0}'
 canonical.queue.journalCleanupFailed: 'vstup doručen; úklid žurnálu se nezdařil: {0}'
 canonical.queue.lostRow: '[pozastaveno: ztraceno při restartu · ↑ vybrat, Ctrl+X zahodit] {0}'
@@ -462,7 +463,7 @@ hubs.agents.filter.all: 'vše'
 hubs.agents.filter.failed: 'selhalo'
 hubs.agents.filter.leaf: 'listy'
 hubs.agents.filter.running: 'běží'
-hubs.agents.flash.killFailed: 'ukončení selhalo: {0}'
+hubs.agents.flash.killFailed: "zastavení nepotvrzeno: {0}"
 hubs.agents.flash.killing: 'ukončuji {0}'
 hubs.agents.flash.killingSubtreeOne: 'ukončuji podstrom · {0} uzel'
 hubs.agents.flash.killingSubtreeOther: 'ukončuji podstrom · uzlů: {0}'
@@ -574,7 +575,9 @@ journey.title: 'Cesta'
 libText.agentRows.agent: 'agent'
 libText.agentRows.resultReady: 'výsledek připraven'
 libText.agentRows.starting: 'Spouštění…'
+libText.attachments.audioToken: '[[ Audio: {0} ]]'
 libText.attachments.imageToken: '[[ Obrázek {0} ]]'
+libText.attachments.videoToken: '[[ Video: {0} ]]'
 libText.billingDialog.dismiss: 'Zavřít'
 libText.billingDialog.limitCreditsAdd: 'Nebo přidejte kredity pomocí /topup.'
 libText.billingDialog.limitCreditsBoth: 'Nebo přidejte kredity a zapněte Pokračovat z kreditů v /topup.'
@@ -771,6 +774,17 @@ prompt.approval.deny: 'Zamítnout'
 prompt.approval.once: 'Povolit jednou'
 prompt.approval.pageEnd: 'řádky {0}–{1} z {2} (konec) · stiskněte v pro návrat na začátek'
 prompt.approval.pageMore: 'řádky {0}–{1} z {2} · stiskněte v pro zbytek před volbou'
+prompt.approval.schedule.always: "Vždy povolit nové úlohy"
+prompt.approval.schedule.batchCount: "Vybráno {0} z {1} úloh"
+prompt.approval.schedule.batchHint: "↑/↓ vybrat · Mezerník/1-{0} přepnout úlohu · Enter potvrdit · Esc/Ctrl+C zamítnout"
+prompt.approval.schedule.batchNone: "žádná úloha není vybrána · odpověď Povolit znamená Zamítnout"
+prompt.approval.schedule.batchTitle: "⏰ naplánovat tyto úlohy?"
+prompt.approval.schedule.editTitle: "⏰ změnit tuto úlohu?"
+prompt.approval.schedule.jobsAbove: " ↑ Další úlohy výše: {0}"
+prompt.approval.schedule.jobsBelow: " ↓ Další úlohy níže: {0}"
+prompt.approval.schedule.once: "Povolit"
+prompt.approval.schedule.session: "Povolit pro tento chat"
+prompt.approval.schedule.title: "⏰ naplánovat tuto úlohu?"
 prompt.approval.session: 'Povolit pro tuto relaci'
 prompt.approval.tell: 'Ne a řekněte Hermesovi, co má udělat místo toho'
 prompt.approval.tellHint: 'napište, co má Hermes udělat místo toho · Enter zamítne a odešle · Esc zpět'
@@ -863,6 +877,7 @@ session.status.unlockVault: 'odemknout {0}'
 session.status.verificationCode: 'ověřovací kód pro {0}'
 session.status.waitingForInput: 'čeká se na vstup…'
 session.turn.interrupted: 'přerušeno'
+slash.retired: "Příkaz `/{0}` se nyní jmenuje `/{1}`."
 slashCmd.core.battery.state: 'indikátor baterie {0}'
 slashCmd.core.battery.statusLive: 'indikátor baterie {0} — nyní {1} {2}%'
 slashCmd.core.battery.statusNoBattery: 'indikátor baterie {0} — na tomto počítači nebyla zjištěna baterie'
@@ -948,6 +963,7 @@ slashCmd.core.rewind.done: 'vráceno na prompt {0} (odstraněno zpráv: {1})'
 slashCmd.core.rewind.editNotSent: '↺ úprava neodeslána: relace se změnila před vrácením, takže nic nebylo odstraněno (↑ vyvolá text)'
 slashCmd.core.rewind.editNotSentUnknown: '↺ úprava neodeslána: relace se změnila během vracení, takže mohla být použita; zkontrolujte tuto relaci (↑ vyvolá text)'
 slashCmd.core.rewind.forked: 'rozvětveno před promptem {0} — upravte prompt a stiskněte Enter pro odeslání'
+slashCmd.core.rewind.imagesKeptAsNotes: "Obrázky se nepodařilo znovu přiložit (počet: {0}). Soubory brány nejsou na tomto počítači čitelné, proto poznámky k obrázkům zůstávají v textu."
 slashCmd.core.rewind.noPrevious: 'Žádná předchozí zpráva k úpravě.'
 slashCmd.core.rewind.nothing: 'není se kam vrátit'
 slashCmd.core.rewind.unsupported: '/rewind vyžaduje sdílený gateway (hermes serve)'
@@ -1388,9 +1404,13 @@ userMessages.promptTimeout.sudo: 'Výzva k zadání hesla se zavřela: včas nep
 userMessages.promptTimeout.vaultCode: 'Výzva k zadání ověřovacího kódu se zavřela: včas nepřišla odpověď, takže přihlášení bylo přeskočeno. Až budete mít kód, pošlete požadavek znovu.'
 userMessages.promptTimeout.vaultSaveLogin: 'Výzva k uložení přihlašovacích údajů byla zavřena: včas nepřišla odpověď, takže se nic neuložilo. Pošlete požadavek znovu, až budete připraveni.'
 userMessages.promptTimeout.vaultUnlockPrompt: 'Výzva k odemčení se zavřela: včas nepřišla odpověď, takže správce hesel zůstal zamčený. Až budete připraveni jej odemknout, pošlete požadavek znovu.'
+userMessages.rpc.connectionChanged: 'Hermes se znovu připojil, zatímco toto běželo. Zkuste to znovu.'
+userMessages.rpc.disconnected: 'Spojení s Hermesem se ztratilo. Znovu se připojí sám; počkejte chvíli a zkuste to znovu.'
 userMessages.rpc.launchCredentialsChanged: 'Tento chat už nemůže použít API klíč, se kterým byl spuštěn (změnil se nebo byl odebrán), proto se to neprovedlo. Chat nikdy sám nepřejde na jiný klíč. Napište /new a začněte nový chat se svým aktuálním klíčem.'
 userMessages.rpc.methodUnavailable: 'Tento backend Hermesu neposkytuje {0}, takže se to neprovedlo.'
+userMessages.rpc.noReply: 'Hermes odpovídá příliš dlouho; může být zaneprázdněný. Počkejte chvíli a zkuste to znovu; pokud se to opakuje, napište /logs a pošlete poslední řádky.'
 userMessages.rpc.notConnected: 'Hermes teď není připojen, takže se to neodeslalo. Připojí se automaticky; chvíli počkejte a zkuste to znovu, nebo napište /logs, pokud to přetrvává.'
+userMessages.rpc.restarting: 'Hermes se restartuje. Počkejte chvíli a zkuste to znovu.'
 userMessages.rpc.sessionHasChildren: 'Tento chat má podřízené relace (například běhy subagentů), které by se smazáním odstranily také, proto smazán nebyl.'
 userMessages.rpc.sessionNotFound: 'Tento chat už není připojen k backendu (byl neaktivní nebo se backend restartoval). Vaše historie je uložena: napište /resume pro její znovuotevření.'
 userMessages.rpc.sessionReadOnly: 'Tento chat je uložená historie, kterou Hermes umí zobrazit, ale ne pokračovat v ní, proto se vaše zpráva nespustila. Nový chat začnete příkazem /new.'
@@ -1398,7 +1418,7 @@ userMessages.rpc.shellBackendRefused: '!příkazy běží na hostiteli brány, a
 userMessages.rpc.shellBackendRefusedUnnamed: '!příkazy běží na hostiteli brány, ale terminálový backend této relace není místní, takže se příkaz nespustil. Požádejte agenta, ať ho spustí místo vás.'
 userMessages.rpc.slashCrashed: '/{0} nedoběhl: pomocník příkazu spadl. Zkuste to znovu; trasování zobrazíte příkazem /logs.'
 userMessages.rpc.slashTimedOut: '/{0} nedoběhl: pomocníkovi příkazu vypršel čas. Zkuste to znovu; pokud to přetrvává, napište /logs a nahlaste poslední řádky.'
-userMessages.rpc.timedOut: 'Hermes neodpověděl do {0} s. Zkuste to znovu; pokud to přetrvává, napište /logs a nahlaste poslední řádky.'
+userMessages.rpc.unreachable: 'Hermes není dostupný. Pokud se nevrátí, ukončete ho a spusťte `hermes doctor`.'
 userMessages.rpc.versionSkew: 'Terminálové UI a backend Hermes nejsou synchronizované (různé verze). Spusťte /update, nebo ukončete a spusťte `hermes update`, poté TUI znovu nastartujte.'
 userMessages.skills.noneInstalled: 'Zatím nejsou nainstalovány žádné dovednosti. Napište /skills browse pro zobrazení katalogu, nebo /skills install <name>.'
 userMessages.turn.code.auth.hint: 'Opravte klíč příkazem /model a pak /retry.'

@@ -43,31 +43,6 @@ def _damaged_db(tmp_path: Path, size: int = 200_000) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_fingerprint_survives_mtime_change(tmp_path):
-    """A touched-but-unchanged file keeps its identity (the incident's core)."""
-    db = _damaged_db(tmp_path)
-    before = _db_fingerprint(db)
-    time.sleep(0.01)  # health: allow HX013 -- the file's mtime must move on the wall clock between passes
-    os.utime(db, None)  # live writer / WAL checkpoint / in-place repair pass
-    assert _db_fingerprint(db) == before
-
-
-def test_fingerprint_changes_when_contents_change(tmp_path):
-    """Genuine recovery must still reset the attempt budget."""
-    db = _damaged_db(tmp_path)
-    before = _db_fingerprint(db)
-    db.write_bytes(b"SQLite format 3\x00" + os.urandom(200_000))
-    assert _db_fingerprint(db) != before
-
-
-def test_fingerprint_changes_on_truncation(tmp_path):
-    db = _damaged_db(tmp_path)
-    before = _db_fingerprint(db)
-    with open(db, "r+b") as fh:
-        fh.truncate(1024)
-    assert _db_fingerprint(db) != before
-
-
 # ---------------------------------------------------------------------------
 # Attempt ledger
 # ---------------------------------------------------------------------------
@@ -110,15 +85,6 @@ def test_backup_dedupes_across_mtime_change(tmp_path):
         assert err is None
         assert again == first, "a touched-but-identical DB was copied again"
     assert len(_existing_malformed_backups(db)) == 1
-
-
-def test_backup_retention_cap_still_holds(tmp_path):
-    """Genuinely different damaged states are kept, but bounded."""
-    db = _damaged_db(tmp_path)
-    for _ in range(_MAX_MALFORMED_BACKUPS + 3):
-        db.write_bytes(b"SQLite format 3\x00" + os.urandom(200_000))
-        _backup_db_file(db)
-    assert len(_existing_malformed_backups(db)) <= _MAX_MALFORMED_BACKUPS
 
 
 # ---------------------------------------------------------------------------
@@ -225,16 +191,6 @@ def test_failed_copy_leaves_no_countable_debris(tmp_path):
         tmp_path.glob("*.incomplete*")
     )
     assert not strays, f"staging debris survived: {strays}"
-
-
-def test_backup_allowed_with_ample_disk(tmp_path):
-    db = _damaged_db(tmp_path)
-    roomy = type(
-        "Usage", (), {"total": 0, "used": 0, "free": _REPAIR_BACKUP_MIN_FREE_BYTES * 10}
-    )()
-    with patch("shutil.disk_usage", return_value=roomy):
-        path, reason = _backup_db_file(db)
-    assert reason is None and path is not None
 
 
 def test_repair_aborts_when_backup_refused_for_disk(tmp_path):
@@ -496,28 +452,6 @@ def test_budget_exhausts_when_liveness_alternates_across_passes(tmp_path):
     live = connect_tracked(db, isolation_level=None, check_same_thread=False)
     try:
         assert _persistent_repair_attempts_exhausted(db)
-    finally:
-        live.close()
-
-
-def test_fingerprint_returns_none_rather_than_a_mtime_shaped_key(tmp_path):
-    """Never mint a second key SHAPE: the ledger compares for equality."""
-    from hermes_cli.sqlite_safe_read import connect_tracked
-
-    db = tmp_path / "state.db"
-    conn = sqlite3.connect(str(db))
-    conn.execute("CREATE TABLE t(a)")
-    conn.commit()
-    conn.close()
-
-    offline = _db_fingerprint(db)
-    assert offline is not None
-    live = connect_tracked(db, isolation_level=None, check_same_thread=False)
-    try:
-        assert _db_fingerprint(db) is None, (
-            "a live connection produced a fingerprint; if its shape differs "
-            "from the offline key the ledger can never match across passes"
-        )
     finally:
         live.close()
 

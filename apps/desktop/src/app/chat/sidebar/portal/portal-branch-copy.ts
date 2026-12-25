@@ -17,6 +17,13 @@ export interface PortalBranchCopy {
 }
 
 const COPY: Record<BundledLocale, PortalBranchCopy> = {
+  cs: {
+    moreBranches: count => `${count} dalších větví`,
+    branchOf: parentTitle => `větev ${parentTitle}`,
+    branchedFrom: { before: 'Odvozeno z ', after: '' },
+    openParentChat: parentTitle => `Otevřít nadřazený chat: ${parentTitle}`,
+    untitledChat: 'Chat bez názvu'
+  },
   en: {
     moreBranches: count => (count === 1 ? '1 more branch' : `${count} more branches`),
     branchOf: parentTitle => `branch of ${parentTitle}`,

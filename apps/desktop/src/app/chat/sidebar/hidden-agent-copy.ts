@@ -25,6 +25,26 @@ const en = {
 type HiddenAgentCopy = { [Key in keyof typeof en]: string }
 
 const copy = {
+  cs: {
+    hiddenAgents: 'Skrytí agenti',
+    hide: 'Skrýt ze seznamu chatů',
+    show: 'Zobrazit',
+    showInChatList: 'Zobrazit v seznamu chatů',
+    newChat: 'Nový chat s tímto agentem',
+    manageAgent: 'Zobrazit a spravovat agenta',
+    actions: 'Akce agenta',
+    hiddenNotMuted: 'Skrytí, ne ztišení',
+    hideDescription: 'Odebere tento agent ze seznamu chatů. Jeho chaty zůstanou ve vyhledávání a agent funguje dál.',
+    notificationsContinue: 'Upozornění budou dál docházet.',
+    attentionExplanation:
+      'Když vás potřebuje, například kvůli schválení nebo nezdařené naplánované úloze, objeví se pod Skrytými agenty tečka.',
+    restoreExplanation: 'Kdykoli to vraťte v části Skrytí agenti ve spodní části seznamu chatů.',
+    approval: 'Čeká na vaše schválení',
+    input: 'Čeká na vstup',
+    failed: 'Selhalo',
+    running: 'Běží',
+    unread: 'Nepřečtené'
+  },
   en,
   fr: {
     hiddenAgents: 'Agents masqués',

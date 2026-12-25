@@ -105,6 +105,20 @@ def test_declared_carriers_are_captured_and_replayed_only_on_the_claimed_endpoin
     assert "blob" not in elsewhere and "reasoning_details" not in elsewhere
 
 
+def test_tool_signature_opt_in_does_not_expose_text_signatures(relay):
+    from agent.reasoning_carriers import shape_wire_carriers
+    from agent.transports.chat_completions import ChatCompletionsTransport
+
+    relay.replays_tool_call_signatures = True
+    route = dict(model="alias", provider=relay.name, base_url=RELAY)
+    signature = {"google": {"thought_signature": "SIG"}}
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}, "extra_content": signature}
+    row = {"role": "assistant", "content": "x", "extra_content": signature, "tool_calls": [call]}
+    wire = ChatCompletionsTransport().convert_messages(shape_wire_carriers([row], **route), **route)[0]
+    assert "extra_content" not in wire
+    assert wire["tool_calls"][0]["extra_content"] == signature
+
+
 def test_persisted_carrier_keys_of_an_uninstalled_plugin_never_reach_the_wire():
     """No registered profile declares ``blob`` (its plugin is gone): the record's own keys are still stripped."""
     from agent.reasoning_carriers import CARRIER_TYPE, shape_wire_carriers

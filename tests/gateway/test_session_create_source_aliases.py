@@ -26,12 +26,12 @@ async def test_desktop_surface_aliases_create_gui_sessions_and_other_labels_stay
             assert (policy.source, policy.platform) == ('gui', 'desktop')
         assert replies['kanban']['error']['data'] == {'reason': 'invalid_params', 'fields': ['source']}
         # A SUBSET of the Hermes-Relay app's frame (``GatewayChatClient.kt``): its ``cols``/``source``/``title``
-        # keys. ``cols`` is typed like session.resume's. The full frame also sends ``reasoning_effort`` and
-        # ``fast``, which the contract does not declare and still refuses (``reasoning_effort`` pinned below).
+        # keys. ``cols`` is typed like session.resume's. (``reasoning_effort`` and ``fast`` are tested in
+        # ``test_session_create_relay_params.py``.) Other undeclared keys remain refused below.
         relay_subset = await connection.dispatch({'id': 'relay', 'method': 'session.create', 'params': {
             'cols': 80, 'source': 'webui', 'title': 'Relay chat'}})
         assert 'result' in relay_subset, relay_subset
-        for extra, problem in (({'cols': 'wide'}, 'cols'), ({'reasoning_effort': 'high'}, 'reasoning_effort')):
+        for extra, problem in (({'cols': 'wide'}, 'cols'), ({'unknown_relay_key': 'high'}, 'unknown_relay_key')):
             refused = await connection.dispatch({'id': problem, 'method': 'session.create', 'params': {
                 'source': 'webui', 'cwd': str(home), 'toolsets': [], **extra}})
             assert refused['error']['data'] == {'reason': 'invalid_params', 'fields': [problem]}, refused

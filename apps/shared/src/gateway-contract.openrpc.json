@@ -9910,6 +9910,18 @@
             "default": null,
             "title": "Reasoning"
           },
+          "reasoning_effort": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reasoning Effort"
+          },
           "max_turns": {
             "anyOf": [
               {
@@ -10016,6 +10028,18 @@
             ],
             "default": null,
             "title": "Follow Profile Config"
+          },
+          "fast": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fast"
           },
           "service_tier": {
             "anyOf": [

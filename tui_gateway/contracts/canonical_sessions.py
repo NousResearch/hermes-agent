@@ -34,6 +34,7 @@ class CanonicalCreateParams(ProfileParams):
     api_key: str | None = None
     toolsets: list[str] | None = None
     reasoning: str | None = None
+    reasoning_effort: str | None = None
     max_turns: int | str | None = None
     ignore_rules: bool = False
     yolo: bool = False
@@ -47,6 +48,7 @@ class CanonicalCreateParams(ProfileParams):
     title: str | None = None
     hidden: bool = False
     follow_profile_config: bool | None = None
+    fast: bool | None = None
     service_tier: str | None = None
     cwd_explicit: bool | None = None
     # Wall-clock budget per run in seconds (the classic CLI's `--run-budget`).

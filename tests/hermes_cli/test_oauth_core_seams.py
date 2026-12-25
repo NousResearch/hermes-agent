@@ -311,6 +311,47 @@ def test_model_flow_sign_in_lets_ctrl_c_propagate(monkeypatch, raised):
         flows._plugin_flow_oauth("example-oauth", SimpleNamespace(display_name="Example"))
 
 
+@pytest.mark.parametrize("refresh_succeeds", [True, False])
+def test_model_flow_refreshes_existing_oauth_grant_before_sign_in(request, refresh_succeeds):
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+    from hermes_cli.model_setup_flows import _plugin_flow_oauth
+
+    slug = "test-model-refresh-plugin"
+    base_url = "https://api.example.invalid/v1"
+    calls = []
+
+    def refresh(entry):
+        calls.append("refresh")
+        assert entry.refresh_token == "rt-existing"
+        if refresh_succeeds:
+            return {"access_token": "at-rotated", "expires_at_ms": int((time.time() + 3600) * 1000)}
+        return None
+
+    def sign_in(action, _args):
+        calls.append(action)
+        return True  # simulate a sign-in that the user did not complete
+
+    profile = _register(request, ProviderProfile(
+        name=slug, auth_type="oauth_external", base_url=base_url,
+        refresh_credential=refresh, auth_handler=sign_in))
+    load_pool(slug).add_entry(PooledCredential(
+        provider=slug, id="old01", label="existing", auth_type=AUTH_TYPE_OAUTH,
+        priority=0, source=pkce.POOL_SOURCE, access_token="at-expired",
+        refresh_token="rt-existing", expires_at_ms=int((time.time() - 3600) * 1000)))
+    status = hermes_cli.auth.get_auth_status(slug)
+    assert (status["logged_in"], status["needs_refresh"]) == (False, True)
+
+    result = _plugin_flow_oauth(slug, profile)
+
+    if refresh_succeeds:
+        assert calls == ["refresh"]
+        assert result == (base_url, "at-rotated")
+        assert hermes_cli.auth.get_auth_status(slug)["logged_in"] is True
+    else:
+        assert calls == ["refresh", "add"]
+        assert result is None
+
+
 # --- 6. CLI disconnect delegates to ProviderProfile.disconnect_account -----------------------------
 
 def test_cli_disconnect_delegates_to_profile_disconnect_account(monkeypatch, request, capsys):

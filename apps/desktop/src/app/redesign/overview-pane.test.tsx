@@ -250,13 +250,16 @@ describe('OverviewPane', () => {
   it('shows a finished status instead of a switch when a one-shot routine completes', async () => {
     setSessions([row('active', 'Launch plan')])
     setSelectedStoredSessionId('active')
-    const oneShot = routine('once', 'One-time reminder', 'default')
+    const oneShot = {
+      ...routine('once', 'One-time reminder', 'default'),
+      schedule: { kind: 'once' as const, run_at: '2026-12-25T12:00:00Z' }
+    }
     commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [oneShot])
     renderPane()
 
-    expect(
-      (await screen.findByRole('switch', { name: 'Disable One-time reminder' })).getAttribute('aria-checked')
-    ).toBe('true')
+    const toggle = await screen.findByRole('switch', { name: 'Disable One-time reminder' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    toggle.focus()
     act(() => {
       commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [
         { ...oneShot, enabled: false, next_run_at: null, state: 'completed' }
@@ -265,7 +268,8 @@ describe('OverviewPane', () => {
 
     expect(screen.queryByRole('switch', { name: /One-time reminder/ })).toBeNull()
     expect(screen.getByText('Finished')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'One-time reminder' })).toBeTruthy()
+    const details = screen.getByRole('button', { name: 'One-time reminder' })
+    await waitFor(() => expect(details.ownerDocument.activeElement).toBe(details))
   })
 
   it('sends Review to the chat’s approval stack', async () => {

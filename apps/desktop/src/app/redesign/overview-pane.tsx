@@ -343,6 +343,27 @@ function useOverviewAgent(connectionId: string | undefined, sessionId: null | st
   return { name: agent?.label ?? fallback, orbConnectionId: agent?.connectionId ?? connectionId }
 }
 
+function preserveRoutineSwitchFocus(toggle: HTMLButtonElement | null) {
+  if (!toggle) {
+    return
+  }
+
+  return () => {
+    const doc = toggle.ownerDocument
+    if (doc.activeElement !== toggle) {
+      return
+    }
+
+    const details = toggle.parentElement?.querySelector<HTMLButtonElement>('.portal-overview-row-main')
+    // Wait for the commit so unmounting an entire row never steals focus.
+    queueMicrotask(() => {
+      if (!toggle.isConnected && details?.isConnected && doc.activeElement === doc.body) {
+        details.focus({ preventScroll: true })
+      }
+    })
+  }
+}
+
 interface OverviewRoutinesSectionProps {
   authFailed: boolean
   canCreate: boolean
@@ -446,6 +467,7 @@ function OverviewRoutinesSection({
                     className="portal-overview-switch"
                     disabled={pending.has(key)}
                     onCheckedChange={() => void onToggle(job)}
+                    ref={preserveRoutineSwitchFocus}
                     size="xs"
                   />
                 )}

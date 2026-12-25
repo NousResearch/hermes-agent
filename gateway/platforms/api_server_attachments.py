@@ -118,6 +118,13 @@ def _sniff(header: bytes) -> tuple[str, str] | None:
     return None
 
 
+def _declared_document_mime(mime: str) -> str:
+    """Keep a declared non-media MIME when sniffing can't name the attachment."""
+    if mime and not mime.startswith(("image/", "audio/", "video/")):
+        return mime
+    return "application/octet-stream"
+
+
 def classify_attachment(ext: str, mime: str, header: bytes = b"") -> tuple[str, str]:
     """Return ``(kind, canonical_mime)`` for an attachment.
 
@@ -133,7 +140,7 @@ def classify_attachment(ext: str, mime: str, header: bytes = b"") -> tuple[str, 
         sniffed = _sniff(header or b"")
         if sniffed is not None and sniffed[0] == "image":
             return sniffed
-        return "document", "application/octet-stream"
+        return "document", _declared_document_mime(mime)
     if ext in _IMAGE_EXTS:
         return "image", _IMAGE_EXTS[ext]
     if ext == ".webm" and mime.startswith("audio/"):
@@ -156,7 +163,7 @@ def classify_attachment(ext: str, mime: str, header: bytes = b"") -> tuple[str, 
     sniffed = _sniff(header or b"")
     if sniffed is not None:
         return sniffed
-    return "document", "application/octet-stream"
+    return "document", _declared_document_mime(mime)
 
 
 # ---------------------------------------------------------------------------
@@ -174,6 +181,16 @@ class AttachmentRef:
     filename: str | None = None
     mime: str | None = None
     detail: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.filename is not None and not isinstance(self.filename, str):
+            raise ValueError("invalid_content_part:filename must be a string.")
+
+
+def _optional_filename(value: Any) -> str | None:
+    if value is not None and not isinstance(value, str):
+        raise ValueError("invalid_content_part:filename must be a string.")
+    return value
 
 
 def _data_or_base64_ref(value: Any, *, kind_hint: str | None = None,
@@ -208,7 +225,7 @@ def parse_chat_part(part: dict, *, files_store=None) -> AttachmentRef:
     inner = part.get("file") if isinstance(part, dict) else None
     if not isinstance(inner, dict):
         inner = part if isinstance(part, dict) else {}
-    filename = inner.get("filename")
+    filename = _optional_filename(inner.get("filename"))
     if inner.get("file_data") is not None:
         return _data_or_base64_ref(inner["file_data"], filename=filename)
     if inner.get("file_id"):
@@ -220,7 +237,7 @@ def parse_responses_part(part: dict, *, files_store=None) -> AttachmentRef:
     if not isinstance(part, dict):
         raise ValueError("invalid_content_part:Attachment parts must be objects.")
     ptype = part.get("type")
-    filename = part.get("filename")
+    filename = _optional_filename(part.get("filename"))
     detail = part.get("detail")
     if ptype == "input_file":
         if part.get("file_data") is not None:
@@ -265,17 +282,22 @@ def parse_responses_part(part: dict, *, files_store=None) -> AttachmentRef:
 def _validate_base64(data: Any) -> str:
     if not isinstance(data, str) or not data.strip():
         raise ValueError("invalid_content_part:Audio data must be non-empty base64.")
+    text = data.strip()
+    # Pre-decode cap: estimated decoded size, before touching the payload.
+    validate_inbound_media_size(len(text) * 3 // 4, media_type="audio",
+                                max_bytes=get_inbound_media_max_bytes())
     try:
-        base64.b64decode(data.strip(), validate=True)
+        base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError):
         raise ValueError("invalid_content_part:Audio data must be valid base64.") from None
-    return data.strip()
+    return text
 
 
 def try_parse_audio_marker(part: dict) -> AttachmentRef | None:
     """Ref for non-canonical audio, else None (wav/mp3 / non-audio keep old paths)."""
     if not isinstance(part, dict) or part.get("type") != "input_audio":
         return None
+    filename = _optional_filename(part.get("filename"))
     if part.get("file_id"):
         return None
     payload = part.get("input_audio")
@@ -284,7 +306,7 @@ def try_parse_audio_marker(part: dict) -> AttachmentRef | None:
         if fmt in ("wav", "mp3") or not fmt:
             return None
         return AttachmentRef(kind_hint="audio", source="base64", data=_validate_base64(payload["data"]),
-                             filename=part.get("filename"), mime=_FORMAT_TO_MIME.get(fmt),
+                             filename=filename, mime=_FORMAT_TO_MIME.get(fmt),
                              detail=part.get("detail"))
     audio_url = part.get("audio_url")
     if not isinstance(audio_url, str) or not audio_url.strip():
@@ -298,11 +320,11 @@ def try_parse_audio_marker(part: dict) -> AttachmentRef | None:
         if mime in _CANONICAL_AUDIO_MIMES:
             return None
         return AttachmentRef(kind_hint="audio", source="base64", data=_validate_base64(data),
-                             filename=part.get("filename"), mime=mime or None,
+                             filename=filename, mime=mime or None,
                              detail=part.get("detail"))
     if text.lower().startswith("https://"):
         return AttachmentRef(kind_hint="audio", source="url", url=text,
-                             filename=part.get("filename"), detail=part.get("detail"))
+                             filename=filename, detail=part.get("detail"))
     return None
 
 
@@ -398,6 +420,8 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"
     cached = await _call_cache_fn(cache_fn or cache_media_bytes_async, raw,
                                   filename=filename, mime_type=mime)
+    if cached is None:
+        raise ValueError("invalid_content_part:Attachment could not be cached.")
     if isinstance(cached, str):
         path, cached_obj = cached, None
     else:
@@ -477,7 +501,10 @@ async def _fetch_url_bytes(url, max_bytes) -> bytes:
                 or address.is_reserved or address.is_multicast or address.is_unspecified):
             raise ValueError(f"ssrf_blocked:{sockaddr[0]}")
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-        async with session.get(url) as resp:
+        async with session.get(url, allow_redirects=False) as resp:
+            status = getattr(resp, "status", None)
+            if isinstance(status, int) and 300 <= status < 400:
+                raise ValueError(f"ssrf_blocked:redirect from {url}")
             if hasattr(resp, "raise_for_status"):
                 resp.raise_for_status()
             try:

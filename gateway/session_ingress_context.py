@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import json
 
+from gateway.profile_routing import current_routes
 from persistence.core.errors import AuthorityRefusal
 
 _callback: ContextVar[tuple | None] = ContextVar('native_ingress_callback', default=None)
@@ -112,7 +113,8 @@ def _runtime_profile(runner, source, profile, owner_name, homes, relay):
     # Same matcher as ingress stamping, ``user_id`` included: a ``user_id`` route stamps the
     # source upstream, so it must resolve here too. A route applies only to its bot_profile's
     # bot (#104933), so the receiving adapter's owner is part of the match.
-    matches = [route for route in runner.config.profile_routes if route.matches(
+    routes = current_routes(runner.config.profile_routes, source.platform.value, source.chat_id)
+    matches = [route for route in routes if route.matches(
         source.platform.value, guild_id=source.scope_id, chat_id=source.chat_id,
         thread_id=source.thread_id, parent_chat_id=source.parent_chat_id,
         adapter_profile=profile, user_id=source.user_id)]

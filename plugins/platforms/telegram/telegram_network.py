@@ -18,7 +18,6 @@ from typing import Iterable, Optional
 import httpx
 
 from agent.ssl_verify import platform_ssl_context
-from hermes_constants import get_hermes_home
 from plugins.platforms.telegram.telegram_chat_migration import migrating_request_cls
 from plugins.platforms.telegram.telegram_pool import MAX_FALLBACK_IPS, PoolGeneration, fd_bounded_limits
 
@@ -116,7 +115,7 @@ def getupdates_keepalive_connections() -> int:
     return 0 if sys.platform == "win32" else 1
 
 
-def build_ptb_requests(request_cls, *, fallback_ips: list[str], proxy_url: Optional[str], verify=None, home=None) -> tuple:
+def build_ptb_requests(request_cls, *, fallback_ips: list[str], proxy_url: Optional[str], verify=None) -> tuple:
     """The (general, getUpdates) ``request_cls`` (PTB ``HTTPXRequest``) pair the gateway adapter and
     the standalone sender both use. Each client is served by its own ``TelegramFallbackTransport``:
     the fallback-IP walk when ``fallback_ips`` and no proxy, else every request through
@@ -134,8 +133,8 @@ def build_ptb_requests(request_cls, *, fallback_ips: list[str], proxy_url: Optio
     there for the per-OS reason). httpx ignores client ``limits`` when a custom ``transport`` is
     supplied (#58790), so they go to the transport too.
 
-    The general client also follows a group that became a supergroup, by the pairs remembered in the
-    profile ``home`` (default: the current scope's), see ``telegram_chat_migration``."""
+    The general client also follows a group that became a supergroup, see
+    ``telegram_chat_migration``."""
     from gateway.platforms._http_client_limits import platform_httpx_limits
     verify = platform_ssl_context() if verify is None else verify
     kwargs = ptb_request_kwargs()
@@ -163,7 +162,7 @@ def build_ptb_requests(request_cls, *, fallback_ips: list[str], proxy_url: Optio
         route = {"transport": transport} if ips else {"mounts": {"all://": transport}, "trust_env": False}
         return cls(**kwargs, **extra, httpx_kwargs={"verify": verify, **route, **limited})
 
-    return request(migrating_request_cls(request_cls, home or get_hermes_home()), pool), request(request_cls, updates)
+    return request(migrating_request_cls(request_cls), pool), request(request_cls, updates)
 
 
 def proxy_target_hosts(base_url: Optional[str], fallback_ips: Iterable[str] = ()) -> list[str]:

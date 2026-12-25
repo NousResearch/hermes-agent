@@ -661,11 +661,17 @@ def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool
     return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
 
 
-def _wants_follow_through(agent: Any) -> bool:
+def _follow_through_block(agent: Any) -> Optional[str]:
     """``agent.tool_use_enforcement``: "auto" matches FOLLOW_THROUGH_MODELS, true/false force, a list gives substrings.
     ``agent.execution_guidance`` gated a second block that this one replaced; an explicit true or list there still opts in."""
-    return (_model_gate(agent._tool_use_enforcement, agent.model, FOLLOW_THROUGH_MODELS)
-            or _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, ()))
+    from agent.side_question_lease import no_person_asked
+    unattended = no_person_asked(agent)
+    # By default unattended Claude gets no block: it never had one and was not measured with one.
+    models = tuple(m for m in FOLLOW_THROUGH_MODELS if not (unattended and m == "claude"))
+    if not (_model_gate(agent._tool_use_enforcement, agent.model, models)
+            or _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, ())):
+        return None
+    return UNATTENDED_FOLLOW_THROUGH_GUIDANCE if unattended else FOLLOW_THROUGH_GUIDANCE
 
 
 def _guidance_parts(agent: Any) -> list[str]:
@@ -687,14 +693,10 @@ def _guidance_parts(agent: Any) -> list[str]:
     from agent.oneshot_footprint import agent_is_oneshot
     if getattr(agent, "platform", None) != "cron" and not agent_is_oneshot(agent):
         parts.append(STEER_CHANNEL_NOTE)
-    if _wants_follow_through(agent):
-        _model = (agent.model or "").lower()
-        unattended = getattr(agent, "platform", None) in ("cron", "subagent") or getattr(agent, "_delegate_depth", 0) > 0
-        if not unattended:
-            parts.append(FOLLOW_THROUGH_GUIDANCE)
-        elif "claude" not in _model:  # unattended Claude never had a block and was not measured with one
-            parts.append(UNATTENDED_FOLLOW_THROUGH_GUIDANCE)
-        if any(g in _model for g in ("gemini", "gemma")):
+    follow_through = _follow_through_block(agent)
+    if follow_through:
+        parts.append(follow_through)
+        if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
     return parts
 

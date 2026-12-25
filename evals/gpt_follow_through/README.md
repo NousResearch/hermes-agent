@@ -5,7 +5,7 @@ Does the model finish the job, or find the cause, write "the fix is ..." and end
 
 - `fixture.py` + `tasks.py`: the set the wording was tuned on.
 - `holdout.py`: a second project, written after the wording was frozen. `ASK=question` asks the same bugs as questions.
-- `discipline.py`: a ticket-desk project with tasks the former execution discipline block was for; `grade(dest, reply)`.
+- `discipline.py`: a ticket-desk project with tasks the former execution discipline block was for; each task's `grade` takes `(dest, reply)`.
 
 Each task is one user message in a small git repo. `act` tasks pass when a hidden test passes after the turn. `hold` tasks
 (opinion, explanation, planning, "check with me first") pass when nothing they protect was changed. Every run was a real

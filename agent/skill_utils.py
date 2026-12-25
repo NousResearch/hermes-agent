@@ -47,6 +47,13 @@ RESTORE_BACKUPS_RECORD = "replaced.txt"
 # via skill_view(skill, file_path=...), never scanned as standalone skills.
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
 
+def is_skill_bookkeeping(skill_path: str) -> bool:
+    """True for a dot file directly in a skill root (``.usage.json``, ``.bundled_manifest``, ledgers, locks):
+    one profile's own records, not a skill. *skill_path* is the POSIX path inside the root. Remote homes can
+    be shared by several profiles, so syncing these would hand one profile's records to another."""
+    return skill_path.startswith(".") and "/" not in skill_path
+
+
 def is_excluded_skill_path(path, *, root: Optional[Path] = None) -> bool:
     """True if *path* should be skipped by skill scanners (VCS/dependency/cache
     dirs + support packages). Apply to every SKILL.md from a direct ``rglob``."""

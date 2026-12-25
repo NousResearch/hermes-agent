@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 
 def test_turn_start_session_checks_do_not_wait_for_queued_usage(tmp_path, monkeypatch):
-    from agent.conversation_compression_store import _session_was_rotated_by_compression
+    from agent.compaction.conversation_compression_store import _session_was_rotated_by_compression
     from agent.system_prompt import is_bot_chat
     from gateway.session_execution import GatewaySessionAgentMixin
     from persistence_assembly import open_persistence, profile_scope

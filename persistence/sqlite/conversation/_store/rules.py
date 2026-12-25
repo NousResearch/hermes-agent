@@ -38,7 +38,7 @@ def lift_data_use(message: MutableMapping[str, Any]) -> None:
         message[DATA_USE] = list(metadata[DATA_USE])
 
 
-# As agent.conversation_compression_archive defines it.
+# As agent.compaction.conversation_compression_archive defines it.
 ABSORBED_ROW_IDS = "_absorbed_row_ids"
 
 

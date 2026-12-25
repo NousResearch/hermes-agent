@@ -239,7 +239,7 @@ def test_old_owner_without_capability_uses_legacy_ceiling_payload_and_refuses_do
     journaled publication with exclusions after downgrade to an older owner."""
     import json
     import pytest
-    from agent.conversation_compression_archive import rotation_tail_terms
+    from agent.compaction.conversation_compression_archive import rotation_tail_terms
     from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
 
     terms = rotation_tail_terms(
@@ -275,7 +275,7 @@ def test_old_owner_without_capability_uses_legacy_ceiling_payload_and_refuses_do
 
 def test_managed_worker_publish_forwards_excluded_tail_ids_and_uids(tmp_path):
     """Managed-worker rotation on a capable owner forwards both excluded_tail_ids and excluded_tail_uids."""
-    from agent.conversation_compression_archive import rotation_tail_terms
+    from agent.compaction.conversation_compression_archive import rotation_tail_terms
     from agent.runtime_session_store import RuntimeSessionStore
 
     scope = {"epoch": 1, "execution_id": "exec-2", "generation": 1, "session_id": "s-1"}

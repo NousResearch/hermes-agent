@@ -84,7 +84,7 @@ def test_proactive_prune_still_runs_when_gate_is_off():
     compressor = _CountingPruneCompressor()
     messages = [{"role": "user", "content": "scan"}]
 
-    with patch("agent.compaction_events.publish_prune"):
+    with patch("agent.compaction.compaction_events.publish_prune"):
         result = _proactive_tool_result_prune(_agent(False), compressor, messages, 400_000)
 
     assert compressor.calls == 1
@@ -111,7 +111,7 @@ def test_engine_override_of_prune_is_suppressed_too():
     # An overriding engine owns its trigger policy: the host would have dispatched it.
     assert agent._checkpoint_gate_suppression_count == 1
 
-    with patch("agent.compaction_events.publish_prune"):
+    with patch("agent.compaction.compaction_events.publish_prune"):
         _proactive_tool_result_prune(_agent(False), engine, messages, 400_000)
     assert _PruningEngine.calls == 1
 

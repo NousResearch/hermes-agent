@@ -151,7 +151,7 @@ def test_retention_of_a_carrier_keeps_the_refused_label_on_reload(tmp_path):
     """788: when the refused ask is embedded in a composite compaction carrier, the display
     projection unwraps the carrier to the live ask, but must KEEP the content_refused tag so a
     reopened chat still renders the greyed refused block instead of an ordinary user bubble."""
-    from agent.compaction_display import project_compaction_message_for_display
+    from agent.compaction.compaction_display import project_compaction_message_for_display
     from agent.context_compressor import (
         HISTORICAL_TASK_HEADING, SUMMARY_PREFIX, _SUMMARY_END_MARKER)
 

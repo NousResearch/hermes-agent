@@ -48,7 +48,7 @@ from agent.compaction.context_compressor_prompt_rules import (
     format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
 )
 from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
-from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
+from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
@@ -377,7 +377,7 @@ def _archive_watermark_for(session_db: Any, session_id: str, held: list[dict[str
             return None
         if start_watermark is None:
             start_watermark = watermark_of(session_id)
-    from agent.conversation_compression_watermark import held_archive_watermark
+    from agent.compaction.conversation_compression_watermark import held_archive_watermark
     return held_archive_watermark(session_db, session_id, start_watermark, held, stale_raises=True,
                                   persistence=persistence)
 

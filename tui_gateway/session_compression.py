@@ -276,7 +276,7 @@ def _compress_session_history(
     from agent.conversation_compression import finalize_context_engine_compression_notification
     from agent.conversation_compression_manual import (
         AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args)
-    from agent.manual_compression_feedback import CompressionOutcome
+    from agent.compaction.manual_compression_feedback import CompressionOutcome
     agent = session["agent"]
     agent._last_compression_outcome = None  # callers report from it, also when no attempt runs below
     # Snapshot under the lock so the LLM-bound compression call does NOT hold history_lock for the

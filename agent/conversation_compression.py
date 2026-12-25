@@ -41,16 +41,16 @@ from agent.turn_identity_projection import compress_keeping_turn, publish_select
 from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
-from agent.conversation_compression_scaffolding import (
+from agent.compaction.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
     strip_stale_todo_snapshot_from_merge_prefix,
 )
-from agent.conversation_compression_telemetry import (
+from agent.compaction.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
-from agent.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
+from agent.compaction.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
 from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
@@ -61,8 +61,8 @@ from agent.session_activity import ActivityProvenance, compaction_persists_sessi
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
-from agent.conversation_compression_watermark import held_history_predates_commit, held_watermark
-from agent.conversation_compression_store import (
+from agent.compaction.conversation_compression_watermark import held_history_predates_commit, held_watermark
+from agent.compaction.conversation_compression_store import (
     UNREAD_ROWS_BLOCK, RetainedTail, _adopted_head,
     _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
@@ -3124,7 +3124,7 @@ def _publish_rotated_compaction(
     store = agent_interface(agent)
     if _parent_deliberately_ended(agent._session_db, old_session_id, store):
         raise RuntimeError(f"Compression parent already ended: {old_session_id}")
-    from agent.conversation_compression_archive import prepare_rotation_tail, rotation_tail_terms
+    from agent.compaction.conversation_compression_archive import prepare_rotation_tail, rotation_tail_terms
     supports_exclusions, own_uids, pre_flush_ceiling = prepare_rotation_tail(
         messages, lambda: _active_watermark(store, agent._session_db, agent.session_id), agent._session_db)
     with contextlib.suppress(Exception):  # best-effort — don't block compression on a flush error
@@ -3157,7 +3157,7 @@ def _publish_rotated_compaction(
     from session_rules.recovery import without_projected_orphans
     durable = without_projected_orphans(compressed)
     if store is not None:
-        from agent.conversation_compression_archive import post_commit_annotations
+        from agent.compaction.conversation_compression_archive import post_commit_annotations
         from persistence.conversation.lineage import CompressionChild
         from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live
         stamps = store.lineage.publish_compression_child(
@@ -3467,7 +3467,7 @@ def _commit_compaction(
                 # copy and is recalled twice. Only rows still active: a live list keeps the ids after an
                 # earlier compaction archived them.
                 from agent.agent_init_session import agent_interface
-                from agent.conversation_compression_archive import ABSORBED_ROW_IDS, _positive_id
+                from agent.compaction.conversation_compression_archive import ABSORBED_ROW_IDS, _positive_id
                 store = agent_interface(agent)
                 role_of = store.messages.message_role if store is not None else agent._session_db.get_message_role
                 tail_count += len({
@@ -3481,7 +3481,7 @@ def _commit_compaction(
                     # would build, and count their originals as carried duplicates like compress()'s tail.
                     persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
                     tail_count += len(verbatim_tail)
-                from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+                from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
                 covered_ids, unresolved_held = (lease.covered_ids, []) if lease.covered_ids else coverage_for_commit(
                     agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
                 commit_compaction(

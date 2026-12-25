@@ -14,7 +14,7 @@ import time
 import uuid
 from typing import Any
 
-from agent.compaction_events import publish_attempt
+from agent.compaction.compaction_events import publish_attempt
 
 logger = logging.getLogger("agent.conversation_compression")
 

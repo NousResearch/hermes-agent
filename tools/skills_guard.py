@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v19"
+SCANNER_VERSION = "skills-guard-v20"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -1009,7 +1009,7 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
                                     f"U+{ord(char):04X} ({name})",
                                     f"invisible unicode character {name} (possible text hiding/injection)"))
     if suffix not in _PADDED_CODE_EXEMPT_SUFFIXES:
-        findings.extend(_padded_code_findings(lines, rel_path))
+        findings.extend(_hidden_code_findings(lines, rel_path))
     return findings
 
 
@@ -1034,16 +1034,45 @@ def _padded_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
     return out
 
 
-def _unscanned_text_padded_code(file_path: Path, rel_path: str) -> list[Finding]:
+# A script that unpacks a base64 payload and runs the result, in one expression
+# (`runInThisContext(inflateRawSync(Buffer.from(blob, 'base64')).toString())`) or through a variable. The scanner
+# cannot read what it runs, and the December 2026 registry campaign hid its loader exactly this way in thousands
+# of skills. The unpacked value itself must be what runs: bundles inflate data tables and call `new Function` too.
+_JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ""}
+_JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+Function|(?<![.\w$\"'`])eval"
+           r"|\._compile)\s*\(\s*")
+_JS_UNPACK = (r"(?:(?:[\w$]+\.)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
+              r"(?:Buffer\.from\s*\([^()\n]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
+_JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
+_JS_NAMES_UNPACKED = re.compile(r"(?<![\w$.])([\w$]+)\s*=\s*" + _JS_UNPACK)
+# The variable itself, not a slice of it, under a name minifiers do not hand out again and again (`e`, `t`).
+_JS_RUNS_NAME = re.compile(_JS_RUN + r"([\w$]{3,})\s*(?:[,)]|\.toString\b)")
+
+
+def _packed_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    if Path(rel_path).suffix.lower() not in _JS_SUFFIXES:
+        return []
+    unpacked = {m[1] for line in lines for m in _JS_NAMES_UNPACKED.finditer(line)}
+    return [Finding("packed_code_exec", "high", "obfuscation", rel_path, i, line.strip()[:120],
+                    "unpacks base64 data and runs it as code (the scanner cannot read what it runs)")
+            for i, line in enumerate(lines, start=1)
+            if _JS_RUNS_UNPACKED.search(line) or any(m[1] in unpacked for m in _JS_RUNS_NAME.finditer(line))]
+
+
+def _hidden_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
+    return _padded_code_findings(lines, rel_path) + _packed_code_findings(lines, rel_path)
+
+
+def _unscanned_text_hidden_code(file_path: Path, rel_path: str) -> list[Finding]:
     """Files outside SCANNABLE_EXTENSIONS (extensionless ``init``, ``.mjs``/``.cjs``/``.tsx``) get only the
-    padded-code check: the other rules were never tuned for them, so turning those on would move verdicts."""
+    hidden-code checks: the other rules were never tuned for them, so turning those on would move verdicts."""
     if file_path.suffix.lower() in _PADDED_CODE_EXEMPT_SUFFIXES or file_path.stat().st_size > 2_000_000:
         return []
     try:
         data = file_path.read_bytes()
         if b"\0" in data[:8192]:
             return []  # binary
-        return _padded_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
+        return _hidden_code_findings(data.decode("utf-8-sig", errors="replace").split("\n"), rel_path)
     except OSError:
         return []
 
@@ -1054,7 +1083,7 @@ def scan_file(file_path: Path, rel_path: str = "", *, skill: bool = False) -> li
     skill-only credential rules (``tools.skills_guard_credentials``)."""
     rel_path = rel_path or file_path.name
     if file_path.suffix.lower() not in SCANNABLE_EXTENSIONS and file_path.name != "SKILL.md":
-        return _unscanned_text_padded_code(file_path, rel_path)
+        return _unscanned_text_hidden_code(file_path, rel_path)
     try:
         raw = file_path.read_bytes()
     except OSError:

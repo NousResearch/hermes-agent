@@ -31,9 +31,10 @@ from acp_adapter.session import _translate_acp_cwd, _normalize_cwd_for_compare
 
 logger = logging.getLogger(__name__)
 
-#: ``session.create`` answers only after the gateway has started every editor MCP server and listed its
-#: tools; a cold ``npx``/``uvx`` start on a loaded machine takes minutes, far past the 30 s default.
-SESSION_CREATE_RPC_TIMEOUT = 300
+#: The calls that make the gateway start an editor's MCP servers answer only after it has listed every
+#: server's tools; a cold ``npx``/``uvx`` start on a loaded machine takes minutes, far past the 30 s
+#: default. A lost connection still ends the wait at once.
+EDITOR_MCP_RPC_TIMEOUT = 300
 
 
 def _slash_command(text):
@@ -147,7 +148,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._aliases = {}
         self._form_elicitation = False
         from hermes_cli.gateway_mutations import PreparedMutations
-        self._mutations = PreparedMutations()
+        # A changed server list on load/resume, and a fork (its child gets its own servers).
+        self._mutations = PreparedMutations(dict.fromkeys(('editor_mcp', 'branch'), EDITOR_MCP_RPC_TIMEOUT))
         # Session -> title the editor was last shown (``session_info_update`` fires on a change).
         self._titles = {}
         # Session -> the mode (edit approval policy) the editor was last shown (``current_mode_update``).
@@ -347,7 +349,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         flags = env_launch_flags()
         if flags.get("safe_mode") or flags.get("ignore_user_config"):
             flags.update(_bypass_route())
-        snapshot = await client.rpc("session.create", _timeout=SESSION_CREATE_RPC_TIMEOUT,
+        snapshot = await client.rpc("session.create", _timeout=EDITOR_MCP_RPC_TIMEOUT,
             request_id=uuid.uuid4().hex,
             source="acp", cwd=_translate_acp_cwd(cwd),
             editor={"mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers or []],

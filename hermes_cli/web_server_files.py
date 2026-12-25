@@ -633,10 +633,16 @@ def save_text_in_place(target: Path, text: str) -> None:
 
         def keep_owner_and_mode(output) -> None:
             # After the text is written: a write clears set-id bits, and the mode has to outlast it.
-            if kept is not None:
-                with suppress(OSError):
-                    os.fchown(output.fileno(), kept.st_uid, kept.st_gid)
-            if mode is not None:
+            if mode is None:
+                return
+            if kept is None:
+                os.fchmod(output.fileno(), mode)
+                return
+            # All but the set-id bits while the file is still ours: under another owner chmod needs CAP_FOWNER.
+            os.fchmod(output.fileno(), mode & ~(stat.S_ISUID | stat.S_ISGID))
+            with suppress(OSError):
+                os.fchown(output.fileno(), kept.st_uid, kept.st_gid)
+            with suppress(PermissionError):  # the set-id bits, which a change of owner clears
                 os.fchmod(output.fileno(), mode)
 
         output = open(staged, "x", encoding="utf-8", opener=lambda name, flags: os.open(

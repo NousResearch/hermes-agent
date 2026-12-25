@@ -1354,6 +1354,17 @@ def _action_idle_tasks(args):
     cmd_idle_tasks(args.name, pause=args.pause, resume=args.resume)
 
 
+def _action_receipts(args) -> None:
+    from hermes_cli import plugins_receipts as receipts
+
+    if args.receipts_action == "export":
+        receipts.cmd_receipts_export(getattr(args, "output", None))
+        return
+    rc = receipts.cmd_receipts_restore(args.file, apply=getattr(args, "apply", False))
+    if rc:
+        sys.exit(rc)
+
+
 # Tri-state flags: neither --x nor --no-x given == None == interactive prompt.
 _PLUGIN_ACTIONS = {
     "install": lambda args: cmd_install(
@@ -1376,6 +1387,7 @@ _PLUGIN_ACTIONS = {
     "autoupdate": _action_auto_update,
     "adopt": lambda args: cmd_adopt(args.name),
     "trust-update-url": lambda args: cmd_trust_update_url(args.name),
+    "receipts": lambda args: _action_receipts(args),
     "check-updates": lambda args: cmd_check_updates(args),
     "check": lambda args: cmd_check_updates(args),
     "remove": lambda args: cmd_remove(args.name, force=getattr(args, "force", False)),

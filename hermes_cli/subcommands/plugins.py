@@ -109,6 +109,22 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
     )
     plugins_adopt.add_argument("name", help="Self-cloned plugin directory name")
 
+    plugins_receipts = plugins_subparsers.add_parser(
+        "receipts",
+        help="Export or restore portable plugin install receipts (identity only)",
+        description=(
+            "Export the name, origin, revision and desired scope of each tracked Git install, or "
+            "reconcile such a file with this machine: same-origin installs are left as they are, a "
+            "different origin for the same name is refused, and missing plugins install only with "
+            "--apply through the normal install prompts. Secrets, settings and grants never travel."))
+    receipts_sub = plugins_receipts.add_subparsers(dest="receipts_action", required=True)
+    receipts_export = receipts_sub.add_parser("export", help="Write receipts for this machine's plugins")
+    receipts_export.add_argument("-o", "--output", help="File to write (default: stdout)")
+    receipts_restore = receipts_sub.add_parser("restore", help="Reconcile a receipts file with this machine")
+    receipts_restore.add_argument("file", help="Receipts JSON from `hermes plugins receipts export`")
+    receipts_restore.add_argument("--apply", action="store_true",
+                                  help="Install the missing plugins (default: show the plan only)")
+
     plugins_trust = plugins_subparsers.add_parser(
         "trust-update-url",
         help="Confirm a changed plugin update_url into the saved tag",

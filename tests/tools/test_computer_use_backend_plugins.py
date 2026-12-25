@@ -124,6 +124,31 @@ def test_builtin_cua_is_default_and_plugin_never_self_activates(tmp_path, backen
         reset_hermes_home_override(tok)
 
 
+@pytest.mark.parametrize("selected", ["cua", "cu-beta", "missing"])
+def test_backend_lookup_never_reads_unrelated_plugin_source(tmp_path, monkeypatch, selected):
+    home = _home(tmp_path / "home", ("unrelated", "cu-beta"), selected)
+    from plugins import computer_use
+    original = Path.read_text
+    reads = []
+
+    def guarded_read(path, *args, **kwargs):
+        if path == home / "plugins" / "unrelated" / "__init__.py":
+            reads.append(path)
+            raise AssertionError("unrelated plugin source opened during backend lookup")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", guarded_read)
+    tok = set_hermes_home_override(str(home))
+    try:
+        result = computer_use.find_provider_dir(selected)
+        expected = (computer_use._CU_PLUGINS_DIR / "cua" if selected == "cua"
+                    else home / "plugins" / "cu-beta" if selected == "cu-beta" else None)
+        assert result == expected
+        assert not reads
+    finally:
+        reset_hermes_home_override(tok)
+
+
 def test_each_profile_gets_its_own_configured_backend(tmp_path):
     home_a = _home(tmp_path / "profiles" / "a", ("cu-alpha",), "cu-alpha")
     home_b = _home(tmp_path / "profiles" / "b", ("cu-beta",), "cu-beta")

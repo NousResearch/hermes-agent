@@ -468,10 +468,11 @@ def _read_part(zf: zipfile.ZipFile, name: str) -> bytes:
     if info.file_size > MAX_PART_BYTES:
         raise ExtractionError(
             f"{name} unpacks to {info.file_size:,} bytes (limit is {MAX_PART_BYTES:,} per part)")
-    with zf.open(info) as part:
+    with zf.open(name) as part:
         # Sized read: ZipFile.read() inflates the whole stream before cutting it to the declared size, so
-        # an entry that understates its size would be inflated in full first.
-        return part.read(info.file_size)
+        # an entry that understates its size would be inflated in full first. Never read(0): that returns
+        # without the checksum test, and a declared size of 0 over real data would pass as an empty part.
+        return part.read(max(info.file_size, 1))
 
 
 def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:

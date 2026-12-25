@@ -190,6 +190,26 @@ def test_office_part_is_never_unpacked_past_its_declared_size(tmp_path):
     assert peak < 4 * 1024 * 1024
 
 
+def test_office_part_declaring_no_content_over_a_real_stream_is_refused(tmp_path):
+    pytest.importorskip("defusedxml")
+    # Declared size 0 over a non-empty stream is a broken package, not an empty part: reading it as empty
+    # would drop every shared string and still report a successful read.
+    wb = _one_sheet_xlsx(tmp_path / "zero.xlsx", ['<row><c t="s"><v>0</v></c><c><v>42</v></c></row>'])
+    with zipfile.ZipFile(wb, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/sharedStrings.xml", f'<sst xmlns="{_NS_S}"><si><t>word</t></si></sst>')
+    assert extract_document_text(wb).splitlines()[1] == "word\t42"
+    raw = bytearray(Path(wb).read_bytes())
+    struct.pack_into("<I", raw, raw.rindex(b"PK\x01\x02") + 24, 0)  # last directory entry: the shared strings
+    Path(wb).write_bytes(raw)
+    with pytest.raises(ExtractionError, match="Not a valid XLSX"):
+        extract_document_text(wb)
+
+    # A part that really is empty stays what it was: malformed XML.
+    _write_docx(tmp_path / "empty.docx", "")
+    with pytest.raises(ExtractionError, match=r"Malformed XML in word/document\.xml"):
+        extract_document_text(str(tmp_path / "empty.docx"))
+
+
 def test_office_part_packed_with_another_method_is_refused(tmp_path):
     pytest.importorskip("defusedxml")
     # Stored and deflate are the two methods an Office package uses; others are not unpacked at all.

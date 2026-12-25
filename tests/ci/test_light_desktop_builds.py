@@ -87,6 +87,19 @@ def test_every_light_target_is_built_staged_and_smoked():
     assert smoked | {f"linux-{arch}" for arch in linux} == set(light.TARGETS) - {"windows-universal"}
 
 
+def test_macos_is_ready_only_when_the_download_and_the_update_package_both_pass():
+    # People download the DMG, but updates install the ZIP: a feed may not serve one nothing has launched.
+    light_workflow = _light()
+    smokes = {job["with"]["format"]: name for name, job in light_workflow["jobs"].items()
+              if job.get("uses") == SMOKE_WORKFLOW and job["with"]["platform"] == "darwin"}
+    assert set(smokes) == {"dmg", "zip"}
+    ready = light_workflow[True]["workflow_call"]["outputs"]["macos-ready"]["value"].replace("jobs.", "needs.")
+    for failed in (None, *smokes.values()):
+        jobs = {name: {"result": "success", "outputs": {"smoke-passed": "false" if name == failed else "true"}} for name in smokes.values()}
+        # The evaluator rewrites true to True, inside strings too.
+        assert evaluate(ready, {}, jobs, job_if=False).lower() == ("false" if failed else "true"), failed
+
+
 def test_smokes_wait_for_a_staged_package_because_a_failed_build_still_reports_success():
     jobs = _light()["jobs"]
     for name, job in jobs.items():

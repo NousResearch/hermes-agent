@@ -92,7 +92,7 @@ def _open_folder(parts, start=None, *, create: bool = False):
             except FileNotFoundError:
                 if not create:
                     raise
-                with contextlib.suppress(FileExistsError):  # a download running beside this one made it
+                with contextlib.suppress(FileExistsError):  # another pull made it in the meantime
                     os.mkdir(part, 0o700 if index == len(parts) - 1 else 0o777, dir_fd=fd)
                 child = os.open(part, _FOLDER, dir_fd=fd)
             os.close(fd)
@@ -119,7 +119,7 @@ def _fetch(
 ) -> int:
     digest = hashlib.sha256()
     *folders, last = name.split("/")
-    inner = _open_folder(folders, staging, create=True)
+    inner = _open_folder(folders, staging)
     try:
         path, fd = _in(inner, last)
         output = open(path, 'xb', opener=lambda p, flags: os.open(p, flags | _NOFOLLOW, 0o600, dir_fd=fd))
@@ -255,6 +255,8 @@ def _pull_into(client: ConnectorClient, items: list[wire.DeliveredFile], dest: D
     try:
         staging = _open_folder([os.path.basename(tmp)], opened)
         targets = list(zip(items, names, strict=True))
+        for name in names:  # in manifest order, before the downloads start: folder modes do not depend on timing
+            _close(_open_folder(name.split("/")[:-1], staging, create=True))
         budget = _DownloadBudget(limit)
         with client.storage_session() as storage_client:
             if len(targets) == 1:

@@ -5,7 +5,6 @@ import contextlib
 import hashlib
 import json
 import os
-import stat
 import sys
 import threading
 from pathlib import Path
@@ -617,8 +616,28 @@ def test_missing_destination_folders_are_made_as_before_and_existing_ones_are_on
 
     assert [first["response"][0]["path"], second["response"][0]["path"]] == [
         str(project / "reports" / "inbox" / name) for name in ("a.txt", "b.txt")]
-    modes = [stat.S_IMODE((project / folder).stat().st_mode) for folder in ("reports", "reports/inbox")]
+    modes = [(project / folder).stat().st_mode & 0o777 for folder in ("reports", "reports/inbox")]
     assert modes == [0o755, 0o700]  # the folder above keeps the default mode, the destination is private
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("paths", "modes"), [
+    (["a/one.txt", "a/b/two.txt"], {"a": 0o700, "a/b": 0o700}),
+    (["a/b/two.txt", "a/one.txt"], {"a": 0o755, "a/b": 0o700}),
+], ids=["shallow-first", "deep-first"])
+def test_the_folders_of_a_pulled_tree_get_their_modes_in_manifest_order(tmp_path, paths, modes):
+    body = b"<h1>hi</h1>"
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": "directory"}}}, data={}, delivered=[
+        {"name": path.rsplit("/", 1)[-1], "path": path, "mimetype": "text/html", "url": DOWNLOAD_URL,
+         "size": len(body), "sha256": hashlib.sha256(body).hexdigest()} for path in paths])
+    mask = os.umask(0o022)
+    try:
+        result = _execute(gateway, Storage(body), {"dest": str(tmp_path / "site")})
+    finally:
+        os.umask(mask)
+
+    assert result["response"]["files"] == 2
+    assert {name: (tmp_path / "site" / name).stat().st_mode & 0o777 for name in modes} == modes
 
 
 @pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],

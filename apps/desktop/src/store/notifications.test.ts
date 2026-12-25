@@ -220,6 +220,38 @@ test('code-skew 503 unwraps to a restart-required summary, not raw IPC JSON', ()
   expect($backendRestartRequest.get()).toBe(before + 1)
 })
 
+// A turn a restart lost (`unknown`) is a fail-closed barrier on its session: delete, restore,
+// edit and model picks are refused until the lost turn is discarded. The bare reason code named
+// no way out; the toast names the Discard card that clears it.
+test.each([
+  [
+    'a refused delete (HTTP 409)',
+    new Error('Error invoking remote method \'hermes:api\': Error: 409: {"detail":"unknown_execution"}'),
+    'Delete failed'
+  ],
+  [
+    'a refused restore (gateway RPC)',
+    new JsonRpcGatewayError('unknown_execution', { code: 4001, data: { reason: 'unknown_execution' } }),
+    'Restore failed'
+  ],
+  [
+    'the ACP sentence',
+    new Error('unknown_execution: do not resend accepted input; a turn in this session was lost'),
+    'Could not switch model'
+  ]
+])('%s names the lost turn and its Discard, not the bare code', (_label, error, fallback) => {
+  notifyError(error, fallback)
+
+  expect(lastMessage()).toBe(en.notifications.errors.lostTurnBlocks)
+  expect(lastMessage()).not.toMatch(/unknown_execution|hermes:api|409/)
+})
+
+test('a reason that only starts like the lost-turn code keeps its own text', () => {
+  notifyError(new Error('unknown_executions_cache_miss'), 'Delete failed')
+
+  expect(lastMessage()).toBe('unknown_executions_cache_miss')
+})
+
 test('a detail that quotes something is shown whole, unescaped', () => {
   notifyError(
     new Error('502: {"detail":"Voice could not start: the vendor said \\"Invalid API key\\" (401)."}'),

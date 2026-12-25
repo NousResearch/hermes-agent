@@ -385,6 +385,24 @@ function isLaunchCredentialsRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.trim() === 'launch_credentials_unavailable'
 }
 
+// A turn the authority holds as `unknown` (Hermes stopped mid-turn) fences its whole session:
+// delete, restore, edit and model picks are refused with `unknown_execution` until that turn is
+// discarded. The refusal arrives as an RPC reason, a REST `{"detail": ...}` body or the ACP
+// sentence; the bare code named no way out, so every surface gets the one that clears it.
+const LOST_TURN_RE = /\bunknown_execution\b/
+
+function isLostTurnRefusal(error: unknown): boolean {
+  const data = error && typeof error === 'object' ? (error as { data?: { reason?: unknown } }).data : undefined
+
+  if (data && typeof data === 'object' && data.reason === 'unknown_execution') {
+    return true
+  }
+
+  const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+
+  return LOST_TURN_RE.test(raw)
+}
+
 const ENV_KEY_RE = /^[A-Z][A-Z0-9_]*$/
 
 // The backend's refusal of a vendor API key (`speech/voice/live_auth.py::KeyRejected`, sent as
@@ -448,6 +466,10 @@ export function readableError(
       },
       category: 'other'
     }
+  }
+
+  if (isLostTurnRefusal(error)) {
+    return { message: translateNow('notifications.errors.lostTurnBlocks'), category: 'other' }
   }
 
   const raw = errorText(error, fallback)

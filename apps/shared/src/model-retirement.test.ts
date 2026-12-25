@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { modelRetirement } from './model-retirement'
+import { modelRetirement, retirementDay } from './model-retirement'
 
 describe('modelRetirement', () => {
   it('names the published calendar day and turns past only after it, in local time', () => {
@@ -21,5 +21,21 @@ describe('modelRetirement', () => {
     for (const day of [undefined, null, '', 'soon', '2027-02-30', '2027-1-8', '2027-01-08T00:00:00Z']) {
       expect(modelRetirement(day)).toBeNull()
     }
+  })
+})
+
+describe('retirementDay', () => {
+  const retiring = { 'a/leaving': '2027-01-08' }
+
+  it("gives an OpenRouter routing pick its base model's day, and no other id", () => {
+    const row = { retiring, slug: 'openrouter' }
+
+    for (const id of ['a/leaving', 'a/leaving:nitro', 'a/leaving@preset/work', 'a/leaving:floor@preset/work']) {
+      expect(retirementDay(row, id)).toBe('2027-01-08')
+    }
+
+    expect(retirementDay(row, 'a/leaving:free')).toBeUndefined()
+    expect(retirementDay({ retiring, slug: 'nous' }, 'a/leaving:nitro')).toBeUndefined()
+    expect(retirementDay(undefined, 'a/leaving')).toBeUndefined()
   })
 })

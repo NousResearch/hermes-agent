@@ -36,3 +36,22 @@ export function modelRetirement(day: unknown, locale?: string, now = new Date())
     return { date: date.toLocaleDateString(undefined, options), past }
   }
 }
+
+/**
+ * The day a catalog row publishes for *model*. OpenRouter lists only the base id of a routing pick
+ * (`:nitro`, `@preset/x`); `:free` and the like are models of their own.
+ */
+export function retirementDay(
+  provider: { retiring?: null | Record<string, string>; slug: string } | null | undefined,
+  model: string
+): string | undefined {
+  const days = provider?.retiring
+
+  if (!days || days[model] || provider.slug !== 'openrouter') {
+    return days?.[model]
+  }
+
+  const base = model.split('@preset/')[0]
+
+  return days[base] ?? days[base.replace(/:(nitro|floor|exacto|online)$/i, '')]
+}

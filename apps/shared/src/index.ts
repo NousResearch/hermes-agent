@@ -131,7 +131,7 @@ export {
   type WebSocketLike
 } from './json-rpc-gateway'
 export { updatingMachine } from './machine-updating'
-export { type ModelRetirement, modelRetirement } from './model-retirement'
+export { type ModelRetirement, modelRetirement, retirementDay } from './model-retirement'
 export { modelSearchText } from './model-search-text'
 export {
   formatUsageMultiplier,

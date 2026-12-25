@@ -37,7 +37,6 @@ def catalog(monkeypatch):
     requests = []
     monkeypatch.setattr(cr, "_days_by_endpoint", {})
     monkeypatch.setattr(mp, "_pricing_cache", {})
-    monkeypatch.setattr(mp, "_seed_reasoning_caps", lambda *_a, **_k: None)
     monkeypatch.setattr(models, "_urlopen_model_catalog_request",
                         lambda req, **_k: requests.append(req.full_url) or _Response())
     return requests
@@ -68,6 +67,41 @@ def test_validating_a_typed_model_is_the_only_request_its_day_needs(catalog):
     assert cr.known_retirement_day("a/staying", "https://catalog.example/v1") is None
     assert cr.known_retirement_day("a/leaving", "https://other.example/v1") is None
     assert catalog == ["https://catalog.example/v1/models"]
+
+
+def test_curated_openrouter_pick_knows_its_day_even_in_a_process_that_downloads_nothing(catalog, monkeypatch):
+    monkeypatch.setattr("hermes_cli.model_catalog.get_curated_openrouter_models",
+                        lambda: [("a/leaving", ""), ("a/staying", "")])
+    base = "https://openrouter.ai/api/v1"
+    models.fetch_openrouter_models(force_refresh=True)
+    assert cr.known_retirement_day("a/leaving", base) == "2099-01-08"
+
+    cr._days_by_endpoint.clear()  # the next process: its model list comes from the disk snapshot
+    catalog.clear()
+    assert [mid for mid, _ in models.fetch_openrouter_models()] == ["a/leaving", "a/staying"]
+    assert cr.known_retirement_day("a/leaving", base) == "2099-01-08"
+    # The classic CLI builds its rows without pricing, so without ``retiring``.
+    tagged = cr.tag_retiring_rows({"slug": "openrouter"}, ["a/leaving", "a/staying"], ["L", "S"])
+    assert tagged == ["L  · Retires Jan 8, 2099", "S"]
+    assert catalog == []
+
+
+def test_a_withdrawn_day_is_forgotten_on_disk_too(catalog):
+    url = "https://openrouter.ai/api/v1/models"
+    cr.note_catalog(url, _CATALOG["data"])
+    cr.note_catalog(url, [{"id": "a/leaving", "expiration_date": None}])
+    cr._days_by_endpoint.clear()
+    assert cr.known_retirement_day("a/leaving", url) is None
+
+
+@pytest.mark.parametrize("picked, day", [
+    ("a/leaving:nitro", "2099-01-08"), ("a/leaving@preset/work", "2099-01-08"),
+    ("a/leaving:floor@preset/work", "2099-01-08"), ("a/leaving:free", None)])
+def test_openrouter_routing_picks_share_the_base_models_day(catalog, picked, day):
+    for base in ("https://openrouter.ai/api/v1", "https://other.example/v1"):
+        cr.note_catalog(base, _CATALOG["data"])
+    assert cr.known_retirement_day(picked, "https://openrouter.ai/api/v1") == day
+    assert cr.known_retirement_day(picked, "https://other.example/v1") is None
 
 
 @pytest.mark.parametrize("offset, word", [(-1, "Retired"), (0, "Retires"), (1, "Retires")])

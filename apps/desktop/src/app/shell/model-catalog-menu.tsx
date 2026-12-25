@@ -3,6 +3,7 @@ import {
   DEFAULT_REASONING_EFFORT,
   planBlocks,
   providerUsageBasis,
+  retirementDay,
   sectionAt,
   splitRecommended,
   usageBasis,
@@ -1221,7 +1222,7 @@ function ModelFamilyRow({
     Boolean(pricing?.free || pricing?.input || pricing?.output) &&
     !(windowPlan && pricing?.free)
 
-  const retiresOn = provider.retiring?.[activeId ?? family.id] ?? provider.retiring?.[family.id]
+  const retiresOn = retirementDay(provider, activeId ?? family.id) ?? retirementDay(provider, family.id)
 
   // The row's right-hand column exists only when it has something to say:
   // otherwise its `gap-2` would leave a spacer between the name and the

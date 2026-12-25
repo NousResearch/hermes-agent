@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 import json
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 from scripts.releases import r2, semver, stable, versioning
 
@@ -560,21 +560,12 @@ def insert_light_section_into_channel_page(
     windows_appinstaller_key: str | None,
     base_url: str,
 ) -> str | None:
-    """Put this canary's Hermes Light table after full Desktop's.
-
-    A table already there lists this same canary, so what it lists stays: a republish that failed for
-    one platform must not take away that platform's working links."""
+    """Put this canary's Hermes Light table after full Desktop's, replacing one already there."""
     from hermes_cli.update_channel import release_version
 
     version = release_version(tag)
     if not version or len(_BUILD_META_RE.findall(html_text)) != 1 or recorded_build(html_text) != tag:
         return None
-    if previous := _LIGHT_SECTION_RE.search(html_text):
-        root = f"{base_url.rstrip('/')}/"
-        listed = [unquote(html.unescape(href)).removeprefix(root) for href in re.findall(r'href="([^"]+)"', previous[0])]
-        feeds = [key for key in listed if key.endswith(".appinstaller")]
-        light_keys = sorted({*light_keys, *listed} - {*feeds})
-        windows_appinstaller_key = windows_appinstaller_key or next(iter(feeds), None)
     assets = parse_assets(filter_names_for_version(light_keys, version))
     if len(assets["HermesLight"]) != len(light_keys):
         return None

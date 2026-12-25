@@ -173,18 +173,34 @@ def test_one_platforms_failure_leaves_the_others_published(tmp_path, r2_server, 
     assert _live_light(r2_server) == LIVE_LIGHT["macos"]
 
 
-def test_a_failed_republish_keeps_the_links_the_canary_page_already_lists(tmp_path, r2_server):
+def test_a_retry_lists_every_platform_whose_live_feed_serves_this_canary(tmp_path, r2_server, monkeypatch):
     _stage_all(tmp_path)
     _serve_canary_page(r2_server)
     light.publish(_claim(), dict.fromkeys(LIVE_LIGHT, True))
     page = r2_server.store[r2.channel_page_key_for("canary")][0]
-    del r2_server.store[r2.staging_key_for(TAG, "handoff-light-linux-x64.json")]
-    del r2_server.store[r2.staging_key_for(TAG, "handoff-light-windows-universal.json")]
+    _serve_canary_page(r2_server)  # publish-canary renders the whole page again on a retry, without Light
 
+    def unavailable(_claim, _root):
+        raise ValueError("transient")
+
+    for platform in ("linux", "windows"):
+        monkeypatch.setitem(light.PUBLISHERS, platform, unavailable)
     result = light.publish(_claim(), dict.fromkeys(LIVE_LIGHT, True))
 
-    assert (result["published"], sorted(result["failed"])) == (["macos"], ["linux", "windows"])
+    assert (result["published"], sorted(result["failed"]), result["canary_page"]) == (["macos"], ["linux", "windows"], "updated")
     assert r2_server.store[r2.channel_page_key_for("canary")][0] == page
+
+
+def test_the_page_never_lists_a_platform_still_serving_an_older_canary(tmp_path, r2_server):
+    for tag in (OLDER, TAG):
+        _stage_all(tmp_path, tag)
+    light.publish(_claim(OLDER), dict.fromkeys(LIVE_LIGHT, True))
+    _serve_canary_page(r2_server)
+
+    light.publish(_claim(), {"macos": True})
+
+    section = r2_server.store[r2.channel_page_key_for("canary")][0].decode().split("(remote-only client)</h2>")[1].split("</table>")[0]
+    assert section.count("<tr><td>") == 1 and "mac-arm64.dmg" in section
 
 
 @pytest.mark.parametrize("platform", sorted(LIVE_LIGHT))

@@ -79,7 +79,7 @@ from hermes_cli.auth import (
     write_credential_pool,
 )
 from hermes_cli.auth_codex import _record_codex_quota_exhausted
-from hermes_cli.auth_plugin_providers import plugin_refresh_hook
+from hermes_cli.auth_plugin_providers import plugin_key_renewal_hook, plugin_refresh_hook
 
 logger = logging.getLogger("agent.credential_pool")
 
@@ -871,11 +871,28 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     # ---- refresh -----------------------------------------------------------
 
+    def _renew_derived_key(self, entry: PooledCredential) -> Optional[PooledCredential]:
+        """A rejected bearer that was derived from the row's durable key is re-minted, not benched: the
+        profile's ``renew_pool_key`` returns the new one and the saved row stays as it is."""
+        if (hook := plugin_key_renewal_hook(self.provider)) is None:
+            return None
+        try:
+            key = hook(entry)
+        except Exception:  # health: allow BLE001 -- plugin hook boundary: the row is benched as before
+            logger.debug("Key renewal failed for %s/%s", self.provider, entry.id, exc_info=True)
+            return None
+        if not key or key == entry.runtime_api_key:
+            return None
+        entry.derived_api_key = key
+        return entry
+
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
                        allow_post: bool = True,
                        recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
             if force:
+                if allow_post and (renewed := self._renew_derived_key(entry)) is not None:
+                    return renewed
                 self._mark_exhausted(entry, None)
             return None
         # Plugin providers with a ``refresh_credential`` hook are treated as single-use by default:

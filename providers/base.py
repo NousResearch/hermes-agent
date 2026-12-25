@@ -801,8 +801,15 @@ class ProviderProfile:
         return None
 
     def prepare_pool_entry(self, entry: Any, api_key: str) -> str:
-        """Turn the selected pool row's secret into the runtime key (may update ``entry``); default as-is."""
+        """Turn the selected pool row's secret into the runtime key; default as-is. May update ``entry``, but a
+        short-lived bearer derived from the secret belongs in ``entry.derived_api_key`` (memory only), never in
+        ``access_token``: the row is saved, and the bearer would replace the secret it is renewed from."""
         return api_key
+
+    def renew_pool_key(self, entry: Any) -> str | None:
+        """A request was refused (401) on this API-key row: return a freshly derived bearer, or None to bench
+        the row. Error path only; the row on disk is not rewritten."""
+        return None
 
     def seed_pool_credentials(self, *, suppressed_sources: frozenset[str],
                               explicitly_configured: bool) -> list[dict] | None:

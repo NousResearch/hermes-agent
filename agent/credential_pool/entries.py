@@ -179,6 +179,9 @@ class PooledCredential:
     extra: dict[str, Any] = field(default_factory=dict)
     # Runtime binding for the borrowed login. Never copy account IDs into auth.json.
     claude_owner: Optional[tuple[str, str]] = field(default=None, repr=False)
+    # A short-lived bearer a provider profile derived from ``access_token`` (Copilot's IDE token). Memory only:
+    # saving it would overwrite the durable grant it is re-minted from.
+    derived_api_key: Optional[str] = field(default=None, repr=False)
 
     def __post_init__(self):
         if self.extra is None:
@@ -192,7 +195,7 @@ class PooledCredential:
 
     @classmethod
     def from_dict(cls, provider: str, payload: dict[str, Any]) -> PooledCredential:
-        field_names = {f.name for f in fields(cls) if f.name != "provider"}
+        field_names = {f.name for f in fields(cls) if f.name not in {"provider", "derived_api_key"}}
         data = {k: payload.get(k) for k in field_names if k in payload}
         # Rehydrated last_status_at may be an ISO string from to_dict() — normalize to float epoch
         if isinstance(data.get("last_status_at"), str):
@@ -216,7 +219,7 @@ class PooledCredential:
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {}
         for field_def in fields(self):
-            if field_def.name in {"provider", "extra", "claude_owner"}:
+            if field_def.name in {"provider", "extra", "claude_owner", "derived_api_key"}:
                 continue
             value = getattr(self, field_def.name)
             if value is not None or field_def.name in _CLEAR_STATUS:
@@ -244,7 +247,7 @@ class PooledCredential:
                 ):
                     return token.strip()
             return ""
-        return str(self.access_token or "")
+        return str(self.derived_api_key or self.access_token or "")
 
     @property
     def runtime_base_url(self) -> Optional[str]:

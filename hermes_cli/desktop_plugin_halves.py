@@ -30,6 +30,7 @@ from typing import Literal, NamedTuple
 
 from pm.filesystem import is_junction
 from hermes_cli.plugins_manifest import package_manifest_version
+from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
 from utils import rmtree_readonly
 
 logger = logging.getLogger(__name__)
@@ -447,7 +448,11 @@ def _package_profile(hermes_root: Path, package_dir: Path) -> str:
 
 
 def _homes(hermes_root: Path) -> list[Path]:
-    return [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
+    """The default home and every profile's, without the home of a profile a plugin runs elsewhere
+    (Electron's ``localHomes``): the backend that runs it writes that home, so nothing in it may
+    become code the app loads."""
+    homes = [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
+    return [home for home in homes if run_elsewhere_for_home(home) is None]
 
 
 def _followed_packages(homes: list[Path], app_root: Path) -> list[tuple[str, Path]]:

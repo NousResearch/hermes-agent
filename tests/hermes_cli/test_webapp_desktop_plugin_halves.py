@@ -172,3 +172,40 @@ def test_a_refused_package_leaves_its_name_to_a_profiles_half(webapp, hermes_roo
 
     assert webapp.post("/api/desktop-plugins/reconcile").json()["refused"] == []
     assert _loaded(webapp)["radar"][0] == "work"
+
+
+def test_an_agent_a_plugin_runs_elsewhere_brings_no_desktop_half(webapp, hermes_root):
+    """The backend that runs such an agent writes its home, so the app takes no code from it, as native
+    Desktop's ``localHomes`` does: not from a named agent, not from the default one, and not by an
+    explicit pick. A copy taken before the agent was marked is kept as it was."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    work = hermes_root / "profiles" / "work"
+    early = _package(work, "early", "before the marker")
+    assert _loaded(webapp)["early"][0] == "before the marker"
+
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (early / "plugin.js").write_text("written by the other backend", encoding="utf-8")
+    later = os.stat(early / "plugin.js").st_mtime + 5
+    os.utime(early / "plugin.js", (later, later))
+    _package(work, "radar", "from the marked agent")
+    _package(hermes_root, "notes", "from the default home")
+
+    assert webapp.post("/api/desktop-plugins/reconcile").json()["refused"] == []
+    loaded = _loaded(webapp)
+    assert set(loaded) == {"early", "notes"}
+    assert loaded["early"][0] == "before the marker"
+    picked = webapp.post("/api/desktop-plugins/adopt", json={"profile": "work", "name": "radar"})
+    assert (picked.status_code, picked.json()["detail"]) == (404, "No local agent named work")
+    assert "radar" not in _loaded(webapp)
+
+    mark_profile_run_elsewhere("default", "sandbox-plugin", root=hermes_root)
+    _package(hermes_root, "meshy", "from the marked default home")
+    assert "meshy" not in _loaded(webapp)
+
+    for name in ("work", "default"):
+        clear_profile_run_elsewhere(name, "sandbox-plugin", root=hermes_root)
+    loaded = _loaded(webapp)
+    assert loaded["radar"][0] == "from the marked agent"
+    assert loaded["meshy"][0] == "from the marked default home"
+    assert loaded["early"][0] == "written by the other backend"

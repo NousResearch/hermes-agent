@@ -96,3 +96,81 @@ def test_remove_of_a_symlink_inside_the_plugins_dir_unlinks_only_the_link(home):
     assert (victim / "plugin.yaml").exists()
     assert "victim" in (home / "plugins" / ".install-metadata.json").read_text(encoding="utf-8")
     assert _config(home)["plugins"]["enabled"] == ["victim"]
+
+
+@pytest.mark.parametrize("layout", ["plugin", "category", "plugin-link", "category-link"])
+@pytest.mark.parametrize(
+    ("web", "expected"),
+    [
+        ({"backend": "exa", "search_backend": " Test-Web ", "extract_backend": "test-extract"},
+         {"backend": "exa"}),
+        ({"backend": "test-web", "search_backend": "exa", "extract_backend": "test-extract"},
+         {"search_backend": "exa"}),
+    ],
+    ids=["capability-pins", "shared-and-extract"],
+)
+def test_remove_clears_only_selections_for_disappearing_web_providers(home, layout, web, expected):
+    from tools.tool_backend_helpers import read_web_capability_selection
+
+    plugins = home / "plugins"
+    linked = layout.endswith("-link")
+    category = layout.startswith("category")
+    # Discovery skips the checkout container, so a link is the only installed path.
+    rel = "__checkouts__/web-plugin" if linked else "web-plugin"
+    if category:
+        _write_plugin(plugins, f"{rel}/search", "search",
+                      "kind: backend\nprovides_web_providers: [test-web]\n")
+        _write_plugin(plugins, f"{rel}/extract", "extract",
+                      "kind: backend\nprovides_web_providers: [test-extract]\n")
+    else:
+        _write_plugin(plugins, rel, "web-plugin",
+                      "kind: backend\nprovides_web_providers: [test-web, test-extract]\n")
+    if linked:
+        (plugins / "web-plugin").symlink_to(plugins / rel, target_is_directory=True)
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "web": {**web, "keyless_fallback": False}, "other_setting": {"keep": "value"},
+    }), encoding="utf-8")
+
+    assert plugins_cmd.dashboard_remove_user_plugin("web-plugin")["ok"] is True
+
+    assert not (plugins / "web-plugin").exists()
+    assert (plugins / rel).exists() is linked
+    assert read_web_capability_selection("search") == expected.get("search_backend", expected.get("backend"))
+    assert read_web_capability_selection("extract") == expected.get("extract_backend", expected.get("backend"))
+    cfg = _config(home)
+    assert cfg["web"] == {**expected, "keyless_fallback": False}
+    assert cfg["other_setting"] == {"keep": "value"}
+
+
+@pytest.mark.parametrize("remaining", ["other-plugin", "sibling-link", "bundled", "project", "nous"])
+def test_remove_preserves_web_selections_for_remaining_providers(home, tmp_path, monkeypatch, remaining):
+    from hermes_cli import plugins as plugin_runtime
+    from tools.tool_backend_helpers import read_web_capability_selection
+
+    plugins = home / "plugins"
+    provider = "nous" if remaining == "nous" else "test-web"
+    manifest = f"kind: backend\nprovides_web_providers: [{provider}]\n"
+    target = _write_plugin(plugins, "web-plugin", "web-plugin", manifest)
+    name = "web-plugin"
+    if remaining == "sibling-link":
+        name = "alias"
+        (plugins / name).symlink_to(target, target_is_directory=True)
+    elif remaining != "nous":
+        root, other = plugins, "other-plugin"
+        if remaining == "bundled":
+            root, other = tmp_path / "bundled", "web-plugin"
+            monkeypatch.setattr(plugin_runtime, "get_bundled_plugins_dir", lambda: root)
+        elif remaining == "project":
+            root = tmp_path / ".hermes" / "plugins"
+            monkeypatch.chdir(tmp_path)
+            monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+        _write_plugin(root, other, other, manifest)
+    web = dict.fromkeys(("backend", "search_backend", "extract_backend"), provider)
+    (home / "config.yaml").write_text(yaml.safe_dump({"web": {**web, "keyless_fallback": False}}),
+                                      encoding="utf-8")
+
+    assert plugins_cmd.dashboard_remove_user_plugin(name)["ok"] is True
+
+    assert _config(home)["web"] == {**web, "keyless_fallback": False}
+    assert read_web_capability_selection("search") == provider
+    assert read_web_capability_selection("extract") == provider

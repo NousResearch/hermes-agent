@@ -201,6 +201,40 @@ def _toolset_only_of(key: str, remaining: set) -> str | None:
     return None if shared else toolset
 
 
+def _declared_web_backends(plugin_dir: Path) -> set[str]:
+    names = _pc()._read_manifest(plugin_dir).get("provides_web_providers")
+    if not isinstance(names, list):
+        return set()
+    return {name.strip().lower() for name in names if isinstance(name, str) and name.strip()}
+
+
+def _removed_web_backends(manifests: list, path: Path, *, unlink: bool) -> set[str]:
+    """Read declarations before removal, including children of a category or category link."""
+    names: set[str] = set()
+    for manifest in manifests:
+        if manifest.path:
+            found = Path(manifest.path)
+            removed = found.is_relative_to(path) if unlink else _deleted_with(found, path)
+            if removed:
+                names.update(_declared_web_backends(found))
+    return names
+
+
+def _backends_no_longer_installed(names: set[str]) -> set[str]:
+    if not names:
+        return names
+    from hermes_cli.plugins_discovery import collect_directory_manifests, resolve_manifest_winners
+    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+
+    # Rescan metadata after removal: a bundled copy may become visible, and a
+    # project plugin or another symlink may still supply the selected provider.
+    remaining = {NOUS_MANAGED_PROVIDER}
+    for manifest in resolve_manifest_winners(collect_directory_manifests()).values():
+        if manifest.path:
+            remaining.update(_declared_web_backends(Path(manifest.path)))
+    return names - remaining
+
+
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
     """Shared ``remove`` tail for the CLI, the dashboard and the ``plugins.manage`` RPC.
 
@@ -219,11 +253,14 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     installed = plugins_dir / target.relative_to(root) if target.is_relative_to(root) else target
     if not force:
         _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
+    web_backends = _removed_web_backends(
+        manifests, link if link.is_symlink() else installed, unlink=link.is_symlink())
     if link.is_symlink():
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
         link.unlink()
-        return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
+        return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+            {link.name} - remaining, web_backends=_backends_no_longer_installed(web_backends))}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -257,7 +294,9 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
     _remove_plugin_core(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
-    return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
+    return {"ok": True, "name": name, **_pc()._forget_plugin_config(
+        aliases, mcp_servers=owned_mcp_servers,
+        web_backends=_backends_no_longer_installed(web_backends))}
 
 
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:

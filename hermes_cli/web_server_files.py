@@ -631,19 +631,13 @@ def save_text_in_place(target: Path, text: str) -> None:
             kept = None  # a link placed since the checks is replaced, and gives the new file nothing
         mode = stat.S_IMODE(kept.st_mode) if kept else default_new_file_mode()
 
-        def keep_owner_and_mode(output) -> None:
-            # After the text is written: a write clears set-id bits, and the mode has to outlast it.
-            if mode is None:
-                return
-            if kept is None:
-                os.fchmod(output.fileno(), mode)
-                return
-            # All but the set-id bits while the file is still ours: under another owner chmod needs CAP_FOWNER.
-            os.fchmod(output.fileno(), mode & ~(stat.S_ISUID | stat.S_ISGID))
-            with suppress(OSError):
-                os.fchown(output.fileno(), kept.st_uid, kept.st_gid)
-            with suppress(PermissionError):  # the set-id bits, which a change of owner clears
-                os.fchmod(output.fileno(), mode)
+        def give_back(output) -> None:
+            # Best effort: the text is in place. Mode last, as a write and a change of owner clear set-id bits.
+            if kept is not None:
+                with suppress(OSError):
+                    os.fchown(output.fileno(), kept.st_uid, kept.st_gid)
+                with suppress(OSError):
+                    os.fchmod(output.fileno(), stat.S_IMODE(kept.st_mode))
 
         output = open(staged, "x", encoding="utf-8", opener=lambda name, flags: os.open(
             name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder))
@@ -651,23 +645,28 @@ def save_text_in_place(target: Path, text: str) -> None:
             with output:
                 output.write(text)
                 output.flush()
-                keep_owner_and_mode(output)
+                if mode is not None:
+                    os.fchmod(output.fileno(), mode & ~(stat.S_ISUID | stat.S_ISGID))
                 os.fsync(output.fileno())
-            try:
-                os.replace(staged, target.name, src_dir_fd=folder, dst_dir_fd=folder)
-            except OSError as exc:
-                if exc.errno not in (errno.EXDEV, errno.EBUSY):
-                    raise
-                # A file that is itself a mount point cannot be renamed over: rewrite it, in the same folder.
-                with open(target.name, "w", encoding="utf-8", opener=lambda name, flags: os.open(
-                        name, (flags & ~os.O_CREAT) | os.O_NOFOLLOW, dir_fd=folder)) as output:
-                    output.write(text)
-                    output.flush()
-                    with suppress(OSError):  # the file may be writable without being ours to chmod
-                        keep_owner_and_mode(output)
-                    with suppress(OSError):
-                        os.fsync(output.fileno())
-                os.unlink(staged, dir_fd=folder)
+                try:
+                    # The staged file is still ours: in a sticky folder only its owner may rename or remove it.
+                    os.replace(staged, target.name, src_dir_fd=folder, dst_dir_fd=folder)
+                except OSError as exc:
+                    if exc.errno not in (errno.EXDEV, errno.EBUSY):
+                        raise
+                    # A file that is itself a mount point cannot be renamed over: rewrite it, in the same folder.
+                    with open(target.name, "w", encoding="utf-8", opener=lambda name, flags: os.open(
+                            name, (flags & ~os.O_CREAT) | os.O_NOFOLLOW, dir_fd=folder)) as mounted:
+                        mounted.write(text)
+                        mounted.flush()
+                        give_back(mounted)
+                        with suppress(OSError):
+                            os.fsync(mounted.fileno())
+                    os.unlink(staged, dir_fd=folder)
+                else:
+                    give_back(output)
+                with suppress(OSError):  # synced above, and the save has landed
+                    output.close()
         except BaseException:
             with suppress(OSError):
                 os.unlink(staged, dir_fd=folder)

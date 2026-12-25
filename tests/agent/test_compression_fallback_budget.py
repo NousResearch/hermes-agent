@@ -18,6 +18,8 @@ Two failure amplifiers when the auxiliary compression route times out:
 
 from types import SimpleNamespace
 
+import pytest
+
 from agent import context_compressor
 from agent.auxiliary_client import _call_fallback_candidate_sync
 from agent.context_compressor import ContextCompressor
@@ -29,7 +31,8 @@ from tests.fakes.fake_llm_provider import MODEL_ID, Error
 # ---------------------------------------------------------------------------
 
 
-def test_fallback_candidate_call_uses_entry_timeout(hermes_home):
+@pytest.mark.parametrize(("primary", "entry"), [(30.0, 240), (60.0, 60)])
+def test_fallback_candidate_call_uses_entry_timeout(hermes_home, primary, entry):
     """The wire call for a configured-chain candidate carries the entry's own
     timeout, not the task-level one the primary just burned."""
     seen = {}
@@ -45,17 +48,18 @@ def test_fallback_candidate_call_uses_entry_timeout(hermes_home):
         base_url="https://example.invalid/v1",
         chat=SimpleNamespace(completions=_FakeCompletions()),
     )
-    chain = [{"provider": "custom", "timeout": 240}]
+    # An explicit entry equal to the primary is still explicit, not an implicit remote floor.
+    chain = [{"provider": "custom", "timeout": entry}]
     hermes_home.write_config({"auxiliary": {"compression": {"fallback_chain": chain}}})
     resp = _call_fallback_candidate_sync(
         fb_client, "deepseek-v4-flash", "fallback_chain[0](custom)",
         task="compression", messages=[{"role": "user", "content": "hi"}],
         temperature=None, max_tokens=None, tools=None,
-        effective_timeout=30.0,  # the primary's burned budget
+        effective_timeout=primary,
         effective_extra_body={}, reasoning_config=None,
     )
     assert resp is not None
-    assert seen.get("timeout") == 240.0
+    assert seen.get("timeout") == entry
 
 
 # ---------------------------------------------------------------------------

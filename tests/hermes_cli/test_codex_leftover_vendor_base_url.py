@@ -146,6 +146,14 @@ def test_fallback_entry_with_its_own_key_keeps_its_endpoint(monkeypatch):
     assert _fallback_start_route(monkeypatch, row) == (LEFTOVER[0], "sentinel-entry-key")
 
 
+def test_ignored_fallback_entry_url_is_logged_by_host_once(monkeypatch, caplog):
+    with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
+        for _ in range(2):
+            _fallback_start_route(monkeypatch, {"base_url": "https://api.deepseek.com/v1/"})
+    warnings = [r.getMessage() for r in caplog.records if "Ignoring base_url" in r.getMessage()]
+    assert len(warnings) == 1 and "api.deepseek.com" in warnings[0]
+
+
 def _delegation_route(monkeypatch, base_url: str) -> tuple:
     """The (endpoint, credential, protocol) a subagent gets for ``delegation.provider: openai-codex`` with this URL."""
     from types import SimpleNamespace

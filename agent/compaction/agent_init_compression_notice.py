@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import suppress
 from typing import Any, Optional
 
-from agent.native_compaction import is_codex_compaction_route
+from agent.compaction.native_compaction import is_codex_compaction_route
 from agent.oneshot_footprint import agent_is_oneshot
 from hermes_constants import get_hermes_home
 

@@ -25,7 +25,7 @@ import json
 import re
 from typing import Any, Iterable
 
-from agent.conversation_compression_deadline import request_fits_with_output_reserve
+from agent.compaction.conversation_compression_deadline import request_fits_with_output_reserve
 
 # Consecutive non-progress elective compactions that pause elective compaction for the turn.
 PAUSE_STRIKES = 2

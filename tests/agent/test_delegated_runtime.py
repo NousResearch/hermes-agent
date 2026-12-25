@@ -338,7 +338,7 @@ class TestAgentInitIntegration:
         assert _parse_api_mode("custom_delegated_v1") == "custom_delegated_v1"
 
     def test_refuse_checkpoint_required_honors_spec_trait(self, cleanup_modes):
-        from agent.conversation_compression_checkpoint import (
+        from agent.compaction.conversation_compression_checkpoint import (
             _refuse_checkpoint_required_on_codex_app_server,
             _refuse_checkpoint_required_on_delegated_runtime,
         )
@@ -551,7 +551,7 @@ class TestConversationLoopDispatch:
 class TestTraitsAndLifecycle:
     def test_compress_context_honors_delegated_traits(self, cleanup_modes):
         from agent.conversation_compression import compress_context
-        from agent.conversation_compression_checkpoint import CompressionCheckpointUnavailable
+        from agent.compaction.conversation_compression_checkpoint import CompressionCheckpointUnavailable
 
         cleanup_modes(
             DelegatedRuntimeSpec(

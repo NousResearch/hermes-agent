@@ -24,7 +24,7 @@ from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
-from agent.native_compaction import is_native_compaction_rejection, native_compaction_enabled
+from agent.compaction.native_compaction import is_native_compaction_rejection, native_compaction_enabled
 from agent.retry_utils import is_zai_coding_overload_error, zai_coding_overload_retry_ceiling
 from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, classify_api_error
 from agent.error_surface import auth_kind
@@ -750,7 +750,7 @@ def recover_after_classification(
     # Shrink oversized native image parts in-place and retry once.
     if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
         _retry.image_shrink_retry_attempted = True
-        from agent.conversation_compression_image_shrink import shrink_and_cache_image_parts
+        from agent.compaction.conversation_compression_image_shrink import shrink_and_cache_image_parts
         if shrink_and_cache_image_parts(agent, api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000):
             _vlines(agent, "📐 Image(s) exceeded provider size limit — shrank and retrying...")
             return True, recovered_with_pool

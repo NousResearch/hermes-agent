@@ -169,7 +169,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     cc = _cc()
     calls = cc._tool_calls_by_id(rows)
     protected = cc._collect_protected_skill_names(rows, 0)
-    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+    from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
 
     # A full unread stub per call can itself overflow a wide parallel round.
     # Keep both ends even at the expense of the target when markers alone won't fit.
@@ -544,7 +544,7 @@ class ProactivePruneMixin:
                 rewritten = self._rewrite_pruned_rows_in_place(
                     session_db, session_id, messages, pruned_msgs, model_config_patch, persistence=store)
                 if rewritten is None:
-                    from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+                    from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
                     covered_ids, unresolved_held = coverage_for_commit(
                         session_db, session_id, messages, persistence=store)
                     commit_compaction(
@@ -627,7 +627,7 @@ class ProactivePruneMixin:
             if persistence is None:
                 assert callable(rewrite)
                 return rewrite(session_id, changes, model_config_patch=model_config_patch)
-            from agent.conversation_compression_archive import held_message
+            from agent.compaction.conversation_compression_archive import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange
             result = persistence.messages.rewrite_pruned_rows(session_id, [
                 PrunedRowChange(held_message(original), NewMessage.from_live(replacement), NewMessage.from_live(original))

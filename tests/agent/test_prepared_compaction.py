@@ -463,7 +463,7 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
 def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
     from agent import conversation_compression, sleep_clock
     from agent.conversation_compression import CompressionCommitFence
-    from agent.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
+    from agent.compaction.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
 
     now, awake = 1000.0, 1000.0
     fake = SimpleNamespace(monotonic=lambda: now)
@@ -505,6 +505,77 @@ def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host
     running.join(5)
     assert [call["worker"] for call in cc.calls] == [True]
     assert fence.deadline_monotonic == pytest.approx(now + 600 - idle)
+
+
+@pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
+def test_join_shares_clock_key_across_pre_update_deadline_module(monkeypatch, host, idle):
+    """A host started before hermes update already loaded the old deadline module; a prepared
+    worker imported after the update must reuse its ContextVar key so loopback sleep still
+    counts only awake time and remote calls still count the full interval."""
+    import importlib
+    import importlib.util
+    import sys
+
+    from agent import conversation_compression, sleep_clock
+    from agent.compaction import conversation_compression_deadline as new_mod
+
+    old_spec = importlib.util.spec_from_file_location(
+        "agent.conversation_compression_deadline", new_mod.__file__,
+    )
+    assert old_spec is not None and old_spec.loader is not None
+    old_mod = importlib.util.module_from_spec(old_spec)
+    monkeypatch.setitem(sys.modules, "agent.conversation_compression_deadline", old_mod)
+    old_spec.loader.exec_module(old_mod)
+
+    reloaded = importlib.reload(new_mod)
+    try:
+        assert reloaded._fence_clock is old_mod._fence_clock
+
+        now, awake = 1000.0, 1000.0
+        fake = SimpleNamespace(monotonic=lambda: now)
+        monkeypatch.setattr(pc, "time", fake)
+        monkeypatch.setattr(pc, "CompressionClock", reloaded.CompressionClock)
+        monkeypatch.setattr(conversation_compression, "time", fake)
+        monkeypatch.setattr(conversation_compression, "CompressionClock", old_mod.CompressionClock)
+        monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
+        cc, msgs = _compressor(), _messages(30)
+        cc.gate = threading.Event()
+        started = threading.Event()
+        generate = _StubCompressor._generate_summary
+
+        def prefill(self, *args, **kwargs):
+            with old_mod.compression_call_clock(f"http://{host}:8080", "compression", fake.monotonic):
+                started.set()
+                return generate(self, *args, **kwargs)
+
+        monkeypatch.setattr(_StubCompressor, "_generate_summary", prefill)
+        running = pc.maybe_prepare(_agent(cc), msgs, origin="test")
+        assert running is not None and started.wait(5)
+        now += 1200
+        fence = conversation_compression.CompressionCommitFence(total_ceiling_seconds=600)
+        pending = cc.prepared_compaction._pending
+        wait = pending.done.wait
+
+        def suspend(timeout):
+            nonlocal now, awake
+            now += 3610
+            awake += 10
+            try:
+                assert fence.seconds_since_progress() == pytest.approx(idle)
+                assert fence.deadline_exceeded == (idle > 600)
+            finally:
+                cc.gate.set()
+            return wait(5)
+
+        monkeypatch.setattr(pending.done, "wait", suspend)
+        with old_mod.compression_deadline_scope(fence):
+            cc.compress(msgs, current_tokens=cc.threshold_tokens + 1)
+        running.join(5)
+        assert [call["worker"] for call in cc.calls] == [True]
+        assert fence.deadline_monotonic == pytest.approx(now + 600 - idle)
+    finally:
+        monkeypatch.delitem(sys.modules, "agent.conversation_compression_deadline", raising=False)
+        importlib.reload(new_mod)
 
 
 def test_wait_ends_at_the_host_deadline_then_summarises_inline_and_the_pass_cannot_publish():

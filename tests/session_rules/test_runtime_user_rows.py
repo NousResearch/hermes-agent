@@ -21,7 +21,7 @@ from agent.context_compressor import (
     _synthetic_user_row,
 )
 from agent.conversation_compression import _is_real_user_message
-from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
 from gateway.message_timestamps import render_user_content_with_timestamp
 from session_rules.display_kinds import (
     INTERNAL_NOTIFICATION_DISPLAY_KIND,

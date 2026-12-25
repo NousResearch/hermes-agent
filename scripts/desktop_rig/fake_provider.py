@@ -151,7 +151,7 @@ def _step_script(text: str) -> str | None:
     named = os.path.join(os.path.dirname(LOG), "steps.json")
     if not os.path.exists(named):
         return None
-    with open(named, encoding="utf-8") as file:
+    with open(named, encoding="utf-8-sig") as file:
         return json.load(file).get(text.strip())
 
 

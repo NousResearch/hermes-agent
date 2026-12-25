@@ -3347,11 +3347,11 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
       return appInstallerMod.createAppInstallerStrategy(
         {
-          app, openPath: file => shell.openPath(file), python: payload?.storePython ?? null,
-          module: 'hermes_cli.windows_appinstaller_update', pythonPath: payload ? payloadPythonPath(payload) : '',
-          env: process.env, channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(),
+          app, openPath: file => shell.openPath(file), checkPackage: payload
+            ? appInstallerMod.payloadPackageCheck(payload.storePython, payloadPythonPath(payload), process.env)
+            : appInstallerMod.lightPackageCheck(app, PRODUCT_IDENTITY.msixAppIdWithOrg),
+          channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(), resourcesPath: process.resourcesPath,
           feedBaseUrl: resolveDesktopFeedBaseUrl(), identityName: PRODUCT_IDENTITY.msixAppIdWithOrg,
-          resourcesPath: process.resourcesPath,
           appVersion: INSTALL_STAMP?.channelBuild?.windowsVersion ?? app.getVersion(),
           log: rememberLog, teardownBundledBackend: handoff.teardown, restoreBundledBackend: handoff.restore,
           emitUpdateProgress

@@ -38,16 +38,22 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 # Split a command line into individually-analyzable commands. Newlines, `;`,
-# `&&`, `||` and `|` each start a fresh command whose own name decides whether
-# it deletes anything.
-_SEGMENT_SPLIT_RE = re.compile(r"\n|&&|\|\||[;|]")
+# `&&`, `||`, `|` and a lone `&` (so `|&` too) each start a fresh command whose
+# own name decides whether it deletes anything.
+_SEGMENT_SPLIT_RE = re.compile(r"\n|&&|\|\||[;|]|[<>]&|&>|&")
 # The same split keeping the separators: whether a `cd` moved the shell for the
 # NEXT segment depends on how they are joined.
-_SEGMENT_SEP_SPLIT_RE = re.compile(r"(\n|&&|\|\||[;|])")
+_SEGMENT_SEP_SPLIT_RE = re.compile(r"(\n|&&|\|\||[;|]|[<>]&|&>|&)")
+# An `&` inside a redirection (`2>&1`, `&>file`, `<&3`) joins nothing: matched
+# above only so the lone `&` next to it is not, then put back by `_split_segments`.
+_REDIRECTION_AMPERSANDS = frozenset({">&", "<&", "&>"})
 
 # Words whose argument tail is a *different* command (sudo rm ...) or an
 # environment assignment prefix (FOO=1 rm ...).
 _COMMAND_PREFIXES = frozenset({"sudo", "command", "nohup", "exec", "env", "nice", "time"})
+# Shell grammar that stands in front of a command without being one: `( rm x )`,
+# `{ rm x; }`, `! rm x`, `if rm x; then rm y; else rm z; fi`, `while ...; do rm x; done`.
+_GROUPING_WORDS = frozenset({"(", "{", "!", "if", "then", "elif", "else", "while", "until", "do"})
 
 # Direct-deletion command names (basename, lowercase). `rm` covers POSIX and
 # git-bash; the Windows-native spellings cover cmd (`rd`, `del`, `rmdir /s`)
@@ -201,12 +207,27 @@ def _split_words(segment: str) -> list[str]:
         return segment.split()
 
 
+def _split_segments(command: str) -> list[str]:
+    """``[segment, joiner, segment, ...]`` for ``command``, redirections left inside their segment."""
+    parts = _SEGMENT_SEP_SPLIT_RE.split(command)
+    out = parts[:1]
+    for joiner, segment in zip(parts[1::2], parts[2::2]):
+        if joiner in _REDIRECTION_AMPERSANDS:
+            out[-1] += joiner + segment
+        else:
+            out += [joiner, segment]
+    return out
+
+
 def _strip_prefixes(words: list[str]) -> list[str]:
     out = list(words)
     while out:
         first = out[0]
-        if first in _COMMAND_PREFIXES:
+        if first in _COMMAND_PREFIXES or first in _GROUPING_WORDS:
             out = out[1:]
+            continue
+        if first.startswith("("):  # `(rm x)`: the parenthesis needs no space
+            out = [first.lstrip("("), *out[1:]] if first.strip("(") else out[1:]
             continue
         if "=" in first and not first.startswith(("-", "/")) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", first):
             out = out[1:]
@@ -353,7 +374,7 @@ def command_deletes_runtime(command: str) -> Optional[str]:
         commented=re.search(r"(?:^|[\s;&|()])#", command) is not None,
     )
     home_known = re.search(r"\bHOME\b", command) is None  # `HOME=X; cd` goes to X
-    parts = _SEGMENT_SEP_SPLIT_RE.split(command)
+    parts = _split_segments(command)
     for index in range(0, len(parts), 2):
         segment = parts[index]
         joiner = parts[index + 1] if index + 1 < len(parts) else ""
@@ -370,7 +391,10 @@ def command_deletes_runtime(command: str) -> Optional[str]:
             continue
         if _is_directory_change(raw) and "|" not in (walk.prev_joiner, joiner):
             change = _parse_directory_change(raw, segment=segment, home_known=home_known)
-            walk.step(*walk.after_directory_change(change), joiner)
+            after, certain = walk.after_directory_change(change)
+            if joiner == "&":  # bash runs this cd in the background and stays put; cmd.exe runs it and moves
+                after, certain = _cap(walk.cwds + after), False
+            walk.step(after, certain, joiner)
             continue
         hit = _segment_deletes_runtime(segment, words, os.path.basename(words[0]).lower(), walk.cwds)
         if hit:
@@ -474,8 +498,10 @@ def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tu
     if name not in _DELETING_COMMANDS and not (name == "find" and _FIND_DELETE_RE.search(segment)):
         return None
     for word in (word for word in words[1:] if not word.startswith("-")):
-        for cwd in cwds:
-            hit = is_protected_path(_resolve_target(word, cwd))
-            if hit:
-                return hit
+        # `(rm x)` leaves the closing parenthesis on the last word; a name may end in one too.
+        for spelling in dict.fromkeys((word, word.rstrip(")"))):
+            for cwd in cwds:
+                hit = is_protected_path(_resolve_target(spelling, cwd))
+                if hit:
+                    return hit
     return None

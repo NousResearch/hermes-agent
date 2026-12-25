@@ -377,3 +377,87 @@ def test_a_bare_assignment_keeps_the_or_that_follows_it(fake_runtime, tmp_path, 
         for tail in (" ; rm -rf ../hermes-agent/venv", " && rm -rf ../hermes-agent/venv", "\nrm -rf ../hermes-agent/venv"):
             command = f"{assign} || cd ..{tail}"
             assert rsp.command_deletes_runtime(command) is not None, command
+
+
+# --- every way the shell starts a command is read as one ----------------------
+#
+# The delete was only recognised as the first word after a newline, `;`, `&&`,
+# `||` or `|`. Behind a lone `&`, inside `( ... )` / `{ ...; }` or after a shell
+# keyword (`then`, `do`, `!`) the same `rm` ran unseen.
+
+
+def test_a_lone_ampersand_starts_a_fresh_command(fake_runtime):
+    exe = fake_runtime["exe"]
+    for joiner in (";", "&&", "||", "|", "&", "|&", "&\n"):
+        assert rsp.command_deletes_runtime(f"true {joiner} rm -f {exe}") is not None, joiner
+    assert rsp.command_deletes_runtime(f"sleep 1& rm -f {exe}") is not None
+    assert rsp.command_deletes_runtime(f"rm -f {exe} &") is not None
+
+
+def test_an_ampersand_in_a_redirection_joins_nothing(fake_runtime, tmp_path):
+    exe = fake_runtime["exe"]
+    other = tmp_path / "other-venv"
+    for redirect in ("2>&1", ">&2", "&>/dev/null", "&>>log", "<&3", ">/dev/null 2>&1"):
+        assert rsp.command_deletes_runtime(f"rm -f {exe} {redirect}") is not None, redirect
+        assert rsp.command_deletes_runtime(f"rm -rf {other} {redirect}") is None, redirect
+        # the venv is an argument of `echo` here, not of a delete
+        assert rsp.command_deletes_runtime(f"echo {fake_runtime['venv']} {redirect}") is None, redirect
+    assert rsp.command_deletes_runtime(f"ls {fake_runtime['venv']} & rm -rf {other}") is None
+
+
+def test_a_redirected_cd_still_moves_the_shell(fake_runtime, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(Path(fake_runtime["venv"]).parent)  # a relative `venv` here is the runtime's
+    for redirect in ("2>&1", ">&2", "&>/dev/null", "<&0"):
+        assert rsp.command_deletes_runtime(f"cd {project} {redirect} && rm -rf venv") is None, redirect
+
+
+def test_a_grouped_or_keyword_led_delete_is_detected(fake_runtime, tmp_path):
+    exe, venv = fake_runtime["exe"], fake_runtime["venv"]
+    for command in (
+        f"(rm -f {exe})",
+        f"( rm -f {exe} )",
+        f"((rm -f {exe}))",
+        f'(rm -rf "{venv}")',
+        f"{{ rm -f {exe}; }}",
+        f"true && (rm -f {exe})",
+        f"sleep 1 & {{ rm -rf {venv}; }}",
+        f"! rm -f {exe}",
+        f"if true; then rm -f {exe}; fi",
+        f"if rm -f {exe}; then true; fi",
+        f"if false; then true; elif rm -f {exe}; then true; fi",
+        f"if false; then true; else rm -f {exe}; fi",
+        f"for i in 1; do rm -f {exe}; done",
+        f"while rm -f {exe}; do true; done",
+        f"until rm -f {exe}; do true; done",
+        f"(sudo rm -f {exe})",
+    ):
+        assert rsp.command_deletes_runtime(command) is not None, command
+    other = tmp_path / "other-venv"
+    for command in (f"(rm -rf {other})", f"{{ rm -rf {other}; }}", f"if true; then rm -rf {other}; fi",
+                    f"(echo {venv})", f"if true; then ls {venv}; fi"):
+        assert rsp.command_deletes_runtime(command) is None, command
+
+
+def test_a_cd_joined_by_an_ampersand_keeps_both_directories(fake_runtime, tmp_path, monkeypatch):
+    install = Path(fake_runtime["venv"]).parent
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    # bash runs `cd X &` in the background: the shell stays where it was.
+    monkeypatch.chdir(install)
+    assert rsp.command_deletes_runtime(f"cd {elsewhere} & rm -rf venv") is not None
+    # cmd.exe reads `&` as "then": the shell is in X for the delete.
+    monkeypatch.chdir(elsewhere)
+    assert rsp.command_deletes_runtime(f"cd {install} & rm -rf venv") is not None
+    assert rsp.command_deletes_runtime(f"cd {tmp_path} & rm -rf venv") is None
+
+
+def test_the_floor_blocks_a_backgrounded_or_grouped_runtime_delete(fake_runtime, monkeypatch):
+    from approval import gate as approval
+
+    monkeypatch.setattr(approval, "_yolo_active", lambda: True)
+    for command in (f"true & rm -f {fake_runtime['exe']}", f"(rm -rf {fake_runtime['venv']})",
+                    f"if true; then rm -f {fake_runtime['exe']}; fi"):
+        assert approval.check_all_command_guards(command, "local").get("approved") is False, command
+    assert approval.check_all_command_guards("(ls /tmp) & true", "local").get("approved") is True

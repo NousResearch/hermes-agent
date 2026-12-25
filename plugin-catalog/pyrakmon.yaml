@@ -1,0 +1,32 @@
+name: pyrakmon
+title: Pyrakmon
+repo: https://github.com/Senci/pyrakmon
+sha: "48e128414d1e92e1d8f2b776c632153947b389b8"
+subdir: hermes-plugin
+version: "1.1.0"
+description: >-
+  SVG drawing and laser-preparation workspace in the Hermes Desktop sidebar. Draw and edit shapes, Bézier paths and
+  linked mandalas in physical units, with undo and redo, then export an SVG at the same size. Laser Prep previews SVG
+  and G-code read-only and controls no machine. Disclosure - no network calls, shell commands, credentials, agent
+  tools or telemetry; opens only files the user picks, drops or pastes, saves exports as downloads, uses the clipboard
+  on copy, cut and paste, and keeps preferences and the last artwork in the app's localStorage, which removing the
+  plugin does not delete.
+maintainer: Senci
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+docs_url: https://github.com/Senci/pyrakmon/tree/main/hermes-plugin
+image: https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/editor.png
+  - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/mandala-seed.png
+  - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/laser-prep.png
+platforms: []
+known_issues:
+  - "Hermes keeps some shortcuts such as Ctrl+Z for itself; use Z to undo, Shift+Z to redo, or the toolbar and right-click menu."
+  - "Tested on Linux only."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

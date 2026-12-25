@@ -30,6 +30,7 @@ _EXPORTS: dict[str, str] = {
     "_model_json": "tools.mcp.auth.storage",
     "_sdk_class": "tools.mcp.auth.storage",
     "OAuthNonInteractiveError": "tools.mcp.auth.flows",
+    "OAuthClientRejectedError": "tools.mcp.auth.flows",
     "force_interactive_oauth": "tools.mcp.auth.flows",
     "suppress_interactive_oauth": "tools.mcp.auth.flows",
     "login_connect_timeout": "tools.mcp.auth.flows",

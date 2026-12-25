@@ -1193,7 +1193,10 @@ def _probe_failure_next_step(name: str, exc: BaseException) -> str:
     from tools.mcp.call_failures import _unwrap_exception_group
     from tools.mcp.errors import _format_connect_error, _is_auth_error
     from tools.mcp.errors import NodeAbiMismatchError
+    from tools.mcp.auth import OAuthClientRejectedError
     root = _unwrap_exception_group(exc)
+    if isinstance(root, OAuthClientRejectedError):
+        return f"After correcting them, run: hermes mcp test {name}"
     if _is_auth_error(root) or getattr(getattr(root, "response", None), "status_code", None) in (401, 403):
         return f"The server rejected the sign-in. Run: hermes mcp login {name}"
     if isinstance(root, NodeAbiMismatchError):

@@ -64,12 +64,24 @@ async function installedPackage(deps: LightPackageCheckDeps): Promise<{ version:
   return { version: found.version, source: found.source }
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 /** Resolves in every case: a check that could not run is an unknown, never "no update". */
 export async function checkLightPackage(deps: LightPackageCheckDeps): Promise<AppInstallerCheck> {
   try {
     const { version, source } = await installedPackage(deps)
     channelPublicBase(source)
-    const file = await deps.prepare(source)
+    let file: string
+
+    try {
+      file = await deps.prepare(source)
+    } catch (error) {
+      // Offline, an update that is already staged still installs, and applying it needs the source.
+      return { available: null, error: errorMessage(error), sourceUri: source }
+    }
+
     const entry = await (deps.readEntry ?? readAppInstallerMainEntry)(file)
     const available = newerWindowsVersion(
       checkAppInstallerMainEntry(entry, source, deps.identityName).version,
@@ -78,6 +90,6 @@ export async function checkLightPackage(deps: LightPackageCheckDeps): Promise<Ap
 
     return { available, sourceUri: source }
   } catch (error) {
-    return { available: null, error: error instanceof Error ? error.message : String(error) }
+    return { available: null, error: errorMessage(error) }
   }
 }

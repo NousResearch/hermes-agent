@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} erledigt — {title}{handoff}"
       review_requested: "👀 {head} bereit zum Review — {title}{handoff}"
+      missing_files: "⚠️ Nicht angehängt, keine solche Datei im Arbeitsbereich der Aufgabe: {files}"
       changes_default_reason: "Reviewer-Feedback erfordert Änderungen"
       reviewer_suffix: " — Reviewer @{reviewer}"
       implementer_suffix: " → Umsetzer @{implementer}"

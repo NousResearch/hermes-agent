@@ -112,8 +112,10 @@ class _MatrixHtmlSanitizer(HTMLParser):
             return ""
         return stripped
 
-    def _safe_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> str:
+    def _safe_attrs(self, tag: str, attrs: list[tuple[str, str | None]]) -> tuple[str, bool]:
+        """Serialized safe attributes plus whether an ``img`` safe ``src`` was emitted."""
         safe: list[str] = []
+        has_safe_src = False
         for key, value in attrs:
             attr = str(key or "").lower()
             raw_value = _tokens_to_tex_source("" if value is None else str(value), self._tex_store)
@@ -128,21 +130,22 @@ class _MatrixHtmlSanitizer(HTMLParser):
             elif tag == "img":
                 if attr == "src" and raw_value.startswith("mxc://"):
                     safe.append(f' src="{_html_escape(raw_value, quote=True)}"')
+                    has_safe_src = True
                 elif attr in {"alt", "title"}:
                     safe.append(f' {attr}="{_html_escape(raw_value, quote=True)}"')
                 elif attr == "data-mx-emoticon":
                     safe.append(" data-mx-emoticon")
-        return "".join(safe)
+        return "".join(safe), has_safe_src
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
         if tag in {"script", "style"}:
             self._skip_depth += 1
         elif not self._skip_depth and tag in self._ALLOWED_TAGS:
-            attrs_html = self._safe_attrs(tag, attrs)
+            attrs_html, has_safe_src = self._safe_attrs(tag, attrs)
             # The spec requires img src to be an mxc:// URI; an img without a safe src is useless
             # (and could only leak via a remote fetch) so the element is dropped rather than kept bare.
-            if tag == "img" and " src=" not in attrs_html:
+            if tag == "img" and not has_safe_src:
                 return
             self._parts.append(f"<{tag}{attrs_html}>")
 

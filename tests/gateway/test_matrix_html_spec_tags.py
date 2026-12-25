@@ -46,6 +46,10 @@ def test_img_without_mxc_source_is_dropped():
     assert _sanitize_matrix_html('<img src="https://evil.example/x.png" alt="x">') == ""
     assert _sanitize_matrix_html("<img>") == ""
     assert _sanitize_matrix_html('<img src="data:image/png;base64,AAA">') == ""
+    # An alt/title containing " src=" must not satisfy the drop guard.
+    assert _sanitize_matrix_html('<img alt="x src=y">') == ""
+    assert _sanitize_matrix_html('<img title=" src=">') == ""
+    assert _sanitize_matrix_html('<img data-mx-emoticon alt=" src=">') == ""
 
 
 def test_img_emoticon_flag_is_kept_without_value():

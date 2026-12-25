@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-import tools.web_tools as web_tools
+from tools import web_tools
 
 HIT = {"success": True, "data": {"web": [{"url": "https://x.example", "title": "X", "description": "d", "position": 1}]}}
 FAILURE = {"success": False, "error": "quota exceeded"}

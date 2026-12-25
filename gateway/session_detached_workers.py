@@ -43,7 +43,7 @@ HANDSHAKE_SECONDS = 15
 _MAX_UNIX_PATH = 100  # sun_path is 104 bytes on macOS/BSD, 108 on Linux
 # Last fallback root for a listener directory, as in gateway.control_socket.
 _LAST_RESORT_ROOT = '/tmp'  # no-tmp: ok — AF_UNIX path limit needs the short root; the worker's own dir is 0700
-_PEERCRED = struct.Struct('3i')
+_PEERCRED = struct.Struct('iII')  # struct ucred: pid_t is signed, uid_t and gid_t are not
 
 
 def detach_enabled(policy):

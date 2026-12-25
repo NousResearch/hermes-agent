@@ -11,6 +11,7 @@ import os
 import shutil
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -105,6 +106,28 @@ def test_existing_private_outbox_is_used_and_kept(base):
             listener.join(10)
             assert not listener.is_alive()
             assert outbox.is_dir() and not path.exists()
+
+
+@pytest.mark.platforms('linux')
+@pytest.mark.parametrize('owner_uid, accepted', [(3093752771, True), (3093752772, False)])
+def test_an_owner_uid_at_or_above_2_31_must_match_the_worker(monkeypatch, owner_uid, accepted):
+    # uid_t is unsigned; Google Cloud OS Login and AD/SSSD mappings hand out such uids (#146782).
+    class Peer(socket.socket):
+        def getsockopt(self, *_args):
+            return struct.pack('iII', os.getpid(), owner_uid, owner_uid)
+
+    channel = DetachableChannel(io.BytesIO(), '/unused', {'pid': os.getpid()})
+    owner, worker = socket.socketpair()
+    with owner, Peer(fileno=worker.detach()) as conn:
+        owner.sendall(encode_frame({'type': 'reattached', 'epoch': 2}))
+        monkeypatch.setattr(os, 'getuid', lambda: 3093752771)
+        try:
+            assert channel._reattach(conn) is accepted
+            assert channel.epoch == (2 if accepted else None)
+        finally:  # an accepted connection stays open until the channel's streams close
+            for stream in (channel.stream, channel.inbound):
+                if stream is not None:
+                    stream.close()
 
 
 @pytest.mark.platforms('linux')

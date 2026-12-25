@@ -370,3 +370,57 @@ it('accounts for scrollMargin on the first scrollTo when revealing a chat in a l
   expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 9020 }))
   expect(scrollTo).not.toHaveBeenCalledWith(expect.objectContaining({ top: 7820 }))
 })
+
+it('re-reads where the list starts when a card moves above it inside its own section', async () => {
+  let cardAbove = false
+  const { host, scroller } = layOut(() => (cardAbove ? 4000 : 0) - scroller.scrollTop)
+  // The list and another project's card share a section, whose size a reorder leaves alone.
+  const section = scroller.appendChild(window.document.createElement('div'))
+  section.append(host)
+  const card = section.appendChild(window.document.createElement('div'))
+  const sessions = longList()
+  const { container } = mount(sessions, { container: host })
+
+  scroller.scrollTop = 4000
+  act(() => {
+    fireEvent.scroll(scroller)
+  })
+  await waitFor(() => expect(rowKeys(container)).not.toContain(sessionRowKey(sessions[0])))
+
+  cardAbove = true
+  await act(async () => {
+    section.insertBefore(card, host)
+  })
+
+  await waitFor(() => expect(rowKeys(container)[0]).toBe(sessionRowKey(sessions[0])))
+})
+
+it('neither measures nor re-watches the sidebar when a glyph changes deeper in it', async () => {
+  const disconnect = vi.fn()
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      disconnect = disconnect
+      observe() {}
+      unobserve() {}
+    }
+  )
+  const { host, scroller } = layOut()
+  const section = scroller.insertBefore(window.document.createElement('div'), host)
+  const heading = section.appendChild(window.document.createElement('div'))
+  const { container } = mount(longList(), { container: host })
+  const row = container.querySelector<HTMLElement>('[data-slot="windowed-rows"] [data-index]')!
+
+  await act(async () => {})
+  disconnect.mockClear()
+  const measure = vi.mocked(HTMLElement.prototype.getBoundingClientRect)
+  measure.mockClear()
+
+  await act(async () => {
+    heading.append(window.document.createElement('svg'))
+    row.append(window.document.createElement('svg'))
+  })
+
+  expect(disconnect).not.toHaveBeenCalled()
+  expect(measure).not.toHaveBeenCalled()
+})

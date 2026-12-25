@@ -46,7 +46,8 @@ export function WindowedRows({
   const [gap, setGap] = useState(0)
 
   // Where this list starts inside its scroller: anything above it (other agents, projects opening,
-  // closing or moving) moves it, so re-read it when a section resizes or the scroller's DOM changes.
+  // closing or moving) moves it, so re-read it when something beside it on the way up to the
+  // scroller resizes, arrives, leaves or moves.
   useLayoutEffect(() => {
     const list = listRef.current
     const parent = scroller ?? scrollParent(list)
@@ -69,32 +70,36 @@ export function WindowedRows({
       return
     }
 
-    // Sections are the scroller's children: watch each one's size. A section added, removed or
-    // reordered (an open project moving above this list) resizes nothing, so watch the DOM too,
-    // except this list's own rows mounting as it scrolls.
+    // The boxes that can move this list are its siblings and its ancestors' siblings, up to the
+    // scroller: watch their sizes. One added, removed or reordered (an open project moving above
+    // this list) may resize nothing, so watch those levels' children too — and only theirs: a status
+    // glyph or a row changing deeper in the sidebar moves this list only by resizing one of them.
+    const levels: HTMLElement[] = []
+
+    for (let el = list.parentElement; el; el = el === parent ? null : el.parentElement) {
+      levels.push(el)
+    }
+
     const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync)
 
-    const watch = () => {
+    const watchSizes = () => {
       sizes?.disconnect()
 
-      for (const child of parent.children) {
-        sizes?.observe(child)
+      for (const child of levels.flatMap(level => [...level.children])) {
+        if (child !== list) {
+          sizes?.observe(child)
+        }
       }
     }
 
-    // Rows mounting inside any windowed list move nothing outside it; a section they resize is
-    // caught by the size watch.
-    const moves = new MutationObserver(records => {
-      if (records.every(insideWindowedRows)) {
-        return
-      }
-
-      watch()
+    // Reads at once rather than in the next frame, which would show a moved list blank for a frame.
+    const moves = new MutationObserver(() => {
+      watchSizes()
       sync()
     })
 
-    watch()
-    moves.observe(parent, { childList: true, subtree: true })
+    watchSizes()
+    levels.forEach(level => moves.observe(level, { childList: true }))
 
     return () => {
       moves.disconnect()
@@ -164,12 +169,6 @@ export function WindowedRows({
       ))}
     </div>
   )
-}
-
-function insideWindowedRows(record: MutationRecord) {
-  const target = record.target instanceof Element ? record.target : record.target.parentElement
-
-  return Boolean(target?.closest('[data-slot="windowed-rows"]'))
 }
 
 // Read the shared scroller's scrollTop on attach so crossing WINDOW_ROWS_AT never resets it to 0.

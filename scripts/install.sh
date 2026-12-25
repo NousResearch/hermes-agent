@@ -1178,6 +1178,14 @@ append_shell_path() {
     log_success "added ~/.local/bin to PATH in $rc"
 }
 
+fish_config_path() {
+    # fish reads config.fish under $XDG_CONFIG_HOME when set; the XDG spec ignores a relative value.
+    case "${XDG_CONFIG_HOME:-}" in
+        /*) printf '%s' "$XDG_CONFIG_HOME/fish/config.fish" ;;
+        *) printf '%s' "$HOME/.config/fish/config.fish" ;;
+    esac
+}
+
 wire_shell_path() {
     # The launcher is published by source_completion; shell rc files belong to
     # the installer, not to PM (updates must not modify a user's shell setup).
@@ -1190,7 +1198,7 @@ wire_shell_path() {
             append_shell_path "${ZDOTDIR:-$HOME}/.zprofile" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
             ;;
         fish)
-            append_shell_path "$HOME/.config/fish/config.fish" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
+            append_shell_path "$(fish_config_path)" 'fish_add_path "$HOME/.local/bin"' '^[[:space:]]*fish_add_path.*\.local/bin'
             ;;
         *)
             append_shell_path "$HOME/.bashrc" "$SHELL_PATH_LINE" "$SHELL_PATH_SETUP_RE"
@@ -1322,8 +1330,11 @@ print_path_reload_hint() {
     local rc
     local login_shell="${SHELL:-}"
     case "${login_shell##*/}" in
-        zsh) rc="source ${ZDOTDIR:-~}/.zshrc" ;;
-        fish) rc="source ~/.config/fish/config.fish" ;;
+        zsh) rc="source ~/.zshrc"; [ -z "${ZDOTDIR:-}" ] || printf -v rc 'source %q' "$ZDOTDIR/.zshrc" ;;
+        fish)
+            rc="source ~/.config/fish/config.fish"
+            [ -z "${XDG_CONFIG_HOME:-}" ] || printf -v rc 'source %q' "$(fish_config_path)"
+            ;;
         bash|"") rc="source ~/.bashrc" ;;
         *) rc=". ~/.profile" ;;
     esac

@@ -205,6 +205,41 @@ def test_a_delta_in_flight_when_the_cli_settles_finishes_inside_the_box_that_the
         conn.close()
 
 
+def test_a_tool_generation_in_flight_when_the_cli_settles_still_closes_the_box(monkeypatch):
+    """Greptile P2 (thread 5050179459): ``_on_tool_gen_start`` was admitted and the CLI seals the
+    worker before its nested ``_flush_stream``. That nested flush belongs to the admitted callback and
+    must run: skipped, the callback still cleared ``_stream_box_opened`` and the owed settlement flush
+    then saw no open box, so the reply never got its footer."""
+    screen = []
+    entered, release = threading.Event(), threading.Event()
+    conn, client, cli, agent, worker, out = _turn_one(
+        monkeypatch, screen, opening="hello\n", paint=lambda paint: paint)
+    try:
+        wait_until(lambda: any("hello" in str(row) for row in screen), timeout=5, what="turn 1 never painted")
+        flush = cli._flush_stream
+
+        def flush_after_the_seal():
+            if threading.current_thread() is worker and not entered.is_set():
+                entered.set()
+                assert release.wait(5), "the test never released the worker"
+            flush()
+        monkeypatch.setattr(cli, "_flush_stream", flush_after_the_seal)
+        client.frame("tool.generating", {"name": "write_file"}, into=agent.connection.events)
+        assert entered.wait(5), "the worker never reached the nested flush"
+        settled = threading.Thread(target=_abandon, args=(cli, agent, worker), daemon=True)
+        settled.start()
+        settled.join(5)
+        assert not settled.is_alive(), "the settlement waited for the worker's callback"
+        release.set()
+        _expire(agent, worker, out)
+        rows = [str(row).strip() for row in screen if str(row).strip()]
+        assert sum("╭" in row for row in rows) == 1 and sum("╰" in row for row in rows) == 1, rows
+        assert [row[0] for row in rows[:3]] == ["╭", "h", "╰"], rows
+    finally:
+        release.set()
+        conn.close()
+
+
 def test_credit_notices_of_an_abandoned_worker_wait_for_a_clean_boundary(monkeypatch):
     """The worker's ``finally`` drains the shared credit-notice queue; sealed, it leaves the notice
     queued instead of printing it inside the next turn's open box."""

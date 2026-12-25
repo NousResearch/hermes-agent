@@ -58,6 +58,7 @@ _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # The inner poll loop is what returns partial output + returncode 124; this outer bound only exists for when
 # that loop itself never returns (family A of #94285: a blocked wait that silently disables asyncio timers).
 _EXECUTE_WAIT_BOUND_GRACE_S = 2.0
+_HANDOVER_GRACE_S = 10.0
 
 if _DEBUG_INTERRUPT:
     # quiet_mode forces the `tools` logger to ERROR on CLI startup, which would
@@ -390,6 +391,11 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         values would drop the user's exports from every later command."""
         return {}
 
+    def _handover_marker(self) -> str:
+        """Path whose existence tells a running command it was moved to the background; "" where a
+        command never is (only ``LocalEnvironment`` hands its process over)."""
+        return ""
+
     def _snapshot_write_path(self, login: bool) -> str:
         """The snapshot file the script being spawned writes: the bootstrap always writes the
         environment's own; a wrapped command writes its task's (``_shell_state_paths``)."""
@@ -489,6 +495,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",
+            handover_marker=self._quote_shell_path(marker) if (marker := self._handover_marker()) else "",
             **self._secret_dump_args(),
             **self._snapshot_script_kwargs(cwd, own))
 
@@ -584,7 +591,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                         logger.warning("yield-to-background handoff failed; continuing to wait", exc_info=True)
                         handed = None
                     if handed is not None:
-                        output.close_spill()
+                        # The spill path travels along: the tool masks that file and names it, or drops it.
+                        handed = {**self._finalize_wait_result(output, handed.get("output", ""), None), **handed}
                         return handed if asked else {**handed, "timed_out": True}
                     drain_stop.clear()
                     drain_thread = _start_drain_thread(proc, output, drain_stop)
@@ -829,6 +837,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         except (TypeError, ValueError):
             bound_s = 120.0  # a non-numeric timeout must not disable the backstop
         bound_s += _EXECUTE_WAIT_BOUND_GRACE_S
+        if background_on_timeout:  # the handover happens AT the deadline: a slow one must not be killed for it
+            bound_s += _HANDOVER_GRACE_S
 
         try:
             bounded = run_bounded_sync(

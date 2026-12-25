@@ -10,13 +10,17 @@ import json
 import os
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
 from agent.interrupt_control import InterruptControlMixin
 from tools import context as interrupt_mod
 from terminal_backends.process_registry import process_registry
+from tests.waiting import wait_until
+from tools.builtin.files.tracking import programmatic_file_read
 from tools.terminal_tool import terminal_tool
+from tools.terminal_tool_background import foreground_yield_kwargs
 
 pytestmark = pytest.mark.platforms("linux")
 
@@ -136,3 +140,49 @@ def test_timeout_handoff_takes_a_redirect_that_raced_the_deadline():
         interrupt_mod.consume_yield(tid)
         env._kill_process(proc)
         env.cleanup()
+
+
+@pytest.mark.live_system_guard_bypass
+def test_a_handed_over_command_is_masked_and_never_rewrites_the_session_shell_state(tmp_path, monkeypatch):
+    """The partial output gets the same masking as a finished command's (spill file included), and when
+    the command ends it leaves the exports the agent made meanwhile alone."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_BACKGROUND_ON_TIMEOUT", "true")
+    secret = "sk-proj-abcdefghijklmnopqrstuvwxyz123456"
+    gate = tmp_path / "gate"
+
+    def run(command, **kw):
+        return json.loads(terminal_tool(command, task_id="handover-state", **kw))
+
+    run("export PROBE_COLOR=old")
+    r = run(f"echo OPENAI_API_KEY={secret}; seq 1 40000; while [ ! -e {gate} ]; do sleep 0.05; done", timeout=2)
+    try:
+        assert r["status"] == "yielded_to_background", r
+        assert "OPENAI_API_KEY" in r["output"] and secret not in r["output"]
+        spilled = Path(r["full_output_path"]).read_text(encoding="utf-8")
+        assert "\n20000\n" in spilled and secret not in spilled
+        run("export PROBE_COLOR=new")
+    finally:
+        gate.touch()
+    wait_until(lambda: process_registry.poll(r["session_id"])["status"] == "exited", timeout=20,
+               what="the handed-over command to end")
+    assert run("echo color=$PROBE_COLOR")["output"] == "color=new"
+    assert "__HERMES_" not in json.dumps(process_registry.read_log(r["session_id"]))
+
+
+def test_timeout_handover_is_off_where_nobody_waits_for_the_result(monkeypatch):
+    """An execute_code script reads the result as final and a Kanban turn ends too soon: both keep the
+    kill. An ordinary session is the control."""
+    monkeypatch.setenv("TERMINAL_BACKGROUND_ON_TIMEOUT", "true")
+
+    def hands_over():
+        return foreground_yield_kwargs("sleep 9", env_type="local", cwd=None, effective_task_id="t", task_id="t",
+                                       session_key="").get("background_on_timeout", False)
+
+    assert hands_over()
+    with programmatic_file_read():
+        assert not hands_over()
+    monkeypatch.setattr("gateway.session_finite.is_finite_turn", lambda: True)
+    assert hands_over()
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_1")
+    assert not hands_over()

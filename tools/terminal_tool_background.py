@@ -8,6 +8,7 @@ monkeypatch points authoritative.
 import json
 import logging
 import sys
+from pathlib import Path
 from typing import Any, List, Optional
 
 from tools.user_device.routes import current_call
@@ -315,11 +316,23 @@ def yield_to_background_handler(
 
     def _handler(proc, output_so_far: str, held_back: str) -> dict:
         from terminal_backends.process_registry import process_registry
-        session = process_registry.adopt_local(
-            proc, command=command, cwd=cwd, task_id=effective_task_id,
-            owner_task_id=task_id or effective_task_id, session_key=session_key,
-            output_so_far=output_so_far + held_back)
-        _stamp_routing_if_gateway(process_registry, session, session_key)
+        # Before the adoption: a command ending right now must already see that it was handed over.
+        marker = getattr(proc, "_hermes_handover_marker", None)
+        if marker:
+            Path(marker).touch(mode=0o600)
+        try:
+            session = process_registry.adopt_local(
+                proc, command=command, cwd=cwd, task_id=effective_task_id,
+                owner_task_id=task_id or effective_task_id, session_key=session_key,
+                output_so_far=output_so_far + held_back)
+        except BaseException:
+            if marker:
+                Path(marker).unlink(missing_ok=True)
+            raise
+        try:
+            _stamp_routing_if_gateway(process_registry, session, session_key)
+        except Exception:  # the registry owns the process now: the agent must learn its session id
+            logger.warning("completion routing for %s failed", session.id, exc_info=True)
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
@@ -330,21 +343,37 @@ def yield_to_background_handler(
 def foreground_yield_kwargs(command: str, **ctx) -> dict:
     """``env.execute`` kwargs enabling yield-to-background (local backend only). With
     ``terminal.background_on_timeout`` a command still running at its timeout is handed over the
-    same way instead of killed, but only where its completion notice can reach the agent."""
+    same way instead of killed, but only where its completion notice can reach the agent. A Kanban or
+    managed worker turn ends without waiting long enough for it, and an ``execute_code`` script reads
+    the result as final, so both keep the kill."""
     handler = yield_to_background_handler(command=command, **ctx)
     if handler is None:
         return {}
+    from gateway.session_context import async_delivery_supported  # health: allow PLC0415 -- lazy like _apply_async_support's
     from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like _apply_async_support's
+    from tools.builtin.files.tracking import is_programmatic_read  # health: allow PLC0415 -- only a timeout handover asks
     from tools.process_registry_wait_policy import _can_deliver_completion  # health: allow PLC0415 -- lazy like _apply_async_support's
     from tools.terminal_tool import _tenv_bool  # health: allow PLC0415 -- terminal_tool imports this module
-    if _tenv_bool("TERMINAL_BACKGROUND_ON_TIMEOUT", "false") and hosted_scope() is None and _can_deliver_completion():
+    if (_tenv_bool("TERMINAL_BACKGROUND_ON_TIMEOUT", "false") and not is_programmatic_read()
+            and hosted_scope() is None and async_delivery_supported() and _can_deliver_completion()):
         return {"yield_handler": handler, "background_on_timeout": True}
     return {"yield_handler": handler}
 
 
-def yielded_note(result: dict, timeout) -> str:
-    """What the model is told about a foreground command that now runs in the background."""
-    return _TIMED_OUT_YIELD_NOTE.format(timeout=timeout) if result.get("timed_out") else _YIELDED_NOTE
+def yielded_result(command: str, result: dict, *, timeout, effective_task_id: str, env_type: str) -> str:
+    """Tool result of a foreground command that now runs in the background: no exit status yet, and its
+    output so far is cleaned and masked exactly like a finished command's."""
+    from tools.terminal_tool_result import _clean_output, _cwd_fallback_note, _redact_spill_file  # health: allow PLC0415 -- lazy like the module's other tool imports
+    note = _cwd_fallback_note(result.get("cwd_fallback"))
+    return json.dumps({
+        "output": _clean_output(command, result.get("output", ""), None, effective_task_id, env_type),
+        "exit_code": None, "error": None,
+        "status": "yielded_to_background", "session_id": result["yielded_session_id"],
+        "pid": result.get("pid"), "notify_on_complete": True,
+        "note": _TIMED_OUT_YIELD_NOTE.format(timeout=timeout) if result.get("timed_out") else _YIELDED_NOTE,
+        **({"cwd_fallback": note} if note else {}),
+        **dict(_redact_spill_file(result.get("full_output_path"), result.get("output_total_chars"), command)),
+    }, ensure_ascii=False)
 
 
 def _stamp_routing_if_gateway(process_registry, session, session_key) -> None:

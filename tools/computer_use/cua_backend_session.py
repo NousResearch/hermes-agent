@@ -245,10 +245,10 @@ class _CuaDriverSession:
                 raise RuntimeError(_driver.cua_driver_install_hint())
             self._startup_phase = "manifest-discovery"
             daemon, start_failure = self._embedded_daemon, ""
-            if daemon is not None:
-                (command, args), child_env = daemon.proxy_invocation(), daemon.child_env()
-            elif sandbox_inv is not None:
+            if sandbox_inv is not None:  # placement outranks the permission mode: never a host daemon for a sandbox
                 (command, args), child_env = sandbox_inv
+            elif daemon is not None:
+                (command, args), child_env = daemon.proxy_invocation(), daemon.child_env()
             else:
                 assert driver_cmd is not None
                 # macOS: start the shared daemon from the pinned bundle so `mcp` finds it and does not fall back
@@ -518,19 +518,26 @@ class _CuaDriverSession:
         from terminal_backends.local import _sanitize_subprocess_env
 
         call_args, shot_file = dict(args), None
-        if name == "get_window_state" and "screenshot_out_file" not in call_args:
-            fd, shot_file = _tempfile.mkstemp(prefix="cua_shot_", suffix=".png")
-            os.close(fd)
-            call_args["screenshot_out_file"] = shot_file
-        driver_command = _driver.resolve_cua_driver_cmd()
-        if not driver_command:
-            raise RuntimeError(_driver.cua_driver_install_hint())
-        child_env, socket_args = _cb.cua_driver_child_env(), []
-        daemon = getattr(self, "_embedded_daemon", None)
-        if daemon is not None:
-            driver_command, child_env = daemon.proxy_invocation()[0], daemon.child_env()
-            socket_args = ["--socket", daemon.socket_path]
-        cmd = [driver_command, "call", name, json.dumps(call_args), *socket_args]
+        # Same placement as the MCP transport this falls back from: inside the sandbox when the Bot Desktop lives
+        # there, never a bare host driver (whose screenshot temp file the sandboxed driver could not see either).
+        placed = _cb.sandbox_invocation(["cua-driver", "call", name, json.dumps(call_args)], interactive=False)
+        if placed is not None:
+            (command, cli_args), child_env = placed
+            cmd = [command, *cli_args]
+        else:
+            if name == "get_window_state" and "screenshot_out_file" not in call_args:
+                fd, shot_file = _tempfile.mkstemp(prefix="cua_shot_", suffix=".png")
+                os.close(fd)
+                call_args["screenshot_out_file"] = shot_file
+            driver_command = _driver.resolve_cua_driver_cmd()
+            if not driver_command:
+                raise RuntimeError(_driver.cua_driver_install_hint())
+            child_env, socket_args = _cb.cua_driver_child_env(), []
+            daemon = getattr(self, "_embedded_daemon", None)
+            if daemon is not None:
+                driver_command, child_env = daemon.proxy_invocation()[0], daemon.child_env()
+                socket_args = ["--socket", daemon.socket_path]
+            cmd = [driver_command, "call", name, json.dumps(call_args), *socket_args]
         try:
             return _cli_result(_cli_run_json(cmd, _sanitize_subprocess_env(child_env), name, timeout), shot_file)
         finally:

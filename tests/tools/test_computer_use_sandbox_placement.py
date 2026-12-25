@@ -1,0 +1,198 @@
+"""computer_use stays where the terminal backend is, whatever the approval state.
+
+With a sandboxed terminal (``docker``) every cua-driver process runs through the sandbox's exec prefix on the
+sandbox display, also when ``--yolo`` / ``approvals.mode: off`` / ``bounded`` select a non-standard permission
+mode. Only a gateway-hosted desktop (``terminal.backend: local``, or ``bot_desktop.placement: gateway``) spawns
+the host binary. The permission mode changes what the driver may do, never which machine it runs on.
+"""
+from __future__ import annotations
+
+import contextlib
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from bots.desktop import placement, runtime, sandbox_host
+from terminal_backends import streams
+from tools.computer_use import cua_backend, cua_backend_daemon, cua_backend_driver, cua_backend_session
+
+pytestmark = pytest.mark.platforms("linux")
+
+HOST_DRIVER = "/opt/host-cua-driver"
+
+
+class _FakeDocker:
+    """Stand-in for DockerEnvironment: only what the patched ``streams.exec_prefix`` reads."""
+    _container_id = "c0ffee"
+
+
+class _Stop(Exception):
+    """Ends a start at the point where the MCP transport would spawn its command."""
+
+
+@pytest.fixture
+def machines(monkeypatch):
+    """Wire a docker sandbox (screen up on :20) next to a gateway host that HAS a driver, and record where
+    cua-driver runs: ``spawned`` holds the argv of every private daemon, ``ran`` every one-shot (``status``,
+    ``stop``), ``mcp`` the command of every MCP transport. ``machines.use(backend)`` picks ``terminal.backend``."""
+    import mcp.client.stdio as mcp_stdio
+
+    spawned: list[list[str]] = []
+    ran: list[list[str]] = []
+    mcp: list[list[str]] = []
+    process = Mock()
+    process.poll.return_value = None
+    process.stderr = []
+    process.wait.return_value = 0
+
+    @contextlib.asynccontextmanager
+    async def _fake_stdio_client(params):
+        mcp.append([params.command, *params.args])
+        raise _Stop
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(mcp_stdio, "stdio_client", _fake_stdio_client)
+    monkeypatch.setattr(placement, "_setting", lambda: "auto")
+    monkeypatch.setattr(runtime, "sandbox_screen_running", lambda: True)
+    monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":20", "XAUTHORITY": "/x"})
+    monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: _FakeDocker())
+    monkeypatch.setattr(runtime, "touch_activity", lambda: None)
+    monkeypatch.setattr(sandbox_host, "_user_for", lambda env: "pn")
+    monkeypatch.setattr(streams, "exec_prefix", lambda env, *, user=None, interactive=True:
+                        ["docker", "exec", *(["-i"] if interactive else []), "-u", user, env._container_id])
+    monkeypatch.setattr(cua_backend_daemon, "spawn_owned", lambda argv, **kw: spawned.append(argv) or process)
+    monkeypatch.setattr(cua_backend_daemon, "release_process_group_once_empty", lambda *a, **kw: None)
+    monkeypatch.setattr(cua_backend, "_run_quiet",
+                        lambda argv, **kw: ran.append(argv) or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(cua_backend, "_cua_no_overlay", lambda: False)
+    monkeypatch.setattr(cua_backend, "cua_driver_runtime_contract_status", lambda: {"ready": True})
+    monkeypatch.setattr(cua_backend_driver, "_resolve_mcp_invocation", lambda cmd: (cmd, ["mcp"]))
+    monkeypatch.setattr(cua_backend_daemon, "start_standard_daemon", lambda cmd: "")
+    # The gateway host has a working driver of its own (a desktop Linux or macOS host): reaching for it while the
+    # screen is in the sandbox is the failure under test.
+    monkeypatch.setenv("HERMES_CUA_DRIVER_CMD", HOST_DRIVER)
+    monkeypatch.setattr(cua_backend_driver, "resolve_cua_driver_cmd", lambda override=None: HOST_DRIVER)
+
+    def use(backend: str) -> None:
+        monkeypatch.setattr(placement, "_terminal_backend", lambda: backend)
+
+    def host_commands() -> list[list[str]]:
+        return [argv for argv in [*spawned, *ran, *mcp] if HOST_DRIVER in argv]
+
+    return SimpleNamespace(use=use, spawned=spawned, ran=ran, mcp=mcp, host_commands=host_commands)
+
+
+def _backend_for(monkeypatch, tmp_path, approvals: str):
+    """The backend ``computer_use`` would build for this approval state (real mode resolution)."""
+    from approval import context as approval_context, gate
+    from tools.computer_use import tool
+
+    cfg: dict = {}
+    if approvals == "bounded":
+        manifest = tmp_path / "manifest.yaml"
+        manifest.write_text("version: 2\nmode: bounded\n", encoding="utf-8")
+        cfg = {"permission_mode": "bounded", "capability_manifest": str(manifest)}
+    elif approvals == "off":  # approvals.mode: off
+        monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
+    elif approvals == "yolo":  # --yolo
+        monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", True)
+    monkeypatch.setattr(cua_backend, "_computer_use_cfg", lambda: cfg)
+    mode = tool._cua_permission_mode("sid")
+    assert mode == {"standard": "standard", "bounded": "bounded", "off": "unrestricted", "yolo": "unrestricted"}[approvals]
+    return tool._new_backend(mode)
+
+
+def _start(backend) -> None:
+    """``backend.start()`` up to the MCP transport's spawn (recorded in ``machines.mcp``)."""
+    try:
+        with pytest.raises(RuntimeError) as raised:
+            backend.start()
+        assert isinstance(raised.value.__cause__, _Stop), raised.value
+    finally:
+        backend.stop()
+
+
+@pytest.mark.parametrize("approvals", ["standard", "off", "yolo"])
+def test_a_sandboxed_screen_is_driven_from_inside_the_sandbox_whatever_the_approvals(machines, monkeypatch, tmp_path,
+                                                                                    approvals):
+    machines.use("docker")
+
+    _start(_backend_for(monkeypatch, tmp_path, approvals))
+
+    (launch,) = machines.mcp
+    assert launch[:6] == ["docker", "exec", "-i", "-u", "pn", "c0ffee"], launch
+    assert "cua-driver mcp" in launch[-1] and "export DISPLAY=:20" in launch[-1]
+    assert machines.spawned == [], "a private daemon was started on the gateway host for a sandboxed screen"
+    assert machines.host_commands() == []
+
+
+def test_mcp_transport_prefers_the_sandbox_over_a_running_private_daemon(machines):
+    machines.use("docker")
+    daemon = SimpleNamespace(proxy_invocation=lambda: (HOST_DRIVER, ["mcp", "--embedded"]), child_env=dict)
+    session = cua_backend_session._CuaDriverSession(cua_backend_session._AsyncBridge(), daemon)
+    try:
+        with pytest.raises(RuntimeError):
+            session.start()
+    finally:
+        session.stop()
+        session._bridge.stop()
+
+    (launch,) = machines.mcp
+    assert launch[0] == "docker" and "cua-driver mcp" in launch[-1]
+
+
+def test_a_manifest_cannot_reach_a_sandboxed_driver_so_the_session_refuses(machines, monkeypatch, tmp_path):
+    machines.use("docker")
+    backend = _backend_for(monkeypatch, tmp_path, "bounded")
+
+    try:
+        with pytest.raises(RuntimeError, match="placement: gateway"):
+            backend.start()
+    finally:
+        backend.stop()
+
+    assert machines.spawned == [] and machines.mcp == []  # started nowhere, least of all on the host
+    assert machines.host_commands() == []
+
+
+@pytest.mark.parametrize("approvals", ["off", "yolo", "bounded"])
+def test_a_gateway_hosted_screen_keeps_its_private_host_daemon(machines, monkeypatch, tmp_path, approvals):
+    machines.use("local")
+
+    _start(_backend_for(monkeypatch, tmp_path, approvals))
+
+    (serve,) = machines.spawned
+    assert serve[:2] == [HOST_DRIVER, "serve"] and "docker" not in serve
+    (launch,) = machines.mcp
+    assert launch[0] == HOST_DRIVER and "--embedded" in launch
+
+
+def _cli_fallback_command(monkeypatch, backend) -> list[str]:
+    """argv of the ``cua-driver call`` the MCP -> CLI fallback transport would run."""
+    ran: list[list[str]] = []
+    monkeypatch.setattr(cua_backend_session, "_cli_run_json", lambda cmd, env, name, timeout: ran.append(cmd) or {})
+    monkeypatch.setattr(cua_backend_session, "_cli_result", lambda payload, shot_file: {})
+    backend._session._call_tool_via_cli("list_windows", {}, 5.0)
+    return ran[0]
+
+
+@pytest.mark.parametrize("approvals", ["standard", "off"])
+def test_cli_fallback_for_a_sandboxed_screen_runs_in_the_sandbox(machines, monkeypatch, tmp_path, approvals):
+    machines.use("docker")
+    backend = _backend_for(monkeypatch, tmp_path, approvals)
+    _start(backend)
+
+    cmd = _cli_fallback_command(monkeypatch, backend)
+
+    assert cmd[:5] == ["docker", "exec", "-u", "pn", "c0ffee"], cmd  # a one-shot: stdin is not held open
+    assert "cua-driver call list_windows" in cmd[-1] and HOST_DRIVER not in cmd
+
+
+def test_cli_fallback_for_a_gateway_hosted_screen_runs_the_host_driver(machines, monkeypatch, tmp_path):
+    machines.use("local")
+    backend = _backend_for(monkeypatch, tmp_path, "standard")
+
+    cmd = _cli_fallback_command(monkeypatch, backend)
+
+    assert cmd[:3] == [HOST_DRIVER, "call", "list_windows"]

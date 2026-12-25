@@ -172,7 +172,7 @@ def _migrate_stale_nous_portal_url(providers: dict[str, Any]) -> None:
     if not isinstance(nous, dict):
         return
     stored = (nous.get("portal_base_url") or "").strip()
-    if stored and urlparse(stored).hostname in _NOUS_STALE_PORTAL_HOSTS:
+    if stored and _portal_host(stored) in _NOUS_STALE_PORTAL_HOSTS:
         logger.warning(
             "auth: migrating stale nous portal_base_url %s -> %s", stored, DEFAULT_NOUS_PORTAL_URL)
         nous["portal_base_url"] = DEFAULT_NOUS_PORTAL_URL
@@ -291,19 +291,16 @@ def _nous_portal_base_url(state: dict[str, Any]) -> str:
     OUTRIGHT, bypassing the host allowlist (which exists to reject an untrusted network-provided
     value, not one the operator configured). Otherwise the stored/default value, allowlist-gated.
 
-    A persisted/stale portal_base_url is where the refresh token gets POSTed: any host outside the
-    allowlist, a missing host, and plain http to anything but loopback heal to the default, so a
-    poisoned value can't receive the bearer or have it sent in the clear."""
+    The refresh token gets POSTed there: a host outside the allowlist, no readable host, and plain
+    http to anything but loopback heal to the default, so a bad value never receives the bearer."""
     env_portal_override = _nous_portal_env_override()
     if env_portal_override:
         return env_portal_override.rstrip("/")
     from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
     portal_base_url = _optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL
-    portal_base_url = portal_base_url.rstrip("/")
-    parsed = urlparse(portal_base_url)
-    host, scheme = parsed.hostname, parsed.scheme
-    trusted_scheme = scheme == "https" or (scheme == "http" and host in {"localhost", "127.0.0.1"})
-    if host not in _NOUS_PORTAL_ALLOWED_HOSTS or not trusted_scheme:
+    host = _portal_host(portal_base_url)
+    trusted_schemes = ("https://", "http://") if host in {"localhost", "127.0.0.1"} else ("https://",)
+    if host not in _NOUS_PORTAL_ALLOWED_HOSTS or not portal_base_url.lower().startswith(trusted_schemes):
         logger.warning(
             "auth: ignoring invalid portal_base_url %r (host %r or scheme not allowed), using default",
             portal_base_url, host)
@@ -826,9 +823,8 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
             if not shared:
                 return None
             # Full state dict so refresh_nous_oauth_from_state has every field it needs.
-            # The shared file is not this profile's own sign-in: its Portal URL passes the resolvers'
-            # gate first. A refresh token is only good where it was issued and a terminal rejection
-            # clears the file for every profile, so a gate (or override) on another host skips the import.
+            # The shared file's Portal URL passes the resolvers' gate first. A token is only good where it
+            # was issued and a terminal rejection clears the file for every profile, so skip another host.
             portal = _nous_portal_base_url(shared)
             if _portal_host(portal) != _portal_host(shared.get("portal_base_url")):
                 logger.warning("Shared Nous sign-in is for another Portal than %s; not importing it", portal)
@@ -1988,10 +1984,16 @@ def _login_nous(args, pconfig: ProviderConfig) -> None:
         from hermes_cli.auth_error_copy import sign_in_failure_lines
         logger.debug("nous login failed: %r", exc)
         print()
-        for line in sign_in_failure_lines(exc, service_host=_portal_host(getattr(args, "portal_url", None))):
+        host = _portal_host(getattr(args, "portal_url", None)) or "portal.nousresearch.com"
+        for line in sign_in_failure_lines(exc, service_host=host):
             print(line)
         raise SystemExit(1)
 
 
 def _portal_host(portal_url: Optional[str]) -> str:
-    return urlparse(portal_url or DEFAULT_NOUS_PORTAL_URL).hostname or "portal.nousresearch.com"
+    """The host a Portal URL names, scheme or not; blank means the default Portal, "" is unreadable."""
+    url = (portal_url or "").strip() or DEFAULT_NOUS_PORTAL_URL
+    try:
+        return urlparse(url if "//" in url else f"//{url}").hostname or ""
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        return ""

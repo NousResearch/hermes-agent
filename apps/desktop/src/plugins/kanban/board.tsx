@@ -1137,6 +1137,29 @@ export function KanbanBoardPage() {
     $newTaskLane.set(null)
   }, [requestedLane])
 
+  // A `?task=<id>` query (notification "Open" deep link) opens that card's
+  // drawer, then strips the param so a reload doesn't reopen it. Rides
+  // `hashchange` because the page may already be mounted when the link
+  // arrives — the mount effect alone would miss it. The HashRouter keeps the
+  // query inside `location.hash`, not `location.search`.
+  useEffect(() => {
+    const consume = () => {
+      const taskId = new URLSearchParams(window.location.hash.split('?')[1] ?? '').get('task')
+
+      if (!taskId) {
+        return
+      }
+
+      setOpenId(taskId)
+      window.location.hash = window.location.hash.replace(/[?&]task=[^&]*/g, '')
+    }
+
+    consume()
+    window.addEventListener('hashchange', consume)
+
+    return () => window.removeEventListener('hashchange', consume)
+  }, [])
+
   const toggleSelect = (id: string) => {
     setSelected(prev => {
       const next = new Set(prev)

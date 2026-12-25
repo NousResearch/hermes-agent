@@ -127,6 +127,22 @@ def test_message_edited_envelope_uses_new_content(monkeypatch):
     assert source.user_id == "@alice:example.org"
 
 
+def test_message_edited_falls_back_to_source_body(monkeypatch):
+    _subscribed(monkeypatch)
+    seen, handler = _capture()
+    adapter = _adapter()
+    adapter._platform_event_handler = handler
+    asyncio.run(adapter._emit_message_edited(
+        "!r:example.org", "@alice:example.org", 1766600000.0,
+        {"msgtype": "m.text", "body": "fallback body",
+         "m.new_content": {"msgtype": "m.text"},
+         "m.relates_to": {"rel_type": "m.replace", "event_id": "$orig"}},
+        {"rel_type": "m.replace", "event_id": "$orig"}))
+
+    assert len(seen) == 1
+    assert seen[0][0]["payload"]["text"] == "fallback body"
+
+
 def test_on_room_message_routes_replace_without_starting_a_turn(monkeypatch):
     _subscribed(monkeypatch)
     seen, handler = _capture()

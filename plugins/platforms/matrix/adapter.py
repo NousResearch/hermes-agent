@@ -2383,8 +2383,14 @@ class MatrixAdapter(BasePlatformAdapter):
         new_content = source_content.get("m.new_content")
         new_content = new_content if isinstance(new_content, dict) else source_content
         raw_text = new_content.get("body")
+        if not isinstance(raw_text, str):
+            # Spec requires fallback body in m.new_content, but tolerate clients that omit it.
+            raw_text = source_content.get("body")
         text = raw_text[:8192] if isinstance(raw_text, str) else None
-        edited_at = datetime.fromtimestamp(event_ts, tz=UTC).isoformat() if event_ts else None
+        try:
+            edited_at = datetime.fromtimestamp(event_ts, tz=UTC).isoformat() if event_ts else None
+        except (OverflowError, OSError, ValueError):
+            edited_at = None
         await self._emit_matrix_platform_event(
             "message_edited",
             {"chat_id": room_id, "message_id": str(target_id), "thread_id": None,

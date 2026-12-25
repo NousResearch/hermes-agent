@@ -975,6 +975,8 @@ class GatewayStartupMixin:
                 gateway_state="starting",
                 exit_reason=None,
                 clear_profile_platforms=True,
+                boot_platforms={p.value for p, c in self.config.platforms.items()
+                                if self._primary_platform_wanted(p, c)},  # ty: ignore[missing-attribute]
                 reload_existing=True,
                 wait_timeout=2.0,
             )

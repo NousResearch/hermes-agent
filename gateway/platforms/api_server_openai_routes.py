@@ -779,6 +779,15 @@ def _normalize_with_file_ids(content: Any, *, allow_audio: bool = False) -> Any:
         return parts
 
 
+def _normalize_message_content(content: Any, *, role: Any, allow_audio: bool = False) -> Any:
+    normalized = _normalize_with_file_ids(content, allow_audio=allow_audio and role == "user")
+    if role != "user" and isinstance(normalized, list) and any(
+        _part_type(part) == "__attachment__" for part in normalized
+    ):
+        raise ValueError("invalid_content_part:Attachments are only allowed on user messages.")
+    return normalized
+
+
 async def _materialize_parsed(content: Any, *, role: Any, param: str, files_store, seen: dict) -> tuple:
     """Materialize ``__attachment__`` markers in one normalized message -> ``(content, error_or_None)``."""
     from gateway.platforms.api_server import _multimodal_validation_error
@@ -811,7 +820,7 @@ async def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False
             system_prompt = content if system_prompt is None else system_prompt + "\n" + content
         elif role in {"user", "assistant"}:
             try:
-                content = _normalize_with_file_ids(raw_content, allow_audio=allow_audio and role == "user")
+                content = _normalize_message_content(raw_content, role=role, allow_audio=allow_audio)
             except ValueError as exc:
                 return None, None, _multimodal_validation_error(exc, param=f"messages[{idx}].content")
             normalized.append((idx, role, content))
@@ -843,12 +852,12 @@ async def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -
         elif _is_reasoning_input_item(item):
             continue
         elif isinstance(item, dict):
+            role = item.get("role", "user")
             try:
-                content = _normalize_with_file_ids(
-                    item.get("content", ""), allow_audio=allow_audio and item.get("role", "user") == "user")
+                content = _normalize_message_content(item.get("content", ""), role=role, allow_audio=allow_audio)
             except ValueError as exc:
                 return None, _multimodal_validation_error(exc, param=f"input[{idx}].content")
-            normalized.append((idx, item.get("role", "user"), content))
+            normalized.append((idx, role, content))
     files_store, seen = FilesStore(), {}
     input_messages: list[dict[str, Any]] = []
     for idx, role, content in normalized:
@@ -874,11 +883,12 @@ async def _parse_conversation_history(raw_history: Any) -> tuple:
             continue
         if not isinstance(entry, dict) or "role" not in entry or "content" not in entry:
             return None, _error_response(f"conversation_history[{i}] must have 'role' and 'content' fields", 400)
+        role = str(entry["role"])
         try:
-            entry_content = _normalize_with_file_ids(entry["content"])
+            entry_content = _normalize_message_content(entry["content"], role=role)
         except ValueError as exc:
             return None, _multimodal_validation_error(exc, param=f"conversation_history[{i}].content")
-        normalized.append((i, str(entry["role"]), entry_content))
+        normalized.append((i, role, entry_content))
     files_store, seen = FilesStore(), {}
     conversation_history: list[dict[str, Any]] = []
     for i, role, entry_content in normalized:

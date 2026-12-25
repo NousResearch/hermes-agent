@@ -277,6 +277,10 @@ function mediaLink(value: string): string | null {
 }
 
 export function renderMediaTags(text: string): string {
+  if (!text.includes('MEDIA:')) {
+    return text
+  }
+
   return text
     .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) => {
       const link = mediaLink(value)
@@ -290,6 +294,10 @@ export function renderMediaTags(text: string): string {
  *  Bare captures shed trailing sentence punctuation (same rule as
  *  {@link renderMediaTags}); degenerate non-path captures are dropped. */
 export function mediaTagValues(text: string): string[] {
+  if (!text.includes('MEDIA:')) {
+    return []
+  }
+
   return [...text.matchAll(MEDIA_TAG_RE)]
     .map(match => match[1] ?? '')
     .flatMap(value => {

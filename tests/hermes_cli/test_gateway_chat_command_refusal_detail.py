@@ -62,6 +62,21 @@ async def test_a_non_unsupported_refusal_with_detail_is_not_swallowed():
         await forward(view, 'goal', 'pause')
 
 
+def test_chat_view_shows_detail_only_for_unsupported_command():
+    from hermes_cli.gateway_chat_view import client_error_text
+
+    hint = '/goal runs in the telegram chat that owns this session, not from this viewer'
+    refused = GatewayRPCError(
+        'unsupported_command', data={'reason': 'unsupported_command', 'detail': hint})
+    assert client_error_text(refused) == hint
+
+    busy = GatewayRPCError(
+        'session_busy', data={'reason': 'session_busy', 'detail': 'wait for the current turn'})
+    assert client_error_text(busy) == busy
+    malformed = GatewayRPCError('unsupported_command', data='not-a-dict')
+    assert client_error_text(malformed) is malformed
+
+
 @pytest.mark.asyncio
 async def test_an_unknown_command_without_detail_still_says_unknown(capsys):
     from hermes_cli.gateway_chat_commands import forward

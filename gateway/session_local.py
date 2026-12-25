@@ -189,14 +189,13 @@ def _nonlocal_owner_detail(source, shown):
     return f'{shown} runs in {where}, not from this viewer'
 
 
-def refuse_unless_local_command(runner, source, *, read=False, command='', label=None):
-    """Admit a local session, a reviewed read on a nonlocal route, or raise.
+def refuse_unless_local_command(runner, source, *, command='', label=None):
+    """Refuse a write on a nonlocal route, or fail closed when the source is not local.
 
     ``authorize_local_source`` answers True for this runtime's local sessions, False for a
     LOCAL source naming a profile this runtime does not serve, and None for messaging and
     other nonlocal routes. A missing source, or a LOCAL source on a runtime with no
-    authorities, fails closed even for a read. A viewer already authorized for the session
-    may run a reviewed read on a nonlocal route; writes stay with the owner.
+    authorities, fails closed. Callers admit reviewed reads before reaching this helper.
     """
     verdict = authorize_local_source(runner, source)
     if verdict is True:
@@ -204,8 +203,6 @@ def refuse_unless_local_command(runner, source, *, read=False, command='', label
     if (verdict is False or source is None
             or getattr(source, 'platform', None) == Platform.LOCAL):
         raise AuthorityRefusal('permission_denied')
-    if read:
-        return
     if label:
         shown = label
     elif (command := (command or '').strip()):

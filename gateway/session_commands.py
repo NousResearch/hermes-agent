@@ -475,6 +475,32 @@ def _interactive_skill(name):
     return resolve_slash_key(name, get_interactive_skill_commands())
 
 
+@contextmanager
+def _skill_lookup_workspace(authority, session_id, live):
+    """Bind the session cwd so trusted project skills resolve, including after a handoff."""
+    from gateway.session_policy import policy_for_source
+    if policy_for_source(authority.runner, live.source) is not None:
+        with _session_workspace(authority.runner, live.source):
+            yield
+        return
+    cwd = None
+    try:
+        from gateway.session_persistence import authority_persistence
+        policy = authority_persistence(authority).bindings.receipt(session_id).policy
+        cwd = policy.get('cwd') if isinstance(policy, dict) else getattr(policy, 'cwd', None)
+    except (AuthorityRefusal, KeyError, TypeError, AttributeError):
+        cwd = None
+    if not isinstance(cwd, str) or not cwd:
+        yield
+        return
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+    token = set_session_cwd(cwd)
+    try:
+        yield
+    finally:
+        reset_session_cwd(token)
+
+
 def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
     """Authorize the session source, then refuse unsupported or nonlocal writes.
 
@@ -499,7 +525,8 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
         if local is True:
             return
     if local is None and definition is None and runner_command is None:
-        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+        with (_profile_runtime_scope(Path(connection.authority.profile_id)),
+              _skill_lookup_workspace(connection.authority, ref.session_id, live)):
             skill = _interactive_skill(canonical)
         if skill is None:
             raise AuthorityRefusal('unsupported_command')
@@ -507,8 +534,19 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
         return
     if local is None and verdict != 'read' and (
             write_form or verdict == 'control' or definition is not None or runner_command is not None):
-        typed = canonical + (f' {_first_word(arg)}' if arg.strip() else '')
-        refuse_unless_local_command(connection.authority.runner, live.source, command=typed)
+        refuse_unless_local_command(
+            connection.authority.runner, live.source,
+            command=_nonlocal_command_label(canonical, arg, write_form))
+
+
+def _nonlocal_command_label(canonical, arg, write_form):
+    """Name a refused write: the subcommand only for a bounded write-form token."""
+    if not write_form:
+        return canonical
+    word = _first_word(arg)
+    if not word or word.startswith('-') or len(word) > 32:
+        return canonical
+    return f'{canonical} {word}'
 
 
 def _notice_only(name):

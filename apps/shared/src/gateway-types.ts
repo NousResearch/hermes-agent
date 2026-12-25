@@ -63,6 +63,10 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   jobs?: ApprovalJob[]
   /** A job Hermes suggested: a message typed over the card is sent instead of answering it; absent = required. */
   optional?: boolean
+  /** The subagent that asked, as its task text (approval/requester.py); absent = the main agent. */
+  requested_by?: string
+  /** How many other askers this one answer covers. */
+  requested_by_more?: number
   smart_denied?: boolean
   /** Which policy asked and what the chat's and profile's saved choices already cover. */
   why?: string

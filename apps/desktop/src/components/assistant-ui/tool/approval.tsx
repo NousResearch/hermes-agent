@@ -88,6 +88,7 @@ import {
   useApprovalAnnouncements
 } from './approval-a11y'
 import { isApprovalActivity } from './approval-activity'
+import { ApprovalRequester } from './approval-requester'
 import { ApprovalRunsOn } from './approval-runs-on'
 import { DeviceConsentStack } from './device-consent'
 import { toolEntryDisclosureId } from './fallback-model/targets'
@@ -1053,6 +1054,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = props => {
       {...speech.group}
     >
       <ApprovalCardHeading icon={view.icon} position={position} title={view.title} total={total} />
+      <ApprovalRequester request={request} />
       <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />
       <ApprovalFileChange change={request.fileDiff} id={speech.detailsId} />
       {view.body.length > 0 &&

@@ -427,6 +427,17 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: 
         {card.title}
       </Text>
 
+      {/* Model-written: one cut line in its own colour, so it never reads as the command or moves it. */}
+      {req.requestedBy ? (
+        <Text color={t.color.label} wrap="truncate-end">
+          {T.prompt.approval.requestedBy(
+            req.requestedByMore
+              ? T.prompt.approval.requestedByMore(req.requestedBy, req.requestedByMore)
+              : req.requestedBy
+          )}
+        </Text>
+      ) : null}
+
       <Box flexDirection="column" paddingLeft={1}>
         {shown.map((line, i) => (
           <Text color={t.color.text} key={i} wrap="truncate-end">

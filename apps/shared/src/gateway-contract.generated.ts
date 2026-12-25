@@ -3519,6 +3519,8 @@ export interface PendingApproval {
   boundary?: ApprovalBoundary | null
   why?: string | null
   file_diff?: ApprovalFileDiff | null
+  requested_by?: string | null
+  requested_by_more?: number | null
   rule_proposal?: RuleProposal | null
   [key: string]: unknown
 }
@@ -6607,6 +6609,8 @@ export interface ApprovalRequestParams {
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
   why?: string | null
+  requested_by?: string | null
+  requested_by_more?: number | null
   rule_proposal?: RuleProposal | null
   effect?: ApprovalEffect | null
   file_diff?: ApprovalFileDiff | null

@@ -17,6 +17,8 @@ export const overlaysEn = {
       tell: 'No, and tell Hermes what to do instead',
       tellHint: 'type what Hermes should do instead · Enter deny and send · Esc back',
       spendTitle: '💳 start this paid video?',
+      requestedBy: (name: string) => `Asked by subagent: ${name}`,
+      requestedByMore: (name: string, more: number) => `${name} (+${more} more)`,
       // The card for a new scheduled job: its body is the job description, not a command.
       schedule: {
         title: '⏰ schedule this job?',

@@ -44,21 +44,22 @@ def _discover(name: str, home: Optional[Path]) -> None:
         logger.info("MCP tool discovery finished for profile '%s' in %.2fs", name, time.monotonic() - started)
 
 
-async def _run_queued(queued: dict[str, Optional[Path]]) -> None:
+async def _run_queued(queued: dict[str, mcp_startup.BootDiscovery]) -> None:
     from gateway.run import _async_profile_runtime_scope, _await_thread_exit
     limit = asyncio.Semaphore(_CONCURRENT_PROFILES)
 
-    async def run_one(key: str, home: Optional[Path]) -> None:
+    async def run_one(key: str, boot: mcp_startup.BootDiscovery) -> None:
+        home = boot.home
         async with limit:
             if home is not None:
                 # Leaves the profile's scope prepared for its first message (#152902).
                 with contextlib.suppress(Exception, ConfigBackendUnavailable):
                     async with _async_profile_runtime_scope(home):
                         pass
-            await _await_thread_exit(mcp_startup.start_boot_mcp_discovery(key), timeout=float("inf"))
+            await _await_thread_exit(mcp_startup.start_boot_mcp_discovery(key, boot), timeout=float("inf"))
 
     try:
-        await asyncio.gather(*(run_one(key, home) for key, home in queued.items()))
+        await asyncio.gather(*(run_one(key, boot) for key, boot in queued.items()))
     except asyncio.CancelledError:  # the gateway is stopping, with or without turns to interrupt:
         mcp_startup.interrupt_boot_mcp_discovery()  # one still waiting for a lock must not connect after teardown
         raise
@@ -66,12 +67,13 @@ async def _run_queued(queued: dict[str, Optional[Path]]) -> None:
         mcp_startup.drop_boot_mcp_discovery(queued)
 
 
-def queue_mcp_discovery(profile_homes: Iterable[tuple[str, Optional[Path]]]) -> dict[str, Optional[Path]]:
+def queue_mcp_discovery(profile_homes: Iterable[tuple[str, Optional[Path]]]) -> dict[str, mcp_startup.BootDiscovery]:
     """Owe these profiles a discovery: from here on their agent builds wait for it, and start it if
     nothing has. Before anything can run a turn for them."""
-    queued = {hermes_home_key(home): (name, home) for name, home in profile_homes}
-    mcp_startup.queue_boot_mcp_discovery({key: partial(_discover, *entry) for key, entry in queued.items()})
-    return {key: home for key, (_name, home) in queued.items()}
+    return mcp_startup.queue_boot_mcp_discovery({
+        hermes_home_key(home): mcp_startup.BootDiscovery(partial(_discover, name, home), home)
+        for name, home in profile_homes
+    })
 
 
 def _discover_gateway_mcp_tools(

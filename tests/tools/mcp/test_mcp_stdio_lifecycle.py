@@ -523,10 +523,11 @@ def test_a_discovery_stopped_before_it_connects_never_starts_its_servers(hermes_
     boot_marker = tmp_path / "boot.pid"
     hermes_home.write_config({"mcp_servers": {
         "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full"})}})
-    [home_key] = queue_mcp_discovery([("default", None)])
+    queued = queue_mcp_discovery([("default", None)])
+    [home_key] = queued
     other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps the discovery from connecting yet
     try:
-        discovery = mcp_startup.start_boot_mcp_discovery(home_key)
+        discovery = mcp_startup.start_boot_mcp_discovery(home_key, queued[home_key])
         mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
         assert discovery.is_alive()
     finally:
@@ -551,15 +552,17 @@ def test_a_profile_served_again_before_its_stopped_discovery_exits_connects_its_
             "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(marker)}, extra={"trust": "full"})}})
 
     serve(old_marker)
-    [home_key] = queue_mcp_discovery([("default", None)])
+    queued = queue_mcp_discovery([("default", None)])
+    [home_key] = queued
     other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps both discoveries from connecting yet
     try:
-        old = mcp_startup.start_boot_mcp_discovery(home_key)
+        old = mcp_startup.start_boot_mcp_discovery(home_key, queued[home_key])
         mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
         assert old.is_alive()
         serve(new_marker)
-        assert queue_mcp_discovery([("default", None)]) == {home_key: None}
-        new = mcp_startup.start_boot_mcp_discovery(home_key)
+        replacement = queue_mcp_discovery([("default", None)])
+        assert replacement[home_key] is not queued[home_key]
+        new = mcp_startup.start_boot_mcp_discovery(home_key, replacement[home_key])
         assert new is not None and new is not old
     finally:
         other_process.release()
@@ -579,13 +582,14 @@ def test_a_stopped_discoverys_late_exit_leaves_its_successor_in_place(hermes_hom
     from hermes_cli import mcp_startup
 
     key, old_release, new_release, old_started = "home-b", threading.Event(), threading.Event(), threading.Event()
-    mcp_startup.queue_boot_mcp_discovery({key: lambda: (old_started.set(), old_release.wait(10))})
-    old = mcp_startup.start_boot_mcp_discovery(key)
+    queued = mcp_startup.queue_boot_mcp_discovery({
+        key: mcp_startup.BootDiscovery(lambda: (old_started.set(), old_release.wait(10)))})
+    old = mcp_startup.start_boot_mcp_discovery(key, queued[key])
     try:
         assert old_started.wait(10)
         mcp_startup.stop_boot_mcp_discovery(key, timeout=0.05)
-        mcp_startup.queue_boot_mcp_discovery({key: lambda: new_release.wait(10)})
-        new = mcp_startup.start_boot_mcp_discovery(key)
+        queued = mcp_startup.queue_boot_mcp_discovery({key: mcp_startup.BootDiscovery(lambda: new_release.wait(10))})
+        new = mcp_startup.start_boot_mcp_discovery(key, queued[key])
         assert new is not old
         old_release.set()
         old.join(10)
@@ -596,7 +600,7 @@ def test_a_stopped_discoverys_late_exit_leaves_its_successor_in_place(hermes_hom
         for thread in (old, mcp_startup._mcp_discovery_thread.get(key)):
             if thread is not None:
                 thread.join(10)
-        mcp_startup.drop_boot_mcp_discovery([key])
+        mcp_startup.drop_boot_mcp_discovery(queued)
 
 
 def test_a_stopped_discovery_judges_no_servers_and_leaves_no_retry_wait(hermes_home, monkeypatch) -> None:

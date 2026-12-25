@@ -266,6 +266,55 @@ def test_an_open_control_directory_names_its_path_and_mode(tmp_path):
 
 
 @pytest.mark.platforms("linux", "macos")
+def test_a_mode_unownable_mount_accepts_only_nodes_without_group_or_other_write(tmp_path, monkeypatch):
+    """fuseblk/NTFS reports a fixed 0755 and ignores chmod: a socket there stays usable because
+    group/other cannot write it (connect(2) needs write), while a writable node is still refused."""
+    import gateway.runtime_ownership as ownership
+    from hermes_cli.gateway_runtime_discovery import _private_node
+
+    home = tmp_path / 'profile'
+    home.mkdir(mode=0o700)
+    control = home / 'gateway.sock'
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(control))
+        control.chmod(0o755)
+        monkeypatch.setattr(ownership, 'fs_mode_bits_are_unownable', lambda path: True)
+        assert _private_node(control, kind='socket')
+        control.chmod(0o777)
+        with pytest.raises(DiscoveryError, match='unsafe_control_permissions'):
+            _private_node(control, kind='socket')
+        monkeypatch.setattr(ownership, 'fs_mode_bits_are_unownable', lambda path: False)
+        control.chmod(0o755)
+        with pytest.raises(DiscoveryError, match='unsafe_control_permissions'):
+            _private_node(control, kind='socket')
+
+
+@pytest.mark.platforms("linux", "macos")
+def test_a_mode_unownable_mount_pointer_is_readable_at_a_fixed_mode(tmp_path, monkeypatch):
+    """The pointer file is the first thing discovery validates on a profile home whose filesystem
+    cannot represent modes: refusing it at the mount's fixed 0755 makes every gateway unreachable."""
+    import gateway.runtime_ownership as ownership
+    from hermes_cli.gateway_runtime_discovery import _pointer_socket_path
+
+    home = tmp_path / 'profile'
+    home.mkdir(mode=0o700)
+    directory = tmp_path / f'hermes-gw-{_home_hash(home)}'
+    directory.mkdir(mode=0o700)
+    control = directory / 'control.sock'
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(control))
+        control.chmod(0o755)  # the fixed mode a fuseblk mount reports for every inode
+        pointer = home / 'gateway.sock.path'
+        pointer.write_text(str(control), encoding='utf-8')
+        pointer.chmod(0o755)
+        monkeypatch.setattr(ownership, 'fs_mode_bits_are_unownable', lambda path: True)
+        assert _pointer_socket_path(home) == control
+        pointer.chmod(0o777)
+        with pytest.raises(DiscoveryError, match='unsafe_control_pointer'):
+            _pointer_socket_path(home)
+
+
+@pytest.mark.platforms("linux", "macos")
 def test_home_mode_refuses_only_writes_another_user_can_make(tmp_path, monkeypatch):
     import grp
     import os

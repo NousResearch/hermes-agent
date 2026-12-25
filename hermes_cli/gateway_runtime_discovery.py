@@ -74,6 +74,21 @@ def home_mode_unsafe(node: os.stat_result, path: Path) -> bool:
                 and set(group.gr_mem) <= {user.pw_name} and primary_members <= {node.st_uid})
 
 
+def _mode_is_private(path: Path, mode: int) -> bool:
+    """Whether *mode* keeps *path* owner-only, allowing a mount that cannot represent POSIX modes.
+
+    On fuseblk-family filesystems every inode reports the mount's fixed mode and chmod is a no-op,
+    so requiring 0600 would make the gateway permanently inaccessible. There, group/other write is
+    the bit that matters (a unix-socket connect and a directory-entry replacement both need it);
+    read/execute grant nothing, and the uid/type/peer-credential checks stay the real boundary."""
+    if not mode & 0o077:
+        return True
+    if mode & 0o022:
+        return False
+    from gateway.runtime_ownership import fs_mode_bits_are_unownable
+    return fs_mode_bits_are_unownable(path)
+
+
 def _private_node(path: Path, *, kind: str, home: bool = False) -> os.stat_result:
     node = path.lstat()
     predicates = {"socket": stat.S_ISSOCK, "file": stat.S_ISREG, "directory": stat.S_ISDIR}
@@ -93,7 +108,7 @@ def _private_node(path: Path, *, kind: str, home: bool = False) -> os.stat_resul
     if home and home_mode_unsafe(node, path):
         raise DiscoveryError("unsafe_control_permissions", f"{path} has mode {mode:04o}, writable by another user",
                              f"chmod go-w {shlex.quote(str(path))}")
-    if not home and mode & 0o077:
+    if not home and not _mode_is_private(path, mode):
         raise _open_mode(path, mode, 0o700 if kind == "directory" else 0o600)
     return node
 
@@ -169,7 +184,7 @@ def _pointer_socket_path(home: Path) -> Path:
     with os.fdopen(os.open(pointer, flags), "rb") as stream:  # windows-footgun: ok — binary POSIX descriptor
         metadata = os.fstat(stream.fileno())
         if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()  # windows-footgun: ok — POSIX pointer only
-                or stat.S_IMODE(metadata.st_mode) & 0o077):
+                or not _mode_is_private(pointer, stat.S_IMODE(metadata.st_mode))):
             raise DiscoveryError("unsafe_control_pointer")
         data = stream.read(4097)
     if len(data) > 4096:

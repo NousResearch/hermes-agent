@@ -1,7 +1,7 @@
 """Argv grammar for utilities that write a file or unpack into a directory named by an option.
 
-`curl -o F URL`, `wget -O F URL`, `sort -o F x`, `tar -x -C D`, `unzip -d D z.zip` and
-`uniq in F` replace or populate their target exactly like `cmd > F` does (so do git's read
+`curl -o F URL`, `wget -O F URL`, `sort -o F x`, `tar -x -C D` and `unzip -d D z.zip`
+replace or populate their target exactly like `cmd > F` does (so do git's read
 commands: `git log --output=F`, `git archive -o F`), so the approval
 detector gates them on the same sensitive targets as the redirect rule (arXiv:2611.29546,
 "ParseGap": every studied coding-agent checker missed these utility-mediated writes).
@@ -26,8 +26,10 @@ class _Grammar:
     # Other short/long options that consume a value (so their value is never read as a flag or operand).
     short_value: frozenset = frozenset()
     long_value: frozenset = frozenset()
-    # 0-based index among positional operands that names the output file (`uniq IN OUT`).
-    out_positional: int | None = None
+    # A directory option counts as a write only for an operation that writes there: at least one
+    # `dir_needs` option present (when set) and no `dir_off` option (`tar -c -C /etc` only reads /etc).
+    dir_needs: frozenset = frozenset()
+    dir_off: frozenset = frozenset()
     # tar's traditional bundled first word (`tar xzf a.tgz -C dir`): letters without a leading dash.
     bundled_first_word: bool = False
 
@@ -42,6 +44,7 @@ _GRAMMARS = {
                               "--user-agent", "--user", "--request", "--url", "--cookie", "--config", "--referer",
                               "--upload-file", "--max-time", "--connect-timeout", "--proxy", "--retry", "--range",
                               "--write-out", "--json", "--cert", "--key", "--cacert", "--resolve"}),
+        dir_needs=frozenset({"o", "O", "--output", "--remote-name", "--remote-name-all"}),
     ),
     "wget": _Grammar(
         out_short={"O": False, "o": False, "a": False, "P": True},
@@ -51,6 +54,7 @@ _GRAMMARS = {
         long_value=frozenset({"--input-file", "--header", "--user-agent", "--tries", "--timeout", "--wait",
                               "--level", "--accept", "--reject", "--domains", "--execute", "--user",
                               "--password", "--post-data", "--post-file", "--body-data", "--method"}),
+        dir_off=frozenset({"O", "--output-document", "--spider"}),
     ),
     "sort": _Grammar(
         out_short={"o": False},
@@ -67,13 +71,10 @@ _GRAMMARS = {
         long_value=frozenset({"--file", "--files-from", "--exclude-from", "--listed-incremental",
                               "--starting-file", "--newer", "--label", "--format", "--use-compress-program"}),
         bundled_first_word=True,
+        dir_needs=frozenset({"x", "--extract", "--get"}),
+        dir_off=frozenset({"O", "--to-stdout"}),
     ),
-    "unzip": _Grammar(out_short={"d": True}, short_value=frozenset("P")),
-    "uniq": _Grammar(
-        short_value=frozenset("fsw"),
-        long_value=frozenset({"--skip-fields", "--skip-chars", "--check-chars"}),
-        out_positional=1,
-    ),
+    "unzip": _Grammar(out_short={"d": True}, short_value=frozenset("P"), dir_off=frozenset("lptvzZ")),
 }
 
 # git's read commands write through the diff machinery's `--output`; the rest have their own option.
@@ -97,6 +98,7 @@ _GIT_GRAMMARS = {
         short_value=frozenset("vSGOL"),  # -n is --numbered here, no value
         long_value=frozenset({"--start-number", "--subject-prefix", "--suffix", "--signature", "--to", "--cc",
                               "--in-reply-to", "--reroll-count"}),
+        dir_off=frozenset({"--stdout"}),
     ),
 }
 
@@ -111,9 +113,10 @@ def _git_subcommand(args: list[str]) -> tuple["_Grammar | None", list[str]]:
     return (_GIT_GRAMMARS.get(args[i]), args[i + 1:]) if i < len(args) else (None, [])
 
 
-def _short_cluster(grammar: _Grammar, cluster: str, args: list[str], i: int, found: list) -> int:
+def _short_cluster(grammar: _Grammar, cluster: str, args: list[str], i: int, found: list, seen: set) -> int:
     """Read one `-abc` cluster starting at args[i]; return the index of the next unread word."""
     for pos, letter in enumerate(cluster):
+        seen.add(letter)
         if letter in grammar.out_short or letter in grammar.short_value:
             value = cluster[pos + 1:]
             if not value and i + 1 < len(args):
@@ -131,12 +134,13 @@ def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     if grammar is None:
         return []
     found: list[tuple[str, bool]] = []
-    positionals = 0
+    seen: set[str] = set()
     i = 0
     if grammar.bundled_first_word and args and args[0] and not args[0].startswith("-"):
         # `tar xzf a.tgz -C d`: each value-taking letter consumes the following words in order.
         values = iter(args[1:])
         consumed = 0
+        seen.update(args[0])
         for letter in args[0]:
             if letter in grammar.out_short or letter in grammar.short_value:
                 value = next(values, None)
@@ -153,6 +157,7 @@ def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
             continue
         if options and word.startswith("--"):
             name, eq, value = word.partition("=")
+            seen.add(name)
             takes = name in grammar.out_long or name in grammar.long_value
             if takes and not eq and i + 1 < len(args):
                 i += 1
@@ -162,10 +167,9 @@ def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
             i += 1
             continue
         if options and word.startswith("-") and len(word) > 1:
-            i = _short_cluster(grammar, word[1:], args, i, found)
+            i = _short_cluster(grammar, word[1:], args, i, found, seen)
             continue
-        if grammar.out_positional is not None and positionals == grammar.out_positional:
-            found.append((word, False))
-        positionals += 1
         i += 1
+    if seen & grammar.dir_off or (grammar.dir_needs and not seen & grammar.dir_needs):
+        found = [(path, is_dir) for path, is_dir in found if not is_dir]
     return found

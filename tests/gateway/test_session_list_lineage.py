@@ -139,3 +139,37 @@ async def test_only_owner_lists_project_and_see_other_handle_commits(store, tmp_
         monkeypatch.setattr(reader.lineage, "compression_ancestors", None)
         store.sessions.patch_model_config("sibling", {"_branched_from": "root"})
         assert (await handlers["process.list"](ref, {}))["processes"]
+
+
+def test_roster_cap_does_not_cap_turn_lease_or_hide_reopen(store):
+    # Roster stops at 200 IDs while turn leases still walk to the root (per @rdeepmath91).
+    holder = raw_holder(store)
+
+    def seed(conn):
+        conn.executemany(
+            "INSERT INTO sessions(id,parent_session_id,source,started_at,end_reason) VALUES(?,?,'cli',1,?)",
+            [
+                (
+                    f"l{i}",
+                    f"l{i - 1}" if i else None,
+                    "compression" if i < 201 else None,
+                )
+                for i in range(202)
+            ],
+        )
+
+    holder._execute_write(seed)
+    assert ancillary._list_lineage(store, "l201") == {f"l{i}" for i in range(2, 202)}
+
+    lease = store.coordination
+    assert lease.try_acquire_turn_lease(session_id="l0", holder="turn-root", ttl_seconds=30)
+    try:
+        assert not lease.try_acquire_turn_lease(
+            session_id="l201", holder="turn-tip", ttl_seconds=30
+        )
+    finally:
+        lease.release_turn_lease(session_id="l0", holder="turn-root")
+
+    store.sessions.reopen("l200")
+    assert ancillary._list_lineage(store, "l201") == {"l201"}
+    assert ancillary._list_lineage(store, "unknown-session") == {"unknown-session"}

@@ -637,20 +637,22 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     ``<KEY>_2``.. and the persisted ``env:VAR`` rows the credential pool rotates through
     (``credential_pool._env_key_var_candidates``); the names the profile's config.yaml points a
     credential at (``key_env``, ``secret_env``, ..., :func:`_config_declared_key_envs`) or that a
-    credential field of it or of the managed-scope config references as ``${VAR}``
-    (:func:`_config_credential_env_refs`); and a
+    credential field of it references as ``${VAR}`` (:func:`_config_credential_env_refs`); the
+    managed-scope config's names exactly as a terminal child is refused them
+    (:func:`_managed_declared_key_env`: numbered siblings, and kept while that file is broken); and a
     ``<NAME>_<PROFILE>`` source name that hydration also applies as ``<NAME>``
     (``secret_sources.registry._profile_alias_target``). Resolved per call: pool rows, config,
     plugin adapters and the profile differ per served profile."""
     from agent.secret_sources.registry import _active_profile_name, _profile_alias_target
     from hermes_cli.auth import read_credential_pool
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.managed_scope import load_managed_config
     from hermes_cli.profile_channels import credential_env_keys
     from hermes_constants import get_hermes_home
 
     adapter_keys = credential_env_keys()
-    registered = _registered_adapter_secret_env() | _bootstrap_token_env_now()
+    managed_names, managed_templates = _managed_declared_key_env()
+    registered = (_registered_adapter_secret_env() | _bootstrap_token_env_now()
+                  | managed_names | _expanded_key_env_pointers(managed_templates))
     pool_rows = {
         str(entry.get("source"))[len("env:"):].strip()
         for entries in read_credential_pool().values() if isinstance(entries, list)
@@ -659,8 +661,7 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     # entry named like a pointer (``api_key_env: VENDOR_TOKEN``) is not a Hermes credential.
     effective = {k: v for k, v in load_config_readonly().items() if k != "mcp_servers"}
     declared = (pool_rows | _config_declared_key_envs(effective)
-                | _config_credential_env_refs(_raw_config_behind_effective())
-                | _config_credential_env_refs(load_managed_config()))
+                | _config_credential_env_refs(_raw_config_behind_effective()))
     profile = _active_profile_name(get_hermes_home())
 
     def consumed(name: str) -> bool:

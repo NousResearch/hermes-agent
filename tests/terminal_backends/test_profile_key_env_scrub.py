@@ -430,3 +430,24 @@ def test_ssh_identity_file_path_does_not_withhold_home_or_user(managed_config, i
     else:
         observed = observe_child(local._sanitize_subprocess_env(dict(os.environ)), names)
     assert observed == {"HOME": os.environ["HOME"], "USER": "env-test", MANAGED_REFS[0]: None}
+
+
+def test_stdio_mcp_child_withholds_the_managed_names_a_terminal_child_does(managed_config, monkeypatch):
+    """A stdio MCP server and a terminal command are refused the same managed names: the numbered
+    siblings too, and still after the managed file stops parsing."""
+    from hermes_cli import env_loader
+    from tools.mcp.transport import _build_safe_env
+
+    names = [*MANAGED_REFS, *(f"{name}_2" for name in MANAGED_REFS)]
+    for name in names:
+        monkeypatch.setenv(name, SECRET)
+        monkeypatch.setitem(env_loader._SECRET_SOURCES, name, "vault")
+
+    def kept() -> tuple[set, set]:
+        return (set(names) & set(_build_safe_env(None)),
+                set(names) & set(local._sanitize_subprocess_env(dict(os.environ))))
+
+    _write_managed(managed_config, _MANAGED_BODY, 1)
+    assert kept() == (set(), set())
+    _write_managed(managed_config, "providers: [unclosed\n", 2)
+    assert kept() == (set(), set())

@@ -425,6 +425,7 @@ class GatewaySlashCommandsMixin(
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
         """Handle /kanban — delegate to the shared kanban CLI (DB work in a thread pool). Allowed
         while an agent runs: the board is profile-agnostic and never touches agent state."""
+        from gateway.slash_access import policy_for_runner_source
         from hermes_cli.config_backend import ConfigBackendUnavailable
         from hermes_cli.kanban import run_slash
 
@@ -442,8 +443,12 @@ class GatewaySlashCommandsMixin(
             else:
                 action = tok
                 break
+        # /kanban takes every option of the host CLI, and the central slash gate can expose it to
+        # non-admins via user_allowed_commands: the forms that name a path on this machine stay with
+        # admins, as /yolo and /approvals do at their side-effect boundary.
+        host_paths = policy_for_runner_source(self, event.source).is_admin(event.source.user_id)
         try:
-            output = await asyncio.to_thread(run_slash, text)
+            output = await asyncio.to_thread(run_slash, text, host_paths=host_paths)
         except Exception as exc:  # pragma: no cover - defensive
             return t("gateway.kanban.error_prefix", error=exc)
 

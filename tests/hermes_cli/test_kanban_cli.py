@@ -41,6 +41,54 @@ def kanban_home(tmp_path, monkeypatch):
 
 
 
+@pytest.mark.parametrize("form", [
+    "create t --body-file {path}",
+    "create t --body-f {path}",
+    "create t --body-file -",
+    "create t --workspace dir:{path}",
+    "create t --workspace worktree:{path}",
+    "attach {task} {path}",
+    "boards export -o {path}",
+    "boards export",
+    "boards import {path}",
+    "boards create side --default-workdir {path}",
+    "boards new side --default-workdir {path}",
+    "boards set-default-workdir default {path}",
+    "daemon --force --pidfile {path}",
+])
+def test_run_slash_without_host_paths_refuses_each_form_that_names_one(kanban_home, tmp_path, monkeypatch, form):
+    monkeypatch.chdir(tmp_path)
+    target = tmp_path / "host-file.txt"
+    target.write_text("HOST-FILE-CONTENT", encoding="utf-8")
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    before = kc.run_slash("list --json"), kc.run_slash("boards list --json"), sorted(tmp_path.iterdir())
+
+    out = kc.run_slash(form.format(path=target, task=task), host_paths=False)
+
+    assert "admin-only" in out
+    assert target.read_text(encoding="utf-8") == "HOST-FILE-CONTENT"
+    assert (kc.run_slash("list --json"), kc.run_slash("boards list --json"), sorted(tmp_path.iterdir())) == before
+    assert "host-file" not in kc.run_slash(f"attachments {task}")
+
+
+@pytest.mark.parametrize("form", [
+    "create t --body typed",
+    "create t --workspace scratch",
+    "create t --workspace worktree",
+    "boards create side",
+    "boards set-default-workdir default",
+    "list",
+    "show {task}",
+    "comment {task} hello",
+])
+def test_run_slash_without_host_paths_keeps_the_board_verbs(kanban_home, form):
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    out = kc.run_slash(form.format(task=task), host_paths=False)
+    assert "admin-only" not in out and "usage error" not in out
+
+
 def test_kanban_list_json_includes_session_id(kanban_home):
     """JSON output exposes `session_id` so external clients (Scarf, web
     dashboards) don't need a side query to filter by chat session."""

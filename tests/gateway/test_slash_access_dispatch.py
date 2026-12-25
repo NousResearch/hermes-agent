@@ -258,6 +258,47 @@ async def test_yolo_authority_is_enforced_through_real_dispatch(
         disable_session_yolo(session_key)
 
 
+@pytest.fixture
+def kanban_board(tmp_path, monkeypatch):
+    from hermes_cli import kanban_db as kb
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    "extra, user_id, reads",
+    [
+        ({"allow_admin_from": ["111"], "user_allowed_commands": ["kanban"]}, "999", False),
+        ({"allow_admin_from": ["111"], "user_allowed_commands": ["kanban"]}, "111", True),
+        ({}, "999", True),  # no admin list: the tier split is off, every allowed user keeps every form
+    ],
+)
+@pytest.mark.asyncio
+async def test_kanban_host_file_forms_take_an_admin_through_real_dispatch(kanban_board, extra, user_id, reads):
+    """A member who only holds ``kanban`` runs the board, but /kanban does not read a file of the
+    machine running Hermes into a card for them."""
+    from hermes_cli.kanban import run_slash
+
+    note = kanban_board / "host-note.txt"
+    note.write_text("HOST-NOTE-CONTENT", encoding="utf-8")
+    runner = _make_runner(platform_extra=extra)
+    source = _make_source(user_id=user_id)
+
+    result = await runner._handle_message(_make_event(f"/kanban create filed --body-file {note}", source))
+
+    assert ("Created t_" in result) is reads
+    assert ("admin-only" in result) is (not reads)
+    assert ("HOST-NOTE-CONTENT" in run_slash("list --json")) is reads
+    if not reads:
+        # The board itself stays theirs: the same card with a typed body is created.
+        assert "Created t_" in await runner._handle_message(_make_event("/kanban create typed --body hello", source))
+
+
 # ---------------------------------------------------------------------------
 # Scope isolation — DM vs group
 # ---------------------------------------------------------------------------

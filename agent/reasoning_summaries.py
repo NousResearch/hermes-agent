@@ -110,3 +110,9 @@ def redact_reasoning_fields(msg: dict) -> None:
     details = msg.get("reasoning_details")
     if isinstance(details, list):
         msg["reasoning_details"] = [_redact_unsigned_detail(d) for d in details]
+    items = msg.get("codex_reasoning_items")
+    if isinstance(items, list):  # plaintext Responses reasoning (``content``); blobs and their summaries stay exact
+        msg["codex_reasoning_items"] = [
+            {**i, "content": [{**p, "text": redact_sensitive_text(p["text"])} for p in i["content"]]}
+            if isinstance(i, dict) and i.get("type") == "reasoning" and i.get("content") else i for i in items
+        ]

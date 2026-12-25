@@ -144,6 +144,7 @@ export const arOverrides = {
     }
   },
   connectors: {
+    signInTabBlocked: 'حظر المتصفح علامة تبويب تسجيل الدخول. اسمح بالنوافذ المنبثقة لهذا الموقع، ثم حاول مرة أخرى.',
     directory: {
       suggested: 'مقترحة',
       allApps: 'كل التطبيقات',

@@ -2,6 +2,7 @@ import type { TranslationOverrides } from './define-locale'
 
 export const jaConnectors = {
   connectors: {
+    signInTabBlocked: 'ブラウザがサインイン用のタブをブロックしました。このサイトのポップアップを許可してから、もう一度お試しください。',
     directory: {
       suggested: 'おすすめ',
       allApps: 'すべてのアプリ',

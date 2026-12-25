@@ -154,6 +154,7 @@ export const zhHantOverrides = {
     }
   },
   connectors: {
+    signInTabBlocked: '瀏覽器封鎖了登入分頁。請允許此網站開啟彈出式視窗，然後再試一次。',
     directory: {
       suggested: '推薦',
       allApps: '全部應用程式',

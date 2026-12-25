@@ -46,8 +46,8 @@ export interface ConnectorCardTranslations {
     give: string
     all: string
     local: string
-  other: string
-  added: (date: string) => string
+    other: string
+    added: (date: string) => string
     cloud: string
     same: (name: string) => string
     follow: (name: string) => string

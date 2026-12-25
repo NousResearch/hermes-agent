@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 from hermes_cli.kanban_constants import DEFAULT_FAILURE_LIMIT
 
+DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS = 300  # 5 minutes (shared with kanban_db_respawn_guard)
+
 # Keep a little wall-clock budget for the worker to observe a terminal timeout
 # and make a terminal board call (kanban_block/kanban_complete/kanban_request_review)
 # before max_runtime_seconds kills it.
@@ -1455,13 +1457,11 @@ def _record_task_failure(
         return True
 
 
-def _set_worker_pid(conn: sqlite3.Connection, task_id: str, pid: int, *, run_id=None, claim_lock=None) -> None:
-    """Publish the launcher only while this claim has no executing worker yet, together with its
-    restart-stable fingerprint (``_process_fingerprint``); the ``spawned`` event carries both. The
-    fingerprint is what lets every later liveness/kill decision tell OUR worker from a process that
-    recycled the PID after a reboot. A failed capture is persisted as ``UNVERIFIED_WORKER_FINGERPRINT``,
-    never NULL: NULL is the legacy pre-fingerprint row whose bare-PID kill authority a new spawn must
-    not inherit."""
+def _set_worker_pid(
+    conn: sqlite3.Connection, task_id: str, pid: int, *,
+    run_id=None, claim_lock=None, log_offset: Optional[int] = None,
+) -> None:
+    """Publish launcher PID, restart-stable fingerprint, and optional log offset on ``spawned``."""
     started_at = _process_fingerprint(int(pid)) or UNVERIFIED_WORKER_FINGERPRINT
     with _kb.write_txn(conn):
         if run_id is None:
@@ -1474,7 +1474,10 @@ def _set_worker_pid(conn: sqlite3.Connection, task_id: str, pid: int, *, run_id=
         if cur.rowcount:
             conn.execute("UPDATE task_runs SET worker_pid = ?, worker_started_at = ? WHERE id = ?",
                          (int(pid), started_at, run_id))
-        _kb._append_event(conn, task_id, "spawned", {"pid": int(pid), "started_at": started_at}, run_id=run_id)
+        payload = {"pid": int(pid), "started_at": started_at}
+        if log_offset is not None:
+            payload["log_offset"] = int(log_offset)
+        _kb._append_event(conn, task_id, "spawned", payload, run_id=run_id)
 
 
 def adopt_worker_pid(conn: sqlite3.Connection, task_id: str, run_id: int, pid: int, *, claim_lock: Optional[str] = None) -> bool:
@@ -1959,14 +1962,16 @@ def _dispatch_lane_task(
         # worker's system prompt via KANBAN_GUIDANCE.
         claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
     try:
+        from hermes_cli import kanban_worker_log as _kwl
+        pre_log_size = _kwl.worker_log_size(claimed.id, board=board)
         pid = (spawn_fn if spawn_fn is not None else _default_spawn)(claimed, str(workspace), board=board)
         if pid:
-            _set_worker_pid(conn, claimed.id, int(pid), run_id=claimed.current_run_id, claim_lock=claimed.claim_lock)
+            _set_worker_pid(
+                conn, claimed.id, int(pid), run_id=claimed.current_run_id, claim_lock=claimed.claim_lock,
+                log_offset=_kwl.consume_spawn_log_offset(claimed.id, board, fallback=pre_log_size),
+            )
         # Fires AFTER the PID (when reported) is durably persisted. Best-effort.
         _kb._fire_worker_spawned_hook(conn, claimed, str(workspace), pid, board=board)
-        # consecutive_failures is deliberately NOT reset here: resetting on
-        # spawn would let a task that keeps timing out loop forever. Cleared
-        # only on successful completion (complete_task).
         result.spawned.append((claimed.id, claimed.assignee or "", str(workspace)))
         _count_spawn(claimed.assignee)
         return True
@@ -2617,14 +2622,12 @@ def _default_spawn(task: Task, workspace: str, *, board: Optional[str] = None) -
     from gateway.systemd_scope import systemd_user_bus_env
     env = systemd_user_bus_env(env)
     log_f = _open_worker_log(task, board)
+    from hermes_cli.kanban_worker_log import record_spawn_log_offset
+    record_spawn_log_offset(task.id, board, os.fstat(log_f.fileno()).st_size)
     try:
         proc = subprocess.Popen(
-            cmd,
-            cwd=workspace if os.path.isdir(workspace) else None,
-            stdin=subprocess.DEVNULL,
-            stdout=log_f,
-            stderr=subprocess.STDOUT,
-            env=env,
+            cmd, cwd=workspace if os.path.isdir(workspace) else None,
+            stdin=subprocess.DEVNULL, stdout=log_f, stderr=subprocess.STDOUT, env=env,
             start_new_session=True,  # detached-spawn: ok — restart-safe kanban worker, must survive the dispatcher
             creationflags=subprocess.CREATE_NO_WINDOW if _kb._IS_WINDOWS else 0,
         )
@@ -2704,6 +2707,4 @@ from hermes_cli import kanban_db_workspace as _kbw
 # Sibling import is last too: ``kanban_db_respawn_guard`` defers its own
 # ``_kb`` import, so this binds even while ``kanban_db`` is mid-import, and it
 # keeps ``kanban_db_dispatch.check_respawn_guard`` patchable for tests.
-from hermes_cli.kanban_db_respawn_guard import (
-    DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS, _record_rate_limit_reset, check_respawn_guard,
-)
+from hermes_cli.kanban_db_respawn_guard import _record_rate_limit_reset, check_respawn_guard

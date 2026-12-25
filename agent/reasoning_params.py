@@ -47,6 +47,34 @@ def _cached_probe(agent, cache_attr: str, probe, unknown, definitive):
     return value
 
 
+def consume_ephemeral_reasoning_off(agent) -> bool:
+    """Consume the one-shot "answer without thinking" continuation flag.
+
+    Set by the length-continuation path when a request returned reasoning but NO
+    visible content (thinking ate the output cap); continuation turns never replay
+    prior reasoning, so thinking ON would re-burn the budget. When True the caller
+    overrides the wire reasoning_config with ``{"enabled": False, "effort": "none"}``
+    for exactly the next call. Prompt-cache cost is bounded to ONE cold prefix write
+    on config-sensitive providers (Anthropic, OpenAI) — far cheaper than four futile
+    full-budget continuations.
+    """
+    consumed = bool(getattr(agent, "_ephemeral_reasoning_off", False))
+    if consumed:
+        agent._ephemeral_reasoning_off = False
+    return consumed
+
+
+def reasoning_route_provider(agent):
+    """The logical custom route may be distinct from its generic transport provider."""
+    provider = getattr(agent, "provider", None)
+    if provider != "custom":
+        return provider
+    from agent.custom_entry_pool import custom_header_name
+
+    return custom_header_name(provider, getattr(agent, "requested_provider", None),
+                              agent.base_url, getattr(agent, "api_key", None)) or provider
+
+
 def unset_reasoning_default(agent) -> dict | None:
     """Reasoning config for a main-loop request whose ``agent.reasoning_effort`` is unset.
 

@@ -678,7 +678,10 @@ def _entry_base_url(entry: dict, keys: tuple = ("base_url", "url", "api")) -> st
 
 
 def _entry_api_mode(entry: dict) -> str | None:
-    return str(entry.get("api_mode") or entry.get("transport") or "").strip().lower() or None
+    from hermes_cli.config_providers import _canonical_api_mode
+
+    raw = str(entry.get("api_mode") or entry.get("transport") or "").strip().lower()
+    return _canonical_api_mode(raw) if raw else None
 
 
 def _entry_credentials(entry: dict, *key_env_keys: str) -> tuple[Any, str, str]:
@@ -1147,7 +1150,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
                 "slug": ep_name, "name": _group_display_name(display_name), "api_url": api_url, "models": [],
                 "has_explicit_models": False,
                 "api_key": inline_api_key or _scoped_key_env(key_env),
-                "headers": headers, "api_mode": ep_cfg.get("api_mode"),
+                "headers": headers, "api_mode": _entry_api_mode(ep_cfg),
                 "discovery_allowed": bool(api_url) and _discover_flag(ep_cfg), "raw_names": [], "aliases": set()}
         grp = ep_groups[group_key]
         # ``default_model`` is the legacy key; ``model`` matches custom_providers.

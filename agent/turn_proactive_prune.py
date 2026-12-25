@@ -34,17 +34,29 @@ def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
     handle it exactly as on an unpruned turn. A row the TUI/Desktop already wrote at submit is skipped: the
     commit would clone it under a new id while the live dict keeps the old ``_row_id``. The prune replaces
     bodies in place and never drops rows, so ``current_turn_user_idx`` stays valid.
+
+    The stale-generation rearm runs on that same precondition and OUTSIDE the cold gate: a generation the
+    latch named can only be refreshed at a turn boundary, and inheriting ``prompt_cache_is_cold`` would keep
+    a warm-cache session locked out for the rest of its life. The reload replaces the durable prefix
+    row-for-row (same length, so the index above stays valid) and only when it matches exactly.
     """
     idx = out.current_turn_user_idx
     if (out.compressed or out.blocked or not agent.compression_enabled
             or not isinstance(idx, int) or not 0 < idx < len(out.messages)
             or any(isinstance(m, dict) and (m.get("_row_id") or m.get(_DB_PERSISTED_MARKER))
-                   for m in out.messages[idx:])
-            or not prompt_cache_is_cold(agent)):
+                   for m in out.messages[idx:])):
+        return
+    prefix = out.messages[:idx]
+    # A plugin ContextEngine is not a ContextCompressor and has no rearm; the hook is optional.
+    rearm = getattr(agent.context_compressor, "rearm_stale_generation", None)
+    rearmed = rearm(prefix) if callable(rearm) else None
+    if isinstance(rearmed, list) and len(rearmed) == len(prefix):
+        prefix = rearmed
+        out.messages = prefix + out.messages[idx:]
+    if not prompt_cache_is_cold(agent):
         return
     from agent import turn_context as _tc
 
-    prefix = out.messages[:idx]
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
     pruned = run_proactive_prune(agent, prefix, tokens, effective_task_id)
     if pruned is not prefix and len(pruned) == len(prefix):

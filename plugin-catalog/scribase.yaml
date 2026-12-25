@@ -1,0 +1,22 @@
+name: scribase
+repo: https://github.com/caelum0x/scribase-hermes-plugin
+sha: 9183480919e971fcd142eb2214538951746a27cd
+description: "Provision a hosted Postgres backend project on Scribase (api.scribase.com), lint a SQL migration against real migration-safety rules before running it, run read-only queries against the project's database, create/promote/discard a real copy-on-write Postgres branch for one agent task, and give the agent real persistent memory (store/recall/search/forget) backed by a Postgres table in its own project. Disclosure — a pre_tool_call hook sends scribase_create_project, scribase_branch_task create and discard, and any promote that is not a dry run to Hermes's approval gate (denial, timeout or an unattended run blocks the call); scribase_create_project and branch create make billable Scribase resources and save the new environment's Postgres connection URI and API keys to a private file (mode 0600) in the plugin's data folder, and the tool result says only where that file is; every organization/project/environment id is checked against ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ before any URL is built; scribase_lint_migration always sends apply=false and never opens a database session; scribase_query only ever runs inside a server-enforced Postgres READ ONLY transaction and cannot write; promote applies a real schema merge to the parent only when the control plane's merge plan is conflict-free and never forces one; discard permanently deletes a branch and its data and refuses any environment whose kind is not preview; scribase_memory_task's store/forget write through the project's write-mode SQL route (database/execute) to one dedicated, RLS-enabled table (hermes_agent_memories) whose only policy is scoped to service_role (it drops the role-less policy 1.3.0 created), forget deletes only the single row whose id is passed in, and every value it interpolates into SQL is hex-encoded, never model-supplied SQL. Network only to api.scribase.com or the user-configured api_base_url (https required except on the local computer), authenticated with SCRIBASE_API_KEY; redirects are never followed, so the key can't reach another host."
+maintainer: caelum0x
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: "https://docs.scribase.com"
+version: "1.5.0"
+capabilities:
+  provides_tools:
+    - scribase_create_project
+    - scribase_lint_migration
+    - scribase_query
+    - scribase_branch_task
+    - scribase_memory_task
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - SCRIBASE_API_KEY

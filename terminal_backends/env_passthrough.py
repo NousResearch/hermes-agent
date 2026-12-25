@@ -54,7 +54,7 @@ def _is_hermes_provider_credential(name: str) -> bool:
     in the ``execute_code`` child); non-Hermes keys (TENOR_API_KEY, …) stay
     registerable. Fails closed when the blocklist cannot be imported."""
     try:
-        from terminal_backends.local_env_policy import _is_withheld_credential_name, _profile_alias_lookup  # health: allow PLC0415 -- inside the try on purpose: a policy module that cannot be imported refuses the name
+        from terminal_backends.local_env_policy import _is_withheld_credential_name, _profile_alias_lookups  # health: allow PLC0415 -- inside the try on purpose: a policy module that cannot be imported refuses the name
     except Exception as e:
         logger.warning(
             "env passthrough: provider credential blocklist import failed; "
@@ -62,12 +62,10 @@ def _is_hermes_provider_credential(name: str) -> bool:
         return True
     # Case-folded membership too: the remote-exec env builder resolves each
     # registered name via os.getenv(), which is case-insensitive on Windows, so
-    # ``openai_api_key`` would tunnel the real OPENAI_API_KEY into children. The bound profile's
-    # ``<NAME>_<PROFILE>`` spelling is its <NAME> credential, so it is refused with <NAME>.
-    if _is_withheld_credential_name(name):
-        return True
-    alias = _profile_alias_lookup()(name)
-    return alias is not None and _is_withheld_credential_name(alias)
+    # ``openai_api_key`` would tunnel the real OPENAI_API_KEY into children. The bound (and the launch)
+    # profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential, so it is refused with <NAME>.
+    return _is_withheld_credential_name(name) or any(
+        (alias := of(name)) is not None and _is_withheld_credential_name(alias) for of in _profile_alias_lookups())
 
 
 def register_env_passthrough(var_names: Iterable[str]) -> list[str]:

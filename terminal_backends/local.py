@@ -40,7 +40,7 @@ from terminal_backends.local_env_policy import (
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
-    _bootstrap_token_env_now, _is_withheld_credential_name, _per_call_secret_env, _profile_alias_lookup, _profile_suffixed,
+    _bootstrap_token_env_now, _is_withheld_credential_name, _per_call_secret_env, _profile_alias_lookups, _profile_suffixed,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
@@ -341,7 +341,7 @@ def _filter_secret_env(
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
     registered = _per_call_secret_env()
-    alias_of = _profile_alias_lookup()
+    lookups = _profile_alias_lookups()
     # Exact names only (no numbered siblings); unlike provider keys, env_passthrough may register them.
     plugin_secrets = plugin_secret_env()
     for key, value in items.items():
@@ -354,9 +354,10 @@ def _filter_secret_env(
             continue
         if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
             continue
-        # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential: withheld with it,
-        # and no passthrough or carve-out names the suffixed spelling.
-        if (alias := alias_of(key)) and (alias in plugin_strip_folded or _is_withheld_credential_name(alias, registered)):
+        # The bound (and the launch) profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential:
+        # withheld with it, and no passthrough or carve-out names the suffixed spelling.
+        if any((alias := of(key)) and (alias in plugin_strip_folded or _is_withheld_credential_name(alias, registered))
+               for of in lookups):
             continue
         first_party = _is_terminal_first_party_env(key)
         # Tier 1 is stripped here as in hermes_subprocess_env; only the context-gated BUZZ_* carve-out
@@ -400,9 +401,9 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     # declared secret again (#114209); _scrub_child_env calls it the same way.
     from terminal_backends.env_passthrough import scoped_passthrough_additions
     strip_folded = {k.upper() for k in plugin_strip}  # case-folded like _filter_secret_env
-    alias_of = _profile_alias_lookup()  # and the profile-suffixed spelling of a strip key, as there
+    lookups = _profile_alias_lookups()  # and the profile-suffixed spelling of a strip key, as there
     out.update((k, v) for k, v in scoped_passthrough_additions(out).items()
-               if k.upper() not in strip_folded and alias_of(k) not in strip_folded)
+               if k.upper() not in strip_folded and not any(of(k) in strip_folded for of in lookups))
     path_key = _path_env_key(out)
     # Keep bare ``hermes`` invocations available to child jobs even when the gateway was launched by a
     # service manager or cron without the console script's directory on PATH. The terminal environment
@@ -456,7 +457,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool, target_home: str
     strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
                     | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
-    lookups = (_profile_alias_lookup(), *((_profile_alias_lookup(target_home),) if target_home else ()))
+    lookups = _profile_alias_lookups(target_home)
 
     def withheld(key: str) -> bool:
         return (key.upper() in strip_folded or _is_op_vault_auth(key)
@@ -465,7 +466,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool, target_home: str
 
     drop_bridge_markers(env)
     for key in list(env):
-        # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential. A child Hermes runs
+        # A judged profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential. A child Hermes runs
         # for itself keeps it: its own gateway or a ``key_cmd`` may be configured by that very name.
         if (withheld(key) or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
                 or (not inherit_credentials and any((alias := of(key)) is not None and withheld(alias) for of in lookups))):

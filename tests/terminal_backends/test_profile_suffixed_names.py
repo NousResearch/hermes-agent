@@ -9,12 +9,15 @@ here are literal names, never read from the finished blocklist.
 
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from agent import secret_scope
 from agent import terminal_env_registry
 from agent.terminal_env_provider import TerminalEnvironmentProvider
+from gateway.session_managed_worker import _worker_env
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
 from tests.tools._child_env_fixtures import observe_child, observe_terminal
 from terminal_backends import local
@@ -227,3 +230,76 @@ def test_bound_and_target_suffix_are_each_judged(isolated_home, monkeypatch):
     child = local.served_profile_child_env(target_home=target, inherit_credentials=True)
     assert observe_child(child, names) == _expected(withheld=names[:2], kept=names[2:])
 
+
+
+# Launched as `work`, serving `other`: the process env holds the launch agent's suffixed names.
+SERVED_WITHHELD = WITHHELD + ["OPENAI_API_KEY_OTHER"]
+SERVED_ORDINARY = ["MY_TOOL_TOKEN_WORK", "OPENAI_BASE_URL_WORK", "MY_TOOL_SETTING", "OPENAI_API_KEY_THIRD"]
+SERVED_NAMES = SERVED_WITHHELD + SERVED_ORDINARY
+
+
+@pytest.fixture
+def serving_other(isolated_home, monkeypatch):
+    """`work` is the launch agent and `other` the bound one; yields `other`'s home."""
+    _serve_profile(isolated_home, monkeypatch)
+    other = isolated_home / "hermes" / "profiles" / "other"
+    other.mkdir(parents=True)
+    _set(monkeypatch, SERVED_NAMES)
+    token = set_hermes_home_override(other)
+    try:
+        yield other
+    finally:
+        reset_hermes_home_override(token)
+
+
+@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal", "served", "served_credentialed",
+                                     "gateway", "managed_worker"])
+def test_served_agent_children_get_no_launch_agent_suffixed_name(serving_other, builder):
+    """A suffixed name of the launch agent that is only in the process environment is that agent's
+    credential: the children of another agent served by the same process do not get it."""
+    factories = {
+        "foreground": lambda: local._make_run_env({}),
+        "background": lambda: local._sanitize_subprocess_env(dict(os.environ)),
+        "nonterminal": local.hermes_subprocess_env,
+        "served": local.served_profile_child_env,
+        "served_credentialed": lambda: local.served_profile_child_env(inherit_credentials=True),
+        "gateway": lambda: local.gateway_child_env(serving_other),
+        "managed_worker": lambda: _worker_env(SimpleNamespace(profile_id=str(serving_other))),
+    }
+    assert observe_child(factories[builder](), SERVED_NAMES) == _expected(SERVED_WITHHELD, SERVED_ORDINARY)
+
+
+def test_launch_agent_suffixed_name_cannot_be_declared_while_another_agent_is_served(serving_other):
+    assert sorted(register_env_passthrough(SERVED_NAMES)) == sorted(SERVED_WITHHELD)
+    assert [n for n in SERVED_NAMES if is_env_passthrough(n)] == SERVED_ORDINARY
+
+
+def test_launch_agent_suffixed_spelling_of_a_declared_key_leaves_the_served_agents_session(
+        serving_other, monkeypatch):
+    names = ["THETA_PROXY_KEY_WORK", "THETA_PROXY_KEY_OTHER", "THETA_PROXY_KEY_THIRD"]
+    _set(monkeypatch, names)
+    env = local.LocalEnvironment(cwd=str(serving_other), timeout=30)
+    try:
+        assert observe_terminal(env, names) == _expected(withheld=[], kept=names)
+        config = serving_other / "config.yaml"
+        config.write_text("model:\n  provider: theta\n  key_env: THETA_PROXY_KEY\n", encoding="utf-8")
+        os.utime(config, ns=(1, 1))
+        assert observe_terminal(env, names) == _expected(withheld=names[:2], kept=names[2:])
+    finally:
+        env.cleanup()
+
+
+def test_launch_agents_own_credentialed_child_keeps_its_suffixed_name_while_serving_another(serving_other):
+    child = local.hermes_subprocess_env(inherit_credentials=True)
+    assert observe_child(child, WITHHELD) == _expected(withheld=[], kept=WITHHELD)
+
+
+def test_scope_held_launch_agent_suffixed_strip_key_is_not_added_back(serving_other, backend_strip_key):
+    names = ["ACME_BACKEND_TOKEN_WORK", "ACME_BACKEND_TOKEN_OTHER", "MY_TOOL_TOKEN_WORK"]
+    register_env_passthrough(names)
+    token = secret_scope.set_secret_scope(dict.fromkeys(names, VALUE))
+    try:
+        child = local._make_run_env({})
+    finally:
+        secret_scope.reset_secret_scope(token)
+    assert {k: child.get(k) for k in names} == _expected(withheld=names[:2], kept=names[2:])

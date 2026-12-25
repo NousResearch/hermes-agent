@@ -14,7 +14,7 @@ from typing import Any, Callable, Iterable, Optional
 from agent.secret_sources.registry import _active_profile_name, _profile_alias_target, bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
 from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
-from hermes_constants import get_hermes_home, hermes_home_key
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home, hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -349,11 +349,20 @@ def _profile_alias_lookup(home: str | os.PathLike | None = None) -> Callable[[st
     return lambda name: _profile_alias_target(name.upper(), profile)
 
 
+def _profile_alias_lookups(target_home: str | os.PathLike | None = None) -> tuple[Callable[[str], Optional[str]], ...]:
+    """One :func:`_profile_alias_lookup` per profile a child env is judged for: the bound one, the
+    launch one (while another profile is served the process env still holds the launch profile's
+    suffixed names, and they are that profile's credentials) and *target_home*'s. One lookup each,
+    never merged: one profile's suffix can end with another's (``work``, ``key-work``)."""
+    homes = dict.fromkeys(str(home) for home in (get_hermes_home(), get_routing_process_hermes_home(), target_home) if home)
+    return tuple(_profile_alias_lookup(home) for home in homes)
+
+
 def _profile_suffixed(names: Iterable[str]) -> frozenset[str]:
-    """The bound profile's ``<NAME>_<PROFILE>`` spelling of each of *names* that has one (see above)."""
-    profile = _active_profile_name(get_hermes_home())
-    suffix = "_" + profile.replace("-", "_").upper()
-    return frozenset(name + suffix for name in names if profile and _profile_alias_target(name + suffix, profile))
+    """The bound and the launch profile's ``<NAME>_<PROFILE>`` spelling of each of *names* that has one (see above)."""
+    profiles = {_active_profile_name(home) for home in (get_hermes_home(), get_routing_process_hermes_home())} - {""}
+    spelled = ((name + "_" + profile.replace("-", "_").upper(), profile) for name in names for profile in profiles)
+    return frozenset(spelling for spelling, profile in spelled if _profile_alias_target(spelling, profile))
 
 
 def _is_withheld_credential_name(name: str, _registered: frozenset | None = None) -> bool:

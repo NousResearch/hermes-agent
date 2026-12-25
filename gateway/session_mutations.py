@@ -413,6 +413,10 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     # session; a refused commit only releases a one-off engine.
                     from gateway.session_mutation_compress import finish_compress_engine
                     await finish_compress_engine(authority, prepared, result if applied else None)
+        if applied and operation == 'compress' and result['target_session_id'] == result['previous_target_session_id']:
+            # Before the projection lets a queued turn run. A rotation's child stores no prompt and builds its own.
+            from agent.prompt_refresh import request_refresh_after_compaction
+            await asyncio.to_thread(request_refresh_after_compaction, store, result['target_session_id'])
         if applied and operation in {'archive', 'sidebar'} and 'archived' in params['payload']:
             # First, with no await since the commit: no result may find the archived chat still viewed. An
             # exact retry parks nobody, since the user may have reopened the chat meanwhile.

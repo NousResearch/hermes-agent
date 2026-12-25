@@ -727,6 +727,7 @@ class GatewayTurnHygieneMixin:
             self, session_key, session_entry.session_id, auto_mode=_hyg_codex_auto, history=history,
             approx_tokens=plan.approx_tokens, timeout_seconds=hs.total_ceiling_seconds,
             failure_cooldown_seconds=hs.failure_cooldown_seconds,
+            hard_limit_reached=plan.msg_count >= hs.hard_msg_limit,
         )
         logger.info(
             "Session hygiene (codex app-server): %s (session=%s, mode=%s, ~%s tokens)",

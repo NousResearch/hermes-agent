@@ -391,6 +391,9 @@ class AIAgent(
             _call_engine_hook(engine, "on_session_end", old_session_id, previous_messages)
         if reset_engine:
             _call_engine_hook(engine, "on_session_reset")
+            # Host-owned: a plugin's on_session_reset need not know the compaction wait the host armed.
+            from agent.turn_usage import discard_pending_compaction_verdict
+            discard_pending_compaction_verdict(engine)
 
         should_start = bool(old_session_id or previous_messages is not None or carry_over_context or extra_context)
         target_session_id = new_session_id or getattr(self, "session_id", "") or ""
@@ -1428,7 +1431,7 @@ class AIAgent(
             tasks=_strip_model_hidden_task_fields(function_args.get("tasks")),
             max_iterations=function_args.get("max_iterations"), role=function_args.get("role"),
             background=not (getattr(self, "_delegate_depth", 0) > 0), images=function_args.get("images"),
-            action=function_args.get("action"), fail_fast=function_args.get("fail_fast"),
+            action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
             request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
         )

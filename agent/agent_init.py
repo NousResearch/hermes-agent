@@ -475,7 +475,7 @@ _TURN_STATE: dict[str, Any] = {
     "_last_activity_provenance": ActivityProvenance.UNKNOWN,
     "_session_activity_last_persist_mono": 0.0,  # rate-limits durable SessionDB stamps
     "_current_tool": None,
-    "_api_call_count": 0,
+    "_api_call_count": 0, "_ephemeral_max_output_tokens": None,  # the latter: one-shot output cap for the next request
     # Opt-out for the between-turns MCP refresh; set on forks that need byte-identical tools[].
     "_skip_mcp_refresh": False,
     # Registry generation of the tool snapshot (set in _load_tools): a late refresh rejects
@@ -966,17 +966,8 @@ def _client_kwargs_from_routed(client, timeout) -> dict[str, Any]:
 
 
 def _load_tools(agent, enabled_toolsets, disabled_toolsets):
-    # A feature that left core (Home Assistant) is installed once per process before discovery, so its tools
-    # are in this snapshot; outcomes wait for a turn someone sees (deliver_kept_startup_notices), maybe not ours.
-    from hermes_cli.left_core_migration import recover_at_startup
-    recover_at_startup()
-    # A multiplexed gateway may have switched HERMES_HOME since tools.schemas was imported;
-    # make sure this profile's plugins are discovered before the tool snapshot.
-    try:
-        from hermes_cli.plugins import discover_plugins
-        discover_plugins()
-    except Exception:
-        logger.warning("Plugin discovery failed during agent setup", exc_info=True)
+    from agent.tool_snapshot import settle_tool_sources
+    settle_tool_sources(agent)
 
     # Capture the registry generation FIRST so a concurrent refresh can detect staleness, and the delegation
     # backend this delegate_task is built from: the session routes on it (agent/delegation_backends.py).

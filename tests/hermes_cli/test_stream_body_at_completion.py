@@ -11,6 +11,7 @@ import pytest
 
 import cli as cli_module
 from cli import HermesCLI
+from hermes_cli.cli_stream_output import seal_worker
 from hermes_cli.gateway_agent import GatewayAgent
 from hermes_cli.gateway_connection import GatewayConnection
 from tests.hermes_cli import test_classic_cli_gateway_session as sessions
@@ -222,7 +223,7 @@ def test_abandoned_nonblocking_flush_does_not_duplicate_active_flush(monkeypatch
     assert entered.wait(5), "worker did not enter _flush_stream"
 
     # Settling an abandoned turn must not block on the stuck printer or print the tail a second time.
-    cli._flush_stream(blocking=False)
+    seal_worker(cli, worker)
     release.set()
     worker.join(5)
     assert not worker.is_alive()

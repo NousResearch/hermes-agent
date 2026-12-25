@@ -65,25 +65,30 @@ def remove_session_files(sessions_dir: Optional[Path], session_ids: Sequence[str
 
 
 def collect_retired_spillover(store, store_home) -> None:
-    """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. Unknown reference set for a directory: keep its files and candidates."""
+    """Unlink retired archives (spillover, and the proactive prune's originals) no surviving message references (a branch or compression sibling sharing the pointer keeps it until it dies too), then drop the collected candidates. A candidate is a spillover basename or a ``cache/pruned/<name>`` reference. A collected prune original also retires the spills it links to. Unknown reference set for a directory: keep its files and candidates."""
     from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR
-    from tools.results import referenced_spillover_names
-    by_dir: dict[str, list[tuple[str, str]]] = {}
+    from tools.results import referenced_spillover_names, spills_linked_from
+    by_dir: dict[str, list[tuple[Optional[str], str]]] = {PRUNED_SUBDIR: [], SPILLOVER_SUBDIR: []}  # originals first: they link to spills
     for key, ref in store.admissions.retired_candidates("spillover"):
         subdir, name = (PRUNED_SUBDIR, ref[len(PRUNED_SUBDIR) + 1:]) if ref.startswith(PRUNED_SUBDIR + "/") else (SPILLOVER_SUBDIR, ref)
-        by_dir.setdefault(subdir, []).append((key, name))
+        by_dir[subdir].append((key, name))
     done = []
     for subdir, rows in by_dir.items():
         archive_dir = Path(store_home) / subdir
+        if not rows:
+            continue
         if (referenced := referenced_spillover_names(archive_dir)) is None:
             continue
         for key, name in rows:
             try:
                 if name not in referenced:
+                    linked = spills_linked_from(archive_dir / name) if subdir == PRUNED_SUBDIR else ()
                     (archive_dir / name).unlink(missing_ok=True)
+                    by_dir[SPILLOVER_SUBDIR].extend((None, spill) for spill in linked)
             except OSError:
                 continue  # stays a candidate for the next delete/prune pass
-            done.append(key)
+            if key is not None:
+                done.append(key)
     if done:
         store.admissions.drop_retired_candidates(done)
 

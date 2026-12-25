@@ -103,7 +103,7 @@ DELEGATION_COMPLETION_STATUSES = ("completed", "error", "interrupted", "stalled"
 COMPLETION_DELIVERIES = ("pending", "delivered")
 #: The task fields a dispatch records, also the worker dispatch allowlist.
 DELEGATION_TASK_FIELDS = ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes",
-                          "task_keys", "call_task_indexes", "inline")
+                          "call_task_indexes", "inline")
 DELEGATION_TASK_KEYS = frozenset(DELEGATION_TASK_FIELDS)
 #: Event route key -> ledger column.
 DELEGATION_ROUTE_KEYS: Mapping[str, str] = {

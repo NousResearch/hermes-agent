@@ -36,6 +36,7 @@ from agent.context_engine.host import (
 )
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
@@ -53,6 +54,7 @@ from agent.manual_compression_feedback import CompressionOutcome, compression_ab
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
@@ -2935,12 +2937,9 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
     """Refresh tool schemas (``tool_undo``: see ``refresh_agent_mcp_tools``) and rebuild the system prompt at the
     commit boundary."""
     if getattr(agent, "_retain_seeded_system_prompt", False) is True:
-        # Gateway hygiene / gateway /compress run a detached agent with a reduced toolset and no live
-        # surface: its builder output drops the skills index, external provider blocks and tool guidance,
-        # and the commit below would persist that over the live session's snapshot (restored verbatim by
-        # the next fresh agent). Keep the seeded bytes; the live agent's own compaction propagates updates.
-        # Returning here also deliberately skips _refresh_agent_tool_definitions: its MCP refresh persists
-        # the agent's tool names, which would overwrite the session's saved tools[] with the memory-only set.
+        # Detached gateway compression has only a reduced toolset. Rebuilding here would persist
+        # an incomplete prompt and overwrite the live session's saved tools. Keep both intact;
+        # after commit the next live turn can refresh the prompt with the full toolset.
         if agent._cached_system_prompt:
             from agent.system_prompt import reconstruct_static_prefix
             reconstruct_static_prefix(agent, system_message=system_message, log_label="compression seeded-prompt")
@@ -3215,24 +3214,6 @@ def _warn_summary_or_aux_fallback(agent: Any) -> None:
                 f"ℹ Configured compression model '{_aux_fail_model}' failed, so Hermes summarised "
                 "with your main model instead. Check auxiliary.compression.model in your config."
             )
-
-
-def _reset_read_dedup_caches(task_id: str, *, session_id: str = "") -> None:
-    """Advance the file-read and skill_view repeat-read dedup to a fresh generation after a boundary.
-    The mtime map is kept: the first read of each unchanged key returns full content compaction may have
-    omitted; later reads return stubs, and stub-hit counters restart at the same boundary (#84857).
-    The computer_use screenshot dedup is session-keyed and forgets its last frame for the same reason.
-    """
-    with contextlib.suppress(Exception):
-        from tools.builtin.files.tracking import reset_file_dedup
-        reset_file_dedup(task_id)
-    if session_id:
-        with contextlib.suppress(Exception):
-            from tools.computer_use.tool import reset_screenshot_dedup
-            reset_screenshot_dedup(session_id)
-    with contextlib.suppress(Exception):
-        from tools.skills_tool import reset_skill_view_dedup
-        reset_skill_view_dedup(task_id)
 
 
 def _finish_compaction_boundary(
@@ -4088,8 +4069,12 @@ def compress_context(
         agent._last_compression_outcome = (
             committed_outcome if lifecycle.history_kept or commit.old_session_id else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
+            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
+            with contextlib.suppress(Exception):
+                from tools.vision_tools_history_budget import forget_compacted_attachments
+                forget_compacted_attachments(compressed)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
+            refresh_if_seeded(agent)
         _emit_compression_attempt_telemetry(
             agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,
             failure_class=("session_split_failed" if split_status in {"failed_not_indexed", "aborted"} else None),

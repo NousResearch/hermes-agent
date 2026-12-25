@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
-from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
+from tools.results import ARCHIVE_POINTER_SEP, GUARDRAIL_REFUSAL_KEY, has_archive_pointer
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
@@ -117,6 +117,61 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
         size -= len(body) - len(excerpt)
         if size <= budget:
             break
+
+
+# Opens each text the agent loop itself appends after a finished tool result (AGENTS.md hints from
+# ``subdirectory_hints``, loop warnings and repeat notices from ``tool_guardrails``, and the notices
+# ``plugin_live_notes`` puts on the next result: late LSP verdicts, plugin go-live, MCP reconcile).
+_LOOP_APPENDED_OPENERS = tuple(
+    f"\n\n[{label}: " for label in (
+        "Subdirectory context discovered", "Tool loop warning", "Tool loop hard stop", "Tool loop steer", "hermes note",
+    )
+) + (
+    "\n\n[SYSTEM NOTICE — iteration budget checkpoint] ",
+    "\n\n[SYSTEM NOTICE — run time budget nearly exhausted] ",
+    "\n\nLSP diagnostics introduced by your earlier edit of ",
+    "\n\n[System note: plugin ",
+    "\n\n<system-reminder>\nMCP servers reconciled",
+)
+
+
+# Every key an executor refusal can carry. A tool that ran adds its own (``bytes_written``, ``output``), so its text is not believed.
+_EXECUTOR_REFUSAL_KEYS = frozenset({"error", "message", "argument_paths", "guardrail", GUARDRAIL_REFUSAL_KEY, "executed"})
+
+
+def _is_native_refusal(tool_name: str, body: Any) -> bool:
+    """*body* has the exact shape a built-in tool gives a call it refused to run. Command output and file
+    text cannot take it: terminal's guards leave ``output`` empty, the write guards return only ``error``."""
+    if not isinstance(body, dict) or not isinstance(error := body.get("error"), str):
+        return False
+    if body.get("executed") is False and set(body) <= _EXECUTOR_REFUSAL_KEYS:
+        return True
+    if error.startswith("BLOCKED"):
+        if set(body) == {"error"}:  # policy, plugin, or write guard
+            return True
+        if set(body) == {"status", "operation", "tool", "readback", "error"}:
+            return body["status"] == "blocked" and body["tool"] == tool_name
+    if tool_name == "terminal":
+        return body.get("output") == "" and (
+            body.get("executed") is False
+            or (body.get("exit_code") in (-1, 1) and body.get("status") in ("blocked", "pending_approval"))
+        )
+    return False
+
+
+def without_loop_text(tool_name: str, content: str) -> str:
+    """A built-in tool's refusal without the hint, warning or notice the agent loop appended after its JSON; any
+    other content unchanged. With that text the refusal no longer parses, so the stub said "ran" or
+    "wrote to" for a call the user denied."""
+    if tool_name not in ("terminal", "write_file", "patch") or not content.startswith("{") or "\n\n" not in content:
+        return content
+    try:
+        body, end = json.JSONDecoder().raw_decode(content)
+    except (ValueError, RecursionError):
+        return content
+    if content.startswith(_LOOP_APPENDED_OPENERS, end) and _is_native_refusal(tool_name, body):
+        return content[:end]
+    return content
 
 
 def _search_fields(content: str) -> dict:
@@ -556,28 +611,32 @@ class ProactivePruneMixin:
         # spare, each of its results still gets an excerpt rather than a one-line stub (kvnloo on #156097).
         pending_round = cc._pending_tool_round(result)
 
-        def _protected_region_tokens() -> int:
-            return sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
-
+        if demote_end <= prune_boundary:
+            return 0
+        # Repricing the tail after each visit is quadratic. Only replaced rows change its total.
+        region_tokens = sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
+        if region_tokens <= soft_ceiling:
+            return 0
         demoted = 0
 
         def _shrink_at(i: int) -> None:
-            nonlocal demoted
+            nonlocal demoted, region_tokens
             if i in spared:
                 return
             # An unread row keeps a head/tail excerpt: a one-line stub for output the model never saw
             # invites the same blind answer or re-run this PR exists to stop (#137105, kvnloo on #156097).
             demote = self._demote_unread_at if i in pending_round else self._demote_tool_result_at
-            demoted += demote(result, i, call_id_to_tool, min_prune_chars)
+            original = result[i]
+            if demote(result, i, call_id_to_tool, min_prune_chars):
+                demoted += 1
+                region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 
-        if demote_end <= prune_boundary or _protected_region_tokens() <= soft_ceiling:
-            return 0
         for i in range(start, demote_end):
             _shrink_at(i)
-            if _protected_region_tokens() <= soft_ceiling:
+            if region_tokens <= soft_ceiling:
                 break
         # If the recent floor is still dominated by huge tool bodies, demote all but the newest.
-        if _protected_region_tokens() > soft_ceiling:
+        if region_tokens > soft_ceiling:
             last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), None)
             for i in (i for i in range(start, len(result)) if i != last_tool_idx):
                 _shrink_at(i)
@@ -586,14 +645,14 @@ class ProactivePruneMixin:
             # model can page it; any other row takes the plain one-line stub (#137105).
             if (
                 last_tool_idx is not None and last_tool_idx not in spared and last_tool_idx >= prune_boundary
-                and _protected_region_tokens() > soft_ceiling
+                and region_tokens > soft_ceiling
             ):
                 _shrink_at(last_tool_idx)
         if demoted and not self.quiet_mode:
             logger.info(
                 "Pre-compression pressure demotion: reclaimed protected-tail tool output (%d change(s); "
                 "protected region now ~%s tokens, soft ceiling %s)",
-                demoted, f"{_protected_region_tokens():,}", f"{soft_ceiling:,}",
+                demoted, f"{region_tokens:,}", f"{soft_ceiling:,}",
             )
         return demoted
 

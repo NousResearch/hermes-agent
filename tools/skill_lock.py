@@ -113,6 +113,20 @@ def skill_refusal(name: str) -> str:
             f"`hermes curator unlock {name}` or the lock switch in Desktop.")
 
 
+def review_skill_refusal(name: str) -> str:
+    """The refusal a background pass gets (self-improvement review, /refine, curator). The foreground
+    "tell the user what you would change" would send a review's lesson to a reply nobody reads; a
+    locked skill is one that does not fit, so the lesson goes on down the review's preference order,
+    never into a copy of the locked skill."""
+    return (f"Skill '{name}' is locked by the user (only they can lift it, with `hermes curator unlock "
+            f"{name}`), so it cannot be changed. Don't retry it and don't copy, rewrite or recreate it under "
+            f"another name. If you were recording a lesson, treat the locked skill as one that does not fit "
+            f"and write only the new lesson (naming '{name}' rather than restating its rules) through the "
+            f"next steps of your preference order, in order: an existing umbrella skill that covers the "
+            f"class (check skills_list), then a support file, and a new class-level skill only when "
+            f"nothing else fits.")
+
+
 RECORD_REFUSAL = ("skills/.usage.json holds the user's skill locks, so the agent cannot change it "
                   "while any skill is locked.")
 UNREADABLE_RECORD_REFUSAL = (

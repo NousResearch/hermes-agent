@@ -238,8 +238,12 @@ class GatewayAgent:
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.
         self.viewer_turn_callback = None
-        # Set by the CLI: puts the reply so far on screen before a job card opens (``_reply_before_card``).
+        # Set by the CLI: puts the reply so far on screen before a job card opens, and when a streamed
+        # reply's ``message.complete`` arrives (``_reply_before_card``).
         self.reply_before_card_callback = None
+        # Set by the CLI: prints a tool's ``inline_diff`` (``_print_inline_diff``), so a worker the CLI
+        # stopped waiting for paints none.
+        self.inline_diff_callback = None
         # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
         # input or its cache timer, so a frame landing between turns (a background compaction's new
         # size and cold cache) otherwise stays unseen until the next keypress.
@@ -1019,6 +1023,7 @@ class GatewayAgent:
             if self._owns(turn):
                 self._generation_done()
         if isinstance(outcome, Exception) and self._owns(turn):
+            self._flush_streamed_reply()
             return self._failed(history, user_message, str(outcome) or DISCONNECTED,
                                 failure_reason="gateway_connection")
         result = self._result(history, user_message, outcome, turn) if self._owns(turn) else None
@@ -1026,7 +1031,17 @@ class GatewayAgent:
             return self._failed(history, user_message, "A later turn took over this terminal.")
         if turn.gapped:
             self._paint_owed(turn, result, outcome, stream_callback)
+        self._flush_streamed_reply()
         return result
+
+    def _flush_streamed_reply(self) -> None:
+        """Flush a streamed reply's buffered tail; a paint error must never discard the turn result."""
+        if self.stream_delta_callback is None:
+            return
+        try:
+            self._reply_before_card()
+        except Exception:
+            logger.debug("reply flush at turn end failed", exc_info=True)
 
     def _drain_stale(self):
         """Frames left from an earlier turn of this viewer (a late settlement) are not this turn's. A
@@ -1128,6 +1143,11 @@ class GatewayAgent:
                 self._generation = params["execution_generation"]
                 self._state().execution_generation = params["execution_generation"]
             if kind == "message.complete":
+                if not turn.gapped:
+                    # No delta follows the completion: the streamed reply's unfinished last line prints
+                    # now, not after the receipt read and this thread's teardown. A gapped turn still
+                    # owes text (``_paint_owed``), so its line waits for the end-of-turn flush.
+                    self._flush_streamed_reply()
                 return payload
             if kind == "session.replay_gap":
                 outcome = self._recover(turn)
@@ -1268,11 +1288,8 @@ class GatewayAgent:
             self._todo_from_result(result)
         diff = payload.get("inline_diff")
         if isinstance(diff, str) and diff:
-            from cli import _cprint
-            from hermes_cli.cli_modern_layout import diff_printer
-            emit = diff_printer(_cprint)
-            for line in diff.rstrip("\n").splitlines():
-                emit(line)
+            if self.inline_diff_callback is not None:
+                self.inline_diff_callback(diff)
             if name == "delegate_task" and self.tool_complete_callback is not None:
                 self.tool_complete_callback(call_id, name, args, result)
         elif self.tool_complete_callback is not None:

@@ -608,6 +608,7 @@ export interface Usage {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_miss?: PromptCacheMiss | null
   [key: string]: unknown
 }
 /** ``gateway/session_usage.py::plan_gauge``: a window plan's allowance for the status bar. */
@@ -616,6 +617,37 @@ export interface PlanGauge {
   label: string
   used_bp: number
   resets_at_ms?: number | null
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::miss_payload``: this agent's local cache-miss ledger. ``observed`` is the latest reply's ``hit`` | ``miss`` | ``first`` | ``unreported``; ``scope`` is ``main`` or ``child`` (a subagent's own agent). ``written_tokens`` is what the provider reported writing on unexpected misses (``writes_unknown`` of them named no write counter), ``recached_tokens`` Hermes' estimate of what they did not read. */
+export interface PromptCacheMiss {
+  scope: string
+  observed: string
+  requests: number
+  expected: number
+  surprises: number
+  recached_tokens: number
+  written_tokens?: number
+  writes_unknown?: number
+  last?: PromptCacheMissReport | null
+  children?: PromptCacheMissChildren | null
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::MissReport``: the latest prompt-cache miss, content-free. ``kind`` is ``expected`` (Hermes rewrote the prefix) or ``surprise``; ``confidence`` is ``expected`` | ``likely`` | ``possible`` | ``unknown``; ``diverged_at`` names the first request piece that changed. */
+export interface PromptCacheMissReport {
+  at: number
+  kind: string
+  cause: string
+  confidence: string
+  read_tokens: number
+  write_tokens?: number | null
+  prompt_tokens: number
+  diverged_at: string
+}
+/** ``agent/prompt_cache_lifecycle/miss.py::ChildTally``: subagents' misses folded into their root chat. */
+export interface PromptCacheMissChildren {
+  expected: number
+  surprises: number
+  written_tokens: number
+  last?: PromptCacheMissReport | null
 }
 export interface McpServerStatus {
   name?: string
@@ -2214,12 +2246,14 @@ export interface UserDeviceDescriptor {
   computer_use?: boolean
   app_version?: string
   off_profiles?: string[]
+  on_profiles?: string[] | null
   connection_id?: string
 }
-/** The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
+/** The Desktop's "Execution on this computer" setting is Off: only the install and optional connection ids, never the machine's facts (hostname, user, home, OS). It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
 export interface UserDeviceOff {
   device_id: string
   mode: 'off'
+  connection_id?: string
 }
 export interface ClientCapabilitiesResult {
   server_requests: string[]
@@ -2231,6 +2265,7 @@ export interface ClientCapabilitiesResult {
   device_bridge?: boolean
   device_bridge_profiles?: boolean
   device_bridge_connections?: boolean
+  device_bridge_allowlist?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -2717,10 +2752,11 @@ export interface SessionForeignImportResult {
   session_id: string
   already_imported?: boolean
 }
-/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. */
+/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card settles after a process reload; absent from older backends. */
 export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
   delegations?: FailedDelegation[]
+  outcomes?: DelegationOutcome[]
 }
 /** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
 export interface SubagentSnapshot {
@@ -2729,6 +2765,7 @@ export interface SubagentSnapshot {
   depth?: number | null
   goal?: string | null
   delegation_id?: string | null
+  task_index?: number | null
   model?: string | null
   started_at?: number | null
   status?: SubagentStatus | null
@@ -2749,6 +2786,12 @@ export interface FailedDelegation {
   dispatched_at?: number | null
   completed_at?: number | null
 }
+/** ``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation. */
+export interface DelegationOutcome {
+  delegation_id: string
+  task_index: number
+  status: string
+}
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
 }
@@ -2763,7 +2806,7 @@ export interface SubagentRosterTask {
   subagent_id: string
   goal: string
   status: SubagentStatus
-  started_at: number
+  started_at: number | null
 }
 export interface SubagentIdParams {
   session_id: string
@@ -4019,6 +4062,7 @@ export interface SessionUsageResult {
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
   cache_warm_until?: number | null
+  cache_miss?: PromptCacheMiss | null
   credits_lines?: string[] | null
   credits_usage_window?: boolean | null
   nous_route?: boolean | null
@@ -4040,6 +4084,7 @@ export interface SessionContextBreakdownResult {
   model: string
   context_files?: ContextFileSource[]
   prompt_cache?: PromptCacheWindow | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 export interface ContextCategory {
   color: string
@@ -5435,6 +5480,7 @@ export interface SessionStats {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -5670,7 +5716,7 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
-/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``). */
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript. An owner predating any of them omits it. */
 export interface WorkerAdoption {
   execution_id: string
   session_id: string
@@ -5680,6 +5726,8 @@ export interface WorkerAdoption {
   status: string
   last_sequence: number
   dispatch_receipts: boolean
+  publish_excluded_tail_ids?: boolean
+  compaction_prompt?: boolean
   [key: string]: unknown
 }
 export interface WorkerPersistParams {
@@ -5950,6 +5998,7 @@ export interface CanonicalCorrectionAck {
   execution_generation: number
   authority_epoch: number
   delivered?: false | null
+  submission_id?: string | null
 }
 /** A bare stop phrase typed while the session's voice chat is on: the chat ended, nothing was admitted (TUI-26). */
 export interface CanonicalVoiceStopped {
@@ -6198,6 +6247,7 @@ export interface CanonicalBotDeliverParams {
   session_id?: string | null
   author?: Record<string, unknown> | null
   notification_category?: string | null
+  presentation?: string | null
 }
 export interface CanonicalBotCancelParams {
   profile?: string | null
@@ -6691,13 +6741,18 @@ export interface UsageLimitCredits {
 export interface NoticePayload {
   message: string
 }
-/** ``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission; ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card (``session_automation.admission_display``: a background-process completion) and its model text, so a viewer that did not submit the turn paints the same header the submitter would. */
+/** ``message.start``. Automation admissions carry their async-result card (``session_automation.admission_display``); visible human admissions carry their public prompt fields (``session_display.start_user_prompt_payload``) so peer viewers watching an open session render messages sent from another client (e.g. Mobile → Desktop) live. */
 export interface MessageStartPayload {
   display_kind?: string | null
   display_text?: string | null
   notification_category?: string | null
   text?: string | null
   turn_id?: string | null
+  user_text?: string | null
+  user_attachment_refs?: string[] | null
+  user_submission_id?: string | null
+  user_prompt_deferred?: boolean | null
+  user_prompt_batch?: boolean | null
 }
 /** ``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that closes the classic CLI's reply box. Every other viewer ignores an empty chunk. A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code units of that segment already sent): a client drops a re-sent chunk it already applied. */
 export interface MessageDeltaPayload {
@@ -6796,6 +6851,7 @@ export interface SessionUsagePayload {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  prompt_cache_miss?: PromptCacheMiss | null
 }
 /** ``prompt_turn._invoke_agent`` ``_on_session_title`` hook. */
 export interface SessionTitlePayload {
@@ -8248,7 +8304,7 @@ export interface BackendGatewayEventMap {
   'message.interim': MessageInterimPayload
   /** The agent reacted to a message; paint it live. */
   'message.reaction': MessageReactionPayload
-  /** A turn began streaming; an automation turn carries its async-result card. */
+  /** A turn began streaming; carries either an automation card or public human prompt fields for peer viewers. */
   'message.start': MessageStartPayload
   /** The MoA aggregator started. */
   'moa.aggregating': MoaAggregatingPayload

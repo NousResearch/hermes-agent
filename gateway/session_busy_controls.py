@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import time
+import uuid
 from functools import partial
 from pathlib import Path
 
@@ -397,12 +398,17 @@ async def correct(connection, ref, params, *, verb):
         # During a request, discard the unfinished draft. Between requests redirect refuses;
         # preserve steer delivery in that gap. During tools redirect already steers and yields.
         redirect = getattr(agent, 'redirect', None) if yield_goal else None
-        accepted = (callable(redirect) and redirect(delivered_text)) or method(delivered_text, **spoken)
+        # The row this becomes carries the id, so the client knows its own bubble by it, never by the words.
+        from agent.interrupt_control import InterruptControlMixin
+        named = {'submission': uuid.uuid4().hex} if isinstance(agent, InterruptControlMixin) else {}
+        accepted = (callable(redirect) and redirect(delivered_text, **named)) or method(
+            delivered_text, **spoken, **named)
         if accepted:
             notify_person_joined(authority, ref, connection)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
-                'authority_epoch': authority.epoch}
+                'authority_epoch': authority.epoch,
+                **({'submission_id': named['submission']} if accepted and named else {})}
 
     result = await authority.with_running_generation_async(ref.session_id, generation, apply)
     if result['status'] in ('queued', 'redirected') and not voice:

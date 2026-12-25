@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import (
     Any, MutableMapping, Optional,
 )
+from session_rules.timestamps import TIMESTAMP_PREFIX_RE as _TIMESTAMP_PREFIX_RE
 from session_rules.turns import (
     _AUTO_LOAD_PREFIX, _SKILL_INVOCATION_PREFIX,
 )
@@ -59,18 +60,6 @@ SKILL_SCAFFOLD_SQL_LIKE = _SKILL_INVOCATION_PREFIX + "%"
 
 
 AUTO_LOAD_SCAFFOLD_SQL_LIKE = _AUTO_LOAD_PREFIX + "%"
-
-
-# Leading message timestamps, as gateway.message_timestamps strips them.
-_TIMESTAMP_PREFIX_RE = re.compile(
-    r"^\[(?:"
-    r"(?P<dow>[A-Z][a-z]{2}) "
-    r"(?P<date>\d{4}-\d{2}-\d{2}) "
-    r"(?P<time>\d{2}:\d{2}:\d{2})"
-    r"(?: (?P<tz>[A-Za-z0-9_+\-/:]+))?"
-    r"|(?P<iso>\d{4}-\d{2}-\d{2}T[^\]]+)"
-    r")\]\s*"
-)
 
 
 def _localize(dt: datetime, tz) -> Optional[float]:

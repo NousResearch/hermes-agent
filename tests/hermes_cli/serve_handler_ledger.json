@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 391
+   "undecided": 392
   },
   "rpc": {
    "authority": 128,
@@ -199,6 +199,7 @@
   {"current_path": "hermes_cli.web_routers.status:get_ssh_ownership", "decision": "undecided", "handler": "GET /api/ssh/ownership", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_status", "decision": "undecided", "handler": "GET /api/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_system_stats", "decision": "undecided", "handler": "GET /api/system/stats", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.tools:get_browser_real_profile", "decision": "undecided", "handler": "GET /api/tools/browser/real-profile", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.tools:get_computer_use_status", "decision": "undecided", "handler": "GET /api/tools/computer-use/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.tools:get_terminal_backends", "decision": "undecided", "handler": "GET /api/tools/terminal/backends", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.tools:get_toolsets", "decision": "undecided", "handler": "GET /api/tools/toolsets", "kind": "http", "ref": ""},

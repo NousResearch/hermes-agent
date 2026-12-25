@@ -15,9 +15,8 @@ from typing import Any
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
 from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
-from session_rules.turns import (
-    HOOK_WAKE_PREFIX, _is_blank_user_turn, _is_context_summary_message, _is_synthetic_compression_user_turn,
-)
+from session_rules.timestamps import strip_leading_timestamp_prefixes
+from session_rules.turns import HOOK_WAKE_PREFIX, _is_blank_user_turn, user_row_provenance
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
@@ -51,10 +50,15 @@ def has_scaffolding_flag(message: dict) -> bool:
 
 
 def is_user_role_scaffolding(message: dict) -> bool:
-    """A runtime row in the user role, by flag or opening text (nudges, task-list snapshots, single background-process completion and watch-match notices)."""
+    """A runtime row in the user role, delegating provenance and constituent projection to session_rules.turns."""
+    verdict = user_row_provenance(message)
+    if verdict.is_synthetic and not verdict.is_summary:
+        return True
+    if verdict.has_merged_human or verdict.explicit_user:
+        return False
     if has_scaffolding_flag(message):
         return True
-    text = _message_text(message).strip()
+    text = strip_leading_timestamp_prefixes(verdict.human_text.lstrip()).strip()
     return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
 
 
@@ -70,11 +74,11 @@ def live_wake_index(messages: list[dict[str, Any]]) -> int:
             continue
         is_wake = (
             msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
-            and not has_scaffolding_flag(msg) and not _is_context_summary_message(msg)
+            and not has_scaffolding_flag(msg) and not user_row_provenance(msg).is_summary
         )
         if is_wake:
             return i
-        if not is_user_role_scaffolding(msg) and not _is_synthetic_compression_user_turn(msg):
+        if not is_user_role_scaffolding(msg) and not user_row_provenance(msg).is_synthetic:
             return -1
     return -1
 

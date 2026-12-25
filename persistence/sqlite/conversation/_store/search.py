@@ -246,6 +246,13 @@ def _search_filter_clauses(
         params.extend(scope_params)
 
 
+def _one_copy_terms(where: list[str], conn) -> list[str]:
+    """The one-hit-per-message filter for the scope *where* selects; applied before LIMIT so copies can't fill it."""
+    if _displayed(where):
+        return [search_representative_sql(conn)]
+    return [search_representative_sql(conn, left_live=True)] if any(SUPERSEDED_ORIGINAL_SQL in term for term in where) else []
+
+
 _SEARCH_MESSAGE_RESULT_FIELDS = (
     "id", "session_id", "role", "snippet", "timestamp", "tool_name", "source", "model", "session_started", "context"
 )
@@ -480,8 +487,7 @@ def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: in
     where = [f"{table} MATCH ?"]
     params: list = [match_query]
     _search_filter_clauses(where, params, **filters)
-    if _displayed(where):  # one hit per message uid, before LIMIT
-        where.append(search_representative_sql(conn))
+    where.extend(_one_copy_terms(where, conn))
     params.extend([limit, offset])
     sql = _search_select_sql(
         f"snippet({table}, -1, '>>>', '<<<', '...', 40) AS snippet",
@@ -605,7 +611,7 @@ def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by:
     """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term."""
 
     def read(conn):
-        terms = [*where, search_representative_sql(conn)] if _displayed(where) else where
+        terms = [*where, *_one_copy_terms(where, conn)]
         sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql, conn)
         return conn.execute(sql, params).fetchall()
 
@@ -798,6 +804,11 @@ def _search_messages_impl(
     inside those sessions only)."""
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
+        return []
+    # Only an inactive row can have left a session's live transcript. In-session search asks once per lineage
+    # segment, and each full-text query below visits every match in the store before the session filter applies.
+    if compacted_in_session is not None and holder._read_one(
+            "SELECT 1 FROM messages WHERE session_id = ? AND active = 0 LIMIT 1", (compacted_in_session,)) is None:
         return []
     query = _sanitize_fts5_query(query)
     if not query:

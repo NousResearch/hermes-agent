@@ -80,6 +80,22 @@ def request_exceeds_model_window(agent: Any, request_tokens: Any) -> Optional[bo
     return request_tokens > window
 
 
+def configured_output_reserve(agent: Any) -> int:
+    """Output tokens the agent's configured cap reserves in the window (``0`` when uncapped)."""
+    raw_max = agent.max_tokens
+    if not isinstance(raw_max, int) or isinstance(raw_max, bool) or raw_max <= 0:
+        return 0
+    return raw_max
+
+
+def request_fits_with_output_reserve(agent: Any, request_tokens: Any) -> bool:
+    """Whether a ~``request_tokens`` request plus the configured output cap fits the model window.
+    The admission test for sending without an elective compaction; unknown or negative is not a fit."""
+    if isinstance(request_tokens, bool) or not isinstance(request_tokens, int) or request_tokens < 0:
+        return False
+    return request_exceeds_model_window(agent, request_tokens + configured_output_reserve(agent)) is False
+
+
 def resolve_context_compression_hard_ceiling(compression_cfg: Optional[dict] = None) -> float:
     """``compression.context_hard_ceiling_seconds``: an opt-in outer limit, counted from the moment
     compaction is requested, that prompt reading cannot push back. ``0`` (default) = off."""

@@ -10,6 +10,7 @@ import {
   type DragEvent as ReactDragEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
@@ -65,6 +66,7 @@ import {
 } from '@/app/chat/hooks/use-composer-actions'
 import { uploadComposerAttachment } from '@/app/session/hooks/use-prompt-actions'
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
+import { registerInlineEditor } from '@/components/assistant-ui/thread/use-thread-resize-pin'
 import {
   StickyHumanMessageContainer,
   StopGlyph,
@@ -104,6 +106,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
   const draft = useAuiState(s => s.composer.text)
   const textDirection = useForcedTextDirection()
   const rootRef = useRef<HTMLDivElement | null>(null)
+  useLayoutEffect(() => (rootRef.current ? registerInlineEditor(rootRef.current) : undefined), [])
   const editorRef = useRef<HTMLDivElement | null>(null)
   const touchPointer = useStore($touchPointer)
   const tapFocus = useMemo(() => (touchPointer ? touchTapFocusHandlers() : undefined), [touchPointer])

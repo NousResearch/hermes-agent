@@ -60,6 +60,7 @@ import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContex
 import { holdSessionSwitching } from './session-switching'
 import { TranscriptOpening } from './transcript-opening'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
+import { SettledTurnAuiGate } from './turn-aui-gate'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { type ReaderHold, useReaderHold } from './use-reader-hold'
@@ -205,7 +206,15 @@ export function hasTranscriptTextSelection(scrollElement?: Element | null): bool
 
   const selection = document.getSelection()
 
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+  // Check DOM range collapse before `selection.isCollapsed`: in Blink,
+  // `DOMSelection.isCollapsed` triggers a synchronous style/layout update on a
+  // dirty transcript even when the caret is collapsed in the composer.
+  if (
+    !selection ||
+    selection.rangeCount === 0 ||
+    (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) ||
+    selection.isCollapsed
+  ) {
     return false
   }
 
@@ -447,6 +456,10 @@ interface TurnRowProps {
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
 const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized }: TurnRowProps) {
+  const singleId = group.kind === 'turn' ? null : group.id
+  const standaloneIds = useMemo(() => (singleId === null ? null : [singleId]), [singleId])
+  const gateIds = group.kind === 'turn' ? group.ids : standaloneIds!
+
   return (
     <div
       className={cn(
@@ -456,17 +469,19 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
       data-slot="aui_message-group"
     >
       <MessageRenderBoundary resetKey={resetKey}>
-        {group.kind === 'turn' ? (
-          <div
-            className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
-            data-slot="aui_turn-pair"
-          >
-            <ResponseMessages components={components} ids={group.ids} />
-          </div>
-        ) : (
-          // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).
-          <ThreadPrimitive.Unstable_MessageById components={components} key={group.id} messageId={group.id} />
-        )}
+        <SettledTurnAuiGate ids={gateIds}>
+          {group.kind === 'turn' ? (
+            <div
+              className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
+              data-slot="aui_turn-pair"
+            >
+              <ResponseMessages components={components} ids={group.ids} />
+            </div>
+          ) : (
+            // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).
+            <ThreadPrimitive.Unstable_MessageById components={components} key={group.id} messageId={group.id} />
+          )}
+        </SettledTurnAuiGate>
       </MessageRenderBoundary>
     </div>
   )

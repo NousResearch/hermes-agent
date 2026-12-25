@@ -115,3 +115,44 @@ it('ends the response at a real user prompt or unrelated system event', () => {
   expect(container.querySelectorAll('[data-slot="aui_turn-pair"]')).toHaveLength(2)
   expect(container.querySelectorAll('[data-slot="aui_msg-actions"]')).toHaveLength(3)
 })
+
+it('reuses cached group signatures for settled turns while a later reply streams', async () => {
+  const settled = toChatMessages([
+    { role: 'user', content: 'First question', timestamp: 1 },
+    { role: 'assistant', content: 'First answer', timestamp: 2 },
+    { role: 'user', content: 'Second question', timestamp: 3 }
+  ]).map(toRuntimeMessage)
+  const makeTail = (text: string): ThreadMessage =>
+    ({
+      ...toRuntimeMessage(toChatMessages([{ role: 'assistant', content: text, timestamp: 4 }])[0]!),
+      id: 'streaming-tail',
+      status: { type: 'running' }
+    }) as ThreadMessage
+
+  const { container, rerender } = render(
+    <ThreadRuntime messages={[...settled, makeTail('tok0')]}>
+      <Thread />
+    </ThreadRuntime>
+  )
+  await waitFor(() => expect(container.textContent).toContain('tok0'))
+
+  const stringifySpy = vi.spyOn(JSON, 'stringify')
+  try {
+    for (let i = 1; i <= 5; i += 1) {
+      rerender(
+        <ThreadRuntime messages={[...settled, makeTail(`tok0${' next'.repeat(i)}`)]}>
+          <Thread />
+        </ThreadRuntime>
+      )
+    }
+    await waitFor(() => expect(container.textContent).toContain('next next next next next'))
+
+    const settledId = settled[1]!.id
+    const settledSerializations = stringifySpy.mock.calls.filter(
+      ([value]) => Array.isArray(value) && value.some(item => item && typeof item === 'object' && 'id' in item && item.id === settledId)
+    )
+    expect(settledSerializations).toHaveLength(0)
+  } finally {
+    stringifySpy.mockRestore()
+  }
+})

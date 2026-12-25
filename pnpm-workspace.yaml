@@ -43,6 +43,9 @@ minimumReleaseAgeExclude:
 
 overrides:
   '@electron/osx-sign>isbinaryfile': 5.0.7
+  # electron/extract-zip#38: the linux-x64 prebuild from 1.0.9 to 1.0.11 dies with SIGILL on CPUs without
+  # AVX2/BMI2, so Electron never unpacks. Remove once a release after 1.0.11 is on npm (fixed by its #41).
+  'electron>@electron-internal/extract-zip': 1.0.8
   # GHSA-rfgr-cjwv-66j6: remove when electron-builder drops ~7.7.3 (upstream #10757).
   'app-builder-lib>semver@~7.7.3': 7.8.6
   'electron-updater>semver@~7.7.3': 7.8.6

@@ -47,6 +47,28 @@ def test_locked_session_must_belong_to_remote_user(locked_window):
         session_id(state, 501)
 
 
+@pytest.mark.parametrize("power", [0, 1, 2, 3, None])
+def test_sleeping_display_is_not_capture_ready(locked_window, power):
+    assert not locked_window["display_ready"](
+        {"IOPowerManagement": {"CurrentPowerState": power}}
+    )
+
+
+def test_failed_preflight_never_calls_driver(locked_window):
+    guard = locked_window["safe_locked_session"]
+    call = Mock()
+    from unittest.mock import patch
+
+    with patch.dict(
+        guard.__globals__,
+        locked_session=Mock(return_value="session"),
+        capture_preflight=Mock(side_effect=ValueError("display_asleep_no_wake")),
+    ):
+        with pytest.raises(ValueError, match="display_asleep_no_wake"):
+            locked_window["capture"]("Example", call, guard)
+    call.assert_not_called()
+
+
 def test_locked_capture_only_requests_one_window(locked_window):
     window = dict(
         app_name="Example",

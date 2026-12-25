@@ -11,6 +11,43 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+
+
+def display_ready(state):
+    if isinstance(state, list):
+        return any(display_ready(item) for item in state)
+    if not isinstance(state, dict):
+        return False
+    power = state.get("IOPowerManagement", {})
+    return power.get("CurrentPowerState") == 4 or any(
+        display_ready(child) for child in state.get("IORegistryEntryChildren", [])
+    )
+
+
+def capture_preflight():
+    state = plistlib.loads(
+        subprocess.check_output(
+            ["/usr/sbin/ioreg", "-a", "-n", "IODisplayWrangler", "-r", "-d", "1"],
+            timeout=4,
+        )
+    )
+    if not display_ready(state):
+        raise ValueError("display_asleep_no_wake")
+    reports = Path("/Library/Logs/DiagnosticReports")
+    if any(
+        p.stat().st_mtime > time.time() - 3600 for p in reports.glob("*.gpuRestart")
+    ):
+        raise ValueError("recent_gpu_failure")
+    socket = Path.home() / "Library/Caches/cua-driver/cua-driver.sock"
+    if not socket.is_socket():
+        raise ValueError("capture_driver_not_running")
+
+
+def safe_locked_session():
+    session = locked_session()
+    capture_preflight()
+    return session
 
 
 def session_id(state, uid):
@@ -47,6 +84,8 @@ def driver(tool, **params):
                 tool,
                 json.dumps(params),
                 "--raw",
+                "--socket",
+                str(Path.home() / "Library/Caches/cua-driver/cua-driver.sock"),
             ],
             timeout=12,
             stderr=subprocess.DEVNULL,
@@ -152,7 +191,7 @@ def fetch(ssh, app, executable, folder):
 def main():
     if sys.argv[1:2] == ["--worker"]:
         app, executable = json.loads(base64.b64decode(sys.argv[2]))
-        sys.stdout.buffer.write(capture(app, driver, locked_session, executable))
+        sys.stdout.buffer.write(capture(app, driver, safe_locked_session, executable))
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("alias")

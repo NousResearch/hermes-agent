@@ -4,12 +4,27 @@ Only for an owner's explicit request in a private conversation. This read-only
 route does not unlock the Mac, control input, or capture a whole display.
 Do not use it for groups, UI-only requests, or without prior operator setup.
 
+This is an experimental, best-effort capture, not a protected-unlock feature.
+Some locked sessions return transparent pixels despite valid permissions.
+ChatGPT Locked Use is a different mechanism: it temporarily unlocks under an
+authorization plug-in and shields the displays. That authorization does not
+extend to Hermes. Native Cua locked use is tracked in
+https://github.com/trycua/cua/issues/1745.
+
+The helper refuses sleeping displays without waking them, GPU reset reports
+modified in the last hour, and a missing driver socket. These guards reduce
+exposure to known failure conditions, not certify the graphics stack as safe.
+Do not use simulated input, a wake command, a stored image, another app's
+authorization, or changed lock settings as a fallback. Stop on any refusal.
+
 ## One-time operator setup
 
 - Mac: a logged-in, locked user session, Python 3 at `/usr/bin/python3`, and
   the authorized `~/.local/bin/cua-driver` with `call --raw`, window capture
   permissions and access to that session. Some macOS setups deny this even
   with permission. Respect denials; do not change lock or privacy settings.
+  The signed driver daemon must already be running. This helper never starts
+  it from SSH and explicitly selects its local socket to avoid shell fallback.
 - Gateway: Python 3 with Pillow, a trusted existing SSH host alias and pinned
   host key for that same user. The gateway must already have permission to
   run scripts there. This is not a sandbox for an untrusted agent.

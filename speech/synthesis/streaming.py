@@ -22,7 +22,7 @@ from agent.think_scrubber import THINK_TAG_NAMES
 from speech.elevenlabs_error import elevenlabs_api_failure
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, read_selection, resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
-from speech.synthesis import openai_realtime
+from speech.synthesis import nous_speech, openai_realtime
 from speech.synthesis.openai_compatible import (
     DEFAULT_OPENAI_MODEL, MANAGED_OPENAI_TTS_MODELS, _has_openai_audio_backend, _openai_extra_body,
     _resolve_openai_audio_client_config, default_openai_voice, openai_tts_instructions)
@@ -319,12 +319,18 @@ class OpenAIStreamer(StreamingTTSProvider):
             managed = False
             api_key = self.section.get("api_key") or resolve_openai_audio_api_key()
             base_url = self.section.get("base_url") or get_env_value("OPENAI_BASE_URL") or None
+        if managed and nous_speech.has_moved(model):
+            yield from self._nous_speech(text, model, base_url)
+            return
         realtime_model = openai_realtime.realtime_model_for(model, api_key, base_url)
         if realtime_model is None:
             try:
                 yield from self._speech_api(OpenAI(api_key=api_key, base_url=base_url), text, model, base_url, managed)
                 return
             except Exception as exc:  # a refusal arrives before the first chunk, so nothing is spoken twice
+                if managed and nous_speech.note_refused(exc, model):
+                    yield from self._nous_speech(text, model, base_url)
+                    return
                 if not openai_realtime.note_retired(exc, model, api_key, base_url):
                     raise
                 realtime_model = openai_realtime.REALTIME_SPEECH_MODEL
@@ -334,6 +340,13 @@ class OpenAIStreamer(StreamingTTSProvider):
             voice=self.section.get("voice") or default_openai_voice(model, base_url, is_managed=managed),
             speed=float(self.section.get("speed", self.tts_config.get("speed", 1.0))),
             instructions=str(self.section.get("instructions") or "").strip()), "OpenAI realtime TTS")
+
+    def _nous_speech(self, text: str, model: str, base_url: Optional[str]) -> Iterator[bytes]:
+        voice = self.section.get("voice") or default_openai_voice(model, base_url, is_managed=True)
+        self.sample_rate, pcm = nous_speech.speak_pcm(text, voice)
+        step = self.sample_rate // 5  # 100 ms of int16: playback checks for an interruption between chunks
+        step += step % 2
+        yield from _capped((pcm[i:i + step] for i in range(0, len(pcm), step)), "Nous speech")
 
     def _speech_api(self, client: Any, text: str, model: str, base_url: Optional[str], managed: bool) -> Iterator[bytes]:
         extra: dict = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}

@@ -18,7 +18,7 @@ from tools.managed_tool_gateway import resolve_managed_tool_gateway
 from tools.tool_backend_helpers import (
     NOUS_MANAGED_PROVIDER, managed_nous_tools_enabled, nous_tool_gateway_unavailable_message,
     read_selection, resolve_openai_audio_api_key, selection_error)
-from speech.synthesis import openai_realtime
+from speech.synthesis import nous_speech, openai_realtime
 from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
 from speech.synthesis.providers import _tts_response_format_from_path
 
@@ -201,8 +201,8 @@ def _generate_openai_tts(
             "to use %r directly.",
             model, DEFAULT_OPENAI_MODEL, model)
         model = DEFAULT_OPENAI_MODEL
+    on_gateway = is_managed and not explicit_base_url and not config_base_url
     if voice is None:
-        on_gateway = is_managed and not explicit_base_url and not config_base_url
         voice = oai_config.get("voice") or default_openai_voice(model, base_url, is_managed=on_gateway)
     create_kwargs: dict[str, Any] = {
         "model": model, "voice": voice, "input": text,
@@ -222,6 +222,8 @@ def _generate_openai_tts(
             instructions=instructions or str(oai_config.get("instructions") or "").strip()))
         return _write_wav_bytes_as(_wrap_pcm_as_wav(pcm, openai_realtime.REALTIME_SAMPLE_RATE), output_path)
 
+    if on_gateway and nous_speech.has_moved(model):
+        return nous_speech.write_speech(text, output_path, voice)
     if realtime_model := openai_realtime.realtime_model_for(model, api_key, base_url):
         return speak_realtime(realtime_model)
     client = _origin()._import_openai_client()(api_key=api_key, base_url=base_url)
@@ -229,6 +231,8 @@ def _generate_openai_tts(
         _openai_speech_create_with_format_fallback(client, create_kwargs).stream_to_file(output_path)
         return output_path
     except Exception as exc:
+        if on_gateway and nous_speech.note_refused(exc, model):
+            return nous_speech.write_speech(text, output_path, voice)
         if not openai_realtime.note_retired(exc, model, api_key, base_url):
             raise
         return speak_realtime(openai_realtime.REALTIME_SPEECH_MODEL)

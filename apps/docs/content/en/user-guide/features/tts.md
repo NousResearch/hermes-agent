@@ -163,7 +163,9 @@ The rewrite uses `auxiliary.tts_audio_tags` and defaults to your main chat model
 - `speed` stops at 1.5.
 - It is a conversational model told to read your text aloud, so on rare occasions a word can differ from the text.
 
-A custom `tts.openai.base_url` is never switched. The Nous Subscription route has its own model list and is not covered by this switch.
+A custom `tts.openai.base_url` is never switched.
+
+With **Nous Subscription** speech you don't have to change anything either. Once the gateway stops serving the OpenAI models, Hermes speaks with Microsoft's MAI-Voice-2.1 Flash on the same Nous plan (the audio is generated through FAL) and logs one warning. Your voice becomes the closest one there, `speed` and `instructions` have no effect, and each clip takes a few seconds to arrive. Every spoken sentence counts as one FAL job, and a finished job keeps its place in your plan's limit of simultaneous jobs for a few minutes. On plans with a low limit, sentence-by-sentence voice chat can pause; a voice message uses one job per reply.
 
 **Language (OpenAI-compatible endpoints)**: `tts.openai.language` is forwarded to the endpoint as a `lang_code` request parameter. It is intended for OpenAI-compatible TTS servers that support `lang_code` — for example [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI), where `language: "es"` selects the Spanish phonemizer instead of the English default. Leave it unset when using the official OpenAI API, which does not accept this parameter. When unset, nothing extra is sent.
 

@@ -175,7 +175,7 @@ def _pre_sanitize_matrix_markdown(text: str) -> str:
 
 _EMPTY_BOX = "\u2610"  # ☐ BALLOT BOX
 _CHECKED_BOX = "\u2611"  # ☑ BALLOT BOX WITH CHECK
-_TASK_BOX_RE = re.compile(r"(<li\b[^>]*>)\[([ xX])\](?=\s|<|$)")
+_TASK_BOX_RE = re.compile(r"(<li\b[^>]*>(?:\s*<p\b[^>]*>)?)\[([ xX])\](?=\s|<|$)")
 _STRIKE_PATTERN = r"~~(.+?)~~"
 
 
@@ -200,7 +200,7 @@ def matrix_markdown_extensions() -> list:
 
     class _MatrixStrikethroughExtension(Extension):
         def extendMarkdown(self, md):
-            md.inlinePatterns.register(_StrikeInlineProcessor(_STRIKE_PATTERN, md), "hermes_strike", 175)
+            md.inlinePatterns.register(_StrikeInlineProcessor(_STRIKE_PATTERN, md), "hermes_strike", 85)
 
     return [_MatrixStrikethroughExtension()]
 

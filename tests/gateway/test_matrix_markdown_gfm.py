@@ -47,6 +47,25 @@ def test_plain_text_with_brackets_is_untouched():
     assert _adapter()._markdown_to_html(text) == text
 
 
+def test_strikethrough_does_not_touch_urls():
+    html = _adapter()._markdown_to_html("[x](https://e.com/~~a~~)")
+    assert 'href="https://e.com/~~a~~"' in html
+    assert "<del>" not in html
+
+
+def test_strikethrough_does_not_touch_autolinks():
+    html = _adapter()._markdown_to_html("<https://e.com/~~a~~>")
+    assert "https://e.com/~~a~~" in html
+    assert "<del>" not in html
+
+
+def test_loose_task_lists_render_checkboxes():
+    html = _adapter()._markdown_to_html("- [ ] a\n\n- [x] b")
+    assert "\u2610 a" in html
+    assert "\u2611 b" in html
+    assert "[ ]" not in html and "[x]" not in html
+
+
 def test_standalone_payloads_include_gfm_markup():
     payloads = _standalone_payloads("~~gone~~\n\n- [ ] todo")
     assert payloads[0]["format"] == "org.matrix.custom.html"

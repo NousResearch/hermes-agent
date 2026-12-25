@@ -260,11 +260,11 @@ def _invocation_digest(tool_name: str, args: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
-def _display_invocation(tool_name: str, args: Any) -> str:
+def _display_invocation(tool_name: str, args: Any, limit: int | None = _DISPLAY_ARGS_CHARS) -> str:
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
     shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
-    if len(shown) > _DISPLAY_ARGS_CHARS:
-        shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
+    if limit is not None and len(shown) > limit:
+        shown = shown[:limit] + f"… ({len(shown)} chars)"
     return f"{tool_name} {shown}"
 
 
@@ -298,7 +298,8 @@ def _ask_room(tool_name: str, args: Any, approval_callback) -> str | None:
     description = "multi-agent room: a person must approve this exact call, and the approval covers it once"
     result = _run_approval_gate(
         pattern_key=f"room_policy:{tool_name}:{_invocation_digest(tool_name, args)}",
-        description=description, display_target=_display_invocation(tool_name, args),
+        # Uncut: the requester may be another agent, which could pad the gated part out of sight.
+        description=description, display_target=_display_invocation(tool_name, args, limit=None),
         approval_callback=approval_callback, subject=f"Tool '{tool_name}' requires approval ({description})",
         require_human=True, once_only=True, autoapprove_log_prefix=f"room approval for '{tool_name}'",
         no_human_block_message=blocked,

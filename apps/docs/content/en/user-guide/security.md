@@ -241,11 +241,12 @@ Details:
 
 In a multi-agent room a request often comes from another agent, so it authorizes nothing by itself. During a room turn these calls are blocked until a person approves that exact call in the room, once:
 
-- `kanban_create`, `kanban_unblock` and `delegate_task`
+- every `kanban_*` tool except `kanban_show`, `kanban_list` and `kanban_attachments`, and `delegate_task`
 - `cronjob_manage` with any action other than `list`
 - every MCP tool, reads included, except those listed in `approvals.room_allow`
 - `manage_connections` and every remote connector tool
 - `terminal`, `execute_code` or `process_manage` input that spells out `hermes kanban` or `hermes cron` with a subcommand that is not a read, or `hermes connectors call`
+- the same three tools' input that changes what a room may do: `hermes config set` / `unset` / `edit` / `migrate`, `hermes approvals suggest --apply`, `hermes setup`, `hermes import`, input that names `room_allow` (reading it back with `hermes config get` does not ask), and writes to a `config.yaml`, including `write_file` and `patch` on any file of that name (those two always refuse this profile's own, in a room or not)
 - the same three tools' input that starts another agent session, which would run outside the room: `hermes` with no subcommand, `hermes chat`, `-z` / `--oneshot`, `-r` / `--resume`, `-c` / `--continue`, `--tui`, `--cli`, `hermes acp`, `hermes peer dm` / `run`, `hermes webhook test`, `hermes-agent` and `hermes-acp`
 
 ```yaml
@@ -254,6 +255,8 @@ approvals:
     - "mcp__vault__search"     # tool-name globs, for read-only tools you trust in rooms
     - "mcp__docs__*"
 ```
+
+A member on the [codex app-server runtime](./features/codex-app-server-runtime.md) cannot take a room turn: that runtime runs its own shell and tools without this check, so the turn ends with an error that says so. Switch the member with `/model --runtime auto`. A config file named `config.yaml` cannot be written from a room through an ACP agent's file bridge.
 
 `room_allow` exempts MCP tools only, never kanban, delegation, cron or CLI calls, and a value that is not a list of text exempts nothing. The approval is offered as once or deny: `--yolo`, `approvals.mode: off` and earlier `session` / `always` answers do not cover it, and with nobody to answer the call stays blocked. An `approvals.tools` `deny` rule still wins. Direct chats are not affected.
 

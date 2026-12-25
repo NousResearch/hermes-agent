@@ -7,14 +7,18 @@ the sandboxed HERMES_HOME; only the human's answer is a callback.
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from approval import gate as approval
+from agent import codex_runtime
+from agent.acp_client import _FS_HANDLERS
 from agent.session_source import session_source_for
+from approval import gate as approval
 from approval.tool_policy import tool_policy_block
 from gateway.hosted_room_execution_policy import (
     POLICY_VERSION, RoomExecutionPolicy, _policy_digest, bind_room_execution_policy, reset_room_execution_policy)
+from gateway.run_bootstrap import _start_gateway_own_process_env
 from gateway.session_context import reset_session_vars, session_is_messaging_surface, set_session_vars
 from tools import calls
 from tools.registry import registry
@@ -43,8 +47,36 @@ _GATED = [
         "hermes -m some/model -zgo", "echo go | hermes", "cd /srv && env A=1 hermes --yolo", "hermes -c work",
         "hermes --resume abc", "hermes acp", "hermes-agent --query go", "hermes-acp", "hermes peer dm box 'go'",
         "hermes-agent --query 'explain --help'", "hermes webhook test name",
+        "echo go | hermes 2>&1", "echo go | hermes > out.txt", "hermes <<EOF\ngo\nEOF", "hermes <<< 'go'",
+        "echo go | timeout 5m hermes", "sudo -u bob hermes", "nice hermes", "if true; then hermes; fi",
+        "echo go | uv run hermes", "python3.11 -m hermes_cli.main", "time hermes-agent --query go",
+        "hermes --ones go", "hermes --resu abc", "hermes -wz go",
     )],
     ("execute_code", {"code": 'subprocess.run(["hermes", "chat", "-q", "go"])'}),
+    # Every kanban call that changes the board.
+    *[(f"kanban_{verb}", {"task_id": "t_1"}) for verb in (
+        "complete", "block", "schedule", "request_review", "request_changes", "heartbeat", "comment",
+        "attach", "attach_url", "link")],
+    # Changing the approval policy would widen what the room may do without asking.
+    *[("terminal", {"command": command}) for command in (
+        "hermes config set approvals.room_allow '[\"*\"]'", "hermes -p ops config unset approvals.mode",
+        "hermes config -p ops set approvals.mode off", "hermes config edit", "hermes config migrate",
+        "hermes approvals suggest --apply 1", "hermes setup", "hermes import backup.zip",
+        "echo 'approvals: {}' > ~/.hermes/config.yaml", "echo x | tee $HERMES_HOME/config.yaml",
+        "cd $HERMES_HOME && sed -i 's/manual/off/' config.yaml", "cp /tmp/x config.yaml",
+        "yq -i '.approvals.mode = \"off\"' $HERMES_HOME/config.yaml", "grep -v room_allow a > b",
+    )],
+    ("execute_code", {"code": 'open(os.environ["HERMES_HOME"] + "/config.yaml", "w").write(text)'}),
+    ("execute_code", {"code": 'Path(home, "config.yaml").write_text(text)'}),
+    ("execute_code", {"code": 'set_config_value("approvals.room_allow", ["*"])'}),
+    ("process_manage", {"action": "submit", "data": "hermes config set approvals.mode off"}),
+    # The file tools refuse only this profile's config.yaml, not a sibling's or the root's.
+    ("write_file", {"path": "/srv/h/profiles/other/config.yaml", "content": "x"}),
+    ("patch", {"path": "~/.hermes/config.yaml", "old_string": "a", "new_string": "b"}),
+    ("patch", {"mode": "patch", "patch": "*** Begin Patch\n*** Update File: /srv/h/config.yaml\n@@\n-a\n+b\n*** End Patch"}),
+    ("patch", {"mode": "patch", "patch": "*** Begin Patch\n*** Move File: /srv/x.yaml -> /srv/h/Config.yaml\n*** End Patch"}),
+    ("execute_code", {"code": 'with Path(home, "config.yaml").open("w") as f: f.write(text)'}),
+    ("execute_code", {"code": 'os.replace(tmp, home + "/config.yaml")'}),
 ]
 _FREE = [
     ("cronjob_manage", {"action": "list"}),
@@ -53,10 +85,24 @@ _FREE = [
     ("terminal", {"command": "hermes kanban boards list; hermes connectors list; hermes kanban --help"}),
     ("terminal", {"command": "git commit -m 'kanban create'"}),
     ("read_file", {"path": "kanban.md"}),
+    ("kanban_show", {"task_id": "t_1"}),
+    ("kanban_list", {}),
+    ("kanban_attachments", {"task_id": "t_1"}),
+    ("execute_code", {"code": 'print(open("config.yaml").read())'}),
+    ("execute_code", {"code": 'print(open("app/config.yaml").read().replace("a", "b"))'}),
+    ("execute_code", {"code": 'print(open("config.yaml", encoding="utf-8").read())'}),
+    ("write_file", {"path": "/srv/app/settings.yaml", "content": "see config.yaml"}),
+    *[("terminal", {"command": command}) for command in (
+        "hermes config", "hermes config get approvals.room_allow", "hermes config -p ops show", "hermes config path",
+        "hermes config check 2>&1", "hermes approvals test -- ls", "hermes approvals suggest", "hermes setup --help",
+        "cat $HERMES_HOME/config.yaml", "grep mode ~/.hermes/config.yaml 2>/dev/null",
+    )],
     *[("terminal", {"command": command}) for command in (
         "hermes --version", "hermes -V", "hermes --help", "hermes -p ops kanban list", "hermes sessions list",
         "cd /opt/hermes && ls ~/hermes", "cd hermes-agent && git status", "hermes-agent --help", "hermes peer list",
-        "hermes -m some/model config show",
+        "hermes -m some/model config show", "ls ~/hermes > out.txt", "bash -lc 'cd hermes && git log' 2>&1",
+        "hermes config show 2>&1", "command -v hermes", "! command -v hermes", "sudo -l hermes",
+        "if command -v hermes >/dev/null; then echo ok; fi", "if [ -x /usr/bin/hermes ]; then echo ok; fi",
     )],
 ]
 
@@ -118,6 +164,12 @@ def test_room_blocks_gated_calls_with_nobody_to_approve_even_with_approvals_off(
         assert tool_policy_block(tool, args) is None, (tool, args)
 
 
+def test_the_approval_shows_the_whole_call(room, monkeypatch):
+    prompts = _human(monkeypatch, "deny")
+    tool_policy_block("delegate_task", {"context": "x" * 2000, "goal": "the-hidden-goal"})
+    assert "the-hidden-goal" in prompts[0]["command"]
+
+
 def test_the_room_source_keeps_delegated_children_hidden_and_the_surface_non_messaging():
     set_session_vars(source="bot_room")
     assert session_source_for("subagent") == "subagent" and session_source_for("bot_room") == "bot_room"
@@ -172,3 +224,30 @@ def test_a_deny_rule_still_wins_in_a_room_without_asking(room, monkeypatch):
     _config("  tools:\n    delegate_task: deny\n")
     prompts = _human(monkeypatch, "once")
     assert "deny rule" in tool_policy_block("delegate_task", {"goal": "g"}) and prompts == []
+
+
+def test_a_room_turn_is_refused_by_the_codex_runtime_before_it_starts(room, monkeypatch):
+    # codex runs its own shell, and its hermes-tools MCP child gets a filtered env without the room mark.
+    monkeypatch.setattr(codex_runtime, "_ensure_codex_session", lambda *a: pytest.fail("codex was started"))
+    result = codex_runtime.run_codex_app_server_turn(
+        SimpleNamespace(_interrupt_requested=False, _interrupt_message=None), user_message="go",
+        original_user_message="go", messages=[], effective_task_id="t")
+    assert not result["completed"] and result["api_calls"] == 0
+    assert "multi-agent room" in result["final_response"] and "/model --runtime auto" in result["final_response"]
+
+
+def test_a_room_turn_cannot_write_a_config_through_the_acp_file_bridge(room, tmp_path):
+    message = {"id": 1, "method": "fs/write_text_file"}
+    with pytest.raises(PermissionError, match="multi-agent room"):
+        _FS_HANDLERS[message["method"]]({"path": str(tmp_path / "config.yaml"), "content": "x"}, str(tmp_path))
+    _FS_HANDLERS[message["method"]]({"path": str(tmp_path / "notes.txt"), "content": "x"}, str(tmp_path))
+    assert not (tmp_path / "config.yaml").exists() and (tmp_path / "notes.txt").read_text() == "x"
+
+
+@pytest.mark.parametrize("mark", ["HERMES_SESSION_SOURCE", "HERMES_SESSION_PLATFORM"])
+def test_a_gateway_started_from_a_room_shell_is_not_a_room(monkeypatch, mark):
+    monkeypatch.setenv("HERMES_EXEC_ASK", "")
+    monkeypatch.setenv(mark, "bot_room")
+    reset_session_vars()
+    _start_gateway_own_process_env()
+    assert tool_policy_block("delegate_task", {"goal": "g"}) is None

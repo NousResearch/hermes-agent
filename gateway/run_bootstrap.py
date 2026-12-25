@@ -1000,6 +1000,10 @@ def _start_gateway_own_process_env() -> None:
     from gateway.systemd_scope import drop_inherited_oom_preference
     drop_inherited_oom_preference()
     os.environ["HERMES_EXEC_ASK"] = "1"
+    # A gateway started from a room member's shell inherits that turn's mark and would read every turn as a room.
+    for key in ("HERMES_SESSION_SOURCE", "HERMES_SESSION_PLATFORM"):
+        if os.environ.get(key) == "bot_room":
+            os.environ.pop(key)
     for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
         os.environ.pop(key, None)
 

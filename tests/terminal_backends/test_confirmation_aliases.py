@@ -63,6 +63,14 @@ def test_every_foreground_command_runs_without_confirmation_aliases(tmp_path):
 def test_background_jobs_run_without_confirmation_aliases(monkeypatch, tmp_path, shell, pty):
     if not (path := shutil.which(shell)):
         pytest.skip(f"{shell} is not installed")
+    if shell == "bash":
+        # A host's /etc/profile can reset HOME (Blacksmith runners do), so ``bash -l`` reads another home's
+        # files. Same bash, same ``-c`` text, startup file pinned; zsh is already pinned by ZDOTDIR.
+        wrapper = tmp_path / "bin" / "bash"
+        wrapper.parent.mkdir()
+        wrapper.write_text(f'#!/bin/sh\n[ "$1" = -lic ] && exec {path} --rcfile "$BASH_ENV" -ic "$2"\n', encoding="utf-8")
+        wrapper.chmod(0o755)
+        path = str(wrapper)
     monkeypatch.setenv("SHELL", path)
     task_id = tmp_path.name
 

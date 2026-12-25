@@ -11,10 +11,12 @@ Covers:
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import threading
 import time
+from pathlib import Path
 import urllib.parse
 from datetime import datetime, UTC
 from unittest.mock import MagicMock, patch
@@ -649,3 +651,98 @@ def test_minimax_oauth_login_sets_active_provider(tmp_path, monkeypatch):
     final = json.loads((tmp_path / "auth.json").read_text(encoding="utf-8"))
     assert final["active_provider"] == "minimax-oauth"
     assert final["providers"]["minimax-oauth"]["access_token"] == "tok"
+
+
+@pytest.fixture
+def shared_minimax_grant(tmp_path, monkeypatch):
+    """The root's near-expiry MiniMax login, read by two profiles with no login of their own."""
+    root = tmp_path / ".hermes"
+    profiles = [root / "profiles" / name for name in ("work", "home")]
+    for profile in profiles:
+        profile.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    _minimax_state(root, expires_in=30, refresh_token="r1")
+    portal = _RotatingPortal().start()
+    store = json.loads((root / "auth.json").read_text(encoding="utf-8"))
+    store["providers"]["minimax-oauth"]["portal_base_url"] = portal.url
+    (root / "auth.json").write_text(json.dumps(store), encoding="utf-8")
+    yield root, profiles, portal
+    portal.stop()
+
+
+@contextlib.contextmanager
+def _as_profile(home: Path):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    token = set_hermes_home_override(str(home))
+    try:
+        yield
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _token_in(home: Path) -> str:
+    from hermes_cli.auth import build_minimax_oauth_token_provider
+
+    with _as_profile(home):
+        return build_minimax_oauth_token_provider()()
+
+
+def _saved_minimax(home: Path) -> dict:
+    path = home / "auth.json"
+    store = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return (store.get("providers") or {}).get("minimax-oauth") or {}
+
+
+def test_profiles_sharing_the_root_grant_refresh_it_once_in_the_root(shared_minimax_grant):
+    """Two profiles refreshing the root's login at once spend its single-use token once, and the
+    new pair is saved in the root, so the root and both profiles stay signed in."""
+    root, profiles, portal = shared_minimax_grant
+    barrier = threading.Barrier(2, timeout=30)
+    results: dict = {}
+
+    def _call(home: Path) -> None:
+        barrier.wait()
+        try:
+            results[home.name] = _token_in(home)
+        except Exception as exc:
+            results[home.name] = repr(exc)
+
+    threads = [threading.Thread(target=_call, args=(home,)) for home in profiles]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+
+    assert results == {"work": "tok-r2", "home": "tok-r2"}
+    assert portal.refresh_calls == ["r1"]
+    saved = _saved_minimax(root)
+    assert (saved["access_token"], saved["refresh_token"]) == ("tok-r2", "r2")
+    assert [_saved_minimax(p) for p in profiles] == [{}, {}]
+
+
+def test_a_dead_shared_grant_is_cleared_in_the_root(shared_minimax_grant):
+    """A refused refresh clears the root's dead pair instead of saving a cleared copy in the
+    profile, which would hide the root's next sign-in from that profile."""
+    root, profiles, portal = shared_minimax_grant
+    portal._current_refresh = "r9"
+
+    with pytest.raises(AuthError):
+        _token_in(profiles[0])
+
+    assert "refresh_token" not in _saved_minimax(root)
+    assert _saved_minimax(root)["last_auth_error"]["relogin_required"] is True
+    assert _saved_minimax(profiles[0]) == {}
+
+
+def test_a_profile_drops_its_copy_of_a_removed_root_login(shared_minimax_grant):
+    """Once the root signs out, a profile that saved a pool row from that login stops offering it."""
+    from agent.credential_pool import load_pool
+
+    root, profiles, _portal = shared_minimax_grant
+    with _as_profile(profiles[0]):
+        assert [e.access_token for e in load_pool("minimax-oauth").entries()] == ["tok1"]
+        (root / "auth.json").write_text(json.dumps({"version": 1, "providers": {}}), encoding="utf-8")
+        assert load_pool("minimax-oauth").entries() == []

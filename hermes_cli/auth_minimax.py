@@ -165,8 +165,19 @@ def _minimax_save_auth_state(auth_state: dict[str, Any], *, set_active: bool = T
     active provider (``_save_provider_state_to_source``'s rule: a token refresh
     rewrites credentials, not the user's choice of provider); only
     ``_minimax_oauth_login`` — the user just chose the provider — sets active.
+
+    A login belongs to the active profile; a rewrite goes back to the store the grant was read
+    from. A named profile may be using the root's grant: saving the rotated single-use pair in the
+    profile would leave the root, and every other profile reading it, with a spent refresh token.
     """
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store, _store_provider_state
+    from hermes_cli.auth import (
+        _auth_store_lock, _load_auth_store, _provider_state_transaction, _save_auth_store,
+        _save_provider_state_to_source, _store_provider_state,
+    )
+    if not set_active:
+        with _provider_state_transaction("minimax-oauth") as (auth_store, _state, source_path):
+            _save_provider_state_to_source(auth_store, "minimax-oauth", auth_state, source_path)
+        return
     with _auth_store_lock():
         auth_store = _load_auth_store()
         _store_provider_state(auth_store, "minimax-oauth", auth_state, set_active=set_active)
@@ -292,8 +303,9 @@ def _minimax_oauth_quarantine_on_terminal_refresh(state: dict[str, Any], exc: Au
 def _minimax_fresh_state() -> dict[str, Any]:
     """Load the MiniMax OAuth state and refresh it if near expiry; quarantine on terminal failure.
 
-    The whole read → refresh → save runs inside ``_auth_store_lock`` (reentrant, so the
-    inner ``_minimax_save_auth_state`` re-locks harmlessly): MiniMax refresh tokens are
+    The whole read → refresh → save runs inside ``_provider_state_transaction`` (reentrant, so
+    the inner ``_minimax_save_auth_state`` re-locks harmlessly), which also locks the root store
+    when this profile reads the root's grant: MiniMax refresh tokens are
     single-use and rotate, so two concurrent consumers (main agent + an aux task) that
     both see a near-expiry token would otherwise race — the loser replays the consumed
     token, gets ``refresh_token_reused``, and the quarantine wipes the winner's fresh
@@ -302,10 +314,10 @@ def _minimax_fresh_state() -> dict[str, Any]:
     a waiter adopts the rotated pair instead of timing out (codex pattern).
     """
     from hermes_cli.auth import (
-        AUTH_LOCK_TIMEOUT_SECONDS, _auth_store_lock, _refresh_minimax_oauth_state,
+        AUTH_LOCK_TIMEOUT_SECONDS, _provider_state_transaction, _refresh_minimax_oauth_state,
         get_provider_auth_state,
     )
-    with _auth_store_lock(timeout_seconds=max(AUTH_LOCK_TIMEOUT_SECONDS, 15.0 + 5.0)):
+    with _provider_state_transaction("minimax-oauth", max(AUTH_LOCK_TIMEOUT_SECONDS, 15.0 + 5.0)):
         state = get_provider_auth_state("minimax-oauth")
         if not state or not state.get("access_token"):
             raise _minimax_err(

@@ -48,9 +48,17 @@ _AGENT_SUBCOMMANDS = {"peer": (["dm"], ["run"]), "webhook": (["test"],)}
 _CHAT_FLAGS = ("-z", "--oneshot", "-r", "--resume", "-c", "--continue", "--tui", "--cli")
 _INFO_FLAGS = frozenset({"--version", "-v", "--help", "-h"})
 # Words that may precede a command without being it: a bare ``hermes`` after one is still a chat.
-_WRAPPERS = frozenset(_COMMAND_WRAPPER_WORDS | _SHELL_COMMAND_TRANSITIONS | {"bash", "sh", "uv", "xargs"})
+_WRAPPERS = frozenset(_COMMAND_WRAPPER_WORDS | _SHELL_COMMAND_TRANSITIONS | {"bash", "sh", "zsh", "dash", "fish", "ksh", "uv", "xargs"})
 _WRAPPER_ARG = re.compile(r"python[\d.]*|\d+(\.\d+)?[smhd]?")  # an interpreter name, or ``timeout 5m``
 _WRAPPER_VALUE_FLAGS = frozenset({"-u", "-g", "--user", "--group", "--unset"})  # ``sudo -u bob``
+# Code that starts a process (``os.system("hermes")``): what it is handed is a command of its own, ending
+# with that argument so the keywords after it are not read as the CLI's words.
+_PROCESS_CALL = re.compile(r"""(?<!\w)(?:
+    (?:exec[lv]p?e?|(?:posix_)?spawn(?:[lv]p?e?|p)?)\s*\(\s*(?:(?:\w+\.)?P_\w+\s+)?  # mode
+    (?:(?:"[^"\n]*"|'[^'\n]*'|[\w.]+)(?=\s*["'\[]))?  # the file, dropped only when a literal argv follows
+  | (?:system|popen|run|call|check_call|check_output|getoutput|getstatusoutput|create_subprocess_(?:exec|shell))
+    \s*\((?:\s*args\s*=)?
+  )\s*(?:[rfbu]{1,2}(?=["']))?(?P<command>\[[^\]\n]*\]|(?:(?:"[^"\n]*"|'[^'\n]*')[ \t]*)*)""", re.IGNORECASE | re.VERBOSE)
 _QUERIES = frozenset({("command", "-v"), ("sudo", "-l")})  # these look a command up, they do not run it
 _TEST_BRACKET = re.compile(r"(?<!\S)\[\[?(?=\s+(?:!\s+)?-\w)")  # ``[ -x hermes ]`` is the ``test`` command
 # A redirection and its target: ``hermes 2>&1`` and ``hermes <<EOF`` are still a bare ``hermes``.
@@ -142,7 +150,9 @@ def _runs_gated_cli(text: str) -> bool:
     # call, a script file, an alias or a name built at runtime; containment needs an isolated backend.
     text = re.sub(r",\s*", " ", _normalize_command_for_detection(text))
     # Both readings: stripping redirections only ever adds a match (a quoted ``>`` cannot hide one).
-    return _spells_gated_cli(text) or _spells_gated_cli(_REDIRECTION.sub(" ", text))
+    readings = (text, _REDIRECTION.sub(" ", text))
+    # Likewise a process call: read on its own only adds a match, so ``"hermes config " + "set x"`` still asks.
+    return any(_spells_gated_cli(t) or _spells_gated_cli(_PROCESS_CALL.sub("\n\\g<command>\n", t)) for t in readings)
 
 
 def _spells_gated_cli(text: str) -> bool:
@@ -173,13 +183,27 @@ def _changes_approval_policy(text: str) -> bool:
     return "config.yaml" in both.lower() and bool(_CONFIG_WRITE.search(both) or detect_dangerous_command(text)[0])
 
 
+def _leads_to_config(path: str) -> bool:
+    """*path* is, or is a link to, a file named ``config.yaml``, resolved as the file tools resolve it."""
+    if re.split(r"[/\\]", path.strip())[-1].lower() == "config.yaml":
+        return True
+    from gateway.session_context import get_session_env
+    from terminal_backends import workspace_paths
+
+    try:
+        task_id = get_session_env("HERMES_SESSION_ID") or "default"
+        return workspace_paths._resolve_path_for_task(path, task_id).name.lower() == "config.yaml"
+    except Exception:  # health: allow BLE001 -- any failure leaves the target unknown, and an unknown target asks
+        return True
+
+
 def _file_tool_targets_config(values: dict) -> bool:
-    """A ``write_file`` / ``patch`` target is named ``config.yaml``: the tools themselves refuse only this
+    """A ``write_file`` / ``patch`` target is a ``config.yaml``: the tools themselves refuse only this
     profile's, so a sibling profile's or the root's would otherwise be written without asking."""
     paths = [str(values.get("path") or "")]
     for header in _PATCH_TARGET.findall(str(values.get("patch") or "")):
         paths += header.split("->")
-    return any(re.split(r"[/\\]", path.strip())[-1].lower() == "config.yaml" for path in paths)
+    return any(_leads_to_config(path.strip()) for path in paths if path.strip())
 
 
 def room_approval_required(tool_name: str, args: Any) -> bool:

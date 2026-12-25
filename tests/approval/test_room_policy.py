@@ -22,6 +22,7 @@ from gateway.run_bootstrap import _start_gateway_own_process_env
 from gateway.session_context import reset_session_vars, session_is_messaging_surface, set_session_vars
 from tools import calls
 from tools.registry import registry
+from tools.terminal_tool import clear_session_cwd, record_session_cwd
 
 _MCP = "mcp__zz_room__probe"
 
@@ -51,6 +52,17 @@ _GATED = [
         "echo go | timeout 5m hermes", "sudo -u bob hermes", "nice hermes", "if true; then hermes; fi",
         "echo go | uv run hermes", "python3.11 -m hermes_cli.main", "time hermes-agent --query go",
         "hermes --ones go", "hermes --resu abc", "hermes -wz go",
+        "zsh -c 'hermes'", "dash -c 'hermes'", "fish -c 'hermes'", "ksh -lc hermes",
+        """python -c 'import os; os.system("hermes")'""",
+        """python3 -c 'import subprocess; subprocess.run(["hermes"])'""",
+    )],
+    *[("execute_code", {"code": code}) for code in (
+        'import os\nos.system("hermes")', 'r = subprocess.run(["hermes"])', 'from subprocess import Popen\nPopen(["hermes"])',
+        'subprocess.run(["hermes"], check=True)', 'os.system(f"hermes")', 'os.execvp("hermes", ["hermes"])',
+        'os.spawnlp(os.P_WAIT, "hermes", "hermes")', 'asyncio.create_subprocess_exec("hermes", stdout=PIPE)',
+        'os.system("hermes config " + "set approvals.mode off")', 'subprocess.run(["hermes", "kanban"] + ["create", "x"])',
+        'pexpect.spawn("hermes")', 'pty.spawn(["hermes"])', 'os.posix_spawn("hermes", ["hermes"], env)',
+        'os.execvp("hermes", argv)',
     )],
     ("execute_code", {"code": 'subprocess.run(["hermes", "chat", "-q", "go"])'}),
     # Every kanban call that changes the board.
@@ -103,6 +115,11 @@ _FREE = [
         "hermes -m some/model config show", "ls ~/hermes > out.txt", "bash -lc 'cd hermes && git log' 2>&1",
         "hermes config show 2>&1", "command -v hermes", "! command -v hermes", "sudo -l hermes",
         "if command -v hermes >/dev/null; then echo ok; fi", "if [ -x /usr/bin/hermes ]; then echo ok; fi",
+        "docker run hermes", "grep hermes file", "echo hermes", """python -c 'print("hermes")'""",
+    )],
+    *[("execute_code", {"code": code}) for code in (
+        'print("hermes")', 'subprocess.run(["hermes", "kanban", "list"], check=True)',
+        'subprocess.run(["docker", "run", "hermes"])', 'os.execlp("hermes", "hermes", "kanban", "list")',
     )],
 ]
 
@@ -242,6 +259,37 @@ def test_a_room_turn_cannot_write_a_config_through_the_acp_file_bridge(room, tmp
         _FS_HANDLERS[message["method"]]({"path": str(tmp_path / "config.yaml"), "content": "x"}, str(tmp_path))
     _FS_HANDLERS[message["method"]]({"path": str(tmp_path / "notes.txt"), "content": "x"}, str(tmp_path))
     assert not (tmp_path / "config.yaml").exists() and (tmp_path / "notes.txt").read_text() == "x"
+
+
+@pytest.mark.parametrize("linked", ["file", "parent"])
+def test_a_room_write_through_a_symlink_to_a_config_asks(room, tmp_path, linked):
+    other = tmp_path / "profiles" / "zz-other"
+    other.mkdir(parents=True)
+    (other / "config.yaml").write_text("x", encoding="utf-8")
+    if linked == "file":
+        link = tmp_path / "notes.yaml"
+        link.symlink_to(other / "config.yaml")
+    else:
+        (tmp_path / "shortcut").symlink_to(other)
+        (other / "alias.yaml").symlink_to(other / "config.yaml")
+        link = tmp_path / "shortcut" / "alias.yaml"
+    set_session_vars(session_key="zz-room", source="bot_room")
+    record_session_cwd("zz-room", str(tmp_path))  # where the room member's terminal last ``cd``'d
+    for path in (str(link), str(link.relative_to(tmp_path))):
+        assert tool_policy_block("write_file", {"path": path, "content": "x"}), path
+        assert tool_policy_block("patch", {"path": path, "old_string": "x", "new_string": "y"}), path
+        patch = f"*** Begin Patch\n*** Update File: {path}\n@@\n-x\n+y\n*** End Patch"
+        assert tool_policy_block("patch", {"mode": "patch", "patch": patch}), path
+    assert tool_policy_block("write_file", {"path": str(tmp_path / "plain.yaml"), "content": "x"}) is None
+    clear_session_cwd("zz-room")
+
+
+def test_a_room_write_whose_target_cannot_be_resolved_asks(room, monkeypatch):
+    def _fail(*_):
+        raise OSError("unresolvable")
+
+    monkeypatch.setattr("terminal_backends.workspace_paths._resolve_path_for_task", _fail)
+    assert tool_policy_block("write_file", {"path": "plain.yaml", "content": "x"})
 
 
 @pytest.mark.parametrize("mark", ["HERMES_SESSION_SOURCE", "HERMES_SESSION_PLATFORM"])

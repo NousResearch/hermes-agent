@@ -136,3 +136,15 @@ class ConnectorPolicyResponse(_PortalWire):
 class ConnectorPolicyWriteResponse(_PortalWire):
     revision: str
     effective: ConnectorPolicyEffective = Field(discriminator="mode")
+
+
+class GrantRequestResponse(_PortalWire):
+    """What an agent login gets back for asking: no account is named, counted or hinted at."""
+
+    request_id: str
+    approve_url: str
+    expires_at: str
+
+
+class GrantRequestStatus(_PortalWire):
+    status: Literal["pending", "approved", "denied", "expired"]

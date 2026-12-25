@@ -100,6 +100,7 @@ _DISCONNECTED_CODES = frozenset(
         "CONNECTION_REQUIRED",
         "CONNECTION_EXPIRED",
         "TOOL_NOT_ALLOWED",
+        "ACCESS_REQUIRED",
         "ALIAS_REQUIRED",
         "ALIAS_UNKNOWN",
         "TOOL_NOT_FOUND",

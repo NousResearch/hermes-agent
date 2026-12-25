@@ -31,7 +31,7 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("declined", "error", "event", "events", "locked", "method", "params", "qids", "recipients", "replay",
+    __slots__ = ("declined", "error", "event", "events", "locked", "method", "on_result", "params", "qids", "recipients", "replay",
                  "result", "session_id", "target", "value")
 
     def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
@@ -59,6 +59,8 @@ class _Pending:
         # received it, so it is no recipient.
         self.recipients = frozenset()
         self.declined = set()
+        # ``ask_viewers_async``: runs once with the answer, or None when none can come.
+        self.on_result = None
 
 
 _lock = threading.Lock()
@@ -151,6 +153,8 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
         except Exception:  # health: allow BLE001 -- observing an answer never changes its settlement
             logger.debug("answered() failed for %s", frame["id"], exc_info=True)
     pending.event.set()
+    if pending.on_result is not None:
+        pending.on_result(pending.result)
     return True
 
 
@@ -173,6 +177,36 @@ def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: F
     pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, qids=qids,
                    replay=replay)
     return pending.result if pending is not None else None
+
+
+def ask_viewers_async(events, session_id, method, params, on_result):
+    """Send one request and return at once: ``on_result`` gets the answer's ``result`` dict, or None when none can
+    come any more. Returns ``withdraw(reason)``. A reconnecting viewer is handed the open request again."""
+    request_id = f"srq-{uuid.uuid4().hex[:12]}"
+    pending = _Pending(session_id, None, events, method, {"session_id": session_id, **params})
+    pending.recipients = frozenset(events.fanout.transports())
+    from gateway import session_prompt_hooks
+    hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, True)
+
+    def close(reason: str) -> None:
+        events.publish(session_id, {"id": request_id, "method": method, "reason": reason}, event_type="request.cancel")
+        session_prompt_hooks.request_settled(hooked, reason)
+
+    def answered(result) -> None:
+        close("resolved")
+        on_result(result)
+
+    def withdraw(reason: str) -> None:
+        with _lock:
+            still_open = _open.pop(request_id, None) is pending
+        if still_open:
+            close(reason)
+
+    pending.on_result = answered
+    with _lock:
+        _open[request_id] = pending
+    events.fanout.write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": pending.params})
+    return withdraw
 
 
 def ask_transport(events, session_id, method, params, *, target, cancelled=lambda: False,

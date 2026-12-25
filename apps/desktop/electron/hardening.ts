@@ -56,7 +56,9 @@ const HERMES_CREDENTIAL_FILES = new Set([
   'cache/op_cache.json',
   'runtime/photon-sidecar.json',
   'gateway-connections.json',
-  'gateway-connection-tokens.json'
+  'gateway-connection-tokens.json',
+  'shared/nous_auth.json',
+  'shared/nous_install.json'
 ])
 
 // The copies the saved-gateways writers leave beside those two (GATEWAY_CONNECTION_STORE_RE in home_data_layout.py).

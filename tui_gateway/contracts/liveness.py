@@ -120,6 +120,9 @@ class ClientCapabilitiesParams(Params):
     #: it (the setting went Off). Sent as its own call, and only to a backend whose answer said
     #: ``device_bridge``: an older one refuses the unknown key.
     device: UserDeviceDescriptor | UserDeviceOff | None = None
+    #: The client draws ``card`` requests and follows ``card.update``. Sent as its own call, and only to a
+    #: backend whose ``gateway.ready`` said ``cards``: an older one refuses the unknown key.
+    cards: bool = False
 
 
 class ClientCapabilitiesResult(Result):

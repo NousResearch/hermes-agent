@@ -33,6 +33,20 @@ export interface ConnectorCardTranslations {
   namedAccount: (app: string, alias: string) => string
   renameAccount: string
   directory: ConnectorDirectoryTranslations
+  grantCard: GrantCardTranslations
+}
+
+/** The Agent Grant card (`manage_connections` request_access). */
+export interface GrantCardTranslations {
+  account: string
+  allow: string
+  /** Opens the Portal page, when this app is not signed in to answer here. */
+  review: string
+  connectFirst: (app: string) => string
+  asks: (agent: string, access: string) => string
+  /** The request was already answered in another window or on the web. */
+  answered: string
+  failed: string
 }
 
 /** The chat's directory card (`manage_connections` display) and the line it collapses to. */

@@ -479,7 +479,7 @@ def test_rejected_key_without_a_connector_reports_not_connected(monkeypatch):
 
 @pytest.mark.parametrize(
     "code",
-    ["CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "TOOL_NOT_ALLOWED", "ALIAS_REQUIRED", "ALIAS_UNKNOWN", "TOOL_NOT_FOUND"],
+    ["CONNECTION_REQUIRED", "CONNECTION_EXPIRED", "TOOL_NOT_ALLOWED", "ACCESS_REQUIRED", "ALIAS_REQUIRED", "ALIAS_UNKNOWN", "TOOL_NOT_FOUND"],
 )
 def test_disconnected_connector_is_404_cached_briefly(monkeypatch, code):
     now = [0.0]

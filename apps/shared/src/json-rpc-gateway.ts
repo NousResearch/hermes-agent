@@ -318,6 +318,11 @@ export class JsonRpcGatewayClient {
     return null
   }
 
+  /** This client draws chat cards (`JsonRpcRequestChannelOptions.drawsCards`); none does by default. */
+  protected drawsCards(): boolean {
+    return false
+  }
+
   constructor(options: GatewayClientOptions = {}) {
     this.options = {
       closedErrorMessage: options.closedErrorMessage ?? 'WebSocket closed',
@@ -340,6 +345,7 @@ export class JsonRpcGatewayClient {
     }
     this.channel = new JsonRpcRequestChannel({
       clientIdentity: () => this.clientIdentity(),
+      drawsCards: this.drawsCards(),
       replySurface: this.options.replySurface,
       createRequestId: this.options.createRequestId,
       desktopLocal: () => this.isDesktopLocal(),

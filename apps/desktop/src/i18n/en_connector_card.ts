@@ -42,5 +42,14 @@ export const enConnectorCard: Translations['connectors'] = {
     receiptTimedOut: 'Closed after 10 minutes',
     finishInBrowser: 'Finish in your browser',
     signInFailed: "Couldn't connect. Click to retry"
+  },
+  grantCard: {
+    account: 'Account',
+    allow: 'Allow',
+    review: 'Review in Nous Portal',
+    connectFirst: app => `Connect your ${app}? Then choose what this agent may use.`,
+    asks: (agent, access) => `${agent} asks for ${access}`,
+    answered: 'Already answered.',
+    failed: "Couldn't save the access"
   }
 }

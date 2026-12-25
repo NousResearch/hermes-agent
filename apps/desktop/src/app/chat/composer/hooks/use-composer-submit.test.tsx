@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { $cards, parkCard } from '@/store/cards'
 import { $clarifyRequests } from '@/store/clarify'
 import {
   clearComposerTerminalSelections,
@@ -248,6 +249,37 @@ describe('useComposerSubmit external request routing', () => {
     await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
     expect(h.queueCurrentDraft).toHaveBeenCalledTimes(1)
     expect(h.onSteer).not.toHaveBeenCalled()
+  })
+
+  it('a message steered past an open card dismisses it, and a hidden note does not', () => {
+    const openTestCard = (sessionId: string) => {
+      const respond = vi.fn()
+      const params = {
+        card: { data: { app: 'Gmail', approve_url: 'https://portal.test', connector: 'gmail', permissions: [], request_id: 'gr_1' }, type: 'grant' as const },
+        card_id: 'card_1',
+        deadline_at: 9_999_999_999,
+        rev: 1,
+        session_id: sessionId,
+        state: 'open' as const,
+        view: { title: 'Let this agent use your Gmail?' }
+      }
+      $cards.set({})
+      rememberServerRequest({ fail: vi.fn(), id: 'srq-card', method: 'card', params, respond })
+      parkCard(params, 'srq-card')
+      return respond
+    }
+
+    const answered = openTestCard('runtime-session')
+    const h = renderSubmitHook({ busy: true, text: 'use my work mail' })
+
+    act(() => void requestComposerSubmit('[setup] links opened', { target: 'main', displayKind: 'hidden' }))
+    expect(answered).not.toHaveBeenCalled()
+    act(() => h.hook.result.current.steerDraft())
+    expect(answered).toHaveBeenCalledWith({ action: null, rev: 1, values: {} })
+
+    const again = openTestCard('runtime-session')
+    act(() => void requestComposerSubmit('ship this branch', { target: 'main' }))
+    expect(again).toHaveBeenCalledWith({ action: null, rev: 1, values: {} })
   })
 
   it('routes a refused native steer through canonical queue admission', async () => {

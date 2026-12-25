@@ -18,6 +18,7 @@ export class GatewayClient extends SharedGatewayClient {
     super({
       attachUrl: envUrl('HERMES_TUI_GATEWAY_URL'),
       connect: bootstrap,
+      drawsCards: true,
       fallbackWebSocket: UndiciWebSocket as unknown as typeof WebSocket,
       terminalConnectFailure: error =>
         isTerminalBootstrapFailure(error.message) ? error.message.match(/^gateway unavailable: .*$/m)?.[0] : undefined,

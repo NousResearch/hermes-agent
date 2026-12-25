@@ -1,6 +1,7 @@
 """Caller identity for requests to the first-party gateways: who is calling, and which turn asked.
 
-``user_agent()`` goes on every request. The correlation headers name the conversation, turn and tool
+``user_agent()`` goes on every request. ``x-hermes-profile`` goes on every connector and Portal request: the
+person can give each profile its own access. Vendor routes do not get it, as the gateway would pass it on. The correlation headers name the conversation, turn and tool
 call, so they go only to connector routes and only when the profile has opted in to sending
 telemetry. The gateway strips every ``x-nous-`` header before it calls a vendor.
 """
@@ -12,10 +13,14 @@ import uuid
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
+from hermes_cli.profiles import current_profile_name
+from hermes_constants import PROFILE_ID_RE
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "CallRef",
+    "calling_profile",
     "connector_headers",
     "correlation_headers",
     "log_connector_outcome",
@@ -28,6 +33,7 @@ SESSION_HEADER = "x-nous-hermes-session"
 TURN_HEADER = "x-nous-hermes-turn"
 TOOL_CALL_HEADER = "x-nous-hermes-tool-call"
 REQUEST_ID_HEADER = "x-request-id"
+PROFILE_HEADER = "x-hermes-profile"
 
 # sys.platform -> the shared-metrics OS family.
 _OS_FAMILY = {"darwin": "macos", "linux": "linux", "win32": "windows"}
@@ -92,6 +98,13 @@ def _conversation_id() -> Optional[str]:
     return get_conversation_context() or get_session_env("HERMES_SESSION_ID", "") or None
 
 
+def calling_profile() -> str:
+    """The profile whose access the request uses. A pinned name that is no profile id counts as ``default``,
+    as it does at the gateway."""
+    name = current_profile_name("default") or "default"
+    return name if PROFILE_ID_RE.match(name) else "default"
+
+
 def correlation_headers(call: Optional[CallRef] = None) -> dict[str, str]:
     """``x-request-id`` (fresh per HTTP attempt) and the conversation, turn and tool call ids, or
     ``{}`` when the profile has not opted in to sending telemetry."""
@@ -109,7 +122,7 @@ def correlation_headers(call: Optional[CallRef] = None) -> dict[str, str]:
 
 def connector_headers(call: Optional[CallRef] = None) -> dict[str, str]:
     """Every identity header for one connector HTTP attempt. Call it once per attempt."""
-    return {"User-Agent": user_agent(), **correlation_headers(call)}
+    return {"User-Agent": user_agent(), PROFILE_HEADER: calling_profile(), **correlation_headers(call)}
 
 
 def response_request_id(response: object) -> Optional[str]:

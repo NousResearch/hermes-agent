@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest'
+
+import { createElectronPortalClient, PortalRateLimitError } from './electron-portal-client'
+
+const REQUEST = {
+  accounts: [{ id: 'acct_1', label: 'work', mailbox: 'sid@example.com' }],
+  agent: { id: 'inst_1', name: 'soc2-violator' },
+  connector: 'gmail',
+  permissions: { delete: false, read: true, watch: false, write: false },
+  request_id: 'gr_1',
+  status: 'pending'
+}
+
+function portal({
+  answered = false,
+  error,
+  refreshed,
+  token = 'person'
+}: {
+  answered?: boolean
+  error?: Error
+  refreshed?: null | string
+  token?: null | string
+} = {}) {
+  const calls: string[] = []
+  let activeToken = token
+
+  const client = createElectronPortalClient({
+    accessToken: async options => {
+      if (options?.forceRefresh) {
+        activeToken = refreshed ?? null
+      }
+
+      return activeToken
+    },
+    now: () => Date.parse('2026-12-25T00:00:00Z'),
+    portalBaseUrl: () => 'https://portal.test',
+    request: async (url, { bearer, body, method }) => {
+      calls.push(`${method} ${url.replace('https://portal.test/api/v1/grants/requests', '')} ${JSON.stringify(body)}`)
+
+      if (error) {
+        throw error
+      }
+
+      if (bearer === 'expired') {
+        throw Object.assign(new Error('401'), { statusCode: 401 })
+      }
+
+      if (bearer !== 'person') {
+        throw Object.assign(new Error('403'), { statusCode: 403 })
+      }
+
+      if (method === 'POST' && answered) {
+        throw Object.assign(new Error('409'), { statusCode: 409 })
+      }
+
+      return method === 'POST'
+        ? { status: url.endsWith('/deny') ? 'denied' : 'approved' }
+        : { ...REQUEST, status: answered ? 'denied' : 'pending' }
+    }
+  })
+
+  return { calls, grants: client.grants }
+}
+
+const approval = { accountId: 'acct_1', permissions: REQUEST.permissions, requestId: 'gr_1' }
+
+describe('ElectronPortalClient', () => {
+  it('reads the accounts and approves one with the login of the person', async () => {
+    const { calls, grants } = portal()
+
+    expect(await grants.read('gr_1')).toMatchObject({
+      request: { accounts: [{ id: 'acct_1' }], agentName: 'soc2-violator', connector: 'gmail' }
+    })
+    expect(await grants.approve(approval)).toBe('approved')
+    expect(calls.at(-1)).toBe(
+      `POST /gr_1/approve ${JSON.stringify({ account_id: 'acct_1', permissions: REQUEST.permissions })}`
+    )
+  })
+
+  it('refreshes once on 401 and succeeds with the renewed login', async () => {
+    const { calls, grants } = portal({ refreshed: 'person', token: 'expired' })
+
+    expect(await grants.read('gr_1')).toMatchObject({ kind: 'request', request: { connector: 'gmail' } })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('says signed-out when signed out or when login lacks grants scope, and approves nothing', async () => {
+    const { calls, grants } = portal({ token: null })
+
+    expect(await grants.read('gr_1')).toEqual({ kind: 'signed-out' })
+    await expect(grants.approve(approval)).rejects.toThrow('Sign in')
+    expect(calls).toEqual([])
+    expect(await portal({ token: 'login from before grants:approve' }).grants.read('gr_1')).toEqual({
+      kind: 'signed-out'
+    })
+  })
+
+  it('scrubs raw transport errors so account mailboxes never leak, and handles 429 Retry-After', async () => {
+    const leaked = Object.assign(new Error('500: {"mailbox":"sid.secret@example.com"}'), { statusCode: 500 })
+    const failed = await portal({ error: leaked }).grants.read('gr_1').catch(e => e)
+    expect(failed.message).not.toContain('sid.secret@example.com')
+
+    const limited = Object.assign(new Error('429: {"mailbox":"sid.secret@example.com"}'), {
+      retryAfter: '17',
+      statusCode: 429
+    })
+    const rateErr = await portal({ error: limited }).grants.approve(approval).catch(e => e)
+    expect(rateErr).toBeInstanceOf(PortalRateLimitError)
+    expect(rateErr.retryAfterSeconds).toBe(17)
+    expect(rateErr.message).toContain('17 seconds')
+    expect(rateErr.message).not.toContain('sid.secret@example.com')
+  })
+
+  it('reports the answer that stands when someone else answered first', async () => {
+    expect(await portal({ answered: true }).grants.approve(approval)).toBe('denied')
+  })
+
+  it('sends the login only to a request id, never to a path', async () => {
+    const { calls, grants } = portal()
+
+    await expect(grants.read('../../../connectors/policy')).rejects.toThrow('Not an access request id')
+    expect(calls).toEqual([])
+  })
+})

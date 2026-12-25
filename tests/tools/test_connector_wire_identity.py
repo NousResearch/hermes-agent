@@ -79,6 +79,8 @@ def test_correlation_ids_go_only_with_send_consent(send):
     client.schemas(["GMAIL_SEND_EMAIL"])
 
     first, second = (sent["headers"] for sent in transport.sent)
+    # The gateway strips only x-nous- before a vendor call. It reads the profile itself, on connector routes alone.
+    assert {k: v for k, v in first.items() if k.startswith("x-hermes-")} == {"x-hermes-profile": "default"}
     assert first["User-Agent"].startswith("hermes-agent/")
     correlation = {k for k in first if k.startswith("x-nous-hermes-") or k == "x-request-id"}
     if not send:
@@ -86,7 +88,6 @@ def test_correlation_ids_go_only_with_send_consent(send):
         return
     assert first["x-nous-hermes-turn"] == "turn-1" and first["x-nous-hermes-tool-call"] == "call-1"
     assert first["x-request-id"] != second["x-request-id"]  # one id per HTTP attempt
-    assert not any(k.startswith("x-hermes-") for k in first)  # the gateway strips only x-nous-
 
 
 def test_session_header_is_the_conversation_root(monkeypatch):

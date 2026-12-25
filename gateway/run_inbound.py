@@ -23,6 +23,7 @@ from agent.i18n import t
 from gateway.config import Platform
 from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
+from gateway.run_turn_cards import dismiss_cards
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
@@ -815,6 +816,8 @@ class GatewayInboundMixin(
         must NOT also be admitted as its own turn; False when the caller should admit it (queue mode,
         a demotion, or an interrupt — the ended turn lets the FIFO run the follow-up next)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
+        if not event.internal and not event.get_command():
+            dismiss_cards(_quick_key)
         superseded = self._clarify_takeover(event, _quick_key)
         mode = "interrupt" if superseded else self._effective_busy_input_mode(source)
         if (mode == "interrupt" and not superseded and not getattr(event, "internal", False)
@@ -850,6 +853,7 @@ class GatewayInboundMixin(
         if _handled:
             return _result
 
+        dismiss_cards(_quick_key)
         effective_busy_input_mode = ("interrupt" if self._clarify_takeover(event, _quick_key)
                                      else self._effective_busy_input_mode(source))
         if self._hm_busy_telegram_grace_queue(event, source, _quick_key, effective_busy_input_mode):

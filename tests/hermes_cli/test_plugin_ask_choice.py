@@ -220,6 +220,7 @@ def test_a_mid_turn_command_ask_and_the_turn_clarify_each_reach_their_own_asker(
     turn_done = threading.Event()
     turn = GatewayAgent.__new__(GatewayAgent)
     turn.connection, turn.clarify_callback, turn._open_request = connection, cli._clarify_callback, None
+    turn._closed_requests = ()
 
     def turn_pump():  # GatewayAgent._pump's server-request leg: the session's frames, first come
         while not turn_done.is_set():

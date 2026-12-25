@@ -45,7 +45,7 @@ def _peer_rotates(hermes_home, token: str) -> None:
 def _count_refresh_posts(monkeypatch) -> list[str]:
     posts: list[str] = []
 
-    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None):
+    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None, access_token=None):
         posts.append(refresh_token)
         return {"access_token": _invoke_jwt(seconds=3600), "refresh_token": f"rt-minted-{len(posts)}",
                 "expires_in": 3600, "token_type": "Bearer", "scope": auth_mod.DEFAULT_NOUS_SCOPE}

@@ -290,6 +290,7 @@ def _manage_connections(agent, args: dict, ctx: InlineToolContext) -> Any:
         connection_callback=getattr(agent, "connection_callback", None),
         connectors_available=gateway_config.connectors_available,
         card_surface=getattr(agent, "platform", None) == "desktop",
+        card_channel=getattr(agent, "card_channel", None),
     )
     _scope_in_connected_mcp_servers(agent, result)
     return result

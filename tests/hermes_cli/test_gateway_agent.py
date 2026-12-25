@@ -2,6 +2,7 @@
 import asyncio
 import json
 import threading
+import time
 from contextlib import asynccontextmanager
 
 import pytest
@@ -1021,6 +1022,51 @@ def test_another_viewer_answering_a_vault_prompt_releases_mains_panel(make_agent
     assert not worker.is_alive(), "the CLI stayed blocked in its vault panel"
     assert panel._sudo_state is None
     assert replies == [("srq-vlt", {"value": ""})]
+
+
+def _card_turn(make_agent, *after, panel, **options):
+    request = {"jsonrpc": "2.0", "id": "srq-card", "method": "card", "params": {
+        "session_id": SID, "rev": 3, "deadline_at": time.time() + 600, "view": {"title": "Let this agent use your Gmail?", "actions": [
+            {"id": "allow", "label": "Allow", "role": "primary"}, {"id": "not_now", "label": "Not now", "role": "decline"}]}}}
+    done = frame("message.complete", {"text": "ok", "outcome": "completed"})
+    agent, _client = make_agent([request, *after, done], clarify_callback=panel, **options)
+    replies, out = [], {}
+    agent.connection.reply = lambda _id, *answer, **error: replies.append(error or answer[0])
+    turn = threading.Thread(target=lambda: out.update(agent.run_conversation("mail?")), daemon=True)
+    turn.start()
+    turn.join(5)
+    assert not turn.is_alive(), "the terminal stayed blocked in the card's panel"
+    return replies, out
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["the turn takes them", "the turn is past taking them"])
+def test_words_typed_on_a_card_are_never_lost(make_agent, monkeypatch, taken):
+    steered, play = [], FakeClient.rpc
+
+    async def rpc(self, method, *, _timeout=None, **params):
+        if method != "session.steer":
+            return await play(self, method, _timeout=_timeout, **params)
+        steered.append(params["text"])
+        if not taken:
+            raise GatewayRPCError("stale_generation")
+        return {"status": "queued", "execution_generation": params["execution_generation"]}
+
+    monkeypatch.setattr(FakeClient, "rpc", rpc)
+    replies, out = _card_turn(make_agent, panel=lambda _questions, timeout: {
+        "answers": {"card": "use my work mail"}, "outcome": "submitted", "typed": ["card"]})
+    assert (steered, replies) == (["use my work mail"], [{"rev": 3, "action": None}])
+    assert out["pending_steer"] == (None if taken else "use my work mail")
+
+
+@pytest.mark.parametrize("wait", [["wait"], []], ids=["while its panel is up", "before its panel opens"])
+def test_a_card_settled_elsewhere_frees_the_terminal(make_agent, wait):
+    from tests.hermes_cli.test_cli_clarify_batch import _make_cli_stub
+    cli = _make_cli_stub()
+    cli._ring_bell = lambda **_kw: None
+    settled = frame("request.cancel", {"id": "srq-card", "method": "card", "reason": "resolved"}, admission=None)
+    _card_turn(make_agent, *wait, settled, panel=cli._clarify_callback,
+               modal_withdraw_callback=cli._withdraw_gateway_modal)
+    assert cli._clarify_state is None
 
 
 def test_a_withdrawal_for_another_request_leaves_the_panel_open(make_agent):

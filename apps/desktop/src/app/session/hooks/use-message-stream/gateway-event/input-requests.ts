@@ -1,4 +1,4 @@
-import type { ConnectionRequestPayload, ConnectionUpdatePayload, GatewayEvent } from '@hermes/shared'
+import type { CardUpdatePayload, ConnectionRequestPayload, ConnectionUpdatePayload, GatewayEvent } from '@hermes/shared'
 
 import { applyAccountConnectionUpdate } from '@/app/capabilities/connectors/data/account-operations'
 import { abortPreviewTyping } from '@/app/chat/right-rail/preview-typing-abort'
@@ -7,6 +7,7 @@ import { connectionRequestToolPayload } from '@/app/session/hooks/use-session-ac
 import { abortPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { settlePendingClarifyToolCall, textPart } from '@/lib/chat-messages'
+import { closeCardRequest, isCardSettled, updateCard } from '@/store/cards'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import {
   type ConnectionRequest,
@@ -56,6 +57,10 @@ const timedOutLine = (kind?: string): string =>
 
 type ConnectionRequestEvent = GatewayEvent<'connection.request'> & { payload: ConnectionRequestPayload }
 type ConnectionUpdateEvent = GatewayEvent<'connection.update'> & { payload: ConnectionUpdatePayload }
+type CardUpdateEvent = GatewayEvent<'card.update'> & { payload: CardUpdatePayload }
+
+const isCardUpdateEvent = (event: GatewayEvent): event is CardUpdateEvent =>
+  event.type === 'card.update' && event.payload !== undefined
 
 const isConnectionRequestEvent = (event: GatewayEvent): event is ConnectionRequestEvent =>
   event.type === 'connection.request' && event.payload !== undefined
@@ -64,12 +69,13 @@ const isConnectionUpdateEvent = (event: GatewayEvent): event is ConnectionUpdate
   event.type === 'connection.update' && event.payload !== undefined
 
 /** `approval.settled` / `clarify.settled {prompt_id}`: take down the card
- *  parked under that server request id. Returns false for other events. */
+ *  parked under that server request id. A `card.update` says how a chat card ended.
+ *  Returns false for other events. */
 function handlePromptSettledEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId } = ctx
 
   if (event.type !== 'approval.settled' && event.type !== 'clarify.settled') {
-    return false
+    return handleCardUpdateEvent(ctx)
   }
 
   const promptId = (payload as { prompt_id?: unknown } | undefined)?.prompt_id
@@ -99,6 +105,18 @@ function handlePromptSettledEvent(ctx: GatewayEventContext): boolean {
 
   if (approval) {
     clearApprovalRequest(sessionId, approval.requestId)
+  }
+
+  return true
+}
+
+function handleCardUpdateEvent({ deps, event, sessionId }: GatewayEventContext): boolean {
+  if (!isCardUpdateEvent(event)) {
+    return false
+  }
+
+  if (sessionId && updateCard(sessionId, event.payload) && isCardSettled(event.payload)) {
+    deps.updateSessionState(sessionId, state => ({ ...state, needsInput: false }))
   }
 
   return true
@@ -297,8 +315,8 @@ function cancelParkedCredentialRequest(ctx: GatewayEventContext, key: string, id
 }
 
 function clearParkedCard({ deps, sessionId }: GatewayEventContext, requestId: string) {
-  // The first-use card clears its chat's needs-input mark itself.
-  if (clearDeviceConsent(requestId)) {
+  // The first-use card clears its chat's needs-input mark itself, and a chat card's `card.update` does.
+  if (clearDeviceConsent(requestId) || closeCardRequest(requestId)) {
     return
   }
 

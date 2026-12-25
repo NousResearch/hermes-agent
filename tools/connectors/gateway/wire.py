@@ -38,6 +38,8 @@ ErrorFamily = Literal["product", "backend"]
 # TOOL_NOT_ALLOWED, CONNECTION_REQUIRED, TOOL_NOT_FOUND and PROVIDER_ERROR, always under a 200.
 EXECUTE_ERROR_CODES: dict[str, tuple[ErrorFamily, int]] = {
     "TOOL_NOT_ALLOWED": ("product", 403),
+    # The person has not given this agent that access; the hint says how to ask for it.
+    "ACCESS_REQUIRED": ("product", 403),
     "CONNECTION_REQUIRED": ("product", 409),
     "CONNECTION_EXPIRED": ("product", 409),
     "ALIAS_REQUIRED": ("product", 422),

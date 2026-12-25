@@ -138,6 +138,8 @@ NOT_SHOWN_MESSAGE = ("No Hermes Desktop window is showing this chat, so its prev
 # Client transports that sent ``client.capabilities {server_requests: true}`` (identity set: StdioTransport
 # has __slots__ and cannot be weak-referenced; ws.py forgets a peer on disconnect).
 _answering_clients: set = set()
+# Client transports that sent ``client.capabilities {cards: true}``.
+_card_clients: set = set()
 
 
 def bind_sinks(write_json: Callable[[dict], Any], emit: Callable[[str, str, dict], Any],
@@ -157,10 +159,22 @@ def advertise(transport: Any, server_requests: bool) -> None:
             _answering_clients.discard(transport)
 
 
+def advertise_cards(transport: Any, cards: bool) -> None:
+    """Record whether *transport*'s client draws ``card`` requests (``client.capabilities``)."""
+    with _lock:
+        (_card_clients.add if cards else _card_clients.discard)(transport)
+
+
+def draws_cards(transport: Any) -> bool:
+    with _lock:
+        return transport in _card_clients
+
+
 def forget(transport: Any) -> None:
-    """Drop a disconnected transport's advertisement."""
+    """Drop a disconnected transport's advertisements."""
     with _lock:
         _answering_clients.discard(transport)
+        _card_clients.discard(transport)
 
 
 def answers_requests(transport: Any) -> bool:
@@ -442,3 +456,4 @@ def reset_for_tests() -> None:
     with _lock:
         _open.clear()
         _answering_clients.clear()
+        _card_clients.clear()

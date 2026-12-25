@@ -8,7 +8,10 @@ line by line.
 
 from __future__ import annotations
 
-from typing import Callable, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    import httpx
 
 # httpx class names and stdlib bases that mean "the request never got a usable answer".
 _NETWORK_ERROR_TYPES = frozenset({
@@ -28,6 +31,15 @@ DEVICE_FLOW_ERROR_COPY = {
     "invalid_client": (
         "The server did not recognize this copy of Hermes. Run `hermes update`, then `{retry}` again."),
 }
+
+
+def oauth_error_code(response: httpx.Response) -> Optional[str]:
+    """The ``error`` code of an OAuth error answer (RFC 6749 §5.2), or None."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), str) else None
 
 
 class DeviceCodeExpired(TimeoutError):

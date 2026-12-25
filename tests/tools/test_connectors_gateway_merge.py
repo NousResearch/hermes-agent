@@ -21,6 +21,7 @@ from tools.connectors.gateway.merge import (
     partition_calls,
     splice_remote_results,
 )
+from tools.connectors.turn import LINK, SIDE, scoped_connection_surface
 from tools.connectors.gateway.names import (
     CONNECTOR_BATCH_SENTINEL,
     format_connector_name,
@@ -315,3 +316,17 @@ def test_account_gate_reads_the_portal_claim_not_entitlement(monkeypatch, claims
     assert managed_tools_rolled_out() is rolled_out
     assert connectors_available(config_loader=lambda: ConnectorConfig(enabled=True),
                                 entitlement_check=managed_tools_rolled_out) is rolled_out
+
+
+@pytest.mark.parametrize("code", ["ACCESS_REQUIRED", "TOOL_NOT_ALLOWED"])
+@pytest.mark.parametrize("surface, asks_the_user", [(LINK, True), (SIDE, False)])
+def test_a_refusal_for_missing_access_says_what_this_agent_can_do(code, surface, asks_the_user):
+    """The gateway's hint names manage_connections, which a side agent does not have."""
+    planned = _plan([{"name": "connectors__gmail__SEND_EMAIL", "arguments": {}}])
+    refused = {"error": {"code": code, "message": "No write access to gmail.", "connector": "gmail",
+                         "hint": 'manage_connections with action "request_access"'}}
+    with scoped_connection_surface(surface):
+        [entry] = splice_remote_results(planned, [refused])
+    assert entry["error"]["code"] == code
+    assert ("request_access" in entry["error"]["hint"]) is asks_the_user
+    assert ("main agent" in entry["error"]["hint"]) is not asks_the_user

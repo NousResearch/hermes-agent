@@ -29,7 +29,7 @@ def _draining_declaration(params: dict) -> dict:
     """What a declaration may change on a draining owner: who answers the parked prompt, the client label,
     and a device WITHDRAWAL (the bridge applies only that while draining: ``declare`` ->
     ``withdraw_only``). The local Desktop boot waits for the next owner, which gets the full declaration."""
-    return {key: params[key] for key in ("server_requests", "client", "device") if key in params}
+    return {key: params[key] for key in ("server_requests", "client", "device", "cards") if key in params}
 
 
 class ClientCapabilitiesRefused(ValueError):
@@ -96,6 +96,8 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
         transport.client_identity = client
     if "server_requests" in params and _is_fresh_cap(orders, order, "server_requests"):
         server_requests.advertise(transport, bool(params.get("server_requests")))
+    if "cards" in params and _is_fresh_cap(orders, order, "cards"):
+        server_requests.advertise_cards(transport, bool(params["cards"]))
     if "device" in params and hasattr(transport, "auth_identity") and _is_fresh_cap(orders, order, "device"):
         # The user's computer this Desktop connection can act on (null: the setting went Off).
         from gateway.user_device_bridge import declare

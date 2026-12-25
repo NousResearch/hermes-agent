@@ -9,6 +9,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
+import { dismissCards } from '@/store/cards'
 import { hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
@@ -434,6 +435,8 @@ export function useComposerSubmit({
             return
           }
 
+          dismissCards(sessionId ?? '')
+
           if (
             current.onSteer &&
             !hasBlockingPromptRequest(sessionId) &&
@@ -650,6 +653,8 @@ export function useComposerSubmit({
     if (hasClarifyRequest(sessionId)) {
       void skipClarifyRequest(sessionId)
     }
+
+    dismissCards(sessionId ?? '')
 
     // Same for a pending connection card: ordinary typing continues the operation.
     if (hasConnectionRequest(sessionId)) {
@@ -916,6 +921,7 @@ export function useComposerSubmit({
       return
     }
 
+    dismissCards(sessionId ?? '')
     triggerHaptic('submit')
     clearDraft()
 

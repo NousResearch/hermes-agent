@@ -90,7 +90,7 @@ def test_execute_failure_validates_account_choice_and_drops_unknown_or_misplaced
 
 
 # Every contract execute code at its contract status: whether the failure says how the call ended.
-_SETTLES = {"TOOL_NOT_ALLOWED": True, "CONNECTION_REQUIRED": True, "CONNECTION_EXPIRED": True, "ALIAS_REQUIRED": True,
+_SETTLES = {"TOOL_NOT_ALLOWED": True, "ACCESS_REQUIRED": True, "CONNECTION_REQUIRED": True, "CONNECTION_EXPIRED": True, "ALIAS_REQUIRED": True,
             "ALIAS_UNKNOWN": True, "INVALID_ARGUMENTS": True, "TOOL_NOT_FOUND": True, "PROVIDER_ERROR": True,
             "PROVIDER_RATE_LIMITED": True, "POLICY_UNAVAILABLE": True, "PROVIDER_TIMEOUT": False, "GATEWAY_ERROR": False}
 

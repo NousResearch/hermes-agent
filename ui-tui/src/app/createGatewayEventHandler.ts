@@ -51,6 +51,7 @@ import { flashGoodVibes, flashPet } from './petFlashStore.js'
 import { notePromptSuggestionFrame } from './promptSuggestionStore.js'
 import { createProviderAuthHealthHandler } from './providerAuthHealth.js'
 import { forgetServerRequest } from './serverRequestStore.js'
+import { handleSideEvent } from './sideEvents.js'
 import { noteCanonicalCompletion } from './slash/canonicalSessionCommands.js'
 import {
   mutateCanonicalSession,
@@ -74,7 +75,6 @@ import {
   stderrProblemActivity
 } from './userMessages.js'
 import { writeActiveSessionFile } from './useSessionLifecycle.js'
-import { handleVoiceCapture } from './voicePartialStore.js'
 import { readReplyAloud } from './voiceReadAloud.js'
 import { isWakeUserDisabled } from './wakeState.js'
 
@@ -1333,7 +1333,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
       return
     }
 
-    if (handleVoiceCapture(ev, ctx.voice)) {
+    if (handleSideEvent(ev, ctx.voice, sys)) {
       return
     }
 
@@ -1726,7 +1726,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           const next = { ...prev }
           let changed = false
 
-          for (const key of ['approval', 'clarify', ...SENSITIVE_PROMPTS] as const) {
+          for (const key of ['approval', 'clarify', 'confirm', ...SENSITIVE_PROMPTS] as const) {
             if (prev[key]?.requestId === id) {
               next[key] = null
               changed = true

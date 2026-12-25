@@ -30,6 +30,7 @@ from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import (
     approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
+from gateway.run_turn_runner_approval import _renders_exec_approval_buttons, unanswerable_approval_reason
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
@@ -76,16 +77,6 @@ def _settled_result(fut, outcome: str):
         return fut.result(timeout=0)
     except Exception:  # health: allow BLE001 -- already classified and logged by _approval_send_outcome
         return None
-
-
-def _renders_exec_approval_buttons(adapter_cls: type) -> bool:
-    """True when the adapter class renders native approval buttons. BasePlatformAdapter subclasses
-    say so through ``supports_exec_approval_buttons``; anything else (test doubles, relay-style
-    duck types) counts when it defines ``send_exec_approval`` itself."""
-    probe = getattr(adapter_cls, "supports_exec_approval_buttons", None)
-    if callable(probe) and issubclass(adapter_cls, BasePlatformAdapter):
-        return bool(probe())
-    return getattr(adapter_cls, "send_exec_approval", None) is not None
 
 
 # Rendered on a native clarify card whose wait ended without a click (mirrors the notice the
@@ -1292,7 +1283,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         with gate._lock:
             if turn_abandoned(ctx):  # an older worker must not overwrite its successor
                 raise TurnAbandoned(session_key)
-            gate.register_gateway_notify(session_key, notify)
+            gate.register_gateway_notify(
+                session_key, notify,
+                unanswerable=unanswerable_approval_reason(ctx._status_adapter, ctx.source))
         token = set_current_session_key(session_key)
         try:
             run_message = self._native_image_run_message()

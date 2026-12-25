@@ -102,11 +102,55 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
 
 
+def _session_cdp_url(session_info: dict[str, Any]) -> Optional[str]:
+    """Return the CDP WebSocket URL for *session_info* when known (None if not yet resolved)."""
+    s_cdp = session_info.get("cdp_url")
+    if isinstance(s_cdp, str) and s_cdp:
+        return s_cdp
+    sup = session_info.get("supervisor")
+    sup_url = getattr(sup, "cdp_url", None) if sup is not None else None
+    if isinstance(sup_url, str) and sup_url:
+        return sup_url
+    if (session_info.get("features") or {}).get("local"):
+        from browser import session_lifecycle
+        lkey = session_info.get("launcher_key")
+        if lkey:
+            with session_lifecycle._launched_lock:
+                lb = session_lifecycle._launched_browsers.get(lkey)
+            ws_url = getattr(lb, "ws_url", None) if lb is not None else None
+            if isinstance(ws_url, str) and ws_url:
+                return ws_url
+    return None
+
+
+def _session_is_watched_or_leased(session_info: Optional[dict[str, Any]], *, include_pending: bool = False) -> bool:
+    """True when *session_info* (or the profile when *session_info* is None) is actively watched
+    or controlled by a human."""
+    cdp_url = _session_cdp_url(session_info) if session_info is not None else None
+    if _bs_screen.has_active_viewer(cdp_url=cdp_url):
+        return True
+    if include_pending and _bs_screen.has_pending_observer(cdp_url=cdp_url):
+        return True
+    lease = _bs_lease.get()
+    if lease.holder == _bs_lease.HUMAN:
+        # A human browser lease keeps the controlled session alive (matching target_id or local
+        # shared browser when the lease targets a local tab; unwatched cloud sessions are not kept
+        # alive unless the lease targets one of their owned tabs or has no target_id).
+        if session_info is None or not lease.target_id:
+            return True
+        if (session_info.get("features") or {}).get("local"):
+            return True
+        owned = session_info.get("owned_targets") or ()
+        if lease.target_id in owned:
+            return True
+    return False
+
+
 def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     """True while a human holds control (via Bot Desktop OR the cross-platform browser screen) or is
-    actively watching this profile's browser; the janitor treats that as activity so reaping never
+    actively watching this session's browser; the janitor treats that as activity so reaping never
     kills a browser mid-watch or mid-login (#110064, #149488)."""
-    if _bs_lease.human_holds() or _bs_screen.has_active_viewer():
+    if _session_is_watched_or_leased(session_info, include_pending=False):
         return True
     if not shares_bot_desktop_browser(session_info):
         return False
@@ -114,18 +158,23 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     return _bd_lease.human_holds()
 
 
-def should_skip_per_turn_browser_cleanup() -> bool:
+def should_skip_per_turn_browser_cleanup(task_id: Optional[str] = None) -> bool:
     """True when per-turn browser teardown must defer to the inactivity janitor: headed mode,
-    an active human browser/desktop lease, an attached browser viewer, or a recently polled/minted
-    browser-screen observer handshake (so a fast turn does not kill Chromium mid-attach)."""
+    an active human browser/desktop lease, an attached browser viewer, or a recently minted
+    ``browser.observe`` handshake for this task's session (so a fast turn does not kill Chromium
+    mid-attach without keeping unrelated cloud sessions alive)."""
     from browser.session_cloud import is_headed_mode  # health: allow PLC0415 -- avoids import cycle with session_cloud
-    if (
-        is_headed_mode()
-        or _bs_lease.human_holds()
-        or _bs_screen.has_active_viewer()
-        or _bs_screen.has_pending_observer()
-    ):
+    if is_headed_mode():
         return True
+    session_info: Optional[dict[str, Any]] = None
+    if task_id is not None:
+        key = task_id or "default"
+        with _cleanup_lock:
+            session_info = _active_sessions.get(key)
+    if _session_is_watched_or_leased(session_info, include_pending=True):
+        return True
+    if session_info is not None and not shares_bot_desktop_browser(session_info):
+        return False
     from bots.desktop import lease as _bd_lease  # health: allow PLC0415 -- optional Linux Bot Desktop module
     return _bd_lease.human_holds()
 

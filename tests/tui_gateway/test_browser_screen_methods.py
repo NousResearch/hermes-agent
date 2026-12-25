@@ -86,9 +86,14 @@ class _FakeCDPServer:
 
 class _Peer:
     def __init__(self, ws=None):
-        self.ws = ws
+        import queue
 
-    def write(self, _obj):
+        self.ws = ws
+        self._replies: queue.Queue[dict] = queue.Queue()
+
+    def write(self, obj):
+        if isinstance(obj, dict) and obj.get("id") is not None:
+            self._replies.put(obj)
         return True
 
 
@@ -113,7 +118,10 @@ def _ep(cdp_url: str, *, owner: str = "sess-1", driven: str = "T1") -> browser_s
 
 
 def _rpc(server, peer, method: str, params: dict) -> dict:
-    return server.dispatch({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, peer)
+    ans = server.dispatch({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, peer)
+    if ans is not None:
+        return ans
+    return peer._replies.get(timeout=10.0)
 
 
 def test_tabs_observe_control_and_viewer_id_isolation(tmp_path, monkeypatch, fake_cdp):
@@ -142,7 +150,7 @@ def test_tabs_observe_control_and_viewer_id_isolation(tmp_path, monkeypatch, fak
         assert listed["tabs"][0]["owned"] is True
         assert listed["tabs"][0]["driven"] is True
         assert listed["tabs"][0]["resizable"] is True
-        assert browser_screen.has_pending_observer(str(tmp_path))
+        assert not browser_screen.has_pending_observer(str(tmp_path))
         # Raw cdp_url must never leak to clients.
         assert "cdp_url" not in listed["tabs"][0]
         assert fake_cdp.url not in json.dumps(listed)
@@ -430,7 +438,7 @@ def test_observe_refuses_mint_when_credential_rotates_during_target_resolution(t
 
     monkeypatch.setattr(browser_screen, "resolve_target", _rotate_during_resolve)
     try:
-        peer = SimpleNamespace(ws=ws)
+        peer = _Peer(ws=ws)
         res = _rpc(server, peer, "browser.observe", {"target_id": "T1"})
         assert "error" in res
         assert res["error"]["data"]["code"] == "signed_out"
@@ -612,4 +620,65 @@ def test_observe_accepts_current_native_login_and_rejects_revoked(tmp_path, monk
         revoked = _rpc(server, peer, "browser.observe", {"target_id": "T-native"})
         assert revoked["error"]["data"]["code"] == "signed_out"
     finally:
+        reset_hermes_home_override(tok)
+
+
+def test_unexpected_ws_drop_keeps_lease_and_reconnect_resumes(tmp_path, monkeypatch):
+    """An unexpected /api/ws drop (code 1006) must NOT release a human browser lease; the agent
+    stays fenced and a reconnecting client can resume via browser.control.acquire, whereas a clean
+    1000 close releases immediately."""
+    from tests.waiting import wait_until
+    from tui_gateway import server
+
+    tok = set_hermes_home_override(tmp_path)
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
+    try:
+        peer1 = _Peer(ws=object())
+        acq1 = _rpc(server, peer1, "browser.control.acquire", {"target_id": "T1"})["result"]
+        assert acq1["by_you"] is True
+        # Unexpected drop (1006) keeps the human lease intact and agent fenced.
+        server.unregister_live_transport(peer1, close_code=1006)
+        assert screen_lease.human_holds() is True
+        with pytest.raises(screen_lease.HumanHasControl):
+            screen_lease.assert_agent_may_act()
+
+        # Reconnecting client acquires fresh viewer_id and resumes control cleanly.
+        peer2 = _Peer(ws=object())
+        acq2 = _rpc(server, peer2, "browser.control.acquire", {"target_id": "T1"})["result"]
+        assert acq2["by_you"] is True
+        assert acq2["viewer_id"] != acq1["viewer_id"]
+
+        # Clean close (1000) releases the lease off-loop.
+        server.unregister_live_transport(peer2, close_code=1000)
+        wait_until(lambda: not screen_lease.human_holds(), timeout=3.0)
+        assert screen_lease.human_holds() is False
+    finally:
+        reset_hermes_home_override(tok)
+
+
+def test_watching_one_endpoint_does_not_keep_unrelated_cloud_session_alive(tmp_path, monkeypatch):
+    """Watching a local browser tab must not prevent cleanup of an unrelated cloud session, and
+    polling browser.tabs must not extend the observer grace window."""
+    from browser import session as browser_session
+    from hermes_constants import hermes_home_key
+    from tui_gateway import server
+
+    tok = set_hermes_home_override(tmp_path)
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
+    local_ep = _ep("ws://127.0.0.1:9222/local", owner="local-task", driven="T-local")
+    monkeypatch.setattr(browser_screen, "discover_profile_endpoints", lambda home_key=None: [local_ep])
+    home_key = hermes_home_key(tmp_path)
+    stream_tok = browser_screen.register_viewer(home_key, "s-local", cdp_url="ws://127.0.0.1:9222/local")
+    try:
+        local_info = {"features": {"local": True}, "cdp_url": "ws://127.0.0.1:9222/local"}
+        cloud_info = {"features": {"local": False}, "cdp_url": "wss://cloud.example/sess-2", "owned_targets": {"T-cloud"}}
+        assert browser_session.human_holds_shared_browser(local_info) is True
+        assert browser_session.human_holds_shared_browser(cloud_info) is False
+
+        # Polling browser.tabs must not set observer grace.
+        browser_screen.clear_observer_interest(home_key)
+        _rpc(server, _Peer(), "browser.tabs", {})
+        assert browser_screen.has_pending_observer(home_key) is False
+    finally:
+        browser_screen.unregister_viewer(home_key, stream_tok)
         reset_hermes_home_override(tok)

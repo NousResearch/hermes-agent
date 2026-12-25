@@ -198,7 +198,7 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
             await ws.close(code=_CLOSE_CONTROL_TAKEN, reason=blocked_reason[0] or "human-has-control")
             return
         stream_token = f"s-{secrets.token_urlsafe(12)}"
-        await asyncio.to_thread(_bs_screen.register_viewer, profile_key, stream_token)
+        await asyncio.to_thread(_bs_screen.register_viewer, profile_key, stream_token, cdp_url=cdp_url)
     except BaseException:
         unsubscribe()
         if stream_token is not None:
@@ -210,7 +210,7 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
         if now - last_stamp[0] < _ACTIVITY_STAMP_S:
             return
         last_stamp[0] = now
-        _bs_screen.touch_profile_browser_activity(profile_key)
+        _bs_screen.touch_profile_browser_activity(profile_key, cdp_url=cdp_url)
         if stream_token is not None:
             task = asyncio.create_task(asyncio.to_thread(_bs_screen.heartbeat_viewer, profile_key, stream_token))
             lease_tasks.add(task)

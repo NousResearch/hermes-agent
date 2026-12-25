@@ -1033,6 +1033,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             return
 
         lanes.start()
+        close_code: int | None = None
         while True:
             try:
                 raw = await lanes.unless_failed(ws.receive_text())
@@ -1041,7 +1042,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except _SendFailed:
                 raise
             except _WebSocketDisconnect as exc:
-                lanes.disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
+                close_code = getattr(exc, "code", None)
+                lanes.disconnect_reason = f"client_disconnect(code={close_code},reason={getattr(exc, 'reason', None)})"
                 break
             except Exception:
                 lanes.disconnect_reason = "receive_failed"
@@ -1074,7 +1076,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             await lanes.authority_connection.close()
         reaped_sessions = detached_sessions = 0
         if transport is not None:
-            server.unregister_live_transport(transport)
+            server.unregister_live_transport(transport, close_code=close_code)
             transport.close()
             try:
                 await asyncio.to_thread(server._release_wake_for_transport, transport)

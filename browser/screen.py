@@ -59,11 +59,11 @@ class BrowserEndpoint:
 # viewer_id, so overlapping reconnects/sharpen streams never cancel each other), mirrored as
 # expiring heartbeat files under <HERMES_HOME>/cache/browser/viewers/ for cross-process workers.
 _viewers_lock = threading.Lock()
-_active_viewers: dict[str, set[str]] = {}
+_active_viewers: dict[str, dict[str, Optional[str]]] = {}
 _cancelled_viewers: dict[str, None] = {}
-# Short-lived observer interest deadlines (set by browser.tabs / browser.observe so a fast turn
-# finishing while a viewer is polling or upgrading /api/browser/ws does not tear down Chromium).
-_observer_until: dict[str, float] = {}
+# Short-lived observer interest deadlines (set by browser.observe so a fast turn finishing while a
+# viewer is upgrading /api/browser/ws does not tear down that endpoint's Chromium).
+_observer_until: dict[str, dict[Optional[str], float]] = {}
 _OBSERVER_DEADLINE_NAME = "observer.deadline"
 _OBSERVER_MAX_TTL_S = 60.0
 
@@ -72,7 +72,7 @@ def _viewers_dir(home_key: str) -> Path:
     return Path(home_key) / "cache" / "browser" / "viewers"
 
 
-def _write_viewer_heartbeat(home_key: str, stream_token: str) -> None:
+def _write_viewer_heartbeat(home_key: str, stream_token: str, cdp_url: Optional[str] = None) -> None:
     safe_token = "".join(ch for ch in stream_token if ch.isalnum() or ch in ("-", "_"))[:48]
     if not safe_token:
         return
@@ -80,9 +80,10 @@ def _write_viewer_heartbeat(home_key: str, stream_token: str) -> None:
     try:
         hb.parent.mkdir(parents=True, exist_ok=True)
         secure_parent_dir(hb)
+        payload = f"{time.time():.3f}\n" if not cdp_url else f"{time.time():.3f}\t{cdp_url}\n"
         fd = os.open(hb, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.write(fd, f"{time.time():.3f}\n".encode("ascii"))
+            os.write(fd, payload.encode("utf-8"))
         finally:
             os.close(fd)
     except OSError:
@@ -97,7 +98,7 @@ def _remove_viewer_heartbeat(home_key: str, stream_token: str) -> None:
         (_viewers_dir(home_key) / f"{safe_token}.hb").unlink()
 
 
-def register_viewer(home_key: str, stream_token: Optional[str] = None) -> str:
+def register_viewer(home_key: str, stream_token: Optional[str] = None, *, cdp_url: Optional[str] = None) -> str:
     """Register one active viewer stream for *home_key* and return its unique stream token."""
     key = hermes_home_key(home_key)
     token = (stream_token or "").strip() or f"s-{secrets.token_urlsafe(12)}"
@@ -105,8 +106,8 @@ def register_viewer(home_key: str, stream_token: Optional[str] = None) -> str:
         if token in _cancelled_viewers:
             _cancelled_viewers.pop(token, None)
             return token
-        _active_viewers.setdefault(key, set()).add(token)
-        _write_viewer_heartbeat(key, token)
+        _active_viewers.setdefault(key, {})[token] = cdp_url
+        _write_viewer_heartbeat(key, token, cdp_url)
     return token
 
 
@@ -114,9 +115,10 @@ def heartbeat_viewer(home_key: str, stream_token: str) -> None:
     """Refresh *stream_token*'s cross-process heartbeat while the stream stays connected."""
     key = hermes_home_key(home_key)
     with _viewers_lock:
-        if stream_token not in _active_viewers.get(key, ()):
+        bucket = _active_viewers.get(key)
+        if not bucket or stream_token not in bucket:
             return
-        _write_viewer_heartbeat(key, stream_token)
+        _write_viewer_heartbeat(key, stream_token, bucket[stream_token])
 
 
 def unregister_viewer(home_key: str, stream_token: str) -> None:
@@ -125,7 +127,7 @@ def unregister_viewer(home_key: str, stream_token: str) -> None:
         bucket = _active_viewers.get(key)
         was_active = bucket is not None and stream_token in bucket
         if bucket is not None:
-            bucket.discard(stream_token)
+            bucket.pop(stream_token, None)
             if not bucket:
                 _active_viewers.pop(key, None)
         if not was_active and stream_token:
@@ -135,11 +137,15 @@ def unregister_viewer(home_key: str, stream_token: str) -> None:
         _remove_viewer_heartbeat(key, stream_token)
 
 
-def has_active_viewer(home_key: Optional[str] = None, *, now: Optional[float] = None) -> bool:
+def has_active_viewer(home_key: Optional[str] = None, *, cdp_url: Optional[str] = None, now: Optional[float] = None) -> bool:
     key = hermes_home_key(home_key) if home_key else hermes_home_key()
     with _viewers_lock:
-        if _active_viewers.get(key):
-            return True
+        bucket = _active_viewers.get(key)
+        if bucket:
+            if cdp_url is None:
+                return True
+            if any(watched is None or watched == cdp_url for watched in bucket.values()):
+                return True
     # Cross-process check: read expiring per-stream heartbeats written by the gateway/dashboard.
     vdir = _viewers_dir(key)
     if not vdir.is_dir():
@@ -152,37 +158,42 @@ def has_active_viewer(home_key: Optional[str] = None, *, now: Optional[float] = 
         return False
     for hb in entries:
         try:
-            raw = hb.read_text(encoding="ascii").strip()
-            ts = float(raw) if raw else hb.stat().st_mtime
+            raw = hb.read_text(encoding="utf-8").strip()
+            parts = raw.split("\t", 1) if raw else []
+            ts = float(parts[0]) if parts and parts[0] else hb.stat().st_mtime
+            watched_url = parts[1] if len(parts) > 1 and parts[1] else None
         except (OSError, ValueError):
             with contextlib.suppress(OSError):
                 hb.unlink()
             continue
         if (current - ts) <= _VIEWER_HEARTBEAT_TTL_S and (ts - current) <= 60.0:
-            found = True
+            if cdp_url is None or watched_url is None or watched_url == cdp_url:
+                found = True
         else:
             with contextlib.suppress(OSError):
                 hb.unlink()
     return found
 
 
-def note_observer_interest(home_key: Optional[str] = None, *, ttl_s: float = 30.0) -> None:
-    """Record a short-lived observer handshake window (e.g. ``browser.tabs`` or ``browser.observe``)
-    so a fast turn finishing before ``/api/browser/ws`` upgrades defers per-turn browser cleanup."""
+def note_observer_interest(home_key: Optional[str] = None, *, ttl_s: float = 30.0, cdp_url: Optional[str] = None) -> None:
+    """Record a short-lived observer handshake window (``browser.observe``) so a fast turn
+    finishing before ``/api/browser/ws`` upgrades defers per-turn browser cleanup."""
     key = hermes_home_key(home_key) if home_key else hermes_home_key()
     bounded = max(1.0, min(_OBSERVER_MAX_TTL_S, float(ttl_s)))
     deadline = time.time() + bounded
     with _viewers_lock:
-        prev = _observer_until.get(key, 0.0)
+        per_url = _observer_until.setdefault(key, {})
+        prev = per_url.get(cdp_url, 0.0)
         deadline = max(deadline, prev)
-        _observer_until[key] = deadline
+        per_url[cdp_url] = deadline
     path = _viewers_dir(key) / _OBSERVER_DEADLINE_NAME
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         secure_parent_dir(path)
+        payload = f"{deadline:.3f}\n" if not cdp_url else f"{deadline:.3f}\t{cdp_url}\n"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
-            os.write(fd, f"{deadline:.3f}\n".encode("ascii"))
+            os.write(fd, payload.encode("utf-8"))
         finally:
             os.close(fd)
     except OSError:
@@ -198,42 +209,84 @@ def clear_observer_interest(home_key: Optional[str] = None) -> None:
         (_viewers_dir(key) / _OBSERVER_DEADLINE_NAME).unlink()
 
 
-def has_pending_observer(home_key: Optional[str] = None, *, now: Optional[float] = None) -> bool:
-    """True while a recent ``browser.tabs`` / ``browser.observe`` grace window is active."""
+def has_pending_observer(home_key: Optional[str] = None, *, cdp_url: Optional[str] = None, now: Optional[float] = None) -> bool:
+    """True while a recent ``browser.observe`` grace window is active for *cdp_url* (or any endpoint when None)."""
     key = hermes_home_key(home_key) if home_key else hermes_home_key()
     current = time.time() if now is None else now
     with _viewers_lock:
-        mem_deadline = _observer_until.get(key)
-        if mem_deadline is not None:
-            if current < mem_deadline and (mem_deadline - current) <= _OBSERVER_MAX_TTL_S + 5.0:
-                return True
-            if now is None:
+        per_url = _observer_until.get(key)
+        if per_url:
+            expired_keys: list[Optional[str]] = []
+            for watched_url, mem_deadline in per_url.items():
+                if current < mem_deadline and (mem_deadline - current) <= _OBSERVER_MAX_TTL_S + 5.0:
+                    if cdp_url is None or watched_url is None or watched_url == cdp_url:
+                        return True
+                elif now is None:
+                    expired_keys.append(watched_url)
+            for k in expired_keys:
+                per_url.pop(k, None)
+            if not per_url:
                 _observer_until.pop(key, None)
     path = _viewers_dir(key) / _OBSERVER_DEADLINE_NAME
     try:
-        raw = path.read_text(encoding="ascii").strip()
-        deadline = float(raw)
+        raw = path.read_text(encoding="utf-8").strip()
+        parts = raw.split("\t", 1) if raw else []
+        deadline = float(parts[0])
+        watched_url = parts[1] if len(parts) > 1 and parts[1] else None
     except (OSError, ValueError):
         return False
     if current < deadline and (deadline - current) <= _OBSERVER_MAX_TTL_S + 5.0:
-        return True
+        return cdp_url is None or watched_url is None or watched_url == cdp_url
     if now is None:
         with contextlib.suppress(OSError):
             path.unlink()
     return False
 
 
-def touch_profile_browser_activity(home_key: Optional[str] = None) -> None:
-    """Stamp activity on every active browser session belonging to *home_key*."""
+def _session_matches_cdp_url(session_info: dict[str, Any], cdp_url: Optional[str]) -> bool:
+    """True when *session_info* refers to *cdp_url* (or *cdp_url* is None for unscoped callers)."""
+    if cdp_url is None:
+        return True
+    s_cdp = session_info.get("cdp_url")
+    if isinstance(s_cdp, str) and s_cdp == cdp_url:
+        return True
+    sup = session_info.get("supervisor")
+    if sup is not None and getattr(sup, "cdp_url", None) == cdp_url:
+        return True
+    if (session_info.get("features") or {}).get("local"):
+        from browser import session_lifecycle
+        lkey = session_info.get("launcher_key")
+        if lkey:
+            with session_lifecycle._launched_lock:
+                lb = session_lifecycle._launched_browsers.get(lkey)
+            if lb is not None and getattr(lb, "ws_url", None) == cdp_url:
+                return True
+    return False
+
+
+def touch_profile_browser_activity(home_key: Optional[str] = None, *, cdp_url: Optional[str] = None) -> None:
+    """Stamp activity on active browser sessions belonging to *home_key* (scoped to *cdp_url* when
+    provided) and refresh Bot Desktop activity when that browser runs on Bot Desktop."""
     from browser import session as bs
 
     target_home = hermes_home_key(home_key) if home_key else hermes_home_key()
     now = time.time()
+    touched_desktop = False
     with bs._cleanup_lock:
         for cache_key, info in bs._active_sessions.items():
             owner_home = info.get("home_key") or bs._session_owner_homes.get(cache_key)
-            if owner_home and hermes_home_key(owner_home) == target_home:
-                bs._session_last_activity[cache_key] = now
+            if not owner_home or hermes_home_key(owner_home) != target_home:
+                continue
+            if not _session_matches_cdp_url(info, cdp_url):
+                continue
+            bs._session_last_activity[cache_key] = now
+            if (info.get("features") or {}).get("local"):
+                touched_desktop = True
+    if touched_desktop or cdp_url is None:
+        with contextlib.suppress(Exception):  # health: allow BLE001 -- optional Linux Bot Desktop module
+            from bots.desktop import runtime as _bd_runtime
+            if _bd_runtime.published_env().get("DISPLAY"):
+                _bd_runtime.touch_activity()
 
 
 def clamp_screencast_options(

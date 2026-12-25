@@ -41,11 +41,33 @@ _cleanup_pool = concurrent.futures.ThreadPoolExecutor(
     thread_name_prefix="browser-screen-cleanup",
 )
 
+_CLEAN_CLOSE = frozenset({1000, 1001})
+
+
 @dataclass
 class _ConnState:
     minted: set[str] = field(default_factory=set)
     leases: set[tuple[str, str]] = field(default_factory=set)
     closed: bool = False
+    clean_close: bool = False
+
+
+# Per-(home_key, target_id) ordering locks so browser.input and browser.action stay strictly ordered
+# per tab even while dispatched on the shared _LONG_HANDLERS thread pool.
+_target_order_locks_guard = threading.Lock()
+_target_order_locks: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _target_order_lock(home_key: str, target_id: str) -> threading.Lock:
+    key = (home_key, target_id)
+    with _target_order_locks_guard:
+        lock = _target_order_locks.get(key)
+        if lock is None:
+            if len(_target_order_locks) >= 256:
+                _target_order_locks.clear()
+            lock = threading.Lock()
+            _target_order_locks[key] = lock
+        return lock
 
 
 # Per-transport connection state (minted viewer ids, acquired (home_key, viewer_id) leases, and
@@ -211,10 +233,18 @@ def _release_pairs_worker(pairs: list[tuple[str, str]]) -> None:
             logger.warning("browser screen lease release on disconnect failed: %s", _safe_err_text(exc))
 
 
-def release_browser_screen_for_transport(transport) -> None:
-    """Release any browser control leases owned by *transport* on disconnect without blocking the loop."""
+def release_browser_screen_for_transport(transport, *, close_code: int | None = None) -> None:
+    """Tear down browser-screen state for *transport* on disconnect.
+
+    Clean closes (WebSocket 1000/1001, or non-WS local transports with no close code) release any
+    held browser leases off-loop. Unexpected WebSocket drops (e.g. 1006 network/proxy drops or
+    send/receive errors where close_code is None on a WS transport) KEEP the human lease intact
+    so the agent never resumes mid-login — the 300 s idle timeout or a reconnecting client calling
+    ``browser.control.acquire`` handles recovery."""
     if transport is None:
         return
+    has_ws = getattr(transport, "ws", None) is not None or getattr(transport, "_ws", None) is not None
+    clean = (close_code in _CLEAN_CLOSE) if close_code is not None else (not has_ws)
     with _browser_ids_lock:
         try:
             state = _browser_conn_states.pop(transport, None)
@@ -223,7 +253,8 @@ def release_browser_screen_for_transport(transport) -> None:
         if state is None:
             return
         state.closed = True
-        pairs = list(state.leases)
+        state.clean_close = clean
+        pairs = list(state.leases) if clean else []
         state.leases.clear()
         state.minted.clear()
     if not pairs:
@@ -279,8 +310,6 @@ def _(rid, params: dict) -> dict:
         if not _can_see_tab_metadata(viewer_id, lease_before, lease):
             tabs = _redact_tabs_for_non_holder(tabs)
         home_key = hermes_home_key()
-        if running and tabs:
-            _bs_screen.note_observer_interest(home_key, ttl_s=15.0)
         return _ok(
             rid,
             {
@@ -342,8 +371,8 @@ def _(rid, params: dict) -> dict:
             extra["admitted_with"] = admitted
         ticket = mint_ticket(user_id=f"browser:{viewer_id}", provider="browser-screen", extra=extra)
         _cache_endpoint(home_key, target_id, endpoint)
-        _bs_screen.note_observer_interest(home_key, ttl_s=30.0)
-        _bs_screen.touch_profile_browser_activity(home_key)
+        _bs_screen.note_observer_interest(home_key, ttl_s=30.0, cdp_url=endpoint.cdp_url)
+        _bs_screen.touch_profile_browser_activity(home_key, cdp_url=endpoint.cdp_url)
         lease = _bs_lease.get()
         if not _can_see_tab_metadata(viewer_id, lease_before, lease):
             tab_info = {**tab_info, "url": "", "title": ""}
@@ -418,13 +447,16 @@ def _(rid, params: dict) -> dict:
     _bs_screen.touch_profile_browser_activity(home_key)
     lease = _bs_lease.acquire(viewer_id, target_id=target_id, reason=reason)
     already_closed = False
+    clean_close = False
     with _browser_ids_lock:
         if state.closed:
             already_closed = True
+            clean_close = state.clean_close
         else:
             state.leases.add((home_key, viewer_id))
     if already_closed:
-        _bs_lease.release(viewer_id, profile_key=home_key, epoch=lease.epoch)
+        if clean_close:
+            _bs_lease.release(viewer_id, profile_key=home_key, epoch=lease.epoch)
         return _err(rid, _BROWSER_SCREEN_ERR, "connection closed during control acquire", data={"code": "not_holder"})
     return _ok(
         rid,
@@ -539,14 +571,15 @@ def _(rid, params: dict) -> dict:
         def _still_holder() -> bool:
             return _bs_lease.viewer_may_send_input(viewer_id, profile_key=home_key, epoch=admitted_epoch)
 
-        _bs_screen.touch_profile_browser_activity(home_key)
-        answer = _bs_input.dispatch_input(
-            endpoint.cdp_url,
-            target_id,
-            events,
-            check_focus=bool(params.get("check_focus")),
-            check_still_holder=_still_holder,
-        )
+        with _target_order_lock(home_key, target_id):
+            _bs_screen.touch_profile_browser_activity(home_key, cdp_url=endpoint.cdp_url)
+            answer = _bs_input.dispatch_input(
+                endpoint.cdp_url,
+                target_id,
+                events,
+                check_focus=bool(params.get("check_focus")),
+                check_still_holder=_still_holder,
+            )
         return _ok(rid, answer)
     except _bs_input.ControlLostError:
         return _not_holder_err(rid)
@@ -578,19 +611,20 @@ def _(rid, params: dict) -> dict:
         def _still_holder() -> bool:
             return _bs_lease.viewer_may_send_input(viewer_id, profile_key=home_key, epoch=admitted_epoch)
 
-        if touch_activity:
-            _bs_screen.touch_profile_browser_activity(home_key)
-        answer = _bs_input.run_action(
-            endpoint.cdp_url,
-            target_id,
-            action,
-            params,
-            home_key=home_key,
-            viewer_id=viewer_id,
-            lease_epoch=admitted_epoch,
-            resizable=endpoint.resizable,
-            check_still_holder=_still_holder,
-        )
+        with _target_order_lock(home_key, target_id):
+            if touch_activity:
+                _bs_screen.touch_profile_browser_activity(home_key, cdp_url=endpoint.cdp_url)
+            answer = _bs_input.run_action(
+                endpoint.cdp_url,
+                target_id,
+                action,
+                params,
+                home_key=home_key,
+                viewer_id=viewer_id,
+                lease_epoch=admitted_epoch,
+                resizable=endpoint.resizable,
+                check_still_holder=_still_holder,
+            )
         return _ok(rid, answer)
     except _bs_input.ControlLostError:
         return _not_holder_err(rid)
@@ -605,3 +639,9 @@ def _(rid, params: dict) -> dict:
 
 def register(server) -> None:
     bind_module(globals(), server, skip=("_",))
+    server._LONG_HANDLERS = server._LONG_HANDLERS | frozenset({
+        "browser.tabs",
+        "browser.observe",
+        "browser.input",
+        "browser.action",
+    })

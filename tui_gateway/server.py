@@ -615,12 +615,12 @@ def register_live_transport(transport: Transport | None) -> None:
             _live_transports.add(transport)
 
 
-def unregister_live_transport(transport: Transport | None) -> None:
+def unregister_live_transport(transport: Transport | None, *, close_code: int | None = None) -> None:
     """Stop tracking a transport (call on disconnect). Idempotent."""
     with _live_transports_lock:
         _live_transports.discard(transport)
     _server_requests.forget(transport)
-    _methods_browser_screen.release_browser_screen_for_transport(transport)
+    _methods_browser_screen.release_browser_screen_for_transport(transport, close_code=close_code)
 
 
 def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=frozenset(), allow=None) -> None:

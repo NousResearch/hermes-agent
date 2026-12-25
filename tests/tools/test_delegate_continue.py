@@ -6,6 +6,7 @@ Only the model is scripted: registry, child build, store, dispatch and completio
 """
 
 import json
+import sqlite3
 import threading
 import weakref
 from concurrent.futures import ThreadPoolExecutor
@@ -529,18 +530,22 @@ def test_timeout_continue_waits_for_worker_close_and_resource_cleanup(monkeypatc
                 _completion(attempted["delegation_id"])
 
 
-@pytest.mark.parametrize("restarted", [False, True], ids=["same-process", "after-restart"])
+@pytest.mark.parametrize("retained", ["both", "record", "memory"])
 @pytest.mark.parametrize("finished", [False, True], ids=["unfinished", "finished"])
-def test_continue_validates_the_answer_an_unfinished_run_still_owes(finished, restarted):
+def test_a_child_at_its_iteration_limit_still_owes_its_structured_answer(finished, retained):
     """A child stopped by its iteration limit was continued without its ``output_schema``: prose came back with no
-    ``schema_valid`` and no correction turn. A finished child already gave that answer; its follow-up is a new request."""
+    ``schema_valid`` and no correction turn. The limit's own summary gets that correction too, on the first run and on
+    a continue. A finished child already gave that answer; its follow-up is a new request. *retained*: what survived
+    of the first run, its durable record (a restart), its in-process spec (the record expired) or both."""
     from agent.subagents.registry import _recent_subagents
     from agent.subagents.spawn import delegate_task
+    from hermes_constants import get_hermes_home
 
     schema = {"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]}
-    if restarted:
+    if retained == "record":
         schema = {}  # An empty schema still requires syntactically valid JSON.
-    replies = iter([('{"count": 1}', finished), ("three of them", True), ('{"count": 3}', True)])
+    replies = iter([('{"count": 1}', True), ("three of them", True)] if finished else [
+        ("still counting", False), ('{"count": 1}', True), ("three of them", False), ('{"count": 3}', True)])
     model = _ScriptedModel()
 
     def build(**kw):
@@ -549,7 +554,8 @@ def test_continue_validates_the_answer_an_unfinished_run_still_owes(finished, re
 
         def run_conversation(user_message, **rest):
             text, completed = next(replies)
-            return {**run_turn(user_message, **rest), "final_response": text, "completed": completed}
+            return {**run_turn(user_message, **rest), "final_response": text, "completed": completed,
+                    "turn_exit_reason": "text_response" if completed else "max_iterations_reached(1/1)"}
         child.run_conversation.side_effect = run_conversation
         return child
 
@@ -557,11 +563,16 @@ def test_continue_validates_the_answer_an_unfinished_run_still_owes(finished, re
     with patch("run_agent.AIAgent", side_effect=build):
         out = json.loads(delegate_task(tasks=[{"goal": "count the files", "output_schema": schema}], background=True,
                                        parent_agent=parent))
-        _completion(out["delegation_id"])
+        first = _completion(out["delegation_id"])["results"][0]
+        assert first["schema_valid"] is True and json.loads(first["summary"]) == {"count": 1}
+        assert first["exit_reason"] == ("completed" if finished else "max_iterations")
         sid = out["subagent_ids"][0]
         wait_until(lambda: _recent_subagents[sid]["state"] == "resumable", what="the first run to settle")
-        if restarted:
+        if retained == "record":
             _recent_subagents.clear()
+        elif retained == "memory":
+            with sqlite3.connect(get_hermes_home() / "state.db") as db:
+                assert db.execute("DELETE FROM resumable_subagents WHERE subagent_id = ?", (sid,)).rowcount == 1
         out = json.loads(delegate_task(action="continue", subagent_id=sid, message="go on", background=True,
                                        parent_agent=parent))
         entry = _completion(out["delegation_id"])["results"][0]
@@ -570,7 +581,7 @@ def test_continue_validates_the_answer_an_unfinished_run_still_owes(finished, re
         assert entry["summary"] == "three of them" and "schema_valid" not in entry and len(model.turns) == 2
     else:
         assert entry["schema_valid"] is True and json.loads(entry["summary"]) == {"count": 3}
-        assert "OUTPUT CONTRACT" in model.turns[2]["message"] and len(model.turns) == 3
+        assert "OUTPUT CONTRACT" in model.turns[3]["message"] and len(model.turns) == 4
 
 
 @pytest.mark.parametrize("blocked", [False, True])

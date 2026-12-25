@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
+from agent.turn_failure_copy import is_max_iteration_handoff
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
@@ -656,8 +657,10 @@ def _validate_child_output_schema(
     from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
     _first_text = result.get("final_response") or ""
     _schema_valid, _schema_errors = validate_output(_first_text, _output_schema)
-    # Auto-resume requires a literal BLOCKED: report when the last tool effect is unknown.
-    if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _has_schema_answer(result):
+    # A summary written at the iteration limit is still an answer to correct. Auto-resume requires a literal
+    # BLOCKED: report when the last tool effect is unknown.
+    _answered = _has_schema_answer(result) or (is_max_iteration_handoff(result) and not result.get("error"))
+    if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
         return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 0)
 
     # Exactly one retry turn, continuing the child's conversation. The contract is pasted again:
@@ -1405,7 +1408,9 @@ class _ChildRun:
                 from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
                 _release_fence(_child_sid)
             with _quiet("Durable subagent stop record failed: %s"):
-                from agent.subagents.resumable import record_stop, release_unstarted
+                from agent.subagents.resumable import classify, record_stop, release_unstarted
+                if retained and classify(self.final_entry or {}, None)[0] == "completed":
+                    retained.get("resume", {}).pop("output_schema", None)  # delivered: a continue is a new request
                 record_stop(self, self.final_entry)
                 release_unstarted(child)  # a continue that failed before record_start: its claim goes back
             if self.subagent_id:

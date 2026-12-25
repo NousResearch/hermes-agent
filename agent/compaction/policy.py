@@ -186,6 +186,12 @@ _STATED = tuple(re.compile(p) for p in (*_MODEL_LEN, *(
     r"supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})",
 )))
 
+# A cap on how MANY messages one request may carry, whatever their size. OpenAI (16,384) and Azure OpenAI
+# (2,048): "Invalid 'messages': array too long. Expected an array with maximum length 16384, but got ...";
+# the Responses API names 'input'. The quotes keep 'tools' and 'messages[3].tool_calls' out: compacting
+# history cannot shorten those.
+MESSAGE_COUNT_LIMIT = re.compile(r"'(?:messages|input)': array too long")
+
 
 def stated_window(message: str) -> int | None:
     """The window a provider's overflow error states (1,024 to 10M tokens), if it states one.
@@ -193,6 +199,8 @@ def stated_window(message: str) -> int | None:
     The single parser for provider-stated windows: ``CompactionSession.on_overflow`` clamps with
     it and ``agent.model_metadata.parse_context_limit_from_error`` delegates to it."""
     lowered = message.lower()
+    if MESSAGE_COUNT_LIMIT.search(lowered):
+        return None  # "maximum length 2048" counts messages; read as tokens it would shrink a 1M window to 2K
     patterns = _STATED_WITH_QUOTA if _QUOTA_WORDS.search(lowered) else _STATED
     for match in filter(None, (pattern.search(lowered) for pattern in patterns)):
         # A bare prompt maximum can echo the TPM/output cap: trust it only when its value is

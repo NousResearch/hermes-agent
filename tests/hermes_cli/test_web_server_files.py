@@ -478,6 +478,140 @@ def test_managed_reads_resolve_docker_mount_inside_locked_root(
     assert stream.status_code == 415
 
 
+def _profile_with_own_workspace(home: Path, profile: str, workspace: Path) -> Path:
+    """A named profile whose own policy mounts *workspace* at /workspace."""
+    profile_home = home / "profiles" / profile
+    profile_home.mkdir(parents=True, exist_ok=True)
+    (profile_home / ".env").write_text(
+        "TERMINAL_ENV=docker\n"
+        f"TERMINAL_DOCKER_VOLUMES={json.dumps([f'{workspace}:/workspace'])}\n",
+        encoding="utf-8",
+    )
+    return profile_home
+
+
+@pytest.mark.platforms("posix")
+def test_managed_reads_resolve_a_container_path_in_the_requested_profile_scope(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """#85238: an agent's container path names the sandbox of the profile that owns
+    the session. A managed read that names another profile resolves it THERE, not in
+    the backend's own profile, whose sandbox holds a different file."""
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    default_workspace = tmp_path / "default-workspace"
+    other_workspace = tmp_path / "other-workspace"
+    for workspace, body in ((default_workspace, b"default report"), (other_workspace, b"other report")):
+        workspace.mkdir()
+        (workspace / "report.txt").write_bytes(body)
+    # The backend's own profile mounts its workspace from the process env.
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{default_workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    # Another profile mounts its own workspace, from its own policy.
+    _profile_with_own_workspace(hermes_home, "other", other_workspace)
+
+    own = client.get("/api/files/download", params={"path": "/workspace/report.txt"})
+    assert own.status_code == 200, own.text
+    assert own.content == b"default report"
+
+    scoped = client.get("/api/files/download", params={"path": "/workspace/report.txt", "profile": "other"})
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.content == b"other report"
+
+    read = client.get("/api/files/read", params={"path": "/workspace/report.txt", "profile": "other"})
+    assert read.status_code == 200, read.text
+    assert base64.b64decode(read.json()["data_url"].split(",", 1)[1]) == b"other report"
+
+
+@pytest.mark.platforms("posix")
+def test_a_stream_ticket_resolves_a_container_path_in_the_requested_profile(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """The Webapp mints a stream ticket for a clip whose session is unknown: the
+    ticket pins the file it names, so it must pin the REQUESTED profile's file,
+    not the backend's own (#85238)."""
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    workspace = tmp_path / "other-workspace"
+    workspace.mkdir()
+    (workspace / "clip.mp4").write_bytes(b"other clip")
+    # The backend's own profile mounts a different clip: a ticket that pins the
+    # launch profile's file answers with the wrong bytes.
+    launch_workspace = tmp_path / "launch-workspace"
+    launch_workspace.mkdir()
+    (launch_workspace / "clip.mp4").write_bytes(b"launch clip")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{launch_workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    _profile_with_own_workspace(hermes_home, "other", workspace)
+    # The Webapp mints file tickets.
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+
+    minted = client.post("/api/files/ticket", json={
+        "route": "stream", "path": "/workspace/clip.mp4", "profile": "other",
+    })
+    assert minted.status_code == 200, minted.text
+    # The ticket is the only credential now: it pins the file it names.
+    del client.headers[web_server._SESSION_HEADER_NAME]
+
+    response = client.get("/api/files/stream", params={
+        "path": "/workspace/clip.mp4", "profile": "other", "ticket": minted.json()["ticket"],
+    })
+
+    assert response.status_code == 200, response.text
+    assert response.content == b"other clip"
+
+
+@pytest.mark.platforms("posix")
+def test_managed_download_resolves_a_session_in_the_profile_that_owns_it(
+    local_files_client, monkeypatch, tmp_path,
+):
+    """A session id is looked up in the profile the request names: the file it
+    names resolves in that profile's sandbox, and a session the profile does not
+    own is refused."""
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    client, home = local_files_client
+    monkeypatch.setattr(Path, "home", lambda: home)
+    hermes_home = home / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    workspace = tmp_path / "other-workspace"
+    workspace.mkdir()
+    (workspace / "report.txt").write_bytes(b"other report")
+    session_cwd = tmp_path / "project"
+    session_cwd.mkdir()
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_DOCKER_VOLUMES", json.dumps([f"{workspace}:/workspace"]))
+    monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+    monkeypatch.delenv("TERMINAL_CONTAINER_PERSISTENT", raising=False)
+    profile_home = _profile_with_own_workspace(hermes_home, "other", workspace)
+    for db_home in (hermes_home, profile_home):
+        db_home.mkdir(parents=True, exist_ok=True)
+        (db_home / "config.yaml").write_text("{}", encoding="utf-8")
+    for db_home, sid in ((hermes_home, "own-session"), (profile_home, "other-session")):
+        with open_persistence(profile_scope(home=db_home)) as db:
+            seed_session(db, sid, "gui", cwd=str(session_cwd))
+
+    owned = client.get("/api/files/download", params={
+        "path": "/workspace/report.txt", "profile": "other", "session_id": "other-session",
+    })
+    assert owned.status_code == 200, owned.text
+    assert owned.content == b"other report"
+
+    foreign = client.get("/api/files/download", params={
+        "path": "/workspace/report.txt", "profile": "other", "session_id": "own-session",
+    })
+    assert foreign.status_code == 404, foreign.text
+
+
 def test_managed_read_still_refuses_dotdot_in_container_path(forced_files_client, monkeypatch):
     """``..`` stays refused even when the path would translate inside the mount."""
     client, root = forced_files_client

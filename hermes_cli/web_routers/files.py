@@ -941,15 +941,18 @@ def list_managed_files(request: Request, path: Optional[str] = None):
 
 
 def _managed_readable_file(
-    request: Request, path: str, *, create_root: bool = True,
+    request: Request, path: str, *, create_root: bool = True, profile_home: Path | None = None,
+    workspace_key: str = "", workspace_cwd: str = "",
 ) -> tuple[Any, Path, str, int, str]:
     """Resolve + guard a managed file for reading: existence, regular file,
     sensitive-path denylist. Returns (policy, target, display_path, max_bytes,
     mime_type). Callers own the live-SQLite 409 (held through the read for
-    /api/files/read, point-in-time for streamed responses)."""
+    /api/files/read, point-in-time for streamed responses). *profile_home* and
+    the session workspace scope the container-path translation."""
     from hermes_cli.web_server import _MANAGED_FILE_MAX_BYTES
     policy, target, display_path = _resolve_managed_path(
         path, request, create_root=create_root, for_agent_read=True,
+        profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
     )
     if not target.exists():
         raise HTTPException(status_code=404, detail="File not found")
@@ -972,8 +975,13 @@ def _managed_file_size(target: Path, max_bytes: int) -> int:
 
 
 @router.get("/api/files/read")
-def read_managed_file(request: Request, path: str):
-    policy, target, display_path, max_bytes, mime_type = _managed_readable_file(request, path)
+def read_managed_file(request: Request, path: str, profile: Optional[str] = None):
+    """A managed file as a data URL. *profile* scopes an agent container path to
+    the profile that owns it (#85238); a session-scoped read is
+    /api/fs/read-data-url."""
+    policy, target, display_path, max_bytes, mime_type = _managed_readable_file(
+        request, path, profile_home=_fs_profile_home(profile),
+    )
     size = _managed_file_size(target, max_bytes)
     with _io_errors("File is not readable", "Could not read file"):
         encoded = _read_base64_file(target)
@@ -988,12 +996,33 @@ def read_managed_file(request: Request, path: str):
     })
 
 
+async def _managed_read_scope(
+    profile: Optional[str], session_id: Optional[str], session: Optional[dict] = None,
+) -> tuple[Optional[Path], str, str]:
+    """The scope a managed read resolves an agent container path in: the requested
+    profile's home, and the session's own workspace when the request names one.
+    A profile a request does not name stays on the backend's own home."""
+    profile_home = _fs_profile_home(profile)
+    if session_id is None:
+        return profile_home, "", ""
+    if session is None:
+        session = await _fs_owned_session(session_id, profile)
+    cwd = (session or {}).get("cwd") or ""
+    # The profile's scope qualifies the key its turns registered the session's workspace under.
+    with _agent_path_scope(profile_home):
+        workspace_key, workspace_cwd = _session_workspace(session_id, cwd)
+    return profile_home, workspace_key, workspace_cwd
+
+
 async def _managed_file_response(
     request: Request,
     path: str,
     *,
     content_disposition_type: str,
     media_only: bool = False,
+    profile_home: Path | None = None,
+    workspace_key: str = "",
+    workspace_cwd: str = "",
 ) -> FileResponse:
     """Range-aware response after applying managed-file policy. A player source
     (``media_only``) has no size cap: it is served from disk one Range at a
@@ -1010,7 +1039,10 @@ async def _managed_file_response(
             content_disposition_type=content_disposition_type,
             headers={"X-Content-Type-Options": "nosniff"} if media_only else None,
         )
-    _policy, target, _display_path, max_bytes, mime_type = await asyncio.to_thread(_managed_readable_file, request, path)
+    _policy, target, _display_path, max_bytes, mime_type = await asyncio.to_thread(
+        _managed_readable_file, request, path,
+        profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+    )
     if media_only and target.suffix.lower() not in _STREAMABLE_MEDIA_EXTENSIONS:
         raise HTTPException(status_code=415, detail="Unsupported media type")
     if not media_only:
@@ -1074,7 +1106,11 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
         return Path(_history_profile_home(payload.profile))
 
     def capture():
-        _policy, target, _display, _max, _mime = _managed_readable_file(request, path, create_root=False)
+        # The ticket pins the file it names: an agent container path resolves in the
+        # profile the ticket names, not in the backend's own (#85238).
+        _policy, target, _display, _max, _mime = _managed_readable_file(
+            request, path, create_root=False, profile_home=_fs_profile_home(payload.profile),
+        )
         homes = [owner]
         target_home = named_profile_home(target)
         if target_home is not None and target_home not in homes:
@@ -1112,7 +1148,9 @@ async def issue_file_ticket(payload: FileTicketRequest, request: Request):
 
 
 @router.get("/api/files/download")
-async def download_managed_file(request: Request, path: str):
+async def download_managed_file(
+    request: Request, path: str, profile: Optional[str] = None, session_id: Optional[str] = None,
+):
     """Stream a managed file as an attachment download.
 
     ``auth_middleware`` also accepts the session token as ``?token=`` here so a
@@ -1120,14 +1158,21 @@ async def download_managed_file(request: Request, path: str):
     Chromium marks ``<audio>``/``<video>`` subresource requests via
     ``Sec-Fetch-Dest``; those are served inline for Desktop builds that still
     use this route as their player source, attachment semantics otherwise.
+    *profile*/*session_id* scope an agent container path to the profile that owns
+    the session: a file that lives in another profile's sandbox is not read from
+    the backend's own (#85238).
     """
     fetch_destination = request.headers.get("sec-fetch-dest", "").lower()
     is_media_subresource = fetch_destination in {"audio", "video"}
+    profile_home, workspace_key, workspace_cwd = await _managed_read_scope(profile, session_id)
     return await _managed_file_response(
         request,
         path,
         content_disposition_type="inline" if is_media_subresource else "attachment",
         media_only=is_media_subresource,
+        profile_home=profile_home,
+        workspace_key=workspace_key,
+        workspace_cwd=workspace_cwd,
     )
 
 
@@ -1157,7 +1202,11 @@ async def stream_managed_file(
             return remote_media_response(request, backend, target, size, _fs_mime_type(Path(target)))
         if session_id is not None or path.lower().startswith("file:"):
             path = str(await _fs_download_path(path, profile, session_id, session=session))
-    return await _managed_file_response(request, path, content_disposition_type="inline", media_only=True)
+    profile_home, workspace_key, workspace_cwd = await _managed_read_scope(profile, session_id, session)
+    return await _managed_file_response(
+        request, path, content_disposition_type="inline", media_only=True,
+        profile_home=profile_home, workspace_key=workspace_key, workspace_cwd=workspace_cwd,
+    )
 
 
 def _managed_write_target(path: str, request: Request, overwrite: bool):

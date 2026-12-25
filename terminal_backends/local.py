@@ -739,10 +739,13 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     # BOUND profile's config declares. Kept: a name the target's own (or the managed) config declares
     # too and a standard provider name, which a sibling's restarted gateway may have from the user's
     # shell alone (the scrub takes both from every other child), and process-wide names (``${HOME}``).
-    launch_only = {name for name in _home_declared_key_env(launch_home) - _home_declared_key_env(Path(target))
-                   if not is_global_env(name) and not _is_provider_env_blocklisted(name, frozenset())}
-    residue_names |= {key.upper() for key in env  # ``<NAME>_2``.. is the same credential, as in the scrub
-                      if {key.upper(), _NUMBERED_SIBLING_RE.sub("", key.upper())} & launch_only} - managed_names
+    launch_declared = {name for name in _home_declared_key_env(launch_home)
+                       if not is_global_env(name) and not _is_provider_env_blocklisted(name, frozenset())}
+    target_declared = _home_declared_key_env(Path(target))
+    for key in {k.upper() for k in env} - managed_names:
+        spellings = {key, _NUMBERED_SIBLING_RE.sub("", key)}  # ``<NAME>_2``.. is the same credential, as in the scrub
+        if spellings & launch_declared and not spellings & target_declared:
+            residue_names.add(key)
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:
         del env[key]

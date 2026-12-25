@@ -107,9 +107,11 @@ def test_restarted_sibling_gateway_keeps_a_shell_key_it_needs_itself(tmp_path, m
     shared = "  shared:\n    api_key_env: SHARED_CORP_CRED\n"
     other = _two_homes(tmp_path, monkeypatch,
                        "providers:\n" + shared + "  std:\n    api_key_env: GROQ_API_KEY\n"
-                       "  corp:\n    api_key_env: CORP_PROVIDER_CRED\n", "providers:\n" + shared)
-    for name in ("SHARED_CORP_CRED", "GROQ_API_KEY", "CORP_PROVIDER_CRED"):
+                       "  corp:\n    api_key_env: CORP_PROVIDER_CRED\n",
+                       "providers:\n" + shared + "  second:\n    api_key_env: CORP_PROVIDER_CRED_2\n")
+    needed = ("SHARED_CORP_CRED", "SHARED_CORP_CRED_2", "GROQ_API_KEY", "CORP_PROVIDER_CRED_2")
+    for name in (*needed, "CORP_PROVIDER_CRED"):
         monkeypatch.setenv(name, "from-shell")
     env = profile_gateway_restart_env(str(other))
-    assert env["SHARED_CORP_CRED"] == env["GROQ_API_KEY"] == "from-shell"
+    assert {name for name in needed if env.get(name) == "from-shell"} == set(needed)
     assert "CORP_PROVIDER_CRED" not in env

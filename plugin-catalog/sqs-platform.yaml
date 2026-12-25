@@ -15,6 +15,7 @@ platforms: [linux, macos]
 known_issues:
   - "Whoever can write to the queue can use the agent with all of its tools: limit sqs:SendMessage on it."
   - "Does not start in Hermes' proxy mode (GATEWAY_PROXY_URL)."
+  - "At most one run per request relies on requests.db in the plugin data folder: deleting it, or running two gateways with different Hermes homes on one queue, removes that guarantee."
 capabilities:
   provides_tools: []
   provides_hooks:

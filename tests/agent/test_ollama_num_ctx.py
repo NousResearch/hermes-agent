@@ -195,6 +195,20 @@ class TestServedNumCtxSatisfiesTheFloor:
                          base_url="https://openrouter.ai/api/v1")
 
 
+class TestStaleNumCtxOnHostedRoute:
+    """A stale model.ollama_num_ctx must not leak into a hosted provider's compressor."""
+
+    def test_hosted_route_ignores_stale_num_ctx_override(self):
+        agent = _build_agent(
+            {"agent": {}, "compression": {"threshold": 0.6}, "model": {"ollama_num_ctx": 65536}},
+            probed_ctx=1048576, base_url="https://api.deepseek.com/v1",
+        )
+        assert agent._ollama_num_ctx is None
+        assert agent.context_compressor.context_length == 1048576
+        # 0.6 of the real 1M window — not the 0.85*65536=55,705 small-window cap.
+        assert agent.context_compressor.threshold_tokens == 629145
+
+
 class TestFloorRefusalNamesTheLocalServerHonestly:
     """#87075: a local OpenAI-compatible server without /api/show (llama.cpp, vLLM) that serves a
     sub-64K window must get server-agnostic guidance — raise the server's context or set

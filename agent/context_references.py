@@ -510,8 +510,10 @@ def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inl
     return None, f"📄 {label} ({text_tokens} tokens)\n```{lang}\n{text}\n```"
 
 
-def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
+def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None,
+               errors: str = "replace") -> subprocess.CompletedProcess:
     """Captured text output with bounded pipes, no stdin, and no console flash on Windows.
+    *errors* decodes stdout: ``surrogateescape`` keeps the bytes of a path that is not UTF-8.
 
     ``capture_output=True`` buffers the child's entire stdout — an unbounded ``git diff``
     or ``rg --files`` would materialize a hostile-size stream in memory. Each pipe is
@@ -556,7 +558,7 @@ def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None)
         raise subprocess.TimeoutExpired(cmd, timeout)
     for thread in threads:
         thread.join()
-    stdout, stderr = (b"".join(sink).decode("utf-8", "replace") for sink in sinks)
+    stdout, stderr = (b"".join(sink).decode("utf-8", how) for sink, how in zip(sinks, (errors, "replace")))
     returncode = proc.returncode
     if truncated.is_set() and returncode == 0:
         returncode = _OUTPUT_CAP_EXCEEDED_RETURNCODE
@@ -577,9 +579,11 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
         if own_home is not None:
             _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
+        # The paths come with the patch: listed by a second command, they could describe another state.
+        result = _run_quiet([git, *harden_git_argv([*args, "-p", "--raw", "-z"])], cwd, 30, env=env,
+                            errors="surrogateescape")
         if result.returncode == 0:  # a patch that failed or outgrew the output cap is not attached: no paths to judge
-            _ensure_git_patch_paths_allowed(cwd, git, env, args)
+            result.stdout = _allowed_git_patch(result.stdout, cwd, git, env, args)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
@@ -588,38 +592,58 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
 
 
-def _ensure_git_patch_paths_allowed(cwd: Path, git: str, env: dict, args: list[str]) -> None:
-    """Refuse the patch of ``git <args>`` when it touches a path ``@file`` refuses (a staged ``.env``,
-    a credential store in a dotfiles repository): the patch carries that file's lines.
+# A record of git's ``--raw -z`` listing: modes, blobs and status, then the path (old and new for a
+# rename or copy). A file with merge conflicts has one more colon, mode and blob.
+_GIT_RAW_RECORD = r":+[0-7]{6}(?: [0-7]{6})+(?: [0-9a-f]+\.*)+ (?:[RC]\d+\0([^\0]+)|[A-Z]+\d*)\0([^\0]+)\0"
 
-    The paths come from a NUL-separated ``--name-only`` listing of the same range, never from the
-    patch text, whose headers are spelled by repository config (``diff.mnemonicPrefix``,
-    ``diff.noprefix``, quoting). ``--no-renames`` names both sides of a rename.
+
+def _allowed_git_patch(output: str, cwd: Path, git: str, env: dict, args: list[str]) -> str:
+    """The patch in *output*, printed by ``git <args> -p --raw -z``. Refused when it touches a path
+    ``@file`` refuses (a staged ``.env``, a credential store in a dotfiles repository): the patch
+    carries that file's lines.
+
+    The paths come from the raw records, never from the patch text, whose headers are spelled by
+    repository config (``diff.mnemonicPrefix``, ``diff.noprefix``, quoting).
     """
     def run(*argv: str) -> subprocess.CompletedProcess:
-        return _run_quiet([git, *harden_git_argv(argv)], cwd, 30, env=env)
+        return _run_quiet([git, *harden_git_argv(argv)], cwd, 30, env=env, errors="surrogateescape")
 
-    # ``--name-only`` replaces the patch ``-p`` asks for; ``--format=`` drops the log's commit headers.
-    names = run(*args, "--name-only", "--no-renames", "-z", *(["--format="] if args[0] == "log" else []))
-    if names.returncode != 0:
-        raise ValueError((names.stderr or "").strip() or "git command failed")
-    # Names are relative to the work tree root, or to *cwd* under ``diff.relative``. A repository
-    # without a work tree has no root: its names are judged below *cwd*.
-    if run("config", "--type=bool", "--get", "diff.relative").stdout.strip() == "true":
-        root = cwd
-    else:
-        root = cwd / run("rev-parse", "--show-toplevel").stdout.removesuffix("\n")
-    # A log listing puts a newline before a commit's first name whenever its header is not empty.
-    for name in sorted({entry.strip("\n") for entry in names.stdout.split("\0")} - {""}):
+    # The lookahead tries every position: file content that imitates a record cannot swallow a real one.
+    records = list(re.finditer(f"(?={_GIT_RAW_RECORD})", output))
+    if not records and re.search(r"^(?:\x1b\[[\d;]*m)*diff --", output, re.MULTILINE):
+        raise ValueError("the paths of the git patch could not be read")
+    # Names are relative to the work tree root, or to *cwd* under ``diff.relative``, which git ignores
+    # for a conflicted file. A repository without a work tree has no root: its names are judged below *cwd*.
+    top = cwd / run("rev-parse", "--show-toplevel").stdout.removesuffix("\n")
+    root = cwd if run("config", "--type=bool", "--get", "diff.relative").stdout.strip() == "true" else top
+    conflicted = sorted({record[2] for record in records if output.startswith("::", record.start())})
+    listed = {(root, name) for record in records for name in record.groups() if name}
+    for base, name in sorted(listed | {(top, name) for name in conflicted}):
         # The name itself too: the deny-list judges a file replaced by a link as the link's target.
         refused = is_project_env_basename(name.rpartition("/")[2])
         if not refused:
             try:
-                _ensure_reference_path_allowed(root / name)
+                _ensure_reference_path_allowed(base / name)
             except ValueError:
                 refused = True
         if refused:
-            raise ValueError(f"git patch touches a sensitive credential path ({name}) and cannot be attached")
+            raise ValueError(f"git patch touches a sensitive credential path ({_printable(name)}) and cannot be attached")
+
+    patch = re.sub(f"(?:{_GIT_RAW_RECORD})+\0?", "", output)
+    if args[0] == "log":
+        patch = patch.replace("\0", "\n")  # ``-z`` also ends each commit with a NUL
+    # Next to ``--raw`` git leaves out the patch of a conflicted file: ask for those files alone, all judged above.
+    if conflicted:
+        conflicts = run(*args, "--", *(f":(top,literal){name}" for name in conflicted))
+        if conflicts.returncode != 0:
+            raise ValueError(conflicts.stderr.strip() or "git command failed")
+        patch = conflicts.stdout + patch
+    return _printable(patch)
+
+
+def _printable(text: str) -> str:
+    """*text* without the surrogates that stand for undecodable bytes."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 # Downloads no page extractor can read: model weights, archives, disk images, installers. A web backend

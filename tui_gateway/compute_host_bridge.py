@@ -6,10 +6,14 @@ from __future__ import annotations
 
 import contextlib
 import threading
+from typing import Any
 
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_adopt_continuation_key: Any
 
 _registry = HandlerRegistry()
 
@@ -129,7 +133,7 @@ def _compute_host_adopt_frame_meta(session: dict, frame: dict) -> None:
         if not _transfer_active_session_slot(str(frame.get("sid") or ""), session, new_session_id=new_key):
             logger.warning("Compression session lease did not re-anchor: sid=%s old_session_id=%s new_session_id=%s",
                            frame.get("sid"), session.get("session_key"), new_key)
-        session["session_key"] = new_key
+        _adopt_continuation_key(session, new_key)
     if "queue_generation" in frame:
         session["_queued_prompt_generation"] = max(
             int(session.get("_queued_prompt_generation", 0)), int(frame["queue_generation"]))

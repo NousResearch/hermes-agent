@@ -23,6 +23,8 @@ from typing import Any
 # Chat Completions / Anthropic / Responses, plus the Bedrock Converse spellings (modelId, toolConfig).
 _HEAD_KEYS = (("tools", "tools"), ("toolConfig", "tools"), ("system", "system"), ("instructions", "system"))
 _BODY_KEYS = ("messages", "input")
+# Every top-level key :func:`request_pieces` reads.
+PIECE_KEYS = frozenset({"model", "modelId", *(key for key, _ in _HEAD_KEYS), *_BODY_KEYS})
 # Message roles and Responses item types -> the piece kind reported.
 _ITEM_KINDS = {
     "system": "system", "developer": "system", "user": "user", "assistant": "assistant", "tool": "tool",

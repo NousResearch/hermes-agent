@@ -1,0 +1,177 @@
+import fs from 'node:fs'
+import path from 'node:path'
+
+import type { MessageBoxOptions } from 'electron'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { runBundleLaunchGuards } from './bundle-launch-handoff'
+import type { InstallStamp } from './install-stamp'
+
+const BACKUP = '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+
+const STAMP: InstallStamp = {
+  schemaVersion: 1,
+  distribution: 'desktop-app',
+  payload: 'bundled',
+  source: 'build',
+  tag: 'v0.25.0',
+  commit: 'abc1234567890',
+  commitDate: 1700000000,
+  branch: 'main',
+  builtAt: '2026-12-20T00:00:00Z',
+  dirty: false,
+  baseVersion: '0.25.0',
+  displayVersion: '0.25.0',
+  distance: 0,
+  updateMechanism: 'electron-updater',
+  runtime: {
+    repoDir: 'hermes-agent',
+    toolsDir: 'tools',
+    storePython: 'tools/python/bin/python3',
+    sitePackages: 'venv/lib/python3/site-packages',
+    commands: { hermes: 'bin/hermes' }
+  }
+}
+
+const roots: string[] = []
+
+afterEach(() => {
+  vi.unstubAllEnvs()
+  vi.restoreAllMocks()
+
+  for (const root of roots.splice(0)) {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+function installedPayload(build: string, version: string, appImagePath: string): void {
+  fs.mkdirSync(path.join(build, 'agent-payload', 'bin'), { recursive: true })
+  fs.writeFileSync(path.join(build, 'agent-payload', 'bin', 'hermes'), '#!/bin/sh\n', { mode: 0o755 })
+  fs.writeFileSync(
+    path.join(build, 'complete.json'),
+    JSON.stringify({ key: path.basename(build), version, appImagePath, channel: 'stable' })
+  )
+}
+
+/** The updater has put 0.25.0 at the installed 0.24.0's path and started it, as `doInstall` leaves things. */
+function updatedLaunch() {
+  // Short and outside the profile: the stand-in AppImage is executed from here.
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'appimage-update-')))
+  roots.push(root)
+  const image = path.join(root, 'Apps', 'Hermes.AppImage')
+  const marker = path.join(root, 'Apps', `${BACKUP}.rollback-requested`)
+  const resources = path.join(root, 'mount', 'resources')
+  const store = path.join(root, 'data', 'hermes', 'bundles')
+  const oldBuild = path.join(store, '0.24.0-old')
+  const cliLink = path.join(root, 'home', '.local', 'bin', 'hermes')
+  const extraction = path.join(root, 'extraction')
+
+  for (const dir of [path.dirname(image), path.dirname(cliLink), path.join(resources, 'agent-payload', 'bin')]) {
+    fs.mkdirSync(dir, { recursive: true })
+  }
+
+  fs.writeFileSync(path.join(resources, 'agent-payload', 'bin', 'hermes'), '#!/bin/sh\n', { mode: 0o755 })
+  fs.writeFileSync(
+    image,
+    [
+      '#!/bin/sh',
+      `[ "$1" = --appimage-extract ] || exit 64`,
+      `if [ -f '${marker}' ]; then echo paused; else echo running; fi > '${extraction}'`,
+      `mkdir -p squashfs-root/resources && cp -a '${path.join(resources, 'agent-payload')}' squashfs-root/resources/`
+    ].join('\n'),
+    { mode: 0o755 }
+  )
+  fs.writeFileSync(path.join(path.dirname(image), BACKUP), 'the 0.24.0 image')
+  installedPayload(oldBuild, '0.24.0', image)
+  fs.symlinkSync(path.join(oldBuild, 'agent-payload', 'bin', 'hermes'), cliLink)
+
+  vi.stubEnv('HOME', path.join(root, 'home'))
+  vi.stubEnv('XDG_DATA_HOME', path.join(root, 'data'))
+  vi.stubEnv('XDG_CONFIG_HOME', path.join(root, 'config'))
+  vi.stubEnv('APPDIR', path.dirname(process.execPath))
+  vi.stubEnv('APPIMAGE', image)
+  vi.stubEnv('APPIMAGE_SILENT_INSTALL', 'true')
+  vi.stubEnv('HERMES_APPIMAGE_ROLLBACK_BACKUP', BACKUP)
+
+  for (const name of ['CI', 'GITHUB_ACTIONS', 'HERMES_DESKTOP_SKIP_QUIT_CONFIRM', 'HERMES_DESKTOP_USER_DATA_DIR']) {
+    vi.stubEnv(name, undefined)
+  }
+
+  const realReadFile = fs.readFileSync
+  vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, options?: never) =>
+    file === '/proc/self/mountinfo'
+      ? `640 22 0:77 / ${path.join(root, 'mount')} ro,nosuid,nodev - fuse.Hermes.AppImage Hermes.AppImage ro`
+      : realReadFile(file, options)) as typeof fs.readFileSync)
+
+  const shown: MessageBoxOptions[] = []
+  const pausedAtChecks: boolean[] = []
+
+  const launch = () =>
+    runBundleLaunchGuards({
+      app: {
+        getPath: () => path.join(root, 'user-data'),
+        getVersion: () => '0.25.0',
+        isInApplicationsFolder: () => true,
+        moveToApplicationsFolder: () => false,
+        exit: vi.fn()
+      },
+      dialog: {
+        // A native box: open until the app aborts it, or answered with its default button.
+        showMessageBox: (async (options: MessageBoxOptions) => {
+          shown.push(options)
+
+          if (options.signal) {
+            await new Promise(resolve => options.signal!.addEventListener('abort', resolve, { once: true }))
+          }
+
+          return { response: 0, checkboxChecked: false }
+        }) as never
+      },
+      appName: 'Hermes Agent',
+      isPackaged: true,
+      installStamp: STAMP,
+      hermesHome: path.join(root, 'home', '.hermes'),
+      resourcesPath: resources,
+      checkStateCompat: async () => {
+        pausedAtChecks.push(fs.existsSync(marker))
+
+        return { ok: true, status: 'compatible', targetVersion: '0.25.0', profilesChecked: 1, reason: 'compatible' }
+      },
+      log: () => undefined
+    })
+
+  return { image, store, oldBuild, cliLink, extraction, shown, pausedAtChecks, launch }
+}
+
+describe.skipIf(process.platform !== 'linux')('the first launch after an in-app AppImage update', () => {
+  it('unpacks behind a notice instead of asking to update again', async () => {
+    const { shown, launch, cliLink, store, oldBuild } = updatedLaunch()
+
+    const result = await launch()
+
+    expect(result.linuxGuardResult).toEqual({ action: 'continue', reason: 'upgraded' })
+    expect(shown.map(box => box.message)).toEqual(['Preparing Hermes Agent 0.25.0…'])
+    expect(shown[0].signal?.aborted).toBe(true)
+    expect(fs.readlinkSync(cliLink)).toMatch(new RegExp(`^${store}/0\\.25\\.0-`))
+    await vi.waitFor(() => expect(fs.existsSync(oldBuild)).toBe(false))
+  })
+
+  it('holds the rollback timeout only while it unpacks', async () => {
+    const { launch, extraction, pausedAtChecks, image } = updatedLaunch()
+
+    await launch()
+
+    expect(fs.readFileSync(extraction, 'utf8').trim()).toBe('paused')
+    // Checked once before the unpack and once on the unpacked copy.
+    expect(pausedAtChecks).toEqual([false, false])
+    expect(fs.readdirSync(path.dirname(image))).toEqual(['Hermes.AppImage'])
+  })
+
+  it('does not leave the updater flag for the processes Hermes starts later', async () => {
+    const { launch } = updatedLaunch()
+
+    await launch()
+
+    expect(process.env.APPIMAGE_SILENT_INSTALL).toBeUndefined()
+  })
+})

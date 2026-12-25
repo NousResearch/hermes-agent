@@ -5,6 +5,7 @@ the ``compaction`` vs ``compaction.attempt`` name rule, and that publishing can 
 compaction returns.
 """
 
+from agent.turn_compaction_guard import TurnCompactionGuard
 import json
 import logging
 import os
@@ -351,6 +352,7 @@ def _prune_after_tool_results(persist_disabled):
         agent, messages=msgs, system_message="sys", user_message="ask", active_system_prompt="sys",
         conversation_history=None, compression_attempts=3, max_compression_attempts=3, effective_task_id="task",
         final_response=None, turn_exit_reason=None, current_turn_user_idx=len(msgs) - 1,
+        turn_compaction_guard=TurnCompactionGuard(),
     )
     return msgs, verdict.messages
 

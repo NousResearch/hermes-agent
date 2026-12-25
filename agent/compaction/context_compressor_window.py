@@ -1,5 +1,5 @@
 """Compaction window planning for ContextCompressor: the head/middle/tail boundaries that compress() and
-the opt-in prepared-compaction pass (agent/prepared_compaction.py) both plan, and the splice of a prepared
+the opt-in prepared-compaction pass (agent/compaction/prepared_compaction.py) both plan, and the splice of a prepared
 summary into that window."""
 
 from __future__ import annotations
@@ -7,8 +7,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Optional, cast
 
-from agent.context_compressor_tail import tail_cut_progress_floor
-from agent.prepared_compaction import PreparedCompaction, PreparedSummary
+from agent.compaction.context_compressor_tail import tail_cut_progress_floor
+from agent.compaction.prepared_compaction import PreparedCompaction, PreparedSummary
 
 if TYPE_CHECKING:
     from agent.context_compressor import ContextCompressor
@@ -322,7 +322,7 @@ class CompactionWindowMixin:
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""
-        from agent.prepared_compaction import adopt
+        from agent.compaction.prepared_compaction import adopt
 
         adopt(self, prepared)
         return prepared.summary

@@ -19,7 +19,7 @@ from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     compression_skipped_due_to_lock, conversation_history_after_compression,
 )
-from agent.prepared_compaction import defer_for_running_prepared
+from agent.compaction.prepared_compaction import defer_for_running_prepared
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.turn_context")
@@ -145,7 +145,7 @@ def run_turn_start_compaction(
     if _idle_compaction(agent, out, system_message, user_message, effective_task_id):
         return out
     _preflight_compression(agent, out, system_message, user_message, effective_task_id, plugin_user_context)
-    from agent.turn_proactive_prune import turn_start_cold_prune
+    from agent.compaction.turn_proactive_prune import turn_start_cold_prune
 
     turn_start_cold_prune(agent, out, effective_task_id)
     return out

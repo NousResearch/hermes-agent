@@ -74,7 +74,7 @@ Adding one: register in that table (no `if name == ...` chain); `tools/todo_tool
   in `agent/subagents/spawn.py` saves/restores it around subagent execution; code reading it may see
   a temporarily stale value during child runs.
 
-## Compression (`agent/compression_facade.py`, `conversation_compression.py`, `turn_context_compaction.py`)
+## Compression (`agent/compaction/compression_facade.py`, `conversation_compression.py`, `turn_context_compaction.py`)
 
 Manual `/compress` on every surface (CLI, gateway, TUI, ACP) runs through
 `agent/conversation_compression_manual.py::compress_now` (one parser for `here [N]` / focus /

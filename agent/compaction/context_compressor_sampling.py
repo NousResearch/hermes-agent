@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from agent.compression_marker import _elision_marker, elide_middle
+from agent.compaction.compression_marker import _elision_marker, elide_middle
 
 
 class SummaryInputSamplingMixin:

@@ -100,7 +100,7 @@ def _apply_live_compression_config(agent: Any, cfg: dict | None) -> None:
     section = cfg.get("compression")
     compression = section if isinstance(section, dict) else {}
     from agent.agent_init import config_context_length_for_runtime, set_config_context_length
-    from agent.native_compaction import apply_live_compaction_settings
+    from agent.compaction.native_compaction import apply_live_compaction_settings
     apply_live_compaction_settings(agent, compression)
     # Absence restores the agent_init/config default (0 = disabled).
     with contextlib.suppress(TypeError, ValueError):

@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, ChevronUp, Plus, X } from '@/lib/icons'
+import { catalogProviderMatches } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 
@@ -140,11 +141,28 @@ export function FallbackModelsField({
         }
 
         const entry: FallbackEntry = { ...item.entry, ...patch }
+        const previous = item.entry.provider
+        const picked = providers.find(provider => provider.slug === entry.provider)
 
-        if (item.entry.provider && entry.provider !== item.entry.provider) {
+        // One provider is saved under several names (`custom:<key>` for the catalog's `<key>`,
+        // another letter case): picking its catalog row again is not a switch.
+        const sameProvider =
+          previous.toLowerCase() === entry.provider.toLowerCase() ||
+          (picked !== undefined && catalogProviderMatches(picked, previous))
+
+        if (previous && !sameProvider) {
           // These overrides belong to the outgoing endpoint, not the new provider. A row that had
           // no provider yet has no endpoint to leave, so completing it keeps what was written.
-          for (const key of ['base_url', 'api_key', 'api', 'key_env', 'api_key_env', 'api_mode', 'transport']) {
+          for (const key of [
+            'base_url',
+            'api_key',
+            'api',
+            'key_env',
+            'api_key_env',
+            'api_mode',
+            'transport',
+            'reasoning_echo'
+          ]) {
             delete entry[key]
           }
         }

@@ -104,7 +104,8 @@ describe('FallbackModelsField', () => {
       key_env: 'FALLBACK_FIXTURE_KEY',
       api_key_env: 'FALLBACK_FIXTURE_KEY',
       api_key: 'fixture-row-key',
-      api: 'fixture-row-key'
+      api: 'fixture-row-key',
+      reasoning_echo: true
     }
     const onChange = renderField([routed, CHAIN[1]])
 
@@ -137,6 +138,40 @@ describe('FallbackModelsField', () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
       { ...routed, provider: 'anthropic', model: 'claude-test-fixture' },
       CHAIN[1]
+    ])
+  })
+
+  it('keeps routing when the same provider is picked again under its catalog name', async () => {
+    // A row saved as `custom:<key>` (or in another letter case) names the catalog row `<key>`:
+    // re-picking that row is not a switch to another provider.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Local Gateway', slug: 'gateway', aliases: ['custom:gateway'], models: ['gateway-fixture'] },
+        { name: 'Nous', slug: 'nous', models: ['hermes-4'] }
+      ]
+    })
+
+    const routing = { base_url: 'https://fallback-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY' }
+    const onChange = renderField([
+      { provider: 'custom:gateway', model: 'gateway-fixture', ...routing },
+      { provider: 'NOUS', model: 'hermes-4', ...routing }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+
+    for (const [row, providerName, modelName] of [
+      [1, 'Local Gateway', 'gateway-fixture'],
+      [2, 'Nous', 'hermes-4']
+    ] as const) {
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
+      fireEvent.click(await screen.findByRole('option', { name: providerName }))
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
+      fireEvent.click(await screen.findByRole('option', { name: modelName }))
+    }
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { provider: 'gateway', model: 'gateway-fixture', ...routing },
+      { provider: 'nous', model: 'hermes-4', ...routing }
     ])
   })
 

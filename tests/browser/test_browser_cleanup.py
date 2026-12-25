@@ -44,6 +44,25 @@ class TestBrowserCleanup:
         assert "task-1" not in bs._session_last_activity
         mock_stop.assert_called_once_with("task-1")
 
+    def test_cleanup_browser_stops_the_task_id_vault_supervisor(self):
+        """browser_exec attaches the vault supervisor under the bare task id; per-turn cleanup
+        must stop it too, or it retries the dead endpoint after the turn (5 warns + ~15 s).
+        The session's cache key differs from the task id, so only the new task-id stop covers it."""
+        bs._active_sessions["task-1::rp"] = {
+            "session_name": "sess-1",
+            "bb_session_id": None,
+            "launcher_key": "task-1::rp",
+            "features": {"local": True},
+        }
+        stopped = []
+        with (
+            patch("browser.launcher.stop_browser"),
+            patch("browser.session_lifecycle._session_cdp.stop_cdp_supervisor",
+                  side_effect=stopped.append),
+        ):
+            lifecycle.cleanup_browser("task-1")
+        assert stopped == ["task-1", "task-1::rp"]
+
 
     def test_emergency_cleanup_clears_all_tracking_state(self):
         bs._cleanup_done = False

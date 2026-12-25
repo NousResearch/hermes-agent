@@ -563,6 +563,10 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
             keys = [task] if task in bs._active_sessions else []
         else:
             keys = [key for key in bs._active_sessions if key == task or bs.owner_task_id(key) == task]
+    # browser_exec attaches the vault supervisor under the bare task id, but the per-session
+    # teardown below only stops supervisors keyed by cache key. Stop the task's own supervisor
+    # here too, or it keeps retrying the dead endpoint after the turn (5 warns + ~15 s).
+    _session_cdp.stop_cdp_supervisor(task)
     for key in keys:
         cleanup_single_session(key)
     if not keys:

@@ -1208,6 +1208,21 @@
   inherits: false;
 }
 
+/* Unset unless the scroller overflows, which leaves `mask-image` below at `none`: a mask that hides
+   nothing still costs the compositor an offscreen pass on every frame a spinner inside it draws.
+   Any scroll timeline sets it, since the timeline is inactive while the content fits. */
+@property --scroll-fade-on {
+  syntax: '*';
+  inherits: false;
+}
+
+@keyframes scroll-fade-on {
+  from,
+  to {
+    --scroll-fade-on: ;
+  }
+}
+
 @keyframes scroll-fade-top {
   to {
     --scroll-fade-top: 1;
@@ -1224,7 +1239,9 @@
   --scroll-fade-size: 1.25rem;
   --scroll-fade-pad: 0px;
 
-  mask-image: linear-gradient(
+  /* The mask's stacking context, kept while there is no mask. */
+  isolation: isolate;
+  mask-image: var(--scroll-fade-on) linear-gradient(
     to bottom,
     transparent calc(var(--scroll-fade-pad) * var(--scroll-fade-top)),
     #000 calc((var(--scroll-fade-pad) + var(--scroll-fade-size)) * var(--scroll-fade-top)),
@@ -1233,12 +1250,14 @@
   );
   animation:
     scroll-fade-top linear both,
-    scroll-fade-bottom linear both;
+    scroll-fade-bottom linear both,
+    scroll-fade-on linear both;
   /* After the shorthand: it resets the timeline. */
-  animation-timeline: scroll(self y), scroll(self y);
+  animation-timeline: scroll(self y), scroll(self y), scroll(self y);
   animation-range:
     0 calc(var(--scroll-fade-pad) + var(--scroll-fade-size)),
-    calc(100% - var(--scroll-fade-pad) - var(--scroll-fade-size)) 100%;
+    calc(100% - var(--scroll-fade-pad) - var(--scroll-fade-size)) 100%,
+    0 100%;
 }
 
 /* The guided-onboarding thread is marked with [data-thread-type='onboarding']

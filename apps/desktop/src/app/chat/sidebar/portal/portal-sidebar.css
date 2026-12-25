@@ -691,8 +691,8 @@ button.portal-section-title:hover {
   border-radius: var(--portal-sidebar-machine-radius) var(--portal-sidebar-machine-radius) 0 0;
   scrollbar-width: none;
   /* Only the bottom edge fades: an open machine's header sticks to the top edge and must stay
-     legible over the agents scrolling under it. */
-  mask-image: linear-gradient(
+     legible over the agents scrolling under it. No mask at all while the list fits (styles.css). */
+  mask-image: var(--scroll-fade-on) linear-gradient(
     to bottom,
     var(--portal-raw-black) calc(100% - (var(--scroll-fade-pad) + var(--scroll-fade-size)) * var(--scroll-fade-bottom)),
     transparent calc(100% - var(--scroll-fade-pad) * var(--scroll-fade-bottom))

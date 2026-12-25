@@ -1,0 +1,19 @@
+name: pakt
+title: Pakt
+repo: https://github.com/bob-collective/pakt-plugins
+sha: 81d2ee11ad2e4573dde7f95b842722ede2fe7eed
+subdir: plugins/pakt
+version: "0.1.84"
+description: "Guardrails for AI agents that trade, pay and deposit, through Pakt's hosted MCP server (Streamable HTTP at https://api.usepakt.ai/mcp, browser OAuth sign-in, no keys in config). The owner approves rules once; Pakt checks each order, payment or vault move the agent proposes against them before its restricted signer signs, and records a verifiable receipt for each decision. Covers Hyperliquid perps, Polymarket orders, x402 payments and USDC yield vaults on Base. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, with the pakt-agent skill bundled. Free in open beta; needs a Pakt account. Disclosure: every tool call goes over HTTPS to api.usepakt.ai; the tool set is served at runtime and is not covered by the pinned sha; the connection can obtain signatures for real-money actions, but only within rules the owner approved in the browser, and the skill tells the agent never to activate or disable rules itself and never to handle a private key or seed; the server stays at Hermes's default full trust because Pakt enforces the owner's limits itself; no env vars, scripts, hooks or background processes."
+maintainer: BOB Collective
+tier: community
+category: tools
+docs_url: https://usepakt.ai/docs
+requires_hermes: ">=0.23.6"
+readme: false
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

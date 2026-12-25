@@ -160,6 +160,8 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     raises :class:`_RetryFailed` when the retry raised."""
     try:
         result = retry_call()
+    except InterruptedError:
+        raise  # the user's own message, not a failed retry: ``_dispatch`` reports it
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what, retry_exc)
         raise _RetryFailed(retry_exc) from retry_exc
@@ -342,6 +344,8 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
                 outcome_uncertain=True,
             )
         return _strike(server_name, _STDIO_DIED_AGAIN_MSG.format(s=server_name))
+    except InterruptedError:
+        raise
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after stdio respawn failed: %s", server_name, op_description, retry_exc)
         if write_reply_lost(retry_exc):
@@ -427,11 +431,19 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
     def call_once():
         return _run_admitted(server_name, server, call, tool_timeout)
 
+    def lost_reply(why: str) -> str:
+        return tool_error(LOST_REPLY_MSG.format(s=server_name, why=why), outcome_uncertain=True, server=server_name)
+
+    def interrupted(exc: InterruptedError) -> str:
+        if write_reply_lost(exc):
+            return lost_reply("the user sent a new message while it was running")
+        return tool_error("MCP call interrupted: user sent a new message")
+
     try:
         result = call_once()
         return _record_call_outcome(server_name, result) if record_outcome else result
-    except InterruptedError:
-        return tool_error("MCP call interrupted: user sent a new message")
+    except InterruptedError as exc:
+        return interrupted(exc)
     except Exception as exc:
         final = exc
         try:
@@ -439,14 +451,15 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
                 recovered = recover(server_name, exc, call_once, op)
                 if recovered is not None:
                     return recovered
+        except InterruptedError as interrupt:
+            return interrupted(interrupt)
         except _RetryFailed as failed:
             final = failed.exc
         on_final_failure(final)
         rejection = next(reversed(rejections.values()), None) if rejections else None
         message = _mcp_call_failed_message(final, rejection)
         if write_reply_lost(final):
-            why = message.removeprefix("MCP call failed: ")
-            return tool_error(LOST_REPLY_MSG.format(s=server_name, why=why), outcome_uncertain=True, server=server_name)
+            return lost_reply(message.removeprefix("MCP call failed: "))
         return tool_error(message)
 
 
@@ -518,6 +531,10 @@ async def _answer_input_requests(session, server_name: str, tool_name: str, requ
     return responses
 
 
+# {"sent": bool} for the running attempt: whether a ``tools/call`` request is out and unanswered right now.
+_REQUEST_OUT: contextvars.ContextVar[Optional[dict]] = contextvars.ContextVar("mcp_request_out", default=None)
+
+
 async def _call_tool_answering_input(session, server_name: str, tool_name: str, args: dict, extra: dict):
     """``session.call_tool`` that completes SEP-2322 ``InputRequiredResult`` round-trips (MCP 2026-07-28,
     e.g. a server asking the user to approve the call). Embedded requests run through the session's own sampling/
@@ -527,7 +544,9 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
     echoed unchanged and never kept past this call: a reconnect replays the call from scratch. Answers go
     only to the server, never to the log or the model."""
     responses, state, rounds = None, None, 0
+    request = _REQUEST_OUT.get() or {}
     while True:
+        request["sent"] = True
         result = await session.call_tool(tool_name, arguments=args, input_responses=responses,
                                          request_state=state, allow_input_required=True, **extra)
         if getattr(result, "result_type", None) != "input_required":
@@ -536,6 +555,7 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
             raise RuntimeError(f"MCP server '{server_name}' still required input for '{tool_name}' after "
                                f"{rounds} answered rounds; stopped without a result")
         rounds += 1
+        request["sent"] = False  # the server answered; running out of time on the user is not a lost reply
         responses = await _answer_input_requests(session, server_name, tool_name, result.input_requests or {}, rounds)
         state = result.request_state
 
@@ -791,11 +811,12 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         statuses: dict = {}
         rejections: dict = {}
         reached_server = False
-        sent = False  # this attempt only: a timeout while it still waited its turn sent nothing
+        request = {"sent": False}  # this attempt only: a timeout while it still waited its turn sent nothing
 
         async def _call():
-            nonlocal reached_server, sent
-            sent = False
+            nonlocal reached_server
+            request["sent"] = False
+            _REQUEST_OUT.set(request)
             statuses.clear()
             rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
@@ -804,7 +825,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
                 prev_reached = reached_server
-                reached_server = sent = True
+                reached_server = request["sent"] = True
                 try:
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
@@ -824,7 +845,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                          _http_rejection_detail(exc, rejection))
 
         def _write_reply_lost(exc: BaseException) -> bool:
-            return not read_only and sent and reply_lost(exc, next(reversed(statuses.values()), None))
+            return not read_only and request["sent"] and reply_lost(exc, next(reversed(statuses.values()), None))
 
         session_expired = partial(
             _handle_session_expired_and_retry,

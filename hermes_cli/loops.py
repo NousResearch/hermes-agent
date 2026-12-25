@@ -650,7 +650,8 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
         from hermes_cli.goals import GoalManager
 
         mgr = GoalManager(session_id=session_id)
-        return mgr.is_active() and not mgr.is_waiting()
+        # A wait that ran out still belongs to the goal: consuming it here would lose the goal's own wakeup.
+        return mgr.is_active() and not mgr.is_waiting(clear=False)
     except Exception:
         return False
 

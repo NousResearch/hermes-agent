@@ -147,3 +147,18 @@ class TestBlockerVerifyTurnEnds:
         state = GoalManager(session_id=sid).state
         assert not state.blocker_verify_pending and state.blocker_checks == 1
         assert state.next_blocker_check_at > 0 and state.paused_reason.startswith("waiting on you: ")
+
+
+class TestFailedTurnParksGoal:
+    def test_failed_turn_parks_goal_without_judging(self, hermes_home, capsys):
+        """The goal waits for an automatic retry and the user is told, instead of sitting active with nothing queued."""
+        cli, mgr = _make_cli_with_goal(f"sid-failed-{uuid.uuid4().hex}")
+        cli.conversation_history = [{"role": "assistant", "content": "Cycle 3 done. Next: cycle 4."}]
+        cli._last_turn_failed = True
+        cli._last_turn_result = {"failed": True, "completed": False, "failure_reason": "server_error"}
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            cli._maybe_continue_goal_after_turn()
+        judge.assert_not_called()
+        assert cli._pending_input.empty()
+        assert (mgr.state.status, mgr.state.waiting_reason) == ("active", "turn failed (server_error)")
+        assert "server_error" in capsys.readouterr().out

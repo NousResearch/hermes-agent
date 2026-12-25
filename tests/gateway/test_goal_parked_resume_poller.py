@@ -1,13 +1,12 @@
-"""A parked /goal resumes in the gateway once its wait barrier lifts, with no other turn arriving.
+"""The gateway's wakeup scan resumes a parked /goal once its wait is over, with no other turn arriving.
 
-Live case: the judge parked a Discord goal for the 600 s the agent announced for a subagent batch.
-The batch ran 35 min; the timer lapsed at 10 min and nothing re-judged, so the thread stayed silent
-past the promised ETA until the batch result happened to start a turn. The CLI idle tick
-(``_maybe_resume_parked_goal``) covers this; the gateway had no counterpart.
+Live case: the judge parked a Discord goal for the 600 s the agent announced for a subagent batch. The timer
+lapsed and nothing re-judged, so the thread stayed silent until an unrelated result happened to start a turn.
 """
 
 import asyncio
 import time
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -15,7 +14,10 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource, build_session_key
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
+from hermes_cli.goals.parked import list_resumable_goals
+
+SID = "parked-goal"
 
 
 class _Adapter(BasePlatformAdapter):
@@ -33,7 +35,8 @@ class _Adapter(BasePlatformAdapter):
 
 
 @pytest.fixture
-def parked(monkeypatch):
+def parked(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     goals._DB_CACHE.clear()
     goals._get_session_db()
     source = SessionSource(platform=Platform.DISCORD, chat_id="7", user_id="7", chat_type="thread", message_id="m1")
@@ -43,77 +46,60 @@ def parked(monkeypatch):
 
     async def handler(event):
         received.append(event)
-        return None
 
     adapter.set_message_handler(handler)
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
     runner._delivery_adapter_for = lambda source: adapter
     runner._run_in_executor_with_context = asyncio.to_thread
-    mgr = goals.GoalManager(session_id="parked-goal")
+    runner._orphaned_loop_source = lambda sid, profile: (source, key)
+    runner._admit_goal_wake = AsyncMock(return_value=False)  # no session authority: the adapter path
+    runner._authorize_source_prepared = AsyncMock(return_value=True)
+    mgr = goals.GoalManager(session_id=SID)
     mgr.set("fix the missing CRM messages")
-    watch = {key: (source, "parked-goal")}
-    yield runner, adapter, watch, key, received
+    mgr.wait_for_seconds(600, reason="subagent batch, ETA 10 min")
+    yield runner, adapter, key, received
     goals._DB_CACHE.clear()
 
 
-def _expire_barrier():
-    mgr = goals.GoalManager(session_id="parked-goal")
+async def _scan(runner, adapter):
+    for sid, state, prompt in list_resumable_goals():
+        await runner._resume_parked_goal(sid, state, prompt, None)
+    await asyncio.gather(*adapter._background_tasks)
+
+
+def _expire():
+    mgr = goals.GoalManager(session_id=SID)
     mgr.state.waiting_until = time.time() - 1
     mgr._save()
 
 
-async def _poll(runner, adapter, watch):
-    await runner._parked_goal_poll_once(watch)
-    await asyncio.gather(*adapter._background_tasks)
-
-
 @pytest.mark.asyncio
-async def test_lapsed_timer_resumes_an_idle_parked_goal_exactly_once(parked):
-    runner, adapter, watch, key, received = parked
-    goals.GoalManager(session_id="parked-goal").wait_for_seconds(600, reason="subagent batch, ETA 10 min")
+async def test_lapsed_wait_wakes_an_idle_chat_and_survives_a_refused_wake(parked):
+    runner, adapter, key, received = parked
+    await _scan(runner, adapter)
+    assert received == []  # timer still running
 
-    await _poll(runner, adapter, watch)
-    assert received == [] and key in watch  # timer still running
-
-    _expire_barrier()
+    _expire()
     adapter._active_sessions[key] = asyncio.Event()
-    await _poll(runner, adapter, watch)
-    assert received == [] and key in watch  # a live turn re-judges on its own
+    await _scan(runner, adapter)
+    assert received == []  # a live turn re-judges on its own
     adapter._active_sessions.pop(key)
+    runner._authorize_source_prepared.return_value = False
+    await _scan(runner, adapter)
+    assert received == [] and len(list_resumable_goals()) == 1  # refused: still offered to the next scan
 
-    await _poll(runner, adapter, watch)
-    await _poll(runner, adapter, watch)
-    assert len(received) == 1
-    assert received[0].text.startswith("[Continuing toward your standing goal]")
-    assert received[0].source.message_id is None
-    assert key not in watch
-    assert goals.GoalManager(session_id="parked-goal").state.waiting_until == 0.0
-
-
-@pytest.mark.asyncio
-async def test_returned_delegation_is_left_to_its_result_turn_until_the_deadline(parked, monkeypatch):
-    runner, adapter, watch, key, received = parked
-    monkeypatch.setattr(goals, "count_active_delegations", lambda sid: 1)
-    goals.GoalManager(session_id="parked-goal").wait_for_seconds(600, reason="1 batch", on_delegations=1)
-    monkeypatch.setattr(goals, "count_active_delegations", lambda sid: 0)  # the batch returned
-
-    await _poll(runner, adapter, watch)
-    assert received == [] and key in watch
-
-    _expire_barrier()  # the result turn never came: the deadline is the fallback
-    await _poll(runner, adapter, watch)
-    assert len(received) == 1 and key not in watch
+    runner._authorize_source_prepared.return_value = True
+    await _scan(runner, adapter)
+    assert [e.text.startswith("[Continuing toward your standing goal]") for e in received] == [True]
+    # The turn's own start check consumes the wait, so the next scan has nothing to resume.
+    assert await runner._goal_continuation_is_current(received[0], type("Entry", (), {"session_id": SID, "session_key": key}))
+    assert list_resumable_goals() == []
 
 
-@pytest.mark.parametrize("cancel", ["unwait", "pause", "clear", "replace"])
-@pytest.mark.asyncio
-async def test_unwait_pause_clear_or_replace_drops_the_watch_without_a_turn(parked, cancel):
-    runner, adapter, watch, key, received = parked
-    mgr = goals.GoalManager(session_id="parked-goal")
-    mgr.wait_for_seconds(600, reason="subagent batch")
-    {"unwait": mgr.stop_waiting, "pause": mgr.pause, "clear": mgr.clear,
-     "replace": lambda: mgr.set("a different goal")}[cancel]()
-
-    await _poll(runner, adapter, watch)
-    assert received == [] and key not in watch
+@pytest.mark.parametrize("change", ["pause", "clear", "stop_waiting"])
+def test_a_goal_the_user_changed_is_not_resumed(parked, change):
+    _expire()
+    assert len(list_resumable_goals()) == 1
+    getattr(goals.GoalManager(session_id=SID), change)()
+    assert list_resumable_goals() == []

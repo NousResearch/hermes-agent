@@ -170,6 +170,11 @@ class GatewayGoalManager(_Remote):
             return False
         return bool(self._rpc("is_waiting"))
 
+    def after_failed_turn(self, result):
+        from hermes_cli.goals.parked import RESULT_KEYS
+        result = result if isinstance(result, dict) else {}
+        return self._rpc("after_failed_turn", {k: result[k] for k in RESULT_KEYS if k in result}) or ""
+
     def command(self, arg, last_user_message=None):
         """The whole ``/goal <arg>`` run by the gateway (``/goal draft``: its contract drafter is a model call)."""
         from hermes_cli.goal_command import GoalCommandResult

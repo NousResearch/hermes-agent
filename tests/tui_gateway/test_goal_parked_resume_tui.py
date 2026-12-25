@@ -23,7 +23,7 @@ def hermes_home(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("HERMES_HOME", str(home))
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
 
     goals._DB_CACHE.clear()
     yield home
@@ -67,7 +67,8 @@ def _load(key: str):
 
 def test_poller_resumes_a_goal_whose_timed_wait_expired(server, session):
     sid, key, s = session
-    server._get_db().create_session(key, source="desktop")
+    from persistence.conversation.sessions import NewSession
+    server._get_db().sessions.create(NewSession(session_id=key, source="desktop"))
     _park(key, expired=True)
     dispatched: list[str] = []
 

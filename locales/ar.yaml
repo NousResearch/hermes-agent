@@ -2546,6 +2546,8 @@ cli:
   goal:
     barrier_lifted: "▶ رُفع حاجز الهدف — جارٍ الاستئناف."
     paused_interrupted: "⏸ الهدف متوقّف مؤقتًا — قُطع الدور. استخدم /goal resume للمتابعة، أو /goal clear للإيقاف."
+    paused_turn_failed: "⏸ الهدف متوقّف مؤقتًا — فشل الدور بعد إعادة المحاولة ({reason}). أصلح السبب، ثم استخدم /goal resume للمتابعة، أو /goal clear للإيقاف."
+    parked_turn_failed: "⏳ الهدف في الانتظار — فشلت الجولة ({reason})، على الأرجح مؤقتًا. ستُعاد المحاولة عند {at} ({attempt}/{limit}). أرسل رسالة للمحاولة الآن، أو /goal pause للإيقاف."
   loop:
     wakeup_firing: "↻ تنبيه /loop رقم #{tick} قيد التنفيذ…"
     paused_interrupted: "⏸ الحلقة متوقّفة مؤقتًا — قُطع دور التنبيه. استخدم /loop resume للمتابعة، أو /loop stop لإنهائها."

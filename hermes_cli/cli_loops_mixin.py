@@ -976,7 +976,10 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) never reached the model, so the judge
         # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
-        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
+        failed = getattr(self, "_last_turn_failed", False)
+        if failed and mgr.is_active() and (notice := mgr.after_failed_turn(getattr(self, "_last_turn_result", None))):
+            _cprint(f"  {_DIM}{notice}{_RST}")
+        last_response = "" if failed else self._last_assistant_response_text()
         if not last_response.strip():
             if verify_at and not mgr.is_active():
                 _print_decision_message(mgr.abandon_blocker_verify(verify_at=verify_at))

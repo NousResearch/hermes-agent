@@ -516,8 +516,7 @@ _GOAL_BARRIER_FIELDS = ("waiting_on_pid", "waiting_on_session", "waiting_until",
 def _goal_is_parked(state) -> bool:
     """An active /goal holding a wait barrier (pid, process session or deadline). Read-only: unlike
     ``GoalManager.is_waiting`` it never clears a satisfied barrier."""
-    return bool(state is not None and state.status == "active" and (
-        state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until))
+    return state is not None and state.status == "active" and state.parked()
 
 
 def _maybe_resume_tui_parked_goal(sid: str, session: dict) -> None:
@@ -525,31 +524,36 @@ def _maybe_resume_tui_parked_goal(sid: str, session: dict) -> None:
 
     The barrier is otherwise re-checked only after a turn (``evaluate_after_turn``): with nothing else
     arriving the session stayed parked indefinitely, the goal still shown active. Mirrors the classic
-    CLI's ``_maybe_resume_parked_goal`` idle hook. Claim first, barrier second: ``is_waiting`` durably
-    clears a satisfied barrier, so only a poll holding the turn may consume it, and a dispatch that
-    does not start restores it for the next poll.
+    CLI's ``_maybe_resume_parked_goal`` idle hook. Only a poll holding the turn consumes the barrier, and
+    a dispatch that does not start restores it for the next poll.
     """
+    from agent.i18n import t
     from hermes_cli.goals import GoalManager
     if not (sid_key := session.get("session_key") or ""):
         return
     mgr = GoalManager(session_id=sid_key)
     if not _goal_is_parked(mgr.state) or _notif_gateway_owns_heartbeat(session, sid_key):
         return  # not parked, or the gateway owns the routed conversation
+    if mgr.is_waiting(resuming=True, clear=False):
+        return  # still holds; looking must not claim the turn, a racing prompt would read the chat as busy
     if not _notif_claim_turn(session):
         return  # busy, Stop pending or not admitted: the barrier stays for the next poll
     barrier = {f: getattr(mgr.state, f) for f in _GOAL_BARRIER_FIELDS}
-    if mgr.is_waiting() or not (prompt := mgr.next_continuation_prompt()):
-        _notif_release_turn(session)
-        return  # barrier still holds (is_waiting also applies the pid/session age cap)
+    claim = session.get("_notif_turn_claim")
+    with mgr.unless_replaced():
+        mgr.stop_waiting()
+    if mgr.superseded or not (prompt := mgr.next_continuation_prompt()):
+        _notif_release_claim(session, claim)
+        return  # paused, cleared or parked again meanwhile
     started = False
     try:
-        _emit("status.update", sid, {"kind": "goal", "text": "▶ Goal barrier lifted — resuming."})
-        _emit("message.start", sid)
-        started = bool(_run_prompt_submit(f"__goal__{int(time.time() * 1000)}", sid, session, prompt))
+        _emit("status.update", sid, {"kind": "goal", "text": t("cli.goal.barrier_lifted")})  # ty: ignore[unresolved-reference]  # server globals
+        _emit("message.start", sid)  # ty: ignore[unresolved-reference]  # server globals
+        started = bool(_run_prompt_submit(f"__goal__{int(time.time() * 1000)}", sid, session, prompt))  # ty: ignore[unresolved-reference]  # server globals
     except Exception:  # health: allow BLE001 -- dispatch boundary: release the claim, keep the poller alive
         logger.warning("parked goal resume failed for %s", sid_key, exc_info=True)
     if not started:
-        _notif_release_turn(session)
+        _notif_release_claim(session, claim)
         _restore_goal_barrier(mgr, barrier)
 
 

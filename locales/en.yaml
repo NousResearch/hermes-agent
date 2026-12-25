@@ -2642,6 +2642,8 @@ cli:
   goal:
     barrier_lifted: "▶ Goal barrier lifted — resuming."
     paused_interrupted: "⏸ Goal paused — turn was interrupted. Use /goal resume to continue, or /goal clear to stop."
+    paused_turn_failed: "⏸ Goal paused — the turn failed after retries ({reason}). Fix the cause, then use /goal resume to continue, or /goal clear to stop."
+    parked_turn_failed: "⏳ Goal waiting — the turn failed ({reason}), probably temporarily. Retrying at {at} ({attempt}/{limit}). Send a message to retry now, or /goal pause to stop."
   loop:
     wakeup_firing: "↻ /loop wakeup #{tick} firing…"
     paused_interrupted: "⏸ Loop paused — wakeup turn was interrupted. Use /loop resume to continue, or /loop stop to end it."

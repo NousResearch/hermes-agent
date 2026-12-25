@@ -424,6 +424,15 @@ def _goal_followup_after_turn(
         goal_followup = recovery_prompt or None
     except Exception as _goal_recovery_exc:
         _hook_failure("goal compression recovery", _goal_recovery_exc)
+    try:
+        if (isinstance(result, dict) and result.get("failed") and session.get("session_key")
+                and (goal_mgr := _active_goal_manager(session)) is not None):
+            with goal_mgr.unless_replaced():
+                notice = goal_mgr.after_failed_turn(result)
+            if notice and not goal_mgr.superseded:
+                _emit("status.update", sid, {"kind": "goal", "text": notice})  # ty: ignore[unresolved-reference]  # server globals
+    except Exception as _goal_failure_exc:  # health: allow BLE001 -- post-turn hook boundary like its neighbours
+        _hook_failure("goal failure hook", _goal_failure_exc)
     if compression_exhausted or not _is_successful_goal_turn(result, status, raw):
         return goal_followup
     try:

@@ -731,6 +731,7 @@ export const AppLayout = memo(function AppLayout({
             <PerfPane id="prompt">
               <PromptZone
                 cols={composer.cols}
+                drafting={Boolean(composer.input || composer.inputBuf.length)}
                 onApprovalChoice={actions.answerApproval}
                 onApprovalTell={actions.answerApprovalTell}
                 onClarifyCancel={actions.cancelClarify}

@@ -61,6 +61,7 @@ function PromptCell({ children, cols, id }: { children: ReactNode; cols: number;
 
 export function PromptZone({
   cols,
+  drafting,
   onApprovalChoice,
   onApprovalTell,
   onClarifyCancel,
@@ -73,6 +74,7 @@ export function PromptZone({
 }: Pick<
   AppOverlaysProps,
   | 'cols'
+  | 'drafting'
   | 'onApprovalChoice'
   | 'onApprovalTell'
   | 'onClarifyCancel'
@@ -91,6 +93,7 @@ export function PromptZone({
       <PromptCell cols={cols} id="approval">
         <ApprovalPrompt
           cols={cols}
+          drafting={drafting}
           onChoice={onApprovalChoice}
           onTell={onApprovalTell}
           req={overlay.approval}

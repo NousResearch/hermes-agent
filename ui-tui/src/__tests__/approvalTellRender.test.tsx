@@ -149,3 +149,65 @@ it('a failed queue save keeps the typed instruction in the rendered prompt; Ente
     instance.cleanup()
   }
 })
+
+it.each([
+  {
+    drafting: false,
+    keys: ['w', 'h', 'a', 't', ' ', 'i', 's', ' ', '1', '7', '?', '\r'],
+    optional: true,
+    choice: null,
+    tell: 'what is 17?'
+  },
+  { drafting: false, keys: ['1 more thing', '\r'], optional: true, choice: null, tell: '1 more thing' }, // one chunk
+  { drafting: false, keys: ['1'], optional: true, choice: 'once', tell: null },
+  { drafting: false, keys: ['\r'], optional: true, choice: 'once', tell: null },
+  { drafting: true, keys: ['\r'], optional: true, choice: 'deny', tell: null }, // Enter meant for the draft
+  { drafting: false, keys: ['w', '1'], optional: false, choice: 'once', tell: null } // a required card still answers
+])('typing over a job suggestion never allows it: $keys drafting=$drafting optional=$optional', async row => {
+  const onChoice = vi.fn()
+  const onTell = vi.fn()
+  const stdin = new FakeTty()
+
+  const instance = renderSync(
+    <ApprovalPrompt
+      cols={80}
+      drafting={row.drafting}
+      onChoice={onChoice}
+      onTell={onTell}
+      req={{
+        choices: ['once', 'deny'],
+        command: '',
+        description: 'Schedule "Pack"',
+        kind: 'schedule',
+        optional: row.optional,
+        requestId: 'r1'
+      }}
+      t={DEFAULT_THEME}
+    />,
+    {
+      patchConsole: false,
+      stderr: new PassThrough() as any,
+      stdin: stdin as any,
+      stdout: Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 40 }) as any
+    }
+  )
+
+  try {
+    await settle()
+
+    for (const key of row.keys) {
+      if (key === '\r') {
+        await settle()
+      }
+
+      stdin.send(key)
+    }
+
+    await settle(80)
+    expect(onChoice.mock.calls.map(([choice]) => choice)).toEqual(row.choice ? [row.choice] : [])
+    expect(onTell.mock.calls.map(([text]) => text)).toEqual(row.tell ? [row.tell] : [])
+  } finally {
+    instance.unmount()
+    instance.cleanup()
+  }
+})

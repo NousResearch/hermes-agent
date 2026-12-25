@@ -290,3 +290,125 @@ def test_stop_leaves_no_idle_check_output_behind(tmp_path, monkeypatch):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+# -- a profile bound to a plugin's screen: core's idle time says nothing about it ---------------------
+
+class _Plugin:
+    """A screen provider that counts the stops it is asked for."""
+
+    def __init__(self):
+        from bots.desktop.screen_provider import BotScreenProvider
+
+        class Screen(BotScreenProvider):
+            name = "idle-probe"
+            stopped = 0
+
+            def serves(self, profile_key):
+                return True
+
+            def screen_id(self, profile_key):
+                return "vm1"
+
+            def status(self, profile_key):
+                return {"running": True}
+
+            def start(self, *, wait_seconds):
+                pass
+
+            def stop(self):
+                type(self).stopped += 1
+                return True
+
+            def socket_path(self):
+                return None
+
+        self.provider = Screen()
+        self.screen = Screen
+
+    @property
+    def stopped(self) -> int:
+        return self.screen.stopped
+
+
+@pytest.fixture
+def plugin(tmp_path, monkeypatch):
+    """Core's own leftover screen (idle, nobody used it) plus a registered plugin serving the profile."""
+    from bots.desktop import screen_registry
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    screen_registry._reset_for_tests()  # type: ignore[attr-defined]
+    reset_lease()
+    sd = tmp_path / "bd"
+    sd.mkdir()
+    (sd / "env").write_text("DISPLAY=:20\n", encoding="utf-8")
+    monkeypatch.setattr(runtime, "state_dir", lambda: sd)
+    monkeypatch.setattr(runtime, "_launcher_pid", lambda: 4242)
+    monkeypatch.setattr(runtime, "idle_stop_seconds", lambda: 600.0)
+    monkeypatch.setattr(runtime, "is_supported_host", lambda: True)
+    core_stops = []
+    monkeypatch.setattr(runtime, "_stop_locked", lambda sd: core_stops.append(True) or True)
+    _age(sd / "env", 3600)
+    fake = _Plugin()
+    handle = PluginContext(PluginManifest(name="idle-probe", source="user"),
+                           PluginManager()).register_screen_provider(fake.provider)  # type: ignore[attr-defined]
+    fake.sd, fake.core_stops = sd, core_stops
+    yield fake
+    handle.dispose()
+    screen_registry._reset_for_tests()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("screen", ["shared", "private"])
+def test_core_idle_stop_never_stops_a_plugin_screen_but_does_stop_its_own_leftover(plugin, screen):
+    lease.bind_screen("idle-probe", "idle-probe:vm1" if screen == "shared" else None)
+    assert runtime.stop_if_idle() is True
+    assert plugin.stopped == 0 and plugin.core_stops == [True]
+
+
+def test_an_explicit_stop_still_reaches_the_plugin(plugin):
+    lease.bind_screen("idle-probe", "idle-probe:vm1")
+    assert runtime.stop() is True and plugin.stopped == 1 and plugin.core_stops == []
+
+
+@pytest.mark.parametrize("screen", ["shared", "private", "unknown"])
+def test_core_idle_stop_never_hands_back_the_plugins_takeover(plugin, screen):
+    """The lease belongs to the plugin's screen, not to the leftover core screen that was idle."""
+    if screen == "unknown":
+        path = lease._binding_path(None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json")
+    else:
+        lease.bind_screen("idle-probe", "idle-probe:vm1" if screen == "shared" else None)
+        lease.acquire("human")
+        _age(plugin.sd / "env", 600 * runtime.HUMAN_LEASE_ABANDONED_WINDOWS + 3600)
+        before = lease.get()
+    assert runtime.stop_if_idle() is True and plugin.core_stops == [True]
+    if screen == "unknown":
+        assert path.read_text() == "{not json"
+    else:
+        after = lease.get()
+        assert (after.holder, after.viewer_id, after.epoch) == (before.holder, before.viewer_id, before.epoch)
+        with pytest.raises(lease.HumanHasControl):
+            lease.agent_admission(drives_host=False)
+
+
+def test_a_human_takeover_does_not_keep_core_leftover_screen_running(plugin):
+    """Within the four-window grace a human lease keeps core's own screen; a plugin's takeover is not that."""
+    lease.bind_screen("idle-probe", "idle-probe:vm1")
+    lease.acquire("human")
+    _age(plugin.sd / "env", 700)  # past the window, inside the grace a human lease would get
+    assert runtime.stop_if_idle() is True and plugin.core_stops == [True]
+    assert lease.get().holder == lease.HUMAN
+
+
+def test_a_profile_never_bound_keeps_the_abandoned_lease_rule(plugin):
+    """No binding at all: the same leftover screen is held by a human inside the grace, released after it."""
+    lease.acquire("human")
+    _age(plugin.sd / "env", 700)
+    assert runtime.stop_if_idle() is False and plugin.core_stops == []
+    _age(plugin.sd / "env", 600 * runtime.HUMAN_LEASE_ABANDONED_WINDOWS + 3600)
+    assert runtime.stop_if_idle() is True and plugin.core_stops == [True] and plugin.stopped == 0
+    assert lease.get().holder == lease.AGENT

@@ -27,20 +27,36 @@ _registry: ProviderRegistry[BotScreenProvider] = ProviderRegistry(
 _registry.export(globals())
 
 
-def active(profile_key: Optional[str] = None) -> Optional[BotScreenProvider]:
+class OwnerFailed(RuntimeError):
+    """The provider a profile is bound to raised from ``serves()``."""
+
+
+def active(profile_key: Optional[str] = None, *, owner: Optional[str] = None) -> Optional[BotScreenProvider]:
     """The provider serving ``profile_key`` (default: the active profile home), or ``None``.
 
     Nothing registered is the common case and answers ``None`` without instantiating or calling any
-    provider. A provider whose ``serves()`` raises is skipped with one warning: a broken plugin must
-    not take down a profile it does not serve, and must not take down core's own screen for one it
-    does.
+    provider. ``owner`` names the provider the profile is already bound to: it is asked first, and when
+    its ``serves()`` raises, :class:`OwnerFailed` is raised rather than handing the profile to another
+    provider or to core's screen. Any other provider whose ``serves()`` raises is skipped with one
+    warning: a broken plugin must not take down a profile it does not serve.
     """
     served = str(get_hermes_home()) if profile_key is None else str(profile_key)
-    for provider in _registry.list_providers(scope=profile_key):
+    providers = sorted(_registry.list_providers(scope=profile_key), key=lambda p: p.name != owner)
+    for provider in providers:
         try:
             if provider.serves(served):
                 return provider
         except Exception as exc:
+            if owner is not None and getattr(provider, "name", None) == owner:
+                raise OwnerFailed(f"{_label(provider)} failed serves(): {exc}") from exc
             logger.warning("Bot Screen provider '%s' failed its serves() check: %s",
                            getattr(provider, "name", "?"), exc)
     return None
+
+
+def _label(provider: BotScreenProvider) -> str:
+    """The provider's display name for a message; a broken plugin must not break the message."""
+    try:
+        return str(provider.display_name)
+    except Exception:
+        return type(provider).__name__

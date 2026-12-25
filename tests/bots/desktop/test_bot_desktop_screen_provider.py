@@ -7,7 +7,10 @@ properties the hook promises:
 
 * per-profile opt-in: a profile the provider does not claim keeps byte-identical core behaviour;
 * no provider registered = nothing changes;
-* a raising provider falls back to core with one logged warning;
+* a provider that serves or owns a profile never falls back to core: any failure of it is an error for
+  that profile, so a human is never shown (or the agent sent to) a screen other than the one named;
+* core names the screen from the provider's ``screen_id`` and binds the profile to it, so profiles that
+  share a screen share one takeover;
 * core's Host/Origin policy, single-use display ticket and control lease run BEFORE any provider
   stream is opened, and stay authoritative over the bytes that do flow (Take Over still gates input);
 * unload / force-reload unregisters.
@@ -34,13 +37,16 @@ class RecordingScreen(BotScreenProvider):
     """A screen that reports exactly what the test tells it to, and records every call."""
 
     def __init__(self, name="fake-screen", *, serves=(HOME,), running=False, socket=None,
-                 status_error=None, thumbnail_url=None):
+                 status_error=None, thumbnail_url=None, sid=None):
         self._name = name
         self.claimed = set(serves)
         self.running = running
         self.socket = socket
         self.status_error = status_error
         self.thumbnail_url = thumbnail_url
+        self.sid = sid
+        self.serves_error = None
+        self.screen_error = None
         self.calls: list[tuple] = []
 
     @property
@@ -49,7 +55,14 @@ class RecordingScreen(BotScreenProvider):
 
     def serves(self, profile_key):
         self.calls.append(("serves", profile_key))
+        if self.serves_error is not None:
+            raise self.serves_error
         return profile_key in self.claimed
+
+    def screen_id(self, profile_key):
+        if self.screen_error is not None:
+            raise self.screen_error
+        return self.sid
 
     def status(self, profile_key):
         self.calls.append(("status", profile_key))
@@ -189,8 +202,19 @@ def test_a_provider_whose_status_fails_reports_the_failure_not_core_state(home):
         handle.dispose()
 
 
-def test_a_provider_failing_anything_else_falls_back_to_core_and_is_logged(home, caplog):
-    """An unexpected error (not a provider's own refusal) is a broken plugin: log it, run core's path."""
+@pytest.fixture
+def core_untouched(monkeypatch):
+    """Core's own screen paths record a call here; a test asserts the list stayed empty."""
+    touched: list[str] = []
+    for name in ("_launcher_pid", "published_env", "rfb_socket_path", "sandbox_screen_running",
+                 "_reap_orphaned_server"):
+        monkeypatch.setattr(runtime, name, lambda *a, _n=name, **k: touched.append(_n) or None)
+    return touched
+
+
+def test_a_provider_failing_stop_is_an_error_not_a_core_fallback(home, caplog, core_untouched):
+    """Was: an unexpected stop() error ran core's path. Now the screen the human was shown is the only one
+    that may be stopped, so the failure surfaces and core stops nothing."""
     fake = FakeScreen(serves=(home,), running=True)
 
     def explode():
@@ -199,14 +223,33 @@ def test_a_provider_failing_anything_else_falls_back_to_core_and_is_logged(home,
     fake.stop = explode  # type: ignore[method-assign]
     handle = _register(fake)
     try:
-        with caplog.at_level("WARNING"):
-            runtime.stop()  # core's own path answers for this (non-Linux) host
+        with caplog.at_level("WARNING"), pytest.raises(RuntimeError, match="socket vanished"):
+            runtime.stop()
         assert any("failed stop()" in r.getMessage() for r in caplog.records)
+        assert core_untouched == []
     finally:
         handle.dispose()
 
 
-def test_a_raising_thumbnail_falls_back_to_core(home, caplog):
+def test_a_provider_failing_start_is_an_error_not_a_core_fallback(home, caplog, core_untouched):
+    fake = FakeScreen(serves=(home,))
+
+    def explode(*, wait_seconds):
+        raise OSError("no route to the vm")
+
+    fake.start = explode  # type: ignore[method-assign]
+    handle = _register(fake)
+    try:
+        with caplog.at_level("WARNING"), pytest.raises(RuntimeError, match="no route to the vm"):
+            runtime.start()
+        assert any("failed start()" in r.getMessage() for r in caplog.records)
+        assert core_untouched == []
+    finally:
+        handle.dispose()
+
+
+def test_a_raising_thumbnail_is_none_with_one_warning_and_never_core(home, caplog, core_untouched):
+    """Was: fell back to core's own grab. Now there is no preview rather than a different screen's."""
     fake = FakeScreen(serves=(home,), running=True)
 
     def grab(max_size, quality):
@@ -216,10 +259,465 @@ def test_a_raising_thumbnail_falls_back_to_core(home, caplog):
     handle = _register(fake)
     try:
         with caplog.at_level("WARNING"):
-            assert thumbnail.thumbnail_data_url() is None  # core: no DISPLAY published on this host
-        assert any("failed thumbnail()" in r.getMessage() for r in caplog.records)
+            assert thumbnail.thumbnail_data_url() is None
+        assert len([r for r in caplog.records if "failed thumbnail()" in r.getMessage()]) == 1
+        assert core_untouched == []
     finally:
         handle.dispose()
+
+
+def test_a_provider_whose_status_fails_in_thumbnail_is_none_and_never_core(home, caplog, core_untouched):
+    fake = FakeScreen(serves=(home,), status_error=RuntimeError("driver died"))
+    handle = _register(fake)
+    try:
+        with caplog.at_level("WARNING"):
+            assert thumbnail.thumbnail_data_url() is None
+        assert len([r for r in caplog.records if "failed thumbnail()" in r.getMessage()]) == 1
+        assert core_untouched == []
+    finally:
+        handle.dispose()
+
+
+# -- which screen: screen_id, binding, ownership ----------------------------------------------------
+
+@contextlib.contextmanager
+def registered(*providers):
+    handles = [_register(p) for p in providers]
+    try:
+        yield providers[0] if len(providers) == 1 else providers
+    finally:
+        for handle in handles:
+            handle.dispose()
+
+
+def _other_home(tmp_path, name="bot-b"):
+    other = tmp_path / name
+    other.mkdir()
+    return str(other.resolve())
+
+
+def test_a_plugin_without_screen_id_keeps_working_as_a_private_screen(home):
+    class Legacy(BotScreenProvider):
+        name = "legacy"
+
+        def serves(self, profile_key):
+            return True
+
+        def status(self, profile_key):
+            return {"running": True}
+
+        def start(self, *, wait_seconds):
+            pass
+
+        def stop(self):
+            return False
+
+        def socket_path(self):
+            return None
+
+    with registered(Legacy()):
+        assert runtime.screen_provider() is not None
+        assert runtime.status().running is True
+        assert lease.binding() == lease.ScreenBinding("legacy", None)
+
+
+@pytest.mark.parametrize("sid, screen", [(None, None), ("vm1", "fake-screen:vm1"), ("host", "host")])
+def test_core_names_the_screen_from_the_providers_id(home, sid, screen):
+    with registered(FakeScreen(serves=(home,), sid=sid)):
+        assert runtime.screen_provider() is not None
+        assert lease.binding() == lease.ScreenBinding("fake-screen", screen)
+
+
+@pytest.mark.parametrize("sid", ["", 5, b"vm"])
+def test_an_empty_or_non_string_screen_id_is_an_error_never_private(home, sid, core_untouched):
+    with registered(FakeScreen(serves=(home,), sid=sid)):
+        with pytest.raises(runtime.ScreenUnavailable, match="screen_id"):
+            runtime.screen_provider()
+        assert lease.binding() is None
+        st = runtime.status()
+        assert (st.supported, st.running) == (False, False) and "screen_id" in (st.blocker or "")
+        assert core_untouched == []
+
+
+def test_a_raising_screen_id_is_an_error_for_the_profile(home, core_untouched):
+    fake = FakeScreen(serves=(home,), sid="vm1")
+    fake.screen_error = RuntimeError("vm list unreadable")
+    with registered(fake):
+        with pytest.raises(runtime.ScreenUnavailable, match="vm list unreadable"):
+            runtime.screen_provider()
+        assert runtime.screen_available() is False
+        with pytest.raises(RuntimeError, match="vm list unreadable"):
+            runtime.start()
+        with pytest.raises(RuntimeError, match="vm list unreadable"):
+            runtime.stop()
+        assert core_untouched == []
+
+
+@contextlib.contextmanager
+def _also_in(monkeypatch, other, provider):
+    """Switch to profile ``other``, where the same plugin is registered too (registration is per profile)."""
+    monkeypatch.setenv("HERMES_HOME", other)
+    handle = _register(provider)
+    try:
+        yield
+    finally:
+        handle.dispose()
+
+
+def test_profiles_on_one_provider_screen_share_a_takeover(home, tmp_path, monkeypatch):
+    other = _other_home(tmp_path)
+    fake = FakeScreen(serves=(home, other), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        lease.acquire("human")  # taken over through profile A
+        with _also_in(monkeypatch, other, fake):
+            with pytest.raises(lease.HumanHasControl, match="human has taken over"):
+                runtime.agent_admission()
+            assert lease.human_holds()
+
+
+def test_profiles_on_different_ids_or_private_screens_stay_independent(home, tmp_path, monkeypatch):
+    other = _other_home(tmp_path)
+    fake = FakeScreen(serves=(home, other), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        lease.acquire("human")
+        fake.sid = "vm2"
+        with _also_in(monkeypatch, other, fake):
+            assert runtime.agent_admission()
+
+
+def test_the_owner_failing_serves_is_an_error_never_a_fallback(home, core_untouched):
+    fake = FakeScreen(serves=(home,), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()  # now the owner
+        fake.serves_error = RuntimeError("config unreadable")
+        with pytest.raises(runtime.ScreenUnavailable, match="config unreadable"):
+            runtime.screen_provider()
+        st = runtime.status()
+        assert (st.supported, st.running) == (False, False) and "config unreadable" in (st.blocker or "")
+        assert runtime.screen_available() is False
+        for call in (runtime.start, runtime.stop):
+            with pytest.raises(RuntimeError, match="config unreadable"):
+                call()
+        assert thumbnail.thumbnail_data_url() is None
+        assert core_untouched == []
+        assert lease.binding() == lease.ScreenBinding("fake-screen", "fake-screen:vm1"), "binding left alone"
+
+
+def test_a_raising_serves_from_a_provider_that_does_not_own_the_profile_is_skipped(home):
+    broken = FakeScreen(name="aaa-broken", serves=(home,))
+    broken.serves_error = RuntimeError("boom")
+    good = FakeScreen(name="zzz-good", serves=(home,), sid="vm1")
+    with registered(broken, good):
+        assert runtime.screen_provider()[0] is good
+        broken.serves_error = None
+        assert runtime.screen_provider()[0] is good, "once bound, the owner is asked first"
+
+
+def test_the_owner_is_asked_first_so_a_new_claimant_cannot_take_the_screen(home):
+    owner = FakeScreen(name="zzz-owner", serves=(home,), sid="vm1")
+    with registered(owner):
+        runtime.screen_provider()
+        late = FakeScreen(name="aaa-late", serves=(home,), sid="vm9")
+        with registered(late):
+            assert runtime.screen_provider()[0] is owner
+            assert lease.binding().provider == "zzz-owner"
+            assert ("serves", home) not in late.calls
+
+
+def test_the_registry_reraises_only_for_the_named_owner(home):
+    owner = FakeScreen(name="the-owner", serves=())
+    owner.serves_error = RuntimeError("owner broke")
+    bystander = FakeScreen(name="aaa-bystander", serves=())
+    bystander.serves_error = RuntimeError("bystander broke")
+    with registered(owner, bystander):
+        assert screen_registry.active() is None
+        with pytest.raises(screen_registry.OwnerFailed, match="owner broke"):
+            screen_registry.active(owner="the-owner")
+
+
+def test_the_owner_answering_false_releases_its_screen(home):
+    fake = FakeScreen(serves=(home,), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        fake.claimed.clear()
+        assert runtime.screen_provider() is None
+        assert lease.binding() is None
+        assert runtime.status().display is None  # core's own answer again
+
+
+def test_the_owner_answering_false_while_a_human_holds_is_an_error_until_hand_back(home):
+    fake = FakeScreen(serves=(home,), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        lease.acquire("human")
+        fake.claimed.clear()
+        with pytest.raises(runtime.ScreenUnavailable, match="hand control back"):
+            runtime.screen_provider()
+        assert lease.binding().screen == "fake-screen:vm1" and lease.human_holds()
+        lease.release("human")
+        assert runtime.screen_provider() is None
+        assert lease.binding() is None
+
+
+def test_another_provider_takes_over_after_the_owner_declines(home):
+    first = FakeScreen(name="aaa", serves=(home,), sid="vm1")
+    second = FakeScreen(name="bbb", serves=(home,), sid="vm2")
+    with registered(first, second):
+        assert runtime.screen_provider()[0] is first
+        first.claimed.clear()
+        assert runtime.screen_provider()[0] is second
+        assert lease.binding() == lease.ScreenBinding("bbb", "bbb:vm2")
+
+
+def test_an_owner_that_is_not_registered_leaves_core_in_charge_and_the_binding_alone(home):
+    lease.bind_screen("uninstalled", "uninstalled:vm1")
+    assert runtime.screen_provider() is None
+    stranger = FakeScreen(name="other", serves=())
+    with registered(stranger):
+        assert runtime.screen_provider() is None
+        assert runtime.status().display is None
+    assert lease.binding() == lease.ScreenBinding("uninstalled", "uninstalled:vm1")
+    lease.acquire("human")  # a takeover recorded on that screen still stops the agent
+    with pytest.raises(lease.HumanHasControl, match="human has taken over"):
+        runtime.agent_admission()
+
+
+def test_core_start_does_not_take_over_when_its_own_checks_fail(home, monkeypatch):
+    lease.bind_screen("uninstalled", "uninstalled:vm1")
+    monkeypatch.setattr(runtime, "is_supported_host", lambda: False)
+    with pytest.raises(RuntimeError, match="Linux"):
+        runtime.start()
+    assert lease.binding() == lease.ScreenBinding("uninstalled", "uninstalled:vm1")
+
+
+def _core_start_passes_its_checks(monkeypatch):
+    from bots.desktop import resources
+
+    spawned = []
+    monkeypatch.setattr(runtime, "is_supported_host", lambda: True)
+    monkeypatch.setattr(runtime, "missing_binaries", list)
+    monkeypatch.setattr(runtime, "_launcher_pid", lambda: None)
+    monkeypatch.setattr(runtime, "_reap_orphaned_server", lambda sd: False)
+    monkeypatch.setattr(resources, "memory_info", lambda: resources.MemoryInfo(None, None))
+    monkeypatch.setattr(resources, "memory_blocker", lambda *a, **k: None)
+    monkeypatch.setattr(runtime, "_spawn_and_wait", lambda sd, wait: spawned.append(wait) or "started")
+    monkeypatch.setattr(runtime, "_ALLOC_LOCK", Path(os.environ["HERMES_HOME"]) / "alloc" / "lock")
+    return spawned
+
+
+def test_core_start_takes_over_from_an_unregistered_owner_after_its_checks(home, monkeypatch):
+    lease.bind_screen("uninstalled", "uninstalled:vm1")
+    spawned = _core_start_passes_its_checks(monkeypatch)
+    assert runtime.start() == "started" and spawned
+    assert lease.binding() is None
+
+
+def test_core_start_refuses_to_take_over_a_screen_a_human_holds(home, monkeypatch):
+    lease.bind_screen("uninstalled", "uninstalled:vm1")
+    lease.acquire("human")
+    spawned = _core_start_passes_its_checks(monkeypatch)
+    with pytest.raises(RuntimeError, match="hand control back"):
+        runtime.start()
+    assert not spawned and lease.binding().screen == "uninstalled:vm1"
+
+
+# -- the unreadable binding file --------------------------------------------------------------------
+
+def _corrupt_binding(home):
+    path = Path(home) / "bot-desktop" / "screen.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{not json")
+    return path
+
+
+def test_a_serving_provider_rewrites_an_unknown_binding(home):
+    _corrupt_binding(home)
+    with registered(FakeScreen(serves=(home,), sid="vm1")):
+        assert runtime.screen_provider() is not None
+    assert lease.binding() == lease.ScreenBinding("fake-screen", "fake-screen:vm1")
+
+
+@pytest.mark.parametrize("registered_but_idle", [False, True])
+def test_an_unknown_binding_with_no_serving_provider_refuses_the_agent_and_names_the_file(
+        home, registered_but_idle):
+    path = _corrupt_binding(home)
+    with registered(FakeScreen(serves=())) if registered_but_idle else contextlib.nullcontext():
+        st = runtime.status()
+        assert str(path) in (st.blocker or "")
+        with pytest.raises(lease.HumanHasControl) as refused:
+            runtime.agent_admission()
+        assert str(path) in str(refused.value) and "human has taken over" not in str(refused.value)
+    assert path.read_text() == "{not json", "core never repairs or deletes it"
+
+
+# -- the agent's admission --------------------------------------------------------------------------
+
+def test_screen_unavailable_refuses_the_agent_with_its_own_message(home):
+    fake = FakeScreen(serves=(home,), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        fake.serves_error = RuntimeError("config unreadable")
+        with pytest.raises(lease.HumanHasControl, match="config unreadable") as refused:
+            runtime.agent_admission()
+        assert "human has taken over" not in str(refused.value)
+
+
+def test_a_human_hold_outranks_screen_unavailable_in_the_message(home):
+    fake = FakeScreen(serves=(home,), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        lease.acquire("human")
+        fake.serves_error = RuntimeError("config unreadable")
+        with pytest.raises(lease.HumanHasControl, match="human has taken over"):
+            runtime.agent_admission()
+
+
+def test_admission_binds_a_profile_whose_screen_was_never_opened(home, tmp_path, monkeypatch):
+    other = _other_home(tmp_path)
+    fake = FakeScreen(serves=(home, other), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        lease.acquire("human")
+        with _also_in(monkeypatch, other, fake):
+            assert lease.binding() is None  # B has never opened its Screen pane
+            with pytest.raises(lease.HumanHasControl, match="human has taken over"):
+                runtime.agent_admission()
+            assert lease.binding() == lease.ScreenBinding("fake-screen", "fake-screen:vm1")
+
+
+def test_admission_covers_the_host_screen_only_when_the_agent_drives_it(home, tmp_path, monkeypatch):
+    other = _other_home(tmp_path)
+    lease.bind_screen("somebody", "host", profile_key=other)
+    lease.acquire("human", profile_key=other)
+    assert runtime.drives_host_screen() is True
+    with pytest.raises(lease.HumanHasControl, match="human has taken over"):
+        runtime.agent_admission()
+    monkeypatch.setattr(runtime, "drives_host_screen", lambda: False)
+    assert isinstance(runtime.agent_admission(), lease.Admission)
+
+
+def test_drives_host_screen_follows_placement_and_the_published_display(home, monkeypatch):
+    from bots.desktop import placement
+
+    started = []
+    monkeypatch.setattr(runtime, "start", lambda *a, **k: started.append(1))
+    monkeypatch.setattr(placement, "resolve", lambda: placement.Placement(placement.GATEWAY, "local"))
+    monkeypatch.setattr(runtime, "published_env", dict)
+    assert runtime.drives_host_screen() is True
+    monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":20"})
+    assert runtime.drives_host_screen() is False
+    monkeypatch.setattr(runtime, "published_env", dict)
+    monkeypatch.setattr(placement, "resolve", lambda: placement.Placement(placement.TERMINAL, "docker"))
+    assert runtime.drives_host_screen() is False
+    monkeypatch.setattr(placement, "resolve", lambda: placement.Placement(placement.REFUSED, "x", "no"))
+    assert runtime.drives_host_screen() is True
+    assert started == []
+
+
+@pytest.mark.parametrize("broken", ["placement.resolve", "runtime.published_env"])
+def test_an_error_working_out_drives_host_screen_counts_as_true(home, monkeypatch, broken):
+    from bots.desktop import placement
+
+    def boom(*args):
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr(placement, "resolve", lambda: placement.Placement(placement.GATEWAY, "local"))
+    monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":20"})
+    assert runtime.drives_host_screen() is False
+    if broken == "placement.resolve":
+        monkeypatch.setattr(placement, "resolve", boom)
+    else:
+        monkeypatch.setattr(runtime, "published_env", boom)
+    assert runtime.drives_host_screen() is True
+
+
+# -- cheap and silent when nothing is registered ----------------------------------------------------
+
+def test_with_nothing_registered_screen_provider_is_only_a_registry_lookup(home, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("touched the binding")
+
+    monkeypatch.setattr(lease, "binding", forbidden)
+    monkeypatch.setattr(lease, "bind_screen", forbidden)
+    assert runtime.screen_provider() is None
+
+
+def _tree(root: Path):
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*"))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+@pytest.mark.parametrize("registered_but_idle", [False, True])
+def test_admission_and_screen_provider_write_nothing_on_a_read_only_home(
+        home, tmp_path, registered_but_idle):
+    from gateway.status import _get_lock_dir
+
+    locks = _get_lock_dir()
+    locks.mkdir(parents=True, exist_ok=True)
+    runtime.drives_host_screen()  # the first config read in a process seeds the home; that is not admission
+    before = _tree(tmp_path)
+    Path(home).chmod(0o500)
+    locks.chmod(0o500)
+    try:
+        with registered(FakeScreen(serves=())) if registered_but_idle else contextlib.nullcontext():
+            assert runtime.screen_provider() is None
+            assert isinstance(runtime.agent_admission(), lease.Admission)
+            assert runtime.drives_host_screen() in (True, False)
+    finally:
+        Path(home).chmod(0o700)
+        locks.chmod(0o700)
+    assert _tree(tmp_path) == before
+
+
+# -- stop and status --------------------------------------------------------------------------------
+
+def test_stop_with_still_due_never_reaches_a_provider_but_an_explicit_stop_does(home, monkeypatch):
+    """``still_due`` marks core's own idle stop (A16): it judges core's screen, never the provider's."""
+    monkeypatch.setattr(runtime, "is_supported_host", lambda: False)
+    fake = FakeScreen(serves=(home,), running=True)
+    with registered(fake):
+        for due in (False, True):
+            assert runtime.stop(still_due=lambda due=due: due) is False
+        assert ("stop",) not in fake.calls and fake.running is True
+        assert runtime.stop() is True
+        assert fake.running is False
+
+
+@pytest.mark.parametrize("breakage", ["not_a_mapping", "socket_path_raises", "display_name_raises"])
+def test_status_never_raises_for_a_broken_provider(home, breakage):
+    class Broken(FakeScreen):
+        @property
+        def display_name(self):
+            raise RuntimeError("no label")
+
+    fake = Broken(serves=(home,), running=True)
+    if breakage == "not_a_mapping":
+        fake.status = lambda profile_key: 5  # type: ignore[method-assign]
+    elif breakage == "socket_path_raises":
+        fake.status = lambda profile_key: {"running": True}  # type: ignore[method-assign]
+
+        def no_socket():
+            raise OSError("gone")
+
+        fake.socket_path = no_socket  # type: ignore[method-assign]
+    else:
+        fake.status_error = RuntimeError("driver died")
+    with registered(fake):
+        st = runtime.status()
+        assert (st.supported, st.running) == (False, False) and st.blocker
+
+
+def test_status_says_why_a_move_is_refused_and_does_not_hide_the_hold(home):
+    fake = FakeScreen(serves=(home,), sid="vm1")
+    with registered(fake):
+        runtime.screen_provider()
+        lease.acquire("human")
+        fake.sid = "vm2"
+        st = runtime.status()
+        assert st.supported is False and "hand control back" in (st.blocker or "")
+        assert lease.get().holder == lease.HUMAN
 
 
 # -- no provider = unchanged ------------------------------------------------------------------------
@@ -443,3 +941,61 @@ def test_the_core_bridge_serves_a_providers_frames_and_keeps_the_lease_authorita
         reset_lease()
         with contextlib.suppress(OSError):
             os.unlink(sock)
+
+# -- safeguards that no other test pins -------------------------------------------------------------
+
+def _sandbox_start(monkeypatch):
+    """A sandbox placement whose environment exists; records whether the sandbox was really started."""
+    from bots.desktop import placement, sandbox_host
+
+    started = []
+    monkeypatch.setattr(placement, "resolve", lambda: placement.Placement(placement.TERMINAL, "docker"))
+    monkeypatch.setattr(runtime, "_sandbox_env", lambda *, create: object())
+    monkeypatch.setattr(sandbox_host, "chromium_executable", lambda env: None)
+    monkeypatch.setattr(sandbox_host, "start",
+                        lambda *a, **k: started.append(1) or {"DISPLAY": ":9"})
+    monkeypatch.setattr(runtime, "status", lambda *a, **k: "started")
+    return started
+
+
+def test_sandbox_start_refuses_to_leave_an_unregistered_owner_while_a_human_holds(home, monkeypatch):
+    started = _sandbox_start(monkeypatch)
+    lease.bind_screen("uninstalled", "uninstalled:vm1")
+    lease.acquire("human")
+    with pytest.raises(RuntimeError, match="hand control back"):
+        runtime.start()
+    assert not started and lease.binding().screen == "uninstalled:vm1" and lease.human_holds()
+
+
+def test_sandbox_start_ends_an_unregistered_owners_binding_once_it_may_start(home, monkeypatch):
+    started = _sandbox_start(monkeypatch)
+    lease.bind_screen("uninstalled", "uninstalled:vm1")
+    assert runtime.start() == "started" and started
+    assert lease.binding() is None
+
+
+def test_screen_available_is_false_when_the_provider_cannot_say_even_if_core_has_a_screen(home, monkeypatch):
+    """Core's own leftover socket must not answer for a screen the provider owns."""
+    monkeypatch.setattr(runtime, "rfb_socket_path", lambda: Path("/tmp/core-leftover.sock"))
+    monkeypatch.setattr(runtime, "sandbox_screen_running", lambda: True)
+    with registered(FakeScreen(serves=(home,), status_error=RuntimeError("driver died"))):
+        assert runtime.screen_available() is False
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+def test_a_serving_provider_on_a_read_only_home_is_admitted_once_bound(home):
+    with registered(FakeScreen(serves=(home,), sid="vm1")):
+        runtime.status()  # records the binding
+        folders = (Path(home) / "bot-desktop", Path(home))
+        locks = list(folders[0].glob("*.lock"))
+        for folder in folders:
+            folder.chmod(0o500)
+        for lock in locks:
+            lock.chmod(0o400)
+        try:
+            assert isinstance(runtime.agent_admission(), lease.Admission)
+        finally:
+            for folder in reversed(folders):
+                folder.chmod(0o700)
+            for lock in locks:
+                lock.chmod(0o600)

@@ -20,9 +20,10 @@ Back / agent pause). Core keeps ownership of everything that is not the screen i
 * **No provider registered = nothing changes.** Every hook is a registry lookup that returns
   ``None``; core then runs its own Linux path.
 
-A provider registered for a profile is consulted first, and a raising provider falls back to the
-core path with one logged warning (``start`` / ``stop`` pass a ``RuntimeError`` through, as core's
-own failures do, because those messages explain a refusal to the user).
+A provider registered for a profile is consulted first. Once it serves a profile, a failure of any
+of its methods is an error for that profile and never falls back to the core path, so nobody is
+shown (or sent to) a screen other than the one named (``start`` / ``stop`` pass a ``RuntimeError``
+through, as core's own failures do, because those messages explain a refusal to the user).
 
 The frames contract is plain RFB (RFC 6143) 3.8 with ``SecurityTypes None``-equivalent semantics:
 core has already authenticated the viewer, so the provider offers no security type. RFB 3.3 is
@@ -54,7 +55,7 @@ class BotScreenProvider(ProviderBase):
     Every method is called with the served profile's ``HERMES_HOME`` bound, so an implementation may
     read that profile's config and state directly. Nothing here may raise for a profile it does not
     serve: :meth:`serves` is the one place that decides, and it must not raise either (a raising
-    ``serves`` is treated as ``False`` and logged).
+    ``serves`` is treated as ``False`` and logged, unless this provider already serves the profile).
     """
 
     @abc.abstractmethod
@@ -65,6 +66,15 @@ class BotScreenProvider(ProviderBase):
         asking. Keep it cheap and local (a config read plus a file or socket probe): no network
         calls, no process spawns, and no raising.
         """
+
+    def screen_id(self, profile_key: str) -> Optional[str]:
+        """Which screen this profile is on, so profiles on the same one share a single takeover.
+
+        ``None`` (the default) is a private screen of this profile. Core names the screen
+        ``"<provider name>:<id>"``, except ``"host"``, which is the machine Hermes runs on. An empty or
+        non-string id is an error, never a private screen.
+        """
+        return None
 
     @abc.abstractmethod
     def status(self, profile_key: str) -> Mapping[str, Any]:

@@ -506,3 +506,46 @@ def test_profiles_bound_to_same_named_screen_share_control(tmp_path, screen):
     lease.bind_screen(provider, name, profile_key=b)
     lease.acquire("h", profile_key=a)
     assert lease.human_holds(b)
+
+
+@pytest.mark.parametrize("screen", ["one", None])
+def test_an_unchanged_bind_takes_no_lock(tmp_path, monkeypatch, screen):
+    home = str(tmp_path / "profile")
+    lease.bind_screen("vm", screen, profile_key=home)
+
+    def no_lock(*args, **kwargs):
+        raise AssertionError("an unchanged bind took a lock")
+
+    monkeypatch.setattr(lease, "_locked", no_lock)
+    lease.bind_screen("vm", screen, profile_key=home)
+    if screen is None:  # a private takeover is the screen's own record, not something to carry
+        monkeypatch.undo()
+        lease.acquire("h", profile_key=home)
+        monkeypatch.setattr(lease, "_locked", no_lock)
+        lease.bind_screen("vm", screen, profile_key=home)
+
+
+def test_an_unchanged_bind_still_locks_to_carry_a_private_takeover(tmp_path, monkeypatch):
+    """The unlocked comparison must not return while a private takeover waits to be carried."""
+    home = str(tmp_path / "profile")
+    lease.bind_screen("vm", "one", profile_key=home)
+    lease._write(lease._path(home), lease.Lease(holder=lease.HUMAN, viewer_id="old", epoch=7))
+    taken = []
+    real = lease._locked
+    monkeypatch.setattr(lease, "_locked", lambda path: taken.append(path) or real(path))
+    lease.bind_screen("vm", "one", profile_key=home)
+    assert taken and lease._read(_shared_lease("one")).holder == lease.HUMAN
+    assert lease._read(lease._path(home)).holder == lease.AGENT
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+def test_an_unchanged_bind_works_on_a_read_only_home(tmp_path):
+    home = tmp_path / "profile"
+    lease.bind_screen("vm", "one", profile_key=str(home))
+    for folder in (home / "bot-desktop", home):
+        folder.chmod(0o500)
+    try:
+        lease.bind_screen("vm", "one", profile_key=str(home))
+    finally:
+        for folder in (home, home / "bot-desktop"):
+            folder.chmod(0o700)

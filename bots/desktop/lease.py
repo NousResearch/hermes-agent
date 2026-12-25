@@ -234,6 +234,17 @@ def bind_screen(provider: str, screen: Optional[str], *, profile_key: Optional[s
     new = ScreenBinding(provider, screen)
     private = _path(profile_key)
     key = hermes_home_key(profile_key) if profile_key else hermes_home_key()
+    # Unchanged is the common case (every agent action) and must only read. Safe without the lock: the
+    # binding is read before the private record, as in ``_records``, and a carry writes the binding before
+    # it clears the private record. So a carry in progress shows either another binding or a human-held
+    # private record, and both take the locked path below, which waits for it. Anything else we see is
+    # already complete, and a rebind that follows simply happens after this call.
+    try:
+        unchanged = binding(profile_key) == new
+    except RuntimeError:
+        unchanged = False
+    if unchanged and (screen is None or _read(private).holder != HUMAN):
+        return
     with _locked(private):
         try:
             old = binding(profile_key)

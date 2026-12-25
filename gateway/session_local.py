@@ -545,16 +545,23 @@ def publish_local_session_info(authority, ref, payload=None, *, live=None):
 
 
 def _resolve_session_effort_fields(
-    authority, live, agent, policy, *, model=None, reasoning_override=None, tier_override=None,
+    authority, live, agent, policy, *, ref=None, model=None, reasoning_override=None, tier_override=None,
 ):
     """Route-resolved effort/tier fields shared by ``local_session_info`` and ``service_tier_fast``.
 
-    Handles cold messaging chats via ``messaging_route_info``, warm agents via
-    ``session_runtime_view`` (yielding to ``policy.effective`` when ``follows_profile`` is set and an
-    explicit ``tier_override`` is evaluated), and lazy LOCAL policies via ``policy.effective``.
+    Handles cold API-server sessions via ``api_route_info``, cold messaging chats via
+    ``messaging_route_info``, warm agents via ``session_runtime_view`` (yielding to
+    ``policy.effective`` when ``follows_profile`` is set and an explicit ``tier_override`` is
+    evaluated), and lazy LOCAL policies via ``policy.effective``.
     """
     if (agent is None and policy is None and live.source is not None
             and live.source.platform != Platform.LOCAL):
+        if live.source.platform == Platform.API_SERVER:
+            from gateway.session_api_turn import api_route_info
+            return api_route_info(
+                authority, ref, live,
+                reasoning_override=reasoning_override, tier_override=tier_override,
+            )
         if getattr(authority.runner, '_channel_override_for', None) is None:
             return {}
         from gateway.session_messaging_picks import messaging_route_info
@@ -606,23 +613,27 @@ def effort_fields(config, tier, model, provider, base_url, api_mode=None):
     return {'reasoning_effort': effort, 'reasoning_effort_wire': wire, 'service_tier': tier, 'fast': fast}
 
 
-def service_tier_fast(authority, ref, tier: str) -> bool:
+_UNSET = object()
+
+
+def service_tier_fast(authority, ref, tier: str, *, agent=_UNSET) -> bool:
     """Whether ``tier`` activates fast mode on ``ref``'s effective route."""
     from agent.fast_mode import STATIC_TIERS
     if tier not in STATIC_TIERS:
         return False
     from gateway.session_policy import policy_for_source
     live = authority.sessions[ref.session_id]
-    has_agent_lookup = (getattr(authority.runner, '_resident_agent_for', None) is not None
-                        or getattr(authority.runner, '_cached_agent_for', None) is not None)
-    agent = authority.agent(ref) if has_agent_lookup else None
+    if agent is _UNSET:
+        has_agent_lookup = (getattr(authority.runner, '_resident_agent_for', None) is not None
+                            or getattr(authority.runner, '_cached_agent_for', None) is not None)
+        agent = authority.agent(ref) if has_agent_lookup else None
     policy = policy_for_source(authority.runner, live.source)
-    return bool(_resolve_session_effort_fields(authority, live, agent, policy, tier_override=tier).get('fast'))
+    return bool(_resolve_session_effort_fields(authority, live, agent, policy, ref=ref, tier_override=tier).get('fast'))
 
 
-def local_session_info(authority, ref):
+def local_session_info(authority, ref, *, agent=_UNSET):
     live = authority.sessions[ref.session_id]
-    agent = authority.agent(ref)
+    agent = authority.agent(ref) if agent is _UNSET else agent
     from gateway.session_authorities import served_profile_name
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(authority.runner, live.source)
@@ -649,12 +660,12 @@ def local_session_info(authority, ref):
     state = peek(live.route) if peek is not None else None
     override = state.conversation.reasoning_override if state is not None else None  # a typed /reasoning
     info.update(_resolve_session_effort_fields(
-        authority, live, agent, policy, model=info['model'], reasoning_override=override,
+        authority, live, agent, policy, ref=ref, model=info['model'], reasoning_override=override,
     ))
     from gateway.session_state import SERVICE_TIER_UNSET
     pin = state.conversation.service_tier_override if state is not None else SERVICE_TIER_UNSET
     if pin is not SERVICE_TIER_UNSET:  # a session /fast is the next turn's tier, over the agent's or policy's
-        info.update(service_tier=pin or '', fast=service_tier_fast(authority, ref, pin or ''))
+        info.update(service_tier=pin or '', fast=service_tier_fast(authority, ref, pin or '', agent=agent))
     if policy:
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.

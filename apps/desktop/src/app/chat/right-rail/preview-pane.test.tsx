@@ -1628,6 +1628,16 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
       value: { postMessage: (msg: unknown) => posted.push(msg) }
     })
 
+    await act(async () => {
+      iframe.dispatchEvent(new Event('load'))
+    })
+    expect(posted).toContainEqual(
+      expect.objectContaining({
+        html: expect.stringContaining('<h1>Version 1</h1>'),
+        type: 'hermes-preview-document'
+      })
+    )
+
     serverDataUrl = updatedDataUrl
     await act(async () => {
       emitChange?.({ id: 'browser-watch-1', path: '/srv/report.html', url: 'file:///srv/report.html' })

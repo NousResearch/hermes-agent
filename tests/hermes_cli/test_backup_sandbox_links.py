@@ -87,3 +87,18 @@ def test_a_linked_folder_elsewhere_in_the_home_is_still_restored_through(home, t
     assert _import(_archive(tmp_path, {"skills/demo/SKILL.md": "# demo\n"})) is None
 
     assert (home / "shared-skills" / "demo" / "SKILL.md").read_text() == "# demo\n"
+
+
+@pytest.mark.parametrize("member", [f"Sandboxes/{WORKSPACE.partition('/')[2]}/jobs.json",
+                                    f"Profiles/work/SANDBOXES/{WORKSPACE.partition('/')[2]}/jobs.json"])
+def test_a_member_spelled_with_other_capitals_is_not_restored_through_a_link(home, tmp_path, member):
+    if not (home / "CONFIG.YAML").exists():
+        pytest.skip("this volume keeps differently capitalised names apart, so the member names another folder")
+    workspace = (home / member.lower()).parent
+    workspace.mkdir(parents=True)
+    (home / "cron").mkdir()
+    (workspace / "jobs.json").symlink_to(home / "cron" / "jobs.json")
+
+    assert _import(_archive(tmp_path, {member: "workspace file"})) == 1
+
+    assert not (home / "cron" / "jobs.json").exists()

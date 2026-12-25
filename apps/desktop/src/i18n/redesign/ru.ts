@@ -132,6 +132,7 @@ export const ruRedesign: RedesignOverlay = {
       'session.new': 'Новый чат',
       'session.newTab': 'Новая вкладка чата',
       'session.next': 'Следующий чат',
+      'session.nextAttention': 'Следующий чат, который ждёт вас',
       'session.prev': 'Предыдущий чат',
       'session.slot.1': 'Переключить на недавний чат 1',
       'session.slot.2': 'Переключить на недавний чат 2',

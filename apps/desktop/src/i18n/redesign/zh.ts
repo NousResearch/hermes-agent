@@ -131,6 +131,7 @@ export const zhRedesign: RedesignOverlay = {
       'session.new': '新建对话',
       'session.newTab': '新建对话标签',
       'session.next': '下一个对话',
+      'session.nextAttention': '下一个需要你的对话',
       'session.prev': '上一个对话',
       'session.slot.1': '切换到最近对话 1',
       'session.slot.2': '切换到最近对话 2',

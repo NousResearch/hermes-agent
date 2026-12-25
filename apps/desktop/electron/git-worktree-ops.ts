@@ -364,11 +364,19 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
   }
 
   const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree add' })
+  const opts = options || {}
+
+  // `base` comes straight from IPC; a leading '-' would be parsed by git as an
+  // option (e.g. --force) instead of a ref. Reject it before any git command:
+  // `ensureGitRepo` below turns a plain folder into a repository.
+  if (!opts.existingBranch && opts.base && String(opts.base).startsWith('-')) {
+    throw new Error(`invalid worktree base ref: ${opts.base}`)
+  }
+
   // A new project's folder may not be a git repo yet — init it (with a root
   // commit) so the worktree has something to branch from.
   await ensureGitRepo(gitBin, resolved)
   const root = await mainRoot(gitBin, resolved)
-  const opts = options || {}
   const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref)
 
   if (opts.existingBranch) {
@@ -389,12 +397,6 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
     // branch so `git worktree add -b new origin/main` works against the
     // latest remote commit. Local branches are used as-is.
     const base = String(opts.base)
-
-    // `base` comes straight from IPC; a leading '-' would be parsed by git as an
-    // option (e.g. --force) instead of a ref. Reject it before it reaches argv.
-    if (base.startsWith('-')) {
-      throw new Error(`invalid worktree base ref: ${base}`)
-    }
 
     if (base.startsWith('origin/')) {
       const remoteBranch = base.slice('origin/'.length)

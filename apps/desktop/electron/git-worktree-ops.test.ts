@@ -518,6 +518,17 @@ test('addWorktree: a base that git would read as its own option adds no worktree
   }
 })
 
+test('addWorktree: a refused base leaves a plain folder plain', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-plain-base-'))
+
+  try {
+    await assert.rejects(addWorktree(dir, { base: '--lock', name: 'plain' }, 'git'), /invalid worktree base ref/)
+    assert.deepEqual(fs.readdirSync(dir), [])
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 // A pair of repos: a bare "remote" with `main` and the extra branches in
 // `branches`, plus a clone of it. Returns both paths. The caller must remove
 // them.

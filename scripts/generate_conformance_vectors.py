@@ -94,6 +94,12 @@ SCAR: list[tuple] = [
     ("slack-link-conversion", "[click here](https://example.com)"),
     # Slack broadcast-mention escape (model output must not ping @everyone).
     ("slack-broadcast-mention", "Hey <!everyone> and <!channel> and <!here>!"),
+    # Slack user/channel mentions must survive as real entities (they ping), while a
+    # broadcast in the same message stays escaped.
+    (
+        "slack-user-mention",
+        "Ping <@U0123ABC> and <@W0456DEF|bob> in <#C0789GHI|general>, not <!here>.",
+    ),
     # Fence language tag handling (Slack renders the tag literally).
     ("fence-lang-tag-slack", "```text\nliteral first line issue\n```"),
     # Backslashes inside code must survive doubling rules.
@@ -171,6 +177,7 @@ _EXPECT_OVERRIDES: dict[str, dict[str, tuple]] = {
     "slack": {
         "placeholder-injection": ("divergent", "\\x00SL tokens are the native renderer's own placeholder alphabet; connector uses a different scheme"),
         "unclosed-fence": ("divergent", "unterminated fence handling differs; both degrade without dropping content"),
+        "slack-user-mention": ("divergent", "native sends live <@U…>/<#C…> entities (they notify); the relay connector treats model text as untrusted and renders plain text instead (users as @display-name via users.info, channels as #label or #id) so nobody is pinged; broadcasts stay escaped on both"),
     },
     "whatsapp": {
         "placeholder-injection": ("divergent", "placeholder alphabets are renderer-internal"),

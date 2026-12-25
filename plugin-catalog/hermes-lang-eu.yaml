@@ -1,7 +1,7 @@
 name: hermes-lang-eu
 title: Basque (Euskara) Language Pack
 repo: https://github.com/bingenm/hermes-lang-eu
-sha: aa210c7a44083c3b6cf7dd3477b97a8b3ab2303d
+sha: 6e037d5b08f81ff2279f23eeabe648e479acd70e
 description: "Basque (Euskara) language pack for Hermes Agent — UI translation for core (CLI, gateway, approval prompts and tips) and Desktop. Partial catalogs: keys the pack does not carry fall back to English. Manifest-only plugin (plugin.yaml provides_locales + locales/*.yaml), no code execution, no network. Disclosure — text-only catalogs; registering the pack never changes display.language, the user opts in via config."
 maintainer: bingenm
 tier: community

@@ -54,8 +54,14 @@ _CHECKOUT_HEURISTICS = (
 # right before it ("credit card or gift card number"; a "payment" id prefix or "store credit" is not
 # one). Only the words right before the match count, and only within one attribute: a gift-card ORDER
 # names "gift" in every real card field's id, and an id ending in "gift" says nothing about the label.
-_RE_OTHER_CARD_QUALIFIER = re.compile(r"\b(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*(?:cards?\s*)?"
+_OTHER_CARD_KIND = r"\b(?:gift|loyalty|rewards?|coupon|promo|voucher|discount)\s*"
+_RE_OTHER_CARD_QUALIFIER = re.compile(_OTHER_CARD_KIND + r"(?:cards?\s*)?"
                                       r"(?:pin\s*(?:(?:or|and)\s*)?|(?:or|and)\s*store\s*credit\s*)?$")
+# An attribute that names the box itself another card ("Gift card", "giftCardNumber") rules out every card
+# value, whatever the other attributes say. The name has to end there or go on with a card value: an id
+# such as "gift-card-order-cvv" names the page.
+_RE_OTHER_CARD_NAME = re.compile(_OTHER_CARD_KIND + r"cards?\s*(?:(?:(?:or|and)\s*)*store\s*credit\s*)?"
+                                 r"(?:$|num|no\b|code|pin\b|security|cvv|cvc|csc|expir|exp\b)")
 _RE_PAYMENT_CARD_ALTERNATIVE = re.compile(
     r"(?<!store )\b(?:credit|debit|visa|mastercard|amex|(?:payment|bank)\s*cards?)\s*(?:cards?\s*)?(?:(?:or|and)\s*)*$")
 
@@ -205,8 +211,9 @@ def select_password_fill(
 def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLoginControl]:
     """Classify one control as a payment/address fill target (autocomplete token exact match 100,
     label/name heuristic 70), or None. Without a declared token, password/email inputs are never
-    checkout targets, and a control is no target for a card token when any of its wording for that
-    token is qualified as another kind of card without naming a payment card as the alternative."""
+    checkout targets. Unless a payment card is named as the alternative, a control is no target for any
+    card token when an attribute names it another kind of card, nor for a token whose wording is
+    qualified that way."""
     tokens = [t for t in control.autocomplete.lower().split() if t]
     for token in PAYMENT_AUTOFILL_TOKENS + ADDRESS_AUTOFILL_TOKENS:
         if token in tokens:
@@ -216,20 +223,23 @@ def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLogin
     texts = [text for text in map(_normalize_text, control.texts or (control.name, control.label)) if text]
     searchable = " ".join(texts)
     starts = list(itertools.accumulate((len(text) + 1 for text in texts), initial=0))
+    other_card = any(_names_another_card(text, _RE_OTHER_CARD_NAME) for text in texts)
     for pattern, token in _CHECKOUT_HEURISTICS:
+        if other_card and token in PAYMENT_AUTOFILL_TOKENS:
+            continue
         # What precedes each match inside the attribute it begins in (wording may run over two).
         before = [searchable[max(s for s in starts if s <= m.start()):m.start()] for m in pattern.finditer(searchable)]
-        if token in PAYMENT_AUTOFILL_TOKENS and any(_names_another_card(b) for b in before):
+        if token in PAYMENT_AUTOFILL_TOKENS and any(_names_another_card(b, _RE_OTHER_CARD_QUALIFIER) for b in before):
             continue
         if before:
             return ClassifiedLoginControl(control, 70, token)
     return None
 
 
-def _names_another_card(before: str) -> bool:
-    """Whether the text right before card wording qualifies it as a gift, loyalty or coupon card."""
-    qualifier = _RE_OTHER_CARD_QUALIFIER.search(before)
-    return qualifier is not None and not _RE_PAYMENT_CARD_ALTERNATIVE.search(before[:qualifier.start()])
+def _names_another_card(text: str, pattern: re.Pattern[str]) -> bool:
+    """Whether ``pattern`` finds a gift, loyalty or coupon card in one attribute's text with no payment
+    card named as the alternative right before it."""
+    return any(not _RE_PAYMENT_CARD_ALTERNATIVE.search(text[:m.start()]) for m in pattern.finditer(text))
 
 
 def select_checkout_fills(classified: list[ClassifiedLoginControl], secret: dict[str, str],

@@ -148,6 +148,9 @@ def test_the_postal_code_of_a_gift_card_form_is_still_an_address_field(fill_card
     out, page, _ = fill_card([_box(0, "Gift card number"), _box(1, "Gift card ZIP code")])
     assert out["success"] is True and out["fields"] == ["postal-code"], out
     assert page.writes == [{1: _CARD["billing_postal_code"]}]
+    out, page, _ = fill_card([_input(0, name="gift_card", label="ZIP code")])
+    assert out["success"] is True and out["fields"] == ["postal-code"], out
+    assert page.writes == [{0: _CARD["billing_postal_code"]}]
 
 
 @pytest.mark.parametrize("attributes", [
@@ -160,6 +163,8 @@ def test_the_postal_code_of_a_gift_card_form_is_still_an_address_field(fill_card
     {"label": "Gift card CVC / security code"},
     {"label": "Gift card PIN or security code"},
     {"label": "Gift card PIN / security code"},
+    {"label": "Loyalty PIN or security code"},
+    {"label": "Loyalty security code (CVV)"},
 ])
 def test_a_gift_card_box_that_words_the_card_value_twice_gets_no_card_value(fill_card, attributes):
     """A gift-card box often carries a second, plain wording for the same value (a generic field name,
@@ -178,6 +183,7 @@ def test_a_gift_card_box_that_words_the_card_value_twice_gets_no_card_value(fill
     {"id": "payment_loyalty_number", "label": "Loyalty card number"},
     {"name": "payment[gift_card_number]"},
     {"label": "Gift card or store credit security code"},
+    {"label": "Gift or store credit security code"},
     {"label": "Store credit / gift card number"},
 ])
 def test_a_gift_card_box_in_the_payment_step_gets_no_card_value(fill_card, attributes):
@@ -225,3 +231,37 @@ def test_an_inspection_answer_without_usable_attribute_texts_is_read_from_name_a
     out, page, _ = fill_card([{**_box(0, "Gift card number"), "texts": "Card number"}, {**_box(1, "CVV"), "texts": 1}])
     assert out["success"] is True and out["fields"] == ["cc-csc"], out
     assert page.writes == [{1: _CARD["cvc"]}]
+
+
+@pytest.mark.parametrize("attributes", [
+    {"label": "Gift card", "placeholder": "Card number"},
+    {"label": "Loyalty card", "placeholder": "Card number"},
+    {"label": "Gift card or store credit", "placeholder": "Card number"},
+    {"name": "gift_card", "label": "CVV"},
+    {"id": "checkout-payment-gift-card", "label": "Card number"},
+    {"name": "giftCardNumber", "label": "Card number"},
+    {"name": "giftcard_number", "label": "Card number"},
+    {"name": "giftCardCvv", "label": "CVV"},
+    {"name": "giftCardExpiry", "label": "MM/YY"},
+    {"name": "gift_card_pin", "label": "Security code"},
+    {"name": "gift_card_number", "label": "Card code"},
+])
+def test_a_box_one_attribute_names_a_gift_card_gets_no_card_value_at_all(fill_card, attributes):
+    """The name of the box may sit in one attribute and plain card wording in another, for the same value
+    or for a different one: a gift-card number box labelled "Card code" must not get the security code."""
+    out, page, backend = fill_card([_input(0, **attributes)])
+    assert out["success"] is False, out
+    assert backend.resolved == 0
+    assert page.writes == []
+
+
+@pytest.mark.parametrize("attributes", [
+    {"id": "gift-card-order-card-number", "label": "Card number"},
+    {"name": "giftcard_purchase[card_number]", "label": "Card number"},
+    {"label": "Credit card or gift card", "placeholder": "Card number"},
+    {"label": "Gift card or credit card", "placeholder": "Card number"},
+])
+def test_an_id_naming_the_gift_card_page_or_a_label_offering_both_cards_still_fills(fill_card, attributes):
+    out, page, _ = fill_card([_input(0, **attributes)])
+    assert out["success"] is True and out["fields"] == ["cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"]}]

@@ -1262,6 +1262,36 @@ class TestSenderAuthentication(unittest.TestCase):
         )
         self.assertTrue(ok, reason)
 
+    def test_spf_aliases_require_alignment(self):
+        for name in ("smtp.mail", "mailfrom", "return-path"):
+            for domain, expected in (("example.com", True), ("other.test", False)):
+                with self.subTest(name=name, domain=domain):
+                    ok, reason = self._verify(
+                        "user@example.com", [f"mx.ourserver.com; spf=pass {name}=bounce@{domain}"],
+                    )
+                    self.assertEqual(ok, expected, reason)
+
+    def test_spf_alias_cannot_override_misaligned_mailfrom(self):
+        ok, reason = self._verify(
+            "user@example.com",
+            ["mx.ourserver.com; spf=pass smtp.mailfrom=other.test smtp.mail=user@example.com"],
+        )
+        self.assertFalse(ok, reason)
+
+    def test_dkim_identity_precedence(self):
+        for props, expected in (
+            ("header.i=@example.com", True),
+            ("header.i=@other.test", False),
+            ("header.d=other.test header.i=@example.com", False),
+            ("header.i=@other.test header.d=example.com", True),
+            ("header.i=@example.com header.i=@other.test", False),
+            ("header.from=example.com", False),
+            ("", False),
+        ):
+            with self.subTest(props=props):
+                ok, reason = self._verify("user@example.com", [f"mx.ourserver.com; dkim=pass {props}"])
+                self.assertEqual(ok, expected, reason)
+
 
 def test_oversized_cron_output_is_delivered_as_one_whole_email():
     """No 4000-char truncation footer pointing at a file on the gateway host: the router hands

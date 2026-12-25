@@ -194,7 +194,8 @@ def test_a_reply_streaming_while_the_group_moves_is_whole_and_touches_no_other_m
         assert not rig.st.touched_posts()
 
 
-def test_text_after_the_move_waits_for_media_sent_before_it(tmp_path) -> None:
+@pytest.mark.parametrize("learned_from", ["refusal", "service message"])
+def test_text_after_the_move_waits_for_media_sent_before_it(tmp_path, learned_from) -> None:
     with _Rig(tmp_path) as rig:
         st = rig.st
         rig.gw.start()
@@ -203,7 +204,10 @@ def test_text_after_the_move_waits_for_media_sent_before_it(tmp_path) -> None:
             "file_id": "f1", "file_unique_id": "u1", "file_name": "plan.txt", "mime_type": "text/plain", "file_size": 8})
         wait_until(lambda: st.calls_of("getFile"), "the download", on_timeout=rig.gw.tail)
         st.upgrade()
-        st._inbound(GROUP, rig.writer, migrate_to_chat_id=NEW)
+        if learned_from == "service message":
+            st._inbound(GROUP, rig.writer, migrate_to_chat_id=NEW)
+        else:
+            assert rig.gw.run_cli("send", "--to", f"telegram:{OLD}", "meanwhile").returncode == 0
         st._inbound(SUPERGROUP, rig.writer, text="is it good? [in:text]")
         with contextlib.suppress(AssertionError):  # an overtaking text answers while the file is held
             wait_until(lambda: rig.director.requests.get("text"), "the text", timeout=4)

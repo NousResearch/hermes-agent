@@ -17,10 +17,11 @@ def test_slack_hermes_parent_keeps_a_retired_name_a_command(payload, text):
     assert slash_command_text(payload) == text
 
 
-def test_slack_bang_retired_name_is_a_command():
-    assert _slack_mod._rewrite_known_bang_command("!topup") == "/topup"
-    assert _slack_mod._rewrite_known_bang_command("!commands 2") == "/commands 2"
-    assert _slack_mod._rewrite_known_bang_command("!wow nice") == "!wow nice"
+@pytest.mark.asyncio
+async def test_slack_bang_retired_name_is_a_command():
+    assert await _slack_mod._rewrite_known_bang_command("!topup") == "/topup"
+    assert await _slack_mod._rewrite_known_bang_command("!commands 2") == "/commands 2"
+    assert await _slack_mod._rewrite_known_bang_command("!wow nice") == "!wow nice"
 
 
 def test_matrix_bang_retired_name_is_a_command():

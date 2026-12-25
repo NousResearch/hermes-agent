@@ -439,7 +439,7 @@ def _slack_mention_detection_text(event: dict) -> str:
     return (flat.strip() + "\n" + " ".join(extra)).strip() if extra else flat
 
 
-def _rewrite_known_bang_command(text: str) -> str:
+async def _rewrite_known_bang_command(text: str) -> str:
     """Rewrite a known leading ``!cmd`` to the gateway ``/cmd`` form."""
     if not text.startswith("!"):
         return text
@@ -447,7 +447,9 @@ def _rewrite_known_bang_command(text: str) -> str:
         from hermes_cli.commands import is_command_on_input
         first_token = text[1:].split(maxsplit=1)[0]
         cmd_name = first_token.split("@", 1)[0].lower()
-        if cmd_name and "/" not in cmd_name and is_command_on_input(cmd_name):
+        # Resolving installed skills can scan the filesystem. Keep it off Slack's event loop.
+        if cmd_name and "/" not in cmd_name and await asyncio.to_thread(
+            is_command_on_input, cmd_name, include_skills=True):
             return "/" + text[1:]
     except Exception:  # pragma: no cover - defensive
         pass
@@ -4659,7 +4661,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         allow_bots = self._slack_allow_bots()
         return allow_bots == "none" or (allow_bots == "mentions" and not is_mentioned)
 
-    def _apply_bot_mention(
+    async def _apply_bot_mention(
         self, text: str, original_text: str, command_probe_text: str, is_command_text: bool,
         bot_uid: str, thread_ts: Optional[str], team_id: str) -> tuple[str, str, str, bool]:
         """Strip our mention, re-probe for a command hidden behind it, remember the thread.
@@ -4668,10 +4670,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Re-probe commands on the canonical text (block-augmented text would leak quoted text
         # into arguments): handles ``@bot !cmd`` / ``@bot /cmd``.
         mention_stripped = original_text.replace(f"<@{bot_uid}>", "").strip()
-        command_text = (
-            mention_stripped
-            if mention_stripped.startswith("/")
-            else _rewrite_known_bang_command(mention_stripped))
+        command_text = await _rewrite_known_bang_command(mention_stripped)
         if command_text.startswith("/"):
             original_text = text = command_probe_text = command_text
             is_command_text = True
@@ -4693,7 +4692,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         original_text = event.get("text", "")
         # Slack rejects slash commands inside threads, so a leading ``!`` is rewritten to ``/``
         # — only for known gateway commands, so "!nice work" passes through.
-        command_probe_text = _rewrite_known_bang_command(original_text.lstrip())
+        command_probe_text = await _rewrite_known_bang_command(original_text.lstrip())
         if command_probe_text != original_text.lstrip():
             original_text = command_probe_text
         is_command_text = command_probe_text.startswith("/")
@@ -4780,7 +4779,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if _claim_ts:
             self._remember_processed_message_ts(_claim_ts)
         if is_mentioned:
-            text, original_text, command_probe_text, is_command_text = self._apply_bot_mention(
+            text, original_text, command_probe_text, is_command_text = await self._apply_bot_mention(
                 text, original_text, command_probe_text, is_command_text, bot_uid, thread_ts,
                 team_id)
         # Thread history stays out of ``text``: prepending would push a command off char zero.

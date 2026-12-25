@@ -60,6 +60,7 @@ class BrowserEndpoint:
 # expiring heartbeat files under <HERMES_HOME>/cache/browser/viewers/ for cross-process workers.
 _viewers_lock = threading.Lock()
 _active_viewers: dict[str, set[str]] = {}
+_cancelled_viewers: dict[str, None] = {}
 # Short-lived observer interest deadlines (set by browser.tabs / browser.observe so a fast turn
 # finishing while a viewer is polling or upgrading /api/browser/ws does not tear down Chromium).
 _observer_until: dict[str, float] = {}
@@ -101,26 +102,37 @@ def register_viewer(home_key: str, stream_token: Optional[str] = None) -> str:
     key = hermes_home_key(home_key)
     token = (stream_token or "").strip() or f"s-{secrets.token_urlsafe(12)}"
     with _viewers_lock:
+        if token in _cancelled_viewers:
+            _cancelled_viewers.pop(token, None)
+            return token
         _active_viewers.setdefault(key, set()).add(token)
-    _write_viewer_heartbeat(key, token)
+        _write_viewer_heartbeat(key, token)
     return token
 
 
 def heartbeat_viewer(home_key: str, stream_token: str) -> None:
     """Refresh *stream_token*'s cross-process heartbeat while the stream stays connected."""
     key = hermes_home_key(home_key)
-    _write_viewer_heartbeat(key, stream_token)
+    with _viewers_lock:
+        if stream_token not in _active_viewers.get(key, ()):
+            return
+        _write_viewer_heartbeat(key, stream_token)
 
 
 def unregister_viewer(home_key: str, stream_token: str) -> None:
     key = hermes_home_key(home_key)
     with _viewers_lock:
         bucket = _active_viewers.get(key)
+        was_active = bucket is not None and stream_token in bucket
         if bucket is not None:
             bucket.discard(stream_token)
             if not bucket:
                 _active_viewers.pop(key, None)
-    _remove_viewer_heartbeat(key, stream_token)
+        if not was_active and stream_token:
+            if len(_cancelled_viewers) >= 1024:
+                _cancelled_viewers.pop(next(iter(_cancelled_viewers)), None)
+            _cancelled_viewers[stream_token] = None
+        _remove_viewer_heartbeat(key, stream_token)
 
 
 def has_active_viewer(home_key: Optional[str] = None, *, now: Optional[float] = None) -> bool:
@@ -281,22 +293,20 @@ def _is_resizable(info: dict[str, Any]) -> bool:
 
 def _read_devtools_ws_url(user_data_dir: str) -> Optional[str]:
     """Read ``DevToolsActivePort`` for a live Chromium record on disk (cross-process fallback)."""
-    try:
-        lines = (Path(user_data_dir) / "DevToolsActivePort").read_text(encoding="utf-8-sig").splitlines()
-    except OSError:
+    from browser import launcher
+
+    found = launcher._read_devtools_file(user_data_dir)
+    if found is None:
         return None
-    if len(lines) < 2:
-        return None
-    port_raw, ws_path = lines[0].strip(), lines[1].strip()
-    if not port_raw.isdigit() or not ws_path.startswith("/"):
-        return None
-    return f"ws://127.0.0.1:{int(port_raw)}{ws_path}"
+    port, ws_path = found
+    return f"ws://127.0.0.1:{port}{ws_path}"
 
 
 def _disk_chromium_endpoints(home_key: str) -> list[str]:
     """Live throwaway Chromium endpoints recorded on disk for *home_key* (e.g. from a CLI or worker)."""
     from browser import launcher
 
+    expected_home = hermes_home_key(home_key)
     records_dir = launcher._records_dir(home_key)
     if not launcher._is_private_dir(records_dir):
         return []
@@ -307,6 +317,9 @@ def _disk_chromium_endpoints(home_key: str) -> list[str]:
         except (OSError, ValueError):
             continue
         if not isinstance(data, dict) or not launcher._owner_alive(data):
+            continue
+        record_home = data.get("home_key")
+        if not isinstance(record_home, str) or not record_home or hermes_home_key(record_home) != expected_home:
             continue
         pid = data.get("pid")
         if isinstance(pid, int) and not launcher._pid_alive(pid):
@@ -377,6 +390,28 @@ def _endpoint_netloc(url: str) -> Optional[tuple[str, int]]:
     if parsed.hostname and parsed.port:
         return (parsed.hostname.lower(), parsed.port)
     return None
+
+
+# Short-lived memoization of resolve_cdp_override() so per-keystroke endpoint checks do not
+# trigger a fresh /json/version HTTP probe on every input batch when browser.cdp_url is http://.
+_CDP_OVERRIDE_CACHE_TTL_S = 5.0
+_cdp_override_cache_lock = threading.Lock()
+_cdp_override_cache: dict[tuple[str, str], tuple[float, str]] = {}
+
+
+def _resolve_cdp_override_cached(home_key: str, raw: str, resolver) -> str:
+    now = time.monotonic()
+    key = (home_key, raw)
+    with _cdp_override_cache_lock:
+        hit = _cdp_override_cache.get(key)
+        if hit is not None and now - hit[0] < _CDP_OVERRIDE_CACHE_TTL_S:
+            return hit[1]
+    resolved = resolver(raw)
+    with _cdp_override_cache_lock:
+        if len(_cdp_override_cache) >= 64:
+            _cdp_override_cache.clear()
+        _cdp_override_cache[key] = (time.monotonic(), resolved)
+    return resolved
 
 
 def discover_profile_endpoints(home_key: Optional[str] = None) -> list[BrowserEndpoint]:
@@ -458,9 +493,9 @@ def discover_profile_endpoints(home_key: Optional[str] = None) -> list[BrowserEn
             driven_target=driven if isinstance(driven, str) and driven else None,
         )
 
-    live_override = session_cdp.live_cdp_override()
-    if live_override:
-        resolved = session_cdp.resolve_cdp_override(live_override)
+    cdp_override = session_cdp.get_cdp_override_raw()
+    if cdp_override:
+        resolved = _resolve_cdp_override_cached(target_home, cdp_override, session_cdp.resolve_cdp_override)
         if not _is_skipped(resolved):
             _merge_endpoint(bucket, resolved, backend="cdp_override", resizable=False, authoritative=True)
 
@@ -646,8 +681,8 @@ async def stream_target(
     next_id = [1]
     meta_state = {"url": "", "title": ""}
     tab_closed = asyncio.Event()
-    # Latest-frame-wins and latest-meta-wins queues decouple downstream viewer backpressure from
-    # the CDP reader loop so Page.screencastFrameAck is never stalled.
+    # Bounded 2-slot drop-oldest queue decouples downstream viewer backpressure from the CDP
+    # reader loop so Page.screencastFrameAck is never stalled.
     out_queue: asyncio.Queue[tuple[str, Any, Optional[int]]] = asyncio.Queue(maxsize=2)
     page_sid_box: list[Optional[str]] = [None]
 
@@ -661,10 +696,10 @@ async def stream_target(
         with contextlib.suppress(asyncio.QueueFull):
             out_queue.put_nowait((kind, payload, epoch))
 
-    def _current_capture_epoch() -> tuple[bool, Optional[int]]:
+    async def _current_capture_epoch() -> tuple[bool, Optional[int]]:
         if capture_epoch is None:
             return True, None
-        epoch = capture_epoch()
+        epoch = await asyncio.to_thread(capture_epoch)
         return (epoch is not None), epoch
 
     async def _on_screencast_frame(params: dict[str, Any], sid: Optional[str]) -> None:
@@ -677,7 +712,7 @@ async def stream_target(
             task = asyncio.create_task(_ack_frame(ack_id))
             ack_tasks.add(task)
             task.add_done_callback(ack_tasks.discard)
-        allowed, cap_epoch = _current_capture_epoch()
+        allowed, cap_epoch = await _current_capture_epoch()
         if not allowed:
             return
         if isinstance(raw_b64, str) and raw_b64:
@@ -703,7 +738,7 @@ async def stream_target(
             new_url = str(frame.get("url") or "")
             if new_url and new_url != meta_state["url"]:
                 meta_state["url"] = new_url
-                allowed, cap_epoch = _current_capture_epoch()
+                allowed, cap_epoch = await _current_capture_epoch()
                 if allowed:
                     _enqueue_out("meta", {"type": "meta", "url": meta_state["url"], "title": meta_state["title"]}, cap_epoch)
 
@@ -714,7 +749,7 @@ async def stream_target(
             new_title = str(info.get("title") or "")
             if new_url != meta_state["url"] or new_title != meta_state["title"]:
                 meta_state["url"], meta_state["title"] = new_url, new_title
-                allowed, cap_epoch = _current_capture_epoch()
+                allowed, cap_epoch = await _current_capture_epoch()
                 if allowed:
                     _enqueue_out("meta", {"type": "meta", "url": new_url, "title": new_title}, cap_epoch)
 
@@ -790,8 +825,12 @@ async def stream_target(
             else:
                 await on_frame(payload, cap_epoch)
 
-    connect_kwargs = {"max_size": 32 * 1024 * 1024, **loopback_connect_kwargs(cdp_url)}
-    async with websockets.connect(cdp_url, open_timeout=8.0, **connect_kwargs) as ws:
+    async with websockets.connect(
+        cdp_url,
+        open_timeout=8.0,
+        max_size=32 * 1024 * 1024,
+        **loopback_connect_kwargs(cdp_url),
+    ) as ws:
         reader_task = asyncio.create_task(_reader(), name="browser-screen-cdp-reader")
         sender_task: Optional[asyncio.Task] = None
         wait_tasks: set[asyncio.Task] = set()
@@ -807,7 +846,7 @@ async def stream_target(
             await cdp("Page.enable", session_id=sid)
             with contextlib.suppress(RuntimeError, TimeoutError):
                 await cdp("Target.setDiscoverTargets", {"discover": True})
-            ready_ok, ready_epoch = _current_capture_epoch()
+            ready_ok, ready_epoch = await _current_capture_epoch()
             info_res = await cdp("Target.getTargetInfo", {"targetId": target_id})
             tinfo = info_res.get("targetInfo") or {}
             meta_state["url"] = str(tinfo.get("url") or "")
@@ -833,7 +872,7 @@ async def stream_target(
             # Immediate initial frame so a completely static page renders right away without waiting
             # for Chromium's next compositor repaint.
             with contextlib.suppress(RuntimeError, TimeoutError, ValueError):
-                shot_ok, shot_epoch = _current_capture_epoch()
+                shot_ok, shot_epoch = await _current_capture_epoch()
                 if shot_ok:
                     metrics = await cdp("Page.getLayoutMetrics", session_id=sid, timeout=_INITIAL_CAPTURE_TIMEOUT_S)
                     w, h, sx, sy = _extract_viewport_metrics(metrics)
@@ -848,7 +887,7 @@ async def stream_target(
                         session_id=sid,
                         timeout=_INITIAL_CAPTURE_TIMEOUT_S,
                     )
-                    after_ok, after_epoch = _current_capture_epoch()
+                    after_ok, after_epoch = await _current_capture_epoch()
                     if after_ok and after_epoch == shot_epoch and isinstance(shot.get("data"), str) and shot["data"]:
                         _enqueue_out(
                             "frame",

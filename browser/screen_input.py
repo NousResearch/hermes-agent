@@ -291,35 +291,8 @@ class _TargetCDPSession:
             if check_still_holder is not None and not check_still_holder():
                 raise ControlLostError("browser control lost after CDP connect")
             sid = self._session_id if target_scoped else None
-            msg_id = self._next_id
-            self._next_id += 1
-            payload: dict[str, Any] = {"id": msg_id, "method": method}
-            if params:
-                payload["params"] = params
-            if sid:
-                payload["sessionId"] = sid
-            wire = json.dumps(payload)
             try:
-                assert self._ws is not None
-                self._ws.send(wire)
-            except (ConnectionError, OSError, WebSocketException):
-                self._close_locked()
-                raise
-            deadline = time.monotonic() + timeout
-            try:
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise TimeoutError(f"CDP {method} timed out")
-                    assert self._ws is not None
-                    raw = self._ws.recv(timeout=remaining)
-                    msg = json.loads(raw)
-                    if msg.get("id") == msg_id:
-                        if "error" in msg:
-                            raise RuntimeError(f"CDP {method} failed: {msg['error']}")
-                        return msg.get("result") or {}
-                    if "method" in msg:
-                        self._handle_event_locked(msg)
+                return self._send_locked(method, params, session_id=sid, timeout=timeout)
             except (ConnectionError, OSError, TimeoutError, WebSocketException):
                 self._close_locked()
                 raise
@@ -372,8 +345,10 @@ def _sweep_idle_sessions() -> None:
     global _sweeper_timer
     now = time.monotonic()
     stale: list[_TargetCDPSession] = []
+    override_homes: set[str] = set()
     with _pool_lock:
         _sweeper_timer = None
+        override_homes = {home_key for (home_key, _ep) in _epoch_overrides}
         for key in [
             k
             for k, s in _sessions.items()
@@ -384,22 +359,33 @@ def _sweep_idle_sessions() -> None:
             _schedule_sweeper_locked()
     for old in stale:
         old.close()
+    if override_homes:
+        from browser import screen_lease as _bs_lease
+
+        for home_key in override_homes:
+            _bs_lease.get(home_key)
+
+
+_epoch_hook_lock = threading.Lock()
 
 
 def _ensure_epoch_cleanup_hook() -> None:
     if _epoch_hook_installed.is_set():
         return
-    from browser import screen_lease as _bs_lease
-
-    def _on_epoch_end(home_key: str, ended_epoch: int) -> None:
-        with _pool_lock:
-            has_any = any(h == home_key and ep <= ended_epoch for (h, ep) in _epoch_overrides)
-        if not has_any:
+    with _epoch_hook_lock:
+        if _epoch_hook_installed.is_set():
             return
-        _override_cleanup_pool.submit(clear_epoch_overrides, home_key, ended_epoch)
+        from browser import screen_lease as _bs_lease
 
-    _bs_lease.on_epoch_end(_on_epoch_end)
-    _epoch_hook_installed.set()
+        def _on_epoch_end(home_key: str, ended_epoch: int) -> None:
+            with _pool_lock:
+                has_any = any(h == home_key and ep <= ended_epoch for (h, ep) in _epoch_overrides)
+            if not has_any:
+                return
+            _override_cleanup_pool.submit(clear_epoch_overrides, home_key, ended_epoch)
+
+        _bs_lease.on_epoch_end(_on_epoch_end)
+        _epoch_hook_installed.set()
 
 
 def _get_session(cdp_url: str, target_id: str) -> _TargetCDPSession:

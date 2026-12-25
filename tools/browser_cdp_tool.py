@@ -15,7 +15,7 @@ import traceback
 from typing import Any, Callable, Dict, Optional
 
 from agent.redaction.cdp_path import redact_cdp_url
-from browser.session import run_fenced, session_for_task
+from browser.session import run_fenced_raw
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -379,12 +379,10 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     WebSocket instead — the only reliable way to evaluate inside an iframe where fresh per-call connections
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
-    info = session_for_task(task_id) or {"features": {"local": True}}
-    res = run_fenced(
-        info,
-        lambda: {"raw": _browser_cdp_impl(method, params, target_id, frame_id, timeout, task_id)},
+    return run_fenced_raw(
+        task_id,
+        lambda: _browser_cdp_impl(method, params, target_id, frame_id, timeout, task_id),
     )
-    return res["raw"] if "raw" in res else json.dumps(res, ensure_ascii=False)
 
 
 def _browser_cdp_impl(method: str, params: Optional[dict[str, Any]], target_id: Optional[str],

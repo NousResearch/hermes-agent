@@ -20,11 +20,13 @@ State lives here; sibling modules (``browser_session_*``) late-import this modul
 from __future__ import annotations
 
 import atexit
+import json
 import logging
 import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from agent.control_lease import control_moved
 from bots.desktop import placement, runtime as desktop_runtime
 from browser import lightpanda, screen as _bs_screen, screen_lease as _bs_lease, session_real_profile
 from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
@@ -150,7 +152,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
             return {"success": False, "error": str(e), "code": "human_has_control"}
 
     result = fn()
-    if _bs_lease.get().epoch != admitted_browser.epoch:
+    if control_moved(admitted_browser, _bs_lease.get()):
         return {
             "success": False,
             "code": "human_has_control",
@@ -158,7 +160,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
                      "discarded, but the action may have taken effect. Wait for them to hand back, then check "
                      "the result. Do not repeat a potentially duplicate action while its outcome is unknown.",
         }
-    if admitted_desktop is not None and bd_lease is not None and bd_lease.get().epoch != admitted_desktop.epoch:
+    if admitted_desktop is not None and bd_lease is not None and control_moved(admitted_desktop, bd_lease.get()):
         return {
             "success": False,
             "code": "human_has_control",
@@ -167,6 +169,17 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
                      "back control, check the result. Do not repeat a potentially duplicate action while its outcome is unknown.",
         }
     return result
+
+
+def run_fenced_raw(task_id: Optional[str], fn: Callable[[], str]) -> str:
+    """Run JSON-string-returning *fn* under ``run_fenced`` for *task_id*'s tracked session.
+
+    When *task_id* has no tracked ``browser_exec`` session (e.g. a remote ``/browser connect``
+    endpoint), falls back to ``{}`` so ``browser.screen_lease`` still fences the profile without
+    falsely tagging the session as a local Bot Desktop browser.
+    """
+    res = run_fenced(session_for_task(task_id) or {}, lambda: {"raw": fn()})
+    return res["raw"] if "raw" in res else json.dumps(res, ensure_ascii=False)
 
 
 def ensure_screen_for_headed_chromium() -> None:

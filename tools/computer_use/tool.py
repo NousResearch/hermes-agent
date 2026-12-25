@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional
 from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
+from agent.control_lease import control_moved
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
 from browser import screen_lease as _bs_lease
@@ -594,12 +595,14 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 # Any lease transition since admission voids the frame — including a full take-over /
                 # hand-back cycle that already finished: it still belongs to the human's turn. Capture
                 # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if (admitted is not None and _bd_lease.get().epoch != admitted.epoch) or (
-                    browser_admitted is not None and _bs_lease.get().epoch != browser_admitted.epoch
-                ):
+                if admitted is not None and control_moved(admitted, _bd_lease.get()):
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
+                if browser_admitted is not None and control_moved(browser_admitted, _bs_lease.get()):
+                    raise _bs_lease.HumanHasControl(
+                        "A human took control of the browser while the action ran; its result was discarded. "
+                        "Wait for them to hand back and re-capture.")
             _fence()  # input actions never receive fence=; refuse before the device op starts
             if isinstance(book := getattr(backend, "notebook", None), Notebook):
                 clear = getattr(backend, "_clear_active_target", None)

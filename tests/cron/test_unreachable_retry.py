@@ -108,9 +108,8 @@ def test_will_retry_mirrors_plan_retry_yield(tmp_cron_home):
     assert ur.will_retry(get_job(last["id"])) is False, "final finite repeat completes the job"
 
 
-def test_reaching_the_model_resets_ladder_and_oneshots_never_retry(tmp_cron_home):
-    """Any run that reached the model clears retry state; one-shots (pre-claimed
-    dispatch, at-most-times #38758) never enter the ladder."""
+def test_reaching_the_model_resets_ladder(tmp_cron_home):
+    """Any run that reached the model clears retry state."""
     job = create_job("hourly sync", "every 12h")
     job_id = job["id"]
     assert mark_job_run(job_id, False, "ConnectError: dns", model_unreachable=True)
@@ -123,11 +122,40 @@ def test_reaching_the_model_resets_ladder_and_oneshots_never_retry(tmp_cron_home
     now = datetime.now(UTC)
     assert datetime.fromisoformat(j["next_run_at"]) - now > timedelta(hours=11)
 
-    # One-shot: flag is ignored, no retry state, no resurrection.
-    once = create_job("one shot", _iso(datetime.now(UTC) + timedelta(minutes=1)))
-    assert mark_job_run(once["id"], False, "ConnectError: dns", model_unreachable=True)
-    remaining = get_job(once["id"])
-    assert remaining is None or remaining.get(ur.STATE_KEY) is None
+
+def test_oneshot_that_never_reached_the_model_reruns_then_retires(tmp_cron_home, monkeypatch):
+    """A one-shot due while the host is offline is not spent: each rung is due, re-claims the
+    dispatch (at-most-times #38758 holds: completed never exceeds times), the failure notice is
+    held, and once the ladder is exhausted the job retires as before."""
+    from cron.jobs import claim_dispatch
+
+    once = create_job("remind me", _iso(datetime.now(UTC) + timedelta(seconds=30)))
+    jid = once["id"]
+    for i, delay in enumerate(ur.RETRY_DELAYS_SECONDS):
+        assert claim_dispatch(jid)
+        assert get_job(jid)["repeat"]["completed"] == 1
+        assert ur.will_retry(get_job(jid)) is True, "failure notice is held while a rung is pending"
+        assert mark_job_run(jid, False, "ConnectError: refused", model_unreachable=True)
+        j = get_job(jid)
+        assert j["state"] == "scheduled" and j["enabled"] and j["repeat"]["completed"] == 0
+        retry_at = datetime.fromisoformat(j["next_run_at"])
+        assert j[ur.STATE_KEY]["attempt"] == i + 1
+        monkeypatch.setattr("cron.jobs._hermes_now", lambda t=retry_at: t + timedelta(seconds=1))
+        assert jid in {due["id"] for due in get_due_jobs()}, f"rung {i + 1} must be due"
+        monkeypatch.undo()
+        monkeypatch.setenv("HERMES_HOME", str(tmp_cron_home))
+
+    assert claim_dispatch(jid)
+    assert ur.will_retry(get_job(jid)) is False, "exhausted ladder: the failure alerts"
+    assert mark_job_run(jid, False, "ConnectError: refused", model_unreachable=True)
+    j = get_job(jid)
+    assert j["state"] == "completed" and j.get(ur.STATE_KEY) is None
+
+    # A one-shot that reached the model is spent at once, exactly as before.
+    other = create_job("one shot", _iso(datetime.now(UTC) + timedelta(seconds=30)))
+    assert claim_dispatch(other["id"])
+    assert mark_job_run(other["id"], False, "agent error")
+    assert get_job(other["id"])["state"] == "completed"
 
 
 @pytest.mark.parametrize("rung_tail", ["finish", "crash", "worker", "ownership_lost"])
@@ -195,3 +223,24 @@ def test_ladder_reruns_do_not_spend_extra_repeat_budget(tmp_cron_home, monkeypat
     assert held == [True, True, True, False]
     # But a rung whose limit was edited down to the count does retire the job: send its notice.
     assert not ur.will_retry(dict(runs[1], repeat={"times": 1, "completed": 1}))
+
+
+class _Agent:
+    def __init__(self, calls: int):
+        self.session_api_calls = calls
+
+
+def test_agent_reported_offline_failure_counts_as_unreachable():
+    """The agent's own retry loop swallows the ConnectError and returns only the friendly
+    "can't reach the model provider" summary, so the classification must ride on the
+    exception or an offline host never gets the re-run ladder."""
+    result = {"failed": True, "completed": False, "failure_reason": "timeout",
+              "error": "Hermes can't reach the model provider. You may be offline."}
+    with pytest.raises(ur.AgentReportedFailure) as caught:
+        sched._final_response_from_result(result, "j1", "Midday", object)
+    assert caught.value.failure_reason == "timeout"
+    assert ur.is_model_unreachable_failure(caught.value, _Agent(0)) is True
+    assert ur.is_model_unreachable_failure(caught.value, _Agent(1)) is False, \
+        "a run that reached the model may have side effects: no silent re-run"
+    billing = ur.AgentReportedFailure("credits exhausted", failure_reason="billing")
+    assert ur.is_model_unreachable_failure(billing, _Agent(0)) is False

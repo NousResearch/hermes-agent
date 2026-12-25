@@ -21,11 +21,10 @@ from tools.code_execution_env import _scrub_child_env
 
 VALUE = "value-under-a-second-name"
 
-# Provider tier: withheld from model-run children, kept by a credentialed child (``inherit_credentials``).
-PROVIDER = ["OPENAI_API_KEY_WORK", "ANTHROPIC_API_KEY_WORK", "openai_api_key_work"]
-# Hermes' own tier: no child gets it, credentialed CLIs included.
-ALWAYS = ["TELEGRAM_BOT_TOKEN_WORK", "SLACK_SIGNING_SECRET_WORK"]
-WITHHELD = PROVIDER + ALWAYS
+# The active profile's spelling of a provider key and of a bot credential: withheld from the
+# commands the agent runs, left as they were for a child Hermes runs for itself.
+WITHHELD = ["OPENAI_API_KEY_WORK", "ANTHROPIC_API_KEY_WORK", "openai_api_key_work",
+            "TELEGRAM_BOT_TOKEN_WORK", "SLACK_SIGNING_SECRET_WORK"]
 # Not the active profile's spelling of a Hermes credential: an operator tool's own name, another
 # profile's suffix, a suffixed name hydration never applies under the shorter name, a plain setting.
 ORDINARY = ["MY_TOOL_TOKEN_WORK", "OPENAI_API_KEY_OTHER", "OPENAI_BASE_URL_WORK", "MY_TOOL_SETTING"]
@@ -68,7 +67,7 @@ def test_terminal_command_never_sees_the_suffixed_spelling(isolated_home, monkey
     assert dict(os.environ) == before  # withheld per child, never removed from the parent
 
 
-@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal", "credentialed"])
+@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal"])
 def test_child_env_builders_withhold_the_suffixed_spelling(isolated_home, monkeypatch, builder):
     _serve_profile(isolated_home, monkeypatch)
     _set(monkeypatch)
@@ -76,13 +75,22 @@ def test_child_env_builders_withhold_the_suffixed_spelling(isolated_home, monkey
         "foreground": lambda: local._make_run_env({}),
         "background": lambda: local._sanitize_subprocess_env(dict(os.environ)),
         "nonterminal": local.hermes_subprocess_env,
+    }
+    assert observe_child(factories[builder](), NAMES) == _expected()
+
+
+@pytest.mark.parametrize("builder", ["own_gateway", "served_helper", "credentialed"])
+def test_children_hermes_runs_for_itself_keep_the_suffixed_spelling(isolated_home, monkeypatch, builder):
+    """A profile's own gateway restart and its ``key_cmd`` helper may be configured by the suffixed
+    name with the value only in the process environment: those children get what they got before."""
+    home = _serve_profile(isolated_home, monkeypatch)
+    _set(monkeypatch)
+    factories = {
+        "own_gateway": lambda: local.gateway_child_env(home),
+        "served_helper": lambda: local.served_profile_child_env(inherit_credentials=True),
         "credentialed": lambda: local.hermes_subprocess_env(inherit_credentials=True),
     }
-    observed = observe_child(factories[builder](), NAMES)
-    if builder == "credentialed":  # the suffixed spelling is in the tier of the name it stands for
-        assert observed == _expected(withheld=ALWAYS, kept=PROVIDER + ORDINARY)
-    else:
-        assert observed == _expected()
+    assert observe_child(factories[builder](), NAMES) == _expected(withheld=[], kept=NAMES)
 
 
 def test_suffixed_spelling_cannot_be_declared_for_passthrough(isolated_home, monkeypatch):

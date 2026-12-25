@@ -462,9 +462,10 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
 
     drop_bridge_markers(env)
     for key in list(env):
-        # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential: same tier as <NAME>.
+        # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential. A child Hermes runs
+        # for itself keeps it: its own gateway or a ``key_cmd`` may be configured by that very name.
         if (withheld(key) or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
-                or ((alias := alias_of(key)) is not None and withheld(alias))):
+                or (not inherit_credentials and (alias := alias_of(key)) is not None and withheld(alias))):
             del env[key]
     return env
 

@@ -36,9 +36,8 @@ from hermes_cli.home_data_layout import (
     external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
-from hermes_cli.backup_results import SAVED_TOOL_RESULTS, ResultRestore, result_home
 from hermes_cli.backup_restore import (
-    ExternalPlan, external_restore_roots,
+    SAVED_TOOL_RESULTS, ExternalPlan, ResultRestore, external_restore_roots, result_home,
     _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,

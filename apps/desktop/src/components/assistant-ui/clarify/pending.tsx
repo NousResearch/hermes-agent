@@ -14,6 +14,7 @@ import {
   clearClarifyRequest,
   finalizeClarify,
   registerClarifyStage,
+  rememberConfirmedClarify,
   skipClarify
 } from '@/store/clarify'
 import { $gateway } from '@/store/gateway'
@@ -208,11 +209,15 @@ export function ClarifyToolPending({
     setSubmitting(true)
 
     try {
-      await finalizeClarify(
-        gateway,
-        request,
-        Object.fromEntries(questions.map(question => [question.qid, stagedAnswer(question)]))
-      )
+      const answers = Object.fromEntries(questions.map(question => [question.qid, stagedAnswer(question)]))
+      const reply = await finalizeClarify(gateway, request, answers)
+
+      // The gateway's `request.cancel` (reason `resolved`) follows the last lock's reply and settles the row
+      // from these answers when no `tool.complete` will: a plugin's card has no tool call. An expired wait
+      // took no answer.
+      if (reply.status !== 'expired') {
+        rememberConfirmedClarify(request, answers)
+      }
 
       triggerHaptic('submit')
       onAnswered()

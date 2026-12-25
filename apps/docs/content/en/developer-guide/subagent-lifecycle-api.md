@@ -57,7 +57,9 @@ claims completion until `wait` or `result` observes a terminal state. Terminal
 results are immutable, idempotent, bounded to 32k characters, omit transcripts
 and hidden reasoning, and include a stable result hash. `usage_metadata` carries the child's
 `api_calls`, `cost_usd` and `cost_status` (`cost_usd` is `None` when the route reports no price), so a
-caller can enforce its own spend ceiling between launches.
+caller can enforce its own spend ceiling between launches. It also names the `provider` and `model` the child
+ended on (`None` when it timed out or crashed), with `fallback_activated: True` when a fallback provider took over
+during its turn.
 
 `interrupt_reason()` returns why the calling tool call was interrupted (`/stop`, or the tool deadline giving
 up on it), else `None`. A tool that supervises children calls it on its handler thread while it waits, then

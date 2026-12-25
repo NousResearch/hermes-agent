@@ -170,6 +170,8 @@ graph of agent tasks) only after you approve the exact plan. Adds one tool, `age
   whose dependency did not succeed is skipped. When the children's reported cost reaches
   `budget.max_cost_usd`, no further stage starts. `budget.max_children` caps the number of subagent runs.
   A workflow has at most 6 stages, one summary line each on the approval card.
+- **Which model answered.** The result of a stage that finished names its provider and model; `answered_by_fallback` lists the
+  stages that a fallback provider answered after the first one failed.
 - **Stopping.** If the tool call is interrupted (`/stop`, or the tool deadline giving up on a long run),
   running children are cancelled and joined and no later stage starts; the result says `cancelled`.
 - **Reusing a reviewer.** A stage with `continue: "<stage id>"` gives that earlier stage's subagent another

@@ -473,7 +473,9 @@ class SubagentLifecycleService:
             summary=_clip(raw.get("summary")), error_message=_clip(raw.get("error") or None),
             error_classification=None if state == SubagentState.SUCCEEDED else status.upper(),
             usage_metadata={"api_calls": raw.get("api_calls", 0), "cost_usd": raw.get("cost_usd"),
-                            "cost_status": raw.get("cost_status")},
+                            "cost_status": raw.get("cost_status"), "model": raw.get("model"),
+                            "provider": raw.get("provider") or (handle.provider if raw.get("model") else None),
+                            **({"fallback_activated": True} if raw.get("fallback_activated") is True else {})},
             tool_execution_summary={"duration_seconds": raw.get("duration_seconds", 0)},
         )
         result = SubagentResult(handle, state, True, started_at=started, completed_at=time.time(),

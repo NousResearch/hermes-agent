@@ -35,7 +35,8 @@ def _entry(result: Any) -> dict[str, Any]:
         "state": result.terminal_state.value, "subagent_id": result.handle.subagent_id,
         "summary": (result.summary or "")[:RESULT_MAX_CHARS] or None,
         "error": result.error_message, "cost_usd": cost if isinstance(cost, (int, float)) else None,
-        "api_calls": usage.get("api_calls"),
+        "api_calls": usage.get("api_calls"), "provider": usage.get("provider"), "model": usage.get("model"),
+        **({"fallback": True} if usage.get("fallback_activated") is True else {}),
     }
 
 
@@ -128,6 +129,7 @@ def run_plan(service: Any, plan: Plan, run_id: str, stopped: Callable[[], Option
     return {
         "success": ok, "workflow": plan.name, "digest": plan.digest, "run_id": run_id,
         "subagents_launched": launched, "cost_usd": round(spent, 6), "cancelled": cancelled,
+        "answered_by_fallback": [sid for sid, r in results.items() if r.get("fallback") and r["state"] == "SUCCEEDED"],
         "paused": [sid for sid, r in results.items() if r["state"] == "PAUSED"],
         "stages": [{"id": s.id, **results[s.id]} for s in plan.stages],
     }

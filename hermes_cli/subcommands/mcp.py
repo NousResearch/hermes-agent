@@ -26,6 +26,10 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
     mcp_add_p.add_argument("--command", dest="mcp_command", help="Stdio command (e.g. npx)")
     mcp_add_p.add_argument("--args", nargs=argparse.REMAINDER, default=[], help="Arguments for stdio command")
     mcp_add_p.add_argument("--auth", choices=["oauth", "header"], help="Auth method")
+    mcp_add_p.add_argument(
+        "--header", action="append", default=[], metavar="'NAME: VALUE'",
+        help="Extra HTTP header for a URL server; repeatable (e.g. --header 'X-Workspace-slug: acme')",
+    )
     mcp_add_p.add_argument("--preset", help="Known MCP preset name")
     mcp_add_p.add_argument("--env", nargs="*", default=[], help="Environment variables for stdio servers (KEY=VALUE)")
 

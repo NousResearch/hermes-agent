@@ -56,12 +56,15 @@ def _probe_redaction_res() -> tuple[re.Pattern[str], ...]:
     if _PROBE_REDACTION_RES is not None:
         return _PROBE_REDACTION_RES
     header = _credential_header_names()
+    # A quoted mapping key is unambiguously a header name, so it also takes any credential-shaped
+    # custom name (``X-Acme-API-Key``) that ``mcp add --header`` stores in ``.env``.
+    mapped = rf"(?:{header}|[\w-]*(?:{_CREDENTIAL_NAME_HINT})[\w-]*)"
     mapping = re.compile(
-        rf"""(['\"])({header})\1(\s*:\s*)(['\"])((?:\\.|(?!\4).)*)\4""",
+        rf"""(['\"])({mapped})\1(\s*:\s*)(['\"])((?:\\.|(?!\4).)*)\4""",
         re.IGNORECASE,
     )
     unquoted_mapping = re.compile(
-        rf"""(['\"])({header})\1(\s*:\s*)(?!['\"])([^\s,}}\]]+)""",
+        rf"""(['\"])({mapped})\1(\s*:\s*)(?!['\"])([^\s,}}\]]+)""",
         re.IGNORECASE,
     )
     wire = re.compile(
@@ -346,6 +349,75 @@ def _save_bearer_auth_token(name: str, token: str) -> dict[str, str]:
         raise ValueError("Bearer token is required")
     save_env_value(_env_key_for_server(name), normalized)
     return _bearer_auth_headers(name)
+
+
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+
+def _parse_header_assignments(raw_headers: Optional[list[str]]) -> dict[str, str]:
+    """Parse repeated ``--header "Name: value"`` strings into a header dict.
+
+    ``hermes mcp add --auth header`` only knows ``Authorization: Bearer <token>``; servers that want
+    another header name (``X-Workspace-slug``, ``X-API-Key``) or several headers need this. (#30320)
+    """
+    parsed: dict[str, str] = {}
+    seen: set[str] = set()
+    for item in raw_headers or []:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        if ":" not in text:
+            raise ValueError(f"Invalid --header value '{text}' (expected 'Name: value')")
+        header, value = text.split(":", 1)
+        header, value = header.strip(), value.strip()
+        if not _HEADER_NAME_RE.match(header):
+            raise ValueError(f"Invalid --header name '{header}'")
+        if not value:
+            raise ValueError(f"Invalid --header value for '{header}' (empty value)")
+        if "\r" in value or "\n" in value:
+            raise ValueError(f"Invalid --header value for '{header}' (line break)")
+        if header.lower() in seen:
+            raise ValueError(f"Duplicate --header '{header}'")
+        seen.add(header.lower())
+        parsed[header] = value
+    return parsed
+
+
+def _has_authorization_header(headers: Mapping[str, Any]) -> bool:
+    return any(str(key).lower() == "authorization" for key in headers)
+
+
+# ``auth`` only as a whole name segment, so ``X-Auth`` matches but ``X-Author`` / ``X-Authenticated-User`` do not.
+_CREDENTIAL_NAME_HINT = r"api[-_]?key|token|secret|passw(?:or)?d|credential|authorization|(?<![A-Za-z])auth(?![A-Za-z])"
+_CREDENTIAL_NAME_HINT_RE = re.compile(_CREDENTIAL_NAME_HINT, re.IGNORECASE)
+
+
+def _is_credential_header(header: str) -> bool:
+    """Credential-shaped header name: the known secret headers, Cookie, or any name that says so
+    (``X-Acme-API-Key``, ``X-Session-Token``)."""
+    return bool(
+        re.fullmatch(rf"(?:{_credential_header_names()}|Cookie)", header, re.IGNORECASE)
+        or _CREDENTIAL_NAME_HINT_RE.search(header)
+    )
+
+
+def _store_header_secrets(name: str, headers: dict[str, str]) -> dict[str, str]:
+    """Header dict for config.yaml: a credential header's literal value moves to ``.env``.
+
+    Credential-shaped headers (Authorization, API-key style, Cookie) keep only a ``${MCP_<NAME>_<HEADER>}``
+    reference in ``config.yaml``, like the bearer flow; a value that is already only ``${VAR}``
+    references and every non-credential header (``X-Workspace-slug``) is stored as given.
+    """
+    prefix = _env_key_for_server(name)[: -len("_API_KEY")]
+    out: dict[str, str] = {}
+    for header, value in headers.items():
+        if not _is_credential_header(header) or _header_value_is_only_env_refs(value):
+            out[header] = value
+            continue
+        env_key = f"{prefix}_{re.sub(r'[^A-Za-z0-9_]', '_', header.upper()).strip('_')}"
+        save_env_value(env_key, value)
+        out[header] = f"${{{env_key}}}"
+    return out
 
 
 def _parse_env_assignments(raw_env: Optional[list[str]]) -> dict[str, str]:
@@ -886,17 +958,19 @@ def _configure_http_auth(
         return True
 
     _info(f"Connecting to {url}")
+    if _has_authorization_header(server_config.get("headers") or {}):
+        return True  # --header already supplies the credential
     needs_auth = _confirm("Does this server require authentication?", default=True)
     if needs_auth and (auth_type == "header" or not auth_type):
         env_key = _env_key_for_server(name)
         if get_env_value(env_key):
             _success(f"{env_key}: already configured")
-            server_config["headers"] = _bearer_auth_headers(name)
+            server_config.setdefault("headers", {}).update(_bearer_auth_headers(name))
         else:
             from hermes_cli.cli_output import prompt
             api_key = prompt("API key / Bearer token", default="", password=True)
             if api_key:
-                server_config["headers"] = _save_bearer_auth_token(name, api_key)
+                server_config.setdefault("headers", {}).update(_save_bearer_auth_token(name, api_key))
                 _success(f"Saved to {display_hermes_home()}/.env as {env_key}")
     return True
 
@@ -967,6 +1041,23 @@ def _resolve_add_target(args) -> tuple[Optional[str], Optional[str], list[str]]:
     return url, command, cmd_args
 
 
+def _probe_add_server(name: str, server_config: dict, strict_added: bool) -> list[tuple[str, str]]:
+    """Probe a server for ``mcp add``. ``strict_redirect_headers`` that ``add`` set itself is dropped when
+    the server turns out to be SSE-only: the SSE transport cannot apply it and it also disables the
+    SSE fallback, so keeping it would reject a server that works without it."""
+    try:
+        return _probe_single_server(name, server_config, connect_timeout=_add_probe_timeout(server_config))
+    except Exception as exc:
+        from tools.mcp.errors import _is_streamable_http_rejection
+        if not (strict_added and _is_streamable_http_rejection(exc.__cause__ or exc)):
+            raise
+    server_config.pop("strict_redirect_headers", None)
+    tools = _probe_single_server(name, server_config, connect_timeout=_add_probe_timeout(server_config))
+    _warning("This server only speaks SSE, which cannot strip credential headers on a cross-origin "
+             "redirect (only Authorization is dropped). Keep the URL on a host you trust.")
+    return tools
+
+
 def cmd_mcp_add(args):
     """Add a new MCP server with discovery-first tool selection."""
     from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
@@ -976,8 +1067,10 @@ def cmd_mcp_add(args):
     auth_type = getattr(args, "auth", None)
 
     server_config: dict[str, Any] = {}
+    strict_added = False
     try:
         explicit_env = _parse_env_assignments(getattr(args, "env", None))
+        explicit_headers = _parse_header_assignments(getattr(args, "header", None))
         url, command, cmd_args, _preset_applied = _apply_mcp_preset(
             name, preset_name=getattr(args, "preset", None), url=url, command=command,
             cmd_args=list(cmd_args), server_config=server_config)
@@ -987,6 +1080,9 @@ def cmd_mcp_add(args):
 
     if url and explicit_env:
         _error("--env is only supported for stdio MCP servers (--command or stdio presets)")
+        return
+    if explicit_headers and not url:
+        _error("--header is only supported for HTTP MCP servers (--url)")
         return
     if not url and not command:
         _error("Must specify --url <endpoint>, --command <cmd>, or --preset <name>")
@@ -1010,6 +1106,13 @@ def cmd_mcp_add(args):
 
     if url:
         server_config["url"] = url
+        if explicit_headers:
+            server_config.setdefault("headers", {}).update(_store_header_secrets(name, explicit_headers))
+            if any(_is_credential_header(header) for header in explicit_headers):
+                # Only ``Authorization`` is dropped on a cross-origin redirect by default; a credential
+                # header added here (``X-API-Key``, ``Cookie``) must not follow the redirect either.
+                server_config["strict_redirect_headers"] = True
+                strict_added = True
     else:
         server_config["command"] = command
         if cmd_args:
@@ -1026,7 +1129,7 @@ def cmd_mcp_add(args):
     print()
     print(color(f"  Connecting to '{name}'...", Colors.CYAN))
     try:
-        tools = _probe_single_server(name, server_config, connect_timeout=_add_probe_timeout(server_config))
+        tools = _probe_add_server(name, server_config, strict_added)
     except Exception as exc:
         _error(f"Failed to connect: {_probe_failure_reason(exc)}")
         _info(_probe_failure_next_step(name, exc))

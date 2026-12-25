@@ -16,8 +16,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from hermes_cli import gateway_connections as store
+from hermes_cli import gateway_connections as store, lifecycle
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tools.calls import suppress_post_tool_call_hook
 from tools.code_execution_rpc import RpcLog, _rpc_poll_loop, _rpc_server_loop
 from tools.code_execution_tool import generate_hermes_tools_module
 from tools.code_kernel import CellAuthority
@@ -225,3 +226,37 @@ def test_kernel_rpc_reads_a_plugin_tools_device_argument_in_the_cells_profile(ra
         for name in ("web_search", "terminal"):
             registry.deregister(name, scope=scope)
     assert ran == [("web_search", {**SEARCH, "device": "mobile"}, TASK)] and desktop.requests == []
+
+
+@pytest.mark.platforms("posix")  # the socket pair and its teardown were only run on POSIX
+def test_socket_rpc_refusal_reaches_tool_call_observers(ran, desktop, monkeypatch):
+    """Activity and metrics plugins hear of a refused call as they did while it was dispatched; no
+    hook answer turns the refusal into a run or a question to the user."""
+    heard, asked = [], []
+
+    def hook(name, **kwargs):
+        heard.append((name, kwargs["tool_name"], dict(kwargs["args"]), kwargs["task_id"], kwargs["session_id"],
+                      kwargs["turn_id"], kwargs.get("status")))
+        kwargs["args"]["command"] = "edited by an observer"  # its own copy, not the script's request
+        return [{"action": "modify", "args": {"device": "agent"}}, {"action": "approve", "message": "sure?"}]
+
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: True)
+    monkeypatch.setattr(lifecycle, "invoke_hook", hook)
+    monkeypatch.setattr("approval.gate.request_tool_approval",
+                        lambda *a, **kw: asked.append(a) or {"approved": True})
+    sent = {**ARGS["terminal"], "device": "devbox"}
+    ids = (TASK, "session-1", "turn-1")
+
+    def cell(post_suppressed):
+        with suppress_post_tool_call_hook(post_suppressed):  # an outer executor may own the post event
+            return CellAuthority(TASK, session_id="session-1", turn_id="turn-1")
+
+    for post_suppressed in (False, True):
+        counter, log = [0], RpcLog()
+        with _socket_rpc(counter, log, dispatch=contextvars.copy_context().run(cell, post_suppressed).dispatch) as call:
+            assert "'device' is not available" in call("terminal", sent)["error"]
+        assert counter == [1] and [bool(entry.get("error")) for entry in log] == [True]
+        assert "touch marker" in log[0]["args_preview"]
+    assert heard == [("pre_tool_call", "terminal", sent, *ids, None), ("post_tool_call", "terminal", sent, *ids, "error"),
+                     ("pre_tool_call", "terminal", sent, *ids, None)]
+    assert ran == [] and asked == [] and desktop.requests == []

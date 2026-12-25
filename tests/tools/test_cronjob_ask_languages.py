@@ -76,3 +76,22 @@ def test_what_only_looks_like_an_ask_goes_to_the_card(language):
 @pytest.mark.parametrize("message", ["Remind me at 9 to buy non-fat milk", "Remind me tomorrow to email Se Ri"])
 def test_another_languages_no_or_if_does_not_touch_an_english_ask(message):
     assert _could_approve(message)
+
+
+_TAKE_BACKS = {  # in words the rows do not list
+    "de": "Schon gut", "es": "Da igual", "fr": "Tant pis", "it": "Va bene così", "pt": "Tanto faz", "ru": "Отбой", "uk": "Облиш",
+    "hu": "Jól van így", "tr": "Neyse", "ja": "もういいよ", "zh": "撤回", "zh-hant": "撤回",
+    "ko": ("됐습니다", "됐네", "아니에요", "아닙니다", "안 알려줘도 돼", "괜찮아", "괜찮아요", "잊어버려"),
+}
+_THANKS = {
+    "de": "Danke dir!", "es": "¡Gracias!", "fr": "Merci d'avance", "it": "Grazie mille", "pt": "Obrigada", "ru": "Спасибо", "uk": "Дякую",
+    "hu": "Köszönöm", "tr": "Teşekkürler", "ko": "고마워 🙏", "ja": "よろしくお願いします", "zh": "谢谢", "zh-hant": "謝謝",
+}
+
+
+@pytest.mark.parametrize("language", _ASKS)
+def test_a_later_sentence_takes_the_ask_back_unless_it_is_thanks_or_another_ask(language):
+    ask, other = _ASKS[language][:2]
+    take_backs = _TAKE_BACKS[language] if language == "ko" else (_TAKE_BACKS[language],)
+    assert [t for t in take_backs if _could_approve(f"{ask}. {t}") or _quoted_request(f'APPROVE "{ask}"', f"{ask}. {t}")] == []
+    assert _could_approve(f"{ask}. {_THANKS[language]}") and _could_approve(f"{ask}. {other}.")

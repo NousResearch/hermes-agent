@@ -8,7 +8,8 @@ One row per language, same rule as in English: the clause IS the request from it
 then a command to Hermes) and it says when. Nothing is searched for mid-sentence, so "Mamá me recuerda mañana" and
 "엄마가 내일 알려줘요" fail for not having the shape. Words that negate, take back or make conditional are looked up
 only in a message one of whose clauses asks in that language, so they never touch another language ("si", "se",
-"non"). To accept a new phrasing, extend the row; to add a language, add a row. Missing one only costs a card.
+"non"). A sentence after the ask, other than thanks or another ask, may take it back in words no row lists, so it goes
+to the card too. To accept a new phrasing, extend the row; to add a language, add a row. Missing one only costs a card.
 
 Arabic is left out: unvowelled "ذكرني" and "أيقظني" are both "remind/wake me" and "he reminded/woke me".
 """
@@ -192,6 +193,20 @@ def asks(clause: str) -> bool:
     return any(language.asks(clause) for language in _LANGUAGES)
 
 
+# What may follow an ask in its message without changing it. Possessive: a run of symbols must not backtrack.
+_THANKS = re.compile(
+    r"\W*+(?:(?:(?:vielen\s+|besten\s+)?dank(?:e(?:\s+(?:dir|schön|sehr))?)?|(?:muchas\s+)?gracias|merci(?:\s+(?:beaucoup|bien|d'avance))?"
+    r"|grazie(?:\s+(?:mille|tante))?|(?:muito\s+)?obrigad[oa]|valeu|(?:большое\s+)?спасибо(?:\s+большое)?|(?:дуже\s+)?дякую"
+    r"|kösz(?:i|önöm)(?:\s+szépen)?|(?:çok\s+)?(?:teşekkür(?:ler|\s+ederim)|sağ\s?ol)|고마워요?|고맙습니다|감사(?:합니다|해요)|땡큐|부탁(?:해요?|드려요|드립니다)"
+    r"|(?:どうも)?ありがとう(?:ございます)?|よろしく(?:お願いします|ね)?|お願い(?:します)?|(?:谢谢|謝謝|多谢|多謝|感谢|感謝|拜托|拜託|麻烦|麻煩)(?:你|您|啦|了)?"
+    r"|bitte(?:\s+schön)?|por\s+favor|s'il\s+(?:te|vous)\s+pla[iî]t|stp|svp|per\s+favore|пожалуйста|будь\s+ласка|kérlek|lütfen|thanks?(?:\s+you)?|thx)\W*+)*+")
+
+
 def refused(message: str, clauses: list[str]) -> bool:
-    """*message* asks in one of these languages and also negates, takes back or hedges in it."""
-    return any(language.refused.search(message) and any(map(language.asks, clauses)) for language in _LANGUAGES)
+    """*message* asks in one of these languages and also negates, takes back or hedges in it. No list of take-backs
+    is complete ("Schon gut", "됐네", "もういいよ"), so any later sentence but thanks or another ask counts as one."""
+    first = next((i for i, clause in enumerate(clauses) if asks(clause)), None)
+    if first is None:
+        return False
+    return (any(not asks(clause) and not _THANKS.fullmatch(clause) for clause in clauses[first + 1:])
+            or any(language.refused.search(message) and any(map(language.asks, clauses)) for language in _LANGUAGES))

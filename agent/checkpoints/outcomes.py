@@ -19,12 +19,15 @@ class Take:
     ``commit`` holds the working tree as staged: the new commit, or the ref tip when nothing changed
     since it. None when the take could not establish that, and ``error`` then says which step failed
     (a git error, a skipped oversized directory) so a refused rollback can tell the user what to fix.
-    ``created`` is True only for a new commit.
+    ``created`` is True only for a new commit, and ``parent`` is then the tip it replaced (None for a
+    project's first snapshot): what a refused rollback puts back, and the one commit whose objects
+    the undo check may skip.
     """
 
     commit: Optional[str] = None
     created: bool = False
     error: Optional[str] = None
+    parent: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,27 @@ def unreadable_objects(run_git: Callable, store: Path, cwd: str, revs: list[str]
     if not ok:
         return Unreadable(f"could not check the snapshot: {err or 'git rev-list --verify-objects failed'}")
     return None
+
+
+def undo_gap(run_git: Callable, store: Path, cwd: str, undo: Take, tip: Optional[str],
+             tip_bad: Optional[Unreadable], timeout: int) -> Optional[str]:
+    """Why ``undo`` cannot bring the current files back byte-for-byte, or None when it can.
+
+    A readable commit can still name a lost tree, an unchanged take can report the tip without
+    reading every subtree, and ``add -A`` keeps an existing object without reading it, so every
+    object is read back. ``tip`` was read back before the lock (verdict ``tip_bad``): when it is the
+    undo itself that verdict stands; when it read back whole and is the undo's direct parent, only
+    what is new since it is read. Otherwise the undo alone: ``U ^R`` walks every commit R does not
+    reach (git ignores --no-walk then), so a checkpoint another session added or a trimmed history
+    would be read too, and damage only they hold would refuse a whole undo.
+    """
+    if undo.commit is None:
+        return undo.error or "no snapshot was taken"
+    if tip and undo.commit == tip:
+        return tip_bad.why if tip_bad else None
+    since = [f"^{tip}"] if tip and not tip_bad and undo.created and undo.parent == tip else []
+    bad = unreadable_objects(run_git, store, cwd, [undo.commit, *since], timeout)
+    return bad.why if bad else None
 
 
 def safe_restore_report(restored: list[str], skipped: list[str], kept_oversize: list[str],

@@ -433,3 +433,172 @@ def test_rollback_waits_for_a_session_mid_snapshot_instead_of_refusing(mgr, work
 
     assert held.is_set()
     assert result["success"], result
+
+
+def _listing(mgr, work_dir):
+    return [c["hash"] for c in mgr.list_checkpoints(str(work_dir))]
+
+
+def test_refused_rollback_keeps_the_checkpoint_list(mgr, work_dir):
+    """The pre-rollback snapshot moved the ref before the check refused, so it became entry 1 and
+    retrying "/rollback 1" restored that snapshot of the current files: success, nothing changed."""
+    _older, _latest = _two_checkpoints(mgr, work_dir)
+    edit = b"v3 unsaved, its object damaged\n"
+    planted = _plant_damaged_file(work_dir, "main.py", edit)  # git finds it by name, never rewrites it
+    before, listed = _snapshot(work_dir), _listing(mgr, work_dir)
+
+    result = mgr.restore(str(work_dir), listed[0])
+
+    assert not result["success"] and "store is damaged" in result["error"], result
+    assert _snapshot(work_dir) == before
+    assert _listing(mgr, work_dir) == listed
+    planted.unlink()  # the user repairs the store and retries the same number
+    retry = mgr.restore(str(work_dir), _listing(mgr, work_dir)[0])
+    assert retry["success"], retry
+    assert (work_dir / "main.py").read_bytes() == b"v2\n"
+
+
+def _counting_slow_git(monkeypatch, tmp_path):
+    """A git whose object read-back outlasts a 1 s timeout, and a count of read-backs started."""
+    real_git = manager.resolve_usable_git(os.environ)
+    slow = tmp_path / "slow-git"
+    slow.write_text(f'#!/bin/sh\ncase "$*" in *--verify-objects*) sleep 5;; esac\nexec "{real_git}" "$@"\n')
+    slow.chmod(0o755)
+    monkeypatch.setattr(manager, "resolve_usable_git", lambda env=None: str(slow))
+    monkeypatch.setattr(manager, "_GIT_TIMEOUT", 1)
+    reads, real_run_git = [], manager._run_git
+
+    def run_git(args, *a, **kw):
+        reads.extend(["read-back"] if "--verify-objects" in args else [])
+        return real_run_git(args, *a, **kw)
+
+    monkeypatch.setattr(manager, "_run_git", run_git)
+    return reads
+
+
+def _safe_restore_with_nothing_to_restore(mgr, work_dir):
+    older = _checkpoint(mgr, work_dir, "older")
+    (work_dir / "main.py").write_bytes(b"v2 by hermes\n")
+    mgr.record_agent_write(str(work_dir / "main.py"))
+    (work_dir / "main.py").write_bytes(b"v2 then edited by the user\n")
+    return {"commit_hash": older, "safe": True}
+
+
+def _unknown_checkpoint(mgr, work_dir):
+    _checkpoint(mgr, work_dir, "c")
+    return {"commit_hash": "deadbeef"}
+
+
+REQUESTS = [
+    pytest.param(_unknown_checkpoint, "not found", id="unknown-checkpoint"),
+    pytest.param(lambda m, d: {"commit_hash": "not-a-hash"}, "Invalid commit hash", id="bad-hash"),
+    pytest.param(lambda m, d: {"commit_hash": _checkpoint(m, d, "c"), "file_path": "../x"}, "traversal",
+                 id="traversal"),
+    pytest.param(_safe_restore_with_nothing_to_restore, "nothing to restore", id="safe-nothing-to-restore"),
+]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("request_for", "answer"), REQUESTS)
+def test_a_request_that_cannot_write_gets_its_answer_without_a_read_back(
+        mgr, work_dir, monkeypatch, tmp_path, request_for, answer):
+    """The whole-project read-back ran first and its timeout answered "try again" to requests that
+    no retry can help and that never needed an undo snapshot."""
+    kwargs = request_for(mgr, work_dir)
+    reads = _counting_slow_git(monkeypatch, tmp_path)
+    before = _snapshot(work_dir)
+
+    result = mgr.restore(str(work_dir), **kwargs)
+
+    assert answer in (result.get("error") or result.get("reason") or ""), result
+    assert reads == [], "no object read-back for a request that cannot overwrite a file"
+    assert _snapshot(work_dir) == before
+
+
+@pytest.mark.platforms("posix")
+def test_a_rollback_that_writes_still_reads_back_and_refuses_on_timeout(mgr, work_dir, monkeypatch, tmp_path):
+    # Control for the test above: the same slow git, and a request that would overwrite a file.
+    older, _latest = _two_checkpoints(mgr, work_dir)
+    (work_dir / "main.py").write_bytes(b"v3 unsaved\n")
+    reads = _counting_slow_git(monkeypatch, tmp_path)
+    before, listed = _snapshot(work_dir), _listing(mgr, work_dir)
+
+    result = mgr.restore(str(work_dir), older)
+
+    assert reads and "longer than 2s" in result["error"], result
+    assert _snapshot(work_dir) == before and _listing(mgr, work_dir) == listed
+
+
+def _during_read_back(monkeypatch, action):
+    real_run_git, done = manager._run_git, []
+
+    def run_git(args, *a, **kw):
+        out = real_run_git(args, *a, **kw)
+        if "--verify-objects" in args and not done:
+            done.append(action())
+        return out
+
+    monkeypatch.setattr(manager, "_run_git", run_git)
+    return done
+
+
+def _plant_damaged_file(work_dir: Path, name: str, data: bytes) -> Path:
+    sha = subprocess.run(["git", "hash-object", "--stdin"], input=data, capture_output=True,
+                         check=True).stdout.decode().strip()
+    obj = _store_path() / "objects" / sha[:2] / sha[2:]
+    obj.parent.mkdir(parents=True, exist_ok=True)  # before the store's first checkpoint too
+    obj.write_bytes(b"")
+    (work_dir / name).write_bytes(data)
+    return obj
+
+
+def test_history_trimmed_by_another_session_during_the_check_does_not_refuse_a_whole_undo(
+        mgr, work_dir, monkeypatch):
+    """Pruner.trim rewrites the history without gc: the checkpoint read back before the lock still
+    exists but is no longer an ancestor, and ``U ^R0`` then read every retained checkpoint."""
+    _plant_damaged_file(work_dir, "old.txt", b"used only by older checkpoints\n")
+    _checkpoint(mgr, work_dir, "a")
+    (work_dir / "main.py").write_bytes(b"v2\n")
+    _checkpoint(mgr, work_dir, "b")
+    (work_dir / "old.txt").unlink()
+    (work_dir / "main.py").write_bytes(b"v3\n")
+    target = _checkpoint(mgr, work_dir, "r0")
+    (work_dir / "main.py").write_bytes(b"v4 unsaved\n")
+    other = CheckpointManager(enabled=True, max_snapshots=3)
+
+    def trim():
+        (work_dir / "g.txt").write_bytes(b"other session\n")
+        other.new_turn()
+        return other.ensure_checkpoint(str(work_dir), "other session")
+
+    done = _during_read_back(monkeypatch, trim)
+    before = _snapshot(work_dir)
+    result = mgr.restore(str(work_dir), target)
+
+    assert done == [True] and len(_listing(mgr, work_dir)) == 3
+    assert result["success"], result
+    assert (work_dir / "main.py").read_bytes() == b"v3\n"
+    assert mgr.restore(str(work_dir), _listing(mgr, work_dir)[0])["success"]
+    assert _snapshot(work_dir) == {**before, "g.txt": b"other session\n"}  # the edit made mid-check too
+
+
+def test_another_sessions_checkpoint_during_the_check_does_not_refuse_a_whole_undo(mgr, work_dir, monkeypatch):
+    # The checkpoint added in between holds a damaged file deleted since; the undo does not use it.
+    older, _latest = _two_checkpoints(mgr, work_dir)
+    (work_dir / "main.py").write_bytes(b"v3 unsaved\n")
+    other = CheckpointManager(enabled=True, max_snapshots=50)
+
+    def checkpoint_then_delete():
+        _plant_damaged_file(work_dir, "mid.txt", b"only in the other session's checkpoint\n")
+        other.new_turn()
+        taken = other.ensure_checkpoint(str(work_dir), "other session")
+        (work_dir / "mid.txt").unlink()
+        return taken
+
+    done = _during_read_back(monkeypatch, checkpoint_then_delete)
+    before = _snapshot(work_dir)
+    result = mgr.restore(str(work_dir), older)
+
+    assert done == [True]
+    assert result["success"], result
+    _assert_refused_or_recoverable(mgr, work_dir, before, result)

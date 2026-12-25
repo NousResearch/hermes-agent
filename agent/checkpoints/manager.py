@@ -60,7 +60,8 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
-from agent.checkpoints.outcomes import GIT_TIMED_OUT, Take, safe_restore_report, unreadable_objects
+from agent.checkpoints.outcomes import (GIT_TIMED_OUT, Take, Unreadable, safe_restore_report, undo_gap,
+                                        unreadable_objects)
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -961,22 +962,17 @@ def _not_taken(error: str) -> Take:
 _NOT_SNAPSHOTTED = "Could not snapshot the current files first; rollback was not performed"
 
 
-def _undo_gap(store: Path, working_dir: str, undo: Take, clean_tip: Optional[str]) -> Optional[str]:
-    """Why ``undo`` cannot bring the current files back byte-for-byte, or None when it can.
-
-    A readable commit can still name a lost tree, an unchanged take can report the tip without
-    reading every subtree, and ``add -A`` keeps an existing object without reading it, so every
-    object is read back. ``clean_tip`` already read back whole, so only what is new since it is read
-    here; all of ``undo`` when there is none or it is gone (a missing ``^tip`` reads as damage).
-    """
-    if undo.commit is None:
-        return undo.error or "no snapshot was taken"
-    if undo.commit == clean_tip:
-        return None
-    since = [f"^{clean_tip}"] if clean_tip and _run_git(
-        ["cat-file", "-e", f"{clean_tip}^{{commit}}"], store, working_dir, allowed_returncodes={1, 128})[0] else []
-    bad = unreadable_objects(_run_git, store, working_dir, [undo.commit, *since], _GIT_TIMEOUT * 2)
-    return bad.why if bad else None
+def _unrestorable(store: Path, abs_dir: str, commit_hash: str, file_path: Optional[str]) -> Optional[dict]:
+    """A request no rollback can serve, answered before any object is read back."""
+    error = _validate_commit_hash(commit_hash) or (file_path and _validate_file_path(file_path, abs_dir))
+    if error:
+        return {"success": False, "error": error}
+    if not (store / "HEAD").exists():
+        return {"success": False, "error": "No checkpoints exist for this directory"}
+    ok, _, err = _run_git(["cat-file", "-t", commit_hash], store, abs_dir)
+    if not ok:
+        return {"success": False, "error": f"Checkpoint '{commit_hash}' not found", "debug": err or None}
+    return None
 
 
 class CheckpointManager:
@@ -1362,48 +1358,37 @@ class CheckpointManager:
         if refusal := host_feature_refusal("checkpoints", "Checkpoint restore"):
             return {"success": False, "error": refusal}
 
-        # Read the latest checkpoint back before taking the lock, which never waits: reading the
-        # whole project under it cost every other session its snapshot. Under the lock the undo
-        # check then reads only what is new since. Damage here may be in files the undo no longer
-        # uses, so it only means the locked check reads everything; a timeout would recur there.
-        store = _store_path()
         abs_dir = str(_normalize_path(working_dir))
-        tip = _ref_tip(store, abs_dir, _ref_name(_project_hash(abs_dir))) if (store / "HEAD").exists() else None
+        store = _store_path()
+        if refused := _unrestorable(store, abs_dir, commit_hash, file_path):
+            return refused
+        # Read the latest checkpoint back before taking the lock, which never waits for us: reading
+        # the whole project under it cost every other session its snapshot. Under the lock the undo
+        # check then reads only what is new since. Skipped for a safe restore that cannot restore
+        # anything (skipping only means the locked check reads the whole undo). Damage here may be
+        # in files the undo no longer uses; a timeout is answered only if a write is due.
+        tip = _ref_tip(store, abs_dir, _ref_name(_project_hash(abs_dir)))
+        if tip and safe and not file_path and not self._may_restore_agent_writes(store, abs_dir):
+            tip = None
         bad = unreadable_objects(_run_git, store, abs_dir, [tip], _GIT_TIMEOUT * 2) if tip else None
-        if bad and bad.timed_out:
-            return {"success": False, "error": f"{_NOT_SNAPSHOTTED}: {bad.why}"}
         try:
             # Wait out a session mid-snapshot rather than refuse the rollback the user asked for.
             with store_lock(_resolve_checkpoint_base(), wait=_GIT_TIMEOUT):
-                return self._restore(working_dir, commit_hash, file_path, safe, None if bad else tip)
+                return self._restore(abs_dir, commit_hash, file_path, safe, tip, bad)
         except (PruneError, OSError) as exc:
             return {"success": False, "error": str(exc)}
 
-    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool,
-                 clean_tip: Optional[str]) -> dict:
-        hash_err = _validate_commit_hash(commit_hash)
-        if hash_err:
-            return {"success": False, "error": hash_err}
+    def _may_restore_agent_writes(self, store: Path, abs_dir: str) -> bool:
+        """False only when a safe restore cannot restore a file: the ledger has entries and none
+        still holds Hermes' last write. An empty ledger means a full restore."""
+        ledger = _load_ledger(store, self._ledger_key(abs_dir))
+        return not ledger or any(
+            isinstance(e, dict) and e.get("sha256") is not None and _hash_file(Path(p)) in (None, e["sha256"])
+            for p, e in ledger.items())
 
-        abs_dir = str(_normalize_path(working_dir))
-
-        if file_path:
-            path_err = _validate_file_path(file_path, abs_dir)
-            if path_err:
-                return {"success": False, "error": path_err}
-
+    def _restore(self, abs_dir: str, commit_hash: str, file_path: str | None, safe: bool,
+                 tip: Optional[str], tip_bad: Optional[Unreadable]) -> dict:
         store = _store_path()
-
-        if not (store / "HEAD").exists():
-            return {"success": False, "error": "No checkpoints exist for this directory"}
-
-        ok, _, err = _run_git(
-            ["cat-file", "-t", commit_hash], store, abs_dir,
-        )
-        if not ok:
-            return {"success": False, "error": f"Checkpoint '{commit_hash}' not found",
-                    "debug": err or None}
-
         ok, tree_out, err = _run_git(
             ["ls-tree", "-r", "-z", commit_hash], store, abs_dir,
         )
@@ -1515,6 +1500,8 @@ class CheckpointManager:
                         "skipped_oversize": [],
                     }
 
+        if tip_bad and tip_bad.timed_out:  # a write is due and the locked check would time out too
+            return {"success": False, "error": f"{_NOT_SNAPSHOTTED}: {tip_bad.why}"}
         # Snapshot first so you can undo the undo; the checkout overwrites the only other copy.
         # Counted afresh: on a filesystem whose directory timestamps do not move, a remembered
         # refusal would lose the user's edits.
@@ -1524,11 +1511,15 @@ class CheckpointManager:
             oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES,
             prune=False,
         )
-        gap = _undo_gap(store, abs_dir, undo, clean_tip)
+        dir_hash = _project_hash(abs_dir)
+        gap = undo_gap(_run_git, store, abs_dir, undo, tip, tip_bad, _GIT_TIMEOUT * 2)
         if gap:
+            parent, commit, ref = undo.parent, undo.commit, _ref_name(dir_hash)
+            if undo.created and commit:  # put the list back, so "/rollback N" names the same checkpoint
+                _run_git(["update-ref", ref, parent, commit] if parent else ["update-ref", "-d", ref, commit],
+                         store, abs_dir)
             return {"success": False, "error": f"{_NOT_SNAPSHOTTED}: {gap}"}
 
-        dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
 
         if restore_paths is not None:
@@ -1763,7 +1754,7 @@ class CheckpointManager:
         if prune:
             self._prune(store, working_dir, ref)
 
-        return Take(new_sha, created=True)
+        return Take(new_sha, created=True, parent=ref_commit)
 
     def _staged_changes(
         self, store: Path, working_dir: str, index_file: Path, ref_commit: Optional[str],

@@ -69,6 +69,8 @@ export const frApproval: Partial<ApprovalCopy> = {
     undone: 'Supprimée',
     undoFailed: 'Suppression impossible'
   },
+  requestedBy: name => `Demandé par le sous-agent : ${name}`,
+  requestedByMore: (name, more) => `${name} (+${more} de plus)`,
   runsOn: {
     device: 'S’exécute sur votre ordinateur',
     deviceHint: 'Via cette app, hors de la machine ou du bac à sable de l’agent. N’approuvez que ce que vous voulez voir fait sur cet ordinateur.',

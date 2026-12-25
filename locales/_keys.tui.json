@@ -771,6 +771,8 @@
   "prompt.approval.once",
   "prompt.approval.pageEnd",
   "prompt.approval.pageMore",
+  "prompt.approval.requestedBy",
+  "prompt.approval.requestedByMore",
   "prompt.approval.schedule.always",
   "prompt.approval.schedule.batchCount",
   "prompt.approval.schedule.batchHint",

@@ -1412,6 +1412,7 @@ class GatewayAgent:
         if str(payload.get("approval_kind") or "").startswith("schedule"):
             self._reply_before_card()
         from approval.prompt import callback_accepts
+        from approval.requester import requester_line
         from tools.terminal_tool import _get_approval_callback
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
@@ -1422,8 +1423,9 @@ class GatewayAgent:
             extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
             if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
                 extra["jobs"] = payload["jobs"]
-            if payload.get("why") and callback_accepts(callback, "why"):
-                extra["why"] = payload["why"]
+            notes = [line for line in (requester_line(payload), payload.get("why")) if line]
+            if notes and callback_accepts(callback, "why"):
+                extra["why"] = "\n".join(notes)
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,

@@ -3,7 +3,7 @@ import type {
   SessionInfo
 } from '@hermes/shared/gateway-types'
 
-import { approvalJobs } from '../lib/approvalJobs.js'
+import { approvalJobs, approvalRequester } from '../lib/approvalJobs.js'
 
 import { patchOverlayState } from './overlayStore.js'
 import { patchUiState } from './uiStore.js'
@@ -157,7 +157,8 @@ export function openCanonicalApproval(
       requestId: shared.prompt_id,
       sharedControl,
       smartDenied: shared.smart_denied === true,
-      why: typeof shared.why === 'string' && shared.why ? shared.why : undefined
+      why: typeof shared.why === 'string' && shared.why ? shared.why : undefined,
+      ...approvalRequester(shared)
     }
   })
   setStatus('approval needed')

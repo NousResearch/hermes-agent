@@ -72,6 +72,8 @@ export const esApproval: Partial<ApprovalCopy> = {
     undone: 'Eliminada',
     undoFailed: 'No se pudo eliminar'
   },
+  requestedBy: name => `Lo pide el subagente: ${name}`,
+  requestedByMore: (name, more) => `${name} (+${more} más)`,
   runsOn: {
     device: 'Se ejecuta en tu computadora',
     deviceHint: 'A través de esta app, fuera de la máquina o el sandbox del agente. Aprueba solo lo que quieras que se haga en esta computadora.',

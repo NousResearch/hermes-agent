@@ -405,6 +405,8 @@ export const zhHantAssistant = {
         undone: '已刪除',
         undoFailed: '無法刪除'
       },
+      requestedBy: name => `提出請求的子代理：${name}`,
+      requestedByMore: (name, more) => `${name}（另有 ${more} 個）`,
       runsOn: {
         device: '在你的電腦上執行',
         deviceHint: '透過此應用程式執行，在代理自己的機器或沙盒之外。只核准你希望在這台電腦上執行的操作。',

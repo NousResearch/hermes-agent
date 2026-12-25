@@ -718,6 +718,8 @@ gateway:
     deadline: "Ha {window} alatt nem válaszolsz, NEM fut le."
     not_requester: "Csak {requester} válaszolhat erre a jóváhagyásra."
     not_requester_admins_only: "Erre a jóváhagyásra csak adminisztrátor vagy listázott jóváhagyó válaszolhat."
+    requested_by: "Alügynök kéri: {name}"
+    requested_by_more: "{name} (+{more} további)"
     audience_requester: "Válaszolhat: {requester}, egy listázott jóváhagyó vagy egy adminisztrátor."
     audience_listed: "Válaszolhat: egy listázott jóváhagyó vagy egy adminisztrátor."
     audience_reviewer: "Jóváhagyhat: egy listázott jóváhagyó vagy egy adminisztrátor. Elutasítani itt bárki tudja."

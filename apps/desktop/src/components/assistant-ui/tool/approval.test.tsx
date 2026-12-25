@@ -106,6 +106,31 @@ describe('PendingApprovalStack', () => {
     expect(screen.queryByText(/plugin approval rule/)).toBeNull()
   })
 
+  it('names the subagent that asked, outside the command block, and nothing for the main agent', () => {
+    const card = (asker: Record<string, unknown>) => {
+      cleanup()
+      clearAllPrompts()
+      $activeSessionId.set('sess-1')
+      setApprovalRequest({
+        command: 'rm -rf build',
+        description: 'recursive delete',
+        sessionId: 'sess-1',
+        ...approvalKindFields(
+          canonicalPromptParams('approval', 'sess-1', { command: 'rm -rf build', prompt_id: 'p1', ...asker })
+        )
+      })
+
+      return render(<PendingApprovalStack />).container
+    }
+
+    const line = '[data-slot="tool-approval-requester"]'
+    const child = card({ requested_by: 'Audit files', requested_by_more: 1 })
+    expect(child.querySelector(line)?.textContent).toBe('Asked by subagent: Audit files (+1 more)')
+    expect(child.querySelector('pre')?.textContent).toBe('rm -rf build')
+    expect(card({ requested_by: 'Audit files' }).querySelector(line)?.textContent).toBe('Asked by subagent: Audit files')
+    expect(card({}).querySelector(line)).toBeNull()
+  })
+
   it('says which machine a command runs on: your computer is never drawn like the agent’s sandbox', () => {
     const card = (runs_on: unknown) => {
       cleanup()

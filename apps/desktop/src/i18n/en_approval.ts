@@ -83,6 +83,8 @@ export const enApproval: ApprovalCopy = {
     undone: 'Removed',
     undoFailed: 'Could not remove'
   },
+  requestedBy: name => `Asked by subagent: ${name}`,
+  requestedByMore: (name, more) => `${name} (+${more} more)`,
   runsOn: {
     device: 'Runs on your computer',
     deviceHint: 'Through this app, outside the computer or sandbox the agent runs in. Approve only what you want done on this computer.',

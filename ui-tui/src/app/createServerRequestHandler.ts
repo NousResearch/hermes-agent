@@ -1,7 +1,7 @@
 import type { ServerRequest } from '@hermes/shared/json-rpc-channel'
 
 import { t } from '../i18n/runtime.js'
-import { approvalJobs } from '../lib/approvalJobs.js'
+import { approvalJobs, approvalRequester } from '../lib/approvalJobs.js'
 import type { ClarifyQuestion } from '../types.js'
 
 import { patchOverlayState } from './overlayStore.js'
@@ -117,7 +117,8 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
             kind: str(p.kind) || undefined,
             requestId: request.id,
             smartDenied: p.smart_denied === true,
-            why: str(p.why) || undefined
+            why: str(p.why) || undefined,
+            ...approvalRequester(p)
           }
         })
         open(request, t('session.status.approvalNeeded'))

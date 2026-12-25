@@ -63,6 +63,8 @@ export const zhApproval: Partial<ApprovalCopy> = {
     undone: '已删除',
     undoFailed: '无法删除'
   },
+  requestedBy: name => `提出请求的子代理：${name}`,
+  requestedByMore: (name, more) => `${name}（另有 ${more} 个）`,
   runsOn: {
     device: '在你的电脑上运行',
     deviceHint: '通过此应用运行，在代理自己的机器或沙盒之外。只批准你希望在这台电脑上执行的操作。',

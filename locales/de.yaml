@@ -715,6 +715,8 @@ gateway:
     deadline: "Wenn Sie nicht innerhalb von {window} antworten, wird er NICHT ausgeführt."
     not_requester: "Nur {requester} kann diese Freigabe beantworten."
     not_requester_admins_only: "Nur ein Admin oder eine gelistete freigebende Person kann diese Freigabe beantworten."
+    requested_by: "Angefragt von Subagent: {name}"
+    requested_by_more: "{name} (+{more} weitere)"
     audience_requester: "Antworten können: {requester}, eine gelistete freigebende Person oder ein Admin."
     audience_listed: "Antworten können: eine gelistete freigebende Person oder ein Admin."
     audience_reviewer: "Freigeben können: eine gelistete freigebende Person oder ein Admin. Ablehnen kann hier jede Person."

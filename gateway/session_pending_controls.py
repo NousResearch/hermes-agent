@@ -9,6 +9,7 @@ import time
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
 from approval.gate import list_gateway_approvals, resolve_gateway_approval
+from approval.requester import requester_fields
 from tools.connectors.effects import redact_effect
 
 
@@ -72,6 +73,7 @@ class PendingControls:
                     prompt['boundary'] = deepcopy(data['boundary'])
             if data.get('why'):
                 prompt['why'] = _redact_approval_command(data['why'])
+            prompt.update(requester_fields(data))
             if (effect := redact_effect(data.get('effect'))) is not None:
                 prompt['effect'] = effect
             if 'edit' in data:
@@ -112,9 +114,14 @@ class PendingControls:
     def snapshot(self, session_id, generation):
         with self.events.lock:
             for prompt_id, (route, prompt) in list(self.pending.items()):
-                active = (prompt_id in self.remote_responders or
-                          (not route.event.is_set() if prompt['kind'] == 'clarify' else
-                           any(p['request_id'] == prompt_id for p in list_gateway_approvals(route))))
+                if prompt_id in self.remote_responders:
+                    active = True
+                elif prompt['kind'] == 'clarify':
+                    active = not route.event.is_set()
+                else:
+                    live = next((p for p in list_gateway_approvals(route) if p['request_id'] == prompt_id), None)
+                    active = live is not None
+                    prompt.update(requester_fields(live or {}))  # other subagents may have joined it since
                 if prompt['execution_generation'] != generation or not active:
                     del self.pending[prompt_id]
                     self.remote_responders.pop(prompt_id, None)

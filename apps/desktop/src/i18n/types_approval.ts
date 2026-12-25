@@ -56,6 +56,10 @@ export interface ApprovalCopy {
     undone: string
     undoFailed: string
   }
+  /** The subagent a card comes from: *name* is its task text. */
+  requestedBy: (name: string) => string
+  /** The same name when *more* other askers wait on this one answer. */
+  requestedByMore: (name: string, more: number) => string
   /** On a command card: the machine the command will run on (`runs_on`). */
   runsOn: ApprovalRunsOnCopy
   boundary: ApprovalBoundaryCopy

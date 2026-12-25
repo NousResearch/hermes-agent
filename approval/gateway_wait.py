@@ -17,7 +17,7 @@ import time
 import uuid
 
 from tools.context import get_interrupt_reason, is_interrupted
-from approval import context as _ctx
+from approval import context as _ctx, requester
 from approval.human_wait import activity_heartbeat, human_wait_window
 
 logger = logging.getLogger("approval.gate")
@@ -26,10 +26,12 @@ logger = logging.getLogger("approval.gate")
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
     __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "include",
-                 "observers", "owner", "reason", "result", "settle", "text_deny_only")
+                 "joined", "observers", "owner", "reason", "result", "settle", "subagent_id", "text_deny_only")
 
     def __init__(self, data: dict):
         self.owner = None
+        self.subagent_id = ""  # the asking child and those sharing its prompt (approval/requester.py): display only
+        self.joined: set[str] = set()
         # Coalescing key: a digest of what will EXECUTE (set by the waiter), not just the possibly
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
@@ -210,6 +212,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
         # Unique per request: no follower can join it, and it joins no leader.
         entry.identity = _identity_digest(f"uncoalesced:{entry.data['request_id']}")
     entry.owner = owner
+    requester.stamp(entry)
     # Captured before the entry is published: a coalesced follower can find it while the pre-request
     # hooks still run, and must wait this same timeout rather than re-read a since-edited config.
     timeout_s = entry.data["timeout_s"] = _ctx._get_approval_timeout()
@@ -233,6 +236,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             if leader is None:
                 _enqueue()
                 break
+            requester.note_joined(leader, entry)
         adopted = _await_coalesced_leader(session_key, leader, payload)
         if adopted is not None:
             return adopted

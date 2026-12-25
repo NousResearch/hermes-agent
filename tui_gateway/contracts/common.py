@@ -312,6 +312,8 @@ class PendingApproval(OpenModel):
     runs_on: str | None = None  # the terminal backend it runs under; ``device`` = the user's own computer
     boundary: ApprovalBoundary | None = None  # approval/boundary.py facts for that backend
     why: str | None = None
+    requested_by: str | None = None  # the subagent that asked, as its task text; absent = the main agent
+    requested_by_more: int | None = None  # other askers this one answer covers
     rule_proposal: RuleProposal | None = None
 
 

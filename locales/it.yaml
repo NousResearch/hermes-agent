@@ -715,6 +715,8 @@ gateway:
     deadline: "Se non rispondi entro {window} NON verrà eseguito."
     not_requester: "Solo {requester} può rispondere a questa approvazione."
     not_requester_admins_only: "Solo un amministratore o un approvatore elencato può rispondere a questa approvazione."
+    requested_by: "Richiesto dal subagente: {name}"
+    requested_by_more: "{name} (+{more} altri)"
     audience_requester: "Possono rispondere: {requester}, un approvatore elencato o un amministratore."
     audience_listed: "Possono rispondere: un approvatore elencato o un amministratore."
     audience_reviewer: "Possono approvare: un approvatore elencato o un amministratore. Chiunque qui può negare."

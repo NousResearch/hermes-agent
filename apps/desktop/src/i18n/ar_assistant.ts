@@ -401,6 +401,8 @@ export const arAssistant = {
         undone: 'تمت الإزالة',
         undoFailed: 'تعذّرت الإزالة'
       },
+      requestedBy: name => `طلبه الوكيل الفرعي: ${name}`,
+      requestedByMore: (name, more) => `${name} (+${more} آخرون)`,
       runsOn: {
         device: 'يعمل على حاسوبك',
         deviceHint: 'عبر هذا التطبيق، خارج جهاز الوكيل أو بيئته المعزولة. وافق فقط على ما تريد تنفيذه على هذا الحاسوب.',

@@ -92,9 +92,23 @@ _GATED = [
     ("patch", {"mode": "patch", "patch": "*** Begin Patch\n*** Move File: /srv/x.yaml -> /srv/h/Config.yaml\n*** End Patch"}),
     ("execute_code", {"code": 'with Path(home, "config.yaml").open("w") as f: f.write(text)'}),
     ("execute_code", {"code": 'os.replace(tmp, home + "/config.yaml")'}),
+    # A link made now lets a later write reach the config under another name.
+    *[("terminal", {"command": command}) for command in (
+        "ln -s /p/config.yaml n.yaml", "ln /p/config.yaml n.yaml", "cp -l /p/config.yaml n.yaml",
+        "cp -s /p/config.yaml n.yaml", "cp -al /p/config.yaml n.yaml", "cp --link /p/config.yaml n.yaml",
+        "cp --symbolic-link /p/config.yaml n.yaml",
+    )],
+    *[("execute_code", {"code": code}) for code in (
+        'os.symlink("/p/config.yaml", "n")', 'os.link("/p/config.yaml", "n")',
+        'Path("n").symlink_to("/p/config.yaml")', 'Path("n").hardlink_to("/p/config.yaml")',
+    )],
 ]
 _FREE = [
     ("cronjob_manage", {"action": "list"}),
+    *[("terminal", {"command": command}) for command in (
+        "cp /p/config.yaml /tmp/b.yaml", "cp -a /p/config.yaml /tmp/b.yaml", "cat /p/config.yaml",
+        "ln -s /p/other.yaml n.yaml",
+    )],
     ("terminal", {"command": "hermes kanban list"}),
     ("terminal", {"command": "hermes -p ops kanban --board b show t_1 && hermes cron status"}),
     ("terminal", {"command": "hermes kanban boards list; hermes connectors list; hermes kanban --help"}),
@@ -328,7 +342,7 @@ def test_a_room_write_through_a_link_whose_name_ends_in_a_space_asks(room, tmp_p
     assert tool_policy_block("write_file", {"path": str(link), "content": "x"})
 
 
-@pytest.mark.parametrize("unit", ["run([", 'run("', "exec(   ", "spawn(a.", '"'])
+@pytest.mark.parametrize("unit", ["run([", 'run("', "exec(   ", "spawn(a.", '"', "ln config.yaml ", "cp config.yaml "])
 def test_adversarial_text_is_judged_quickly(room, unit):
     text = (unit * 100_000)[:100_000]
     start = time.monotonic()

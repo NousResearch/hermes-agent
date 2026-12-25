@@ -246,7 +246,7 @@ In a multi-agent room a request often comes from another agent, so it authorizes
 - every MCP tool, reads included, except those listed in `approvals.room_allow`
 - `manage_connections` and every remote connector tool
 - `terminal`, `execute_code` or `process_manage` input that spells out `hermes kanban` or `hermes cron` with a subcommand that is not a read, or `hermes connectors call`
-- the same three tools' input that changes what a room may do: `hermes config set` / `unset` / `edit` / `migrate`, `hermes approvals suggest --apply`, `hermes setup`, `hermes import`, input that names `room_allow` (reading it back with `hermes config get` does not ask), and writes to a `config.yaml`, including `write_file` and `patch` on any file of that name (those two always refuse this profile's own, in a room or not)
+- the same three tools' input that changes what a room may do: `hermes config set` / `unset` / `edit` / `migrate`, `hermes approvals suggest --apply`, `hermes setup`, `hermes import`, input that names `room_allow` (reading it back with `hermes config get` does not ask), and writes to a `config.yaml`, including `write_file` and `patch` on any file of that name (those two always refuse this profile's own, in a room or not); making a link to a `config.yaml` (`ln`, `cp -l` / `-s`, `os.symlink`, `os.link`) asks too
 - the same three tools' input that starts another agent session, which would run outside the room: `hermes` with no subcommand, `hermes chat`, `-z` / `--oneshot`, `-r` / `--resume`, `-c` / `--continue`, `--tui`, `--cli`, `hermes acp`, `hermes peer dm` / `run`, `hermes webhook test`, `hermes-agent` and `hermes-acp`
 
 ```yaml
@@ -260,7 +260,7 @@ A member on the [codex app-server runtime](./features/codex-app-server-runtime.m
 
 `room_allow` exempts MCP tools only, never kanban, delegation, cron or CLI calls, and a value that is not a list of text exempts nothing. The approval is offered as once or deny: `--yolo`, `approvals.mode: off` and earlier `session` / `always` answers do not cover it, and with nobody to answer the call stays blocked. An `approvals.tools` `deny` rule still wins. Direct chats are not affected.
 
-The command check reads the command text. It does not see a direct API call, a script file or an alias, so use an isolated terminal backend when you need containment.
+The command check reads the command text. It does not see a direct API call, a script file or an alias, nor a terminal write through a link that already existed, and links on container and SSH backends are not followed, so use an isolated terminal backend when you need containment.
 
 ### Approval Timeout
 

@@ -34,11 +34,14 @@ _CLI_READS = {
 }
 # Naming the MCP exemption list asks, except to read it back.
 _ROOM_ALLOW_READ = re.compile(r"\bconfig[ \t]+get[ \t]+[\w.]+")
-# Writes the shell-shaped dangerous patterns miss: in-place editors, and code writing a file.
+# Writes the shell-shaped dangerous patterns miss: in-place editors, code writing a file, and making a link
+# (a later write through it changes the file under another name). ``cp``'s scan stops at the next ``cp``: linear.
 _CONFIG_WRITE = re.compile(
     r"""\b(?:sed|perl|ruby|yq)\b[^;|&\n]*\s(?:-\w*i\b|--in-?place)|\b(?:truncate|patch)\b"""
     r"""|\.(?:write\w*|rename|copy\w*|move)\s*\(|\bos\.replace\s*\(|\bdump\s*\("""
-    r"""|\bopen\s*\((?:[^\n]*(?:,|mode\s*=))?\s*["'][wax][+bt]{0,2}["']""")
+    r"""|\bopen\s*\((?:[^\n]*(?:,|mode\s*=))?\s*["'][wax][+bt]{0,2}["']"""
+    r"""|\bln\b|\bos\.(?:sym)?link\s*\(|\.(?:symlink|hardlink)_to\s*\("""
+    r"""|\bcp\b(?:(?!\bcp\b)[^;|&\n])*\s(?:-(?:(?![ls])[a-zA-Z])*[ls]|--(?:symbolic-)?link\b)""")
 _PATCH_TARGET = re.compile(r"^\*\*\*\s*(?:Update|Add|Delete|Move)\s+File:\s*(.+)$", re.MULTILINE)
 # Ways to start another agent session, which would run outside this room with no one asking.
 _AGENT_SCRIPTS = frozenset({"hermes-agent", "hermes-acp"})  # the other console scripts

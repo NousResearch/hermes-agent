@@ -40,6 +40,16 @@ def test_refs_of_two_documents_do_not_share_a_prefix():
     assert len(tags) == 50 and all(re.fullmatch("[a-z]{5}", tag) for tag in tags)
 
 
+def test_a_dialog_that_opens_while_the_page_is_read_is_reported():
+    def held(*_args, **_kwargs):  # a page behind a dialog answers nothing
+        raise TimeoutError("timed out")
+
+    dialogs = iter([None, {"type": "alert", "message": "Revoked"}])
+    helpers = SimpleNamespace(cdp=held, _send=lambda _request: {"dialog": next(dialogs)})
+    browser_use_page.install(helpers)
+    assert "alert dialog is open: 'Revoked'" in helpers.page_list()
+
+
 def test_text_typed_by_fill_ref_is_masked_like_fill_input():
     assert _TYPING_CALLS["fill_ref"] == _TYPING_CALLS["fill_input"]
 
@@ -206,6 +216,14 @@ except RuntimeError as e: print(e)
 print('then', js("log.textContent"))
 """)["output"]
         assert "log hit\ngrown True" in out and "then hit\n" in out + "\n" and "scrolled into view" in out, out
+
+    def test_the_wait_for_a_control_to_stop_does_not_shorten_the_wait_for_an_answer(self, page):
+        out = page("""
+js("document.body.innerHTML = `<style>@keyframes go{from{transform:translateX(0)}to{transform:translateX(400px)}}</style><button style='animation:go 1s linear'"
+   " onclick=\\"setTimeout(()=>{msg.textContent='Sent!'},250)\\">Send</button><div id=msg role=status></div>`")
+print(click_ref(ref('Send')))
+""")["output"]
+        assert "notice: Sent!" in out, out
 
     def test_a_control_that_ignores_the_mouse_does_not_click_what_contains_it(self, page):
         out = page("""

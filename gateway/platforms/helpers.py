@@ -596,16 +596,26 @@ def split_markdown_table_row(line: str) -> list[str]:
     return split_table_row(line)
 
 
+def split_table_line_breaks(rows: list[list[str]]) -> list[list[str]]:
+    """Table *rows* (header first, raw cells, equal lengths) with each ``<br>`` in a body cell turned
+    into a further row under it. The header stays one row, since a divider must follow it."""
+    from agent.markdown_tables import cell_rows, split_cell_lines
+    header, *body = [[split_cell_lines(cell) for cell in row] for row in rows]
+    return [[" ".join(lines) for lines in header], *(row for cells in body for row in cell_rows(cells))]
+
+
 def _render_table_block(table_block: list[str]) -> str:
     """Render a GFM table as bold-heading + bullet groups (same alignment logic as Telegram's
     renderer: without a row-label column the full row is data and the heading bullet is skipped)."""
+    from agent.markdown_tables import split_cell_lines
     headers = split_markdown_table_row(table_block[0]) if len(table_block) >= 3 else []
     if len(headers) < 2:
         return "\n".join(table_block)
     has_row_label_col = len(split_markdown_table_row(table_block[2])) == len(headers) + 1
     rendered_groups: list[str] = []
     for index, row in enumerate(table_block[2:], start=1):
-        cells = split_markdown_table_row(row)
+        # <br> has no meaning on a chat platform: a cell's further lines sit under its bullet.
+        cells = ["\n  ".join(split_cell_lines(cell)) for cell in split_markdown_table_row(row)]
         if has_row_label_col:
             heading = cells[0] if cells and cells[0] else f"Row {index}"
             data_cells = cells[1:]
@@ -615,7 +625,8 @@ def _render_table_block(table_block: list[str]) -> str:
         data_cells = (data_cells + [""] * len(headers))[: len(headers)]
         bullets = [f"• {header}: {value}" for header, value in zip(headers, data_cells)
                    if has_row_label_col or value != heading]
-        rendered_groups.append("\n".join([f"**{heading}**", *bullets]))
+        title = " ".join(heading.split("\n  "))
+        rendered_groups.append("\n".join([f"**{title}**", *bullets]))
     return "\n\n".join(rendered_groups)
 
 

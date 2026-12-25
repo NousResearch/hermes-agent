@@ -73,6 +73,8 @@ def _pop_call_entry(entries_by_name: dict, name, call_id):
 class CLIStreamMixin:
     """Streaming output, reasoning preview, tool progress callbacks, and busy-command spinner for the interactive CLI"""
 
+    final_response_markdown: str  # "render", "strip" or "raw"; set by the CLI's init
+
     def _on_thinking(self, text: str) -> None:
         """Called by agent when thinking starts/stops. Updates TUI spinner."""
         if getattr(getattr(self, "agent", None), "_mute_notification_reply", False):
@@ -487,6 +489,21 @@ class CLIStreamMixin:
         for row in rows:
             _cprint(f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}")
 
+    def _mark_stream_breaks(self, line: str) -> str:
+        """*line* with its ``<br>`` tags marked as line breaks, unless it is code or markdown is shown raw."""
+        from agent.markdown_tables import mark_line_breaks
+        from hermes_cli.cli_modern_layout import _next_fence
+        is_code, self._stream_fence = _next_fence(line, getattr(self, "_stream_fence", None))
+        return line if is_code or self.final_response_markdown == "raw" else mark_line_breaks(line)
+
+    def _emit_answer_line(self, line: str) -> None:
+        """Print one source line of the answer: more than one row when it holds ``<br>`` tags."""
+        from agent.markdown_tables import unmark_cell_breaks
+        from cli import _strip_markdown_syntax
+        shown = _strip_markdown_syntax(line) if self.final_response_markdown == "strip" else line
+        for row in unmark_cell_breaks(shown).split("\n"):
+            self._emit_stream_line(row, source_row=line)
+
     def _flush_stream_table_buf(self) -> None:
         """Emit the held table block re-aligned as a whole. Cell-level markdown is stripped FIRST
         so the realigner pads to the final visible width, not the marker-decorated width."""
@@ -508,7 +525,7 @@ class CLIStreamMixin:
         """Emit filtered text to the streaming display."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
         from cli import (
-            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, _strip_markdown_syntax, datetime)
+            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, datetime)
         if not text:
             return
         # Close a still-open reasoning box on the first content token so the answer streams
@@ -556,6 +573,7 @@ class CLIStreamMixin:
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)
+            line = self._mark_stream_breaks(line)
             # The preview mirrored this line; drop it before anything prints (printing above the
             # prompt repaints the spinner, so no separate invalidate).
             blanked = self._drop_stream_preview()
@@ -573,10 +591,7 @@ class CLIStreamMixin:
                 if blanked:
                     self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
                 continue
-            source = line
-            if self.final_response_markdown == "strip":
-                line = _strip_markdown_syntax(line)
-            self._emit_stream_line(line, source_row=source)
+            self._emit_answer_line(line)
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
         # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
@@ -617,7 +632,7 @@ class CLIStreamMixin:
             return
         try:
             from agent.markdown_tables import is_table_divider, looks_like_table_row
-            from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
+            from cli import _ACCENT, _RST, _cprint
             # Still inside a "reasoning block" at end-of-stream = false positive (the model
             # mentioned a tag in prose and never closed it): recover the buffer as regular text.
             if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
@@ -632,14 +647,12 @@ class CLIStreamMixin:
                 self._stream_buf
                 and getattr(self, "_in_stream_table", False)
                 and (looks_like_table_row(self._stream_buf) or is_table_divider(self._stream_buf))):
-                self._stream_table_buf.append(self._stream_buf)
+                self._stream_table_buf.append(self._mark_stream_breaks(self._stream_buf))
                 self._stream_buf = ""
             if getattr(self, "_stream_table_buf", None):
                 self._flush_stream_table_buf()
             if self._stream_buf:
-                source = self._stream_buf
-                line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
-                self._emit_stream_line(line, source_row=source)
+                self._emit_answer_line(self._mark_stream_breaks(self._stream_buf))
                 self._stream_buf = ""
             if self._stream_box_opened and getattr(self, "_stream_box_live", False):
                 if getattr(self, "_modern_layout", False):
@@ -679,6 +692,7 @@ class CLIStreamMixin:
         self.__dict__.pop("_tool_gen_announced", None)
         self._stream_table_buf = []
         self._in_stream_table = False
+        self._stream_fence = None  # the open ``` fence of this answer, whose <br> tags are code
         self._stream_box_live = False
         self._stream_preview = None  # the spinner text this segment's partial-line preview set
         self._stream_preview_painted = False  # a segment's first preview skips the repaint throttle

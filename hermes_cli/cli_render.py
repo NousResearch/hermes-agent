@@ -436,6 +436,7 @@ def _terminal_width_for_streaming() -> int:
 def _render_final_assistant_content(text: str, mode: str = "render"):
     """Render final assistant content as markdown, stripped text, or raw text."""
     from cli import _preserve_windows_dot_segments_for_markdown, _rich_text_from_ansi, _strip_markdown_syntax, _terminal_columns, realign_markdown_tables
+    from agent.markdown_tables import mark_line_breaks
     from rich.markdown import Markdown
 
     # 1 border cell each side + margin so resize races don't push a borderline table into soft-wrap.
@@ -444,14 +445,15 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
     normalized_mode = str(mode or "render").strip().lower()
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
-        return _RichText(realign_markdown_tables(_strip_markdown_syntax(text), panel_width))
+        return _RichText(realign_markdown_tables(_strip_markdown_syntax(mark_line_breaks(text or "")), panel_width))
     if normalized_mode == "raw":
         return _rich_text_from_ansi(text or "")
 
     # Normalising under-padded tables up front gives narrow-panel fallbacks consistent input.
     plain = _rich_text_from_ansi(text or "").plain
     plain = _preserve_windows_dot_segments_for_markdown(plain)
-    plain = realign_markdown_tables(plain, panel_width)
+    # Rich drops <br> and glues the words around it; two trailing spaces are a Markdown line break.
+    plain = realign_markdown_tables(mark_line_breaks(plain, "  \n"), panel_width)
     return Markdown(plain)
 
 

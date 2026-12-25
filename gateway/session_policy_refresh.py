@@ -160,8 +160,8 @@ def _prepare(authority, session_id, mcp_only=False, adopt_only=False):
         # The canonical Bot Chat committed on a terminal surface moves to the Desktop's on the same open.
         from gateway.session_local_migration import desktop_bot_chat, follow_bot_chat
         base = desktop_bot_chat(authority, session_id, follow_bot_chat(authority, session_id, old, live, picked))
-        from gateway.session_follow_provider import follow_provider
-        base = follow_provider(base, live)
+        from gateway.session_follow_provider import earlier_pick, follow_provider
+        base = follow_provider(base, live, picked_in=earlier_pick(base, home) if 'model' in picked else None)
     if adopt_only:
         return None if base is old else (stored, old, base, {}, set(), generation)
     policy, secrets, replaced = refreshed_policy(base, live, terminal, picked=picked, mcp_only=mcp_only)
@@ -173,9 +173,9 @@ def _rebind(authority, session_id, old, policy, fresh, replaced):
     refreshed sections' private values are the profile's current ones (the stored ones there are neither
     re-read nor checked: a rotated key is what the refresh picks up, not a revoked credential). A policy
     that follows its profile from this open on keeps none of its followed sections' frozen values."""
-    from gateway.session_policy import bind_launch_key, launch_key
+    from gateway.session_policy import FOLLOW_SECTIONS, bind_launch_key, launch_key
     from gateway.session_policy_credentials import recover_config_secrets
-    skip = (*policy.unfrozen_sections, *replaced)
+    skip = (*(FOLLOW_SECTIONS if policy.follows_profile else policy.followed_sections), *replaced)
     secrets = recover_config_secrets(authority, old, skip) if old.config_secret_ref else {}
     secrets.update(fresh)
     return bind_launch_key(authority, session_id, policy, launch_key(authority, old), config_secrets=secrets)
@@ -237,7 +237,8 @@ async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
         pending.discard(ref.session_id)
         return False
     stored, old, policy, secrets, replaced, generation = prepared
-    if set(policy.unfrozen_sections) - set(old.unfrozen_sections) or policy.platform != old.platform:
+    if ((policy.follows_profile, policy.follows_provider, policy.platform)
+            != (old.follows_profile, old.follows_provider, old.platform)):
         pending.add(ref.session_id)  # until this commit lands
     moved = json.loads(policy.terminal_json) != json.loads(old.terminal_json)
     policy = _rebind(authority, ref.session_id, old, policy, secrets, replaced)

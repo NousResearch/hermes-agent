@@ -15,6 +15,7 @@ import json
 import sqlite3
 import threading
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from tests.waiting import async_wait_until
 
 OWN, PINNED, OTHER = (f'http://127.0.0.1:{port}/v1' for port in (1, 2, 3))
 VAR, SETTING = '${LAB_KEY}', {'gateway': {'chats_follow_provider_config': True}}
+LEFT = ('launch_credentials_unavailable', 'model.provider')  # the profile no longer has the chat's provider or address
 # form: (config.yaml, what the managed scope pins inside, (address, key) outside, (address, key) inside)
 FORMS = {
     'address': ({'model': {'provider': 'custom', 'default': 'm', 'base_url': OWN, 'api_key': VAR}},
@@ -124,13 +126,17 @@ class _Gateway:
     async def open(self, sid):
         await self.call('session.resume', session_id=sid)
 
-    async def edit(self, sid, operation, **payload):
+    async def reply(self, sid, operation, **payload):
         row = session_row(self.authority.persistence, sid)
         self.count += 1
-        done = await self.call('session.mutate', session_id=sid, operation=operation, payload=payload,
-                               request_id=f'{self.authority.instance_id}-edit-{self.count}',
-                               expected_revision=row['runtime_revision'], expected_generation=row['runtime_generation'])
-        assert done.get('status') not in ('confirmation_required', 'refused'), done
+        return await self.owner.dispatch({'id': 1, 'method': 'session.mutate', 'params': {
+            'session_id': sid, 'operation': operation, 'payload': payload,
+            'request_id': f'{self.authority.instance_id}-edit-{self.count}',
+            'expected_revision': row['runtime_revision'], 'expected_generation': row['runtime_generation']}})
+
+    async def edit(self, sid, operation, **payload):
+        reply = await self.reply(sid, operation, **payload)
+        assert 'result' in reply and reply['result'].get('status') not in ('confirmation_required', 'refused'), reply
 
     async def pick(self, sid, **payload):
         await self.edit(sid, 'model', **payload)
@@ -143,13 +149,23 @@ class _Gateway:
             restore_local_session(self.authority, sid)
         return policy_for_source(self.authority.runner, self.authority.sessions[sid].source)
 
-    def route(self, sid):
-        """``(model, address, key)`` of the chat's next turn, in the policy scope a turn enters."""
+    def runtime(self, sid):
+        """``(model, runtime)`` of the chat's next turn, in the policy scope a turn enters."""
         from gateway.session_policy import policy_scope
         with policy_scope(self.policy(sid), authority=self.authority):
-            model, runtime = self.authority.runner._resolve_session_agent_runtime(
-                source=self.authority.sessions[sid].source)
+            return self.authority.runner._resolve_session_agent_runtime(source=self.authority.sessions[sid].source)
+
+    def route(self, sid):
+        model, runtime = self.runtime(sid)
         return model, runtime.get('base_url'), runtime.get('api_key')
+
+    def outcome(self, sid):
+        """The next turn's route, or the reason and field it is refused with, and the fallbacks of its config."""
+        from persistence.core.errors import AuthorityRefusal
+        try:
+            return self.route(sid), self.policy(sid).config(self.authority).get('fallback_providers')
+        except AuthorityRefusal as refusal:
+            return (refusal.reason, refusal.field), None
 
 
 @pytest.mark.asyncio
@@ -231,12 +247,45 @@ async def test_a_chat_keeps_its_model_when_the_users_address_or_default_model_ch
         await gw.open(sid)
         assert gw.route(sid)[:2] == (model, PINNED) and gw.route(sid)[2] not in ('key-one', 'key-two')
     # The profile left the plain address the chat was on for another provider: what was said to a server of the user's
-    # is not sent there. The chat stays with the address it knows, without any key, until the user picks a model.
+    # is not sent there. The chat is refused, like one whose key was removed, until the user picks a model.
     lab.profile({'model': {'provider': 'desk', 'default': 'new'},
                  'providers': {'desk': {'base_url': OTHER, 'api_key': 'key-desk'}}})
     async with lab.gateway() as gw:
         await gw.open(sid)
-        assert gw.route(sid)[:2] == (model, OWN) and not str(gw.route(sid)[2]).startswith('key-')
+        assert gw.outcome(sid)[0] == LEFT
+        await gw.pick(sid, model='new', provider='desk')
+        assert gw.route(sid) == ('new', OTHER, 'key-desk')
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('before', [
+    {'model': {'provider': 'deepseek', 'default': 'm', 'base_url': OWN, 'api_key': 'key-one'}},
+    {'model': {'provider': 'custom', 'default': 'm', 'base_url': OWN, 'key_env': 'LAB_KEY'}},
+    {'model': {'provider': 'gone', 'default': 'm'}, 'providers': {'gone': {'base_url': OWN, 'api_key': 'key-one'}}},
+    {'model': {'provider': 'custom', 'default': 'm', 'base_url': OWN}},
+], ids=['built-in-at-an-address', 'pointer', 'removed-entry', 'no-key'])
+async def test_a_chat_whose_provider_left_the_profile_gets_no_other_key(lab, monkeypatch, before):
+    """No other key and no other provider: a chat that had a key is refused before its turn starts. A server without a
+    key goes on answering at its address, as without the setting."""
+    from gateway.session_policy import policy_scope
+    from persistence.core.errors import AuthorityRefusal
+    monkeypatch.setenv('DEEPSEEK_API_KEY', 'key-unrelated')
+    lab.profile({**before, **SETTING})
+    async with lab.gateway() as gw:
+        sid = await gw.create()
+        assert gw.route(sid)[:2] == ('m', OWN) and gw.policy(sid).follows_provider
+    lab.profile({'model': {'provider': 'desk', 'default': 'new'}, 'providers': {'desk': {'base_url': OTHER, 'api_key': 'key-desk'}},
+                 'fallback_providers': [{'provider': 'desk', 'model': 'f'}]})
+    async with lab.gateway() as gw:
+        await gw.open(sid)
+        if set(before['model']) == {'provider', 'default', 'base_url'}:
+            assert gw.route(sid) == ('m', OWN, 'no-key-required')
+            await gw.pick(sid, model='other')  # a plain name stays on the chat's own server
+            assert gw.route(sid) == ('other', OWN, 'no-key-required')
+        else:
+            assert gw.outcome(sid)[0] == LEFT
+            with pytest.raises(AuthorityRefusal), policy_scope(gw.policy(sid), authority=gw.authority):
+                pytest.fail('the turn started')
         await gw.pick(sid, model='new', provider='desk')
         assert gw.route(sid) == ('new', OTHER, 'key-desk')
 
@@ -251,7 +300,7 @@ async def test_a_chat_begun_inside_sends_no_key_to_that_address_once_the_profile
     lab.profile({'model': {'provider': 'desk', 'default': 'new'}, 'providers': {'desk': {'base_url': OTHER, 'key_env': 'LAB_KEY'}}})
     async with lab.gateway() as gw:
         await gw.open(sid)
-        assert gw.route(sid)[:2] == ('m', PINNED) and not str(gw.route(sid)[2]).startswith('key-')
+        assert gw.outcome(sid)[0] == LEFT
 
 
 @pytest.mark.asyncio
@@ -379,11 +428,12 @@ async def test_only_the_provider_settings_follow_and_no_key_is_stored(lab):
 
 
 @pytest.mark.asyncio
-async def test_a_chat_opened_while_it_works_follows_from_a_later_open(lab):
+@pytest.mark.parametrize('choices', [{}, {'follow_profile_config': True}], ids=['chat', 'bot-chat'])
+async def test_a_chat_opened_while_it_works_follows_from_a_later_open(lab, choices):
     from gateway.session_contract import SessionRef, Submission
     lab.profile(FORMS['address'][0])
     async with lab.gateway() as gw:
-        sid = await gw.create()
+        sid = await gw.create(**choices)
         entered, release = asyncio.Event(), asyncio.Event()
 
         async def turn(event):
@@ -410,6 +460,157 @@ async def test_a_chat_opened_while_it_works_follows_from_a_later_open(lab):
         finally:
             release.set()
             await viewer.close()
+
+
+# A model server at the profile's own address, others at their own, with each way to give an alias its key.
+ALIASES = {'near': {'model': 'x', 'provider': 'custom', 'base_url': OWN},
+           'keyed': {'model': 'x', 'provider': 'custom', 'base_url': OTHER, 'api_key': 'key-alias'},
+           'pointer': {'model': 'x', 'provider': 'custom', 'base_url': OTHER, 'key_env': 'LAB_TEAM_KEY'},
+           'key-only': {'model': 'x', 'provider': 'custom', 'key_env': 'LAB_TEAM_KEY'}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('follows_profile', [False, True], ids=['chat', 'bot-chat'])
+@pytest.mark.parametrize('launch, pick, first', [
+    ({'model': 'x', 'provider': 'custom', 'base_url': OWN}, None, (OWN, 'key-real')),
+    ({'model': 'near'}, None, (OWN, 'key-real')),
+    ({}, 'near', (OWN, 'key-real')),
+    ({}, 'keyed', (OTHER, 'key-alias')),
+    ({}, 'nested', (OTHER, 'key-nested')),
+    ({}, 'pointer', (OTHER, 'team-real')),
+    ({}, 'key-only', (OWN, 'key-real')),  # an alias without an address runs on the profile's
+], ids=['launch-address', 'launch-alias', 'near', 'keyed', 'nested', 'pointer', 'key-only'])
+async def test_a_chat_on_a_picked_address_or_key_runs_as_without_the_setting(lab, launch, pick, first, follows_profile):
+    """The same steps with the setting off and on: address, key, refusals and fallbacks are the same at each of them,
+    also after the profile gave its aliases, its server and its fallbacks other values."""
+    config = {**FORMS['address'][0], 'providers': {'desk': {'base_url': PINNED, 'api_key': 'key-desk'}},
+              'fallback_providers': [{'provider': 'desk', 'model': 'f'}], 'model_aliases': ALIASES}
+    config['model'] = {**config['model'], 'aliases': {'nested': {**ALIASES['keyed'], 'api_key': 'key-nested'}}}
+    moved = {name: {**entry, 'base_url': PINNED, 'api_key': 'key-moved'} for name, entry in ALIASES.items()}
+    later = {**config, 'model_aliases': moved, 'fallback_providers': [{'provider': 'desk', 'model': 'g'}],
+             'model': {**config['model'], 'base_url': PINNED, 'aliases': {'nested': moved['keyed']}}}
+    if follows_profile:
+        launch = {**launch, 'follow_profile_config': True}
+    seen = []
+    for setting in ({}, SETTING):
+        lab.profile({**config, **setting})
+        async with lab.gateway() as gw:
+            sid = await gw.create(**launch)
+            if pick:
+                await gw.pick(sid, model=pick)
+            steps = [gw.outcome(sid)]
+            if not (follows_profile and pick == 'nested'):  # a Bot Chat loses that key, with the setting off as well
+                assert steps[0][0] == ('x', *first)
+            lab.profile({**later, **setting})
+            steps.append(gw.outcome(sid))
+        async with lab.gateway() as gw:
+            steps.append(gw.outcome(sid))
+            await gw.open(sid)
+            steps.append(gw.outcome(sid))
+        seen.append(steps)
+    assert seen[1] == seen[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('form', ['address', 'address-and-pointer', 'entry', 'legacy-entry', 'local-models'])
+async def test_a_model_picked_before_the_setting_was_on_follows_and_an_alias_does_not(lab, form):
+    """What a chat is on comes from the chat itself. The aliases say nothing: one it runs on can be gone by now, and one
+    it never used can name its model and address."""
+    config, pins, outside, inside = FORMS[form]
+    lab.profile({**config, 'model_aliases': ALIASES})
+    async with lab.gateway() as gw:
+        plain, picked, alias = [await gw.create() for _ in range(3)]
+        await gw.pick(picked, model='picked')
+        await gw.pick(alias, model='pointer')
+    lab.profile({**config, 'model_aliases': {'unused': {'model': 'm', 'provider': 'custom', 'base_url': outside[0]},
+                                             'other': {'model': 'picked', 'provider': 'custom', 'base_url': outside[0]}}})
+    for here in (True, False):
+        async with lab.gateway(here, {**pins, **SETTING}) as gw:
+            for sid in (plain, picked, alias):
+                await gw.open(sid)
+            present = inside if here else outside
+            assert [gw.route(sid) for sid in (plain, picked)] == [('m', *present), ('picked', *present)]
+            assert gw.route(alias) == ('x', OTHER, 'team-placeholder' if here else 'team-real')
+            assert not gw.policy(alias).follows_provider
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('choices', [{}, {'follow_profile_config': True}], ids=['chat', 'bot-chat'])
+async def test_a_second_pick_stays_on_the_provider_of_the_first(lab, choices):
+    lab.profile({**FORMS['address'][0], 'providers': {'team': {'base_url': OTHER, 'api_key': '${LAB_TEAM_KEY}'}}, **SETTING})
+    async with lab.gateway() as gw:
+        sid = await gw.create(**choices)
+        await gw.pick(sid, model='x', provider='team')
+        await gw.pick(sid, model='y')
+        assert gw.route(sid) == ('y', OTHER, 'team-real') and gw.policy(sid).follows_provider
+
+
+@pytest.mark.asyncio
+async def test_a_plain_pick_with_the_setting_on_brings_a_chat_back_to_the_profile(lab):
+    config, pins, outside, inside = FORMS['entry']
+    lab.profile({**config, 'model_aliases': ALIASES})
+    async with lab.gateway(True, {**pins, **SETTING}) as gw:
+        sid = await gw.create()
+        await gw.pick(sid, model='pointer')
+        assert gw.route(sid) == ('x', OTHER, 'team-placeholder')
+        await gw.pick(sid, model='again', provider='desk')
+        assert gw.route(sid) == ('again', *inside)
+    async with lab.gateway() as gw:
+        assert gw.route(sid) == ('again', *outside)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('address', [OWN, PINNED], ids=['same-address', 'moved-address'])
+async def test_a_chat_keeps_the_protocol_of_its_own_model(lab, address):
+    """One server, two protocols: ``api_mode`` stands beside the default model and speaks for that one only."""
+    model = {'provider': 'custom', 'default': 'claude', 'base_url': OWN, 'api_key': 'key-one', 'api_mode': 'anthropic_messages'}
+    lab.profile({'model': model, **SETTING})
+    async with lab.gateway() as gw:
+        sid = await gw.create()
+        lab.profile({'model': {**model, 'default': 'deepseek', 'api_mode': 'chat_completions', 'base_url': address}, **SETTING})
+        assert gw.route(sid) == ('claude', address, 'key-one')
+        assert gw.runtime(sid)[1]['api_mode'] == 'anthropic_messages'
+        assert gw.runtime(await gw.create())[1]['api_mode'] == 'chat_completions'
+        # A correction of the protocol of the model the chat runs reaches it.
+        lab.profile({'model': {**model, 'api_mode': 'chat_completions'}, **SETTING})
+        assert gw.runtime(sid)[1]['api_mode'] == 'chat_completions'
+
+
+@pytest.mark.asyncio
+async def test_without_a_readable_config_a_chat_is_refused_and_goes_on_once_it_is_back(lab):
+    lab.profile({**FORMS['address'][0], **SETTING})
+    async with lab.gateway() as gw:
+        sid = await gw.create()
+        (lab.home / 'config.yaml').unlink()
+        assert gw.outcome(sid)[0] == ('launch_credentials_unavailable', 'config.yaml')
+        reply = await gw.reply(sid, 'model', model='picked')
+        assert 'launch_credentials_unavailable' in json.dumps(reply.get('error')), reply
+        lab.profile({**FORMS['address'][0], **SETTING})
+        assert gw.route(sid) == ('m', OWN, 'key-real')
+        await gw.pick(sid, model='picked')
+        assert gw.route(sid) == ('picked', OWN, 'key-real')
+
+
+@pytest.mark.asyncio
+async def test_an_editor_chat_can_be_forked_after_its_key_changed(lab, monkeypatch):
+    from gateway import session_local_mcp
+    from gateway.session_contract import SessionRef
+    from gateway.session_policy_credentials import recover_config_secrets
+    # Its servers are not the subject, and their client is an optional package.
+    monkeypatch.setattr(session_local_mcp, 'rebind_editor_mcp', lambda authority, child, policy, servers: (policy, False))
+    config, pins, _, inside = FORMS['address']
+    lab.profile({**config, **SETTING, 'auxiliary': {'vision': {'provider': 'custom', 'base_url': OTHER, 'api_key': 'key-side'}}})
+    async with lab.gateway() as gw:
+        sid = await gw.create(source='acp')
+    async with lab.gateway(True, pins) as gw:
+        assert gw.route(sid) == ('m', *inside)
+
+        async def gate():
+            return {'snapshot': {}}
+        prepared, _ = await session_local_mcp.prepare_branch_editor(
+            gw.authority, SessionRef(gw.authority.profile_id, sid), [], gate)
+        child = replace(gw.policy(sid), config_secret_ref=prepared['config_secret_ref'])
+        assert recover_config_secrets(gw.authority, child) == {('auxiliary', 'vision', 'api_key'): 'key-side'}
 
 
 @pytest.mark.platforms('linux')

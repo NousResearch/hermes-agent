@@ -8,7 +8,7 @@ import json
 import logging
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
-from gateway.session_follow_provider import FOLLOWED, followed_model
+from gateway.session_follow_provider import FOLLOWED, followed_block, refusal
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ def secret_skip(policy, live):
     ``mcp_servers`` run as created, so their cached secrets are recovered; a valid ``{}`` drops them."""
     if live is not None:
         return policy.followed_sections
-    return policy.unfrozen_sections
+    return FOLLOW_SECTIONS if policy.follows_profile else ()
 
 
 def unpin_reasoning(config, profile):
@@ -221,6 +221,8 @@ class LocalSessionPolicy:
         sections are never recovered."""
         config = present_sections(json.loads(self.config_json))
         live = self.read_profile(authority)
+        if live is None and self.follows_provider and authority is not None and secrets:
+            raise refusal('config.yaml', 'it cannot be read')
         if self.config_secret_ref is not None and authority is not None and secrets:
             from gateway.session_policy_credentials import disable_dropped_secrets, recover_config_secrets
             recovered = recover_config_secrets(authority, self, skip=secret_skip(self, live))
@@ -239,6 +241,11 @@ class LocalSessionPolicy:
             frozen, request = config.get('model') or {}, json.loads(self.request_json)
             pick = frozen.get('selection_profile')
             held = pick is not None and pick == list(profile_target(live)) and entry_serves(frozen, live)
+            follows = self.follows_provider and (not self.follows_profile or pick == list(profile_target(live)))
+            followed = followed_block(config, live, model) if follows else None
+            if follows and followed is None and secrets:
+                raise refusal('model.provider',
+                              "the profile no longer has this chat's provider or address; pick a model to go on")
             pinned = {'platform_toolsets', 'disabled_toolsets'} if 'toolsets' in request else set()
             chosen = session_pinned(config, 'reasoning', 'reasoning' in request)
             pinned |= {'reasoning_effort', 'reasoning_overrides'} if chosen else set()
@@ -250,8 +257,8 @@ class LocalSessionPolicy:
                     config[key] = live[key]
                 else:
                     config.pop(key, None)
-            if self.follows_provider and (not self.follows_profile or pick == list(profile_target(live))):
-                config['model'], model = followed_model({**config, 'model': frozen}, live, model)
+            if follows:
+                config['model'] = frozen if followed is None else followed
             elif held:
                 config['model'] = _held_pick(frozen, config.get('model') or {})
             else:
@@ -287,13 +294,7 @@ class LocalSessionPolicy:
         """Whether the provider settings follow the profile (``session_follow_provider``)."""
         # The text test spares a chat without the mark the parse.
         return (not self.ignore_user_config and FOLLOWED in self.config_json
-                and FOLLOWED in json.loads(self.config_json))
-
-    @property
-    def unfrozen_sections(self):
-        """The sections whose private values the profile supplies, whoever reads."""
-        return (FOLLOW_SECTIONS if self.follows_profile else FOLLOW_MODEL_SECTIONS if self.follows_provider
-                else ())
+                and json.loads(self.config_json).get(FOLLOWED) is True)
 
     @cached_property
     def follows_mcp(self):
@@ -309,7 +310,7 @@ class LocalSessionPolicy:
         if self.source == 'bot_room' and not self.ignore_user_config:
             return FOLLOW_MODEL_SECTIONS
         if not self.follows_profile:
-            return self.unfrozen_sections
+            return FOLLOW_MODEL_SECTIONS if self.follows_provider else ()
         return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
 
     def read_profile(self, authority, *, for_turn=False):
@@ -980,6 +981,8 @@ def bind_launch_key(authority, session_id, policy, api_key, *, config_secrets=No
     from gateway.session_local_mcp import PRIVATE_KEY, bind_editor_mcp
     config_secrets = dict(config_secrets or {})
     policy = bind_editor_mcp(authority, session_id, policy, config_secrets.pop(PRIVATE_KEY, None))
+    if policy.follows_provider:  # the profile supplies them at each turn
+        config_secrets = {path: value for path, value in config_secrets.items() if path[0] not in FOLLOW_MODEL_SECTIONS}
     if api_key is None and not config_secrets:
         # Nothing private remains (a followed section's secret, or a cleared key): a stale reference
         # would no longer match the re-fingerprinted policy identity.
@@ -1480,6 +1483,8 @@ def policy_scope(policy, *, authority=None, home=None):
     from terminal_backends.terminal_scope import reset_terminal_scope
     terminal = json.loads(policy.terminal_json)
     live = policy.read_profile(authority, for_turn=True)
+    if policy.follows_provider:
+        policy.config(authority)  # a route the profile no longer has is refused here, before the turn starts
     if policy.config_secret_ref is not None:
         from gateway.session_policy_credentials import recover_config_secrets
         for path, value in recover_config_secrets(authority, policy, skip=secret_skip(policy, live)).items():

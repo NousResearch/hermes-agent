@@ -81,12 +81,18 @@ def resolve_model_pick(**kwargs):
 
 
 async def prepare_model(authority, live, payload, prepared):
-    from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
+    from gateway.session_follow_provider import follow_provider, frozen_now
+    from gateway.session_policy import (
+        bind_launch_key, bound_route_holds, profile_config, restore_policy, route_launch_key)
     from gateway.session_policy_credentials import recover_config_secrets
     from hermes_cli.model_switch import apply_model_selection
     from hermes_cli.config import get_compatible_custom_providers
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
-    follows = not old.ignore_user_config and bool(old.unfrozen_sections)
+    session_id = prepared['snapshot']['receipt']['session_id']
+    marked = not old.ignore_user_config and old.follows_provider
+    if marked:
+        # The pick is made on the settings of now, by the rules of any chat; the mark is decided anew below.
+        old = await asyncio.to_thread(frozen_now, authority, session_id, old)
     config, current = _current_route(authority, live, old)
     reset = is_model_reset(payload)
     if reset:
@@ -96,7 +102,7 @@ async def prepare_model(authority, live, payload, prepared):
     # A pick is an explicit user action: it resolves against the owning profile's CURRENT named
     # providers, as CLI/TUI ``/model`` do (#139740). A following session's ``config`` already is
     # the profile's current read; every other session keeps ``config`` for its own route below.
-    resolution = config if follows else await asyncio.to_thread(
+    resolution = config if old.follows_profile else await asyncio.to_thread(
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
@@ -118,9 +124,9 @@ async def prepare_model(authority, live, payload, prepared):
         return refusal
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
-    provider_secrets, retired, moved = ({}, (), {}) if follows else _freeze_selected_provider(
+    provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
         resolution, frozen, result.target_provider)
-    if follows:
+    if old.follows_profile:
         # A following session switches FROM the profile's current route: measured from its creation
         # endpoint, a pick on the current one read as a route change and dropped its key_env pointer.
         followed = config.get('model') or {}
@@ -166,9 +172,6 @@ async def prepare_model(authority, live, payload, prepared):
         frozen['model'].pop('api_key_from', None)
     # Creation identity (request_json) remains immutable; runtime selection lives in the policy.
     policy = replace(old, model=result.new_model, config_json=json.dumps(frozen))
-    if old.follows_provider:
-        from gateway.session_follow_provider import follow_provider
-        policy = follow_provider(policy, await asyncio.to_thread(old.read_profile, authority), picked=True)
     secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
     # The picked entry's private subtree is replaced whole: a key or header its current declaration
     # withdrew must not follow it to the new endpoint.
@@ -192,8 +195,10 @@ async def prepare_model(authority, live, payload, prepared):
     if key is None or not bound_route_holds(config.get('model'), config, frozen['model'], config):
         policy = replace(policy, credential_ref=None)
         key = None
-    policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
-                             config_secrets=secrets)
+    if not old.ignore_user_config and not result.alias_endpoint_applied:
+        live = await asyncio.to_thread(profile_config, authority)
+        policy = follow_provider(policy, live, picked_in=live, marked=marked)
+    policy = bind_launch_key(authority, session_id, policy, key, config_secrets=secrets)
     return dict(prepared, policy=asdict(policy))
 
 

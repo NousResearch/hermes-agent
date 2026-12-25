@@ -1450,11 +1450,12 @@ gateway:
   when you open it is taken over at a later open.
 - **It stays with the chat.** Turning the setting off affects new chats only.
 - The chat follows the address, the key, `providers`, `custom_providers`, `fallback_providers` and the model
-  aliases. It keeps its own provider and model, also when the default model of the profile changes. If the
-  profile moves from a plain address (`provider: custom`) to another provider, a chat on that address stays on
-  it, without a key, until you pick another model in the chat.
-- A chat started with `--api-key`, `--base-url`, `--safe-mode` or `--ignore-user-config`, or on an alias that
-  has its own address, keeps what it was given.
+  aliases. It keeps its own provider and model, also when the default model of the profile changes.
+- If the profile no longer has the chat's provider or address, the chat reports that its credentials are
+  unavailable until you pick a model in it. A chat on a server that needs no key stays on that server.
+- A chat that was given an address or a key of its own (`--api-key`, `--base-url`, a model alias that has one)
+  does not follow and runs as without the setting. Neither does a chat started with `--safe-mode` or
+  `--ignore-user-config`, or on a built-in provider that is not the profile's own.
 
 An administrator can set it in the [managed scope](./managed-scope.md), for example where a pinned
 `model.base_url` must reach the chats that exist.

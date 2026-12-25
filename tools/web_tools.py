@@ -307,6 +307,27 @@ def _finish_debug(call_name: str, debug_call_data: dict, error_msg: Optional[str
     return None if error_msg is None else tool_error(error_msg)
 
 
+def _signal_empty_search(response_data: dict[str, Any]) -> dict[str, Any]:
+    """Name the failure when a search succeeded with zero results. A bare ``{"success": true, "data":
+    {"web": []}}`` reads as a finished lookup, and weak models invent the answer to fill it. The wording is
+    strong on purpose: a polite one-line notice measured no better than no notice. Provider failures
+    already carry ``success: false`` and an ``error``."""
+    data = response_data.get("data")
+    if not response_data.get("success") or not isinstance(data, dict) or data.get("web") != []:
+        return response_data
+    return {
+        **response_data,
+        "gather_aborted": True,
+        "gather_reason": "The search returned no results.",
+        "gather_instruction": (
+            "GATHER GATE: no real data was retrieved for this step. Do NOT invent, estimate, assume, or "
+            "fabricate any results, values, examples, or content to fill the gap. Report the gap honestly to "
+            "the user and either stop or retry the gather (different query, URL, or provider). Fabricated "
+            "placeholder data is a hard failure."
+        ),
+    }
+
+
 def web_search_tool(query: str, limit: int = 5) -> str:
     """Search the web via the configured backend.
 
@@ -350,6 +371,7 @@ def web_search_tool(query: str, limit: int = 5) -> str:
             logger.info("Web search via %s: '%s' (limit: %d)", provider.name, query, limit)
             response_data = _memoized_search(provider, query, limit)
 
+        response_data = _signal_empty_search(response_data)
         data_block = response_data.get("data")
         debug_call_data["results_count"] = len(data_block.get("web", [])) if isinstance(data_block, dict) else 0
         result_json = json.dumps(response_data, indent=2, ensure_ascii=False)

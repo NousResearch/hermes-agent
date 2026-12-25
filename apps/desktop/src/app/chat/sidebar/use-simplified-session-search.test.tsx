@@ -3,7 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import * as api from '@/api/client'
-import { _resetConnectionSocketsForTests, reportConnectionSocket } from '@/store/connection-sockets'
+import {
+  _resetConnectionSocketsForTests,
+  reportConnectionSocket,
+  retireConnectionSocket
+} from '@/store/connection-sockets'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 
@@ -299,4 +303,22 @@ it('searches a deferred SSH source this window holds an open socket to', async (
   await waitFor(() =>
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-box', profile: 'default' }))
   )
+})
+
+it('skips a deferred SSH source whose open socket was torn down', async () => {
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: []
+  })
+  const socket = {}
+  reportConnectionSocket(socket, 'ssh-box', 'open')
+  retireConnectionSocket(socket)
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(search).not.toHaveBeenCalled()
 })

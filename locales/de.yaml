@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ Sitzung **{title}** fortgesetzt. Konversation wiederhergestellt."
     msg_count_one: " ({count} Nachricht)"
     msg_count_other: " ({count} Nachrichten)"
+    inline_not_sent: "\n\n⚠️ Deine Nachricht wurde nicht gesendet — es wurde keine Sitzung fortgesetzt."
   retry:
     no_previous: "Keine vorherige Nachricht zum Wiederholen."
     unsafe: "Diese Nachricht kann nicht sicher wiederholt werden: {error}"

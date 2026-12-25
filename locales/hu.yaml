@@ -393,6 +393,7 @@ gateway:
     resumed_no_count: "↻ **{title}** munkamenet folytatva. Beszélgetés visszaállítva."
     msg_count_one: " ({count} üzenet)"
     msg_count_other: " ({count} üzenet)"
+    inline_not_sent: "\n\n⚠️ Az üzeneted nem lett elküldve — nem folytatódott egyetlen munkamenet sem."
   retry:
     no_previous: "Nincs előző üzenet az újrapróbáláshoz."
     unsafe: "Ezt az üzenetet nem lehet biztonságosan újrapróbálni: {error}"

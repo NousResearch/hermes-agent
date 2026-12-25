@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ Sessão **{title}** retomada. Conversa restaurada."
     msg_count_one: " ({count} mensagem)"
     msg_count_other: " ({count} mensagens)"
+    inline_not_sent: "\n\n⚠️ Sua mensagem não foi enviada — nenhuma sessão foi retomada."
   retry:
     no_previous: "Não há mensagem anterior para tentar novamente."
     unsafe: "Não é possível tentar essa mensagem novamente com segurança: {error}"

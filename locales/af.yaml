@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ Sessie **{title}** hervat. Gesprek herstel."
     msg_count_one: " ({count} boodskap)"
     msg_count_other: " ({count} boodskappe)"
+    inline_not_sent: "\n\n⚠️ Jou boodskap is nie gestuur nie — geen sessie is hervat nie."
   retry:
     no_previous: "Geen vorige boodskap om te herhaal nie."
     unsafe: "Kan daardie boodskap nie veilig herhaal nie: {error}"

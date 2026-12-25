@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ استُؤنفت الجلسة **{title}**. استُعيدت المحادثة."
     msg_count_one: " ({count} رسالة)"
     msg_count_other: " ({count} رسائل)"
+    inline_not_sent: "\n\n⚠️ لم يتم إرسال رسالتك — لم تُستأنف أي جلسة."
   retry:
     no_previous: "لا توجد رسالة سابقة لإعادة المحاولة."
     unsafe: "لا يمكن إعادة محاولة تلك الرسالة بأمان: {error}"

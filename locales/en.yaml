@@ -394,6 +394,7 @@ gateway:
     resumed_no_count: "↻ Resumed session **{title}**. Conversation restored."
     msg_count_one: " ({count} message)"
     msg_count_other: " ({count} messages)"
+    inline_not_sent: "\n\n⚠️ Your message was not sent — no session was resumed."
   retry:
     no_previous: "No previous message to retry."
     unsafe: "Cannot retry that message safely: {error}"

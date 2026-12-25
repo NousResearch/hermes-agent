@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ セッション **{title}** を再開しました。会話を復元しました。"
     msg_count_one: " ({count} 件のメッセージ)"
     msg_count_other: " ({count} 件のメッセージ)"
+    inline_not_sent: "\n\n⚠️ メッセージは送信されませんでした — セッションは再開されていません。"
   retry:
     no_previous: "再試行する前のメッセージがありません。"
     unsafe: "そのメッセージを安全に再試行できません: {error}"

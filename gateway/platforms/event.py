@@ -448,6 +448,20 @@ class MessageEvent:
         # iOS auto-corrects -- to — (em dash) and - to – (en dash)
         return args.replace("\u2014\u2014", "--").replace("\u2014", "--").replace("\u2013", "-")
 
+    def get_command_args_raw(self) -> str:
+        """The text after the command word with its newlines intact.
+
+        ``get_command_args`` splits on any whitespace, so it cannot tell ``/new Title\\nBody``
+        from ``/new Title Body``. Commands that name a target on the first line and take a
+        message below it (``/new``, ``/resume``) read their arguments here instead.
+        """
+        if not self.is_command():
+            return self.text
+        text = self._command_text()
+        token_end = next((i for i, ch in enumerate(text) if ch.isspace()), len(text))
+        # Only horizontal whitespace: a newline directly after the command is the empty-title break.
+        return text[token_end:].lstrip(" \t")
+
 
 def shared_sender_suffix(event: MessageEvent) -> str:
     """Batch-key suffix naming the sender: two members addressing the bot inside one batch window

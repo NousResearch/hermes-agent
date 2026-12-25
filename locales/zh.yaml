@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ 已恢复会话 **{title}**。对话已还原。"
     msg_count_one: " （{count} 条消息）"
     msg_count_other: " （{count} 条消息）"
+    inline_not_sent: "\n\n⚠️ 你的消息未发送 — 没有恢复任何会话。"
   retry:
     no_previous: "没有可重试的上一条消息。"
     unsafe: "无法安全地重试该消息：{error}"

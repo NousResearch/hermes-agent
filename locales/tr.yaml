@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ **{title}** oturumu sürdürüldü. Konuşma geri yüklendi."
     msg_count_one: " ({count} mesaj)"
     msg_count_other: " ({count} mesaj)"
+    inline_not_sent: "\n\n⚠️ Mesajınız gönderilmedi — hiçbir oturum sürdürülmedi."
   retry:
     no_previous: "Yeniden denenecek önceki mesaj yok."
     unsafe: "Bu mesaj güvenli bir şekilde yeniden denenemiyor: {error}"

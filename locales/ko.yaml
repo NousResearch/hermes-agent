@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ **{title}** 세션 재개됨. 대화가 복원되었습니다."
     msg_count_one: " (메시지 {count}개)"
     msg_count_other: " (메시지 {count}개)"
+    inline_not_sent: "\n\n⚠️ 메시지가 전송되지 않았습니다 — 재개된 세션이 없습니다."
   retry:
     no_previous: "재시도할 이전 메시지가 없습니다."
     unsafe: "그 메시지는 안전하게 다시 시도할 수 없어요: {error}"

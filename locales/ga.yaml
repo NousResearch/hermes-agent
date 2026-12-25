@@ -390,6 +390,7 @@ gateway:
     resumed_no_count: "↻ Seisiún **{title}** atosaithe. Comhrá aischurtha."
     msg_count_one: " ({count} teachtaireacht)"
     msg_count_other: " ({count} teachtaireacht)"
+    inline_not_sent: "\n\n⚠️ Níor seoladh do theachtaireacht — níor athbhunaíodh aon seisiún."
   retry:
     no_previous: "Níl aon teachtaireacht roimhe seo le hath-iarraidh."
     unsafe: "Ní féidir an teachtaireacht sin a ath-iarraidh go sábháilte: {error}"

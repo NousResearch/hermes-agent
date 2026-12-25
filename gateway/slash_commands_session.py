@@ -142,6 +142,19 @@ def _branch_message(msg: dict):
                       api_content=extract_api_content_sidecar(msg), **row)
 
 
+def split_inline_command_payload(args: str) -> tuple[str, str]:
+    """``"<first line>\\n<payload>"`` → ``(first_line, payload)``; no newline → ``(args, "")``.
+
+    ``/new <title>`` and ``/resume <name>`` name their target on the first line of the
+    argument; the lines below it are the first message for the session the command opens or
+    switches to. Without a newline the whole argument stays the target, as before.
+    """
+    head, newline, rest = args.partition("\n")
+    if not newline:
+        return args.strip(), ""
+    return head.strip(), rest.strip()
+
+
 def _parse_resume_args(raw: str) -> tuple[bool, bool, bool, str, str | None]:
     """``(allow_all, include_unnamed, cross_room, target, search_query)`` for ``/resume`` args.
 
@@ -330,7 +343,12 @@ class GatewaySessionCommandsMixin:
         return await discard_lost_turns(authority, sid)
 
     async def _handle_reset_command(self, event: MessageEvent) -> str | EphemeralReply:
-        """Handle /new or /reset command."""
+        """Handle /new or /reset command.
+
+        ``/new <title>`` names the new session; lines after the title are sent as the first
+        message of the new session (see :func:`split_inline_command_payload`).
+        """
+        _title_arg, _inline_payload = split_inline_command_payload(event.get_command_args_raw())
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
@@ -387,7 +405,6 @@ class GatewaySessionCommandsMixin:
             new_entry = await self.async_session_store.get_or_create_session(source, force_new=True)
             default_header = t("gateway.reset.header_new")
         header = await asyncio.to_thread(self._telegram_topic_new_header, source) or default_header
-        _title_arg = event.get_command_args().strip()
         if _title_arg and self.persistence is not None and new_entry:
             header = await self._reset_titled_header(header, new_entry.session_id, _title_arg)
         # Telegram DM topic lane: rebind (chat_id, thread_id) → session_id so the next message uses
@@ -410,7 +427,41 @@ class GatewaySessionCommandsMixin:
             from gateway.session_authorities import active_authority
             body += t("gateway.reset.paused_left", count=paused_count, discard=discard_command_for(source),
                       session_id=active_authority(self).logical_owner(_old_sid))
-        return EphemeralReply(f"{body}{_tip_line}")
+        reply = EphemeralReply(f"{body}{_tip_line}")
+        if not _inline_payload:
+            return reply
+        return await self._reply_with_inline_turn(event, str(reply), _inline_payload)
+
+    async def _reply_with_inline_turn(self: Any, event: MessageEvent, notice: str, payload: str) -> str:
+        """Reply *notice*, then run *payload* as the first turn of the session the command opened
+        or switched to (``/new <title>\\n<text>``, ``/resume <name>\\n<text>``).
+
+        The payload enters the normal inbound path as a fresh plain-text event, the way /retry
+        re-sends a turn: the command's own event is a control message and must not become the
+        turn text, and the payload itself is never a command (``allow_gateway_control=False`` —
+        ``/new T\\n/whoami`` asks about the text, it does not run ``/whoami``). Attachment and
+        metadata fields travel with the first turn.
+
+        ``self`` is typed ``Any`` because ty pins ``Self`` to the mixin (flagging every
+        GatewayRunner attribute) for a method reached only via ``self``, as for the sibling
+        private handlers below.
+        """
+        from gateway.session_ingress_context import carry_callback
+        turn = MessageEvent(
+            text=payload,
+            message_type=event.message_type if event.media_urls else MessageType.TEXT,
+            source=event.source, raw_message=event.raw_message, channel_prompt=event.channel_prompt,
+            media_urls=list(event.media_urls or []), media_types=list(event.media_types or []),
+            media_filenames=list(event.media_filenames or []),
+            media_text_inlined=list(event.media_text_inlined or []),
+            metadata=dict(event.metadata or {}),
+            # The payload is the person's words, never a gateway command: `/new T\n/whoami` asks
+            # the new session about `/whoami`; it does not run the command.
+            allow_gateway_control=False,
+        )
+        carry_callback(event, turn)
+        reply = await self._handle_message(turn)
+        return f"{notice}\n\n{reply}" if reply else notice
 
     async def _reset_titled_header(self, header: str, session_id: str, title_arg: str) -> str:
         """``/new <title>``: titled header on success, else the header plus a rejection note."""
@@ -1310,28 +1361,46 @@ class GatewaySessionCommandsMixin:
         return t("gateway.resume.blocked_not_owner", name=name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
-        """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""
+        """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one.
+
+        Lines after the target are sent as the first message of the session the command switched
+        to (see :func:`split_inline_command_payload`).
+        """
+        args_line, inline_payload = split_inline_command_payload(event.get_command_args_raw())
+        resumed, reply = await self._resume_command_outcome(event, args_line)
+        if not inline_payload:
+            return reply
+        if not resumed:
+            return reply + t("gateway.resume.inline_not_sent")
+        return await self._reply_with_inline_turn(event, reply, inline_payload)
+
+    async def _resume_command_outcome(self: Any, event: MessageEvent, args_line: str) -> tuple[bool, str]:
+        """``(resumed, reply)`` for /resume: *resumed* is True when the chat is on the target
+        session afterwards (it switched, or was already on it) — False for listings and refusals.
+
+        ``self`` is typed ``Any``: see :meth:`_reply_with_inline_turn`.
+        """
         if (store := self.persistence) is None:
-            return self._session_db_unavailable_reply()
+            return False, self._session_db_unavailable_reply()
         try:
-            allow_all, include_unnamed, allow_cross_room, name, search_query = _parse_resume_args(
-                event.get_command_args().strip())
+            allow_all, include_unnamed, allow_cross_room, name, search_query = _parse_resume_args(args_line)
         except ValueError as exc:
-            return t("gateway.resume.parse_error", error=exc)
+            return False, t("gateway.resume.parse_error", error=exc)
         if search_query == "":
-            return t("gateway.sessions.usage_search")
+            return False, t("gateway.sessions.usage_search")
         source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
         session_key = self._session_key_for_source(source)
         if not name:
             try:
-                return await self._resume_listing_reply(source, session_key, allow_all, include_unnamed, search_query)
+                return False, await self._resume_listing_reply(
+                    source, session_key, allow_all, include_unnamed, search_query)
             except Exception as e:
-                logger.debug("Failed to list sessions: %s", e)
-                return t("gateway.resume.list_failed", error=e)
+                logger.debug("Failed to list sessions: %s", e, exc_info=True)
+                return False, t("gateway.resume.list_failed", error=e)
 
         resolved = await self._resolve_resume_target(source, session_key, name, allow_all, include_unnamed)
         if isinstance(resolved, str):
-            return resolved
+            return False, resolved
         target_id, name = resolved
         # A local conversation moves onto this lane from its current head, as /handoff carries it: a
         # title naming its first segment (a local /new moved on) would strand the live one (#143286).
@@ -1341,25 +1410,25 @@ class GatewaySessionCommandsMixin:
             target_id = head
         denied = await self._resume_access_denied_reply(source, target_id, name, allow_all, allow_cross_room)
         if denied is not None:
-            return denied
+            return False, denied
         current_entry = await self.async_session_store.get_or_create_session(source)
         if current_entry.session_id == target_id:
-            return t("gateway.resume.already_on", name=name)
+            return True, t("gateway.resume.already_on", name=name)
         conflict = await self._telegram_topic_switch_conflict(source, target_id)
         if conflict is not None:
-            return conflict
+            return False, conflict
         self._release_running_agent_state(session_key)
         with self._telegram_topic_publication(source):
             new_entry = await self.async_session_store.switch_session(
                 session_key, target_id, preserve_prompt_pin=False,
             )
             if not new_entry:
-                return t("gateway.resume.switch_failed")
+                return False, t("gateway.resume.switch_failed")
             try:
                 await self._follow_telegram_topic_switch(source, new_entry, reason="resume-command",
                                                          departed=current_entry)
             except TopicLinkedElsewhere as refused:  # bound elsewhere since the check: route put back
-                return str(refused)
+                return False, str(refused)
         # /resume also leaves the paused chat's queued messages on the departed conversation.
         # Count only after the route switched, as /new does, so fresh admissions use the new route.
         left_count = await paused_followers(self, current_entry.session_id)
@@ -1389,18 +1458,19 @@ class GatewaySessionCommandsMixin:
             history = await self.async_session_store.load_transcript(target_id)
         except TranscriptReadError:
             # The resume itself succeeded; only the count is missing — say so rather than "empty".
-            return t("gateway.resume.resumed_no_count", title=title) + "\n" + history_unreadable() + left_notice
+            return True, (t("gateway.resume.resumed_no_count", title=title) + "\n"
+                          + history_unreadable() + left_notice)
         msg_count = len([m for m in history if m.get("role") == "user"]) if history else 0
         if source.platform == Platform.MATRIX and allow_cross_room:
             msg_part = t("gateway.resume.msg_count_one" if msg_count == 1 else "gateway.resume.msg_count_other",
                          count=msg_count) if msg_count else ""
-            return t("gateway.resume.matrix_cross_room_success", title=title,
-                     room=source.chat_name or source.chat_id, msg_part=msg_part) + left_notice
+            return True, (t("gateway.resume.matrix_cross_room_success", title=title,
+                            room=source.chat_name or source.chat_id, msg_part=msg_part) + left_notice)
         if not msg_count:
-            return t("gateway.resume.resumed_no_count", title=title) + left_notice
+            return True, t("gateway.resume.resumed_no_count", title=title) + left_notice
         if msg_count == 1:
-            return t("gateway.resume.resumed_one", title=title, count=msg_count) + left_notice
-        return t("gateway.resume.resumed_many", title=title, count=msg_count) + left_notice
+            return True, t("gateway.resume.resumed_one", title=title, count=msg_count) + left_notice
+        return True, t("gateway.resume.resumed_many", title=title, count=msg_count) + left_notice
 
     async def _resume_listing_reply(self, source, session_key: str, allow_all: bool, include_unnamed: bool,
                                     search_query: str | None) -> str:

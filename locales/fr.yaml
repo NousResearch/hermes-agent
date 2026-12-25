@@ -426,6 +426,7 @@ gateway:
     resumed_no_count: "↻ Session **{title}** reprise. Conversation restaurée."
     msg_count_one: " ({count} message)"
     msg_count_other: " ({count} messages)"
+    inline_not_sent: "\n\n⚠️ Votre message n'a pas été envoyé — aucune session n'a été reprise."
   retry:
     no_previous: "Aucun message précédent à réessayer."
     unsafe: "Impossible de réessayer ce message en toute sécurité : {error}"

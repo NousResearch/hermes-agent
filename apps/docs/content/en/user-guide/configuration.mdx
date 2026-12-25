@@ -1408,6 +1408,7 @@ agent:
   restart_drain_timeout: 0          # default: interrupt in-flight chat turns at once
   cron_drain_timeout: 30            # floor for cron jobs and api_server (/v1) runs
   restart_after_turn_timeout: 1800  # /restart and `gateway restart` restart when idle; warn (never interrupt) every N s
+  restart_idle_max_wait_s: 0        # opt-in: > 0 forces the restart after N s of waiting; 0 = no deadline
 ```
 
 With the default `0`, a restart interrupts a running turn immediately. The turn settles as
@@ -1453,7 +1454,8 @@ gateway:
   editing `config.yaml` does not change sessions that already exist, and a running worker keeps
   the mode it started with.
 - **On restart.** A graceful restart waits for the gateway to go idle. These turns count as
-  active work, and `agent.restart_after_turn_timeout` only triggers a warning.
+  active work, and `agent.restart_after_turn_timeout` only triggers a warning; only a positive
+  `agent.restart_idle_max_wait_s` ends the wait and forces the restart.
   `agent.restart_drain_timeout` applies once shutdown starts, not to the idle wait. If the
   gateway stops with a successor and a turn is still running after the drain, it hands the
   turn over. A user Stop still stops the turn, as does removing, deleting or parking the

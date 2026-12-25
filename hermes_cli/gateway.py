@@ -43,7 +43,7 @@ from gateway.restart import (
     is_gateway_supervisor_process,
     parse_cron_drain_timeout,
     parse_restart_after_turn_timeout,
-    parse_restart_drain_timeout,
+    parse_restart_drain_timeout, parse_restart_idle_max_wait,
     resolve_restart_exit_wait_budget,
     resolve_systemd_timeout_stop_sec,
 )
@@ -3330,14 +3330,14 @@ def _get_cron_drain_timeout() -> float:
 
 
 def _get_restart_exit_wait_budget() -> float:
-    """CLI wait for gateway exit after SIGUSR1 / self-restart (#77184)."""
-    return resolve_restart_exit_wait_budget(
-        _get_restart_drain_timeout(),
-        _agent_timeout_setting(
-            "HERMES_RESTART_AFTER_TURN_TIMEOUT", "restart_after_turn_timeout", parse_restart_after_turn_timeout
-        ),
-        _get_cron_drain_timeout(),
+    """CLI wait for gateway exit after SIGUSR1 / self-restart (#77184): the idle deadline when set, else the warn interval."""
+    idle_max_wait = _agent_timeout_setting(
+        "HERMES_RESTART_IDLE_MAX_WAIT_S", "restart_idle_max_wait_s", parse_restart_idle_max_wait
     )
+    after_turn = idle_max_wait or _agent_timeout_setting(
+        "HERMES_RESTART_AFTER_TURN_TIMEOUT", "restart_after_turn_timeout", parse_restart_after_turn_timeout
+    )
+    return resolve_restart_exit_wait_budget(_get_restart_drain_timeout(), after_turn, _get_cron_drain_timeout())
 
 
 @gateway_service_owner.service_operation()

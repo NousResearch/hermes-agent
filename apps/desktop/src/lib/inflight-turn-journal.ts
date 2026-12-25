@@ -1324,6 +1324,46 @@ function mergePageTruncatedTurn(
   })
 }
 
+// A missing prompt can fall inside a page (e.g. a filtered row). Only
+// compare the gap after its durable ID and before the next stored prompt.
+// Equal text elsewhere may belong to a completely independent reply.
+function supersededGapCoversTail(base: ChatMessage[], tail: ChatMessage[], promptId: number): boolean {
+  const next = base.findIndex(
+    row => isCommittedPromptRow(row) && isCommittedRow(row) && row.rowId !== undefined && row.rowId > promptId
+  )
+  const nextId = base[next]?.rowId
+  if (nextId === undefined || base.some(row => row.rowId === promptId)) {
+    return false
+  }
+
+  const completed = base.some(
+    (row, index) =>
+      index > next &&
+      row.role === 'assistant' &&
+      isCommittedRow(row) &&
+      row.durableComplete === true &&
+      row.rowId !== undefined &&
+      row.rowId > nextId
+  )
+  if (!completed) {
+    return false
+  }
+
+  const gap = base.slice(0, next).filter(row => row.rowId !== undefined && row.rowId > promptId && row.rowId < nextId)
+  const recoverable = tail.filter(assistantHasRecoverableContent)
+  let cursor = 0
+  for (const candidate of gap) {
+    const message = recoverable[cursor]
+    if (message && journalTailAlreadyCommitted([message], [candidate])) {
+      cursor++
+      if (cursor === recoverable.length) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 function mergeUnmatchedTail(
   baseMessages: ChatMessage[],
   tail: ChatMessage[],
@@ -1341,6 +1381,15 @@ function mergeUnmatchedTail(
   const prompt = tail.find(message => message.role === 'user')
 
   if (journalTailAlreadyCommitted(tailAssistants, baseMessages, prompt)) {
+    return { ...noop, caughtUp: true }
+  }
+
+  if (
+    !options.keepPending &&
+    prompt?.rowId !== undefined &&
+    prompt === tail.findLast(row => row.role === 'user') &&
+    supersededGapCoversTail(baseMessages, tailAssistants, prompt.rowId)
+  ) {
     return { ...noop, caughtUp: true }
   }
 

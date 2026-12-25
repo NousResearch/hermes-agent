@@ -175,7 +175,9 @@ def _ctx_parent_results(lines: list[str], conn: sqlite3.Connection, task_id: str
         if not wrote_header:
             lines.append("## Parent task results")
             lines.append(
-                "_Handoffs from upstream tasks, captured when each parent "
+                "_Use the current task to decide which parent results are inputs. "
+                "Combine totals only when the assignment calls for it. "
+                "Handoffs from upstream tasks, captured when each parent "
                 "completed (see age below). These are point-in-time "
                 "snapshots, not live state — if a result drives your "
                 "current work and it's not recent, re-verify against the "
@@ -207,7 +209,9 @@ def _ctx_role_history(lines: list[str], conn: sqlite3.Connection, task: Task, no
         "FROM task_runs r JOIN tasks t ON r.task_id = t.id "
         "WHERE r.profile = ? AND r.task_id != ? "
         "  AND r.outcome = 'completed' "
-        "ORDER BY r.ended_at DESC LIMIT 5", (task.assignee, task.id),
+        "  AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.child_id = ? "
+        "                  AND l.parent_id = t.id AND t.status = 'done') "
+        "ORDER BY r.ended_at DESC LIMIT 5", (task.assignee, task.id, task.id),
     ).fetchall()
     if not role_rows:
         return

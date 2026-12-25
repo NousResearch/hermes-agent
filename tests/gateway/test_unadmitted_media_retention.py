@@ -4,6 +4,7 @@ under another admission must not unlink it), and the hourly sweep's orphan pass 
 main's media age passes and nothing names it, so it never leaks."""
 import asyncio
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -112,6 +113,45 @@ def test_the_sweep_collects_an_encode_whose_clip_is_gone(home):
             encode.write_bytes(b'encode')
         media_module._sweep_unadmitted_media(db, time.time() + 60, settled=set())
         assert (clip.exists(), kept.exists(), late.exists(), earlier.exists()) == (True, True, False, False)
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('collector', ['release', 'sweep'])
+def test_collecting_an_encode_never_takes_the_one_a_new_capture_uses(home, monkeypatch, collector):
+    """The same clip arrives again just as the folder is found gone, and its agent keeps an encode."""
+    db = storage_handle(home)
+    try:
+        clip = Path(capture_native_media([_staged(b'clip')])[0]['path'])
+        encode, folder = media_module.kept_encode_path(clip), clip.parent
+        reference = {'path': str(clip), 'sha256': folder.name}
+        encode.write_bytes(b'old')
+
+        def attach_again():
+            capture_native_media([_staged(b'clip')])
+            encode.write_bytes(b'new')
+
+        arrival = threading.Thread(target=attach_again)
+
+        def arrive_after(real):
+            def call(path, *args, **kwargs):
+                result = real(path, *args, **kwargs)
+                if path == folder and arrival.ident is None:
+                    arrival.start()
+                    arrival.join(1)  # runs to the end unless the collector holds it off
+                return result
+            return call
+
+        if collector == 'release':
+            monkeypatch.setattr(Path, 'rmdir', arrive_after(Path.rmdir))
+            media_module.release_unheld_media(db, [reference])
+        else:
+            clip.unlink()
+            folder.rmdir()
+            monkeypatch.setattr(Path, 'exists', arrive_after(Path.exists))
+            media_module._sweep_unadmitted_media(db, time.time() - 60, settled=set())
+        arrival.join()
+        assert clip.read_bytes() == b'clip' and encode.read_bytes() == b'new'
     finally:
         db.close()
 

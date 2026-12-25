@@ -62,12 +62,14 @@ def roomy_window(monkeypatch):
     monkeypatch.setattr(terminal_tool_background, "START_FAILURE_WINDOW_SECONDS", 10.0, raising=False)
 
 
-def _spawn_local(code: str) -> dict:
+def _spawn_local(code: str, *, notify: bool = True, watch: list[str] | None = None,
+                 output_chars: int = 0) -> dict:
     command = f"{shlex.quote(sys.executable)} -c {shlex.quote(code)}"
     return json.loads(spawn_background_process(
         command=command, env=_LocalEnv(), env_type="local", effective_task_id="bg-quick",
         task_id="bg-quick", session_key="", workdir=None, cwd=os.getcwd(), effective_pty=False,
-        notify_on_complete=True, watch_patterns=None, approval_note=None, pty_disabled_reason=None,
+        notify_on_complete=notify, watch_patterns=watch, approval_note=None, pty_disabled_reason=None,
+        completion_output_chars=output_chars,
     ))
 
 
@@ -88,3 +90,45 @@ def test_local_command_exiting_cleanly_at_start_keeps_the_started_contract(roomy
 
     assert result["output"] == "Background process started" and result["exit_code"] == 0
     process_registry.wait(result["session_id"], timeout=10)
+
+
+def test_env_dump_failing_at_start_is_masked_like_its_completion_notice(roomy_window, monkeypatch):
+    """The inline failure is the only copy of the output the agent gets, so it is redacted with its command."""
+    secret = "opaque" + "Value1234567890"
+    monkeypatch.setattr(_LocalEnv, "env", {"MY_API_TOKEN": secret})
+    result = json.loads(spawn_background_process(
+        command="env | grep '^MY_API_TOKEN='; exit 3", env=_LocalEnv(), env_type="local",
+        effective_task_id="bg-quick", task_id="bg-quick", session_key="", workdir=None, cwd=os.getcwd(),
+        effective_pty=False, notify_on_complete=True, watch_patterns=None, approval_note=None,
+        pty_disabled_reason=None,
+    ))
+
+    assert result["exit_code"] == 3 and "MY_API_TOKEN=" in result["output"]
+    assert secret not in json.dumps(result)
+
+
+def test_line_printed_inside_the_start_window_still_fires_its_watch_pattern():
+    result = _spawn_local("import time; print('server ready', flush=True); time.sleep(60)",
+                          notify=False, watch=["server ready"])
+    try:
+        assert result["output"] == "Background process started"
+        while True:
+            event = process_registry.completion_queue.get(timeout=20)
+            if event["session_id"] == result["session_id"]:
+                break
+        assert event["type"] == "watch_match" and "server ready" in event["output"]
+    finally:
+        process_registry.kill_process(result["session_id"])
+
+
+def test_runner_whose_output_is_its_answer_reports_a_quick_refusal_through_the_notice(roomy_window):
+    """A bot message runner exits 1 with the refusal on stdout: the sender must get that text, uncut."""
+    refusal = "runtime_offline: target disconnected " + "x" * 9000
+    result = _spawn_local(f"import sys; print({refusal!r}); sys.exit(1)", output_chars=20000)
+
+    assert result["output"] == "Background process started" and not result["error"]
+    while True:
+        event = process_registry.completion_queue.get(timeout=20)
+        if event["session_id"] == result["session_id"]:
+            break
+    assert event["exit_code"] == 1 and refusal in event["output"]

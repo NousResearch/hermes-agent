@@ -8,7 +8,6 @@ import json
 import mimetypes
 import os
 import re
-import shlex
 import subprocess
 import threading
 from abc import ABC, abstractmethod
@@ -574,6 +573,7 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
     try:
         if own_home is not None:
             _ensure_git_repo_outside_other_profiles(cwd, git, env, Path(own_home))
+        _ensure_git_patch_paths_allowed(cwd, git, env, args)
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
         result = _run_quiet([git, *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
@@ -581,66 +581,30 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
     if result.returncode != 0:
         return f"{ref.raw}: {(result.stderr or '').strip() or 'git command failed'}", None
     content = result.stdout.strip() or "(no output)"
-    denied_path = _git_patch_denied_path(content, cwd)
-    if denied_path is not None:
-        return (
-            f"{ref.raw}: git patch touches a sensitive credential path "
-            f"({denied_path}) and cannot be attached",
-            None,
-        )
     return None, f"🧾 {label} ({estimate_tokens_rough(content)} tokens)\n```diff\n{content}\n```"
 
 
-def _git_patch_denied_path(content: str, cwd: Path) -> str | None:
-    """Return the first credential-denied path referenced by a git patch."""
-    if not content or content == "(no output)":
-        return None
-    try:
-        from agent.file_safety import get_read_block_error
-    except Exception:
-        return "<unverified git patch path>"
+def _ensure_git_patch_paths_allowed(cwd: Path, git: str, env: dict, args: list[str]) -> None:
+    """Refuse the patch of ``git <args>`` when it touches a path ``@file`` refuses (a staged ``.env``,
+    a credential store in a dotfiles repository): the patch carries that file's lines.
 
-    for raw_path in _iter_git_patch_paths(content):
-        if raw_path is None:
-            continue
+    The paths come from a NUL-separated ``--name-only`` listing of the same range, never from the
+    patch text, whose headers are spelled by repository config (``diff.mnemonicPrefix``,
+    ``diff.noprefix``, quoting). They are relative to the work tree root, not *cwd*, and
+    ``--no-renames`` names both sides of a rename.
+    """
+    # ``--name-only`` replaces the patch output ``-p`` asks for; ``--format=`` drops the log's commit headers.
+    listing = [*args, "--name-only", "--no-renames", "-z", *(["--format="] if args[0] == "log" else [])]
+    names = _run_quiet([git, *harden_git_argv(listing)], cwd, 30, env=env)
+    if names.returncode != 0:
+        raise ValueError((names.stderr or "").strip() or "git command failed")
+    top = _run_quiet([git, *harden_git_argv(["rev-parse", "--show-toplevel"])], cwd, 30, env=env).stdout.strip()
+    root = cwd / top if top else cwd  # a bare repository has no work tree: the names are still judged
+    for name in filter(None, (entry.strip("\n") for entry in names.stdout.split("\0"))):
         try:
-            candidate = (cwd / raw_path).resolve()
-            blocked = get_read_block_error(str(candidate))
-        except Exception:
-            return raw_path
-        if blocked is not None:
-            return raw_path
-    return None
-
-
-def _iter_git_patch_paths(content: str) -> list[str | None]:
-    paths: list[str | None] = []
-    for line in content.splitlines():
-        if line.startswith("diff --git "):
-            parts = _split_git_header(line)
-            if len(parts) >= 4:
-                paths.append(_normalize_git_patch_path(parts[2]))
-                paths.append(_normalize_git_patch_path(parts[3]))
-            continue
-        if line.startswith("--- ") or line.startswith("+++ "):
-            paths.append(_normalize_git_patch_path(line[4:]))
-    return paths
-
-
-def _split_git_header(line: str) -> list[str]:
-    try:
-        return shlex.split(line)
-    except ValueError:
-        return line.split()
-
-
-def _normalize_git_patch_path(raw: str) -> str | None:
-    path = raw.strip()
-    if not path or path == "/dev/null":
-        return None
-    if path.startswith(("a/", "b/")):
-        path = path[2:]
-    return path or None
+            _ensure_reference_path_allowed((root / name).resolve())
+        except ValueError:
+            raise ValueError(f"git patch touches a sensitive credential path ({name}) and cannot be attached") from None
 
 
 async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str:

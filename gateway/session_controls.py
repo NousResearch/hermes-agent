@@ -18,7 +18,7 @@ from gateway.session_contract import (
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import cancel_turn_warmup
-from hermes_constants import profile_name_for_home
+from hermes_constants import hermes_home_key, profile_name_for_home
 from persistence.core.answering import answers_client, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 from storage_errors import is_disk_full_error
@@ -334,15 +334,18 @@ class AuthorityConnection:
         host-scoped grant follows the profile to the authority that serves it now."""
         from hermes_cli.profiles import profile_matches_home
         own = not profile or profile_matches_home(profile, Path(self.authority.profile_id))
-        if own:
-            if not (self.host_scoped and getattr(self.authority, 'retired', False)):
-                return None
-            profile = Path(self.authority.profile_id).name  # the launch profile never retires alone
+        if own and not (self.host_scoped and getattr(self.authority, 'retired', False)):
+            return None
         if not self.host_scoped:
             raise AuthorityRefusal('profile_mismatch')
+
+        def serves(home):
+            # Our own home by its path: the folder a linked profile resolves to can have any name.
+            return hermes_home_key(home) == hermes_home_key(self.authority.profile_id) if own else (
+                profile_matches_home(profile, Path(home)))
         registry = getattr(getattr(self.authority, 'runner', None), 'session_authorities', None)
         for sibling in (registry or ()):
-            if sibling is not self.authority and profile_matches_home(profile, Path(sibling.profile_id)):
+            if sibling is not self.authority and serves(sibling.profile_id):
                 connection = self._siblings.get(sibling.profile_id)
                 # A re-served profile is a new authority under the same id: never keep routing to
                 # the retired one (it refuses every admission for the rest of this socket's life).
@@ -354,7 +357,7 @@ class AuthorityConnection:
                     if previous is not None:
                         _retire_sibling(previous)
                 return connection
-        if registry is not None and registry.starting(profile) is not None:
+        if registry is not None and any(map(serves, registry.starting_homes())):
             # Hot-serve is still building it: retryable, not the final verdict for an unserved profile.
             # A shared socket holds such a frame until the start ends (``awaits_profile_start``); this
             # answers one whose wait ran out.

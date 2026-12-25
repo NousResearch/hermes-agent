@@ -1,4 +1,5 @@
 """A host-scoped connection's sibling route follows the profile's current authority."""
+import sys
 from pathlib import Path
 
 import pytest
@@ -6,6 +7,15 @@ import pytest
 from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
 from tests.gateway.test_ticket_profile_scope import _Transport
 from persistence_assembly import close_stores_under
+
+
+def _link(link, target):
+    """*link* as a folder link to *target*; a junction on Windows, which needs no privilege."""
+    if sys.platform == 'win32':
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory=True)
 
 
 @pytest.mark.asyncio
@@ -60,17 +70,21 @@ async def test_sibling_route_rebinds_after_the_profile_is_unserved_and_served_ag
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('scope', ['host', 'profile'])
-async def test_a_socket_opened_on_the_profile_itself_follows_it_to_its_new_owner(tmp_path, monkeypatch, scope):
+@pytest.mark.parametrize('scope, linked', [('host', False), ('host', True), ('profile', False)],
+                         ids=['host', 'host-linked-folder', 'profile'])
+async def test_a_socket_opened_on_the_profile_itself_follows_it_to_its_new_owner(tmp_path, monkeypatch, scope, linked):
     """The Desktop's window was opened on beta, so its own socket is attached to beta's owner. Beta
     leaves this gateway and comes back: the socket reaches the new owner, whether or not the frame
     names the profile, and the other profiles on it are served all along. A ticket for one profile
-    is a grant from the owner that ended, and stays refused."""
+    is a grant from the owner that ended, and stays refused. ``profiles/beta`` may be a link to a
+    folder of another name."""
     from gateway.run_runtime import initialize_gateway_runtime, serve_profile_runtime, unserve_profile_runtime
     from gateway.runtime_ownership import process_ownership
     from gateway.session_authorities import owner_scope
     from gateway.session_controls import AuthorityConnection
     root, homes = _reserve_homes(tmp_path, monkeypatch)
+    if linked:
+        _link(homes[2][1], homes[2][1].rename(tmp_path / 'beta-data'))
     process_ownership.reserve([home for _, home in homes])
     other, beta_home = homes[1][0], homes[2][1]
     retired, connection, runner, sent = [], None, None, []

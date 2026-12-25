@@ -680,6 +680,57 @@ describe('ModelSettings', () => {
     expect(getGlobalModelOptions).toHaveBeenLastCalledWith({ refresh: true }, 'research')
   })
 
+  it('keeps newly found models when Set to main reloads the page during a refresh', async () => {
+    const catalog = (...models: string[]) => ({
+      providers: [
+        { name: 'Local Gateway', slug: 'custom:work', models, authenticated: true, is_user_defined: true },
+        { name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }
+      ]
+    })
+
+    const live = deferred<ReturnType<typeof catalog>>()
+    const reload = deferred<ReturnType<typeof catalog>>()
+    getGlobalModelOptions
+      .mockResolvedValueOnce(catalog('cached-model'))
+      .mockReturnValueOnce(live.promise)
+      .mockReturnValueOnce(reload.promise)
+    getAuxiliaryModels.mockResolvedValue({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'vision', provider: 'custom:work', model: 'cached-model', base_url: '' }]
+    })
+
+    renderModelSettings()
+    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Set to main' })[1])
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(3))
+    await act(async () => live.resolve(catalog('cached-model', 'live-model')))
+    await act(async () => reload.resolve(catalog('cached-model')))
+
+    const change = screen.getAllByRole('button', { name: 'Change' })[0]
+    await waitFor(() => expect(change).toHaveProperty('disabled', false))
+    fireEvent.click(change)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Vision model' }))
+    expect(await screen.findByRole('option', { name: 'live-model' })).toBeTruthy()
+  })
+
+  it('leaves an unrelated load error in place while refreshing models', async () => {
+    getAuxiliaryModels.mockRejectedValueOnce(new Error('Auxiliary settings unavailable'))
+    getGlobalModelOptions
+      .mockResolvedValueOnce({ providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }] })
+      .mockRejectedValueOnce(new Error('Catalog unavailable'))
+    renderModelSettings()
+
+    const refresh = await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    await screen.findByText('Auxiliary settings unavailable')
+    fireEvent.click(refresh)
+    await screen.findByText('Catalog unavailable')
+    expect(screen.getByText('Auxiliary settings unavailable')).toBeTruthy()
+
+    fireEvent.click(refresh)
+    await waitFor(() => expect(screen.queryByText('Catalog unavailable')).toBeNull())
+    expect(screen.getByText('Auxiliary settings unavailable')).toBeTruthy()
+  })
+
   it('assigns an auxiliary task to the main model via setModelAssignment', async () => {
     renderModelSettings()
 
@@ -1506,6 +1557,23 @@ describe('ModelSettings code-skew 503', () => {
     expect(screen.getByRole('button', { name: 'Restart backend' })).toBeTruthy()
     expect(screen.queryByText(/hermes:api/)).toBeNull()
     expect(screen.queryByText(/systemctl/)).toBeNull()
+  })
+
+  it('keeps the restart button when an overlapping model refresh fails', async () => {
+    const catalog = { providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }] }
+    const live = deferred<typeof catalog>()
+    getGlobalModelOptions.mockResolvedValueOnce(catalog).mockReturnValueOnce(live.promise)
+    setModelAssignment.mockRejectedValueOnce(skewError)
+
+    renderModelSettings()
+    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Set to main' })[0])
+    await screen.findByRole('button', { name: 'Restart backend' })
+    await act(async () => live.reject(new Error('Catalog unavailable')))
+
+    expect(await screen.findByText('Catalog unavailable')).toBeTruthy()
+    expect(screen.getByText(/running old code after an update/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Restart backend' })).toBeTruthy()
   })
 
   it('recycles the Desktop-owned backend and reloads the catalog', async () => {

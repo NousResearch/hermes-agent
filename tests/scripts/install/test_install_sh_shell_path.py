@@ -51,14 +51,15 @@ fi
 """
 
 
-def _wire(home: Path, runs: int = 1, shell: str = "/bin/bash", **extra: str) -> None:
-    env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "ZDOTDIR")}
+def _wire(home: Path, runs: int = 1, shell: str = "/bin/bash", **extra: str) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "ZDOTDIR", "XDG_CONFIG_HOME")}
     env.update(HOME=str(home), HERMES_HOME=str(home / "hermes"), SHELL=shell,
                NO_COLOR="1", TERM="dumb", CI="true", **extra)
-    script = f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest\n" + "wire_shell_path\n" * runs
+    script = f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest\n" + "wire_shell_path\n" * runs + "print_path_reload_hint\n"
     result = subprocess.run(["bash", "-c", script], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
+    return result.stdout + result.stderr
 
 
 # The login half of bash's startup ("looks for ~/.bash_profile, ~/.bash_login, and ~/.profile, in that
@@ -105,11 +106,17 @@ def test_bash_login_only_user_gets_local_bin(tmp_path):
     assert str(home / ".local" / "bin") in _login_path(home)
 
 
-def test_zsh_with_zdotdir_wires_the_files_zsh_reads(tmp_path):
-    # zsh reads .zshrc/.zprofile from $ZDOTDIR when it is set and never looks in $HOME then.
+@pytest.mark.parametrize("shell, variable, subdir, files", [
+    ("/bin/zsh", "ZDOTDIR", "zsh dir", (".zshrc", ".zprofile")),
+    ("/usr/bin/fish", "XDG_CONFIG_HOME", "xdg dir", ("fish/config.fish",)),
+])
+def test_relocated_shell_config_gets_the_line_the_shell_reads(tmp_path, shell, variable, subdir, files):
+    # zsh reads its rc files from $ZDOTDIR and fish its config from $XDG_CONFIG_HOME, never $HOME then.
     home = _home(tmp_path)
-    zdotdir = home / ".config" / "zsh"
-    _wire(home, shell="/bin/zsh", ZDOTDIR=str(zdotdir))
-    assert MARKER in (zdotdir / ".zshrc").read_text(encoding="utf-8")
-    assert MARKER in (zdotdir / ".zprofile").read_text(encoding="utf-8")
-    assert not (home / ".zshrc").exists()
+    moved = home / subdir
+    out = _wire(home, shell=shell, **{variable: str(moved)})
+    for name in files:
+        assert MARKER in (moved / name).read_text(encoding="utf-8")
+    assert not (home / ".zshrc").exists() and not (home / ".config").exists()
+    hint = out.rsplit("or run: ", 1)[1].splitlines()[0]
+    assert shlex.split(hint) == ["source", str(moved / files[0])]

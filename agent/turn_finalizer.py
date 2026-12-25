@@ -55,9 +55,8 @@ def _record_kanban_budget_exhausted(
     consecutive-failure circuit breaker. Idempotent via the ``_end_run`` CAS
     (``WHERE ended_at IS NULL``), so safe from multiple exit paths.
 
-    This is a bounded fallback (#87096): the CAS invariant in ``_end_run`` (``WHERE ended_at IS NULL``)
-    guarantees idempotence — if another path already closed the run this is a no-op — so it is safe to call
-    from multiple exit paths.
+    This is a bounded fallback (#87096). The card may have been closed or claimed again by now, so
+    ``_record_task_failure`` writes nothing unless this worker's own run still holds it.
     """
     try:
         from hermes_cli import kanban_db as _kb

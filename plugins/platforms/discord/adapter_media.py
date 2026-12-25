@@ -291,7 +291,7 @@ class DiscordMediaMixin:
                             continue
                         files.append(_discord_mod.File(local_path, filename=os.path.basename(local_path)))
                     else:
-                        if not is_safe_url(image_url):
+                        if not await asyncio.to_thread(is_safe_url, image_url):
                             logger.warning("[%s] Blocked unsafe image URL in batch", self.name)
                             continue
                         # Download to BytesIO so it renders inline
@@ -507,7 +507,7 @@ class DiscordMediaMixin:
 
         if not self._client:
             return SendResult(success=False, error="Not connected")
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             logger.warning("[%s] Blocked unsafe %s URL during Discord send_%s", self.name, kind, kind)
             return await fallback(metadata)
         try:

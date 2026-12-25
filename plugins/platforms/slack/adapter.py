@@ -3439,7 +3439,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not self._app:
             return SendResult(success=False, error="Not connected")
         from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
-        if not is_safe_url(image_url):
+        if not await asyncio.to_thread(is_safe_url, image_url):
             logger.warning("[Slack] Blocked unsafe image URL (SSRF protection)")
             return await super().send_image(
                 chat_id, image_url, caption, reply_to, metadata=metadata)
@@ -3449,7 +3449,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 """Re-check redirect targets so public URLs cannot bounce into private IPs."""
                 from utils.url_safety import redirect_target_from_response
                 redirect_url = redirect_target_from_response(response)
-                if redirect_url and not is_safe_url(redirect_url):
+                if redirect_url and not await asyncio.to_thread(is_safe_url, redirect_url):
                     raise ValueError("Blocked redirect to private/internal address")
 
             from gateway.platforms.base import read_httpx_body_with_limit
@@ -6433,7 +6433,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         from utils.url_safety import (
             create_ssrf_safe_async_client, is_safe_url, redirect_target_from_response,
         )
-        if not is_safe_url(url):
+        if not await asyncio.to_thread(is_safe_url, url):
             raise ValueError(
                 f"Blocked unsafe Slack file URL (SSRF protection): {safe_url_for_log(url)}")
         if not is_slack_file_url(url):
@@ -6459,7 +6459,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                             target = redirect_target_from_response(response)
                             if not target:
                                 return await _read_slack_download_body(response, html_label, max_bytes)
-                        if not is_safe_url(target):
+                        if not await asyncio.to_thread(is_safe_url, target):
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
                                 f"{safe_url_for_log(target)}")

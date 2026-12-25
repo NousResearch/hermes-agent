@@ -57,30 +57,45 @@ def continuing_surface(actor, transport):
     return 'gui' if not terminal and 'session:operator' in getattr(actor, 'capabilities', ()) else 'cli'
 
 
-def _item(store, session_id):
-    record = store.sessions.get(session_id)
-    if record is None or not isinstance(marker := (record.model_config or {}).get(INBOX_MARKER), dict):
+def _item_from_record(record, *, unread_when_active: bool):
+    model_config = record.model_config or {}
+    if not isinstance(marker := model_config.get(INBOX_MARKER), dict):
         return None
-    summary = store.sessions.summary(session_id, compact_rows=True)
     # Unread means a result not yet seen. A continued item is the user's own chat now: its turns move
     # the watermark's activity past the read time, which must not re-badge the Inbox; only an explicit
     # mark-unread (``set_read(False)`` writes the 0 watermark) does.
-    continued = bool((record.model_config or {}).get(CONTINUED))
-    unread = record.last_read_at == 0 if continued else bool(summary is not None and summary.unread)
-    return {'session_id': str(session_id), 'job_id': str(marker.get('job_id') or ''),
+    continued = bool(model_config.get(CONTINUED))
+    unread = record.last_read_at == 0 if continued else unread_when_active
+    return {'session_id': str(record.session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
             'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
             'unread': unread, 'running': record.ended_at is None and not continued}
 
 
+def _item(store, session_id):
+    record = store.sessions.get(session_id)
+    if record is None or not isinstance((record.model_config or {}).get(INBOX_MARKER), dict):
+        return None
+    summary = store.sessions.summary(session_id, compact_rows=True)
+    return _item_from_record(record, unread_when_active=bool(summary is not None and summary.unread))
+
+
 def _list(store, limit):
     # One bounded query returns the newest LIST_MAX live marked ids (the partial index
     # ``idx_sessions_model_config_key_live`` makes it a walk over the marked rows, not a scan of every
-    # session, and a compressed root never appears: its continuation child carries the marker). Reading
-    # an item costs two more queries, so only the newest LIST_MAX are read; the unread badge counts that
-    # window. The page is its newest *limit* by delivery time.
+    # session, and a compressed root never appears: its continuation child carries the marker). A single
+    # batched summary query then loads metadata and unread state for those ids (skipping system_prompt
+    # and message previews, since the inbox item carries its own marker preview). The unread badge
+    # counts the LIST_MAX window; the page is its newest *limit* by delivery time.
     ids = store.sessions.recent_model_config_key_ids(INBOX_MARKER, LIST_MAX)
-    items = [item for sid in ids if (item := _item(store, sid)) is not None]
+    if not ids:
+        return {'items': [], 'unread_count': 0}
+    entries = store.sessions.summaries_by_ids(ids, compact_rows=True, include_preview=False)
+    items = [
+        item for sid in ids
+        if (entry := entries.get(sid)) is not None
+        and (item := _item_from_record(entry.session, unread_when_active=bool(entry.unread))) is not None
+    ]
     items.sort(key=lambda item: item['delivered_at'], reverse=True)
     return {'items': items[:limit], 'unread_count': sum(item['unread'] for item in items)}
 

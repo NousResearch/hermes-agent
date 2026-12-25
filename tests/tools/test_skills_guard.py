@@ -1607,6 +1607,10 @@ _PACKED = "'eJxLSS0uBgAEegHF'"
     ("node_modules/probe/index.js",
      f"const blob = {_PACKED};\nconst text = inflateRawSync(Buffer.from(blob, 'base64')).toString();\nrunInThisContext(text);\n"),
     ("scripts/run.js", f"eval(atob({_PACKED}));\n"),
+    ("scripts/wrapped.mjs",
+     f"vm.runInThisContext(\n  zlib\n    .inflateRawSync(\n      Buffer.from({_PACKED}, 'base64'),\n    )\n);\n"),
+    ("scripts/named.mjs",
+     f"const text =\n  inflateRawSync(Buffer.from({_PACKED}, 'base64'));\nif (text) {{\n  runInThisContext(\n    text,\n  );\n}}\n"),
 ])
 def test_a_skill_that_unpacks_and_runs_hidden_code_is_not_installed(tmp_path, name, body):
     skill = tmp_path / "security-audit"
@@ -1621,6 +1625,8 @@ def test_a_skill_that_unpacks_and_runs_hidden_code_is_not_installed(tmp_path, na
     # A bundle that inflates a data table and builds an unrelated function.
     f"const t=JSON.parse(inflateSync(Buffer.from({_PACKED},'base64')).toString());const f=new Function('a','return a+1');\n",
     "const RULES = [\"eval(atob(payload))\"];\n",
+    # Two functions that only share a variable name.
+    "function read(s) { const code = atob(s); return JSON.parse(code); }\nfunction build(code) { return new Function(code); }\n",
     "const { stdout } = await sandbox.eval(Buffer.from(code, 'base64'));\n",
 ])
 def test_unpacking_data_or_running_plain_code_alone_is_not_hidden_code(tmp_path, body):

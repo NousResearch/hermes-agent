@@ -54,8 +54,12 @@ GATEWAY_CONNECTION_STORES = ("gateway-connections.json", "gateway-connection-tok
 GATEWAY_CONNECTION_STORE_RE = re.compile(r"gateway-connections?(?:-tokens)?\.json(?:\..+)?|\.gateway-connections?(?:-tokens)?[._].+\.tmp")
 
 
+def is_gateway_connection_file(resolved: Path, roots: Iterable[Path | None]) -> bool:
+    return (GATEWAY_CONNECTION_STORE_RE.fullmatch(resolved.name.casefold()) is not None
+            and any(r is not None and resolved.parent == r for r in roots))
+
+
 def gateway_connection_files(home: Path) -> list[Path]:
-    """The saved-gateways stores and their copies that exist in *home*."""
     try:
         return [p for p in home.iterdir() if GATEWAY_CONNECTION_STORE_RE.fullmatch(p.name.casefold())]
     except OSError:

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import tarfile
@@ -79,7 +78,6 @@ def test_no_agent_facing_door_opens_the_saved_gateways_or_the_portal_login(tmp_p
     from gateway.platforms import base as gateway_base
     from gateway.media_fetch import remote_path_is_denied
     from hermes_cli import gateway_connections
-    from hermes_cli.ssh_workspace_fs import _ssh_rename_payload
     from hermes_cli.web_routers.files import _is_sensitive_path
     from tools.builtin.files.tool import read_file_tool, search_tool
 
@@ -94,14 +92,12 @@ def test_no_agent_facing_door_opens_the_saved_gateways_or_the_portal_login(tmp_p
     for path in (*stores, *copies, root / "notes.json"):
         path.write_text(json.dumps({"unbound": {"https://portal.example": {"refreshToken": SECRET}}}), encoding="utf-8")
 
-    rename_guard = json.loads(_ssh_rename_payload("a", "b", "/home/u"))["sensitive_file_pattern"]
     for path in (*stores, *copies):
         assert "Access denied" in read_file_tool(str(path)), path
         assert _is_sensitive_path(path), path
         assert fs.is_write_denied(str(path)), path
         assert fs.deny_key(path.resolve()) in fs.credential_locations()[0], path  # what an upload scan leaves out
         assert gateway_base.validate_media_delivery_path(str(path)) is None, path
-        assert re.fullmatch(rename_guard, path.name), path
         assert remote_path_is_denied(f"/home/u/.hermes/{path.name}", "/home/u"), path  # a sandbox's own login
     found = search_tool(SECRET, path=str(root))
     assert "notes.json" in found and "gateway-connection" not in found

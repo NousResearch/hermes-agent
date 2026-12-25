@@ -386,7 +386,7 @@ class WebhookAdapter(BasePlatformAdapter):
             if runner:
                 await runner.cleanup()
         finally:
-            await self._coalescer.flush()  # waiting events run now, or on the next start when the gateway is stopping
+            await self._coalescer.flush()
             await self._batcher.flush_all()
             self._mark_disconnected()
             logger.info("[webhook] Disconnected")
@@ -506,7 +506,6 @@ class WebhookAdapter(BasePlatformAdapter):
 
     @staticmethod
     async def _undo_group_save(home, group: CoalescedGroup, waiting: Optional[CoalescedGroup]) -> None:
-        """The sender is told to retry *group*'s newest event, so its file goes back to what still waits."""
         try:
             if waiting is None:
                 await asyncio.to_thread(discard_group, home, group.group_id)
@@ -684,7 +683,6 @@ class WebhookAdapter(BasePlatformAdapter):
         return _profile_runtime_scope(get_profile_dir(profile))
 
     def _receipt_home(self, profile: Optional[str]):
-        """The routed profile's home, which keeps its replay receipts and waiting coalesced groups."""
         with self._profile_scope(profile):
             return get_hermes_home()
 
@@ -842,9 +840,8 @@ class WebhookAdapter(BasePlatformAdapter):
         route_name, route_config, profile, error_response = self._resolve_route(request)
         if error_response is None:
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
-        if error_response is not None:
-            return error_response
-        assert route_config is not None  # _resolve_route answers every request it finds no route for
+        if error_response is not None or route_config is None:
+            return error_response or _json_error("Route not found", 404)
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
         # A parked profile is retried, before any delivery id is recorded. The check resolves
@@ -874,7 +871,6 @@ class WebhookAdapter(BasePlatformAdapter):
 
     async def _run_event(self, request, route_name: str, route_config: dict, profile, payload: Any,
                          delivery_id: str, pre_upgrade_id: Optional[str]) -> _WebResponse:
-        """Filter, transform and render one authenticated event, then run it the way its route says."""
         headers = request.headers
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
                       or payload.get("event_type", "") or payload.get("type", "") or "unknown")
@@ -964,20 +960,21 @@ class WebhookAdapter(BasePlatformAdapter):
                                   "delivery_id": delivery_id}, status=202)
 
     async def _restore_coalesced_groups(self) -> None:
-        """Hold every group an earlier listener acknowledged and did not finish, a parked profile's too: it
-        waits here until the profile is served. A group names the profile it was routed to, so a copy in
-        another profile's home is not run."""
         from hermes_cli.profiles import profiles_to_serve
         multiplex = getattr(getattr(self.gateway_runner, "config", None), "multiplex_profiles", False) is True
         names: dict[Any, set[Optional[str]]] = {self._receipt_home(None).resolve(): {None}}
         for name, home in profiles_to_serve(multiplex=multiplex, include_parked=True):
             names.setdefault(home.resolve(), set()).add(name)
-        groups: list[CoalescedGroup] = []
-        for home, profiles in names.items():
-            # Without multiplexing every route is this gateway's own, however an earlier run addressed it.
-            groups += [group if multiplex else replace(group, profile=None)
-                       for group in await asyncio.to_thread(load_groups, home) if group.profile in profiles]
-        await self._coalescer.restore(groups)
+
+        def _load_all() -> list[CoalescedGroup]:
+            loaded: list[CoalescedGroup] = []
+            for home, profiles in names.items():
+                # Without multiplexing every route is this gateway's own, however an earlier run addressed it.
+                loaded += [group if multiplex else replace(group, profile=None)
+                           for group in load_groups(home) if group.profile in profiles]
+            return loaded
+
+        await self._coalescer.restore(await asyncio.to_thread(_load_all))
 
     async def _admit_group(self, group: CoalescedGroup) -> Optional[CoalescedGroup]:
         """None once the group's run is admitted or given up, else the group that is still owed: its sender

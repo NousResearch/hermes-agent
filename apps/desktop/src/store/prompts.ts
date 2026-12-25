@@ -794,12 +794,7 @@ export const $vaultCodeRequests = vaultCode.$all
 export const sessionVaultCodeRequest = (sessionId: string | null) =>
   computed(vaultCode.$all, all => all[keyFor(sessionId)] ?? null)
 
-// True when the active session is blocked on the user (clarify question, open
-// connection card, or an approval / sudo / secret prompt). Mirrors the pet's
-// `awaitingInput` concept (agent/pet/state.py): the turn is paused on you, not
-// working — so callers can suppress "thinking" indicators and the
-// Esc-to-interrupt shortcut while you decide, instead of treating the wait as
-// an in-flight turn.
+// Turn is paused on the user (prompt, clarify, consent, or open connection card) — suppresses thinking UI & Esc interrupt.
 export const $activeSessionAwaitingInput = computed(
   [
     $clarifyRequest,

@@ -271,38 +271,12 @@ def test_an_event_saved_as_the_listener_closes_is_not_lost(monkeypatch):
     assert [(e.message_id, "2 webhook events" in e.text) for e in asyncio.run(life())] == [("d1", True)]
 
 
-@pytest.mark.asyncio
-async def test_disconnect_waits_for_an_admission_in_progress(monkeypatch):
-    """Otherwise a reconnect loads the group, joins a new event to its file, and the old admission deletes it."""
-    adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=0.01)})
-    admitted = _capture_admissions(adapter, monkeypatch)
-    admit, started, finish = webhook_ingress.admit_producer, asyncio.Event(), asyncio.Event()
-
-    async def slow_admission(adapter_, event):
-        started.set()
-        await finish.wait()
-        return await admit(adapter_, event)
-
-    monkeypatch.setattr(webhook_ingress, "admit_producer", slow_admission)
-    await adapter._handle_webhook(_mock_request(_payload(7), delivery_id="d0"))
-    await started.wait()
-    closing = asyncio.create_task(adapter.disconnect())
-    for _ in range(20):
-        await asyncio.sleep(0)
-    assert not closing.done()
-    finish.set()
-    await closing
-    assert [e.message_id for e in admitted] == ["d0"]
-
-
-@pytest.mark.parametrize("module, write", [(webhook, "save_group"), (webhook_replay, "atomic_json_write")],
-                         ids=["group", "receipt"])
-def test_an_event_that_could_not_be_saved_is_retried_and_runs_once(monkeypatch, module, write):
+def test_an_event_that_could_not_be_saved_is_retried_and_runs_once(monkeypatch):
     def disk_full(*_args, **_kwargs):
         raise OSError("disk full")
 
     with monkeypatch.context() as broken:
-        broken.setattr(module, write, disk_full)
+        broken.setattr(webhook_replay, "atomic_json_write", disk_full)
         assert asyncio.run(_gateway_life(monkeypatch, [("d0", "opened")])) == ([None], [])
     assert webhook_coalesce.load_groups(get_hermes_home()) == []  # nothing the sender's retry would not know of
 

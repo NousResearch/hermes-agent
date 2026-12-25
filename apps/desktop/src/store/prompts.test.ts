@@ -1,14 +1,8 @@
 // @vitest-environment jsdom
-import { type ConnectionRequestPayload, JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { clearClarifyRequest, setClarifyRequest } from './clarify'
-import {
-  clearConnectionRequest,
-  normalizeConnectionRequest,
-  setConnectionRequest,
-  updateConnectionRequest
-} from './connection-request'
 import {
   $activeSessionAwaitingInput,
   $approvalRequest,
@@ -31,6 +25,7 @@ import {
 import { isSessionGone, resetBackgroundPollingGuard } from './runtime-gone'
 import { resetServerRequestsForTests } from './server-requests'
 import { $activeSessionId, setActiveSessionId } from './session'
+import { setConnectionCardOpen } from './session-card-wait'
 
 // Prompts are parked per-session; the exported $*Request views are scoped to the
 // active session, so each test focuses the session it's asserting on.
@@ -41,7 +36,6 @@ beforeEach(() => {
 afterEach(() => {
   clearAllPrompts()
   clearClarifyRequest()
-  clearConnectionRequest()
   $activeSessionId.set(null)
   resetBackgroundPollingGuard()
 })
@@ -443,29 +437,13 @@ describe('$activeSessionAwaitingInput', () => {
     const waiting = () =>
       [$activeSessionAwaitingInput, sessionAwaitingInput('s1'), sessionAwaitingInput('s2')].map(store => store.get())
 
-    const card: ConnectionRequestPayload = {
-      deadline_at: 2_000_000_000,
-      op_id: 'op-1',
-      seq: 1,
-      targets: [{ action: 'connect', kind: 'connector', name: 'gmail', state: 'pending' }],
-      timeout_seconds: 600,
-      tool_call_id: 'call-1'
-    }
-
-    setConnectionRequest(normalizeConnectionRequest(card, 's1')!)
+    setConnectionCardOpen('s1', true)
     expect(waiting()).toEqual([true, true, false])
 
-    updateConnectionRequest('s1', {
-      ...card,
-      owner: { session_id: 's1', type: 'session' },
-      seq: 2,
-      settled: true,
-      settled_by: 'all_resolved'
-    })
+    setConnectionCardOpen('s1', false)
     expect(waiting()).toEqual([false, false, false])
 
-    // A backend that died sends no settling frame, and the chat's next turn must not look paused.
-    setConnectionRequest(normalizeConnectionRequest({ ...card, op_id: 'op-2' }, 's1')!)
+    setConnectionCardOpen('s1', true)
     clearAllPrompts('s1', 'turn-end')
     expect(waiting()).toEqual([false, false, false])
   })

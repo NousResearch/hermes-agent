@@ -23,8 +23,13 @@ export function setConnectionCardOpen(runtimeId: string, open: boolean): void {
   const current = $openConnectionSessions.get()
 
   if (current.has(runtimeId) !== open) {
-    const others = [...current].filter(id => id !== runtimeId)
-    $openConnectionSessions.set(new Set(open ? [...others, runtimeId] : others))
+    const next = new Set(current)
+    if (open) {
+      next.add(runtimeId)
+    } else {
+      next.delete(runtimeId)
+    }
+    $openConnectionSessions.set(next)
   }
 }
 

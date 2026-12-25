@@ -445,7 +445,7 @@ from agent.secret_scope import is_multiplex_active
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, TextBatchKey, abandon_processing, closing_turn, shared_sender_suffix, text_batch_slot
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORES, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES, gateway_connection_files
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORES, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES, is_gateway_connection_file
 from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
@@ -848,7 +848,7 @@ def _media_delivery_denied_paths() -> list[Path]:
     return [*map(Path, _MEDIA_DELIVERY_DENIED_PREFIXES),
             *(home / sub for home in homes for sub in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS),
             *(r / rel for r in _credential_home_roots() for rel in _ROOT_CREDENTIAL_PATHS),
-            *_kanban_board_db_paths(), *(p for r in _credential_home_roots() for p in gateway_connection_files(r))]
+            *_kanban_board_db_paths()]
 
 
 def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> Optional[Path]:
@@ -861,16 +861,14 @@ def _resolve_path(path: Path, *, strict: bool = False, expand: bool = False) -> 
 
 
 def _path_under_denied_prefix(resolved: Path) -> bool:
-    """True if ``resolved`` lives under a deny-listed system path — except a denied prefix that
-    IS the running user's own home: ``/root`` is listed so a non-root gateway can't deliver
-    another user's home, but a root-run gateway's own deliverables live under ``$HOME=/root``.
-    Credential sub-dirs (``~/.ssh``, ``~/.hermes/.env``) stay blocked (more-specific entries)."""
+    """True if ``resolved`` lives under a deny-listed system path (except when a denied prefix IS the
+    running user's own home, e.g. ``/root``; credential sub-dirs stay blocked)."""
     home = _resolve_path(Path(os.path.expanduser("~")))
+    if is_gateway_connection_file(resolved, (_resolve_path(r, expand=True) for r in _credential_home_roots())):
+        return True
     for denied in _media_delivery_denied_paths():
         resolved_denied = _resolve_path(denied, expand=True)
-        if resolved_denied is None:
-            continue
-        if deny_path_under(resolved, resolved_denied) and resolved_denied != home:
+        if resolved_denied is not None and deny_path_under(resolved, resolved_denied) and resolved_denied != home:
             return True
     return False
 

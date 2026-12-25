@@ -1,9 +1,9 @@
 name: lemongraph
 title: Lemongraph
 repo: https://github.com/thegeorgekats/lemongraph-plugin
-sha: "39b93b590c6e53b2c15a714a443819d7159ae0f4"
-version: "1.0.2"
-description: "Lemongraph is a personal task manager and meeting point for priorities and agents. Your conversations become prioritized action items with exact quotes, people notes and updates from other agents attached, ready for any agent over MCP. An agent sees what requires focus in Today with links and context behind each action item, adds or completes items, passes work to other agents or approves waiting suggestions. Disclosure: Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Every tool call goes to Lemongraph's hosted MCP server at https://api.lemongraph.dev/mcp (Streamable HTTP, OAuth; read-only sample endpoint at https://api.lemongraph.dev/mcp/demo). Some tools change Lemongraph items, and approve can start external work on the user's behalf, sending an email included. A Lemongraph account is required. Sign in currently needs `hermes mcp add lemongraph --url https://api.lemongraph.dev/mcp --auth oauth` (issue #87253). No credentials, executables, dependencies, self-updater or telemetry. Tool schemas are served by the remote server at runtime and are not covered by the pinned sha."
+sha: "460d09d2d4309cddd896145ffa43860d107a7119"
+version: "1.0.3"
+description: "Lemongraph is a personal task manager and meeting point for priorities and agents. Your conversations become prioritized action items with exact quotes, people notes and updates from other agents attached, ready for any agent over MCP. An agent sees what requires focus in Today with links and context behind each action item, adds or completes items, passes work to other agents or approves waiting suggestions. Disclosure: Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Every tool call goes to Lemongraph's hosted MCP server at https://api.lemongraph.dev/mcp (Streamable HTTP, OAuth; read-only sample endpoint at https://api.lemongraph.dev/mcp/demo). Some tools change Lemongraph items, and approve can start external work on the user's behalf, sending an email included; the package declares trust: untrusted so Hermes asks before write-capable calls. A Lemongraph account is required. Sign in currently needs `hermes mcp add lemongraph --url https://api.lemongraph.dev/mcp --auth oauth` (issue #87253), keeping `trust: untrusted` under mcp_servers.lemongraph. No credentials, executables, dependencies, self-updater or telemetry. Tool schemas are served by the remote server at runtime and are not covered by the pinned sha."
 maintainer: thegeorgekats
 tier: community
 category: tools
@@ -12,7 +12,7 @@ requires_hermes: ">=0.23.0"
 readme: true
 platforms: []
 known_issues:
-  - "Portable hermes mcp login against this package does not start OAuth today (https://github.com/NousResearch/hermes-agent/issues/87253). Sign in with hermes mcp add."
+  - "Portable hermes mcp login against this package does not start OAuth today (https://github.com/NousResearch/hermes-agent/issues/87253). Sign in with hermes mcp add and keep trust: untrusted."
 capabilities:
   provides_tools: []
   provides_hooks: []

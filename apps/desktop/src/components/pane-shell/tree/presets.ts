@@ -225,12 +225,23 @@ export function saveLayoutPresetTree(
     return null
   }
 
-  const id = `user-${
+  const base = `user-${
     trimmed
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || Date.now().toString(36)
   }`
+
+  // Slugs are lossy. Reuse the saved name's ID even if a lower suffix was freed.
+  let id = Object.keys(userPresets).find(key => userPresets[key].name === trimmed)
+
+  if (!id) {
+    id = base
+
+    for (let suffix = 2; id in userPresets; suffix++) {
+      id = `${base}-${suffix}`
+    }
+  }
 
   userPresets[id] = {
     name: trimmed,

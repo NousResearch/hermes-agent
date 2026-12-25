@@ -37,8 +37,29 @@ function dirtyDeck() {
 const storedPresets = () =>
   JSON.parse(window.localStorage.getItem(USER_KEY) ?? 'null') as Record<
     string,
-    { resting?: string[]; tree: LayoutNode }
+    { name: string; resting?: string[]; tree: LayoutNode }
   >
+
+it.each([
+  ['Work (6)', 'Work 6'],
+  ['배치 1', '화면 1']
+])('keeps %s when saving %s under the same slug', (first, second) => {
+  const original = group(['workspace'])
+  const a = saveLayoutPresetTree(first, original)!
+  const b = saveLayoutPresetTree(second, group(['sessions']))!
+
+  try {
+    expect(b).not.toBe(a)
+    expect(storedPresets()[a].name).toBe(first)
+    expect(allPaneIds(storedPresets()[a].tree)).toEqual(['workspace'])
+    expect(allPaneIds(storedPresets()[b].tree)).toEqual(['sessions'])
+    deleteUserPreset(a)
+    expect(saveLayoutPresetTree(second, original)).toBe(b)
+  } finally {
+    deleteUserPreset(a)
+    deleteUserPreset(b)
+  }
+})
 
 beforeEach(() => {
   window.localStorage.clear()

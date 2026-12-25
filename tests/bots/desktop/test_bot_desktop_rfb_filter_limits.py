@@ -168,3 +168,19 @@ def test_malformed_version_drops_the_stream():
         parser = RfbClientFilter(lambda: True)
         with pytest.raises(ValueError):
             parser.feed(bad)
+
+
+@pytest.mark.parametrize("version", [
+    b"XYZ 003.008\n",  # not the RFB prefix
+    b"RFB 003+008\n",  # no dot between major and minor
+    b"RFB 003.008\r",  # no line feed
+    b"RFB +03.008\n",  # a sign is not a digit
+    b"RFB 003. 08\n",  # a space is not a digit
+])
+def test_version_fields_that_only_look_numeric_drop_the_stream(version):
+    """Each of these still converts to major 3 and a minor once the separators are skipped, so only the
+    shape check refuses them. Xvnc reads the version leniently; the filter must not size the handshake
+    from a spelling it reads differently."""
+    parser = RfbClientFilter(lambda: True)
+    with pytest.raises(ValueError, match="malformed"):
+        parser.feed(version + b"\x01\x01")

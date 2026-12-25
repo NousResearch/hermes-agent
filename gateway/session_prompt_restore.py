@@ -110,7 +110,7 @@ def open_approval(authority, session_id, generation, route, data, *, timeout_s=N
 
     def opened():  # in one job: a withdrawal settles the record only once it is written
         _quietly(write)
-        if prompt_id in live.controls.suggestions:
+        if shown.get('optional'):
             dismiss_if_input_waits(authority, SessionRef(authority.profile_id, session_id))
     _write(opened)
 

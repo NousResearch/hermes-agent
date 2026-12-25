@@ -1233,7 +1233,7 @@ class CLIModalMixin:
                            allow_session: bool = True,
                            smart_denied: bool = False, why: str | None = None,
                            kind: str = "command",
-                           jobs: list | None = None, settled=None) -> str:
+                           jobs: list | None = None, optional: bool = False, settled=None) -> str:
         """Dangerous-command approval through the prompt_toolkit UI (agent thread).
 
         ``why`` (which policy asked, what saved choices already cover) is shown under the
@@ -1243,8 +1243,8 @@ class CLIModalMixin:
         commands; ``kind`` picks the card copy (``hermes_cli/cli_approval_kinds.py``). ``jobs`` (a
         batched schedule card) adds per-job toggles; the answer then carries the kept jobs as
         ``include``. ``_approval_lock`` serializes concurrent requests (parallel delegation subtasks)
-        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``settled`` (a gateway
-        session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing.
+        so the shared ``_approval_state`` / ``_approval_deadline`` aren't clobbered. ``optional``: a job
+        suggestion, which a typed message dismisses. ``settled`` (a gateway session) says the card was withdrawn or answered elsewhere: the panel closes, answering nothing.
         """
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
         from hermes_cli.cli_tui_mixin import _approval_panel_rows
@@ -1260,6 +1260,7 @@ class CLIModalMixin:
                 "command": command,
                 "description": f"{description}\n{why}" if why else description,
                 "kind": kind,
+                "optional": optional,
                 "choices": card.choices(self._approval_choices(
                     command,
                     allow_permanent=allow_permanent,

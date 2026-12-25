@@ -2090,8 +2090,8 @@ class ContextCompressor(
         self._summary_failure_cooldown_until = 0.0
         self._cooldown_persist_failed = False
         self._last_summary_error = None
-        self._consecutive_timeout_failures = self._consecutive_truncation_failures = self._fallback_compression_streak = 0
-        self._consecutive_overload_aborts = 0
+        self._consecutive_truncation_failures = self._fallback_compression_streak = self._consecutive_overload_aborts = 0
+        self._consecutive_timeout_failures = self._persisted_timeout_streak()
         self._ineffective_compression_count = self._prellm_skip_count = 0
         self._anti_thrash_recovery_deadline = self._structural_no_op_backoff_until = self._fallback_probe_at = 0.0
         self._reset_proactive_prune_rearm()

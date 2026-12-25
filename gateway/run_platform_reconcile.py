@@ -1068,7 +1068,8 @@ class GatewayPlatformReconcileMixin:
         from contextvars import copy_context
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
         with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            wanted = {p: c for p, c in platforms.items() if c.enabled and _platform_has_bot_credential(p, c)}
+            wanted = {p: c for p, c in platforms.items()
+                      if c.enabled and _platform_has_bot_credential(p, c, consult_plugins=True)}
             ctx = copy_context()
         return await asyncio.to_thread(
             ctx.run, lambda: {p: self._secondary_build_print(profile_home, p, c) for p, c in wanted.items()})
@@ -1241,11 +1242,12 @@ class GatewayPlatformReconcileMixin:
             return states
         with _profile_runtime_scope(home, hydrate_secrets=False):
             for p, c in cfg.platforms.items():
+                has_credential = _platform_has_bot_credential(p, c, consult_plugins=True)
                 states[p.value] = (
                     "connected" if p in live else "retrying" if p in queued else "disabled" if not c.enabled
                     # Served through the default profile's listener / shared ingress (startup's skips).
                     else "shared" if p is Platform.RELAY or p.value in SHARED_LISTENER_MIRROR_PLATFORMS
-                    else "unavailable" if _platform_has_bot_credential(p, c) else "not_configured")
+                    else "unavailable" if has_credential else "not_configured")
         return states
 
 

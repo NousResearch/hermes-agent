@@ -322,7 +322,7 @@ class TestSecondaryAdapterUnavailableRecovery:
         runner = _secondary_recovery_runner()
         _install_plugin_platform_context(monkeypatch, runner, _PluginPlatformRecoveryAdapter())
         monkeypatch.setattr(runner, "_create_adapter", lambda platform, config: None)
-        monkeypatch.setattr(runner, "_adapter_may_heal", lambda platform, config, *_: heals)
+        monkeypatch.setattr(runner, "_adapter_may_heal", lambda platform, config, *_, **__: heals)
         writes = _record_status_writes(monkeypatch, runner)
 
         await runner._start_one_profile_adapters("reviewer", Path("/profiles/reviewer"), {})
@@ -341,7 +341,7 @@ class TestSecondaryAdapterUnavailableRecovery:
         runner = _secondary_recovery_runner()
         _install_plugin_platform_context(monkeypatch, runner, _PluginPlatformRecoveryAdapter())
         monkeypatch.setattr(runner, "_create_adapter", lambda platform, config: None)
-        monkeypatch.setattr(runner, "_adapter_may_heal", lambda platform, config, *_: True)
+        monkeypatch.setattr(runner, "_adapter_may_heal", lambda platform, config, *_, **__: True)
         monkeypatch.setattr(runner, "_rearm_failed_plugin_load", AsyncMock())
         monkeypatch.setattr(gateway_run, "_reconnect_needs_attention", lambda info, now: True)
         writes = _record_status_writes(monkeypatch, runner)
@@ -370,7 +370,7 @@ class TestSecondaryAdapterUnavailableRecovery:
         monkeypatch.setattr("gateway.config.load_gateway_config",
                             lambda **_: GatewayConfig(multiplex_profiles=True, platforms={Platform("irc"): config}))
         monkeypatch.setattr(gateway_run, "_platform_has_bot_credential",
-                            lambda platform, cfg: cause != "no credential")
+                            lambda platform, cfg, consult_plugins=False: cause != "no credential")
         if cause == "duplicate":
             runner._profile_adapters = {"owner": {Platform("irc"): _create(Platform("irc"), None)}}
         if cause == "fatal":  # claimed, then a non-retryable fatal on connect

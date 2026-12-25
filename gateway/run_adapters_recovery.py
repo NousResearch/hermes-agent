@@ -638,7 +638,8 @@ class GatewaySecondaryReconnectMixin:
             # Startup credential gate mirror: a removed credential must not rebuild.
             # Mirrors the startup credential gate (#84079): a credential removed from this profile's scope
             # must not rebuild an adapter that would fan out turns.
-            if not _platform_has_bot_credential(platform, profile_config):
+            if not _platform_has_bot_credential(
+                    platform, profile_config, consult_plugins=True):
                 logger.info(
                     "Secondary %s reconnect skipped: no bot credential (profile: %s)",
                     platform.value, profile_name,
@@ -655,7 +656,7 @@ class GatewaySecondaryReconnectMixin:
             adapter, requirements_met = await self._create_adapter_off_loop_probed(  # ty: ignore[missing-attribute] -- mixin
                 platform, profile_config, {platform: first_start.deps_ok} if first_start else None)  # the deferred install's verdict, this build only
             if adapter is None:
-                if self._adapter_may_heal(platform, profile_config, requirements_met):
+                if self._adapter_may_heal(platform, profile_config, requirements_met, consult_plugins=True):
                     logger.info("Secondary %s: no adapter yet (profile: %s)", platform.value, profile_name)
                     return None, False
                 logger.warning(
@@ -913,6 +914,7 @@ class GatewaySecondaryReconnectMixin:
 
     def _adapter_may_heal(
         self, platform: Platform, platform_config: Any, requirements_met: Optional[bool] = None,
+        consult_plugins: bool = False,
     ) -> bool:
         """Whether a platform whose ``_create_adapter`` returned None can heal without a config change.
 
@@ -920,10 +922,15 @@ class GatewaySecondaryReconnectMixin:
         --version``) keeps a credentialed platform queued instead of evicting it (#166243). Startup
         passes ``None`` (it relies on reconcile's ``BuildPrint.ready``). Otherwise only an unregistered
         plugin with a bot credential can heal; builtins, registered plugins returning None with met
-        requirements, and empty credentials need a config change (#5196)."""
+        requirements, and empty credentials need a config change (#5196).
+
+        ``consult_plugins`` mirrors ``_platform_has_bot_credential``: secondary callers pass ``True``
+        so a bundled token platform re-registered by a plugin (credential in ``extra``) is judged by
+        its own configured verdict for the heal decision, while the primary keeps the built-in verdict.
+        """
         from gateway.platform_registry import platform_registry
         from gateway.run import _BUILTIN_ADAPTERS, _platform_has_bot_credential
-        if not _platform_has_bot_credential(platform, platform_config):
+        if not _platform_has_bot_credential(platform, platform_config, consult_plugins=consult_plugins):
             return False
         return requirements_met is False or (
             platform not in _BUILTIN_ADAPTERS

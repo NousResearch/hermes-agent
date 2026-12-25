@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from cron.routine_offer_gate import routine_offer_enabled
+from cron.routine_offer import routine_offer_enabled
 from hermes_cli import experiments
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability import shared_metrics_experiments, shared_metrics_snapshot

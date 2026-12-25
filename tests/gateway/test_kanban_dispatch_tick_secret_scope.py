@@ -88,3 +88,24 @@ def test_tick_started_single_profile_survives_multiplex_activating_mid_dispatch(
 
     assert seen.get("value") == "launch-profile-value", seen.get("value")
     assert ss.current_secret_scope() is None
+
+
+def test_gateway_tick_names_itself_on_its_claims_only(monkeypatch, tmp_path):
+    """Regression for #171827: a worker lost before admission leaves only the claim to name its gateway."""
+    import os
+
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    kb.init_db()
+
+    def claim(conn, **_kwargs):
+        task = kb.claim_task(conn, kb.create_task(conn, title="Count", assignee="author"))
+        return next(e for e in kb.list_events(conn, task.id) if e.kind == "claimed").payload.get("gateway")
+
+    monkeypatch.setattr(kbd, "dispatch_once", claim)
+    assert kwd._KanbanDispatcher(kb, _settings()).tick_once_for_board("default") == kbd._process_fingerprint(os.getpid())
+    with kbc.connect_closing() as conn:
+        assert claim(conn) is None

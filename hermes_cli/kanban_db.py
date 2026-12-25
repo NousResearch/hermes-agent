@@ -37,6 +37,7 @@ from hermes_cli.kanban_constants import (
     VALID_STATUSES,
 )
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
+from hermes_cli.kanban_owner_recovery import claiming_gateway, spends_no_retry
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
@@ -2112,7 +2113,8 @@ def _claim_and_open_run(
     conn.execute("UPDATE tasks SET current_run_id = ? WHERE id = ?", (run_id, task_id))
     _append_event(
         conn, task_id, "claimed",
-        {"lock": lock, "expires": expires, "run_id": run_id, **(event_extra or {})}, run_id=run_id,
+        {"lock": lock, "expires": expires, "run_id": run_id, **claiming_gateway(), **(event_extra or {})},
+        run_id=run_id,
     )
     return run_id
 
@@ -2268,10 +2270,9 @@ def release_stale_claims(
 ) -> int:
     """Reclaim ``running`` tasks whose claim expired; returns the count reclaimed.
 
-    Every reclaim that actually releases a claim is a non-success attempt and
-    is booked through ``_record_task_failure`` (#111306): a claim that expired
-    without a worker ever spawning otherwise loops claim -> reclaim -> claim
-    with ``consecutive_failures`` stuck at 0, so the breaker never trips.
+    Every released claim is booked through ``_record_task_failure`` (#111306): one that
+    expired without a worker ever spawning otherwise loops claim -> reclaim -> claim with
+    ``consecutive_failures`` stuck at 0, so the breaker never trips.
     ``reclaim_task`` (operator path) deliberately resets the counter instead.
 
     A host-local worker that is still alive gets its claim *extended* instead
@@ -2344,9 +2345,9 @@ def release_stale_claims(
             )
             if cur.rowcount != 1:
                 continue
+            free = spends_no_retry(conn, row["id"], row["claim_lock"], termination)
             run_id = _record_reclaim(
-                conn, row["id"], termination,
-                error=error,
+                conn, row["id"], termination, error=error,
                 payload={
                     "stale_lock": row["claim_lock"],
                     "worker_pid": _opt_int(row["worker_pid"]),
@@ -2359,12 +2360,11 @@ def release_stale_claims(
                 },
             )
             reclaimed += 1
-        # Own txn, after the reclaim commit (same shape as ``enforce_max_runtime``):
-        # the run ended without a verdict, so it counts toward the breaker and a
-        # trip flips the task to ``blocked`` + ``gave_up`` on top of ``reclaimed``.
+        # Own txn, after the reclaim commit (same shape as ``enforce_max_runtime``): no verdict, so it
+        # counts toward the breaker, unless a gateway stop or loss ended the attempt (#171827).
         _record_task_failure(
             conn, row["id"], error,
-            outcome="reclaimed", failure_limit=failure_limit,
+            outcome="reclaimed", failure_limit=failure_limit, infrastructure=free,
             release_claim=False, end_run=False,
             event_payload_extra={"worker_pid": _opt_int(row["worker_pid"]), "retry_status": retry_status},
         )

@@ -4,6 +4,7 @@ import contextlib
 from contextlib import closing
 from dataclasses import asdict, replace
 import threading
+import time
 import json
 from pathlib import Path
 import sqlite3
@@ -343,9 +344,29 @@ def _record_worker_result(context, code, last_output, pending_steer=None):
                 run_id=context['run_id'])
 
 
-def record_worker_loss(policy, reason, *, pid=None, bound=False):
+GATEWAY_STOP_WAIT_S = 1.0
+
+
+def gateway_stopping(runner) -> bool:
+    """Whether this gateway is on its way out, as it loses a worker.
+
+    A host shutdown signals the worker and its gateway together, and the gateway can see the dead
+    worker first. Wait briefly, off the event loop, so that loss is not taken for the worker's own.
+    """
+    deadline = time.monotonic() + GATEWAY_STOP_WAIT_S
+    while runner is not None:
+        if getattr(runner, '_stop_task', None) is not None or getattr(runner, '_stop_requested_by_signal', False):
+            return True
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(0.05)
+    return False
+
+
+def record_worker_loss(policy, reason, *, pid=None, bound=False, runner=None):
     """Append a run-scoped ``worker_lost`` event for this attempt to the card's board.
 
+    ``gateway_stopping`` marks a loss that this gateway's own shutdown explains.
     Dropped when the card has moved past the run (it says nothing about the current attempt).
     Never raises: the caller's own loss handling must not depend on the board write.
     """
@@ -356,6 +377,7 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
         from hermes_cli.kanban_db_connect import connect_closing
         from hermes_cli import kanban_db as kb
         run_id = int(context['run_id'])
+        stopping = gateway_stopping(runner)
         with connect_closing(Path(context['db'])) as conn, kb.write_txn(conn):
             row = conn.execute('SELECT status, current_run_id FROM tasks WHERE id=?',
                                (context['task_id'],)).fetchone()
@@ -363,7 +385,8 @@ def record_worker_loss(policy, reason, *, pid=None, bound=False):
                 return
             kb._append_event(conn, context['task_id'], 'worker_lost',
                              {'reason': str(reason)[:200], 'claim_lock': context['claim_lock'],
-                              'run_id': run_id, 'pid': pid, 'bound': bool(bound)},
+                              'run_id': run_id, 'pid': pid, 'bound': bool(bound),
+                              **({'gateway_stopping': True} if stopping else {})},
                              run_id=run_id)
     except Exception:
         import logging

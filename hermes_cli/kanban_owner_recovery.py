@@ -1,5 +1,8 @@
 """Read-only canonical admission fences for dispatcher reclaim paths."""
+import contextlib
+from contextvars import ContextVar
 import json
+import os
 from pathlib import Path
 import time
 import psutil
@@ -29,6 +32,11 @@ def _admission_row(receipt):
 
     None is "the owner said nothing we can read" — never "the owner said the attempt ended".
     """
+    return _read_admission(receipt, lambda owner, record: (record.status, record.outcome))
+
+
+def _read_admission(receipt, read):
+    """``read(owner, record)`` on the admission ``receipt`` names, or None when unreadable."""
     if not receipt:
         return None
     from persistence.core.errors import STORE_FAILURES
@@ -40,9 +48,9 @@ def _admission_row(receipt):
             return None  # a NULL identity names no row, while match() drops a None filter
         with open_persistence_reader(Path(receipt['db'])) as owner:
             rows = owner.admissions.match(session_id=session_id, request_id=request_id)
+            return read(owner, rows[0]) if rows else None
     except (OSError, KeyError, TypeError, ValueError, *STORE_FAILURES):
         return None
-    return (rows[0].status, rows[0].outcome) if rows else None
 
 
 def _has_worker_pid(conn, task_id) -> bool:
@@ -194,6 +202,134 @@ def owner_attempt_provably_over(conn, task_id) -> bool:
         return False
     # A lapsed claim: a settled admission is proof; an unsettled one needs recorded pids and a dead owner.
     return settled or (bool(pids) and _owner_process_gone(receipt))
+
+
+# The causes ``gateway.run`` interrupts a turn with when the gateway itself stops. Copied because that
+# module is too heavy to import under the board's write lock; a test keeps the two in step.
+_GATEWAY_STOP_CAUSES = frozenset({"Gateway shutting down", "Gateway restarting"})
+
+# A card whose own work stops its gateway is interrupted on every attempt. After this many
+# interruptions in a row they count as failures again, so the breaker still parks it.
+FREE_GATEWAY_INTERRUPTIONS = 3
+
+
+def _recorded_stop(receipt) -> str:
+    """Who stopped the turn, from its settled result: ``"gateway"``, ``"other"`` or ``"unrecorded"``.
+
+    A gateway that was killed stores no result. A person's Stop stores one without a gateway cause.
+    """
+    def read(owner, record):
+        settled = owner.admissions.settled_result(admission_id=record.admission_id)
+        if settled is None or settled.result is None:
+            return "unrecorded"
+        result = settled.result.get("result") if isinstance(settled.result, dict) else None
+        cause = result.get("interrupt_message") if isinstance(result, dict) else None
+        return "gateway" if isinstance(cause, str) and cause in _GATEWAY_STOP_CAUSES else "other"
+
+    return _read_admission(receipt, read) or "other"
+
+
+def _ended_by_gateway(conn, task_id, claim_lock) -> bool:
+    """True when the gateway running this attempt stopped or died before the worker had a result.
+
+    Only the owner's own records decide. Missing or unreadable ones charge the card as before.
+    """
+    if not _host_local_lock(claim_lock):
+        return False
+    result = _latest_run_event(conn, task_id, 'worker_result')
+    if result and result.get('exit_code') != 130:  # 130: the interpreter was interrupted
+        return False
+    lost = _latest_run_event(conn, task_id, 'worker_lost')
+    if lost:
+        return lost.get('gateway_stopping') is True
+    receipt = _owner_receipt(conn, task_id)
+    if receipt is None:
+        # Never admitted: the claim itself names the gateway that would have admitted the worker.
+        from hermes_cli.kanban_db_dispatch import _worker_alive
+        gateway, pid = _latest_run_event(conn, task_id, 'claimed').get('gateway'), claim_lock.rpartition(':')[2]
+        return bool(gateway) and pid.isdecimal() and not _worker_alive(int(pid), gateway)
+    admission = _admission_row(receipt)
+    if admission is None:
+        return False
+    if admission[0] != 'terminal':
+        return _owner_process_gone(receipt)
+    if admission[1] != 'interrupted':
+        return False
+    stop = _recorded_stop(receipt)
+    if stop != "unrecorded":
+        return stop == "gateway"
+    # A run that never bound had no worker to fail. A bound one needs its gateway to be gone.
+    return not _latest_run_event(conn, task_id, 'worker_bound') or _owner_process_gone(receipt)
+
+
+def spends_no_retry(conn, task_id, claim_lock, run_metadata) -> bool:
+    """True when a gateway stop or loss ended the current attempt, so the card keeps its retry.
+
+    Call it before the run is closed. It counts interruptions in a row in ``run_metadata``. An
+    unblock starts a new count.
+    """
+    if not _ended_by_gateway(conn, task_id, claim_lock):
+        return False
+    from hermes_cli import kanban_db as kb
+    previous = conn.execute(
+        "SELECT metadata FROM task_runs r WHERE task_id = ? AND ended_at IS NOT NULL AND NOT EXISTS ("
+        "SELECT 1 FROM task_events e WHERE e.task_id = r.task_id AND e.kind = 'unblocked' "
+        "AND e.created_at >= r.ended_at) ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+    count = kb._json_dict(previous['metadata']).get('gateway_interruptions') if previous else 0
+    run_metadata['gateway_interruptions'] = (count if type(count) is int else 0) + 1
+    return run_metadata['gateway_interruptions'] <= FREE_GATEWAY_INTERRUPTIONS
+
+
+def interrupted_worker(conn, task_id, pid, claim_lock):
+    """How the crash sweep books a worker that its gateway took down, or None for any other death."""
+    from hermes_cli.kanban_db_dispatch import _DeadWorker
+    payload = {"pid": pid, "claimer": claim_lock}
+    free = spends_no_retry(conn, task_id, claim_lock, payload)
+    if 'gateway_interruptions' not in payload:
+        return None
+    dead = _DeadWorker("unknown", None, f"pid {pid} stopped with its gateway", "reclaimed", payload, free=free)
+    apply_attempt_note(conn, task_id, pid, dead)
+    return dead
+
+
+# This gateway's "am I stopping?" check, set only around its own dispatch tick.
+_dispatching_gateway: ContextVar = ContextVar("kanban_dispatching_gateway", default=None)
+
+
+@contextlib.contextmanager
+def dispatching_as_gateway(stopping):
+    """Run one dispatch tick as this gateway, so its claims name it and it can tell it is stopping."""
+    token = _dispatching_gateway.set(stopping)
+    try:
+        yield
+    finally:
+        _dispatching_gateway.reset(token)
+
+
+def claiming_gateway() -> dict:
+    """The claim event's gateway. A one-shot ``kanban dispatch`` adds none: its exit proves nothing."""
+    if _dispatching_gateway.get() is None:
+        return {}
+    from hermes_cli.kanban_db_dispatch import _process_fingerprint
+    fingerprint = _process_fingerprint(os.getpid())
+    return {"gateway": fingerprint} if fingerprint else {}
+
+
+def leave_to_next_gateway(conn) -> bool:
+    """True when this gateway is stopping and must not judge the workers that died with it.
+
+    A host shutdown stops the workers and their gateway together, and the gateway can find a dead
+    worker before its own signal arrives. The check can wait briefly for that signal, so call this
+    before taking the write lock.
+    """
+    stopping = _dispatching_gateway.get()
+    if stopping is None:
+        return False
+    from hermes_cli.kanban_db_dispatch import _worker_alive
+    rows = conn.execute("SELECT claim_lock, worker_pid, worker_started_at FROM tasks "
+                        "WHERE status = 'running' AND worker_pid IS NOT NULL").fetchall()
+    return any(_host_local_lock(row['claim_lock']) and not _worker_alive(row['worker_pid'], row['worker_started_at'])
+               for row in rows) and stopping()
 
 
 def owner_attempt_note(conn, task_id, lost=None) -> str:

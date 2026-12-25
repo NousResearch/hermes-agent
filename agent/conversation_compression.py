@@ -36,6 +36,7 @@ from agent.context_engine.host import (
 )
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
@@ -3213,24 +3214,6 @@ def _warn_summary_or_aux_fallback(agent: Any) -> None:
                 f"ℹ Configured compression model '{_aux_fail_model}' failed, so Hermes summarised "
                 "with your main model instead. Check auxiliary.compression.model in your config."
             )
-
-
-def _reset_read_dedup_caches(task_id: str, *, session_id: str = "", agent: Any = None, messages: Any = None) -> None:
-    """Reset file, skill and frame dedup after compaction, retaining mtimes but not stale result references.
-    The first reread can restore missing content; later reads still deduplicate (#84857)."""
-    if agent is not None:
-        with contextlib.suppress(Exception):
-            agent._tool_guardrails.release_dropped_result(messages)
-    with contextlib.suppress(Exception):
-        from tools.builtin.files.tracking import reset_file_dedup
-        reset_file_dedup(task_id)
-    if session_id:
-        with contextlib.suppress(Exception):
-            from tools.computer_use.tool import reset_screenshot_dedup
-            reset_screenshot_dedup(session_id)
-    with contextlib.suppress(Exception):
-        from tools.skills_tool import reset_skill_view_dedup
-        reset_skill_view_dedup(task_id)
 
 
 def _finish_compaction_boundary(

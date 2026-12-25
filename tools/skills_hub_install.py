@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
 from tools import skill_revocation
-from tools.skills_guard import ScanResult, content_hash
+from tools.skills_guard import ScanResult, content_hash, legacy_content_hash
 from tools.skills_hub_github import GitHubAuth
 from tools.skills_hub_search import unsearched_source_notice
 from tools.skills_hub_models import (
@@ -314,6 +314,9 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     carry backslashes, which changed both bytes and sort order and made every
     skill report ``update_available`` forever — normalize before hashing. The
     path is hashed too so swapping contents between two files changes the hash.
+    Path and content are length-prefixed, as on the disk side: the old
+    path + NUL + bytes records let a path prefix move into the previous file's
+    bytes without changing the digest (#172151).
 
     That function keys files by ``relative_to(...).as_posix()`` — forward slashes on every OS. See #62310.
     """
@@ -321,10 +324,13 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     normalized = {rel_path.replace("\\", "/"): content
                   for rel_path, content in _without_catalog_markers(bundle.files).items()}
     for rel_path in sorted(normalized):
-        h.update(rel_path.encode("utf-8"))
-        h.update(b"\x00")
+        rel_bytes = rel_path.encode("utf-8")
         content = normalized[rel_path]
-        h.update(content if isinstance(content, bytes) else content.encode("utf-8"))
+        content_bytes = content if isinstance(content, bytes) else content.encode("utf-8")
+        h.update(len(rel_bytes).to_bytes(8, "big"))
+        h.update(rel_bytes)
+        h.update(len(content_bytes).to_bytes(8, "big"))
+        h.update(content_bytes)
     return f"sha256:{h.hexdigest()[:16]}"
 
 
@@ -354,6 +360,8 @@ def check_for_skill_updates(
     Falling back to all sources let a same-named skill in a different registry
     satisfy the fetch and silently reassign provenance (names are not
     namespaced across registries), so a missing adapter reports "unavailable".
+    A pre-#172151 lock at the recorded revision is re-fetched and normalized to the upstream
+    framed digest: the legacy digest cannot tell an unchanged tree from a colliding edit.
     """
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_search import create_source_router
@@ -393,12 +401,23 @@ def check_for_skill_updates(
             continue
         matching = [src for src in sources if _source_matches(src, source_name)]
         recorded = (entry.get("metadata") or {}).get("source_revision", "")
-        if recorded and any(_current_revision_or_empty(src, identifier) == recorded for src in matching):
-            # Same upstream tree as at install time: the bundle bytes cannot differ, so
-            # skip downloading SKILL.md + every support blob just to re-hash them (#101454).
-            content_hash = entry.get("content_hash", "")
-            results.append({**row, "status": "up_to_date", "current_hash": content_hash, "latest_hash": content_hash})
-            continue
+        same_revision = bool(recorded) and any(
+            _current_revision_or_empty(src, identifier) == recorded for src in matching)
+        recorded_hash = entry.get("content_hash", "")
+        if same_revision:
+            # A pre-#172151 lock carries the unframed digest. That value matches a colliding edit
+            # as well as an unchanged tree (#172151), so it is not an edit-state baseline: re-fetch
+            # this revision and record the upstream framed hash below. The on-disk framed comparison
+            # then separates a clean install from an edited one.
+            clean = bool(recorded_hash) and recorded_hash == content_hash(install_dir)
+            legacy_ambiguous = (not clean and bool(recorded_hash)
+                                and recorded_hash == legacy_content_hash(install_dir))
+            if not legacy_ambiguous:
+                # Same upstream tree as at install time: the bundle bytes cannot differ, so
+                # skip downloading SKILL.md + every support blob just to re-hash them (#101454).
+                results.append({**row, "status": "up_to_date",
+                                "current_hash": recorded_hash, "latest_hash": recorded_hash})
+                continue
         bundle, refused = None, ""
         for src in matching:
             try:
@@ -419,7 +438,19 @@ def check_for_skill_updates(
         if not bundle:
             results.append({**row, "status": "unavailable"})
             continue
-        current_hash, latest_hash = entry.get("content_hash", ""), bundle_content_hash(bundle)
+        latest_hash = bundle_content_hash(bundle)
+        if same_revision:
+            try:
+                lock.record_content_hash(entry.get("name", ""), recorded_hash, latest_hash)
+            except OSError:
+                logger.warning("Could not record verified content hash for %s",
+                               entry.get("name", ""), exc_info=True)
+                results.append({**row, "status": "unavailable"})
+                continue
+            results.append({**row, "status": "up_to_date",
+                            "current_hash": latest_hash, "latest_hash": latest_hash})
+            continue
+        current_hash = entry.get("content_hash", "")
         results.append({
             **row, "status": "up_to_date" if current_hash == latest_hash else "update_available",
             "current_hash": current_hash, "latest_hash": latest_hash, "bundle": bundle,

@@ -1827,7 +1827,23 @@ def dispatch_once(
     frames. The loser returns an empty ``DispatchResult`` with
     ``skipped_locked=True`` and writes nothing; the lock is keyed on the
     resolved DB path so unrelated boards tick in parallel.
+
+    Caps and the default assignee that an entry point does NOT pass explicitly
+    (``None``) are resolved here, from config, so every caller — the dashboard
+    nudge, the standalone daemon, and any future entry point — is cap-aware.
+    An explicitly passed parameter always wins; this only fills ``None``, so the
+    cap-passing paths (embedded tick, CLI, daemon-global) keep identical
+    behaviour.
     """
+    if max_in_progress is None or max_in_progress_per_profile is None or default_assignee is None:
+        caps = resolve_dispatch_caps()
+        if max_in_progress is None:
+            max_in_progress = caps["max_in_progress"]
+        if max_in_progress_per_profile is None:
+            max_in_progress_per_profile = caps["max_in_progress_per_profile"]
+        if default_assignee is None:
+            default_assignee = caps["default_assignee"]
+
     def _locked_tick() -> DispatchResult:
         return _dispatch_once_locked(
             conn,

@@ -46,7 +46,7 @@ registerFsIpc({
   readActiveDesktopProfile: () => 'launch-profile',
   // `~/` resolves under the scratch dir so tilde paths can be exercised.
   expandUserPath: value => (value.startsWith('~/') ? path.join(scratch, value.slice(2)) : value),
-  resolveRequestedPathForIpc: value => value,
+  resolveRequestedPathForIpc: (value, options) => (options?.baseDir ? path.resolve(options.baseDir, value) : value),
   directoryExists: value => fs.existsSync(value),
   resolveGitBinary: () => 'git'
 })
@@ -82,6 +82,36 @@ describe('hermes:fs:reveal', () => {
 
     await expect(reveal('~/tilde.md')).resolves.toBe(true)
     expect(electron.showItemInFolder).toHaveBeenCalledWith(here)
+  })
+})
+
+// Terminal file links ask on hover: the exact path or nothing, and a relative
+// path with no directory never falls back to Electron's own cwd.
+describe('hermes:fs:pathKind', () => {
+  const pathKind = (target: string, base?: string) => electron.handlers.get('hermes:fs:pathKind')!({}, target, base)
+
+  it('answers file or folder for the exact path, else null', async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'kind-'))
+    fs.writeFileSync(path.join(dir, 'a.md'), 'x')
+
+    await expect(pathKind('a.md', dir)).resolves.toEqual({ kind: 'file', path: path.join(dir, 'a.md') })
+    await expect(pathKind(dir)).resolves.toEqual({ kind: 'directory', path: dir })
+    await expect(pathKind('b.md', dir)).resolves.toBeNull()
+    await expect(pathKind('package.json')).resolves.toBeNull()
+  })
+
+  it.skipIf(process.platform === 'win32')('walks `..` after a symlink the way the shell does', async () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(scratch, 'dots-')))
+    fs.mkdirSync(path.join(root, 'cwd'))
+    fs.mkdirSync(path.join(root, 'far', 'target'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'cwd', 'README.md'), 'near')
+    fs.writeFileSync(path.join(root, 'far', 'README.md'), 'far')
+    fs.symlinkSync(path.join(root, 'far', 'target'), path.join(root, 'cwd', 'link'))
+
+    await expect(pathKind('./link/../README.md', path.join(root, 'cwd'))).resolves.toEqual({
+      kind: 'file',
+      path: path.join(root, 'far', 'README.md')
+    })
   })
 })
 

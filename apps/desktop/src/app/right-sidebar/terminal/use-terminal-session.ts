@@ -17,6 +17,7 @@ import { $terminalInjection, $terminalTakeover } from '../store'
 import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
+import { registerTerminalFileLinks } from './file-links'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
 import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
@@ -33,7 +34,7 @@ import { createSnapshotPersister } from './snapshot-persister'
 import { useTerminalApiStage } from './terminal-api-stage'
 import { bindTerminalDrop } from './terminal-drop'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
-import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
+import { defaultTerminalGateway, runsElsewhere, terminalGatewayOf } from './terminal-gateway'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
@@ -331,6 +332,14 @@ export function useTerminalSession({
         const initial = term.hasSelection() ? term.getSelection() : ''
         selectionRef.current = initial
         selectionLabelRef.current = initial ? terminalSelectionLabel(term, shellNameRef.current, initial) : ''
+
+        // A fresh shell's output links relative paths from its first prompt,
+        // once the shell's own cwd is read back (a platform that can't tell,
+        // like Windows without OSC 9;9, gets none). The empty write waits for
+        // restored history to land first: those rows came from an older shell.
+        if (!started.persistent) {
+          term.write('', () => void cwdTracker.current())
+        }
       },
       resolveCwd: () => lastObservedCwdRef.current || initialRestoreCwdRef.current || cwd,
       restoreHistory: () => history.restore(),
@@ -354,9 +363,23 @@ export function useTerminalSession({
       history.restore()
     }
 
+    // Paths a shell on another machine prints live on that host, not this one.
+    const fileLinks = registerTerminalFileLinks(term, {
+      // An unknown owner fails closed: no local lookups until the tab's machine is known.
+      isLocal: () => {
+        const owner = terminalGatewayOf($terminals.get().find(entry => entry.id === id)) ?? gateway
+
+        return Boolean(owner && !runsElsewhere(owner))
+      },
+      liveCwd: () => cwdTracker.current()
+    })
+
+    cleanup.push(fileLinks.dispose)
+
     const cwdTracker = trackTerminalCwd(id, {
       getSessionId: () => sessionIdRef.current,
       lastObservedCwdRef,
+      onChange: fileLinks.noteCwd,
       term,
       terminalApi
     })

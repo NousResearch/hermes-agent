@@ -623,6 +623,8 @@ declare global {
       gitRoot?: (path: string) => Promise<string | null>
       // Reveal a path in the OS file manager (Finder / Explorer).
       revealPath?: (path: string) => Promise<boolean>
+      // Exact-path existence check: an existing file or folder, else null. No content read.
+      pathKind?: (path: string, baseDir?: string) => Promise<{ kind: 'directory' | 'file'; path: string } | null>
       // Open a DIRECTORY (created if missing) in the OS file manager.
       openDir?: (path: string) => Promise<{ ok: boolean; error?: string }>
       // Local Desktop runtime-plugin root (<HERMES_HOME>/desktop-plugins),

@@ -52,6 +52,8 @@ interface TerminalCwdTrackerOptions {
   /** Latest cwd seen this session; de-dupes redundant store writes and seeds
    *  the cwd a retried shell starts in. */
   lastObservedCwdRef: RefObject<string | null>
+  /** Called with each new cwd, while the cursor sits where the shell reported it. */
+  onChange?: (cwd: string) => void
   term: Terminal
   terminalApi: TerminalApi
 }
@@ -63,22 +65,55 @@ interface TerminalCwdTrackerOptions {
 // updater de-dupes, so both feeding it is harmless.
 export function trackTerminalCwd(
   id: string,
-  { getSessionId, lastObservedCwdRef, term, terminalApi }: TerminalCwdTrackerOptions
-): { dispose: () => void; probe: () => void } {
+  { getSessionId, lastObservedCwdRef, onChange, term, terminalApi }: TerminalCwdTrackerOptions
+): { current: () => Promise<null | string>; dispose: () => void; probe: () => void } {
+  // This terminal's own last report: a retried shell's first one is news to
+  // `onChange` even when it matches the cwd remembered from the shell before.
+  let reported = ''
+  // Bumped by every OSC report and every read start. A read's answer is
+  // recorded only if no newer usable answer (a report, or a later read's
+  // answer) is already in: a newer request that fails blocks nothing.
+  let generation = 0
+  let answered = 0
+  // OSC reports alone, and the last one: prompt-exact on shells that send them.
+  let oscReports = 0
+  let oscCwd = ''
+  // A read has answered at least once in this terminal.
+  let readable = false
+
+  const answer = (at: number, next: string | null | undefined) => {
+    if (next?.trim() && at > answered) {
+      answered = at
+      recordCwd(next)
+    }
+  }
+
   const recordCwd = (next: string | null | undefined) => {
     const value = (next ?? '').trim()
 
-    if (!value || value === lastObservedCwdRef.current) {
+    if (!value || value === reported) {
       return
     }
 
-    lastObservedCwdRef.current = value
-    updateTerminalRestoreCwd(id, value)
+    reported = value
+    onChange?.(value)
+
+    if (value !== lastObservedCwdRef.current) {
+      lastObservedCwdRef.current = value
+      updateTerminalRestoreCwd(id, value)
+    }
   }
 
   const cwdOscHandlers = ([7, 9] as const).map(code =>
     term.parser.registerOscHandler(code, payload => {
-      recordCwd(parseOscCwd(code, payload))
+      const cwd = parseOscCwd(code, payload)
+
+      if (cwd) {
+        answered = ++generation
+        oscReports++
+        oscCwd = cwd.trim()
+        recordCwd(cwd)
+      }
 
       return false // let the sequence propagate; we only observe it
     })
@@ -94,13 +129,43 @@ export function trackTerminalCwd(
     }
 
     cwdProbeAt = Date.now()
+    const at = ++generation
+
     void terminalApi
       .cwd(sessionId)
-      .then(recordCwd)
+      .then(cwd => {
+        readable ||= Boolean(cwd)
+        answer(at, cwd)
+      })
       .catch(() => {
         // Best-effort: no cwd probe on this platform (e.g. Windows).
       })
   }
 
-  return { dispose: () => cwdOscHandlers.forEach(handler => handler.dispose()), probe: probeCwd }
+  // Unthrottled read for a click that must not trust a cwd the throttle may
+  // have left stale. A background probe never cancels it; only a newer OSC
+  // report outranks it. Null means the cwd can't be confirmed right now.
+  const current = async () => {
+    const sessionId = getSessionId()
+    const at = ++generation
+    const seenOsc = oscReports
+    const value = sessionId && terminalApi.cwd ? ((await terminalApi.cwd(sessionId).catch(() => null)) ?? '').trim() : ''
+
+    if (oscReports !== seenOsc) {
+      return oscCwd || null
+    }
+
+    if (value) {
+      readable = true
+    }
+
+    answer(at, value)
+
+    // A failed read where reads have worked confirms nothing. Only a terminal
+    // whose cwd was never readable (no reader on this platform) falls back to
+    // the shell's OSC report.
+    return value || (readable ? null : oscCwd || null)
+  }
+
+  return { current, dispose: () => cwdOscHandlers.forEach(handler => handler.dispose()), probe: probeCwd }
 }

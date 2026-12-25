@@ -47,7 +47,7 @@ hermes whatsapp
 
 向导将：
 
-1. 询问你想要哪种模式（**bot** 或 **self-chat**）
+1. 询问你想要哪种模式（**bot**、**self-chat** 或 **self-chat-allowlist**）
 2. 如有需要，安装桥接依赖
 3. 在终端中显示**二维码**
 4. 等待你扫描
@@ -93,7 +93,7 @@ hermes whatsapp
 ```bash
 # 必填
 WHATSAPP_ENABLED=true
-WHATSAPP_MODE=bot                          # "bot" 或 "self-chat"
+WHATSAPP_MODE=bot                          # bot、self-chat 或 self-chat-allowlist
 
 # 访问控制——选择以下其中一项：
 WHATSAPP_ALLOWED_USERS=15551234567         # 逗号分隔的手机号（含国家代码，不含 +）
@@ -102,7 +102,7 @@ WHATSAPP_ALLOWED_USERS=15551234567         # 逗号分隔的手机号（含国�
 ```
 
 :::tip[允许所有人的简写]
-将 `WHATSAPP_ALLOWED_USERS=*` 设置为允许**所有**发送者（等同于 `WHATSAPP_ALLOW_ALL_USERS=true`）。
+将 `WHATSAPP_ALLOWED_USERS=*` 设置为允许**所有**发送者（等同于 `WHATSAPP_ALLOW_ALL_USERS=true`），但仅适用于支持全部放行的模式。`self-chat-allowlist` 必须明确列出联系人，且忽略这两个全部放行设置。
 这与 [Signal 群组白名单](../../reference/environment-variables.md) 保持一致。
 如需使用配对流程，请移除这两个变量，改用
 [私信配对系统](../security.md#dm-pairing-system)。
@@ -137,9 +137,9 @@ Gateway 会使用已保存的会话自动启动 WhatsApp 桥接。
 | 变量 | 默认值 | 说明 |
 |----------|---------|-------------|
 | `WHATSAPP_ENABLED` | — | 启用 WhatsApp 平台 |
-| `WHATSAPP_MODE` | `self-chat` | `bot`（独立号码）或 `self-chat` |
-| `WHATSAPP_ALLOWED_USERS` | — | 允许向机器人发消息的手机号（逗号分隔），或 `*` |
-| `WHATSAPP_ALLOW_ALL_USERS` | `false` | 允许所有发送者 |
+| `WHATSAPP_MODE` | `self-chat` | `bot`（独立号码）、`self-chat`，或 `self-chat-allowlist`（允许本人自聊及明确列出的私信联系人；禁止群组和 `*`） |
+| `WHATSAPP_ALLOWED_USERS` | — | 允许向机器人发消息的手机号码（逗号分隔），或 `*`（`self-chat-allowlist` 模式下禁止使用 `*`） |
+| `WHATSAPP_ALLOW_ALL_USERS` | `false` | 允许所有发送者（不能覆盖 `self-chat-allowlist` 模式的访问限制） |
 | `WHATSAPP_DM_POLICY` | `pairing` | 私聊准入策略 |
 | `WHATSAPP_GROUP_POLICY` | `pairing` | 群组准入策略：`pairing`、`allowlist` 或 `open` |
 | `WHATSAPP_GROUP_ALLOWED_USERS` | — | `allowlist` 准入的群组 JID（逗号分隔；也接受 `WHATSAPP_GROUP_ALLOW_FROM`） |
@@ -293,7 +293,7 @@ platforms:
 
 :::warning
 **上线前请配置访问控制。** 在 `WHATSAPP_ALLOWED_USERS` 中填写具体手机号（含国家代码，不含 `+`），
-使用 `*` 允许所有人，或设置 `WHATSAPP_ALLOW_ALL_USERS=true`。
+在支持该设置的模式中使用 `*` 允许所有人（`self-chat-allowlist` 模式除外，该模式必须明确列出联系人），或设置 `WHATSAPP_ALLOW_ALL_USERS=true`。
 若未配置上述任何一项，gateway 将**拒绝所有传入消息**作为安全措施。
 :::
 

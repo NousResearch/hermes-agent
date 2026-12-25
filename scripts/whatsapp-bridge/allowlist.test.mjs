@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import {
   expandWhatsAppIdentifiers,
   matchesAllowedSender,
+  matchesExplicitAllowedSender,
   matchesInboundWhatsAppGroup,
   matchesAllowedUser,
   normalizeWhatsAppIdentifier,
@@ -118,6 +119,62 @@ test('matchesAllowedUser rejects everyone when allowlist is empty (#8389)', () =
     // Null/undefined allowlist (defensive) also rejects.
     assert.equal(matchesAllowedUser('19175395595@s.whatsapp.net', null, sessionDir), false);
     assert.equal(matchesAllowedUser('19175395595@s.whatsapp.net', undefined, sessionDir), false);
+  } finally {
+    rmSync(sessionDir, { recursive: true, force: true });
+  }
+});
+
+
+test('matchesExplicitAllowedSender requires a named contact and still resolves LID/phone aliases', () => {
+  const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'hermes-wa-allowlist-'));
+
+  try {
+    const allowedUsers = parseAllowedUsers('+19175395595');
+    assert.equal(
+      matchesExplicitAllowedSender(
+        '267383306489914@lid',
+        '19175395595@s.whatsapp.net',
+        allowedUsers,
+        sessionDir,
+      ),
+      true,
+    );
+    assert.equal(
+      matchesExplicitAllowedSender(
+        '267383306489914@lid',
+        '18881234567@s.whatsapp.net',
+        allowedUsers,
+        sessionDir,
+      ),
+      false,
+    );
+    assert.equal(
+      matchesExplicitAllowedSender(
+        '19175395595@s.whatsapp.net',
+        '',
+        parseAllowedUsers('*'),
+        sessionDir,
+      ),
+      false,
+    );
+    assert.equal(
+      matchesExplicitAllowedSender(
+        '19175395595@s.whatsapp.net',
+        '',
+        parseAllowedUsers('+19175395595,*'),
+        sessionDir,
+      ),
+      false,
+    );
+    assert.equal(
+      matchesExplicitAllowedSender(
+        '19175395595@s.whatsapp.net',
+        '',
+        parseAllowedUsers(''),
+        sessionDir,
+      ),
+      false,
+    );
   } finally {
     rmSync(sessionDir, { recursive: true, force: true });
   }

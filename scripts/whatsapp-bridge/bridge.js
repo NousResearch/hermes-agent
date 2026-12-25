@@ -32,7 +32,14 @@ import { tmpdir } from 'os';
 import qrcode from 'qrcode-terminal';
 import { createInterface } from 'node:readline/promises';
 import { attachPasskeyFlow, loadPasskeySigner } from './passkey_socket.js';
-import { matchesAllowedSender, matchesAllowedUser, matchesInboundWhatsAppGroup, parseAllowedUsers } from './allowlist.js';
+import {
+  matchesAllowedUser,
+  parseAllowedUsers,
+} from './allowlist.js';
+import {
+  classifyNonOwnerInboundMessage,
+  isSelfChatTarget,
+} from './inbound_policy.js';
 import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
@@ -158,7 +165,7 @@ try {
 // any local process can POST /send on this port, so every API route demands this bearer and
 // /auth-proof lets the adapter verify a listener knows the secret before handing it over.
 const BRIDGE_TOKEN = process.env.HERMES_WHATSAPP_BRIDGE_TOKEN || '';
-const WHATSAPP_MODE = getArg('mode', process.env.WHATSAPP_MODE || 'self-chat'); // "bot" or "self-chat"
+const WHATSAPP_MODE = getArg('mode', process.env.WHATSAPP_MODE || 'self-chat'); // bot, self-chat, or self-chat-allowlist
 const WHATSAPP_DM_POLICY = String(process.env.WHATSAPP_DM_POLICY || 'open').trim().toLowerCase();
 const WHATSAPP_GROUP_POLICY = String(process.env.WHATSAPP_GROUP_POLICY || 'pairing').trim().toLowerCase();
 const ALLOWED_USERS = parseAllowedUsers(process.env.WHATSAPP_ALLOWED_USERS || '');
@@ -211,8 +218,8 @@ function sendWithTimeout(chatId, payload, options = {}, timeoutMs = SEND_TIMEOUT
 function formatOutgoingMessage(message) {
   // In bot mode, messages come from a different number so the prefix is
   // redundant — the sender identity is already clear.  Only prepend in
-  // self-chat mode where bot and user share the same number.
-  if (WHATSAPP_MODE !== 'self-chat') return message;
+  // self-chat modes where bot and user share the same number.
+  if (WHATSAPP_MODE !== 'self-chat' && WHATSAPP_MODE !== 'self-chat-allowlist') return message;
   return REPLY_PREFIX ? `${REPLY_PREFIX}${message}` : message;
 }
 
@@ -697,6 +704,7 @@ async function startSocket() {
 
       // Handle fromMe messages based on mode
       let fromOwner = false;
+      let isSelfChat = false;
       if (msg.key.fromMe) {
         if (isGroup || chatId.includes('status')) {
           emitDebugEvent({
@@ -742,14 +750,11 @@ async function startSocket() {
           }
           fromOwner = true;
         } else {
-          // Self-chat mode: only allow messages in the user's own self-chat.
+          // Self-chat modes: only allow messages in the user's own self-chat.
           // WhatsApp now uses LID (Linked Identity Device) format: 67427329167522@lid
           // AND classic format: 34652029134@s.whatsapp.net
           // sock.user has both: { id: "number:10@s.whatsapp.net", lid: "lid_number:10@lid" }
-          const myNumber = (sock.user?.id || '').replace(/:.*@/, '@').replace(/@.*/, '');
-          const myLid = (sock.user?.lid || '').replace(/:.*@/, '@').replace(/@.*/, '');
-          const chatNumber = chatId.replace(/@.*/, '');
-          const isSelfChat = (myNumber && chatNumber === myNumber) || (myLid && chatNumber === myLid);
+          isSelfChat = isSelfChatTarget(chatId, sock.user?.id, sock.user?.lid);
           emitDebugEvent({
             stage: 'self_chat_check',
             matched: !!isSelfChat,
@@ -770,41 +775,32 @@ async function startSocket() {
       }
 
       // Handle !fromMe messages (from other people) based on mode.
-      // Self-chat mode only responds to the user's own messages to
+      // Plain self-chat mode only responds to the user's own messages to
       // themselves — stranger DMs / group pings must never reach the
       // Python gateway, otherwise a pairing-code reply fires in response
       // to arbitrary incoming messages (#8389).
       if (!msg.key.fromMe) {
-        if (WHATSAPP_MODE === 'self-chat') {
+        const decision = classifyNonOwnerInboundMessage({
+          mode: WHATSAPP_MODE,
+          isGroup,
+          chatId,
+          senderId,
+          senderAltId,
+          dmPolicy: WHATSAPP_DM_POLICY,
+          groupPolicy: WHATSAPP_GROUP_POLICY,
+          allowedUsers: ALLOWED_USERS,
+          groupAllowedUsers: GROUP_ALLOWED_USERS,
+          sessionDir: SESSION_DIR,
+        });
+
+        if (!decision.allowed) {
           try {
             writeJsonLine({
               event: 'ignored',
-              reason: 'self_chat_mode_rejects_non_self',
-              // Every other chat on the owner's own account lands here: full ids would turn
-              // bridge.log into a contact and group list (#149860).
+              reason: decision.reason,
               chatId: redactWhatsAppId(chatId),
               senderId: redactWhatsAppId(senderId),
-            });
-          } catch {}
-          continue;
-        }
-        const intakeAllowed = isGroup
-          ? matchesInboundWhatsAppGroup({
-              chatId,
-              groupPolicy: WHATSAPP_GROUP_POLICY,
-              groupAllowedUsers: GROUP_ALLOWED_USERS,
-              sessionDir: SESSION_DIR,
-            })
-          : WHATSAPP_DM_POLICY === 'pairing'
-            || matchesAllowedSender(senderId, senderAltId, ALLOWED_USERS, SESSION_DIR);
-        if (!intakeAllowed) {
-          try {
-            writeJsonLine({
-              event: 'ignored',
-              reason: isGroup ? 'group_policy_rejected' : 'allowlist_mismatch',
-              chatId,
-              senderId,
-              senderAltId,
+              senderAltId: redactWhatsAppId(senderAltId),
             });
           } catch {}
           continue;
@@ -887,6 +883,7 @@ async function startSocket() {
         lookupQuotedMedia: (quotedChatId, quotedMessageId) => quotedMediaCache.get(quotedChatId, quotedMessageId),
       });
       event.fromOwner = fromOwner;
+      event.isSelfChat = isSelfChat;
 
       // Ignore Hermes' own reply messages in self-chat mode to avoid loops.
       if (msg.key.fromMe && ((REPLY_PREFIX && event.body.startsWith(REPLY_PREFIX)) || recentlySentIds.has(msg.key.id))) {
@@ -1335,7 +1332,7 @@ if (PAIR_ONLY) {
     console.log(`🌉 WhatsApp bridge listening on port ${PORT} (mode: ${WHATSAPP_MODE})`);
     console.log(`📁 Session stored in: ${SESSION_DIR}`);
     if (ALLOWED_USERS.size > 0) {
-      console.log(`🔒 Allowed users: ${Array.from(ALLOWED_USERS).join(', ')}`);
+      console.log(`🔒 Allowed users configured (${ALLOWED_USERS.size} contact(s)).`);
     } else if (WHATSAPP_MODE === 'self-chat') {
       console.log(`🔒 Self-chat mode — only your own messages to yourself are processed.`);
     } else if (WHATSAPP_MODE === 'bot' && WHATSAPP_DM_POLICY === 'pairing') {

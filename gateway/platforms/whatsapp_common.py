@@ -72,9 +72,16 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             return content
         return cls._OUTBOUND_ODD_SPACE_RE.sub(" ", cls._OUTBOUND_INVISIBLE_CHARS_RE.sub("", content))
 
+    def _whatsapp_mode(self) -> str:
+        """Return this profile's active WhatsApp bridge mode."""
+        return str(_get_wsecret("WHATSAPP_MODE", default="self-chat") or "self-chat").strip().lower()
+
+    def _is_self_chat_allowlist_mode(self) -> bool:
+        return getattr(getattr(self, "platform", None), "value", None) == "whatsapp" and self._whatsapp_mode() == "self-chat-allowlist"
+
     def _effective_reply_prefix(self) -> str:
-        """Prefix for outgoing replies in self-chat mode (Cloud API overrides to ``""``)."""
-        if (_get_wsecret("WHATSAPP_MODE", default="self-chat") or "self-chat") != "self-chat":
+        """Prefix replies when the account identity is shared with Hermes."""
+        if self._whatsapp_mode() not in {"self-chat", "self-chat-allowlist"}:
             return ""
         if self._reply_prefix is not None:
             return self._reply_prefix.replace("\\n", "\n")
@@ -140,6 +147,23 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
             live = _get_wsecret(source)
             return self._coerce_allow_list(live) if live is not None else set()
         return set(self._allow_from or ())
+
+    def _is_dm_allowed(self, sender_id: str) -> bool:
+        """Hybrid mode always requires an explicit, non-wildcard WhatsApp allowlist."""
+        if not self._is_self_chat_allowlist_mode():
+            return super()._is_dm_allowed(sender_id)
+
+        principal = str(sender_id or "").strip()
+        allowed = self._live_dm_allow_from()
+        if not principal or not allowed or "*" in allowed:
+            return False
+        return self._entry_matches(allowed, principal)
+
+    def _is_dm_intake_allowed(self, sender_id: str) -> bool:
+        """Do not let pairing or open policies bypass hybrid-mode contact authorization."""
+        if self._is_self_chat_allowlist_mode():
+            return self._is_dm_allowed(sender_id)
+        return super()._is_dm_intake_allowed(sender_id)
 
     # ------------------------------------------------------------------ JID helpers
     @staticmethod
@@ -258,6 +282,13 @@ class WhatsAppBehaviorMixin(OwnAccessPolicyMixin):
         # Broadcast pseudo-chats are filtered even in self-chat mode (fromMe events).
         if self._is_broadcast_chat(chat_id):
             return False
+        if self._is_self_chat_allowlist_mode():
+            # Groups are not part of this mode. The bridge sets isSelfChat
+            # only after verifying that the message targets the account itself.
+            if data.get("isGroup", False):
+                return False
+            if data.get("isSelfChat") is True:
+                return True
         if not data.get("isGroup", False):
             # DMs that pass the policy gate are always processed
             return self._is_dm_intake_allowed(str(data.get("senderId") or data.get("from") or ""))

@@ -1,18 +1,31 @@
-// The person's own rules for a connected app, saved over their Portal login by electron/portal-connector-rules.ts.
-// They apply to every agent of theirs, on top of what each agent was given.
-
-/** `conflict`: the rules changed meanwhile. `not-yours`: the agent is not one of the person signed in here. */
+/** `conflict`: rules changed meanwhile. `not-yours`: agent is not owned by the person signed in here. */
 export type PortalRulesSaved = { kind: 'conflict' | 'not-yours' } | { kind: 'saved'; revision: string }
 
-/** Both write only when `agentId`, the agent a gateway's login names, belongs to the person signed in here. */
+export type PortalAccountRemoved = { kind: 'not-found' | 'not-yours' | 'removed' }
+
+export type PortalAccountRenamed =
+  | { alias: string; kind: 'renamed' }
+  | { kind: 'alias-taken' | 'invalid-alias' | 'not-found' | 'not-yours' }
+
+export interface PortalMemberPolicySnapshot {
+  connectors?: readonly string[]
+  disabledConnectors?: readonly string[]
+  mode: 'allow' | 'deny' | 'deny-all' | 'unrestricted'
+  revision: string
+}
+
 export interface PortalConnectorRulesBridge {
-  /** Replaces the list of an app's tools that are off. */
   saveTools: (change: {
     agentId: string
     connector: string
     disabledTools: string[]
     expectedRevision: string
   }) => Promise<PortalRulesSaved>
-  /** Lifts an app that is off for every agent. */
-  turnAppOn: (change: { agentId: string; connector: string }) => Promise<PortalRulesSaved>
+  turnAppOn: (change: {
+    agentId: string
+    connector: string
+    memberLayer?: PortalMemberPolicySnapshot
+  }) => Promise<PortalRulesSaved>
+  removeAccount?: (change: { agentId: string; connectionId: string }) => Promise<PortalAccountRemoved>
+  renameAccount?: (change: { agentId: string; alias: string; connectionId: string }) => Promise<PortalAccountRenamed>
 }

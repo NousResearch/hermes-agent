@@ -660,7 +660,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   } satisfies PortalAgentAccessBridge,
   portalConnectorRules: {
     saveTools: change => ipcRenderer.invoke('hermes:portal-connector-rules:save-tools', change),
-    turnAppOn: change => ipcRenderer.invoke('hermes:portal-connector-rules:turn-app-on', change)
+    turnAppOn: change => ipcRenderer.invoke('hermes:portal-connector-rules:turn-app-on', change),
+    removeAccount: change => ipcRenderer.invoke('hermes:portal-connector-rules:remove-account', change),
+    renameAccount: change => ipcRenderer.invoke('hermes:portal-connector-rules:rename-account', change)
   } satisfies PortalConnectorRulesBridge,
   portalGrants: {
     read: requestId => ipcRenderer.invoke('hermes:portal-grants:read', requestId),

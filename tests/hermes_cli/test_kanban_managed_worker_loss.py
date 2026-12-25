@@ -450,7 +450,8 @@ def test_gateway_stop_causes_match_the_gateway():
 async def test_the_owner_marks_a_loss_its_own_stop_explains(board, monkeypatch, signal_after):
     from gateway import session_kanban
     from gateway.session_managed_worker import _record_lost_attempt
-    monkeypatch.setattr(session_kanban, "GATEWAY_STOP_WAIT_S", 0.5)
+    # Only the in-service case waits this long. A signal ends the wait at once, however busy the host is.
+    monkeypatch.setattr(session_kanban, "GATEWAY_STOP_WAIT_S", 0.5 if signal_after is None else 30)
     run_id = board.running("t_stop")
     runner = SimpleNamespace(_stop_task=None)
     if signal_after is not None:
@@ -461,10 +462,11 @@ async def test_the_owner_marks_a_loss_its_own_stop_explains(board, monkeypatch, 
     assert lost.get("gateway_stopping", False) is (signal_after is not None)
 
 
+@pytest.mark.parametrize("shape", [dict(settled=None), dict(admitted=False, expired=True)], ids=["crash-sweep", "expired-claim"])
 @pytest.mark.parametrize("stopping, state", [(True, ("running", 0)), (False, ("ready", 1))])
-def test_a_stopping_gateway_leaves_its_dead_workers_to_the_next_one(board, stopping, state):
+def test_a_stopping_gateway_leaves_its_dead_workers_to_the_next_one(board, stopping, state, shape):
     """A host shutdown stops workers and gateway together, and the gateway can see the workers dead first."""
-    attempt(board, "t_down", settled=None, gateway=os.getpid())
+    attempt(board, "t_down", gateway=os.getpid(), claimed_by=kbd._process_fingerprint(os.getpid()), **shape)
     with kanban_owner_recovery.dispatching_as_gateway(lambda: stopping):
         board.tick(failure_limit=2)
     assert (board.state("t_down")["status"], board.state("t_down")["consecutive_failures"]) == state

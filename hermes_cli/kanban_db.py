@@ -37,7 +37,7 @@ from hermes_cli.kanban_constants import (
     VALID_STATUSES,
 )
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
-from hermes_cli.kanban_owner_recovery import claiming_gateway, spends_no_retry
+from hermes_cli.kanban_owner_recovery import claiming_gateway, leave_to_next_gateway, spends_no_retry
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
@@ -2270,10 +2270,8 @@ def release_stale_claims(
 ) -> int:
     """Reclaim ``running`` tasks whose claim expired; returns the count reclaimed.
 
-    Every released claim is booked through ``_record_task_failure`` (#111306): one that
-    expired without a worker ever spawning otherwise loops claim -> reclaim -> claim with
-    ``consecutive_failures`` stuck at 0, so the breaker never trips.
-    ``reclaim_task`` (operator path) deliberately resets the counter instead.
+    Every released claim is booked through ``_record_task_failure`` (#111306), or one that never got a worker
+    would repeat for ever. ``reclaim_task`` (operator path) deliberately resets the counter instead.
 
     A host-local worker that is still alive gets its claim *extended* instead
     (a slow model can sit longer than the TTL inside one tool-free call, so no
@@ -2303,6 +2301,8 @@ def release_stale_claims(
         "WHERE status = 'running' AND claim_expires IS NOT NULL "
         "  AND claim_expires < ?", (now,),
     ).fetchall()
+    if stale and leave_to_next_gateway(conn):
+        return reclaimed
     from hermes_cli.kanban_owner_recovery import owner_reclaim_blocked, owner_reclaim_blocked_after_kill, reclaim_error
     for row in stale:
         if owner_reclaim_blocked(conn, row["id"]):

@@ -92,6 +92,24 @@ def test_run_slash_without_host_paths_keeps_the_board_verbs(kanban_home, form):
     assert "admin-only" not in out and "usage error" not in out
 
 
+@pytest.mark.parametrize("spelling", ["{outside}/app", "../../../outside/app", "{task}"])
+def test_log_reads_only_a_worker_log_of_the_board(kanban_home, tmp_path, spelling):
+    """``log`` takes a task id: a path in its place selects no file outside the board's logs dir."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "app.log").write_text("OUTSIDE-LOG-CONTENT", encoding="utf-8")
+    with kbc.connect() as conn:
+        task = kb.create_task(conn, title="existing")
+    own = kb.worker_log_path(task)
+    own.parent.mkdir(parents=True, exist_ok=True)
+    own.write_text("WORKER-LOG-CONTENT", encoding="utf-8")
+
+    out = kc.run_slash("log " + spelling.format(outside=outside, task=task))
+
+    assert "OUTSIDE-LOG-CONTENT" not in out
+    assert ("WORKER-LOG-CONTENT" in out) is (spelling == "{task}")
+
+
 def test_kanban_list_json_includes_session_id(kanban_home):
     """JSON output exposes `session_id` so external clients (Scarf, web
     dashboards) don't need a side query to filter by chat session."""

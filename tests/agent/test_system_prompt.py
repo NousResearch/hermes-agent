@@ -376,17 +376,20 @@ class TestExecutionGuidanceInjection:
         assert "Execution discipline" in stable
         assert "Tool-use enforcement" not in stable
 
-    def test_gpt_family_gets_follow_through_in_place_of_generic_enforcement(self):
-        for model, own in (("openai/gpt-6.3-astra", True), ("google/gemini-3-pro", False), ("x-ai/grok-5", False)):
-            stable = self._prompt(model, tool_use_enforcement="auto")
-            assert ("# Following through" in stable) is own, model
-            assert ("# Tool-use enforcement" in stable) is not own, model
-        for off in (dict(tool_use_enforcement=False), dict(tool_use_enforcement="auto", valid_tool_names=())):
-            assert "# Following through" not in self._prompt("openai/gpt-6.3-astra", **off)
+    def test_follow_through_reaches_gpt_and_claude_only_where_a_person_is_asking(self):
+        def blocks(model, **kw):
+            stable = self._prompt(model, **{"tool_use_enforcement": "auto", **kw})
+            return "# Following through" in stable, "# Tool-use enforcement" in stable
+
+        gpt, claude = "openai/gpt-6.3-astra", "anthropic/claude-opus-5.6"
+        assert blocks(gpt) == blocks(claude) == (True, False)
+        assert blocks("google/gemini-3-pro") == blocks("x-ai/grok-5") == (False, True)
+        for off in (dict(tool_use_enforcement=False), dict(valid_tool_names=())):
+            assert blocks(gpt, **off) == blocks(claude, **off) == (False, False)
         # Nobody is there to stop a repair: a saved check stays a check.
         for unattended in (dict(platform="cron"), dict(platform="subagent"), dict(_delegate_depth=1)):
-            stable = self._prompt("openai/gpt-6.3-astra", tool_use_enforcement="auto", **unattended)
-            assert "# Following through" not in stable and "# Tool-use enforcement" in stable, unattended
+            assert blocks(gpt, **unattended) == (False, True), unattended
+            assert blocks(claude, **unattended) == (False, False), unattended
 
     def test_claude_does_not_get_guidance_by_default(self):
         assert "Execution discipline" not in self._prompt(

@@ -54,6 +54,15 @@ from agent.compaction.context_compressor_tail import (
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.cut_plan import (
+    align_boundary_backward as _cut_align_boundary_backward,
+    align_boundary_forward as _cut_align_boundary_forward,
+    find_last_assistant_idx as _cut_find_last_assistant_idx,
+    find_last_user_idx as _cut_find_last_user_idx,
+    is_real_user_turn as _cut_is_real_user_turn,
+    real_user_indices_desc as _cut_real_user_indices_desc,
+    walk_tail_budget as _cut_walk_tail_budget,
+)
 from agent.compaction.guard import (
     GuardSnapshot, block_reason as _guard_block_reason, evaluate_local as _guard_evaluate_local,
     is_tripped as _guard_is_tripped,
@@ -2820,21 +2829,11 @@ class ContextCompressor(
         self, messages: list[dict[str, Any]], head_end: int, ceiling: int, min_tail: int, *, cut_at_break: bool,
         price: Optional[Callable[[int], int]] = None,
     ) -> tuple[int, int]:
-        """Accumulate message tokens newest-first until ``ceiling`` (once ``min_tail`` rows are kept).
-        Returns ``(cut_idx, accumulated)``; ``cut_idx`` is the first protected index. On the budget
-        break the cut stays at the last accepted row, or moves onto the breaking row when
-        ``cut_at_break``. Only the newest assistant turn's thinking is charged (#73624) unless the route
-        echoes stale thinking every turn — must agree with the preflight estimate (#84371); ``price`` overrides it."""
-        n, price = len(messages), price or self._tail_row_pricer(messages)
-        accumulated = 0
-        cut = n  # start from beyond the end
-        for i in range(n - 1, head_end - 1, -1):
-            msg_tokens = price(i)
-            if accumulated + msg_tokens > ceiling and (n - i) >= min_tail:
-                return (i if cut_at_break else cut), accumulated
-            accumulated += msg_tokens
-            cut = i
-        return cut, accumulated
+        """Accumulate message tokens newest-first until ``ceiling`` (once ``min_tail`` rows are kept)."""
+        return _cut_walk_tail_budget(
+            messages, head_end, ceiling, min_tail,
+            cut_at_break=cut_at_break, price=price or self._tail_row_pricer(messages),
+        )
 
     def _tail_row_pricer(self, messages: list[dict[str, Any]]) -> Callable[[int], int]:
         """Per-row tail price ``index -> tokens``: the walk's accounting, shared by every gate that sizes a tail region."""
@@ -3947,64 +3946,29 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def _align_boundary_forward(self, messages: list[dict[str, Any]], idx: int) -> int:
         """Push a compress-start boundary forward past any orphan tool results."""
-        while idx < len(messages) and messages[idx].get("role") == "tool":
-            idx += 1
-        return idx
+        return _cut_align_boundary_forward(messages, idx)
 
     def _align_boundary_backward(self, messages: list[dict[str, Any]], idx: int) -> int:
         """Pull a compress-end boundary back so a tool group is not split (orphaned tail results would be dropped)."""
-        if idx <= 0 or idx >= len(messages):
-            return idx
-        check = next((i for i in range(idx - 1, -1, -1) if messages[i].get("role") != "tool"), -1)
-        # Landed on the parent assistant: move before it so the group is summarised together.
-        if check >= 0 and messages[check].get("role") == "assistant" and messages[check].get("tool_calls"):
-            return check
-        return idx
+        return _cut_align_boundary_backward(messages, idx)
 
     @classmethod
     def _is_real_user_turn(cls, message: dict[str, Any]) -> bool:
-        """Actionable user turn that is not synthetic scaffolding — the row test both index scans share.
-
-        Weaker than ``agent.conversation_compression._is_real_user_message``, which also rejects
-        metadata-flagged scaffolding this pair cannot see; use that one when the question is
-        "is this a genuine inbound user message".
-        """
-        return _turns._is_real_user_turn(message)
+        """Actionable user turn that is not synthetic scaffolding."""
+        return _cut_is_real_user_turn(message)
 
     @classmethod
     def _real_user_indices_desc(cls, messages: list[dict[str, Any]], head_end: int) -> list[int]:
-        """Newest-first indices of actionable, non-synthetic user turns at or after *head_end* (no handoffs/blank echoes)."""
-        return [
-            i for i in range(len(messages) - 1, head_end - 1, -1)
-            if cls._is_real_user_turn(messages[i])
-        ]
+        """Newest-first indices of actionable, non-synthetic user turns at or after *head_end*."""
+        return _cut_real_user_indices_desc(messages, head_end)
 
     def _find_last_user_message_idx(self, messages: list[dict[str, Any]], head_end: int) -> int:
         """Return the latest actionable user turn at or after *head_end*, or -1."""
-        # Early-exit generator: callers want the newest hit only, and collecting every index
-        # (``_real_user_indices_desc``) costs a full backward scan per call.
-        return next(
-            (i for i in range(len(messages) - 1, head_end - 1, -1) if self._is_real_user_turn(messages[i])),
-            -1,
-        )
+        return _cut_find_last_user_idx(messages, head_end)
 
     def _find_last_assistant_message_idx(self, messages: list[dict[str, Any]], head_end: int) -> int:
         """Last text-bearing non-summary assistant reply at/after *head_end* (else last non-summary assistant), or -1."""
-        last_any = -1
-        for i in range(len(messages) - 1, head_end - 1, -1):
-            msg = messages[i]
-            if msg.get("role") != "assistant" or self._is_context_summary_message(msg):
-                continue
-            if last_any < 0:
-                last_any = i
-            content = msg.get("content")
-            # Multimodal content: any non-empty text block counts.
-            if (isinstance(content, str) and content.strip()) or (isinstance(content, list) and any(
-                isinstance(p, dict) and isinstance(t := (p.get("text") or p.get("content")), str) and t.strip()
-                for p in content
-            )):
-                return i
-        return last_any
+        return _cut_find_last_assistant_idx(messages, head_end, is_summary=self._is_context_summary_message)
 
     def _ensure_last_assistant_message_in_tail(
         self, messages: list[dict[str, Any]], cut_idx: int, head_end: int, *, allow_split_turn: bool = False, soft_ceiling: int = 0,

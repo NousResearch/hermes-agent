@@ -830,7 +830,9 @@ class GatewayInboundMixin(
             return False
         outcome = await self._resolve_busy_steer_or_redirect(event, _quick_key, mode, running_agent)
         note_busy_outcome(event, outcome)
-        await self._busy_interrupt_and_ack(event, _quick_key, adapter, state, running_agent, outcome)
+        await self._busy_interrupt_and_ack(
+            event, _quick_key, adapter, state, running_agent, outcome, fifo_owned=True,
+        )
         return bool(outcome.steered or outcome.redirected)
 
     async def _hm_handle_running_session_message(

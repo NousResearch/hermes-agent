@@ -425,6 +425,40 @@ def test_export_scrubs_small_text_files_whatever_their_name(tmp_path, monkeypatc
     assert _OPAQUE in (profile_dir / ".env.old").read_text(encoding="utf-8")
 
 
+def _scrubme(tmp_path, monkeypatch, config="model: gpt-4\n"):
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "scrubme"
+    profile_dir.mkdir(parents=True)
+    (profile_dir / "config.yaml").write_text(config, encoding="utf-8")
+    _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+    return profile_dir
+
+
+def test_export_rewrites_only_the_masked_value_of_a_scrubbed_file(tmp_path, monkeypatch):
+    """A scrubbed file keeps its byte-order mark and its CRLF line endings."""
+    profile_dir = _scrubme(tmp_path, monkeypatch)
+    (profile_dir / ".env.old").write_bytes(f"\ufeffPROVIDER_API_KEY={_OPAQUE}\r\nPORT=8080\r\n".encode())
+
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))
+
+    assert files[".env.old"] == "\ufeffPROVIDER_API_KEY=***\r\nPORT=8080\r\n".encode()
+
+
+@pytest.mark.platforms("posix")
+def test_export_scrubs_a_read_only_file_and_keeps_it_read_only(tmp_path, monkeypatch):
+    profile_dir = _scrubme(tmp_path, monkeypatch)
+    locked = profile_dir / "prod.env"
+    locked.write_text(f"PROVIDER_API_KEY={_OPAQUE}\n", encoding="utf-8")
+    locked.chmod(0o444)
+
+    with tarfile.open(export_profile("scrubme", str(tmp_path / "out.tar.gz")), "r:gz") as tf:
+        member = tf.getmember("scrubme/prod.env")
+        content = tf.extractfile(member).read()
+
+    assert content == b"PROVIDER_API_KEY=***\n"
+    assert member.mode & 0o777 == 0o444
+
+
 @pytest.fixture()
 def profile_env(tmp_path, monkeypatch):
     """Point the home folder and HERMES_HOME into tmp_path, as test_profiles.py does."""

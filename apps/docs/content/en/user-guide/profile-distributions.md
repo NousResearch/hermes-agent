@@ -699,7 +699,7 @@ Always excluded, both agent types: `auth.json`, `.env` and the other credential 
 What remains is scrubbed before it is packed. Secret-shaped strings in text files are masked, whatever the file is called when it is under 1 MB (a `.env.old`, a key file). In `config.yaml` (and a copy of it you named yourself) every value under a credential key, such as `api_key`, `password_hash`, `secret` or an `Authorization` header, becomes `'***'`, while a `${VAR}` reference is kept; set those keys again after an import.
 
 :::caution[Read your archive before you send it]
-An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credentials are filtered by filename; content is not.
+An export is a snapshot of your agent, not a curated release. Unlike a distribution, it **can** include `memories/`, `sessions/`, and `USER.md` — and nothing scans skills, memories, or your persona for anything personal you wrote into them. Credential stores are left out by filename and secret-shaped strings are masked; anything else you wrote is not screened.
 
 Before sharing with someone else, list what's inside:
 

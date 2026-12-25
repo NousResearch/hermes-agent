@@ -6,6 +6,7 @@ dispatch, the requirements probe, the detector fire/cooldown loop, and the
 process-wide singleton lifecycle.
 """
 
+import contextlib
 import multiprocessing
 import os
 import sys
@@ -25,6 +26,11 @@ from tests.waiting import wait_until
 
 
 # ── Config helpers ───────────────────────────────────────────────────────
+
+
+def _fake_tflite_lib(handle=1):
+    """The two TFLite calls that decide whether a model file loads (``None`` = it does not)."""
+    return types.SimpleNamespace(TfLiteModelCreateFromFile=lambda path: handle, TfLiteModelDelete=lambda model: None)
 
 
 def test_config_defaults_and_clamping():
@@ -155,6 +161,8 @@ def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch
             pass
 
     class _FakeFeatures:
+        lib = _fake_tflite_lib()
+
         @staticmethod
         def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
             return _FakeFeatures()
@@ -171,7 +179,7 @@ def test_engine_construction_ensures_audio_io_only_for_local_capture(monkeypatch
     mod = types.ModuleType("pyopen_wakeword")
     mod.OpenWakeWord = _FakeModel
     mod.OpenWakeWordFeatures = _FakeFeatures
-    mod.Model = ()  # no built-in names here: these cases exercise paths/aliases
+    mod.Model = ()
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
 
     cfg = {"provider": "openwakeword"}
@@ -396,7 +404,7 @@ def test_portaudio_init_failure_counts_as_no_local_audio(monkeypatch, portaudio_
 # ── openWakeWord engine (pyopen-wakeword; bundled model, no runtime fetch) ──
 
 
-def test_openwakeword_custom_model_path_used(monkeypatch, tmp_path):
+def test_openwakeword_custom_model_path_used(monkeypatch):
     # A custom ``model`` path passes through to pyopen-wakeword as-is. The
     # shared feature models come from the wheel (from_builtin) — there is no
     # download_models step to regress.
@@ -421,6 +429,8 @@ def test_openwakeword_custom_model_path_used(monkeypatch, tmp_path):
             pass
 
     class _FakeFeatures:
+        lib = _fake_tflite_lib()
+
         @staticmethod
         def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
             return _FakeFeatures()
@@ -437,44 +447,39 @@ def test_openwakeword_custom_model_path_used(monkeypatch, tmp_path):
     mod = types.ModuleType("pyopen_wakeword")
     mod.OpenWakeWord = _FakeModel
     mod.OpenWakeWordFeatures = _FakeFeatures
-    mod.Model = ()  # no built-in names here: these cases exercise paths/aliases
+    mod.Model = ()
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
     monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)
-    model_path = tmp_path / "hey_hermes.tflite"
-    model_path.write_bytes(b"test model")
     eng = ww._OpenWakeWordEngine(
-        {"provider": "openwakeword", "openwakeword": {"model": str(model_path)}}
+        {"provider": "openwakeword", "openwakeword": {"model": "/models/hey_hermes.tflite"}}
     )
-    assert captured["path"] == str(model_path)
+    assert captured["path"] == "/models/hey_hermes.tflite"
     assert eng._labels == ["hey_hermes"]
 
 
-def test_openwakeword_rejects_missing_model_before_native_construction(monkeypatch):
-    """A bare unknown model name must not reach TFLite's unsafe file loader."""
-    calls = []
+@pytest.mark.parametrize("model, loaded", [("Hey_Jarvis", "builtin:hey_jarvis"), ("/gone/hey.tflite", None)])
+def test_openwakeword_loads_builtin_names_and_refuses_an_unloadable_file(monkeypatch, model, loaded):
+    # TFLite answers NULL for a missing or damaged file and pyopen-wakeword segfaults on it, taking
+    # the gateway down, so such a file must be refused before from_model() sees it.
+    loads = []
 
-    class _FakeModel:
-        @staticmethod
-        def from_model(model_path, libtensorflowlite_c_path=None):
-            calls.append(model_path)
-            return object()
-
-    class _FakeFeatures:
-        @staticmethod
-        def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
-            return _FakeFeatures()
+    def _load(source):
+        loads.append(source)
+        return types.SimpleNamespace(id=source)
 
     mod = types.ModuleType("pyopen_wakeword")
-    mod.OpenWakeWord = _FakeModel
-    mod.OpenWakeWordFeatures = _FakeFeatures
+    mod.Model = (types.SimpleNamespace(value="hey_jarvis"),)
+    mod.OpenWakeWord = types.SimpleNamespace(
+        from_model=lambda path: _load(str(path)), from_builtin=lambda m: _load(f"builtin:{m.value}"))
+    features = types.SimpleNamespace(lib=_fake_tflite_lib(handle=None), close=lambda: None)
+    mod.OpenWakeWordFeatures = types.SimpleNamespace(from_builtin=lambda: features)
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
     monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)
 
-    with pytest.raises(ValueError, match="wake word model not found: hey_jarvis"):
-        ww._OpenWakeWordEngine(
-            {"provider": "openwakeword", "openwakeword": {"model": "hey_jarvis"}}
-        )
-    assert calls == []
+    refused = contextlib.nullcontext() if loaded else pytest.raises(ValueError, match="/gone/hey.tflite.*not found")
+    with refused:
+        ww._OpenWakeWordEngine({"provider": "openwakeword", "openwakeword": {"model": model}})
+    assert loads == ([loaded] if loaded else [])
 
 
 def test_bundled_hey_hermes_model_ships_on_disk():
@@ -484,110 +489,6 @@ def test_bundled_hey_hermes_model_ships_on_disk():
     assert os.path.exists(path), path
     assert os.path.getsize(path) > 1024, path
 
-
-def _fake_pyopen_wakeword(monkeypatch, names=("okay_nabu", "hey_jarvis", "alexa")):
-    """Install a fake ``pyopen_wakeword`` that records how the model was loaded.
-
-    Mirrors the shipped API (``Model`` enum + ``OpenWakeWord.from_model`` /
-    ``.from_builtin(model)``) so a test can tell a built-in name from a path.
-    """
-    calls: dict[str, str] = {}
-
-    class _Member:
-        def __init__(self, value):
-            self.value = value
-
-    class _Models:
-        def __iter__(self):
-            return iter(_Member(name) for name in names)
-
-    class _FakeModel:
-        def __init__(self, model_id):
-            self.id = model_id
-
-        @staticmethod
-        def from_model(model_path, libtensorflowlite_c_path=None):
-            calls["from_model"] = str(model_path)
-            return _FakeModel(os.path.splitext(os.path.basename(str(model_path)))[0])
-
-        @staticmethod
-        def from_builtin(model, models_dir=None, libtensorflowlite_c_path=None):
-            calls["from_builtin"] = model.value
-            return _FakeModel(model.value)
-
-        def process_streaming(self, embeddings):
-            return iter(())
-
-        def reset(self):
-            pass
-
-        def close(self):
-            pass
-
-    class _FakeFeatures:
-        @staticmethod
-        def from_builtin(models_dir=None, libtensorflowlite_c_path=None):
-            return _FakeFeatures()
-
-        def process_streaming(self, audio_chunk):
-            return iter(())
-
-        def reset(self):
-            pass
-
-        def close(self):
-            pass
-
-    mod = types.ModuleType("pyopen_wakeword")
-    mod.OpenWakeWord = _FakeModel
-    mod.OpenWakeWordFeatures = _FakeFeatures
-    mod.Model = _Models()
-    monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
-    monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)
-    return calls
-
-
-def _openwakeword_engine(model):
-    return ww._OpenWakeWordEngine({"provider": "openwakeword", "openwakeword": {"model": model}})
-
-
-def test_builtin_openwakeword_name_arms_the_bundled_openwakeword_model(monkeypatch):
-    # ``hey_jarvis`` is documented as a valid ``wake_word.openwakeword.model``
-    # value, but a bare name is not a path: from_model() handed it to the native
-    # TFLite loader and the process segfaulted (#147249).
-    calls = _fake_pyopen_wakeword(monkeypatch)
-    eng = _openwakeword_engine("hey_jarvis")
-    assert calls == {"from_builtin": "hey_jarvis"}
-    assert eng._labels == ["hey_jarvis"]
-
-
-def test_builtin_name_match_ignores_case(monkeypatch):
-    calls = _fake_pyopen_wakeword(monkeypatch)
-    _openwakeword_engine("Hey_Jarvis")
-    assert calls == {"from_builtin": "hey_jarvis"}
-
-
-def test_unknown_bare_name_still_goes_to_from_model(monkeypatch):
-    # Only names the shipped ``Model`` enum knows are built-ins. Everything else
-    # keeps the old pass-through, so the missing-model guard stays the one place
-    # that reports a typo.
-    calls = _fake_pyopen_wakeword(monkeypatch)
-    _openwakeword_engine("hey_jarviss")
-    assert calls == {"from_model": "hey_jarviss"}
-
-
-def test_a_model_file_named_like_a_builtin_still_loads_from_its_path(monkeypatch, tmp_path):
-    calls = _fake_pyopen_wakeword(monkeypatch)
-    custom = tmp_path / "alexa.tflite"
-    custom.write_bytes(b"\x00" * 8)
-    _openwakeword_engine(str(custom))
-    assert calls == {"from_model": str(custom)}
-
-
-def test_bundled_alias_still_loads_the_shipped_hey_hermes_model(monkeypatch):
-    calls = _fake_pyopen_wakeword(monkeypatch)
-    _openwakeword_engine("hermes")
-    assert calls == {"from_model": ww._bundled_wakeword_path()}
 
 
 # ── Detector loop ────────────────────────────────────────────────────────

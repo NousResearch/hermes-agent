@@ -1,0 +1,18 @@
+name: compatify
+title: Compatify
+repo: https://github.com/CompatifyIO/compatify-plugin
+sha: cd6c9fd06465911313207ded2362421941bcd5a8
+subdir: hermes
+version: "1.0.0"
+description: "Checks whether an accessory works with a specific device before you sell it, recommend it or buy it. Covers chargers, cables, cases, screen protectors, watch bands, docks, SSDs, ink, filters, coffee pods, mounts and PC parts. Every answer names the source it was checked against and says so when a pair can't be confirmed. Configuration only, no local code. Disclosure: connects to Compatify's hosted MCP server at https://mcp.compatify.io/mcp (Streamable HTTP) and sends the device and accessory names in the question. Sign-in is browser OAuth with `hermes mcp login compatify`. Both tools are read-only. The plugin is free. Checks run on the user's own Compatify account, which has a free allowance and paid usage after that. No telemetry."
+maintainer: Compatify
+tier: community
+category: tools
+docs_url: https://compatify.io/docs
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

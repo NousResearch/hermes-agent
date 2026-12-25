@@ -16,6 +16,7 @@ from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
+from agent.kanban_stop import accepted_handoff_reply
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -29,7 +30,7 @@ _LINE_IS_REPLY_TOOLS = _HOUSEKEEPING_TOOLS | {"setup_beat"}
 @dataclass
 class ToolRoundVerdict:
     """``action``: ``"continue"`` (tools ran, next API call), ``"break"`` (turn ends:
-    persistence failure, guardrail halt, post-tool compression end) or ``"return"``
+    persistence failure, guardrail halt, Kanban handoff, post-tool compression end) or ``"return"``
     (``result`` is the turn's result dict). The other fields are the loop locals the round
     rebinds."""
 
@@ -82,10 +83,8 @@ def run_tool_round(
         conversation_history=conversation_history, api_call_count=api_call_count,
         effective_task_id=effective_task_id,
     )
-    if _tvv.action == "return":
-        return _verdict("return", _tvv.result)
-    if _tvv.action == "continue":
-        return _verdict("continue")
+    if _tvv.action in {"return", "continue"}:
+        return _verdict(_tvv.action, _tvv.result)
 
     # Normalize only this unpersisted turn. Each local bridge entry must pass
     # through the same scope, approvals, state and scheduling as a singleton.
@@ -208,6 +207,12 @@ def run_tool_round(
                 with suppress(Exception):
                     agent.stream_delta_callback(final_response)
                     agent.stream_delta_callback(None)
+        return _verdict("break")
+
+    # Both persistence and guardrails take precedence over an accepted handoff.
+    if not failed and not agent._interrupt_requested and (reply := accepted_handoff_reply(assistant_msg, messages)):
+        final_response = reply
+        _turn_exit_reason = "kanban_handoff"
         return _verdict("break")
 
     # Reset per-turn retry counters so one truncation can't poison the turn.

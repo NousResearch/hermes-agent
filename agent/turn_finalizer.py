@@ -141,6 +141,9 @@ def _resolve_budget_fallback(
 ) -> tuple[Any, Any, bool, Any]:
     """Iteration-budget exhaustion. Returns ``(final_response, _turn_exit_reason,
     preserved_verification_fallback, interrupted)``."""
+    # The last allowed call can itself have settled the worker's run.
+    if _turn_exit_reason == "kanban_handoff":
+        return final_response, _turn_exit_reason, False, interrupted
     budget_exhausted = (
         api_call_count >= agent.max_iterations or agent.iteration_budget.remaining <= 0
     )
@@ -453,7 +456,7 @@ def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_v
             not _is_empty_terminal
             and not preserved_verification_fallback
             and not str(_turn_exit_reason).startswith("text_response")
-            and _turn_exit_reason != "fallback_prior_turn_content"
+            and _turn_exit_reason not in ("fallback_prior_turn_content", "kanban_handoff")
             and len(_stripped) <= 24
             and _stripped[-1:] not in _SENTENCE_END
         )
@@ -761,7 +764,11 @@ def finalize_turn(
         final_response is not None
         and not failed
         and not interrupted
-        and (api_call_count < agent.max_iterations or str(_turn_exit_reason).startswith("text_response("))
+        and (
+            api_call_count < agent.max_iterations
+            or str(_turn_exit_reason).startswith("text_response(")
+            or _turn_exit_reason == "kanban_handoff"
+        )
     )
 
     _rollback_interrupted_preflight_display(agent, interrupted)

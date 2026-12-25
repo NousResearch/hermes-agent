@@ -14,8 +14,9 @@ import { cn } from '@/lib/utils'
  * Presentation leaf: callers own connector semantics and localized copy.
  *
  * The card offers; the transcript explains. One shell, one heading, one row per app. A row carries a
- * mark, a name, at most one cue and at most one verb; it never says why. The verb lives in a fixed
- * lane so every row's control is the same box on the same edge.
+ * mark, a name, at most one cue and at most one verb; it never says why. The verb lives in a lane
+ * with a minimum width, right-aligned, so every row's control shares the same edge and a long label
+ * (Open in browser, or its translations) widens the control instead of being clipped.
  */
 export type ConnectorRowMark = 'connected' | 'failed' | 'none' | 'waiting'
 
@@ -95,7 +96,7 @@ export function ConnectorRow({ action, children, connector, cue, mark, markLabel
             ) : null}
           </div>
         </div>
-        <span className="flex shrink-0 items-center justify-end">
+        <span className="flex min-w-22 shrink-0 items-center justify-end">
           <span aria-live="polite" className={confirmed ? 'inline-flex items-center gap-1 text-xs font-medium text-ds-success' : 'sr-only'} role="status">
             {confirmed ? (
               <>

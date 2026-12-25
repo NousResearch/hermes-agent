@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state import lockguard as lg
 from persistence.sqlite.conversation._store.messages import append_message
 from tests.persistence_sqlite.core._wal_generation import make_db, pin_wal, require_wal
 
@@ -49,3 +50,30 @@ def test_holder_survives_stray_close_then_sibling_closes(tmp_path, monkeypatch):
     finally:
         db.close()
     assert sqlite3.connect(db.db_path).execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 3
+
+
+def test_guard_scan_filters_descriptors_before_fstat(tmp_path, monkeypatch):
+    """#176294: with candidate paths the scan must decide by readlink BEFORE fstat — an unrelated
+    descriptor is never fstat'ed (its backing filesystem may be stalled), while the database's own
+    descriptors are still found, so the device/inode safety checks keep their inputs."""
+    pin_wal(monkeypatch)
+    db = make_db(tmp_path / "state.db", "s", "seed")
+    require_wal(db)
+    with (tmp_path / "other").open("wb") as other:
+        other_fd = other.fileno()
+        fstat_seen: list[int] = []
+        real_fstat = os.fstat
+
+        def tracked_fstat(fd):
+            fstat_seen.append(fd)
+            return real_fstat(fd)
+
+        monkeypatch.setattr(os, "fstat", tracked_fstat)
+        descriptors = lg.own_descriptors(lg._candidate_paths(db.db_path))
+    assert descriptors is not None
+    db_stat = os.stat(db.db_path)
+    assert (db_stat.st_dev, db_stat.st_ino) in {ident for _, ident in descriptors}, \
+        "the database's own descriptor dropped out of the scan"
+    assert other_fd not in fstat_seen, \
+        "an unrelated descriptor was fstat'ed despite the readlink filter"
+    db.close()

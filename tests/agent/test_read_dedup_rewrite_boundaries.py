@@ -158,8 +158,13 @@ def test_native_checkpoint_rearms_read_dedup(served, monkeypatch, repeats):
     ]
     monkeypatch.setattr(agent, "_interruptible_api_call", lambda api_kwargs: responses.pop(0))
 
+    released = []  # the identical-result guard is told too, with no history to look in
+    monkeypatch.setattr("agent.tool_guardrails.ToolCallGuardrailController.release_dropped_result",
+                        lambda self, messages=None: released.append(messages))
+
     result = _run(agent, served, monkeypatch)
 
+    assert released == [None]
     re_view = [m for m in result["messages"] if m.get("role") == "tool" and m.get("tool_call_id") == "call_view"]
     if repeats:
         blocked = next(m for m in result["messages"] if m.get("tool_call_id") == "call_5")

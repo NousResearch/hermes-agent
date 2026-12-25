@@ -86,6 +86,63 @@ test('baked runtime identity never evaluates ambient build selectors', async ():
   }
 })
 
+test('Light pins its own lock directory while stable full and Store keep sharing theirs', async (): Promise<void> => {
+  const { applyDesktopIdentity } = await import('./product-identity')
+  const root: string = fs.mkdtempSync(path.join(os.tmpdir(), 'light-userdata-'))
+  let userData: string = path.join(root, 'Hermes')
+  let name: string = 'Hermes'
+  const app: Parameters<typeof applyDesktopIdentity>[0] = {
+    getPath: () => root,
+    setPath: (_, value) => {
+      assert.ok(fs.statSync(value).isDirectory())
+      userData = value
+    },
+    setName: value => {
+      name = value
+    }
+  }
+
+  try {
+    for (const variant of [undefined, 'bundled', 'store']) {
+      assert.equal(applyDesktopIdentity(app, await identityForVariant(variant)), null)
+      assert.equal(userData, path.join(root, 'Hermes'))
+      assert.equal(name, 'Hermes')
+    }
+
+    const light: ProductIdentity = await identityForVariant('light')
+    const displayName: string | null = applyDesktopIdentity(app, light)
+    assert.equal(userData, path.join(root, 'HermesLight'))
+    assert.equal(name, light.displayName)
+    assert.equal(displayName, light.displayName)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('an explicit userData directory works without a Windows appData folder', async (): Promise<void> => {
+  const { applyDesktopIdentity } = await import('./product-identity')
+  const root: string = fs.mkdtempSync(path.join(os.tmpdir(), 'explicit-userdata-'))
+  try {
+    for (const variant of ['light', 'bundled', 'store']) {
+      const directory: string = path.join(root, variant)
+      const paths: string[] = []
+      applyDesktopIdentity(
+        {
+          getPath: () => assert.fail('an explicit directory must not depend on the Windows profile'),
+          setPath: (_, value) => paths.push(value),
+          setName: () => {}
+        },
+        await identityForVariant(variant),
+        { HERMES_DESKTOP_USER_DATA_DIR: directory, HERMES_DATA_DIR_SUFFIX: '-ignored' }
+      )
+      assert.deepEqual(paths, [directory])
+      assert.ok(fs.statSync(directory).isDirectory())
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('nonstable runtime pins userData before the app name can change', async (): Promise<void> => {
   const stable: ProductIdentity = await identityForVariant('bundled')
   process.env.HERMES_PAYLOAD_TAG = 'canary.20260818T000000Z-v0.28.0'
@@ -210,6 +267,12 @@ test('packaging isolates boot metadata and executable names without renaming rel
   const stableIdentity: ProductIdentity = await identityForVariant('bundled')
   const stable: PackagingConfiguration = load()
   assert.equal(stable.extraMetadata.productName || pkg.productName, pkg.productName)
+
+  const light: ProductIdentity = await identityForVariant('light')
+  const lightBoot: Metadata = { ...pkg, ...load().extraMetadata }
+  assert.equal(lightBoot.productName, light.displayName)
+  assert.notEqual(lightBoot.productName, pkg.productName)
+  await identityForVariant('bundled')
 
   process.env.HERMES_PAYLOAD_TAG = 'v0.28.0'
   process.env.HERMES_PAYLOAD_VERSION = '0.28.0+canary.20260818T000000Z'

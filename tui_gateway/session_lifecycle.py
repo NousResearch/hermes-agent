@@ -447,6 +447,14 @@ def _transfer_active_session_slot(sid: str, session: dict, *, new_session_id: st
     return True
 
 
+def _adopt_continuation_key(session: dict, new_key: str) -> None:
+    """Anchor ``session`` on its compression continuation, remembering each key it left: results still keyed on one
+    belong to this tab, and routing reads that here when the profile store cannot answer."""
+    if old_key := str(session.get("session_key") or ""):
+        session.setdefault("_rotated_from", set()).add(old_key)
+    session["session_key"] = new_key
+
+
 # Sources this backend must never end in state.db: the messaging gateway owns those sessions and the TUI is only
 # a viewer (ending one causes the Groundhog Day loop, see _finalize_session). Self-created/CLI sources are NOT gateway-owned.
 # Sources the TUI backend itself creates ("tui", plus whatever a client passes as its own ``source``) and

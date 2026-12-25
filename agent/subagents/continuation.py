@@ -202,6 +202,7 @@ def _start(
         except Exception:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner
             return None, "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."
         message += effect_fence_note(db, sid, owner, session_id, home=profile_home(parent_agent, store=db))
+        from agent.subagents.resumable import hold_claim, last_workspace
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
         live_home = _parent_live_home(parent_agent)
         live_id, writers, paths = create_live_transcripts(
@@ -217,6 +218,14 @@ def _start(
         )
         if err:
             return None, err
+        # Don't materialize an archive for a failed rebuild: a retry would see an occupied path.
+        try:
+            workspace = last_workspace(parent_agent, sid)
+        except Exception:  # health: allow BLE001 -- release the rebuilt child, then propagate the refusal
+            from agent.subagents.child_run import _close_child, _detach_child
+            _detach_child(parent_agent, children[0][2])
+            _close_child(children[0][2], "Failed to close a child without its worktree")
+            raise
         db.sessions.reopen(session_id)  # its close() ended it; the continued child's close() ends it again
         # The row keeps the parent it was delegated from, so its marker keeps naming that parent. The
         # rebuild stamped the delegator's CURRENT segment, a newer id once it rotated by compression;
@@ -225,8 +234,7 @@ def _start(
             children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
-        from agent.subagents.resumable import hold_claim, last_workspace
-        children[0][2]._delegate_continue_workspace = last_workspace(parent_agent, sid)
+        children[0][2]._delegate_continue_workspace = workspace
         if record is not None:  # a run that fails before it records itself hands the claim back
             hold_claim(children[0][2], parent_agent, sid, record)
         if run_origin == "auto":  # the last word is the parent's: a stop, /stop, /new or replacement since the claim

@@ -475,12 +475,19 @@ class InMemorySessionSearch:
             return self._authorities.setdefault(scope.hermes_home_key, threading.Lock())
 
     def _left_live(self, scope: ProfileScope, session_id: str) -> set[int]:
-        """Ids of the session's rows that left its live transcript: compaction-archived and superseded originals."""
+        """Ids of the session's rows that left its live transcript, one per unchanged copy: compaction-archived and superseded originals."""
         from .transcript_store import transcripts_of
 
         transcript = transcripts_of(self._backend, scope).get(session_id)
-        return {row.id for row in (transcript.rows if transcript else ())
-                if row.visibility is RowVisibility.COMPACTION_ARCHIVED or transcript.superseded(row)}
+        kept: dict[Any, Any] = {}
+        for row in transcript.rows if transcript else ():
+            archived, m = row.visibility is RowVisibility.COMPACTION_ARCHIVED, row.message
+            if m.display_kind == "hidden" or not (archived or transcript.superseded(row)):
+                continue
+            key = (m.message_uid, json.dumps([m.content, m.tool_calls, m.tool_name], default=repr)) if m.message_uid else row.id
+            if key not in kept or (archived and kept[key].visibility is not RowVisibility.COMPACTION_ARCHIVED):
+                kept[key] = row
+        return {row.id for row in kept.values()}
 
     # ── fixture seeding seam ─────────────────────────────────────────────────
 
@@ -552,7 +559,12 @@ class InMemorySessionSearch:
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
                         before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
-                        compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+                        compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+        if compacted_in_session is not None and not isinstance(compacted_in_session, str):
+            return tuple(hit for sid in compacted_in_session for hit in self.search_messages(
+                query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter, limit=limit,
+                offset=offset, sort=sort, include_inactive=include_inactive, fields=fields, after_ts=after_ts, before_ts=before_ts,
+                session_ids=session_ids, compacted_in_session=sid, sender_scope=sender_scope))
         scope = self._backend.scope
         projection = _search_fields(fields)
         if not query or not query.strip():

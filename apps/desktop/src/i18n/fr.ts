@@ -29,6 +29,7 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+import { frPromptCache } from './fr_prompt_cache'
 import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
@@ -587,6 +588,10 @@ export const frOverrides = {
       accessReadWriteBody: folder => `Lecture et écriture : ${folder}`,
       networkTitle: 'Accès au site requis',
       networkTitleNamed: session => `Accès au site requis — ${session}`,
+      scheduleTitle: 'Hermes veut planifier une tâche',
+      scheduleTitleNamed: session => `Hermes veut planifier une tâche — ${session}`,
+      scheduleEditTitle: 'Hermes veut modifier une tâche planifiée',
+      scheduleEditTitleNamed: session => `Hermes veut modifier une tâche planifiée — ${session}`,
       allowAction: 'Autoriser',
       denyAction: 'Refuser',
       inputTitle: 'Saisie requise',
@@ -2646,26 +2651,45 @@ export const frOverrides = {
           "Pas encore disponible : le navigateur par défaut de la machine qui exécute Hermes n'a jamais été ouvert, il n'a donc aucun profil à copier. Ouvrez-le une fois pour en créer un, puis revenez.",
         label: 'Utiliser mon profil de navigateur réel',
         description:
-          "Copie les identifiants de connexion et les cookies de votre navigateur par défaut dans un instantané géré que l'agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n'est jamais ouvert directement. S'applique aux nouvelles sessions.",
+          "Copie les identifiants de connexion et les cookies de votre navigateur dans un instantané géré que l'agent utilise pour naviguer, et connecte aussi le navigateur intégré avec eux. Votre profil actif n'est jamais ouvert directement. S'applique aux nouvelles sessions.",
         enabledTitle: 'Navigation avec le profil réel activée',
-        enabledMessage: 'Les nouvelles sessions utiliseront un instantané de votre profil de navigateur par défaut.',
+        enabledMessage: 'Les nouvelles sessions utiliseront un instantané de votre profil de navigateur.',
         disabledTitle: 'Navigation avec le profil réel désactivée',
         disabledMessage:
           "L'instantané du profil sera supprimé et le navigateur intégré en sera déconnecté ; les nouvelles sessions utiliseront un navigateur vierge.",
         failedSave: "Impossible d'enregistrer le paramètre du profil réel",
         reimportSignins: 'Réimporter les connexions',
+        importingSignins: 'Importation des connexions…',
         signinsImportedTitle: 'Connexions du navigateur intégré',
         signinsImported: count =>
           `Navigateur intégré connecté avec ${count} cookie${count === 1 ? '' : 's'} de votre profil de navigateur.`,
         signinsRemote:
           "Ce backend s'exécute sur une autre machine, son profil de navigateur n'est donc pas importé dans le navigateur intégré.",
         signinsFailed: "Impossible d'importer les connexions dans le navigateur intégré",
+        picker: {
+          browserLabel: 'Navigateur',
+          browserDescription: "Le navigateur installé dont l'agent utilise les connexions.",
+          profileLabel: 'Profil du navigateur',
+          profileDescription: "Le profil de ce navigateur. Ses cookies déterminent les comptes auxquels l'agent est connecté.",
+          systemDefault: 'Navigateur par défaut',
+          systemDefaultNamed: (browser: string) => `Navigateur par défaut (${browser})`,
+          lastUsed: 'Dernier utilisé',
+          lastUsedNamed: (profile: string) => `Dernier utilisé (${profile})`,
+          notInstalled: 'Non installé',
+          noProfile: 'Jamais ouvert',
+          noAccess: 'Accès refusé',
+          noAccessHelp: (browser: string) =>
+            `Hermes ne peut pas lire les fichiers de ${browser}. Corrigez leurs autorisations ou choisissez un autre navigateur.`,
+          failedLoad: 'Impossible de lister les navigateurs de cette machine',
+          browsingAs: (target: string) => `Navigue en tant que ${target}`
+        },
         prompt: {
           title: 'Restez connecté à vos sites',
-          body: 'Autorisez Hermes à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s\'ouvrent avec vos sessions déjà connectées, pour l\'agent et dans le navigateur intégré.',
+          body: 'Autorisez Hermes à naviguer avec un instantané de votre profil de navigateur afin que les sites s\'ouvrent avec vos sessions déjà connectées, pour l\'agent et dans le navigateur intégré.',
           bulletSnapshot: 'Les cookies et identifiants de connexion sont copiés dans un instantané géré.',
           bulletLiveProfile: "Votre profil de navigateur actif n'est jamais ouvert directement.",
           bulletLocal: 'Rien ne quitte cet ordinateur.',
+          bulletTarget: (target: string) => `Utilise ${target}. Modifiable à tout moment dans les paramètres.`,
           dontShowAgain: 'Ne plus afficher',
           notNow: 'Pas maintenant',
           enable: 'Utiliser mon profil'
@@ -4322,6 +4346,8 @@ export const frOverrides = {
     attach: 'Attacher',
     queued: count => `${count} en file d'attente`,
     queuedPaused: count => `${count} en file d'attente — en pause`,
+    queuedAutomatic: count => `${count} automatique${count === 1 ? '' : 's'}`,
+    queueAutomaticNote: 'Automatique, ne vient pas de vous',
     attachmentOnly: 'Tour avec seulement des pièces jointes',
     emptyTurn: 'Tour vide',
     hiddenQueued: 'Note de configuration',
@@ -4774,6 +4800,11 @@ export const frOverrides = {
     viewDocs: "Voir la documentation d'installation",
     installTo: 'Sera installé dans',
     retryAfterRun: "Je l'ai exécuté — réessayer",
+    chooseCloudAgents: 'Choisissez les agents à connecter. Le premier sélectionné s’ouvrira maintenant.',
+    runLocally: 'Exécuter Hermes en local',
+    fullDesktopDownload: 'Ouvrir la page de téléchargement de l’application de bureau complète.',
+    remoteAccessOff: 'Par défaut, les agents distants n’ont pas accès à cet ordinateur.',
+    changeCloudAccount: 'Utiliser un autre compte ou une autre équipe',
     setupChoiceTitle: 'Configurer Hermes Desktop',
     setupChoiceDesc:
       'Connectez cette application à un gateway Hermes que vous exécutez déjà, ou installez Hermes localement sur cet ordinateur.',
@@ -5083,12 +5114,7 @@ export const frOverrides = {
       closeCommandCenter: 'Fermer le centre de commandes',
       openCommandCenter: 'Ouvrir le centre de commandes',
       showTerminal: 'Afficher le terminal',
-      promptCacheLive: 'Cache actif',
-      promptCacheCold: 'Cache froid',
-      promptCacheLiveTitle: until =>
-        `Le cache du prompt reste actif jusqu'à ${until} — votre prochain message le réutilise, coûte moins et démarre plus vite`,
-      promptCacheColdTitle: 'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
-      togglePromptCache: 'Cache du prompt',
+      promptCache: frPromptCache,
       hideTerminal: 'Masquer le terminal',
       gateway: 'Gateway',
       gatewayReady: 'prêt',
@@ -5786,6 +5812,10 @@ export const frOverrides = {
       failedOne: '1 étape a échoué',
       failedMany: count => `${count} étapes ont échoué`,
       statusRunning: 'En cours',
+      delegateDone: (done, total) => `${done} sur ${total} terminées`,
+      delegateRunning: count => `${count} en cours`,
+      delegateWaiting: count => `${count} en attente`,
+      delegateCancelled: count => `${count} annulés`,
       statusError: 'Erreur',
       statusRecovered: 'Récupéré',
       statusDone: 'Terminé',
@@ -5826,6 +5856,28 @@ export const frOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix.toLowerCase()} ${action.toLowerCase()} en cours`,
         runningTool: action => `${action.toLowerCase()} en cours`
+      },
+      cronRow: {
+        savedNotScheduled: 'Enregistrement effectué, mais planification impossible',
+        running: 'Planification d’une tâche',
+        leftOut: name => `« ${name} » écartée`,
+        leftOutUnnamed: 'Tâche écartée',
+        proposed: name => `« ${name} » proposée`,
+        proposedUnnamed: 'Tâche proposée',
+        done: {
+          create: name => `« ${name} » planifiée`,
+          update: name => `« ${name} » modifiée`,
+          remove: name => `« ${name} » supprimée`,
+          pause: name => `« ${name} » en pause`,
+          resume: name => `« ${name} » reprise`
+        },
+        unnamed: {
+          create: 'Tâche planifiée',
+          update: 'Tâche modifiée',
+          remove: 'Tâche supprimée',
+          pause: 'Tâche mise en pause',
+          resume: 'Tâche reprise'
+        }
       },
       titles: {
         browser_click: {

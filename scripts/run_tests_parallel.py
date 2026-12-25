@@ -1,39 +1,25 @@
 #!/usr/bin/env python3
-"""Per-file parallel test runner.
+"""Parallel test runner for isolated files and pooled batches.
 
-The minimum-viable replacement for pytest-xdist + a subprocess-isolation
-plugin. Discovers test files under ``tests/`` (excluding integration/e2e
-unless explicitly requested), then runs one ``python -m pytest <file>``
-subprocess per file, with bounded parallelism (default: ``_default_workers()``).
-
-Why per-file rather than per-test?
-    Per-test spawn overhead (~250ms × 17k tests = 70min CPU minimum)
-    swamped the actual work. Per-file spawn (~250ms × ~850 files = ~3.5min)
-    fits in the budget while still giving every file a fresh Python
-    interpreter — the only isolation boundary that actually matters
-    (cross-file module-level state leakage was the original flake source;
-    intra-file state is the test author's responsibility).
-
-Why drop xdist entirely?
-    xdist's persistent workers accumulate state across files, which is
-    exactly the leakage we wanted to fix. xdist also adds complexity
-    (loadfile vs loadscope, --max-worker-restart, internal control plane)
-    that we don't need when the unit of work is "run pytest on one file".
-    A subprocess.Popen pool gated by a semaphore is ~60 lines and does
-    the job.
+By default each file gets its own pytest process. For broad unit runs, use
+``--pooled`` as Linux unit CI does. Eligible files in a batch share one process
+and can see each other's module state. Files selected by
+``run_tests_pooled.needs_isolation`` and single-file runs stay isolated.
+Use ``--no-pooled`` to investigate a failure in isolation.
 
 Usage:
-    python scripts/run_tests_parallel.py [pytest_args...]
+    scripts/run_tests.sh [runner options] [paths...] [pytest args...]
 
-    Common pytest args pass through to each per-file pytest invocation
+    Common pytest args pass through to each pytest invocation
     (e.g. ``-q``, ``-v``, ``-x``, ``--tb=long``, ``-k 'pattern'``, ``--lf``)
     with no special separator — a bare ``-q`` "just works". Anything after
     a literal ``--`` is also passed through, and stacks with bare flags.
     ``-h``/``--help`` prints this usage; a bare flag pytest does not know
-    (a typo like ``--jbs``) is a usage error here rather than a per-file
+    (a typo like ``--jbs``) is a usage error here rather than a
     pytest failure. Tokens after ``--`` are never validated.
 
 Environment:
+    HERMES_TEST_POOLED   Set to 1 to enable batching unless overridden by CLI.
     HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
                          at most 8 elsewhere). Locally every worker also
                          takes a slot from the machine-wide pool that all
@@ -43,7 +29,7 @@ Environment:
                          ';' also works and drive letters are handled;
                          default: 'tests')
 
-Exit code: 0 if every file's pytest exited 0; 1 otherwise.
+Exit code: 0 on success, nonzero on failure or invalid arguments.
 """
 
 from __future__ import annotations
@@ -147,17 +133,8 @@ _DEFAULT_ROOTS = ["tests"]
 #                        setup. The dedicated job sidesteps both costs.
 _SKIP_PARTS = {"integration", "e2e", "docker"}
 
-# Per-file wall-clock cap. Override
-# via --file-timeout or HERMES_TEST_FILE_TIMEOUT.
-#
-# Set to 300s (5 min) deliberately generous: the per-test subprocess
-# isolation plugin spawns a fresh Python process per test, so a
-# large-collection file pays N × (interpreter startup + import) of
-# overhead before any test logic runs — and that overhead dilates under
-# load on shared CI runners, producing false "no tests ran" timeouts on
-# files that finish in ~100s on a quiet box. The Docker build matrix jobs
-# take 7-10 min anyway, so this headroom costs nothing on total CI wall
-# time while keeping a genuinely hung file bounded.
+# Base timeout for isolated files and floor for pooled batches. Both paths
+# allow extra time for work known to run slowly on a loaded machine.
 _DEFAULT_FILE_TIMEOUT_SECONDS = 300.0
 
 # One-shot retry of failing test FILES. A file that exits non-zero is re-run
@@ -564,8 +541,8 @@ def _clean_pass_durations(
 ) -> list[tuple[Path, float]]:
     """Keep only durations from files that passed on their first attempt.
 
-    ``file_times`` records every file's total subprocess wall, including a
-    timed-out attempt (~the cap) and retry-summed walls for FLAKY files.
+    ``file_times`` includes pooled test durations and isolated process times,
+    including timeouts and retries.
     Feeding those into the cache would let the timeout scaler compound: a
     file that hung once is cached at ~300s, gets a 900s bound next run,
     hangs again and is cached at ~900s, and so on until the job timeout
@@ -1389,11 +1366,11 @@ def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
     env_batch = int(os.environ.pop("HERMES_TEST_BATCH_SIZE", "30") or "30")
     env_shuffle = os.environ.pop("HERMES_TEST_SHUFFLE", "").strip() or None
     env_strict = os.environ.pop("HERMES_TEST_POOLED_STRICT", "").strip().lower() in ("1", "true", "yes")
-    parser.add_argument("--pooled", dest="pooled", action="store_true", default=env_pooled, help="Batch unit files into pooled persistent pytest workers.")
+    parser.add_argument("--pooled", dest="pooled", action="store_true", default=env_pooled, help="Run eligible files in batches sharing one pytest process per batch.")
     parser.add_argument("--no-pooled", dest="pooled", action="store_false", help="Force per-file subprocess isolation even when HERMES_TEST_POOLED=1.")
     parser.add_argument("--batch-size", type=int, default=env_batch, help="Max files per pooled worker batch (default: 30).")
     parser.add_argument("--shuffle", nargs="?", const="1", default=env_shuffle, help="Shuffle file order inside pooled workers via pytest_collection_modifyitems (optional seed).")
-    parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
+    parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Skip isolated retries for failures in pooled batches.")
 
 
 def _add_run_shape_arguments(parser: argparse.ArgumentParser) -> None:
@@ -1405,7 +1382,7 @@ def _add_run_shape_arguments(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=0.0,
         help=(
-            "Run a file whose committed slice weight exceeds SECONDS as parallel -k chunks "
+            "In per-file mode, run a file whose committed slice weight exceeds SECONDS as parallel -k chunks "
             "(scripts/run_tests/split.py) instead of one process. 0 (default) runs every file whole."
         ),
     )
@@ -1428,6 +1405,7 @@ def _dispatch_suite_work(
             sys.modules[__name__], files, args, pytest_passthrough, repo_root, record_result,
         )
         return
+    print("Per-file mode: test files run in separate pytest processes", flush=True)
     with slots.executor(args.jobs) as pool:
         timeout_durations = _load_durations(repo_root)
         futures: list[Future] = []
@@ -1519,7 +1497,7 @@ def main() -> int:
             os.environ.get("HERMES_TEST_FILE_TIMEOUT", _DEFAULT_FILE_TIMEOUT_SECONDS)
         ),
         help=(
-            "Per-file wall-clock cap in seconds. On timeout, the pytest "
+            "Base timeout in seconds for isolated files and minimum timeout for pooled batches. On timeout, the pytest "
             "subprocess and its full process tree are SIGKILL'd. "
             f"Default: {_DEFAULT_FILE_TIMEOUT_SECONDS}s ({round(_DEFAULT_FILE_TIMEOUT_SECONDS/60)} min), env: HERMES_TEST_FILE_TIMEOUT."
         ),
@@ -1748,7 +1726,7 @@ def main() -> int:
     # Capture and print on completion (out-of-order is fine — keeps the
     # terminal clean rather than interleaving N parallel pytest outputs).
     failures: list[tuple[Path, str, dict[str, int]]] = []
-    file_times: list[tuple[Path, float]] = []  # (file, subprocess_wall) for distribution
+    file_times: list[tuple[Path, float]] = []  # (file, seconds) for distribution
     started = time.monotonic()
     files_done = 0
     tests_done = 0
@@ -1884,24 +1862,22 @@ def main() -> int:
         _save_durations(clean_times, repo_root)
         print(f"  Durations cached to {_DURATIONS_FILE} ({len(clean_times)} files)")
 
-    # Per-file time distribution (throwaway diagnostic — shows how
-    # subprocess time is distributed so we can see if startup dominates).
+    # Pooled workers report test durations per file, isolated workers report process time.
     if file_times:
         times = sorted([t for _, t in file_times])
-        total_subproc = sum(times)
+        total_time = sum(times)
         median_t = times[len(times) // 2]
         p50 = median_t
         p90 = times[int(len(times) * 0.90)]
         p95 = times[int(len(times) * 0.95)]
         p99 = times[min(int(len(times) * 0.99), len(times) - 1)]
         max_t = times[-1]
-        # How many files finish in <1s? That's roughly "just startup".
         fast = sum(1 for t in times if t < 1.0)
         fast_2s = sum(1 for t in times if t < 2.0)
         print()
-        print("=== Per-file subprocess time distribution ===")
+        print("=== Per-file time distribution ===")
         print(f"  Files:   {len(times)}")
-        print(f"  Total subprocess CPU-wall: {total_subproc:.1f}s  (runner wall: {elapsed:.1f}s, parallelism: {args.jobs}x)")
+        print(f"  Sum of file times: {total_time:.1f}s  (runner wall: {elapsed:.1f}s, parallelism: {args.jobs}x)")
         print(f"  P50: {p50:.2f}s  P90: {p90:.2f}s  P95: {p95:.2f}s  P99: {p99:.2f}s  Max: {max_t:.2f}s")
         print(f"  <1s: {fast} files ({fast/len(times)*100:.0f}%)  <2s: {fast_2s} files ({fast_2s/len(times)*100:.0f}%)")
         # Top 10 slowest files — likely the ones dragging the run.

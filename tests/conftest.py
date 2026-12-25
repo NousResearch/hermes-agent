@@ -227,7 +227,7 @@ HERMES_HOME_AT_CONFTEST_IMPORT = os.environ.get("HERMES_HOME", "")
 # ``gateway/host_rendezvous.py`` publishes ONE record per role per OS USER, in
 # ``$HERMES_GATEWAY_LOCK_DIR`` else ``$XDG_STATE_HOME/hermes/gateway-locks`` —
 # deliberately outside HERMES_HOME, because the host singleton spans profiles.
-# Under the per-file parallel runner that directory is shared by ~40 pytest
+# Under the parallel runner that directory is shared by multiple pytest
 # subprocesses: one test that boots a real gateway publishes a record, and every
 # other file's lifecycle code then correctly attaches to a gateway that has
 # nothing to do with it. Give each pytest PROCESS its own rendezvous dir.
@@ -256,17 +256,9 @@ if not HOST_LOCK_DIR_AT_CONFTEST_IMPORT:
     atexit.register(shutil.rmtree, _SESSION_LOCK_DIR, True)
 
 
-# ── File-level scheduling isolation ──────────────────────────────────────────
-# Tests run via ``scripts/run_tests.sh``, which runs the per-file runner
-# (``scripts/run_tests_parallel.py``) on every host: every file in its own
-# freshly-spawned ``python -m pytest <file>`` subprocess — cross-file state
-# leakage is impossible. Intra-file ordering is the test author's
-# responsibility on every host — if test A in foo.py mutates state that
-# test B in foo.py reads, that's a real bug to fix in the file (it would
-# also bite anyone running ``pytest tests/foo.py`` directly).
-#
-# See ``scripts/run_tests.sh`` for the runner.
-
+# Linux unit CI pools files in one pytest process per batch. The hooks below
+# reset known shared state (tests/_fixtures/pooled_state_reset.py). Tests must
+# still restore their own mutations, even if they pass in per-file isolation.
 
 # Topic modules split out to keep this file under the size gate. They are
 # imported rather than listed in ``pytest_plugins``: this is not the rootdir
@@ -578,8 +570,8 @@ def _close_leaked_session_dbs():
     instance holds the writer connection (state.db + -wal fds), up to
     ``_READ_POOL_MAX`` pooled read connections, per-connection SQLite page
     caches, and — once token accounting has run — an ``atexit`` registration
-    that pins the instance alive until interpreter exit. Under the sanctioned
-    per-file-process runner this is invisible, but a raw single-process
+    that pins the instance alive until interpreter exit. Per-file isolation masks
+    this leak, but pooled workers can accumulate handles across files. A single-process
     ``pytest tests/hermes_cli/`` accumulated 16-25 GB RSS and had to be
     OOM-killed three times in one day.
 
@@ -851,32 +843,16 @@ def _state_db_write_guard(request, monkeypatch):
     yield
 
 
-# ── Module-level state reset — replaced by per-file process isolation ───────
-#
-# ``scripts/run_tests_parallel.py`` runs each test FILE in its own freshly
-# spawned pytest subprocess, so heavy co-scheduling pollution (module-level
-# dicts / sets / ContextVars shared by many files) cannot cross file
-# boundaries at all. Within a single file, ordering is the author's
-# responsibility. If your tests in the same file share mutable state, either
-# reset it explicitly in a fixture or split them across files.
-#
-# The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
-# this replaces; the running example was ``test_command_guards`` failing
-# 12/15 CI runs because ``approval.gate._session_approved`` carried
-# approvals from one test's session into another's.
-
-
 # ── tui_gateway.server shared-module state isolation ───────────────────────
 #
 # ``tui_gateway.server`` registers its RPC handlers in a module-level
 # ``_methods`` dict at import time and keeps per-session state in module
 # globals (sessions, child-run registry, config cache, DB handle). The
-# canonical per-file process isolation above hides any leakage, but a direct
-# multi-file invocation (``pytest tests/tui_gateway/ tests/tui_gateway/test_tui_gateway_server.py``,
-# or plain ``pytest tests/``) shares one interpreter: a test that stubs
-# ``_methods["slash.exec"]`` or leaves an active-session lease behind breaks
-# unrelated tests in later files. This fixture snapshots the cheap-to-copy
-# globals before each test and restores them after, so any file combination
+# per-file default hides cross-file leakage, but pooled batches share an
+# interpreter. A test that stubs ``_methods["slash.exec"]`` or leaves an
+# active-session lease behind breaks unrelated tests in later files.
+# This fixture snapshots the cheap-to-copy globals before each test and
+# restores them after, so any file combination
 # is order-independent. It is a near no-op (one sys.modules lookup) while
 # the module has not been imported.
 #
@@ -1045,13 +1021,6 @@ def mock_config():
         "memory": {"memory_enabled": False, "user_profile_enabled": False},
         "command_allowlist": [],
     }
-
-
-# ── Per-test timeout — handled by the isolation plugin ─────────────────────
-#
-# The subprocess-per-test plugin enforces the configured ``isolate_timeout``
-# ini key by terminating the child if it overruns. The old SIGALRM-based
-# fixture (POSIX-only, didn't work on Windows) is gone.
 
 
 @pytest.fixture(autouse=True)

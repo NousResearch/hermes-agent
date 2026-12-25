@@ -141,8 +141,8 @@ def _is_production_state_db(resolved: Path, root: Path) -> bool:
 # a test forgot to close. Dozens of tests open a store directly and never
 # close it; each instance holds a writer connection plus pooled readers, and a
 # single-process run over tests/hermes_cli/ accumulated 16-25 GB RSS (OOM
-# incident 20260816). The per-file runner masks this in CI; the registry fixes
-# the class at the source instead of patching ~40 test files.
+# incident 20260816). Per-file isolation masks leaks that accumulate across
+# a pooled CI batch. The registry covers all files in one place.
 #
 # Population is gated on the isolation marker (exported by tests/conftest.py
 # before any test module imports). Production processes never populate it;

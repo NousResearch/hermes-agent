@@ -410,7 +410,7 @@ What's the weather in Las Vegas?                    3d ago        tele   2025030
 | `html` | single self-contained page (sidebar for multi-session) | sharing, browsing |
 | `trace` | Claude Code JSONL | HF Agent Trace Viewer, `--upload` |
 
-Plus `--only user-prompts` for a prompts-only view (jsonl or md).
+Plus `--only user-prompts` for a prompts-only view (jsonl or md), and `--reply N` for one redacted answer to share on its own (see [One Reply](#one-reply)).
 
 All formats share the same selection knobs: `--session-id` for one session, or the full `prune`/`archive` filter set for bulk — `--older-than` / `--newer-than` / `--before` / `--after` (durations like `5h`/`2d`/`1w`, bare days, or ISO timestamps), `--source`, `--title`, `--model`, `--provider`, `--cwd`, `--min/--max-messages`, `--min/--max-tokens`, `--min/--max-cost`, `--min/--max-tool-calls`, `--user`, `--chat-id`, `--chat-type`, `--branch`, `--end-reason`. `--dry-run` previews the match set without writing. `--redact` scrubs secrets (API keys, tokens, credentials) from exported content on any format — recommended for anything you plan to share. Note: bulk filters match *ended* sessions; unfiltered `export` dumps everything, including active ones.
 
@@ -465,6 +465,20 @@ hermes sessions export - --session-id 20250305_091523_a1b2c3d4 --only user-promp
 ```
 
 Works with `--format jsonl` (default) or `md`, honors the same filters for bulk export, and combines with `--redact`.
+
+#### One Reply
+
+`--reply N` exports a single answer from one session so you can share it without the rest of the chat. N counts your turns from 1; `-1` is the last. The output holds only the final answer text of that turn. It never includes your prompts, the other turns, tool calls or their results, reasoning, or session details such as the id, title or model. Redaction is always on: credentials become non-reusable `«redacted:…»` markers and your home directory becomes `~`. Images and other attachments in the answer are left out, and the status line says how many.
+
+```bash
+# Preview reply 2 on screen before saving or sending it anywhere
+hermes sessions export - --session-id 20250305_091523_a1b2c3d4 --reply 2 --format md
+
+# Save the last reply as one JSONL record: {"reply": 3, "text": "...", "attachments_omitted": 0}
+hermes sessions export reply.jsonl --session-id 20250305_091523_a1b2c3d4 --reply -1
+```
+
+`--reply` needs `--session-id` and supports `--format jsonl` (default) or `md`. A number outside the session's turns, or a turn with no text answer, exits non-zero, names the valid range and writes nothing. The command only writes a local file or stdout; publishing it anywhere is a separate step you take.
 
 #### Traces (HF Agent Trace Viewer)
 

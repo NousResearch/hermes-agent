@@ -8,12 +8,15 @@ only loads sessions and writes bytes.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from html import escape as html_escape
 import itertools
 import json
+import os
 from typing import Any, Dict, Iterable, Iterator, List, Literal, Optional, Tuple
 
+from agent.redact import redact_sensitive_text
 from hermes_cli.timefmt import coerce_epoch
 from persistence.housekeeping.maintenance import SessionExport, SessionLineageExport
 from storage_limits import resolved_max_export_messages
@@ -106,6 +109,70 @@ def iter_user_prompt_records(sessions: Iterable[dict[str, Any]]) -> Iterator[dic
             if event_id := message.get("platform_message_id") or message.get("event_id"):
                 record["event_id"] = event_id
             yield record
+
+
+@dataclass(frozen=True)
+class SharedReply:
+    """One assistant answer cut out of its session for sharing: no neighbouring messages, tool calls,
+    reasoning or session metadata. ``text`` is already redacted."""
+    number: int
+    total: int
+    text: str
+    attachments_omitted: int
+
+
+def _user_turns(session: dict[str, Any]) -> list[list[dict[str, Any]]]:
+    """The non-user rows after each user message, one list per user turn."""
+    turns: list[list[dict[str, Any]]] = []
+    for message in _messages(session):
+        if message.get("role") == "user":
+            turns.append([])
+        elif turns:
+            turns[-1].append(message)
+    return turns
+
+
+def _share_scrub(text: str) -> str:
+    """Credentials become Hermes's non-reusable sentinels (forced: the text leaves the machine) and the
+    user's home directory becomes ``~``, so a shared answer names no account or local layout."""
+    text = redact_sensitive_text(text, force=True, file_read=True, secret_file=True, redact_url_credentials=True)
+    for home in sorted({os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~"))}, key=len, reverse=True):
+        if home and home not in (os.sep, "~"):
+            text = text.replace(home, "~")
+    return text
+
+
+def select_reply(session: dict[str, Any], number: int) -> SharedReply:
+    """The final text answer of user turn *number* (1-based; negative counts from the end). Attachments
+    and other non-text parts are left out and counted. Raises ``ValueError`` naming the valid range."""
+    turns = _user_turns(session)
+    total = len(turns)
+    index = number - 1 if number > 0 else total + number
+    if number == 0 or not 0 <= index < total:
+        raise ValueError(f"No reply {number}: this session has {total} turn{'' if total == 1 else 's'} "
+                         f"(use 1..{total}, or -1 for the last).")
+    answers = [m for m in turns[index] if m.get("role") == "assistant" and _text_parts(m.get("content"))[0].strip()]
+    if not answers:
+        raise ValueError(f"Turn {index + 1} has no text reply to share.")
+    text, omitted = _text_parts(answers[-1].get("content"))
+    return SharedReply(number=index + 1, total=total, text=_share_scrub(text.strip()), attachments_omitted=omitted)
+
+
+def _text_parts(content: Any) -> tuple[str, int]:
+    """``(text, non-text part count)`` of a message's content."""
+    if not isinstance(content, list):
+        return ("" if content is None else _content_part_text(content)), 0
+    texts = [part if isinstance(part, str) else part.get("text") for part in content
+             if isinstance(part, str) or (isinstance(part, dict) and isinstance(part.get("text"), str))]
+    return "\n".join(texts), len(content) - len(texts)
+
+
+def render_reply(reply: SharedReply, fmt: str) -> str:
+    """``jsonl``: one record; ``markdown``: the answer under a one-line heading."""
+    if normalize_export_format(fmt) == "jsonl":
+        record = {"reply": reply.number, "text": reply.text, "attachments_omitted": reply.attachments_omitted}
+        return json.dumps(record, ensure_ascii=False) + "\n"
+    return f"# Reply from Hermes\n\n{reply.text}\n"
 
 
 def _append_prompt_records(lines: list[str], session: dict[str, Any], *, heading_level: int) -> None:

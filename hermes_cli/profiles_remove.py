@@ -133,3 +133,26 @@ def _rmtree_with_retry(profile_dir: Path, onexc_handler) -> None:
                 time.sleep(0.3 * (attempt + 1))
     if last_exc is not None:
         raise last_exc
+
+
+def strip_cloned_entry(profile_dir: Path, rel_path: str) -> None:
+    """Remove a transient runtime path from a cloned profile without traversing symlinks or junctions."""
+    from pm.filesystem import is_junction
+
+    target = profile_dir / rel_path
+    # Walk shallowest-first so a linked intermediate directory is detached instead of deleting source files.
+    ancestors = [a for a in reversed(target.parents) if a != profile_dir and profile_dir in a.parents]
+    for ancestor in ancestors:
+        if is_junction(ancestor):
+            ancestor.rmdir()
+            return
+        if ancestor.is_symlink():
+            ancestor.unlink()
+            return
+    if is_junction(target):
+        target.rmdir()
+        return
+    if target.is_symlink() or not target.is_dir():
+        target.unlink(missing_ok=True)
+        return
+    shutil.rmtree(target, ignore_errors=True)

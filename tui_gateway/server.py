@@ -623,29 +623,14 @@ def unregister_live_transport(transport: Transport | None) -> None:
     _methods_browser_screen.release_browser_screen_for_transport(transport)
 
 
-def _broadcast_global_event(
-    event: str,
-    payload: dict | None = None,
-    *,
-    skip=frozenset(),
-    allow: Callable[[Transport], bool] | None = None,
-) -> None:
+def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=frozenset(), allow=None) -> None:
     """Fan a session-less, surface-global event (``skin.changed``) to every connected client — background
     emitters bottom out at stdio in ``write_json``'s ladder. No registered transports → ``_emit`` when stdout is the
     stdio TUI's JSON-RPC channel, else dropped (nobody is listening; stdout is a log sink)."""
     with _live_transports_lock:
         had_any = bool(_live_transports)
         snapshot = [transport for transport in _live_transports if transport not in skip]
-    if allow is None:
-        targets = snapshot
-    else:
-        targets = []
-        for transport in snapshot:
-            try:
-                if allow(transport):
-                    targets.append(transport)
-            except Exception:  # health: allow BLE001 -- filter failure fails closed for that transport
-                logger.debug("broadcast allow filter failed for transport", exc_info=True)
+    targets = _session_transports._filter_broadcast_transports(snapshot, allow)
     if not targets and not skip and not had_any:
         if _stdio_is_rpc_channel:
             _emit(event, "", payload)

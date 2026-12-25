@@ -752,3 +752,96 @@ def test_disk_chromium_endpoints_ignores_foreign_home_key(tmp_path):
         encoding="utf-8",
     )
     assert browser_screen._disk_chromium_endpoints(str(beta)) == []
+
+
+def test_parse_key_spec_space_plus_and_chords():
+    """Literal space, plus, and chords ending in space/plus must not be dropped."""
+    from browser import screen_input
+
+    assert screen_input._parse_key_spec(" ") == (" ", "Space", 32, " ", 0)
+    assert screen_input._parse_key_spec("+") == ("+", "", 0, "+", 0)
+    key, _code, _vk, text, mods = screen_input._parse_key_spec("Ctrl++")
+    assert (key, text, mods) == ("+", "", 2)
+    key2, code2, vk2, text2, mods2 = screen_input._parse_key_spec("Shift+ ")
+    assert (key2, code2, vk2, text2, mods2) == (" ", "Space", 32, " ", 8)
+
+
+def test_dispatch_input_stops_when_drain_observes_navigation(monkeypatch):
+    """A navigation event queued after a click must stop the next page-directed event before send."""
+    import json
+
+    from browser import screen_input
+
+    sent_methods: list[str] = []
+
+    class _FakeWS:
+        def __init__(self):
+            self.state = type("S", (), {"name": "OPEN"})()
+            self._queue: list[str] = []
+
+        def send(self, raw: str) -> None:
+            msg = json.loads(raw)
+            method = msg["method"]
+            sent_methods.append(method)
+            self._queue.append(json.dumps({"id": msg["id"], "result": {}}))
+            if method == "Input.dispatchMouseEvent" and msg.get("params", {}).get("type") == "mouseReleased":
+                # Navigation arrives right after click reply, sitting in socket buffer until next call's drain.
+                self._queue.append(json.dumps({"method": "Page.frameNavigated", "sessionId": "S-1", "params": {"frame": {}}}))
+
+        def recv(self, timeout=None):
+            if self._queue:
+                return self._queue.pop(0)
+            raise TimeoutError()
+
+        def close(self):
+            pass
+
+    sess = screen_input._TargetCDPSession("ws://127.0.0.1:9222/browser", "T-nav")
+    sess._ws = _FakeWS()
+    sess._session_id = "S-1"
+    monkeypatch.setattr(screen_input, "_get_session", lambda _url, _tid: sess)
+
+    res = screen_input.dispatch_input(
+        "ws://127.0.0.1:9222/browser",
+        "T-nav",
+        [{"kind": "click", "x": 10, "y": 10}, {"kind": "text", "text": "secret"}],
+    )
+    assert res["sent"] == 1
+    assert res["navigated"] is True
+    assert "Input.insertText" not in sent_methods
+
+
+def test_disk_chromium_endpoints_finds_persistent_shared_profile_for_home(tmp_path, monkeypatch):
+    """Persistent Chromium launch records under _shared_profiles_root are discovered for matching home_key."""
+    import json
+    import os
+
+    from browser import launcher, screen as browser_screen
+    from hermes_constants import hermes_home_key
+
+    alpha = tmp_path / "alpha"
+    beta = tmp_path / "beta"
+    udd_a = tmp_path / "udd_a"
+    udd_b = tmp_path / "udd_b"
+    udd_a.mkdir()
+    udd_b.mkdir()
+    (udd_a / "DevToolsActivePort").write_text("12346\n/devtools/browser/aaa\n", encoding="utf-8")
+    (udd_b / "DevToolsActivePort").write_text("12347\n/devtools/browser/bbb\n", encoding="utf-8")
+
+    shared_root = tmp_path / "shared_profiles"
+    state_a = shared_root / "prof_a"
+    state_b = shared_root / "prof_b"
+    state_a.mkdir(parents=True)
+    state_b.mkdir(parents=True)
+    for d in (shared_root, state_a, state_b):
+        os.chmod(d, 0o700)
+    (state_a / "rec.json").write_text(
+        json.dumps({"home_key": hermes_home_key(alpha), "pid": os.getpid(), "owner_pid": os.getpid(), "user_data_dir": str(udd_a)}),
+        encoding="utf-8",
+    )
+    (state_b / "rec.json").write_text(
+        json.dumps({"home_key": hermes_home_key(beta), "pid": os.getpid(), "owner_pid": os.getpid(), "user_data_dir": str(udd_b)}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(launcher, "_shared_profiles_root", lambda: shared_root)
+    assert browser_screen._disk_chromium_endpoints(str(alpha)) == ["ws://127.0.0.1:12346/devtools/browser/aaa"]

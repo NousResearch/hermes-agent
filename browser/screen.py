@@ -303,32 +303,43 @@ def _read_devtools_ws_url(user_data_dir: str) -> Optional[str]:
 
 
 def _disk_chromium_endpoints(home_key: str) -> list[str]:
-    """Live throwaway Chromium endpoints recorded on disk for *home_key* (e.g. from a CLI or worker)."""
+    """Live throwaway and persistent Chromium endpoints recorded on disk for *home_key* (e.g. from a CLI or worker)."""
     from browser import launcher
 
     expected_home = hermes_home_key(home_key)
-    records_dir = launcher._records_dir(home_key)
-    if not launcher._is_private_dir(records_dir):
-        return []
-    found: list[str] = []
-    for path in sorted(records_dir.glob("*.json")):
+    record_dirs: list[Path] = [launcher._records_dir(home_key)]
+    shared_root = launcher._shared_profiles_root()
+    if launcher._is_private_dir(shared_root):
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+            record_dirs.extend(sorted(p for p in shared_root.iterdir() if p.is_dir()))
+        except OSError:
+            pass
+    found: list[str] = []
+    for records_dir in record_dirs:
+        if not launcher._is_private_dir(records_dir):
             continue
-        if not isinstance(data, dict) or not launcher._owner_alive(data):
+        try:
+            paths = sorted(records_dir.glob("*.json"))
+        except OSError:
             continue
-        record_home = data.get("home_key")
-        if not isinstance(record_home, str) or not record_home or hermes_home_key(record_home) != expected_home:
-            continue
-        pid = data.get("pid")
-        if isinstance(pid, int) and not launcher._pid_alive(pid):
-            continue
-        udd = data.get("user_data_dir")
-        if isinstance(udd, str) and udd:
-            ws_url = _read_devtools_ws_url(udd)
-            if ws_url:
-                found.append(ws_url)
+        for path in paths:
+            try:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict) or not launcher._owner_alive(data):
+                continue
+            record_home = data.get("home_key")
+            if not isinstance(record_home, str) or not record_home or hermes_home_key(record_home) != expected_home:
+                continue
+            pid = data.get("pid")
+            if isinstance(pid, int) and not launcher._pid_alive(pid):
+                continue
+            udd = data.get("user_data_dir")
+            if isinstance(udd, str) and udd:
+                ws_url = _read_devtools_ws_url(udd)
+                if ws_url:
+                    found.append(ws_url)
     return found
 
 

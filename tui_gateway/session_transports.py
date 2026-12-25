@@ -1,8 +1,11 @@
 """Additive transport membership for shared live sessions."""
 from __future__ import annotations
 
+import logging
 import threading
 from tui_gateway.method_ctx import bind_module
+
+logger = logging.getLogger(__name__)
 
 # Leaf lock: callers may hold sessions/history locks, never acquire them here.
 _session_transport_lock = threading.RLock()
@@ -154,6 +157,20 @@ def _detach_transport_from_sessions(transport) -> list[tuple[str, dict]]:
                 attached.append((sid, session))
     return [(sid, session) for sid, session in attached
             if not _detach_session_transport(session, transport)]
+
+
+def _filter_broadcast_transports(snapshot: list, allow) -> list:
+    """Filter live transports for a global event; any filter failure fails closed for that transport."""
+    if allow is None:
+        return snapshot
+    targets = []
+    for transport in snapshot:
+        try:
+            if allow(transport):
+                targets.append(transport)
+        except Exception:  # health: allow BLE001 -- filter failure fails closed for that transport
+            logger.debug("broadcast allow filter failed for transport", exc_info=True)
+    return targets
 
 
 def register(server) -> None:

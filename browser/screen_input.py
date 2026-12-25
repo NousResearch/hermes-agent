@@ -128,8 +128,19 @@ def _clamp_delta(value: Any) -> float:
 
 
 def _parse_key_spec(raw: str) -> tuple[str, str, int, str, int]:
-    """Parse ``Shift+Tab`` / ``Enter`` / ``a`` into ``(key, code, vk, text, modifiers)``."""
-    parts = [p.strip() for p in (raw or "").split("+") if p.strip()]
+    """Parse ``Shift+Tab`` / ``Enter`` / ``a`` / `` `` / ``+`` into ``(key, code, vk, text, modifiers)``."""
+    if raw == " ":
+        key, code, vk, text = _SPECIAL_KEYS["Space"]
+        return (key, code, vk, text, 0)
+    if raw == "+":
+        return ("+", "", 0, "+", 0)
+    text_raw = raw or ""
+    if text_raw.endswith("++"):
+        parts = [p.strip() for p in text_raw[:-2].split("+") if p.strip()] + ["+"]
+    elif text_raw.endswith("+ "):
+        parts = [p.strip() for p in text_raw[:-2].split("+") if p.strip()] + ["Space"]
+    else:
+        parts = [p.strip() for p in text_raw.split("+") if p.strip()]
     if not parts:
         return ("", "", 0, "", 0)
     modifiers = 0
@@ -148,6 +159,10 @@ def _parse_key_spec(raw: str) -> tuple[str, str, int, str, int]:
         text = "" if (modifiers & (2 | 4)) else ch
         return (ch, code, vk, text, modifiers)
     return (main, main, 0, "", modifiers)
+
+
+class _PageChangedStop(Exception):
+    """Raised before sending page-directed input when a drained event showed navigation or a dialog."""
 
 
 class _TargetCDPSession:
@@ -268,6 +283,7 @@ class _TargetCDPSession:
         target_scoped: bool = True,
         timeout: float = _CDP_TIMEOUT_S,
         check_still_holder: Optional[Callable[[], bool]] = None,
+        stop_on_page_change: bool = False,
     ) -> dict[str, Any]:
         """Run one CDP command. Reconnects only BEFORE dispatch when a pooled socket is already
         closed/detached, revalidates ownership right before bytes hit the wire, and never retries
@@ -281,6 +297,8 @@ class _TargetCDPSession:
             reused = self._ws is not None and bool(self._session_id) and not self.detached
             if reused:
                 self.drain_events_locked()
+                if stop_on_page_change and (self.navigated or self.dialog_open):
+                    raise _PageChangedStop()
                 ws_state = getattr(self._ws, "state", None)
                 state_name = getattr(ws_state, "name", "")
                 if self._ws is None or self.detached or (state_name and state_name != "OPEN"):
@@ -482,7 +500,7 @@ def _dispatch_click(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
     y = _clamp_coord(event.get("y"))
     btn_name, btn_mask = _MOUSE_BUTTONS.get(str(event.get("button") or "left").lower(), ("left", 1))
     clicks = max(1, min(3, int(event.get("click_count") or 1)))
-    sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check)
+    sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check, stop_on_page_change=True)
     sess.call(
         "Input.dispatchMouseEvent",
         {"type": "mousePressed", "x": x, "y": y, "button": btn_name, "buttons": btn_mask, "clickCount": clicks},
@@ -514,7 +532,7 @@ def _dispatch_mouse(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
                     raise ControlLostError("browser control lost during pointer gesture")
         state["prev_pointer_t"] = float(t_ms)
     if action == "down":
-        sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check)
+        sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check, stop_on_page_change=True)
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mousePressed", "x": x, "y": y, "button": btn_name, "buttons": btn_mask, "clickCount": 1},
@@ -525,6 +543,7 @@ def _dispatch_mouse(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
             "Input.dispatchMouseEvent",
             {"type": "mouseMoved", "x": x, "y": y, "button": btn_name, "buttons": btn_mask},
             check_still_holder=check,
+            stop_on_page_change=True,
         )
     elif action == "up":
         sess.call(
@@ -548,6 +567,7 @@ def _dispatch_wheel(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
         "Input.dispatchMouseEvent",
         {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy},
         check_still_holder=check,
+        stop_on_page_change=True,
     )
 
 
@@ -567,7 +587,7 @@ def _dispatch_key(sess: _TargetCDPSession, event: dict[str, Any], state: dict[st
     if text:
         down["text"] = text
         down["unmodifiedText"] = text
-    sess.call("Input.dispatchKeyEvent", down, check_still_holder=check)
+    sess.call("Input.dispatchKeyEvent", down, check_still_holder=check, stop_on_page_change=True)
     sess.call("Input.dispatchKeyEvent", {**base, "type": "keyUp"}, check_still_holder=check)
 
 
@@ -575,7 +595,7 @@ def _dispatch_text(sess: _TargetCDPSession, event: dict[str, Any], state: dict[s
     check = state.get("check_still_holder")
     text = event.get("text")
     if isinstance(text, str) and text:
-        sess.call("Input.insertText", {"text": text}, check_still_holder=check)
+        sess.call("Input.insertText", {"text": text}, check_still_holder=check, stop_on_page_change=True)
 
 
 _INPUT_HANDLERS: dict[str, Callable[[_TargetCDPSession, dict[str, Any], dict[str, Any]], None]] = {
@@ -615,7 +635,10 @@ def dispatch_input(
             handler = _INPUT_HANDLERS.get(kind)
             if handler is None:
                 raise ValueError(f"unsupported browser input kind: {kind!r}")
-            handler(sess, event, state)
+            try:
+                handler(sess, event, state)
+            except _PageChangedStop:
+                break
             sent += 1
             if sess.dialog_open or sess.navigated:
                 break

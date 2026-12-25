@@ -1272,6 +1272,10 @@ class SessionRepository(Protocol):
         """Return ``{session_id: preview}`` for the requested ids only (one batched read, empty string when none)."""
         ...
 
+    def first_branch_messages_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        """The listing's ``first_branch_message`` of the requested rows; rows without one are absent. A row projected to its tip is asked for by its ``lineage_root_id``."""
+        ...
+
     def search_sessions(
         self,
         *,

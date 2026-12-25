@@ -294,6 +294,13 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
         yield handle
 
 
+def room_for_readers(count: int) -> bool:
+    """Whether this process can keep ``count`` more store readers open and still have its descriptor reserve."""
+    from persistence.sqlite._state.readpool import _fd_headroom_ok
+
+    return _fd_headroom_ok(need=3 * count, fresh=True)  # the file, its -wal and its -shm
+
+
 @contextmanager
 def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[Any]:
     """A handle for one long read of ``db``'s store that leaves the store's writer free: a side read-only handle on

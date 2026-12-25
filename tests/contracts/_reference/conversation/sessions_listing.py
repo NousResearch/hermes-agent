@@ -381,6 +381,9 @@ class SessionListingMixin:
             if sid in table
         }
 
+    def first_branch_messages_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        return {}  # the reference listing carries no first_branch_message either
+
     def search_by_id(
         self,
         text: str,

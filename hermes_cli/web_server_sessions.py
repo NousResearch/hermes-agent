@@ -502,13 +502,15 @@ def _session_count(store, **filters) -> int:
 
 
 def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,
-                  compact_rows: bool = False, include_pinned: bool = False, **filters) -> list:
+                  compact_rows: bool = False, include_pinned: bool = False, include_preview: bool = True,
+                  **filters) -> list:
     """The listing's row dicts on the storage handle ``store`` for :func:`_listing_filters`' ``filters``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
 
     query = SessionQuery(**_listing_filters(**filters), include_pinned=include_pinned,
                          order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT)
-    entries = store.sessions.list_sessions(query, SessionWindow(limit=limit, offset=offset), compact_rows=compact_rows)
+    entries = store.sessions.list_sessions(query, SessionWindow(limit=limit, offset=offset), compact_rows=compact_rows,
+                                           include_preview=include_preview)
     return [entry.as_list_row() for entry in entries]
 
 

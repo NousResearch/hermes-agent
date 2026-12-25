@@ -1,4 +1,4 @@
-"""Session housekeeping / stall / catalog-refresh watcher loops, bound onto ``GatewayRunner`` via the MRO.
+"""Session housekeeping and stall watcher loops, bound onto ``GatewayRunner`` via the MRO.
 
 ``gateway.run`` internals are imported lazily inside method bodies (import cycle), so
 ``patch("gateway.run.X")`` keeps intercepting them at call time.
@@ -50,7 +50,7 @@ def drain_pending_cache_releases(runner) -> None:
 
 
 class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
-    """Session housekeeping / stall / catalog-refresh watcher loops for GatewayRunner (and, through
+    """Session housekeeping and stall watcher loops for GatewayRunner (and, through
     ``GatewayAutoResumeMixin``, the ``delegation.auto_resume`` scheduler)."""
 
     async def _session_housekeeping_watcher(self, interval: int = 300):
@@ -63,6 +63,18 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 logger.debug("Session housekeeping error: %s", e)
             await _interruptible_sleep(self, interval)
 
+    async def _cache_edge_watcher(self):
+        """Claim each idle chat's cache edge on the owners' cadence (``CHECK_INTERVAL_SECONDS``), not the
+        300 s housekeeping pass: the edge falls ~50 s before a 5m entry dies, so a 5-minute scan
+        summarised the chat after its cache was gone and a message in between paid the full cold prompt."""
+        from agent.prompt_cache_lifecycle import CHECK_INTERVAL_SECONDS
+        while self._running:
+            try:
+                await self._compact_idle_sessions_before_cache_expiry()
+            except Exception:
+                logger.debug("Cache-edge scan failed", exc_info=True)
+            await _interruptible_sleep(self, int(CHECK_INTERVAL_SECONDS))
+
     async def _session_housekeeping(self) -> None:
         """Idle/pressure agent-cache sweeps plus the hourly SessionStore prune."""
         try:
@@ -70,7 +82,6 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
                 logger.info("Agent cache idle sweep: evicted %d agent(s)", evicted)
         except Exception as e:
             logger.debug("Idle agent sweep failed: %s", e)
-        await self._compact_idle_sessions_before_cache_expiry()
         # Neither LRU cap nor idle TTL knows what a cached transcript costs in memory.
         try:
             # Neither the LRU cap nor the idle TTL is aware of how much memory a cached transcript costs, so
@@ -196,7 +207,7 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         ``offload`` claim (the cache is over, nothing compacted it) instead runs the cold prune on the
         stored transcript through the live agent, which commits it to the session store."""
         from agent.prompt_cache_lifecycle import TRIGGER
-        from agent.conversation_compression_manual import MIN_MESSAGES, CompressRequest
+        from agent.compaction.conversation_compression_manual import MIN_MESSAGES, CompressRequest
         if self._is_session_running(key):
             return
         history = await self.async_session_store.load_transcript(entry.session_id)
@@ -211,21 +222,23 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
         if action == IDLE_ACTION:
             await self._compact_idle_session(key, entry, live_agent, history)
             return
-        await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=TRIGGER)
+        await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=TRIGGER,
+                                           session_agent=live_agent)
         logger.info("Cache-expiry compaction: session=%s", key)
 
     async def _compact_idle_session(self, key: str, entry, live_agent, history: list) -> None:
         """``compression.idle_compact_after_seconds`` in the background: the turn-start idle gates on the
         stored transcript, then the cache-edge pipeline with the ``idle`` trigger. Silent on the chat; the
         outcome (a refusal or failure included) goes to the log."""
-        from agent.conversation_compression_manual import CompressRequest
+        from agent.compaction.conversation_compression_manual import CompressRequest
         if not await asyncio.to_thread(idle_admitted, live_agent, history):
             logger.debug("Background idle compaction skipped (idle gates refuse): session=%s", key)
             return
         # Re-checked here, not only at the claim: the job may have waited for a slot behind other summaries.
         if self._is_session_running(key) or has_buffered_input(self, key):
             return
-        reply = await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=IDLE_ACTION)
+        reply = await self._run_manual_compression(entry.origin, entry, history, CompressRequest(), trigger=IDLE_ACTION,
+                                                   session_agent=live_agent)
         logger.info("Background idle compaction: session=%s idle_after=%ss result=%s",
                     key, idle_policy_seconds(live_agent), " | ".join(str(reply or "").splitlines()[:2]))
 
@@ -442,24 +455,6 @@ class GatewaySessionWatchersMixin(GatewayAutoResumeMixin):
             return False
         notified_map[session_key] = True
         return True
-
-    async def _model_catalog_refresh_watcher(self) -> None:
-        """Refresh the /model picker's remote catalogs every TTL window. The picker itself only
-        refreshes on a cold/stale open, so if nobody opens ``/model`` the cache never updates."""
-        from hermes_cli.model_catalog import refresh_catalogs, refresh_interval_seconds
-        await asyncio.sleep(30)  # let startup settle
-        while self._running:
-            try:
-                await asyncio.to_thread(refresh_catalogs)
-            except Exception as exc:
-                logger.debug("Model catalog refresh failed: %s", exc)
-            try:
-                interval = refresh_interval_seconds()
-            except Exception:
-                interval = 1200.0
-            deadline = time.monotonic() + interval
-            while self._running and time.monotonic() < deadline:
-                await asyncio.sleep(min(30.0, max(0.0, deadline - time.monotonic())))
 
     async def _session_stall_watcher(self, interval: float = 30.0):
         """Pending-inbound + stale-activity stall watchdog. Progress comes only from

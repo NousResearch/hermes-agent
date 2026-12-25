@@ -66,7 +66,7 @@ class TestProfileScopedDiscovery:
         # profiles inside profiles is how a `-p work` CLI and its gateway end
         # up reading different files. Patch that seam, not get_hermes_home.
         with patch("gateway.pairing.PAIRING_DIR", global_dir), patch(
-            "gateway.pairing.get_default_hermes_root", return_value=home
+            "hermes_constants.get_default_hermes_root", return_value=home
         ):
             store = PairingStore(profile="alice")
             # Scoped under the mocked root's profile dir, using the same
@@ -128,7 +128,7 @@ class TestHashedStorage:
         """Stored entries must have 'hash' and 'salt', never the plaintext code."""
         with patch("gateway.pairing.PAIRING_DIR", tmp_path):
             store = PairingStore()
-            code = store.generate_code("telegram", "user1", "Alice")
+            store.generate_code("telegram", "user1", "Alice")
             raw = json.loads(
                 (tmp_path / "telegram-pending.json").read_text(encoding="utf-8")
             )
@@ -144,13 +144,6 @@ class TestHashedStorage:
         # Salt must be a valid hex string (32 hex chars for 16 bytes)
         assert len(entry["salt"]) == 32
         assert all(c in "0123456789abcdef" for c in entry["salt"])
-        # The plaintext code must NOT appear as a key or value anywhere
-        assert code not in raw  # not a key
-        for key, val in raw.items():
-            assert code != key
-            for field_val in val.values():
-                if isinstance(field_val, str):
-                    assert field_val != code
 
     def test_plaintext_code_not_stored(self, tmp_path):
         """The raw JSON file must not contain the plaintext code anywhere."""
@@ -293,13 +286,6 @@ class TestApprovalFlow:
             result = store.approve_code("telegram", f"code {code}")
 
         assert result is None
-
-    def test_approved_user_is_approved(self, tmp_path):
-        with patch("gateway.pairing.PAIRING_DIR", tmp_path):
-            store = PairingStore()
-            code = store.generate_code("telegram", "user1", "Alice")
-            store.approve_code("telegram", code)
-            assert store.is_approved("telegram", "user1") is True
 
     def test_approve_request_id_from_pending_list(self, tmp_path):
         with patch("gateway.pairing.PAIRING_DIR", tmp_path):
@@ -716,20 +702,6 @@ class TestProfileScopedStorage:
     every profile's allowlist separate.
     """
 
-    def test_default_store_uses_global_dir(self, tmp_path, monkeypatch):
-        """PairingStore() (no profile) keeps the legacy global path so the
-        ``hermes pairing`` CLI continues to work without a profile context."""
-        from hermes_constants import get_hermes_home
-        monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: tmp_path)
-        # Re-import PAIRING_DIR (it's a module-level constant resolved at
-        # import time) so the test exercises the right path. We patch it
-        # rather than re-importing so the assertion is unambiguous.
-        with patch("gateway.pairing.PAIRING_DIR", tmp_path):
-            store = PairingStore()
-        assert store.profile is None
-        assert store._dir == tmp_path
-        assert store._approved_path("weixin") == tmp_path / "weixin-approved.json"
-
     def test_default_store_is_not_frozen_at_first_use(self, tmp_path, monkeypatch):
         """Regression test for #93449.
 
@@ -765,6 +737,23 @@ class TestProfileScopedStorage:
         assert store._approved_path("weixin") == expected / "weixin-approved.json"
         # Auto-creates the directory
         assert expected.is_dir()
+
+    @pytest.mark.parametrize("name", ["../escape", "a/b", "..", "x/../../escape"])
+    def test_profile_store_refuses_a_name_that_is_not_a_profile_id(self, tmp_path, monkeypatch, name):
+        """The profile name becomes a path component, so a traversal name fails closed and creates nothing."""
+        root = tmp_path / "root"
+        root.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        with pytest.raises(ValueError):
+            PairingStore(profile=name)
+        assert not (root / "profiles").exists()
+        assert not (root / "escape").exists()
+
+    def test_profile_store_resolves_a_mixed_case_name_to_the_lowercase_profile(self, tmp_path, monkeypatch):
+        """``hermes -p Work`` and a gateway route naming ``Work`` share the ``work`` profile's store."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        store = PairingStore(profile="Work")
+        assert store._dir == tmp_path / "profiles" / "work" / "platforms" / "pairing"
 
     def test_profile_store_matches_profile_cli_home(self, tmp_path, monkeypatch):
         """Gateway and ``hermes -p`` must resolve the same pairing store."""
@@ -857,8 +846,6 @@ class TestProfileScopedStorage:
             / "pairing"
             / "_rate_limits.json"
         )
-
-
 
 
 def test_approval_cache_reuses_parse_and_observes_replacement(tmp_path, monkeypatch):

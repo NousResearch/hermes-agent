@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import sqlite3
 
-from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused
+from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused, SteerTransfers
 from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
 from ._runtime import (
+    _execution_rows,
     ADMISSION_PREFIX,
     RESULT_PREFIX,
     _admission,
@@ -122,7 +123,8 @@ def _one_target(session_id, request_id, conn, *, client_key=True):
 
 def _retry_rewrite(holder, conn, rewrite):
     """The ``/retry`` rewrite inside the re-send's admission write: the carrier-aware rewind or the active-transcript
-    replacement, each refusing when the transcript changed since the plan was read."""
+    replacement, each refusing when the transcript changed since the plan was read. Both mark the replaced rows
+    removed, as ``/undo`` does: a deleted row would let its archived or parent copy show again."""
     try:
         if isinstance(rewrite, CarrierRewind):
             from ..conversation._store.mutation_transcript import rewind_in_transaction
@@ -133,7 +135,7 @@ def _retry_rewrite(holder, conn, rewrite):
         elif isinstance(rewrite, ActiveReplace):
             from ..conversation._store.messages import replace_messages_in_transaction
             replace_messages_in_transaction(holder, conn, rewrite.session_id, [dict(m) for m in rewrite.messages],
-                                            active_only=True, reject_active_turn_lease=True,
+                                            archive_dropped=True, reject_active_turn_lease=True,
                                             expected_active_ids=list(rewrite.expected_active_ids))
     except (AuthorityRefusal, sqlite3.OperationalError):
         raise  # gate refusals and writer contention keep their own handling
@@ -180,7 +182,7 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
     ``display_metadata`` (``{error, error_surface}``) rides the boundary so a reopened chat redraws
     the turn's error card from history (``agent.conversation_loop._failed_turn_display_metadata``)."""
     import time
-    from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE
+    from session_rules.turns import FAILED_TURN_DISPLAY_KIND, PARTIAL_FAILED_TURN_NOTICE, needs_discard_boundary
     from ..conversation._store.messages import _append_messages_in_transaction, _encode_display_metadata
     from ._admission_store import _canonical_chain
     from ._local import local_physical_target
@@ -192,8 +194,8 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
         conn.execute("UPDATE messages SET content=?, display_metadata=? WHERE id=?",
                      (notice, _encode_display_metadata(display_metadata), tail[2]))
         return True
-    if notice is None and (tail is None or not (
-            tail[0] == 'user' or (tail[0] == 'assistant' and tail[1] not in (None, '', '[]')))):
+    if notice is None and (tail is None or not needs_discard_boundary(
+            tail[0], tail[2], row['transcript_mark'], has_tool_calls=tail[1] not in (None, '', '[]'))):
         return False
     boundary = {'role': 'assistant', 'content': notice or PARTIAL_FAILED_TURN_NOTICE, 'timestamp': time.time(),
                 'display_kind': FAILED_TURN_DISPLAY_KIND}
@@ -204,7 +206,7 @@ def close_discarded_turn(holder, conn, row, notice=None, *, replace_after=None, 
 
 
 # A failed settlement: this owner's started claim becomes ``unknown``; a terminal or unknown row keeps its status.
-def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
+def _mark_unknown(holder, *, epoch, admission_id, generation, transfers: SteerTransfers | None = None):
     def write(conn):
         _epoch(conn, epoch)
         current = _admission(conn, admission_id)
@@ -214,7 +216,10 @@ def _mark_unknown(holder, *, epoch, admission_id, generation, transfers=None):
             return current['status']
         if current['status'] != 'started':
             raise AuthorityRefusal('stale_generation')
-        conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=?", (admission_id,))
+        # Every started member of the execution goes with it: one lost turn, one operator resolution.
+        for member in _execution_rows(conn, current):
+            conn.execute("UPDATE session_admissions SET status='unknown' WHERE admission_id=? AND status='started'",
+                         (member['admission_id'],))
         # A steer it carried is never replayed: interrupted if delivered, else queued again.
         settle_steer_transfers(conn, epoch=epoch, generation=generation,
                                transfers=transfers, outcome='unknown')
@@ -354,12 +359,15 @@ def terminal_ids(holder, admission_ids):
     return frozenset(terminal)
 
 
-# Settled API admissions still carrying inline image data, or a stored history outside the Responses API.
-# LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is.
+# Settled API admissions still carrying inline image data or an inline audio part (any request kind,
+# Responses included), or a stored history outside the Responses API.
+# LIKE, not instr(): SQLite LIKE is ASCII case-insensitive, as ``_data_url_bytes`` is. ``"input_audio"``
+# with its quotes matches only a JSON key/value: typed text keeps its quotes escaped.
 _CANDIDATES = ("SELECT admission_id FROM session_admissions WHERE status='terminal' AND principal_id='api' "
                "AND ((json_type(payload_json, '$.api_turn_v1.media') IS NOT NULL "
                "AND payload_json LIKE '%data:image/%') OR (json_type(payload_json, '$.api_turn_v1.history')='array' "
-               "AND request_id NOT LIKE 'responses:%'))")
+               "AND request_id NOT LIKE 'responses:%') OR (json_type(payload_json, '$.api_turn_v1') IS NOT NULL "
+               "AND payload_json LIKE '%\"input_audio\"%'))")
 
 
 def api_compaction_candidates(holder):

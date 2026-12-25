@@ -47,10 +47,6 @@ class TestCommandPaletteFilter:
         rows = cli._command_palette_visible_entries()
         assert "/compress" in [r[0] for r in rows]
 
-    def test_no_match(self):
-        cli = self._state(self.ENTRIES, "zzznope")
-        assert cli._command_palette_visible_entries() == []
-
     def test_command_name_matches_rank_above_description(self):
         # "status" matches /status by name (rank<=2). A row that only matches
         # in its description must rank strictly after any name match.

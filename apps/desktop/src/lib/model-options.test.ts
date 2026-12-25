@@ -1,13 +1,15 @@
-import { QueryClient } from '@tanstack/react-query'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { getGlobalModelOptions } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 
 import {
+  cachedDeclaredEffortLevels,
   catalogProviderMatches,
   customDefaultSupersedesPick,
   moaPickRemoved,
   modelOptionsQueryKey,
+  persistentReasoningOffered,
   requestModelOptions
 } from './model-options'
 
@@ -39,6 +41,13 @@ describe('requestModelOptions', () => {
     expect(getGlobalModelOptions).not.toHaveBeenCalled()
   })
 
+  it('keeps a gateway catalog with only an expired provider instead of falling back to REST', async () => {
+    const payload = { providers: [{ models: [], name: 'Example', reauth_required: true, slug: 'example' }] }
+    const gateway = { request: vi.fn().mockResolvedValue(payload) }
+    await expect(requestModelOptions({ gateway: gateway as never })).resolves.toBe(payload)
+    expect(getGlobalModelOptions).not.toHaveBeenCalled()
+  })
+
   it('recovers an empty gateway catalog through profile-scoped REST without replacing the session selection', async () => {
     const gatewayPayload = { model: 'hermes-local', provider: 'hermes-local' }
 
@@ -61,6 +70,24 @@ describe('requestModelOptions', () => {
     })
 
     expect(getGlobalModelOptions).toHaveBeenCalledWith({ explicitOnly: true })
+  })
+
+  it('never borrows a profile allowance when REST recovers a session catalog', async () => {
+    const row = { models: ['m'], name: 'OpenRouter', slug: 'openrouter' }
+    const usage = { windows: [{ label: 'quota', used_percent: 92 }] }
+    const profile = { model: 'm', provider: 'openrouter', providers: [{ ...row, usage }] }
+    const gateway = { request: vi.fn(() => Promise.reject(new Error('offline'))) }
+
+    vi.mocked(getGlobalModelOptions)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+      .mockResolvedValueOnce(profile)
+    await expect(requestModelOptions({ gateway: gateway as never, sessionId: 'resumed' })).resolves.toEqual({
+      ...profile,
+      providers: [row]
+    })
+    await expect(requestModelOptions({ sessionId: 'resumed' })).resolves.toEqual({ ...profile, providers: [row] })
+    await expect(requestModelOptions({})).resolves.toEqual(profile)
   })
 
   it('recovers through profile-scoped REST when the gateway catalog request fails', async () => {
@@ -192,10 +219,6 @@ describe('requestModelOptions', () => {
 })
 
 describe('modelOptionsQueryKey', () => {
-  it('isolates new-chat catalogs by active gateway profile', () => {
-    expect(modelOptionsQueryKey('default')).not.toEqual(modelOptionsQueryKey('compass'))
-  })
-
   it('keeps session catalogs inside the owning profile namespace', () => {
     expect(modelOptionsQueryKey(' compass ', 'session-1')).toEqual(modelOptionsQueryKey('compass', 'session-1'))
     expect(modelOptionsQueryKey('compass', 'session-1')).not.toEqual(modelOptionsQueryKey('default', 'session-1'))
@@ -204,14 +227,27 @@ describe('modelOptionsQueryKey', () => {
   it('isolates identical profile and session names across registry connections', () => {
     const sourceAKey = modelOptionsQueryKey('default', 'session-1', 'source-a')
     const sourceBKey = modelOptionsQueryKey('default', 'session-1', 'source-b')
-    const queryClient = new QueryClient()
 
     expect(sourceAKey).not.toEqual(sourceBKey)
-    queryClient.setQueryData(sourceAKey, { providers: [{ models: ['a/model'], slug: 'a' }] })
-    queryClient.setQueryData(sourceBKey, { providers: [{ models: ['b/model'], slug: 'b' }] })
+  })
+})
 
-    expect(queryClient.getQueryData(sourceAKey)).toMatchObject({ providers: [{ models: ['a/model'] }] })
-    expect(queryClient.getQueryData(sourceBKey)).toMatchObject({ providers: [{ models: ['b/model'] }] })
+describe('cachedDeclaredEffortLevels', () => {
+  const catalog = (levels: string[]) => ({
+    providers: [{ capabilities: { m: { reasoning_efforts: levels } }, models: ['m'], name: 'Local', slug: 'local' }]
+  })
+
+  afterEach(() => queryClient.clear())
+
+  it("reads only the owner's own catalog (#164122), never another profile's", () => {
+    queryClient.setQueryData(modelOptionsQueryKey('other', null), catalog(['low', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toBeUndefined()
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', null), catalog(['medium', 'high']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['medium', 'high'])
+
+    queryClient.setQueryData(modelOptionsQueryKey('work', 's1'), catalog(['xhigh']))
+    expect(cachedDeclaredEffortLevels({ profile: 'work', sessionId: 's1' }, 'local', 'm')).toEqual(['xhigh'])
   })
 })
 
@@ -286,5 +322,32 @@ describe('customDefaultSupersedesPick', () => {
     expect(customDefaultSupersedesPick('nvidia', 'openai-codex')).toBe(false)
     expect(customDefaultSupersedesPick('', 'custom:nvidia')).toBe(false)
     expect(customDefaultSupersedesPick('nvidia', 'custom:')).toBe(false)
+  })
+})
+
+describe('persistentReasoningOffered (GPT-6.3 Astra Persistent)', () => {
+  const caps = {
+    'gpt-6.3-astra': { fast: false, persistent_reasoning: true, reasoning: true },
+    'gpt-6.2-sol': { fast: false, reasoning: true },
+    'gpt-6.2-sol-900k': { fast: false, reasoning: true }
+  }
+
+  it('answers only from the backend capability', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol')).toBe(false)
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-unknown')).toBe(false)
+    expect(persistentReasoningOffered(undefined, 'gpt-6.3-astra')).toBe(false)
+    expect(persistentReasoningOffered(caps, '')).toBe(false)
+  })
+
+  it('keeps Persistent on an unlisted -900k pick of an Astra base, never on other -900k ids', () => {
+    expect(persistentReasoningOffered(caps, 'gpt-6.3-astra-900k')).toBe(true)
+    expect(persistentReasoningOffered(caps, 'gpt-6.2-sol-900k')).toBe(false)
+    expect(
+      persistentReasoningOffered(
+        { ...caps, 'gpt-6.3-astra-900k': { fast: false, reasoning: true } },
+        'gpt-6.3-astra-900k'
+      )
+    ).toBe(false)
   })
 })

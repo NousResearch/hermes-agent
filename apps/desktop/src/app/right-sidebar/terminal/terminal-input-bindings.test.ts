@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { Terminal } from '@xterm/xterm'
 import { expect, it, vi } from 'vitest'
 
@@ -61,5 +62,36 @@ it('keeps a plain Alt chord Hermes ran off the PTY and leaves shared Ctrl keys a
   const cancelled = new KeyboardEvent('keydown', { altKey: true, cancelable: true, key: '9' })
   cancelled.preventDefault()
   expect(passToPty(cancelled)).toBe(true)
+  dispose()
+})
+
+it('keeps a handled tab or session switch off the PTY and leaves the same keys unhandled to the shell', () => {
+  const attachCustomKeyEventHandler = vi.fn()
+  const term = { attachCustomKeyEventHandler, getSelection: () => '' } as unknown as Terminal
+  const dispose = bindTerminalClipboard(term, document.createElement('div'), vi.fn(), vi.fn(), () => true)
+  const passToPty = attachCustomKeyEventHandler.mock.calls[0]![0] as (event: KeyboardEvent) => boolean
+
+  const ran = (actionId: string, init: KeyboardEventInit) => {
+    const event = new KeyboardEvent('keydown', { cancelable: true, ...init })
+    event.preventDefault()
+    markKeybindHandled(event, actionId)
+
+    return event
+  }
+
+  // ⌃Tab / ⌃⇧Tab switched the zone away from Terminal: no Tab / Backtab byte.
+  expect(passToPty(ran('session.next', { ctrlKey: true, key: 'Tab' }))).toBe(false)
+  expect(passToPty(ran('session.prev', { ctrlKey: true, key: 'Tab', shiftKey: true }))).toBe(false)
+  // Ctrl+3 as a tab or session jump: no ESC byte.
+  expect(passToPty(ran('view.tabSlot.3', { ctrlKey: true, key: '3' }))).toBe(false)
+  expect(passToPty(ran('session.slot.3', { ctrlKey: true, key: '3' }))).toBe(false)
+
+  // Unhandled Tab and Ctrl+digit (a declined passthrough) still reach the shell,
+  // as do shared Ctrl chords Hermes also ran.
+  expect(passToPty(new KeyboardEvent('keydown', { key: 'Tab' }))).toBe(true)
+  expect(passToPty(new KeyboardEvent('keydown', { ctrlKey: true, key: 'Tab' }))).toBe(true)
+  expect(passToPty(new KeyboardEvent('keydown', { ctrlKey: true, key: '3' }))).toBe(true)
+  expect(passToPty(ran('session.new', { ctrlKey: true, key: 'd' }))).toBe(true)
+  expect(passToPty(ran('view.toggleSidebar', { ctrlKey: true, key: 'b' }))).toBe(true)
   dispose()
 })

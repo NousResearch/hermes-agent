@@ -1,7 +1,37 @@
+import { PORTAL_SHELL_RELEASE_ENABLED } from '@hermes/shared/portal-shell-flag'
+
 // Inlined: the notice shows when renderer assets may not load, so the wing cannot be a second request.
 import wingUrl from '../assets/catalog-wing-retro.svg?inline'
 
 import { isTransparentWindow } from './transparent-windows'
+const SHELL_CHOICE_KEY = 'hermes.desktop.agentShell.v1'
+
+/** Remember classic through this machine's shared store before the reload: the preload's boot
+ *  snapshot would otherwise restore the redesign (the thing that failed) on the next load. */
+function rememberClassic(): Promise<unknown> {
+  try {
+    localStorage.setItem(SHELL_CHOICE_KEY, 'false')
+  } catch {
+    // Blocked storage: the shared store and the forced query below still hold.
+  }
+
+  const written = window.hermesDesktop?.uiPreferences?.write({ values: { [SHELL_CHOICE_KEY]: 'false' } })
+
+  return written?.catch(() => undefined) ?? Promise.resolve()
+}
+
+/** The same page forced into classic for one load: a store write that did not land cannot trap the
+ *  user again. `location.replace` (not `history.replaceState`) because a native window is file://. */
+function classicUrl(): string {
+  try {
+    const url = new URL(window.location.href)
+    url.searchParams.set('shell', 'classic')
+
+    return url.toString()
+  } catch {
+    return window.location.href
+  }
+}
 
 type BootPalette = Record<'accent' | 'accentForeground' | 'background' | 'foreground', string>
 
@@ -69,7 +99,10 @@ function brandWing(): HTMLElement {
 }
 
 // Keep this independent of the app graph: its JavaScript or CSS may have failed to load.
-export function showBootFailure(error: unknown, reload: () => void = () => location.reload()): void {
+export function showBootFailure(
+  error: unknown,
+  reload: (url?: string) => void = url => (url ? location.replace(url) : location.reload())
+): void {
   console.error('Hermes failed to load', error)
 
   const root = document.getElementById('root')
@@ -115,23 +148,48 @@ export function showBootFailure(error: unknown, reload: () => void = () => locat
   message.textContent = 'Part of the app didn’t load; reloading usually fixes it.'
   message.style.cssText = 'font-size: 0.875rem; opacity: 0.7; margin: 16px 0; max-width: 36em'
 
-  const button = document.createElement('button')
-  button.type = 'button'
-  button.textContent = 'Reload'
-  Object.assign(button.style, {
+  const buttonChrome = (filled: boolean) => ({
     font: '500 0.875rem/1.25rem system-ui, sans-serif',
-    color: palette?.accentForeground ?? 'inherit',
-    background: palette?.accent ?? 'transparent',
-    border: palette ? 'none' : '1px solid currentColor',
+    color: filled ? palette?.accentForeground ?? 'inherit' : 'inherit',
+    background: filled ? palette?.accent ?? 'transparent' : 'transparent',
+    border: filled && palette ? 'none' : '1px solid currentColor',
     borderRadius: '2.5px',
     padding: '8px 20px',
     cursor: 'pointer'
   })
+
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = 'Reload'
+  Object.assign(button.style, buttonChrome(true))
   button.addEventListener('click', () => reload())
 
+  const actions = document.createElement('div')
+  Object.assign(actions.style, {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '12px',
+    justifyContent: 'center'
+  })
+  actions.append(button)
+
+  if (PORTAL_SHELL_RELEASE_ENABLED) {
+    // The escape hatch for a crash before React can show its own boundary: remember classic and
+    // reload into it. English is intentional here too — i18n lives in the graph that failed.
+    const classicButton = document.createElement('button')
+    classicButton.type = 'button'
+    classicButton.textContent = 'Start in classic'
+    Object.assign(classicButton.style, buttonChrome(false))
+    classicButton.addEventListener('click', () => {
+      // The IPC write is already queued to main; the forced query covers the reload itself.
+      void rememberClassic()
+      reload(classicUrl())
+    })
+    actions.append(classicButton)
+  }
   const alert = document.createElement('div')
   alert.setAttribute('role', 'alert')
   alert.append(heading, message)
-  notice.append(brandWing(), alert, button)
+  notice.append(brandWing(), alert, actions)
   root.append(notice)
 }

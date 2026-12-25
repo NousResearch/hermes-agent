@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+from agent.prepared_compaction import PreparedCompaction, hand_over
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -18,7 +19,7 @@ def compress_request(payload):
     uses: ``--preview`` stays read-only and ``here [N]`` stays a boundary instead of becoming a
     focus topic. ``--aggressive`` has no canonical implementation and is refused before any write.
     """
-    from agent.conversation_compression_manual import CompressRequest, parse_compress_args
+    from agent.compaction.conversation_compression_manual import CompressRequest, parse_compress_args
     if set(payload) <= {'focus'}:
         request = parse_compress_args(payload.get('focus', ''))
     else:
@@ -29,14 +30,34 @@ def compress_request(payload):
     return request
 
 
+def compress_preview_fields(messages, request) -> dict:
+    """Read-only ``--preview`` report fields shared by LOCAL and messaging viewer ``/compress``."""
+    from agent.model_metadata import estimate_request_tokens_rough
+    from hermes_cli.partial_compress import summarize_compress_preview
+
+    report = summarize_compress_preview(
+        messages, request.partial, request.keep_last, request.focus_topic,
+        estimate_request_tokens_rough(messages),
+    )
+    return {
+        'status': 'preview',
+        'lines': report['lines'],
+        'head_count': report['head_count'],
+        'tail_count': report['tail_count'],
+        'message_count': report['total'],
+    }
+
+
 async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_persistence import authority_persistence
     from gateway.session_policy import restore_policy, policy_scope
     from agent.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
+    from agent.message_metadata import data_use_requirement
     from agent.model_metadata import estimate_request_tokens_rough
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
+    from tools.connectors.data_use import bind_session_data_use
     from utils import is_truthy_value
     request = compress_request(payload)
     snapshot = prepared['snapshot']
@@ -58,10 +79,7 @@ async def prepare_compress(authority, live, payload, prepared):
             head = messages
     if request.preview:
         # Read-only: the report is the whole result; the caller commits nothing.
-        report = summarize_compress_preview(messages, request.partial, request.keep_last, request.focus_topic,
-                                            estimate_request_tokens_rough(messages))
-        return {'status': 'preview', 'lines': report['lines'], 'head_count': report['head_count'],
-                'tail_count': report['tail_count'], 'message_count': report['total']}
+        return compress_preview_fields(messages, request)
     # The session's resident agent owns its memory providers; give them the same pre-compress
     # turn (and the same best-effort contract) the in-process compressor does. No resident agent
     # (cold session, or a managed worker that runs out of process) means no provider to call.
@@ -72,7 +90,9 @@ async def prepare_compress(authority, live, payload, prepared):
     owner = SimpleNamespace(context_compressor=None, platform=_platform(live.source), _gateway_session_key=live.route)
 
     def summarize():
-        with policy_scope(policy, authority=authority):
+        # No turn runs here, so no session floor is bound: the summary request needs one, as in _compress_context.
+        # A repeat compaction's window leaves the earlier summary's row out, so only the floor carries its data_use.
+        with policy_scope(policy, authority=authority), bind_session_data_use(data_use_requirement(head)):
             from agent.conversation_compression import _pre_compress_memory_context
             memory_context = _pre_compress_memory_context(resident, head, False) if resident is not None else ''
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)
@@ -89,7 +109,9 @@ async def prepare_compress(authority, live, payload, prepared):
                 protect_first_n=options.get('protect_first_n', 3), protect_last_n=options.get('protect_last_n', 20),
                 min_tail_user_messages=max(1, _parse_config_int(options.get('min_tail_user_messages', 1), 1)),
                 custom_providers=config.get('custom_providers'))
-            compressed = compressor.compress(json.loads(json.dumps(head)), force=True,
+            _adopt_resident_prepared_summary(resident, compressor, snapshot['target'])
+            # ``here N`` (a kept tail) asks for its own summary; a plain /compress splices the prepared one.
+            compressed = compressor.compress(json.loads(json.dumps(head)), force=True, fresh_summary=bool(tail),
                                                focus_topic=request.focus_topic, memory_context=memory_context)
             if not any(m.get('_compressed_summary') for m in compressed):
                 return None, compressor
@@ -98,7 +120,7 @@ async def prepare_compress(authority, live, payload, prepared):
     owner.context_compressor = compressor
     owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
     # The same report every native /compress prints ("Compressed: N → M messages").
-    from agent.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import summarize_manual_compression
     if compressed is None:
         if owner.owned:
             await asyncio.to_thread(_end_engine, owner, snapshot['target'], messages)
@@ -119,6 +141,17 @@ async def prepare_compress(authority, live, payload, prepared):
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
                 in_place=is_truthy_value(options.get('in_place'), default=True))
+
+
+def _adopt_resident_prepared_summary(resident, compressor, session_id):
+    """Give the one-off *compressor* what the session's resident agent prepared ahead
+    (``compression.prepare_ahead``): the resident is evicted once this compaction publishes, so its
+    summary feeds this compaction under the usual splice rules instead of being written a second time."""
+    live = getattr(resident, 'context_compressor', None)
+    if getattr(resident, 'session_id', None) != session_id or getattr(live, 'prepared_compaction', None) is None:
+        return
+    compressor._session_id, compressor.prepared_compaction = session_id, PreparedCompaction()
+    hand_over(resident, SimpleNamespace(context_compressor=compressor))
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):
@@ -245,7 +278,7 @@ async def finish_compress_engine(authority, prepared, result):
 async def fire_post_compaction_hook(authority, prepared, result):
     """``post_compaction`` for a committed ``/compress``: this path summarizes outside the agent's
     ``compress_context``, so it fires here, after the commit, in the session's profile."""
-    from agent.compaction_events import fire_post_compaction
+    from agent.compaction.compaction_events import fire_post_compaction
     from gateway.run import _async_profile_runtime_scope
     target, previous = result['target_session_id'], result['previous_target_session_id']
     try:

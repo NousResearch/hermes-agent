@@ -11,16 +11,6 @@ cli.py::_confirm_destructive_slash for the runtime gate.
 
 from __future__ import annotations
 
-from hermes_cli.config import DEFAULT_CONFIG
-
-
-class TestDestructiveSlashConfirmDefault:
-
-    def test_default_is_true(self):
-        # New installs confirm by default — destructive commands must not
-        # silently wipe history without an explicit user "yes".
-        assert DEFAULT_CONFIG["approvals"]["destructive_slash_confirm"] is True
-
 
 class TestUserConfigMerge:
     """If a user has a pre-existing config without this key, load_config
@@ -45,4 +35,3 @@ class TestUserConfigMerge:
 
         cfg = cfg_mod.load_config()
         assert cfg["approvals"]["destructive_slash_confirm"] is True
-

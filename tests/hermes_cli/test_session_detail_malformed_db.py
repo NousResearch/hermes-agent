@@ -50,26 +50,6 @@ def malformed_db(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_corrupt_db_is_not_reported_as_missing_session(malformed_db):
-    with pytest.raises(HTTPException) as excinfo:
-        await sessions_router.get_session_detail("20260830_180820_744f05")
-
-    assert excinfo.value.status_code != 404, (
-        "corruption reported as 'Session not found' - this is the bug"
-    )
-    assert excinfo.value.status_code == 503
-
-
-@pytest.mark.asyncio
-async def test_corrupt_db_detail_names_the_real_cause(malformed_db):
-    with pytest.raises(HTTPException) as excinfo:
-        await sessions_router.get_session_detail("20260830_180820_744f05")
-
-    detail = str(excinfo.value.detail).lower()
-    assert "corrupt" in detail or "malformed" in detail
-
-
-@pytest.mark.asyncio
 async def test_db_is_closed_even_when_corruption_raises(malformed_db):
     with pytest.raises(HTTPException):
         await sessions_router.get_session_detail("20260830_180820_744f05")
@@ -163,26 +143,7 @@ async def test_absent_session_is_still_404(monkeypatch):
     assert excinfo.value.status_code == 404
 
 
-# ── Unrelated DatabaseErrors must not be relabelled as corruption ──────────
-
-
-def _other_error_lookup(session_id):
-    raise PermanentStoreError("some unrelated database failure")
-
-
-@pytest.mark.asyncio
-async def test_non_corruption_database_error_is_not_swallowed(monkeypatch):
-    monkeypatch.setattr(
-        _web_server_sessions,
-        "_open_session_db_for_profile",
-        lambda profile, *, read_only: _Store(_other_error_lookup),
-    )
-    with pytest.raises(PermanentStoreError) as excinfo:
-        await sessions_router.get_session_detail("20260830_180820_744f05")
-    assert not isinstance(excinfo.value, CorruptStoreError)
-
-
-# ── The same two failures as the file raises them, through the backend's own translation ──
+# ── Corrupt and unrelated errors as the file raises them, through the backend's own translation ──
 
 
 @pytest.fixture

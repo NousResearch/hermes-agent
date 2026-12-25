@@ -178,3 +178,78 @@ def test_dropped_directory_keeps_exact_filename_bytes(monkeypatch, tmp_path):
 
     assert unrelated.is_dir(), "lossy decoding must not target a different directory"
     assert not dropped.exists()
+
+
+# ---------------------------------------------------------------------------
+# Post-update sweep: precompile runtime bytecode after clearing __pycache__
+# (Regression for #166346)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.platforms("posix")
+def test_update_bytecode_sweep_precompiles_runtime_packages_and_skips_tests(monkeypatch, tmp_path):
+    """``_sweep_bytecode_after_update`` clears stale caches and precompiles runtime
+    modules source-adjacent even when the completion process runs with a temporary
+    ``sys.pycache_prefix`` or ``PYTHONDONTWRITEBYTECODE=1``."""
+    import importlib.util
+    import sys
+
+    from hermes_cli import update_cmd_maint
+
+    repo = _make_repo(tmp_path, sha="c" * 40)
+    stale_cache = _make_pycache(repo)
+    (repo / "hermes_cli" / "__init__.py").write_text("", encoding="utf-8")
+    mod = repo / "hermes_cli" / "sample.py"
+    mod.write_text("VALUE = 1\n", encoding="utf-8")
+    root_mod = repo / "cli.py"
+    root_mod.write_text("ENTRY = 2\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    test_mod = repo / "tests" / "test_sample.py"
+    test_mod.write_text("def test_ok(): assert True\n", encoding="utf-8")
+
+    expected_mod_pyc = Path(importlib.util.cache_from_source(str(mod)))
+    expected_root_pyc = Path(importlib.util.cache_from_source(str(root_mod)))
+    temp_cache = tmp_path / "ephemeral-pycache"
+
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    monkeypatch.setattr(hermes_main, "_refresh_bootstrap_cache_scripts", lambda branch: None)
+    monkeypatch.setattr(sys, "pycache_prefix", str(temp_cache))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setenv("PYTHONPYCACHEPREFIX", str(temp_cache))
+
+    update_cmd_maint._sweep_bytecode_after_update("main")
+
+    assert not (stale_cache / "main.cpython-311.pyc").exists()
+    assert expected_mod_pyc.is_file()
+    assert expected_root_pyc.is_file()
+    assert not (repo / "tests" / "__pycache__").exists()
+    assert not any(
+        p.name.startswith(("sample.", "cli."))
+        for p in (temp_cache.rglob("*.pyc") if temp_cache.exists() else ())
+    )
+    recorded = (repo / main_web_build._BYTECODE_FINGERPRINT_FILE).read_text(encoding="utf-8")
+    assert recorded.strip().endswith("c" * 40)
+
+
+@pytest.mark.platforms("posix")
+def test_update_bytecode_sweep_best_effort_when_precompile_fails(monkeypatch, tmp_path, capsys):
+    """A precompile failure never reverts the fingerprint stamp or records a bytecode_sweep follow-up."""
+    from hermes_cli import update_cmd_maint, update_receipt
+
+    repo = _make_repo(tmp_path, sha="d" * 40)
+    stale_cache = _make_pycache(repo)
+    (repo / "hermes_cli" / "__init__.py").write_text("", encoding="utf-8")
+    (repo / "hermes_cli" / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+
+    followups: list[tuple[str, str]] = []
+    monkeypatch.setattr(hermes_main, "PROJECT_ROOT", repo)
+    monkeypatch.setattr(hermes_main, "_refresh_bootstrap_cache_scripts", lambda branch: None)
+    monkeypatch.setattr(update_receipt, "record_followup", lambda step, reason, **kw: followups.append((step, reason)))
+
+    update_cmd_maint._sweep_bytecode_after_update("main")
+
+    assert not (stale_cache / "main.cpython-311.pyc").exists()
+    assert not followups
+    assert "Precompiled" not in capsys.readouterr().out
+    recorded = (repo / main_web_build._BYTECODE_FINGERPRINT_FILE).read_text(encoding="utf-8")
+    assert recorded.strip().endswith("d" * 40)

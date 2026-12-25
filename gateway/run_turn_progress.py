@@ -86,6 +86,27 @@ def _owed_send_failed(st) -> bool:
     return True
 
 
+def _is_unconfirmed_edit(result) -> bool:
+    """True when an edit may have landed and nothing shows that any of it did (an SDK transport's
+    ``uncertain`` receipt). Repeating it on the same message posts nothing twice."""
+    if result.success or not BasePlatformAdapter._is_partial_delivery(result):
+        return False
+    raw = result.raw_response
+    return bool(raw.get("ambiguous")) and not (
+        raw.get("delivered_message_ids") or raw.get("delivered_prefix") or result.continuation_message_ids)
+
+
+def _owe_unconfirmed_edit(st, result) -> bool:
+    """True when *result* leaves its edit owed: the caller keeps the lines and the message id. The idle
+    tick repeats it a bounded number of times; after that the next tool line or the final flush does."""
+    if not _is_unconfirmed_edit(result):
+        return False
+    st.unconfirmed_edits += 1
+    _note_flood(st, result)
+    st.flood_pending = st.unconfirmed_edits < _OWED_SEND_ATTEMPTS
+    return True
+
+
 def _settle_progress_send(st, result) -> None:
     """A fresh progress send retires the owed update unless flood control refused it: a 429 is a
     confirmed non-delivery (the window reopens, the update stays owed), while any other failure
@@ -147,14 +168,20 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
     if kind == "tool.start":
         from agent.display import build_tool_preview
         publish_api_tool_progress(authority, session_id, generation, "tool.started", name,
-                                  build_tool_preview(name, args), args)
+                                  build_tool_preview(name, args), args, tool_call_id=call_id)
     else:
         publish_api_tool_progress(authority, session_id, generation, "tool.completed", name, None, None,
-                                  is_error=frame["is_error"], result=result)
+                                  is_error=frame["is_error"], result=result, tool_call_id=call_id)
     return True
 
 
 class GatewayTurnProgressMixin:
+
+    def _skip_discord_voice_consult_text_progress(self) -> bool:
+        """True when this turn is a Grok Voice hand-off whose text stays out of the bound channel
+        (no "running terminal" bubbles in #general for a spoken task; decided at turn start)."""
+        return getattr(self._ctx, "voice_consult_silent", False)  # ty: ignore[missing-attribute]
+
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
     def _schedule(self, coro, log_message: str, loop=None):
@@ -220,6 +247,10 @@ class GatewayTurnProgressMixin:
             preview_str = f' "{preview}"' if preview else ""
             ctx.log_queue.put(f"{ts}  {tool_name}:{preview_str}".rstrip())
         if not ctx.progress_queue or not ctx._run_still_current():
+            return
+        # Live Discord supervisor consult: don't dump progress bubbles into the bound text
+        # channel unless discord_text_mirror is on.
+        if self._skip_discord_voice_consult_text_progress():
             return
         if event_type == "tool.completed" and not ctx.long_tool_hint_fired[0]:
             self._progress_onboarding_hint(kwargs)
@@ -640,6 +671,7 @@ class GatewayTurnProgressMixin:
         # (``raw_response["undelivered_chunks"]``): only that tail is retried, ahead of newer lines.
         owed_tail: Any = None
         owed_tail_failures: int = 0
+        unconfirmed_edits: int = 0  # edits in a row that may not have landed (``_owe_unconfirmed_edit``)
 
     def _progress_edit_state(self, adapter) -> TurnRunner._ProgressEditState:
         ctx = self._ctx
@@ -672,7 +704,10 @@ class GatewayTurnProgressMixin:
             kwargs["finalize"] = True
         if st._edit_accepts_metadata:
             kwargs["metadata"] = ctx._progress_metadata
-        return await st.adapter.edit_message(**kwargs)
+        result = await st.adapter.edit_message(**kwargs)
+        if result.success:
+            st.unconfirmed_edits = 0
+        return result
 
     @staticmethod
     def _progress_text(lines: list) -> str:
@@ -770,6 +805,8 @@ class GatewayTurnProgressMixin:
             return True  # newer bubbles wait behind the owed tail of an earlier split
         if st.progress_msg_id is not None:
             result = await self._edit_progress_message(st, st.progress_msg_id, self._progress_text(groups[0]))
+            if _owe_unconfirmed_edit(st, result):
+                return True
             if self._settle_partial_progress(st, result, [line for g in groups[1:] for line in g]):
                 return True
             if not result.success:
@@ -883,6 +920,8 @@ class GatewayTurnProgressMixin:
             if result.success:
                 st.flood_pending = False
                 return True
+            if _owe_unconfirmed_edit(st, result):
+                return False
             if self._settle_partial_progress(st, result, []):
                 return True
             if getattr(result, "retryable", False):
@@ -923,7 +962,16 @@ class GatewayTurnProgressMixin:
         if not self._ctx._run_still_current() or self._agent_interrupted():
             return False
         if st.owed_bubbles:
+            pending = st.flood_pending
             result = await self._edit_progress_message(st, *st.owed_bubbles[0])
+            if _owe_unconfirmed_edit(st, result):
+                if not st.flood_pending:
+                    logger.warning("Progress: gave up on a closed tool-progress message after %d unconfirmed edits",
+                                   st.unconfirmed_edits)
+                    st.owed_bubbles.pop(0)
+                    st.unconfirmed_edits = 0
+                st.flood_pending = pending  # it says whether the current bubble is owed, not this closed one
+                return True
             # A partial split already put its head on screen: replaying it re-posts those
             # continuations, so it is settled once (a flood refusal still opens the window) and
             # only the tail the adapter reports certain-undelivered stays owed.
@@ -1001,7 +1049,22 @@ class GatewayTurnProgressMixin:
     def voice_ack_callback(self, call_id, tool_name, args):
         """tool_start_callback: speak a one-time ack in the voice channel."""
         ctx = self._ctx
-        if ctx._voice_ack_fired[0] or ctx._voice_ack_guild[0] is None or not ctx._run_still_current():
+        if ctx._voice_ack_guild[0] is None or not ctx._run_still_current():
+            return
+        # Grok Voice hand-off: a silent status note to the voice (rate-limited inside
+        # narrate_tool) instead of the one-shot TTS ack.
+        if getattr(ctx, "voice_consult_turn", False):
+            _rt_ctrl = self._runner._voice_realtime_controller_for_ack(ctx)  # ty: ignore[missing-attribute]
+            if _rt_ctrl is not None:
+                _rt_ctrl.narrate_tool(tool_name)
+            return
+        # Any other turn (typed message) while a supervisor session is live: grok owns the
+        # speaker — skip the classic TTS ack entirely. The session lives on the turn's own
+        # (profile) adapter.
+        _rt_session = getattr(self._runner._delivery_adapter_for(ctx.source), "voice_realtime_session", None)  # ty: ignore[missing-attribute]
+        if _rt_session is not None and _rt_session(ctx._voice_ack_guild[0]) is not None:
+            return
+        if ctx._voice_ack_fired[0]:
             return
         ctx._voice_ack_fired[0] = True
         # The bot whose call the guild was resolved on (#139345), not the default profile's.
@@ -1021,7 +1084,8 @@ class GatewayTurnProgressMixin:
 
     def _native_card_gate(self) -> bool:
         ctx = self._ctx
-        return bool(ctx.progress_queue) and ctx._run_still_current() and not self._agent_interrupted()
+        return (bool(ctx.progress_queue) and ctx._run_still_current() and not self._agent_interrupted()
+                and not self._skip_discord_voice_consult_text_progress())
 
     # ── Slack-native task cards: ID-bearing lifecycle callbacks (#29483) ── These ride
     # agent.tool_start_callback / agent.tool_complete_callback so start/completion events correlate by the

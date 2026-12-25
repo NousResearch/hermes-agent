@@ -20,12 +20,14 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
 
+from agent.compaction.compression_marker import elide
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, is_network_accessible,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from tools.results import DEFAULT_RESULT_SIZE_CHARS
 from datetime import UTC
 
 logger = logging.getLogger(__name__)
@@ -92,7 +94,7 @@ def _render_template(template: str, payload: dict[str, Any]) -> str:
                 return f"{{{key}}}"
             value = value.get(part, f"{{{key}}}")
         if isinstance(value, (dict, list)):
-            return json.dumps(value, sort_keys=True)[:2000]
+            return elide(json.dumps(value, sort_keys=True), DEFAULT_RESULT_SIZE_CHARS)
         return str(value)
 
     return _TEMPLATE_KEY_RE.sub(_resolve, template)
@@ -298,7 +300,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             self._seen_receipts.discard(self._seen_receipt_order.popleft())
 
     def _build_message_event(self, notification: dict[str, Any], receipt_key: Optional[str]) -> MessageEvent:
-        message_id = receipt_key or f"sha1:{sha1(json.dumps(notification, sort_keys=True).encode('utf-8')).hexdigest()}"
+        message_id = receipt_key or f"sha1:{sha1(json.dumps(notification, sort_keys=True).encode('utf-8'), usedforsecurity=False).hexdigest()}"
         source = self.build_source(
             chat_id=f"msgraph:{notification.get('subscriptionId', 'unknown')}", chat_name="msgraph/webhook",
             chat_type="webhook", user_id="msgraph", user_name="Microsoft Graph")
@@ -313,7 +315,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
                 "notification": notification, "resource": notification.get("resource", ""),
                 "change_type": notification.get("changeType", ""),
                 "subscription_id": notification.get("subscriptionId", "")})
-        rendered = json.dumps(notification, indent=2, sort_keys=True)[:4000]
+        rendered = elide(json.dumps(notification, indent=2, sort_keys=True), DEFAULT_RESULT_SIZE_CHARS)
         return f"Microsoft Graph change notification:\n\n```json\n{rendered}\n```"
 
     async def _schedule_notification(self, notification: dict[str, Any], event: MessageEvent) -> None:
@@ -385,4 +387,5 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             from gateway.session_runtime_workers import tracked_write
             return await tracked_write(authority, admit,
                 then=partial(authority._admitted, ref, event), ordered=True,
-                after=partial(authority._schedule_admitted, ref))
+                after=partial(authority._schedule_admitted, ref),
+                refused=partial(authority._wake_full_fifo, ref))

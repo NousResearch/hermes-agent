@@ -203,6 +203,15 @@ def _is_sensitive_auto_approve_path(path: str) -> bool:
         return True
 
 
+def _keep_links(path: Path) -> list[Path]:
+    """*path* with only its leading folders resolved, once per depth.
+
+    A link further down keeps its own name: ``~/.config/fish`` linked into a dotfiles checkout still
+    reads as that home folder, also when the home was reached through another link or ``..``."""
+    parts = path.parts
+    return [Path(os.path.realpath(Path(*parts[:depth])), *parts[depth:]) for depth in range(1, len(parts))]
+
+
 def _literal_paths(proposal: EditProposal) -> tuple[str, ...]:
     """Target paths exactly as the model wrote them.
 
@@ -227,8 +236,10 @@ def should_auto_approve_edit(proposal: EditProposal, policy: str, cwd: str | Non
         return False
     # Builders canonicalize the target (symlinks followed), so a literal ``.git``
     # link to an innocuously named directory survives only in the raw arguments.
-    # Lexical only: a relative literal has no trustworthy base here.
-    if any(_path_is_sensitive(Path(p).expanduser()) for p in _literal_paths(proposal)):
+    # A relative literal gets the builders' own base; this check can only add a prompt.
+    literal = [Path(p).expanduser() for p in _literal_paths(proposal)]
+    base = Path(_required_path({"path": "."})) if literal else Path()
+    if any(_path_is_sensitive(spelling) for p in literal for spelling in (p, *_keep_links(base / p))):
         return False
     resolved = [Path(p).expanduser().resolve(strict=False) for p in paths]
     if policy == AUTO_APPROVE_SESSION:

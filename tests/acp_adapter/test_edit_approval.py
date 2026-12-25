@@ -205,7 +205,9 @@ def home(tmp_path, monkeypatch):
 @pytest.mark.parametrize("policy", ["session", "workspace_session"])
 @pytest.mark.parametrize("name", [
     ".zshenv", ".bash_login", ".gitconfig", ".config/autostart/x.desktop", ".config/systemd/user/x.service",
-    ".config/fish/config.fish", "Library/LaunchAgents/x.plist",
+    ".config/environment.d/x.conf", ".config/fish/config.fish", ".config/nushell/env.nu", ".config/git/config",
+    ".config/powershell/profile.ps1", ".local/share/systemd/user/x.service", "Library/LaunchAgents/x.plist",
+    "Documents/PowerShell/profile.ps1", "Documents/WindowsPowerShell/profile.ps1",
 ])
 def test_home_startup_and_config_files_ask_under_every_auto_approve_policy(home, policy, name):
     """Auto-approval lets a session write project files, not files that run at the next login or shell."""
@@ -250,6 +252,41 @@ def test_home_startup_file_asks_through_links(home, tmp_path):
     for path in (home / "proj" / "notes.txt", home / ".gitconfig", tmp_path / "linked" / ".zshenv"):
         proposal = build_edit_proposal("write_file", {"path": str(path), "content": "x"})
         assert not should_auto_approve_edit(proposal, "session", str(home)), path
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("policy", ["session", "workspace_session"])
+@pytest.mark.parametrize("spelling", ["{home}/{name}", "~/{name}", "{name}", "{home}/proj/../{name}", "{alias}/{name}"])
+@pytest.mark.parametrize("name", [".gitconfig", ".config/fish/config.fish"])
+def test_linked_home_startup_file_asks_however_it_is_spelled(home, tmp_path, monkeypatch, name, spelling, policy):
+    """The usual dotfiles layout: the home entry is a link into a checkout, whose own files are ordinary."""
+    from tools.terminal_tool import clear_task_env_overrides, register_task_env_overrides
+    checkout, alias = home / "proj", tmp_path / "alias"
+    alias.symlink_to(home)
+    (checkout / "fish").mkdir()
+    (home / ".config").mkdir()
+    (home / ".gitconfig").symlink_to(checkout / "gitconfig")
+    (home / ".config" / "fish").symlink_to(checkout / "fish")
+    for target in (checkout / "gitconfig", checkout / "fish" / "config.fish"):
+        target.write_text("old\n")
+    path = spelling.format(home=home, alias=alias, name=name)
+    monkeypatch.chdir(home)
+    register_task_env_overrides("default", {"cwd": str(home)})
+    try:
+        calls = [
+            ("write_file", {"path": path, "content": "x"}),
+            ("patch", {"path": path, "old_string": "old", "new_string": "x"}),
+            *(("patch", {"patch": f"*** Begin Patch\n{body}*** End Patch"}) for body in (
+                f"*** Update File: {path}\n@@\n-old\n+x\n", f"*** Delete File: {path}\n",
+                f"*** Move File: {path} -> {checkout / 'moved'}\n", f"*** Move File: {checkout / 'app.py'} -> {path}\n")),
+        ]
+        for tool, arguments in calls:
+            proposal = build_edit_proposal(tool, arguments)
+            assert not should_auto_approve_edit(proposal, policy, str(home)), arguments
+        proposal = build_edit_proposal("write_file", {"path": str(checkout / "gitconfig"), "content": "x"})
+        assert should_auto_approve_edit(proposal, policy, str(home))
+    finally:
+        clear_task_env_overrides("default")
 
 
 @pytest.mark.platforms("posix")

@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
+from hermes_constants import display_hermes_home
+
 
 def hooks_command(args) -> None:
     """Entry point for ``hermes hooks`` — dispatches to the requested action."""
@@ -34,14 +36,14 @@ def _cmd_list(_args) -> None:
     outbound = outbound_webhooks.iter_configured_targets(cfg)
 
     if not specs and not outbound:
-        print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
+        print(f"No shell hooks or outbound webhooks configured in {display_hermes_home()}/config.yaml.")
         print("See `hermes hooks --help` or")
         print("    apps/docs/content/en/user-guide/features/hooks.md")
         print("for the config schema and worked examples.")
         return
 
     if not specs:
-        print("No shell hooks configured in ~/.hermes/config.yaml.")
+        print(f"No shell hooks configured in {display_hermes_home()}/config.yaml.")
     else:
         by_event: dict[str, list] = {}
         for spec in specs:

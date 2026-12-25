@@ -9,6 +9,7 @@ slower Mac it never fits. The property under test is the growth rate, so measure
 * the same call on an input ``scale`` times smaller and on the full input;
 * per-thread CPU time (``time.thread_time``), so time the scheduler gives to other processes is not
   counted;
+* batches of identical calls, calibrated on the small input, so coarse clocks can measure both sizes;
 * the minimum over ``repeats`` runs, so a one-off warm-up (regex compilation, the specializing
   interpreter) or a burst of noise only ever makes a run slower, never the minimum faster.
 
@@ -25,13 +26,16 @@ import time
 from typing import Any, Callable
 
 SCALE = 8
+_COARSE_CLOCK = time.get_clock_info("thread_time").implementation == "GetThreadTimes()"
 
 
-def _cpu_seconds(fn: Callable[[Any], Any], arg: Any, repeats: int) -> tuple[float, Any]:
+def _cpu_seconds(fn: Callable[[Any], Any], arg: Any, repeats: int,
+                 iterations: int) -> tuple[float, Any]:
     best, result = float("inf"), None
     for _ in range(repeats):
         start = time.thread_time()
-        result = fn(arg)
+        for _ in range(iterations):
+            result = fn(arg)
         best = min(best, time.thread_time() - start)
     return best, result
 
@@ -45,8 +49,21 @@ def assert_linear(fn: Callable[[Any], Any], build: Callable[[int], Any], n: int,
     time (timer resolution) from inflating the ratio.
     """
     max_ratio = 2 * scale if max_ratio is None else max_ratio
-    small, _ = _cpu_seconds(fn, build(max(1, n // scale)), repeats)
-    large, result = _cpu_seconds(fn, build(n), repeats)
+    small_arg = build(max(1, n // scale))
+    # GetThreadTimes on Windows can advance in ~15 ms steps even when its
+    # advertised resolution is finer. Batch both sizes equally so each
+    # measurement spans multiple ticks without changing their ratio.
+    iterations = 1
+    while iterations < 4096:
+        small, _ = _cpu_seconds(fn, small_arg, repeats, iterations)
+        if small > 0 and (not _COARSE_CLOCK or small >= 0.125):
+            break
+        iterations *= 2
+    else:
+        small, _ = _cpu_seconds(fn, small_arg, repeats, iterations)
+    if small == 0:
+        raise AssertionError("CPU clock did not advance while measuring the small input")
+    large, result = _cpu_seconds(fn, build(n), repeats, iterations)
     ratio = large / max(small, floor)
     assert ratio < max_ratio, (
         f"{scale}x the input took {ratio:.1f}x the CPU time ({small:.4f}s -> {large:.4f}s); "

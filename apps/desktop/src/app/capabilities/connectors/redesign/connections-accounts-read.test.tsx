@@ -62,6 +62,9 @@ function transport(accounts: (Error | object[])[]) {
   const removed: string[] = []
   const request = vi.fn(async (method: string, params?: { connection_id?: string }) => {
     switch (method) {
+      case 'awareness.status':
+        return { accounts: [], alerts_today: 0, waiting_for_digest: 0, watchable_apps: [] }
+
       case 'connectors.accounts': {
         const next = accounts.length > 1 ? accounts.shift() : accounts[0]
 

@@ -268,6 +268,22 @@ export const ja: ConnectionsCopy = {
     toolNamePrefix: 'ツール名:',
     whatItDoes: 'できること',
     whatItDoesHint: '1つ以上選択してください。「すべて」を選ぶと他の選択は解除されます。'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? '今日のお知らせはありません。' : `今日のお知らせは ${count} 件です。`),
+    description: 'Hermes が約 5 分ごとに確認し、大切なことがあればお知らせします。',
+    failed: '保存できませんでした。もう一度お試しください。',
+    firstCheck: 'まだ確認していません。最初の確認まで最大 5 分かかることがあります。',
+    joiner: '',
+    lastChecked: time => `最終確認: ${time}`,
+    lost: 'このアカウントは接続が切れているため、Hermes は確認できません。再度サインインした場合は、新しいアカウントで見守りをオンにしてください。',
+    onlyDefaultAgent: 'アカウントを見守れるのはデフォルトのエージェントだけです。そちらでオンにしてください。',
+    paused: '確認は一時停止中です。いったんオフにしてからオンに戻すと再開します。',
+    signInAgain: 'Hermes が確認できるようにするには、このアカウントに再度サインインしてください。',
+    title: 'このアカウントを見守る',
+    waiting: (count, time) =>
+      count === 0 ? `${time} のまとめを待つ項目はありません。` : `${count} 件が ${time} のまとめを待っています。`,
+    watching: count => `${count} 件のアカウントを見守っています。`
   }
 }
 
@@ -538,6 +554,21 @@ export const zh: ConnectionsCopy = {
     toolNamePrefix: '工具名称：',
     whatItDoes: '功能',
     whatItDoesHint: '选择一个或多个。“全部”会清除其他选择。'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? '今天没有提醒。' : `今天有 ${count} 条提醒。`),
+    description: 'Hermes 大约每 5 分钟检查一次，有重要的事会告诉你。',
+    failed: '无法保存。请重试。',
+    firstCheck: '尚未检查。第一次检查最多可能需要等 5 分钟。',
+    joiner: '',
+    lastChecked: time => `上次检查：${time}`,
+    lost: '此账户已断开连接，Hermes 无法检查。如果你已重新登录，请为新账户打开关注。',
+    onlyDefaultAgent: '只有默认智能体可以关注账户。请在默认智能体中打开。',
+    paused: '检查已暂停。关闭后再打开即可重新开始。',
+    signInAgain: '需要重新登录此账户，Hermes 才能检查。',
+    title: '关注此账户',
+    waiting: (count, time) => (count === 0 ? `${time} 的摘要暂无内容。` : `${count} 条内容将放入 ${time} 的摘要。`),
+    watching: count => `正在关注 ${count} 个账户。`
   }
 }
 
@@ -808,6 +839,21 @@ export const zhHant: ConnectionsCopy = {
     toolNamePrefix: '工具名稱：',
     whatItDoes: '功能',
     whatItDoesHint: '選擇一或多個。「全部」會清除其他選擇。'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? '今天沒有提醒。' : `今天有 ${count} 則提醒。`),
+    description: 'Hermes 大約每 5 分鐘檢查一次，有重要的事會告訴你。',
+    failed: '無法儲存。請再試一次。',
+    firstCheck: '尚未檢查。第一次檢查最多可能需要等 5 分鐘。',
+    joiner: '',
+    lastChecked: time => `上次檢查：${time}`,
+    lost: '此帳戶已中斷連線，Hermes 無法檢查。如果你已重新登入，請為新帳戶開啟關注。',
+    onlyDefaultAgent: '只有預設智慧代理可以關注帳戶。請在預設智慧代理中開啟。',
+    paused: '檢查已暫停。關閉後再開啟即可重新開始。',
+    signInAgain: '需要重新登入此帳戶，Hermes 才能檢查。',
+    title: '關注此帳戶',
+    waiting: (count, time) => (count === 0 ? `${time} 的摘要暫無內容。` : `${count} 則內容將放入 ${time} 的摘要。`),
+    watching: count => `正在關注 ${count} 個帳戶。`
   }
 }
 
@@ -1099,6 +1145,27 @@ export const ru: ConnectionsCopy = {
     toolNamePrefix: 'Название инструмента:',
     whatItDoes: 'Что делает',
     whatItDoesHint: 'Выберите один или несколько. «Все» сбрасывает остальные варианты.'
+  },
+  watch: {
+    alertsToday: count =>
+      count === 0
+        ? 'Сегодня уведомлений нет.'
+        : `Сегодня ${count} ${ruPlural(count, 'уведомление', 'уведомления', 'уведомлений')}.`,
+    description: 'Hermes проверяет его примерно каждые 5 минут и сообщает, когда появляется что-то важное.',
+    failed: 'Не удалось сохранить. Повторите попытку.',
+    firstCheck: 'Ещё не проверялся. До первой проверки может пройти до 5 минут.',
+    joiner: ' ',
+    lastChecked: time => `Последняя проверка: ${time}`,
+    lost: 'Этот аккаунт больше не подключён, и Hermes не может его проверять. Если вы вошли заново, включите слежение для нового аккаунта.',
+    onlyDefaultAgent: 'Следить за аккаунтами может только агент по умолчанию. Включите это там.',
+    paused: 'Проверки приостановлены. Выключите и снова включите, чтобы возобновить их.',
+    signInAgain: 'Нужно снова войти в этот аккаунт, чтобы Hermes мог его проверять.',
+    title: 'Следить за этим аккаунтом',
+    waiting: (count, time) =>
+      count === 0
+        ? `Для сводки в ${time} пока ничего нет.`
+        : `${count} ${ruPlural(count, 'запись ждёт', 'записи ждут', 'записей ждут')} сводки в ${time}.`,
+    watching: count => `Hermes следит за ${count} ${ruPlural(count, 'аккаунтом', 'аккаунтами', 'аккаунтами')}.`
   }
 }
 
@@ -1370,6 +1437,22 @@ export const ar: ConnectionsCopy = {
     toolNamePrefix: 'اسم الأداة:',
     whatItDoes: 'ما تفعله',
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'لا تنبيهات اليوم.' : `تنبيهات اليوم: ${count}.`),
+    description: 'يتحقق منه Hermes كل 5 دقائق تقريبًا ويخبرك عند وجود أمر مهم.',
+    failed: 'تعذّر الحفظ. أعد المحاولة.',
+    firstCheck: 'لم يُتحقق منه بعد. قد يستغرق أول تحقق حتى 5 دقائق.',
+    joiner: ' ',
+    lastChecked: time => `آخر تحقق: ${time}`,
+    lost: 'لم يعد هذا الحساب متصلاً، لذا لا يستطيع Hermes التحقق منه. إذا سجّلت الدخول من جديد، فشغّل المراقبة للحساب الجديد.',
+    onlyDefaultAgent: 'يمكن للوكيل الافتراضي وحده مراقبة الحسابات. شغّل هذا الخيار هناك.',
+    paused: 'التحقق متوقف مؤقتًا. أوقف هذا الخيار ثم شغّله من جديد لاستئنافه.',
+    signInAgain: 'يجب تسجيل الدخول إلى هذا الحساب من جديد حتى يتمكن Hermes من التحقق منه.',
+    title: 'مراقبة هذا الحساب',
+    waiting: (count, time) =>
+      count === 0 ? `لا شيء ينتظر ملخص الساعة ${time}.` : `عناصر تنتظر ملخص الساعة ${time}: ${count}.`,
+    watching: count => `الحسابات المراقَبة: ${count}.`
   }
 }
 

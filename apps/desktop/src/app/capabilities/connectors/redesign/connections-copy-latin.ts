@@ -266,6 +266,24 @@ export const fr: ConnectionsCopy = {
     toolNamePrefix: 'Nom de l’outil :',
     whatItDoes: 'Ce qu’il fait',
     whatItDoesHint: 'Choisissez-en un ou plusieurs. « Tout » efface les autres choix.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'Aucune alerte aujourd’hui.' : `${count} alerte${count === 1 ? '' : 's'} aujourd’hui.`),
+    description: 'Hermes le vérifie toutes les 5 minutes environ et vous prévient quand quelque chose compte.',
+    failed: 'L’enregistrement a échoué. Réessayez.',
+    firstCheck: 'Pas encore vérifié. La première vérification peut prendre jusqu’à 5 minutes.',
+    joiner: ' ',
+    lastChecked: time => `Dernière vérification : ${time}`,
+    lost: 'Ce compte n’est plus connecté : Hermes ne peut pas le vérifier. Si vous vous êtes reconnecté, activez la surveillance pour le nouveau compte.',
+    onlyDefaultAgent: 'Seul l’agent par défaut peut surveiller des comptes. Activez cette option pour lui.',
+    paused: 'Les vérifications sont en pause. Désactivez puis réactivez cette option pour les relancer.',
+    signInAgain: 'Ce compte doit être reconnecté avant que Hermes puisse le vérifier.',
+    title: 'Surveiller ce compte',
+    waiting: (count, time) =>
+      count === 0
+        ? `Rien en attente pour le résumé de ${time}.`
+        : `${count} élément${count === 1 ? '' : 's'} en attente pour le résumé de ${time}.`,
+    watching: count => `${count} compte${count === 1 ? '' : 's'} surveillé${count === 1 ? '' : 's'}.`
   }
 }
 
@@ -538,6 +556,24 @@ export const de: ConnectionsCopy = {
     toolNamePrefix: 'Werkzeugname:',
     whatItDoes: 'Was es tut',
     whatItDoesHint: 'Wähle eines oder mehrere. „Alle“ löscht andere Auswahl.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'Heute keine Hinweise.' : `Heute ${count} ${count === 1 ? 'Hinweis' : 'Hinweise'}.`),
+    description: 'Hermes prüft es etwa alle 5 Minuten und meldet sich, wenn etwas wichtig ist.',
+    failed: 'Das konnte nicht gespeichert werden. Versuche es erneut.',
+    firstCheck: 'Noch nicht geprüft. Bis zur ersten Prüfung kann es bis zu 5 Minuten dauern.',
+    joiner: ' ',
+    lastChecked: time => `Zuletzt geprüft: ${time}`,
+    lost: 'Dieses Konto ist nicht mehr verbunden, Hermes kann es nicht prüfen. Wenn du dich neu angemeldet hast, schalte das Beobachten für das neue Konto ein.',
+    onlyDefaultAgent: 'Nur der Standard-Agent kann Konten beobachten. Schalte dies dort ein.',
+    paused: 'Die Prüfungen sind pausiert. Schalte dies aus und wieder ein, um sie neu zu starten.',
+    signInAgain: 'Dieses Konto muss neu angemeldet werden, bevor Hermes es prüfen kann.',
+    title: 'Dieses Konto beobachten',
+    waiting: (count, time) =>
+      count === 0
+        ? `Nichts wartet auf die Zusammenfassung um ${time}.`
+        : `${count} ${count === 1 ? 'Eintrag wartet' : 'Einträge warten'} auf die Zusammenfassung um ${time}.`,
+    watching: count => `${count} ${count === 1 ? 'Konto wird' : 'Konten werden'} beobachtet.`
   }
 }
 
@@ -810,6 +846,24 @@ export const es: ConnectionsCopy = {
     toolNamePrefix: 'Nombre de la herramienta:',
     whatItDoes: 'Qué hace',
     whatItDoesHint: 'Elige una o varias. «Todas» borra las demás opciones.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'Ningún aviso hoy.' : `${count} ${count === 1 ? 'aviso' : 'avisos'} hoy.`),
+    description: 'Hermes la revisa cada 5 minutos aproximadamente y te avisa cuando hay algo importante.',
+    failed: 'No se pudo guardar. Inténtalo de nuevo.',
+    firstCheck: 'Aún sin revisar. La primera revisión puede tardar hasta 5 minutos.',
+    joiner: ' ',
+    lastChecked: time => `Última revisión: ${time}`,
+    lost: 'Esta cuenta ya no está conectada y Hermes no puede revisarla. Si volviste a iniciar sesión, activa la vigilancia en la cuenta nueva.',
+    onlyDefaultAgent: 'Solo el agente predeterminado puede vigilar cuentas. Activa esta opción allí.',
+    paused: 'Las revisiones están en pausa. Desactiva y vuelve a activar esta opción para reanudarlas.',
+    signInAgain: 'Hay que volver a iniciar sesión en esta cuenta para que Hermes pueda revisarla.',
+    title: 'Vigilar esta cuenta',
+    waiting: (count, time) =>
+      count === 0
+        ? `Nada pendiente para el resumen (${time}).`
+        : `${count} ${count === 1 ? 'elemento pendiente' : 'elementos pendientes'} para el resumen (${time}).`,
+    watching: count => `${count} ${count === 1 ? 'cuenta vigilada' : 'cuentas vigiladas'}.`
   }
 }
 

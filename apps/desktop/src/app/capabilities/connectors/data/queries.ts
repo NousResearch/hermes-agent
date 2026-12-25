@@ -45,13 +45,9 @@ import {
   connectorTools,
   listConnectors,
   listMcpServers,
-  mcpServerStatus
+  mcpServerStatus,
+  retryWhileConnecting
 } from './rpc'
-
-const CONNECTING_RETRIES = 5
-
-const retryWhileConnecting = (count: number, error: Error): boolean =>
-  count < CONNECTING_RETRIES && error.message === GATEWAY_NOT_CONNECTED_MESSAGE
 
 const read = (of: keyof typeof CONNECTOR_LIFETIMES) => ({
   gcTime: CONNECTOR_GC_TIME,

@@ -18,7 +18,7 @@ import {
   startAccountOperation
 } from './account-operations'
 import { accountsFor, memberDisabledTools, memberRevision, readPolicy } from './join'
-import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors } from './keys'
+import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors, watchStatusQueryKey } from './keys'
 import {
   asConnectorError,
   connectAccountConnectors,
@@ -232,6 +232,8 @@ export function useDisconnectAccount(scope: ProfileScope): AccountDisconnect {
         return await attempt(async () => {
           await removeConnectorAccount(owner, connectionId)
           invalidateConnectors(scope, 'list', 'accounts')
+          // The backend stops watching a removed account.
+          void queryClient.invalidateQueries({ queryKey: watchStatusQueryKey(scope) })
         })
       } finally {
         setPending(false)

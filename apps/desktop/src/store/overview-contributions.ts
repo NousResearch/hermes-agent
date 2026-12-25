@@ -11,6 +11,14 @@ export interface OverviewContribution {
   key: string
   /** Main-tab workspace pane id when mounted in a main tab; omitted for in-panel fallback. */
   paneId?: string
+  /** Directory controlled by this workspace's owner, independent of any remembered chat. */
+  workspace?: {
+    cwd: string
+    connectionId: string
+    profile: string
+    busy: boolean
+    change: (cwd: string) => Promise<void>
+  }
   /** Renders the contribution inside the Overview pane slot. */
   render: () => ReactNode
 }

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from gateway import hosted_rooms
@@ -49,6 +50,66 @@ def room_context(
         placement=placement, room_id=room_id, kind=CONTEXT_EVENT_KIND, before_seq=before_seq))
 
 
+def room_workspace(
+    store: Persistence, *, placement: HostedPlacement, room_id: str, before_seq: int | None = None,
+) -> str | None:
+    """An absent event leaves existing member sessions alone. An explicit reset restores their defaults."""
+    from gateway.session_policy import _stored_cwd_is_absolute
+
+    payload = store.hosted_rooms.latest_event_payload(
+        placement=placement, room_id=hosted_rooms._room_id(room_id), kind="room.workspace_set", before_seq=before_seq)
+    if payload is None:
+        return None
+    cwd = payload.get("cwd")
+    # A migrated room must stay readable so its owner can replace a foreign path.
+    if not isinstance(cwd, str) or (cwd and not _stored_cwd_is_absolute(cwd)):
+        raise hosted_rooms.HostedRoomError("Invalid stored group workspace")
+    return cwd
+
+
+def set_room_workspace(
+    store: Persistence, *, placement: HostedPlacement, room_id: str, event_id: str, cwd: str, service: Any,
+) -> dict[str, str]:
+    """Save a room-local directory without mutating any profile's private chat or shared notes."""
+    from hermes_constants import translate_cwd_for_wsl_backend
+    from persistence.core.errors import AuthorityRefusal
+
+    if service is None:
+        raise AuthorityRefusal("runtime_coordination_required")
+    state = _local_authority(store, placement, room_id)
+    room_id, event_id = state["room_id"], hosted_rooms._event_id(event_id)
+    if any((member.get("target") or {}).get("kind") == "peer" for member in state["members"]):
+        raise AuthorityRefusal("invalid_params", field="cwd")
+    if not isinstance(cwd, str) or "\x00" in cwd:
+        raise AuthorityRefusal("invalid_params", field="cwd")
+    if cwd:
+        cwd = translate_cwd_for_wsl_backend(cwd)
+        if not Path(cwd).is_absolute():
+            raise AuthorityRefusal("invalid_params", field="cwd")
+        try:
+            folder = Path(cwd).resolve()
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise AuthorityRefusal("invalid_params", field="cwd") from exc
+        cwd = str(folder)
+    # A lost response may be retried after a turn started or the directory vanished.
+    previous = store.hosted_rooms.event_by_id(placement=placement, room_id=room_id, event_id=event_id)
+    if previous is not None:
+        if previous["kind"] != "room.workspace_set" or previous["payload"] != {"cwd": cwd}:
+            raise hosted_rooms.EventConflictError("Event ID already used for a different room change.")
+        return {"workspace": cwd}
+    if cwd and not Path(cwd).is_dir():
+        raise AuthorityRefusal("invalid_params", field="cwd")
+    status = service.status(room_id)
+    if status["working"] or status["blocked"] or status["pending_actions"]:
+        raise AuthorityRefusal("session_busy")
+    hosted_rooms.append_event(
+        store, placement=placement, room_id=room_id, event_id=event_id, kind="room.workspace_set",
+        actor={"kind": "system", "id": "room-control"}, payload={"cwd": cwd},
+        authority_gateway_id=state["authority_gateway_id"], authority_epoch=state["authority_epoch"],
+        expected_latest_seq=state["latest_seq"])
+    return {"workspace": cwd}
+
+
 def groups_state_result(
         store: Persistence, room: Mapping[str, Any], service: Any, *, placement: HostedPlacement) -> dict[str, Any]:
     """``groups.state``'s answer for a room both backends read the same way: the room, and for a live room
@@ -58,6 +119,8 @@ def groups_state_result(
     result: dict[str, Any] = {"room": room, "change_events": True}
     if room.get("disbanded_at") is None:
         result["context"] = room_context(store, placement=placement, room_id=room["room_id"])
+        if placement == "profile":
+            result["workspace"] = room_workspace(store, placement=placement, room_id=str(room["room_id"])) or ""
         if service is not None:
             result["driver_status"] = service.status(str(room["room_id"]))
     return result

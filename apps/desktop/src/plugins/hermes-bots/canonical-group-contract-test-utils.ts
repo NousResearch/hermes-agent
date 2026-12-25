@@ -84,7 +84,7 @@ export const CANONICAL_GROUP_CAPABILITIES = declaredCapabilities({
   room_link: { enabled: false, reason: 'canonical_driver_required' },
   features: ['room_identity', 'monotonic_log', 'replayable_disband'],
   methods: ['groups.capabilities', 'groups.list', 'groups.list_all', 'groups.state', 'groups.log', 'groups.create', 'groups.rename', 'groups.context',
-    'groups.disband', 'groups.send', 'groups.attachment.upload', 'groups.attachment.download', 'groups.stop',
+    'groups.workspace.set', 'groups.disband', 'groups.send', 'groups.attachment.upload', 'groups.attachment.download', 'groups.stop',
     'groups.retry', 'groups.discard', 'groups.approve'],
   max_log_limit: 500
 })

@@ -91,6 +91,15 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                   and (m.get('target') or {}).get('kind', 'local') == 'local'}
         return tuple(sorted(set(self.local_profiles()) | seated))
 
+    def _task_workspace(self, identity):
+        # A retry or a later member of the same discussion must see the opening
+        # message's folder, not an edit made after the message was committed.
+        from gateway.hosted_room_context import room_workspace
+        from gateway.hosted_room_driver import get_task
+        task = get_task(self.store, identity, placement=self.placement)
+        return room_workspace(self.store, placement=self.placement, room_id=identity.room_id,
+                              before_seq=task['payload']['source_event_seq'])
+
     def attest(self, selector, operation, params):
         from dataclasses import asdict
         from gateway.hosted_room_driver import list_tasks
@@ -161,6 +170,11 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 raise AuthorityRefusal('permission_denied')
             if operation == 'submit':
                 from gateway.session_hosted_member_homes import record_attempt_home
+                workspace = self._task_workspace(matches[0]['identity'])
+                if workspace is not None:
+                    if params.get('_supports_room_workspace') is not True:
+                        raise AuthorityRefusal('runtime_coordination_required')
+                    result['workspace'] = workspace
                 record_attempt_home(authority_persistence(self.authority), room_id, member,
                                     matches[0]['identity'].task_id, matches[0]['execution_generation'], target_home)
             payload = matches[0]['payload']
@@ -247,7 +261,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 from gateway.session_hosted_transport import HostedRoomOwnerRPC
                 self.member_rpcs[key] = HostedRoomOwnerRPC(home=home,
                     source_home=self.authority.profile_id, room_id=binding.room_id,
-                    member_id=member, profile=profile)
+                    member_id=member, profile=profile, workspace_for_task=self._task_workspace)
                 return self.member_rpcs[key]
             def guard(identity, generation):
                 # The member check the admission write runs (``admit(hosted=)``) and the reads run.
@@ -265,7 +279,7 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
                 'hosted:' + binding.room_id + ':' + member)
             self.member_rpcs[key] = HostedRoomAuthorityRPC(self.authority, self.loop,
                 room_id=binding.room_id, member_id=member, profile=profile, principal=principal, authorize=authorize,
-                hosted_guard=guard)
+                hosted_guard=guard, workspace_for_task=self._task_workspace)
         return self.member_rpcs[key]
 
     def _stopping_attempt_homes(self, room_id, member, task_id=None):

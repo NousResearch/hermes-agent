@@ -39,10 +39,17 @@ interface Words { text: string; attachments: Attachment[] }
 interface SendRun { stopped: boolean; posted: boolean; settled: Promise<boolean> }
 interface RoomState {
   room: CanonicalRoom & { authority_epoch?: number; latest_seq?: number }
+  workspace?: string | null
   context?: CanonicalRoomContext | null
   driver_status?: RoomDriverStatus
   change_events?: boolean
 }
+
+// A path on one gateway has no meaning for peers on another machine.
+// Older gateways without a method list must never receive this mutation.
+const supportsRoomWorkspace = (methods: GroupMethods, state: RoomState | null) =>
+  methods?.has('groups.workspace.set') && state?.driver_status &&
+  !state.room.members?.some(member => member.target?.kind === 'peer')
 
 const sameGroupPayload = (payload: Record<string, unknown>, text: string, attachments: Attachment[], thread?: string) =>
   payload.text === text && JSON.stringify(payload.attachments ?? []) === JSON.stringify(attachments) &&
@@ -110,6 +117,7 @@ const usePortalShell = 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
 function useGroupOverviewBridge({
   binding,
   busy,
+  changeWorkspace,
   events,
   methods,
   openMembers,
@@ -122,10 +130,12 @@ function useGroupOverviewBridge({
   settingsOpen,
   state,
   statuses,
-  visible
+  visible,
+  workspaceBusy
 }: {
   binding: CanonicalGroupBinding
   busy: boolean
+  changeWorkspace: (cwd: string) => Promise<void>
   events: RoomEvent[]
   methods: GroupMethods
   openMembers?: (trigger: HTMLElement) => void
@@ -139,6 +149,7 @@ function useGroupOverviewBridge({
   state: RoomState | null
   statuses: Map<string, MemberStatus>
   visible: boolean
+  workspaceBusy: boolean
 }) {
   const portal = usePortalShell?.() ?? false
   const hasActiveOverviewKey = Boolean(host.state && 'activeOverviewKey' in host.state && host.state.activeOverviewKey)
@@ -156,12 +167,14 @@ function useGroupOverviewBridge({
   }
 
   const actions = useRef({
+    changeWorkspace,
     onManageMembers: openMembers,
     onOpenSettings: openSettings,
     onReviewAction: reviewAction,
     onSaved: refreshAfterChange
   })
   actions.current = {
+    changeWorkspace,
     onManageMembers: openMembers,
     onOpenSettings: openSettings,
     onReviewAction: reviewAction,
@@ -190,9 +203,18 @@ function useGroupOverviewBridge({
       paneId,
       room: { ...state.room, members: markRoomLead(state.room.members, state.context) },
       statuses,
-      working: roomWorking
+      working: roomWorking,
+      workspace: paneId && supportsRoomWorkspace(methods, state)
+        ? {
+            connectionId: binding.connectionId,
+            profile: binding.profile,
+            cwd: state.workspace ?? '',
+            busy: workspaceBusy,
+            change: cwd => actions.current.changeWorkspace(cwd)
+          }
+        : undefined
     })
-  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, state, statuses, visible])
+  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, state, statuses, visible, workspaceBusy])
 
   useEffect(() => () => unpublishGroupOverview(roomKey), [roomKey])
 
@@ -862,14 +884,30 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     onStop: () => void stop()
   })
 
+  const roomBusy = [busy, roomWorking, driver?.pending_actions?.length].some(Boolean)
   const { memberEditor, openMembers } = useCanonicalGroupMemberEditor({
-    binding, methods, onSaved: refreshAfterChange, room: state?.room,
-    roomBusy: [busy, roomWorking, driver?.pending_actions?.length].some(Boolean), visible
+    binding, methods, onSaved: refreshAfterChange, room: state?.room, roomBusy, visible
   })
+
+  const workspaceBusy = [roomBusy, driver?.blocked, !restored, journalError, pending, readError].some(Boolean)
+  const changeWorkspace = async (cwd: string) => {
+    // A native picker may resolve after a tab switch, a reconnect, or a new turn.
+    if (!alive.current || !visible || workspaceBusy || !supportsRoomWorkspace(methods, state)) {return}
+
+    await mutate(async () => {
+      const result = await canonicalGroupRequest<{ workspace: string }>(binding, 'groups.workspace.set', {
+        room_id: binding.roomId, event_id: randomUuid(), cwd
+      })
+
+      if (typeof result?.workspace !== 'string') {throw new Error(labels.pendingActionUnconfirmed)}
+      if (alive.current) {setState(current => current && { ...current, workspace: result.workspace })}
+    })
+  }
 
   const { detailsOpen, toggleOverview } = useGroupOverviewBridge({
     binding,
     busy,
+    changeWorkspace,
     events,
     methods,
     openMembers,
@@ -882,7 +920,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     settingsOpen,
     state,
     statuses,
-    visible
+    visible,
+    workspaceBusy
   })
 
   return <section className="flex h-full min-h-0" data-room-surface="" ref={roomSurface}>

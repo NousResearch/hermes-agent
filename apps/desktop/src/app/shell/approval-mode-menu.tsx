@@ -3,15 +3,6 @@ import { computed } from 'nanostores'
 import { useMemo } from 'react'
 
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
-import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
-import {
-  $activeTreeGroup,
-  $collapsedTreeSides,
-  $dismissedPanes,
-  $hiddenTreePanes,
-  $layoutTree,
-  isPaneVisible
-} from '@/components/pane-shell/tree/store'
 import {
   DropdownMenuLabel,
   DropdownMenuRadioGroup,
@@ -30,7 +21,7 @@ import {
   type ApprovalOwner,
   setApprovalModeForOwner
 } from '@/store/approval-mode'
-import { $lastApprovalContentPane, isApprovalContentPane } from '@/store/session-focus'
+import { $focusedContentPane } from '@/store/workspace-focus'
 
 import { useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
 
@@ -40,39 +31,8 @@ const declaresPerProfileApprovals = (paneId: string): boolean =>
 
 // A workspace that declares `approvalScope: 'per-profile'` (a group room) runs several
 // independently gated profiles, so the ambient profile's mode neither describes nor controls it.
-const $showsPerProfileWorkspace = computed(
-  [
-    $activeTreeGroup,
-    $layoutTree,
-    $lastApprovalContentPane,
-    $dismissedPanes,
-    $hiddenTreePanes,
-    $collapsedTreeSides,
-    $registryVersion
-  ],
-  (groupId, tree, remembered) => {
-    const active = tree && groupId ? findGroup(tree, groupId)?.active : undefined
-    const visible = (paneId?: null | string) => (paneId && isPaneVisible(paneId) ? paneId : undefined)
-
-    // A preview fronting the remembered pane's group covers it without leaving it.
-    const covered = (paneId: null | string) => {
-      if (!paneId || !tree || $hiddenTreePanes.get().has(paneId) || $dismissedPanes.get().has(paneId)) {
-        return undefined
-      }
-
-      const front = findGroupOfPane(tree, paneId)?.active
-
-      return front && !isApprovalContentPane(front) && visible(front) ? paneId : undefined
-    }
-
-    const content =
-      (isApprovalContentPane(active) && visible(active)) ||
-      visible(remembered) ||
-      covered(remembered) ||
-      visible(tree ? findGroupOfPane(tree, 'workspace')?.active : undefined)
-
-    return Boolean(content && declaresPerProfileApprovals(content))
-  }
+const $showsPerProfileWorkspace = computed([$focusedContentPane, $registryVersion], content =>
+  Boolean(content && declaresPerProfileApprovals(content))
 )
 
 export function useApprovalModeStatusbarItem(

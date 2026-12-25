@@ -15,6 +15,7 @@ import re
 import sys
 import threading
 import time
+import weakref
 from collections import deque
 from contextlib import suppress
 from datetime import datetime
@@ -1757,6 +1758,28 @@ def _compressor_max_tokens(agent):
     return GEMINI_DEFAULT_MAX_OUTPUT_TOKENS if is_native_gemini_base_url(agent.base_url) else None
 
 
+def _bind_stale_thinking_wire_predicate(agent, compressor) -> None:
+    """Bind the agent-bound wire-truth predicate onto *compressor*.
+
+    The closure keys off the live agent (via a weak reference, so the compressor does
+    not keep it alive): the answer follows route changes and runtime rejections.
+    """
+    # Lazy import (function level): message_sanitization and agent_init are mutually lazy.
+    from agent.message_sanitization import agent_stale_thinking_reaches_wire
+
+    # Weak reference: the evaluator closes over the agent, and
+    # agent -> compressor -> closure -> agent would otherwise be a reference cycle.
+    agent_ref = weakref.ref(agent)
+
+    def _stale_thinking_on_wire() -> bool:
+        _a = agent_ref()
+        if _a is None:            # agent collected: conservative full charge
+            return True
+        return agent_stale_thinking_reaches_wire(_a)
+
+    compressor._stale_thinking_on_wire_provider = _stale_thinking_on_wire
+
+
 def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_context_length, session_db,
                           persistence=None):
     _selected_engine = _select_context_engine(_agent_cfg)
@@ -1801,6 +1824,25 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
     agent.compression_enabled = cs.enabled
     agent.compression_in_place = cs.in_place
     _cc = agent.context_compressor
+    # The compaction trigger estimate (preflight) and the tail-budget walk must read the
+    # SAME wire truth, or a reasoning-heavy session can look over-threshold to one and
+    # fully tail-protected to the other — an infinite compaction loop. Bind an agent-bound
+    # EVALUATOR (not a snapshot value) so a rejection recorded mid-session is reflected
+    # immediately, and so every route change is covered (the predicate follows the agent).
+    try:
+        # A failure here must degrade to "no provider bound" (the compressor then
+        # falls back to its own route facts) rather than abort the agent build.
+        _bind_stale_thinking_wire_predicate(agent, _cc)
+    except Exception as exc:
+        # A failed bind silently reverts the compressor to rejection-blind route
+        # facts, which is the disagreement this binding exists to prevent. Warn,
+        # do not debug: the fallback is a degraded wire truth, not a detail.
+        logger.warning(
+            "could not bind the stale-thinking wire predicate to the compressor; "
+            "the compressor will use its own route facts (runtime reasoning "
+            "rejections will not be reflected in the compaction trigger estimate)",
+            exc_info=True,
+        )
     # Micro-compaction has no pre-compress checkpoint hook; suppress it while the gate is
     # armed (mirrors native_compaction.py).
     if cs.checkpoint_required and cs.micro_compact:

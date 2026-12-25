@@ -123,8 +123,10 @@ def _record_replaced(backups: list[Path]) -> None:
     atomic_write_text(record, "\n".join(previous) + "\n")
 
 
-def _move_to_restore_backup(path: Path, backup_root: Path, replaced: list[Path], undo: ExitStack) -> str:
-    """Move an existing skill directory into a restore backup, preserving rel path."""
+def _move_to_restore_backup(path: Path, backup_root: Path, names: set[str], replaced: list[Path],
+                            undo: ExitStack) -> str:
+    """Move an existing skill directory into a restore backup, preserving rel path. It counts as
+    ``replaced`` only when it declares one of *names*: a skill the user renamed stays loadable."""
     ss = _ss()
     rel = path.relative_to(ss._skills_dir())
     target, suffix = backup_root / rel, 0
@@ -133,7 +135,8 @@ def _move_to_restore_backup(path: Path, backup_root: Path, replaced: list[Path],
         target = (backup_root / rel).with_name(f"{rel.name}-{suffix}")
     ss._move_dir(path, target)
     undo.callback(ss._move_dir, target, path)
-    replaced.append(target)
+    if ss.read_skill_name(target / "SKILL.md", path.name) in names:
+        replaced.append(target)
     return rel.as_posix()
 
 
@@ -167,14 +170,18 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
                 ss._copy_dir(src, staged)  # Finish copying before touching the user's files.
             for md in ss._iter_active_skill_mds(sort=True):
                 match = md.parent
+                archived = match.is_relative_to(backup_root.parent)
+                # Inside a backup only the declared name counts: a skill the user named themselves can
+                # sit in a folder called like an official one.
                 if match != dest and match.exists() and (
-                        match.name == folder_name or ss.read_skill_name(md, match.name) in names):
-                    if match.is_relative_to(backup_root.parent):
+                        (match.name == folder_name and not archived) or ss.read_skill_name(md, match.name) in names):
+                    if archived:
                         replaced.append(match)  # already archived; never move it again
+                        backed_up.append(match.relative_to(ss._skills_dir()).as_posix())
                     else:
-                        backed_up.append(_move_to_restore_backup(match, backup_root, replaced, undo))
+                        backed_up.append(_move_to_restore_backup(match, backup_root, names, replaced, undo))
             if dest.exists() and not canonical_ok:
-                backed_up.append(_move_to_restore_backup(dest, backup_root, replaced, undo))
+                backed_up.append(_move_to_restore_backup(dest, backup_root, names, replaced, undo))
             if not dest.exists():
                 ss._move_dir(staged, dest)
                 undo.callback(ss._move_dir, dest, staged)
@@ -185,7 +192,7 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
     return {
         "ok": True, "message": "Official optional skill repair complete.", "restored": restored,
         "backfilled": _backfill_optional_provenance(quiet=True), "backed_up": backed_up,
-        "backup_dir": str(backup_root) if backed_up else ""}
+        "backup_dir": str(backup_root if backup_root.exists() else backup_root.parent) if backed_up else ""}
 
 
 def _index_installed_skill_dirs_by_name() -> dict[str, list[Path]]:

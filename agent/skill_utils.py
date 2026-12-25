@@ -87,16 +87,27 @@ def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[st
 
     def declared(path: str) -> str:
         fallback = os.path.basename(os.path.dirname(path))
+        header: list[str] = []
         try:
-            text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+            with open(path, encoding="utf-8-sig", errors="replace") as stream:
+                for line in stream:  # every active skill is read here: stop at the end of the header
+                    header.append(line)
+                    if not header[0].startswith("---") or (len(header) > 1 and line.rstrip() == "---"):
+                        break
         except OSError:
             return fallback
-        return str(parse_frontmatter(text)[0].get("name") or fallback)
+        return str(parse_frontmatter("".join(header))[0].get("name") or fallback)
 
     if nested := backups - hidden:
         active = {declared(p) for p in skill_mds if p not in backups}
         hidden |= {p for p in nested if declared(p) in active}
     return [p for p in paths if p not in hidden]
+
+
+def iter_installed_skill_mds(root: Path) -> list[Path]:
+    """Every SKILL.md of a direct ``rglob`` under *root*, minus excluded paths and replaced backups."""
+    found = [str(md) for md in root.rglob("SKILL.md") if not is_excluded_skill_path(md)] if root.exists() else []
+    return [Path(p) for p in drop_replaced_restore_backups(root, found)]
 
 
 def can_read_skills() -> bool:
@@ -502,9 +513,11 @@ def skill_candidate_rank(skill_md, root) -> tuple[bool, int]:
 def pick_skill_candidate(candidates) -> tuple[Optional[int], list[int]]:
     """Winner index among one identifier's ``(tier, root, rank, skill_md)`` candidates, plus the
     winning tier's contender indexes. The lowest tier wins; inside it a lone candidate wins, identical
-    copies under one root resolve to the strictly best ``rank``, anything else is ambiguous (None)."""
+    copies under one root resolve to the strictly best ``rank``, anything else is ambiguous (None).
+    A skill kept inside a repair backup competes only when no active skill has the name."""
     top = min(c[0] for c in candidates)
     contenders = [i for i, c in enumerate(candidates) if c[0] == top]
+    contenders = [i for i in contenders if RESTORE_BACKUPS_DIR not in Path(candidates[i][3]).parts] or contenders
     if len(contenders) > 1 and len({candidates[i][1] for i in contenders}) == 1 and provably_same_skill(
             [candidates[i][3] for i in contenders]):
         ranked = sorted(contenders, key=lambda i: candidates[i][2])

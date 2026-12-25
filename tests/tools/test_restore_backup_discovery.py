@@ -58,6 +58,38 @@ def _write(path, name, body):
     (path / "SKILL.md").write_text(f"---\nname: {name}\ndescription: demo\n---\n{body}\n", encoding="utf-8")
 
 
+@pytest.mark.parametrize("home", ["widget", "notes"])  # archived with widget, or moved by the second repair
+def test_user_named_skill_in_an_official_folder_name_stays_usable(tmp_path, monkeypatch, home):
+    """The folder is called like an official skill, the skill in it is not: repairing the official one keeps both."""
+    skills = get_hermes_home() / "skills"
+    monkeypatch.setenv("HERMES_OPTIONAL_SKILLS", str(tmp_path / "optional"))
+    _write(tmp_path / "optional" / "widget", "widget", "official")
+    _write(tmp_path / "optional" / "outline", "outline", "official outline")
+    _write(skills / "widget", "widget", "my edit")
+    _write(skills / home / "outline", "my-notes", "my own notes")
+    restore_official_optional_skill("widget", restore=True)
+    restore_official_optional_skill("outline", restore=True)
+    assert "my own notes" in json.loads(skill_view("my-notes"))["content"]
+    assert "official outline" in json.loads(skill_view("outline"))["content"]
+
+
+def test_scanners_agree_a_replaced_copy_is_gone_after_uninstall(tmp_path, monkeypatch):
+    from gateway.run import _check_unavailable_skill
+    from tools import skill_lock, skill_usage
+
+    skills = get_hermes_home() / "skills"
+    monkeypatch.setenv("HERMES_OPTIONAL_SKILLS", str(tmp_path / "optional"))
+    _write(tmp_path / "optional" / "widget", "widget", "official")
+    _write(skills / "widget", "widget", "my edit")
+    _write(skills / "widget" / "outline", "outline", "my own skill")
+    (get_hermes_home() / "config.yaml").write_text("skills:\n  disabled: [widget]\n", encoding="utf-8")
+    restore_official_optional_skill("widget", restore=True)
+    shutil.rmtree(skills / "widget")
+    assert "official/widget" in (_check_unavailable_skill("widget") or "")
+    assert [name for name, _ in skill_lock._skill_dirs(None)] == ["outline"]
+    assert [row["name"] for row in skill_usage.usage_report()] == ["outline"]
+
+
 @pytest.mark.parametrize("old", ["widget", "other/widget", None])  # None: "widget" was only a category folder
 def test_repair_hides_only_the_replaced_copy(tmp_path, monkeypatch, old):
     skills = get_hermes_home() / "skills"

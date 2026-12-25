@@ -397,8 +397,9 @@ def strip_anthropic_cache_control(api_messages: list[dict[str, Any]]) -> list[di
         first_part_marked = user_pair and "cache_control" in content[0] and "cache_control" not in content[1]
         first_system_marked = role == "system" and bool(content) and isinstance(content[0], dict) and "cache_control" in content[0]
         if _has_part_marker(content):
+            from agent.conversation_compression_image_shrink import copy_part_without
             content = msg["content"] = [
-                {k: v for k, v in part.items() if k != "cache_control"}
+                copy_part_without(part, "cache_control")
                 if isinstance(part, dict) and "cache_control" in part else part for part in content
             ]
         plain_text_parts = content and all(

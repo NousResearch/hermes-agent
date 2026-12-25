@@ -4,7 +4,7 @@ import { useCallback } from 'react'
 import { windowPrimaryRowId } from '@/app/gateway/hooks/cloud-primary'
 import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import { $connectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
+import { $connectionSockets, $openConnectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
@@ -119,13 +119,16 @@ export function useMachineState(connectionId: null | string): MachineState {
   return machineState(row, selected, gatewayState, roster, machineRowFacts(row, registry, failures, sockets))
 }
 
-/** `useMachineLinkOpen` as a lookup, for a reader that asks about several machines in one render. */
-export function useMachineLinkCheck(): (connectionId: null | string) => boolean {
+/** `useMachineLinkOpen` as a lookup, for a reader that asks about several machines in one render.
+ *  *liveOnly* does not count the remembered `open` of a torn-down socket: for a reader whose request
+ *  would dial, and so wake, that machine again. */
+export function useMachineLinkCheck({ liveOnly = false } = {}): (connectionId: null | string) => boolean {
   const registry = useStore($connectionsRegistry)
   const active = useStore($activeConnectionId)
   const primaryRoute = useStore($primaryGatewayRoute)
   const gatewayState = useStore($gatewayState)
   const sockets = useStore($connectionSockets)
+  const openNow = useStore($openConnectionSockets)
   const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
 
   return connectionId => {
@@ -135,7 +138,7 @@ export function useMachineLinkCheck(): (connectionId: null | string) => boolean 
       return gatewayState === 'open'
     }
 
-    return Boolean(row && sockets[row] === 'open')
+    return Boolean(row && (liveOnly ? openNow.has(row) : sockets[row] === 'open'))
   }
 }
 

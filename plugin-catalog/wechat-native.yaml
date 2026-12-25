@@ -1,0 +1,33 @@
+name: wechat-native
+repo: https://github.com/Linteresting/hermes-agent-wechat
+sha: 1f00c722a3c59161b3b2cd4058b3c75935a59777
+subdir: hermes_wechat
+description: >-
+  Allowlisted personal WeChat text and opt-in media bridge for Hermes Agent
+  over a local Agent WeChat Native daemon (loopback HTTP, single-account scoped
+  token, native @ / own-reply quote group triggers, SQLite idempotent delivery
+  ledger, zero extra Python dependencies). Disclosure — connects only to your
+  own local Agent WeChat Native loopback HTTP service (http://127.0.0.1:PORT)
+  using a single-account scoped WECHAT_NATIVE_TOKEN stored in Hermes .env;
+  Agent WeChat Native is an unofficial third-party WeChat client you run
+  separately. Stores cursor, hashed message/room identifiers, and delivery
+  states (never message bodies) in <HERMES_HOME>/plugin-data/wechat-native/state.db,
+  and optionally reads operator-curated media from <HERMES_HOME>/plugin-data/wechat-native/outbox.
+  Opt-in media features use your configured Hermes vision, STT, and TTS backends.
+maintainer: Linteresting
+tier: community
+category: platform
+requires_hermes: ">=1.0.8"
+version: "0.3.0"
+docs_url: https://github.com/Linteresting/hermes-agent-wechat#readme
+platforms:
+  - linux
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WECHAT_NATIVE_URL
+    - WECHAT_NATIVE_ACCOUNT
+    - WECHAT_NATIVE_OWNER
+    - WECHAT_NATIVE_TOKEN

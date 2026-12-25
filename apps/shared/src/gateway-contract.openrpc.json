@@ -10891,6 +10891,18 @@
             "default": null,
             "title": "Approval Kind"
           },
+          "optional": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Optional"
+          },
           "edit": {
             "anyOf": [
               {

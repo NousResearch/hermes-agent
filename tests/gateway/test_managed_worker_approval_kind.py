@@ -130,7 +130,7 @@ async def test_a_persons_message_withdraws_a_workers_suggestion_and_never_a_requ
                    "allow_session": optional, "allow_permanent": optional}
              for pid, optional in (("outward", False), ("jobs", True))}
     if once_only:
-        cards["jobs"].update(allow_session=False, allow_permanent=False, pattern_key="cron_create")
+        cards["jobs"].update(allow_session=False, allow_permanent=False, optional=True)
     with db:
         if typed == "before the card":
             await _submit(authority, "typed", "and book a taxi too")

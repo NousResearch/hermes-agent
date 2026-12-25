@@ -422,12 +422,13 @@ def test_a_finished_task_worth_repeating_is_offered_once_and_saved_only_when_all
     monkeypatch.setattr("hermes_cli.observability.shared_metrics_events.record_routine_offer",
                         lambda **row: counted.append((row["event"], row["surface"])))
     terminal_tool.set_approval_callback(
-        lambda command, description, **card: shown.append((description, card.get("allow_permanent"))) or answer)
+        lambda command, description, **card: shown.append((description, card.get("allow_permanent"), card["optional"])) or answer)
     if history_locked:  # another program holds suggestions.json: the allowed job is still saved
         monkeypatch.setattr(suggestions, "record_answer", lambda **_: (_ for _ in ()).throw(PermissionError("locked")))
     assert len(_finished_task(agent, monkeypatch, tmp_path, _REPEAT)) == 1
     assert len(shown) == 1 and "Inbox digest" in shown[0][0] and "it can use file" in shown[0][0]
-    assert shown[0][1] is False  # it reaches beyond the chat: asked every time, no "always"
+    # It reaches beyond the chat: asked every time, no "always". A message typed over it still dismisses it.
+    assert shown[0][1:] == (False, True)
     assert [job["schedule_display"] for job in jobs.load_jobs()] == saved
     assert counted == [("shown", "cli"), ("accepted" if saved else "declined", "cli")]
     if history_locked:

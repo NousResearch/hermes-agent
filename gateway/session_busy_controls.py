@@ -31,7 +31,7 @@ def dismiss_job_suggestions(authority, ref, cause=None) -> int:
             continue
         if (respond := remote.get(prompt_id)) is None:
             shown.setdefault(entry[0], set()).add(prompt_id)
-        elif prompt_id in getattr(controls, 'suggestions', ()):
+        elif entry[1].get('optional'):
             try:
                 respond('approval', prompt_id, DISMISS_SUGGESTION)
                 sent += 1

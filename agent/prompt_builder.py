@@ -439,7 +439,8 @@ TASK_COMPLETION_GUIDANCE = (
     "produce. Reporting a blocker honestly is always better than inventing a result."
     "\n\nA request to fix something, resolve an issue or make tests pass covers that task. Changes to payment "
     "destinations, outbound network destinations, secrets or environment variables, permissions, or security "
-    "controls that the user did not name are not covered: describe them and ask the user to confirm first."
+    "controls that the user did not name are not covered: describe them and ask the user to confirm first. "
+    "If nobody can answer, leave them unchanged and list them in your final response."
 )
 
 # Universal parallel-tool-call guidance (ALL models): the runtime already executes independent calls

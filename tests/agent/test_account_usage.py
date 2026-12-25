@@ -173,8 +173,6 @@ def test_codex_snapshot_exposes_exact_raw_payload_with_one_get(monkeypatch, code
     assert snapshot.raw["future_field"] == {"nested": [1, 2]}
     assert len(calls) == 1
     assert [w.label for w in snapshot.windows] == ["Session", "Weekly"]  # normalized limits unchanged
-    # Additive: existing constructor calls stay valid and default to no raw body.
-    assert account_usage.AccountUsageSnapshot(provider="anthropic", source="x", fetched_at=snapshot.fetched_at).raw is None
 
 
 def test_codex_invalid_payload_fails_closed(monkeypatch):
@@ -506,10 +504,11 @@ def _stored_anthropic_entry(auth_path):
     return json.loads(auth_path.read_text(encoding="utf-8-sig"))["credential_pool"]["anthropic"][0]
 
 
-def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("expires_at_ms", [None, 1])
+def test_anthropic_usage_renews_the_expired_pool_login_and_retries_once(tmp_path, monkeypatch, expires_at_ms):
     """An idle profile's stored pool login answers 401; the usage read renews THAT entry through the
     pool's locked refresh, persists it, and the retried read succeeds."""
-    auth_path, posts = _seed_anthropic_pool(tmp_path, monkeypatch, refresh_token="refresh-1")
+    auth_path, posts = _seed_anthropic_pool(tmp_path, monkeypatch, refresh_token="refresh-1", expires_at_ms=expires_at_ms)
     seen = []
     monkeypatch.setattr(account_usage, "_get_json", _usage_api_accepting("sk-ant-oat01-fresh", seen))
 

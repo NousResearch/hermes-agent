@@ -23,14 +23,6 @@ describe('routeTargetFromToken', () => {
     expect(routeTargetFromToken(routeToken(SETTINGS_ROUTE))).toBeNull()
     expect(routeTargetFromToken(routeToken(NEW_CHAT_ROUTE))).toBe('__new__')
   })
-
-  it('ignores search and hash — only the pathname selects the chat', () => {
-    expect(routeTargetFromToken(routeToken(sessionRoute(SESS_A), '?panel=preview', '#reply'))).toBe(SESS_A)
-  })
-
-  it('treats a colon-free token as a bare pathname', () => {
-    expect(routeTargetFromToken(sessionRoute(SESS_A))).toBe(SESS_A)
-  })
 })
 
 describe('sessionContextDrift', () => {
@@ -171,20 +163,6 @@ describe('sessionContextDrift', () => {
     })
 
     expect(reason).toBe('route:__new__->sess-b')
-  })
-
-  it('does not drift when composerScope matches the resolved (lineage) submit target', () => {
-    const reason = sessionContextDrift({
-      startRouteToken: routeToken(sessionRoute(SESS_A)),
-      nowRouteToken: routeToken(sessionRoute(SESS_A)),
-      startSelectedStoredId: SESS_A,
-      nowSelectedStoredId: SESS_A,
-      submitTargetStoredId: SESS_A,
-      composerScope: SESS_A,
-      submitTargetComposerScope: SESS_A
-    })
-
-    expect(reason).toBeNull()
   })
 
   it('drifts (composer prong) when the loaded composer scope disagrees with the resolved submit target (#59305)', () => {

@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -778,14 +779,21 @@ def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None):
     return {**result, "job_id": job["id"]}
 
 
-def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None):
+def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
     selected = _job_profile(job_id, profile)
+    existing = _call_cron_for_profile(selected, "get_job", job_id) if undo_session else None
     try:
         removed = _mutate_cron_for_profile(selected, "remove_job", job_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not removed:
         raise _job_not_found()
+    if undo_session and existing:  # Desktop's Undo: the chat that saved the job hears it at its next turn
+        from cron.session_notes import add_session_note
+        from hermes_cli.web_server_cron import _cron_store_scope
+        with _cron_store_scope(_cron_profile_home(selected)[1]):
+            add_session_note(undo_session, f'[Schedule] The user removed "{existing.get("name") or job_id}" '
+                                           "with Undo; it is no longer scheduled.")
     return {"ok": True}
 
 
@@ -813,6 +821,39 @@ async def list_cron_job_runs(job_id: str, profile: Optional[str] = None, limit: 
 @router.post("/api/cron/jobs")
 async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
     return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile)
+
+
+def _paused_route(profile: str) -> dict[str, str]:
+    from hermes_cli.install_identity import get_install_id
+
+    if not profile.strip():
+        raise HTTPException(status_code=400, detail="Paused creation requires a profile.")
+    name, _home = _cron_profile_home(profile)
+    install_id = get_install_id()
+    if not install_id:
+        raise HTTPException(status_code=503, detail="Cannot verify the target installation.")
+    return {"install_id": install_id, "profile": name}
+
+
+@router.get("/api/cron/jobs/paused/{draft_id}")
+async def paused_cron_target(draft_id: UUID, profile: str):
+    """Resolve the backend's actual profile after Desktop has translated any routing alias."""
+    return await _run_cron_dashboard_io(_paused_route, profile)
+
+
+@router.post("/api/cron/jobs/paused/{draft_id}")
+async def create_paused_cron_job(
+    draft_id: UUID, body: CronJobCreate, profile: str,
+    expected_profile: Optional[str] = None, expected_install: Optional[str] = None,
+):
+    """A separate route: an older server can ignore unknown create fields and arm the job."""
+    if not profile.strip() or not body.paused:
+        raise HTTPException(status_code=400, detail="Paused creation requires a profile and paused=true.")
+    if expected_profile is not None or expected_install is not None:
+        target = await _run_cron_dashboard_io(_paused_route, profile)
+        if target != {"profile": expected_profile, "install_id": expected_install}:
+            raise HTTPException(status_code=409, detail="The target machine or profile has changed.")
+    return await _run_cron_dashboard_io(_create_cron_job_sync, body, profile, str(draft_id))
 
 
 @router.get("/api/cron/delivery-targets")
@@ -869,8 +910,8 @@ async def cancel_cron_job(job_id: str, profile: Optional[str] = None):
 
 
 @router.delete("/api/cron/jobs/{job_id}")
-async def delete_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile)
+async def delete_cron_job(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
+    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile, undo_session)
 
 
 @router.post("/api/cron/fire")

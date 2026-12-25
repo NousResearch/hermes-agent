@@ -439,6 +439,8 @@ _sessions_db_sig_cache: dict[str, tuple[object, tuple | None, bool]] = {}
 
 
 _MTIME_FALLBACK = "mtime-fallback"
+# All profiles share one watcher thread. Opening the reader can hit a lock before the first query.
+_WATCH_READ_TIMEOUT_S = 0.05
 
 
 def _db_identity(db_path: Path):
@@ -481,13 +483,13 @@ def _db_content_sig(db_path: Path, cache: dict, read, *, fallback=lambda mtime: 
 def _session_rows_sig(db_path: Path, mtime):
     from persistence_assembly import open_persistence_reader
 
-    with open_persistence_reader(db_path) as persistence:
-        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=0.05)
+    with open_persistence_reader(db_path, patience_s=_WATCH_READ_TIMEOUT_S, record_init_error=False) as persistence:
+        revision = persistence.maintenance.session_projection_revision(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
         if revision is not None:
             # A revision counts commits, not content: a restored or swapped-in store can tie it, so the
             # file's identity is part of what it means.
             return ("revision", _db_identity(db_path), revision), False
-        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=0.05)
+        projection = persistence.maintenance.session_projection_digest(busy_timeout_s=_WATCH_READ_TIMEOUT_S)
     if projection is None:
         # A state.db without a readable sessions table (foreign schema, legacy or transient file): keep
         # the old mtime contract so any move still wakes the sidebar instead of silently never broadcasting.
@@ -662,24 +664,39 @@ def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
 
 
 def _projects_sig():
-    """Per-profile stat signature of projects.db (+ WAL) for the watcher home and every served
-    sibling profile. The CLI and other windows write projects.db directly — nothing in
-    their process touches this gateway's transports — so the file is the only shared
-    signal, exactly like state.db (#53046, #56757).
+    """Per-profile signature of every projects store the watcher cares about.
+
+    Profiles on one host share ``<host_root>/projects.db`` (the CLI and other windows write it
+    directly), so a change there names every profile of that host. Each sibling profile's legacy
+    pre-shared ``projects.db`` is still watched when present, so an old writer keeps refreshing
+    the one profile it belongs to until its data is migrated.
 
     An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
     counting it turned each projects.tree read into a projects.changed that triggered more reads.
     A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
-    sigs: dict[str, tuple] = {}
-    for profile, root in _watched_profile_homes().items():
+    from hermes_constants import profile_layout_root
+
+    homes = _watched_profile_homes()
+    shared: dict[Path, list[str]] = {}
+    for profile, home in homes.items():
+        shared.setdefault(profile_layout_root(home), []).append(profile)
+
+    def _store_sig(root: Path) -> tuple:
         paths = [root / "projects.db"]
         wal = root / "projects.db-wal"
         with contextlib.suppress(OSError):
             if wal.stat().st_size:
                 paths.append(wal)
-        fsig = _files_sig(paths)
-        if fsig:
-            sigs[profile] = fsig
+        return _files_sig(paths)
+
+    shared_sigs = {root: _store_sig(root) for root in shared}
+    sigs: dict[str, tuple] = {}
+    for profile, home in homes.items():
+        root = profile_layout_root(home)
+        legacy_sig = _store_sig(home) if home != root else ()
+        combined = (shared_sigs[root], legacy_sig)
+        if any(combined):
+            sigs[profile] = combined
     return sigs
 
 
@@ -778,7 +795,7 @@ def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
         return room_change_rows(target, placement=placement), False
     from persistence_assembly import open_persistence_reader
 
-    with open_persistence_reader(target) as persistence:
+    with open_persistence_reader(target, patience_s=_WATCH_READ_TIMEOUT_S, record_init_error=False) as persistence:
         return room_change_rows(persistence, placement=placement), False
 
 

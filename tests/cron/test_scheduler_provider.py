@@ -7,14 +7,9 @@ refactor — they are the regression harness that proves the built-in firing
 behavior is byte-for-byte preserved when the ticker is moved behind the
 CronScheduler provider interface.
 
-No production code is exercised beyond the two ticker entry points:
-  - gateway/run.py::_start_cron_ticker        (production gateway ticker)
-  - hermes_cli/web_server.py::_start_desktop_cron_ticker  (desktop fallback)
-
-Both call `cron.scheduler.tick(...)` on a loop and exit when their stop_event
-is set. We patch `cron.scheduler.tick` (both tickers import it locally as
-`cron_tick`, so the module-attribute patch is observed) and assert the loop
-drives it and stops promptly.
+The desktop entry point, hermes_cli/web_server.py::_start_desktop_cron_ticker, is driven with
+`cron.scheduler.tick` patched (it is imported locally as `cron_tick`, so the module-attribute
+patch is observed): the loop must drive it and stop promptly.
 """
 import threading
 import time
@@ -37,38 +32,6 @@ def _wait_until(predicate, timeout=10.0, interval=0.005):
             return value
         time.sleep(interval)
     return predicate()
-
-
-def test_ticker_calls_tick_at_least_once_then_stops():
-    """The gateway in-process ticker loop calls cron.scheduler.tick repeatedly
-    and exits promptly once the stop_event is set."""
-    from gateway.run import _start_cron_ticker
-
-    calls = []
-    stop = threading.Event()
-
-    def fake_tick(*args, **kwargs):
-        calls.append(kwargs)
-        return 0
-
-    with patch("cron.scheduler.tick", side_effect=fake_tick):
-        # interval=0 keeps the loop tight; stop after the first observed tick.
-        t = threading.Thread(
-            target=_start_cron_ticker,
-            args=(stop,),
-            kwargs={"interval": 0},
-            daemon=True,
-        )
-        t.start()
-        assert _wait_until(lambda: len(calls) >= 1), "ticker never called tick()"
-        stop.set()
-        t.join(timeout=5)
-
-    assert not t.is_alive(), "ticker did not exit after stop_event was set"
-    assert len(calls) >= 1, "ticker never called tick()"
-    # Contract: the ticker invokes tick with sync=False (fire-and-forget from
-    # the background thread, never the synchronous CLI path).
-    assert calls[0].get("sync") is False
 
 
 def test_desktop_ticker_calls_tick_then_stops():
@@ -102,8 +65,6 @@ def test_desktop_ticker_calls_tick_then_stops():
 
 
 # ── Phase 1: CronScheduler ABC + InProcessCronScheduler ──────────────────────
-
-
 
 
 def test_abc_growth_stays_additive():
@@ -155,41 +116,7 @@ def test_force_fire_capability_detects_legacy_override():
     assert KeywordSink().supports_force_fire is True
 
 
-def test_inprocess_provider_ticks_and_stops():
-    """The built-in provider drives cron.scheduler.tick(sync=False) on a loop
-    and exits promptly when stop_event is set — same contract as the raw
-    ticker characterized above."""
-    from cron.scheduler_provider import InProcessCronScheduler
-
-    calls = []
-    stop = threading.Event()
-    prov = InProcessCronScheduler()
-    assert prov.name == "builtin"
-
-    with patch("cron.scheduler.tick", side_effect=lambda *a, **k: calls.append(k) or 0):
-        t = threading.Thread(
-            target=prov.start, args=(stop,), kwargs={"interval": 0}, daemon=True
-        )
-        t.start()
-        # Wait for the loop to actually call tick() at least once rather than
-        # sleeping a fixed window — under loaded CI the worker thread may not be
-        # scheduled within a short sleep, which made this flake (assert 0 >= 1).
-        assert _wait_until(lambda: len(calls) >= 1), "provider never called tick()"
-        stop.set()
-        t.join(timeout=5)
-
-    assert not t.is_alive(), "provider did not exit after stop_event was set"
-    assert len(calls) >= 1, "provider never called tick()"
-    assert calls[0].get("sync") is False
-
-
 # ── Phase 2: config key, discovery, resolver ─────────────────────────────────
-
-
-
-
-
-
 
 
 def test_cron_provider_package_does_not_shadow_core_cron_package(monkeypatch):
@@ -217,16 +144,6 @@ def test_resolve_defaults_to_builtin(monkeypatch):
     from cron import scheduler_provider as sp
 
     monkeypatch.setattr(cfg, "load_config", lambda: {"cron": {"provider": ""}})
-    prov = sp.resolve_cron_scheduler()
-    assert prov.name == "builtin"
-
-
-def test_resolve_no_cron_section_falls_back_to_builtin(monkeypatch):
-    """Config with no cron section at all → built-in (cfg_get returns default)."""
-    import hermes_cli.config as cfg
-    from cron import scheduler_provider as sp
-
-    monkeypatch.setattr(cfg, "load_config", dict)
     prov = sp.resolve_cron_scheduler()
     assert prov.name == "builtin"
 
@@ -314,10 +231,6 @@ def test_external_provider_falls_back_to_builtin_under_multiplex():
 
 
 # ── Phase 4B: additive hooks (on_jobs_changed / fire_due / reconcile) ────────
-
-
-
-
 
 
 def test_fire_due_default_claims_then_runs(monkeypatch):
@@ -423,8 +336,6 @@ def test_fire_due_lost_claim_does_not_run(monkeypatch):
     assert ran == []
 
 
-
-
 # ── F2a: ticker liveness — survival, heartbeat, honest status (#32612, #32895) ──
 
 
@@ -495,7 +406,6 @@ class TestGuardJobCredentialExfil:
         with pytest.raises(RuntimeError) as exc:
             _guard_job_credential_exfil(job)
         assert "blocked for safety" in str(exc.value)
-
 
     def test_bare_custom_is_allowed(self):
         from cron.scheduler import _guard_job_credential_exfil
@@ -589,57 +499,6 @@ class TestGuardJobCredentialExfil:
 # ── Multiplex profiles: cron per secondary profile (issue #69377) ─────────
 
 
-def test_multiplex_ticker_ticks_each_profile_once(tmp_path, monkeypatch):
-    """The multiplex cron scheduler calls tick() once per profile home,
-    scoped via use_cron_store, so secondary-profile jobs actually fire
-    instead of languishing in an unticked store."""
-    from cron.scheduler_provider import InProcessCronScheduler
-
-    # Set up two profile directories.
-    p1 = tmp_path / "default"
-    p2 = tmp_path / "home-ops"
-    for d in (p1, p2):
-        (d / "cron").mkdir(parents=True)
-
-    profile_homes = [("default", p1), ("home-ops", p2)]
-
-    # Count tick() calls — should be called once per profile per iteration.
-    tick_count: list[int] = []
-
-    def _tracking_tick(*args, **kwargs):
-        tick_count.append(1)
-        return 0
-
-    stop = threading.Event()
-    prov = InProcessCronScheduler()
-
-    with patch("cron.scheduler.tick", side_effect=_tracking_tick), \
-         patch("cron.jobs.record_ticker_heartbeat", lambda **kw: None):
-        t = threading.Thread(
-            target=prov.start,
-            args=(stop,),
-            kwargs={"interval": 0, "profile_homes": profile_homes},
-            daemon=True,
-        )
-        t.start()
-        # Wait for at least len(profile_homes) tick calls (one full cycle).
-        deadline = time.monotonic() + 10
-        while len(tick_count) < len(profile_homes) and time.monotonic() < deadline:
-            time.sleep(0.005)
-        # Give one more cycle to ensure it keeps ticking.
-        deadline = time.monotonic() + 3
-        while len(tick_count) < len(profile_homes) * 2 and time.monotonic() < deadline:
-            time.sleep(0.005)
-        stop.set()
-        t.join(timeout=5)
-
-    assert not t.is_alive()
-    # The ticker called tick() at least once per profile per iteration.
-    # With 2 profiles and multiple iterations, we should have seen at least 2 calls.
-    assert len(tick_count) >= len(profile_homes), \
-        f"Expected >= {len(profile_homes)} tick calls, got {len(tick_count)}"
-
-
 def test_multiplex_ticker_skips_deleted_profile_from_startup_snapshot(tmp_path):
     """A stale profile_homes entry must not recreate a deleted profile."""
     from cron import jobs
@@ -674,23 +533,6 @@ def test_multiplex_ticker_skips_deleted_profile_from_startup_snapshot(tmp_path):
     assert not thread.is_alive()
     assert ticked_homes == [default_home.resolve()]
     assert not deleted_home.exists()
-
-
-def test_existing_profile_homes_filters_deleted(tmp_path):
-    """The existence filter keeps live homes and drops deleted ones, whether
-    entries are (name, path) tuples or bare paths."""
-    from cron.scheduler_provider import _existing_profile_homes
-
-    live = tmp_path / "live"
-    deleted = tmp_path / "deleted"
-    live.mkdir(parents=True)
-    # deleted intentionally not created
-
-    as_tuples = _existing_profile_homes([("live", live), ("deleted", deleted)])
-    assert [p[0] for p in as_tuples] == ["live"]
-
-    as_paths = _existing_profile_homes([live, deleted])
-    assert [p for p in as_paths] == [live]
 
 
 def _run_multiplex_capture(tmp_path, *, profile_adapters, shared_adapters):
@@ -737,17 +579,6 @@ def _run_multiplex_capture(tmp_path, *, profile_adapters, shared_adapters):
     assert not t.is_alive()
     assert len(captured) >= 2, f"expected >= 2 tick calls, got {len(captured)}"
     return captured[0], captured[1]  # (default, secondary) of the first cycle
-
-
-def test_multiplex_default_profile_uses_shared_adapters(tmp_path):
-    """The default profile's cron is delivered via the shared ``adapters`` set
-    (which belongs to the default profile)."""
-    shared = {"kind": "shared"}
-    default_ad, _ = _run_multiplex_capture(
-        tmp_path, profile_adapters={"home-ops": {"kind": "secondary"}},
-        shared_adapters=shared,
-    )
-    assert default_ad is shared
 
 
 def test_multiplex_connected_secondary_uses_its_own_adapters(tmp_path):

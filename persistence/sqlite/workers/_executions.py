@@ -3,7 +3,7 @@
 from persistence.core.errors import AuthorityRefusal
 
 from ..authority._runtime import (
-    _epoch, _linked_worker_admission, _secret_digest, _session, _text, _worker_assignment,
+    _epoch, _linked_worker_execution, _secret_digest, _session, _text, _worker_assignment,
     _worker_public,
 )
 
@@ -57,9 +57,9 @@ def adopt_worker_execution(holder, *, epoch: int, execution_id: str, session_id:
         # left to settle it (and Discard refuses `started`); refuse it so recovery's verdict stands.
         if execution_id.startswith('admission-worker:') and row['owner_epoch'] != epoch:
             raise AuthorityRefusal('stale_epoch')
-        linked = _linked_worker_admission(
-            conn, session_id, generation, row['owner_epoch'], ('started', 'unknown'))
-        if linked is not None:
+        # Every member of the linked execution moves together: a grouped claim is one turn.
+        for linked in _linked_worker_execution(
+                conn, session_id, generation, row['owner_epoch'], ('started', 'unknown')):
             changed = conn.execute("""UPDATE session_admissions SET owner_epoch=?,status='started'
                 WHERE admission_id=? AND generation=? AND owner_epoch=?
                 AND status IN ('started','unknown')""",

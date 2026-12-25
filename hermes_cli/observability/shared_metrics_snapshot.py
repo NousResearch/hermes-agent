@@ -138,7 +138,8 @@ def install_snapshot_fields(
         "cron_job_count_bucket": size_bucket(cron_jobs),
         "display_language": display_language_metric_name(display_language),
         "install_age_bucket": install_age_bucket if install_age_bucket in contract.INSTALL_AGE_BUCKETS else "unknown",
-        "main_provider": provider_metric_name(main_provider) if main_provider else "none",
+        "main_provider": "none" if not main_provider else "auto" if contract._norm(main_provider) == "auto"
+        else provider_metric_name(main_provider),  # ``auto`` is a setting, not a user-named endpoint
         "mcp_server_count_bucket": size_bucket(mcp_servers),
         "memory_provider": "builtin" if not provider
         else provider if provider in contract.MEMORY_PROVIDERS else "plugin",
@@ -156,6 +157,7 @@ def collect_install_snapshot(config: dict[str, Any]) -> dict[str, str]:
     language = "other"
     with contextlib.suppress(Exception):
         language = _display_language()
+    from .shared_metrics_experiments import experiment_snapshot_fields
     from .shared_metrics_group_chats import group_chat_snapshot_fields
     from .shared_metrics_install import install_hosting, install_v4_snapshot_fields
     from .shared_metrics_prepared_compaction import prepare_ahead_state
@@ -173,4 +175,5 @@ def collect_install_snapshot(config: dict[str, Any]) -> dict[str, str]:
         terminal_backend=_sub(_sub(config, "terminal"), "backend"),
         display_language=language,
     ), **install_v4_snapshot_fields(config), "compression_prepare_ahead": prepare_ahead_state(config),
-        **group_chat_snapshot_fields(), "hosting": install_hosting()}
+        **group_chat_snapshot_fields(), "hosting": install_hosting(),
+        **experiment_snapshot_fields()}

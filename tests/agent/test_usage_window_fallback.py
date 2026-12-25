@@ -6,7 +6,7 @@ import pytest
 
 from agent.credits_tracker import CreditsState
 from agent.error_classifier import classify_api_error
-from agent.turn_recovery import route_classified_error
+from agent.turn_recovery import _fallback_on_usage_window, route_classified_error
 from agent.turn_retry_state import TurnRetryState
 from agent.usage_gauges import SCOPE_ALL, WindowGauge
 from hermes_cli.config import get_config_path
@@ -16,9 +16,16 @@ _MODEL = "z-ai/glm-5.3-flash"
 _RESET_AT = 1_900_000_000
 
 
+def test_unreadable_config_does_not_enable_usage_window_fallback():
+    with patch("hermes_cli.config.load_config_readonly", side_effect=OSError("unreadable")):
+        assert _fallback_on_usage_window() is False
+
+
 @pytest.mark.parametrize(
     ("config", "hook_veto", "switch"),
     [
+        pytest.param('fallback: {on_usage_window: "true"}\n', False, True, id="quoted-true"),
+        pytest.param('fallback: {on_usage_window: "false"}\n', False, False, id="quoted-false"),
         pytest.param("{}\n", False, False, id="unset"),
         pytest.param("fallback: {on_usage_window: false}\n", False, False, id="disabled"),
         pytest.param("fallback: {on_usage_window: true}\n", False, True, id="enabled"),

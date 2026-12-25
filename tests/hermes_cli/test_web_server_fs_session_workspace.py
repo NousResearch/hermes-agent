@@ -534,3 +534,60 @@ def test_save_lands_when_the_file_is_given_back_to_an_owner_we_may_not_chmod_for
     assert (note.read_text(encoding="utf-8"), stat.S_IMODE(note.stat().st_mode)) == ("edited", 0o1640)
     assert note.stat().st_ino in given_away
     assert sorted(entry.name for entry in shared.iterdir()) == ["clip.mp4", "note.txt"]  # no staged file left
+
+
+@pytest.mark.platforms("posix")
+def test_a_refused_save_of_another_users_file_leaves_no_staged_file(client, sandboxes, monkeypatch):
+    """In a sticky folder of someone else, a server without CAP_FOWNER may rename and remove only its own
+    files: the save of another user's file is refused, and the staged file must still be ours to remove."""
+    shared = sandboxes["shared"]
+    unlink, given_away = os.unlink, set()
+
+    def refused(src, dst, **options):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+
+    def own_files_only(path, *, dir_fd=None):
+        if os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_ino in given_away:
+            raise PermissionError(errno.EPERM, "Operation not permitted")
+        return unlink(path, dir_fd=dir_fd)
+
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: given_away.add(os.fstat(fd).st_ino))
+    monkeypatch.setattr(os, "replace", refused)
+    monkeypatch.setattr(os, "unlink", own_files_only)
+    saved = client.post("/api/fs/write-text", json={"path": "/workspace/note.txt", "content": "edited"})
+
+    assert (saved.status_code, saved.json()) == (403, {"detail": "File is not writable"})
+    assert (shared / "note.txt").read_text(encoding="utf-8") == "shared note"
+    assert sorted(entry.name for entry in shared.iterdir()) == ["clip.mp4", "note.txt"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mounted", [False, True], ids=["renamed", "rewritten"])
+def test_a_save_that_landed_is_not_reported_as_failed_by_the_close(client, sandboxes, monkeypatch, mounted):
+    """Some network filesystems report an error on close; by then the text is synced and in place."""
+    from hermes_cli import web_server_files
+
+    def busy(src, dst, **options):
+        raise OSError(errno.EBUSY, "Device or resource busy")
+
+    def open_with_failing_close(name, *args, **kwargs):
+        output = open(name, *args, **kwargs)
+        if name == "note.txt":
+            return output  # the rewritten file itself: its close still counts
+        close = output.close
+
+        def failing():
+            if not output.closed:
+                close()
+                raise OSError(errno.EIO, "Input/output error")
+
+        output.close = failing
+        return output
+
+    if mounted:
+        monkeypatch.setattr(os, "replace", busy)
+    monkeypatch.setattr(web_server_files, "open", open_with_failing_close, raising=False)
+    saved = client.post("/api/fs/write-text", json={"path": "/workspace/note.txt", "content": "edited"})
+
+    assert saved.status_code == 200, saved.text
+    assert (sandboxes["shared"] / "note.txt").read_text(encoding="utf-8") == "edited"

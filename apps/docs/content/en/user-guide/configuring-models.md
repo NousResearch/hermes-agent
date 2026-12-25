@@ -231,7 +231,7 @@ providers:
       - my-finetune-v1
 ```
 
-With discovery off, the model picker (`hermes model`, `/model`) shows the configured list instead of a live probe.
+With discovery off, the model picker (`hermes model`, `/model`) shows the configured list instead of a live probe. With discovery on, `/model` keeps the IDs of a `models` mapping (`my-model: {context_length: 128000}`) and adds the rest of the endpoint's list after them.
 
 **`openai_native_compaction`** — set this capability to `true` only for an OpenAI-compatible endpoint that you trust with conversation content. Native compaction sends its payload to that provider's configured `base_url`:
 

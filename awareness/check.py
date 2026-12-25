@@ -155,6 +155,11 @@ def _decide(run_id: str, now: datetime, day: str) -> str:
     return context
 
 
+def run_data_use(run_id: str) -> set[str]:
+    """What the apps require of a model that reads the items *run_id* was given."""
+    return {use for item in store.items("handed", _DIGEST_ITEMS, run_id) for use in item["data_use"]}
+
+
 def run_check(job: Mapping[str, Any], cancel_event: Optional[Any] = None) -> str:
     accounts = consent.watched()
     if not accounts:

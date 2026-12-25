@@ -120,8 +120,9 @@ export function useMachineState(connectionId: null | string): MachineState {
 }
 
 /** `useMachineLinkOpen` as a lookup, for a reader that asks about several machines in one render.
- *  *liveOnly* does not count the remembered `open` of a torn-down socket: for a reader whose request
- *  would dial, and so wake, that machine again. */
+ *  *liveOnly* is for a reader whose request would dial, and so wake, a machine: it does not count
+ *  the remembered `open` of a torn-down socket, nor take the saved primary for the window's machine
+ *  when the window's own connection names none. */
 export function useMachineLinkCheck({ liveOnly = false } = {}): (connectionId: null | string) => boolean {
   const registry = useStore($connectionsRegistry)
   const active = useStore($activeConnectionId)
@@ -129,7 +130,7 @@ export function useMachineLinkCheck({ liveOnly = false } = {}): (connectionId: n
   const gatewayState = useStore($gatewayState)
   const sockets = useStore($connectionSockets)
   const openNow = useStore($openConnectionSockets)
-  const windowRow = active ?? windowPrimaryRowId(registry, primaryRoute)
+  const windowRow = active ?? windowPrimaryRowId(liveOnly ? null : registry, primaryRoute)
 
   return connectionId => {
     const row = connectionId ?? windowRow

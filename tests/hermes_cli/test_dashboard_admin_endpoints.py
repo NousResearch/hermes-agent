@@ -1388,3 +1388,65 @@ class TestSkillHubUpdatesEndpoint:
         assert r.status_code == 200
         assert r.json() == {"updates": [
             {"name": "gif-search", "identifier": "official/gifs/gif-search", "source": "official"}]}
+
+
+class TestSkillsHubNamedProfileScopeInWorkerThread:
+    """The hub-index reads are lazy: they happen in the worker thread, after the scope that
+    built the source router has exited. A named profile must therefore stay scoped for those
+    reads, or it silently reads the boot profile's index cache (#170319)."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, _isolate_hermes_home):
+        self.client, _ = _client()
+
+    @staticmethod
+    def _scoped_index_source(seen):
+        """A source router emitting one hermes-index source that records the HERMES_HOME its
+        lazy reads resolve to."""
+        from hermes_constants import get_hermes_home
+
+        class _Src:
+            def source_id(self):
+                return "hermes-index"
+
+            @property
+            def is_available(self):
+                seen.setdefault("available", get_hermes_home())
+                return True
+
+            def search(self, q, limit=10):
+                seen.setdefault("search", get_hermes_home())
+                return [_FakeMeta("hermes-index/featured-skill", "trusted")]
+
+        return lambda: [_Src()]
+
+    def test_sources_reads_the_named_profiles_index(self, monkeypatch):
+        from pathlib import Path
+
+        from hermes_cli.profiles import create_profile
+
+        profile_dir = create_profile("ops", no_alias=True, no_skills=True).resolve()
+        seen = {}
+        monkeypatch.setattr(
+            "tools.skills_hub_search.create_source_router", self._scoped_index_source(seen))
+        r = self.client.get("/api/skills/hub/sources?profile=ops")
+        assert r.status_code == 200
+        # The availability flag and the featured search both run in the worker thread.
+        assert r.json()["index_available"] is True
+        assert len(r.json()["featured"]) == 1
+        assert Path(seen["available"]).resolve() == profile_dir
+        assert Path(seen["search"]).resolve() == profile_dir
+
+    def test_search_reads_the_named_profiles_index(self, monkeypatch):
+        from pathlib import Path
+
+        from hermes_cli.profiles import create_profile
+
+        profile_dir = create_profile("finance", no_alias=True, no_skills=True).resolve()
+        seen = {}
+        monkeypatch.setattr(
+            "tools.skills_hub_search.create_source_router", self._scoped_index_source(seen))
+        r = self.client.get("/api/skills/hub/search?q=1password&profile=finance")
+        assert r.status_code == 200
+        # parallel_search_sources fans out to a pool that copies the submitter's context.
+        assert Path(seen["search"]).resolve() == profile_dir

@@ -141,25 +141,31 @@ it('flips at once, sends one write at a time, and goes back with the message of 
   fireEvent.click(reopened)
   expect(writes).toHaveLength(1)
 
-  refuse(new JsonRpcGatewayError('gmail is turned off for this agent.', { code: 4000, data: { reason: 'INVALID_PARAMS' } }))
+  refuse(
+    new JsonRpcGatewayError('gmail is turned off for this agent.', { code: 4000, data: { reason: 'INVALID_PARAMS' } })
+  )
   await waitFor(() => expect(checked(reopened)).toBe(false))
   expect(reopened.disabled).toBe(false)
 
   fireEvent.click(reopened)
   await waitFor(() => expect(writes).toHaveLength(2))
-  refuse(new JsonRpcGatewayError('gmail is turned off for this agent.', { code: 4000, data: { reason: 'INVALID_PARAMS' } }))
+  refuse(
+    new JsonRpcGatewayError('gmail is turned off for this agent.', { code: 4000, data: { reason: 'INVALID_PARAMS' } })
+  )
   expect((await screen.findByRole('alert')).textContent).toBe('gmail is turned off for this agent.')
   expect(checked(reopened)).toBe(false)
 })
 
 it('shows a saved write’s warning under a switch that stays on', async () => {
-  const warning = 'This account needs signing in again.'
+  const warning = 'Needs signing in: `hermes connectors connect gmail --reconnect`.'
 
   backend({ set: async () => ({ changed: true, key: 'gmail@ca_first', label: 'gmail', warning, watching: true }) })
   mount(account('ca_first', 'expired'))
   fireEvent.click((await switches())[0])
 
-  expect((await screen.findByRole('status')).textContent).toBe(warning)
+  expect((await screen.findByRole('status')).textContent).toBe(
+    'This account needs signing in again before Hermes can check it.'
+  )
 })
 
 it('says why an agent cannot watch, with the switch disabled', async () => {
@@ -170,7 +176,7 @@ it('says why an agent cannot watch, with the switch disabled', async () => {
   const [only] = await switches()
 
   expect(only.disabled).toBe(true)
-  expect(screen.getByText(refusal)).toBeTruthy()
+  expect(screen.getByText('Only the default agent can watch accounts. Turn this on there.')).toBeTruthy()
   fireEvent.click(only)
   expect(writes).toEqual([])
 })

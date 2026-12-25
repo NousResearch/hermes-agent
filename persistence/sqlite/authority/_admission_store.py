@@ -550,11 +550,13 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children, transfer_detached_workers
         transfer_detached_workers(conn, epoch)
         retire_stale_children(conn, epoch)
-        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
+        conn.execute("UPDATE worker_executions SET status='unknown' WHERE status!='terminal' "
+                     "AND status IN ('registered','running') AND owner_epoch!=?", (epoch,))
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
-        conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
-                     "AND owner_epoch!=?", (STEERING, epoch))
-        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' "
+                     f"AND outcome='{STEERING}' AND owner_epoch!=?", (epoch,))
+        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status!='terminal' "
+                            "AND status='started' AND owner_epoch!=?", (epoch,)).rowcount
     return holder._execute_write(write)
 
 

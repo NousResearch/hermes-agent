@@ -69,7 +69,6 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
-_profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
@@ -395,7 +394,7 @@ def _fs_default_cwd(profile: Optional[str] = None) -> str:
     ``terminal.cwd`` when that names a folder, else the home folder."""
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
 
-    with _profile_scope(profile) as scoped:
+    with _config_profile_scope(profile) as scoped:
         if scoped is None:
             # The serving process's own profile: its startup bridged terminal.cwd into
             # TERMINAL_CWD. A placeholder terminal.cwd counts as unset, so TERMINAL_CWD answers.
@@ -445,7 +444,7 @@ def resolve_ssh_terminal_config(profile: Optional[str] = None) -> tuple[str, dic
     """
     from terminal_backends.config import coerce_ssh_remote_cwd
 
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
         profile_env = load_env()
         # The adapter dials outside this scope; map the profile's own Hermes dirs while its home is bound.
@@ -511,7 +510,7 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
         return False  # not on this host: the workspace's to answer
     from hermes_cli.home_layout import HomeLayout
 
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         home = get_hermes_home()
         caches = HomeLayout.for_home(home).media_cache_dirs()
     for cache in caches:
@@ -1427,7 +1426,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
 
 
 def _configured_terminal_backend(profile: Optional[str] = None) -> str:
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
     return str(terminal.get("backend") or "local").strip().lower()
 

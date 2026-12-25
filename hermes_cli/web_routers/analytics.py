@@ -24,6 +24,7 @@ router = APIRouter()
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
 _session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
+_config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 _profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 save_config = late("save_config", "hermes_cli.config")
 
@@ -34,7 +35,7 @@ save_config = late("save_config", "hermes_cli.config")
 async def get_config_raw(profile: Optional[str] = None):
     """Raw config.yaml text plus its resolved path.
 
-    ``path`` is resolved inside ``_profile_scope`` so the Config page header
+    ``path`` is resolved inside ``_config_profile_scope`` so the Config page header
     shows the file the switched profile actually reads/writes — /api/status's
     ``config_path`` is machine-global and always reports the dashboard
     process's own profile, which is wrong under the global profile switcher.
@@ -44,7 +45,7 @@ async def get_config_raw(profile: Optional[str] = None):
         if not supports_file_tooling():
             # The raw editor shows the file's bytes; a non-file backend has no file.
             raise HTTPException(status_code=409, detail="This config backend has no raw config file")
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             path = get_config_path()
         if not path.exists():  # config-reader: ok — file tooling (gated above)
             return {"yaml": "", "path": str(path)}

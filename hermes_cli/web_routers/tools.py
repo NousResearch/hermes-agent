@@ -22,7 +22,7 @@ from hermes_cli.web_models import (
     ToolsetProviderSelect, ToolsetToggle)
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.web_routers._common import (
-    _profile_cli_args, _profile_scope, _spawn_hermes_action,
+    _config_profile_scope, _profile_cli_args, _profile_scope, _spawn_hermes_action,
     config_write_allowed_or_409, config_write_scope, env_write_allowed_or_409,
     log as _log, scoped_to_thread, spawn_profile_action)
 
@@ -715,9 +715,10 @@ async def run_toolset_post_setup(
 async def get_terminal_backends(profile: Optional[str] = None):
     """Terminal backend rows with health probes: ``status`` is ``ready`` /
     ``needs_setup`` / ``unavailable``; a probe failure is a status, never an
-    error response."""
+    error response. A probe can take seconds (``docker version`` on a stopped engine), so it
+    never runs under ``_profile_scope``'s process-wide lock."""
     def _read():
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             config = load_config()
             terminal_cfg = config.get("terminal")
             if not isinstance(terminal_cfg, dict):

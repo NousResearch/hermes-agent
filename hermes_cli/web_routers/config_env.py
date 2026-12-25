@@ -82,12 +82,11 @@ def _env_write_errors(log_msg: str):
 
 @config_router.get("/api/config")
 async def get_config(profile: Optional[str] = None, include_defaults: bool = True):
-    # _profile_scope blocks on the process-wide _SKILLS_PROFILE_LOCK and
-    # load_config() reads from disk; a slow lock-holder on the event loop froze
-    # the whole gateway for >1s. asyncio.to_thread copies the contextvar
-    # context, so the profile override stays scoped to the worker thread.
+    # load_config() reads from disk, so it runs on a worker thread. A read takes no
+    # _SKILLS_PROFILE_LOCK (it exists for writers' read-modify-write): behind it, a slow
+    # holder stalled every page that loads the config.
     # Opt in to saved values so clients can distinguish user choices from defaults.
-    config = await scoped_to_thread(
+    config = await config_scoped_to_thread(
         profile, lambda: _normalize_config_for_web(load_config() if include_defaults else read_raw_config())
     )
     # Strip internal keys that the frontend shouldn't see or send back
@@ -104,7 +103,7 @@ async def get_config_issues(profile: Optional[str] = None):
     from hermes_cli.config import validate_config_structure
 
     try:
-        issues = await scoped_to_thread(profile, validate_config_structure)
+        issues = await config_scoped_to_thread(profile, validate_config_structure)
     except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
@@ -338,13 +337,12 @@ def _catalog_provider_env_metadata() -> dict:
 
 @router.get("/api/env")
 async def get_env_vars(profile: Optional[str] = None):
-    # _profile_scope takes _SKILLS_PROFILE_LOCK and load_env()/catalog
-    # discovery read from disk — keep the whole build off the event loop.
+    # load_env()/catalog discovery read from disk — keep the whole build off the event loop.
     return await asyncio.to_thread(_get_env_vars_sync, profile)
 
 
 def _get_env_vars_sync(profile: Optional[str] = None):
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         env_on_disk = load_env()
     channel_keys = _channel_managed_env_keys()
     catalog_meta = _catalog_provider_env_metadata()

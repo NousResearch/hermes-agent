@@ -51,7 +51,7 @@ def _main_model_fields(model_cfg) -> tuple[str, str]:
 
 
 def _load_config_scoped(profile: Optional[str]) -> dict:
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         return load_config()
 
 
@@ -314,7 +314,7 @@ def get_moa_models(profile: Optional[str] = None):
     with http_failure("GET /api/model/moa failed", 500, detail="Failed to read MoA config"):
         from hermes_cli.moa_config import normalize_moa_config
 
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             cfg = load_config()
             return normalize_moa_config(cfg.get("moa") if isinstance(cfg, dict) else {})
 

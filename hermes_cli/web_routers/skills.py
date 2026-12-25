@@ -23,7 +23,7 @@ from hermes_cli.web_models import (
     SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
     SkillUninstallRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_scope, http_failure, log as _log,
+    config_scoped_to_thread, config_write_scope, http_failure, log as _log,
     require, scoped_to_thread, spawn_profile_action)
 
 from hermes_cli.skill_catalog.http import CatalogRoute, missing_extension
@@ -394,7 +394,7 @@ async def get_skills(profile: Optional[str] = None):
         locked_skill_names)
 
     def _run():
-        with _profile_scope(profile):
+        with _config_profile_scope(profile):
             config = load_config()
             disabled = get_disabled_skills(config)
             catalog = _catalog_entries()
@@ -434,8 +434,8 @@ async def get_skills(profile: Optional[str] = None):
             skills.append(row)
         from hermes_cli.skill_catalog.http import _lookup
         from hermes_cli.skill_catalog.installed import extend_installed_rows
-        # Provider work never holds the process-wide skills/profile lock. A managed row first runs
-        # the hub routes' scoped plugin lookup, so a cold process loads its consented providers.
+        # A managed row first runs the hub routes' scoped plugin lookup, so a cold process loads its
+        # consented providers.
         with _config_profile_scope(profile):
             return extend_installed_rows(skills, discover=lambda: _lookup(profile))
 
@@ -623,7 +623,7 @@ async def get_skill_content(name: str, profile: Optional[str] = None, path: Opti
             raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"name": name, "content": content, "path": str(skill_md)}
 
-    return await scoped_to_thread(profile, _read)
+    return await config_scoped_to_thread(profile, _read)
 
 
 @router.post("/api/skills")

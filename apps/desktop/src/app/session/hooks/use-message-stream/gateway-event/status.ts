@@ -16,7 +16,7 @@ import {
   type NoticeOwner,
   showAgentNotice
 } from '@/store/agent-notices'
-import { clearNousBillingBlock } from '@/store/billing-block'
+import { clearBillingBlockOnNotice } from '@/store/billing-block'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting, setSessionCompacting, takeCompressDeferred } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -421,9 +421,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       dispatchNativeNotification(native)
     }
 
-    if (notice?.key === 'credits.restored') {
-      clearNousBillingBlock()
-    }
+    clearBillingBlockOnNotice(notice?.key)
 
     // A credits crossing moves the account balance. Settings → Billing polls
     // `billing.state` every 30s; nudge it so the page reflects the crossing

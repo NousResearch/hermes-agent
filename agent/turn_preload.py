@@ -71,7 +71,12 @@ def preload_first_turn_modules() -> None:
     requests. Each import takes that module's import lock, as two concurrent first turns already do."""
     for name in FIRST_TURN_MODULES:
         try:
-            importlib.import_module(name)
+            if name == "nemo_relay":
+                from agent.relay_runtime import _load_nemo_relay
+
+                _load_nemo_relay()
+            else:
+                importlib.import_module(name)
         except Exception:  # health: allow BLE001 -- optional or broken: the turn imports it lazily and reports it
             logger.debug("First-turn module %s did not preload", name, exc_info=True)
     preload_turn_completion_modules()

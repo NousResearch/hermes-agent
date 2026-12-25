@@ -4279,8 +4279,8 @@ def _absorb_windows_console_controls() -> None:
             signal.signal(signal.SIGBREAK, signal.SIG_IGN)
     except (OSError, ValueError):
         pass  # SetConsoleCtrlHandler unavailable (rare) — best-effort
-    # signal only hooks SIGINT/SIGBREAK; SetConsoleCtrlHandler(NULL, TRUE) ignores ALL console
-    # control events (CTRL_CLOSE/CTRL_LOGOFF included), as background services should.
+    # SetConsoleCtrlHandler(NULL, TRUE) ignores Ctrl+C only, and every child process inherits that;
+    # win_pty_bridge clears it for the shells of the host terminal.
     try:
         import ctypes
         ctypes.windll.kernel32.SetConsoleCtrlHandler(None, 1)  # type: ignore[attr-defined]

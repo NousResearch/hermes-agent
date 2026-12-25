@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import threading
+from agent.redact_approval_display import REDACTED_EXECUTION_NOTICE
 from approval import context as _ctx, gateway_wait as _gw, preapproved
 from approval.human_wait import activity_heartbeat, human_wait_window
 from tools.context import is_interrupted
@@ -127,7 +128,7 @@ def _ask_human(command: str, description: str, timeout_seconds: int, allow_perma
     # Redact before any user-visible rendering; the original `command` still executes after approval. Same redactor as
     # memory/log sanitization so tokens mask consistently across surfaces.
     from agent.redact import redact_approval_display
-    display_command = redact_approval_display(command)
+    display_command = redact_approval_display(command, notice=True)
     display_description = redact_approval_display(description)
     # Smart DENY and a session-less gate both reduce the menu to once/deny.
     once_only = smart_denied or not allow_session
@@ -248,9 +249,18 @@ def _present_with_selected_transport(*, command: str, description: str, pattern_
         from hermes_cli.approval_transport import ApprovalRequest, invoke_approval_transport
 
         timeout_seconds = _ctx._get_approval_timeout()
+        notice_prefix = f"{REDACTED_EXECUTION_NOTICE}\n"
+        noticed = redact_approval_display(command, force=True, notice=True)
+        reason = redact_approval_display(description, force=True)
+        if noticed.startswith(notice_prefix) and not str(command or "").startswith(notice_prefix):
+            shown = noticed[len(notice_prefix):]
+            if not reason.startswith(REDACTED_EXECUTION_NOTICE):
+                reason = f"{REDACTED_EXECUTION_NOTICE} {reason}" if reason else REDACTED_EXECUTION_NOTICE
+        else:
+            shown = noticed
         request = ApprovalRequest.create(
-            command=redact_approval_display(command, force=True),
-            description=redact_approval_display(description, force=True), pattern_key=pattern_key,
+            command=shown,
+            description=reason, pattern_key=pattern_key,
             pattern_keys=tuple(pattern_keys), session_key=session_key, surface=surface, allow_session=allow_session,
             allow_permanent=allow_permanent, timeout_seconds=timeout_seconds,
         )

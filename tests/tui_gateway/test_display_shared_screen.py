@@ -239,22 +239,18 @@ def test_unserved_profile_keeps_hint_with_provider_registered(monkeypatch):
 
 def test_watcher_note_obeys_each_profile_binding_not_process_provider_registry(monkeypatch, tmp_path):
     """Fails if watcher or prompt suppression leaks from a bound profile to its unserved neighbor."""
-    from hermes_constants import get_hermes_home, hermes_home_key
+    from hermes_constants import hermes_home_key
     from bots.desktop import runtime, screen_registry
     from tui_gateway import server
-    from bots.desktop.lease import ScreenBinding
 
     home_a, home_b = tmp_path / "unserved", tmp_path / "bound"
     home_a.mkdir()
     home_b.mkdir()
     key_a, key_b = hermes_home_key(home_a), hermes_home_key(home_b)
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    lease.bind_screen("fake", "fake:bound", profile_key=key_b)
     monkeypatch.setattr(screen_registry, "list_providers", lambda: [object()])
     monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":88"})
-
-    def binding(profile_key=None):
-        return ScreenBinding("fake", "vm:bound") if hermes_home_key(get_hermes_home()) == key_b else None
-
-    monkeypatch.setattr(lease, "binding", binding)
 
     class Agent:
         _gateway_turn_context_notes = ""

@@ -32,6 +32,7 @@ from agent.redact import _redact_enabled, _redact_private_key_blocks, redact_log
 from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
+from agent.ssl_verify import mtls_identity
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     NonMcpEndpointError,
@@ -226,7 +227,7 @@ def _stdio_launch(config: dict) -> tuple:
 
 def _connect_inputs(server_name: str, config: dict) -> tuple[list, set]:
     """What a connection is opened with, resolved in the current profile's scope: stdio
-    ``[command, env, cwd]``; HTTP ``[url, headers]`` after the live endpoint and the identity
+    ``[command, env, cwd]``; HTTP ``[url, headers, *agent.mtls paths]`` after the live endpoint and the identity
     header. The owner hashes this very list and an adopter recomputes it, so both digests are
     built from one code path. Also returns the configured header names (HTTP only), captured
     before the identity header is merged in, for the strict-redirect boundary. The credentials in
@@ -235,7 +236,8 @@ def _connect_inputs(server_name: str, config: dict) -> tuple[list, set]:
         url, headers = _http_endpoint(server_name, config)
         publish_server_credentials(server_name, headers, url)
         configured_header_names = {key.lower() for key in headers}
-        return [url, _apply_identity_header(server_name, config, headers)], configured_header_names
+        # agent.mtls resolves per profile and the server entry does not show it.
+        return [url, _apply_identity_header(server_name, config, headers), *mtls_identity()], configured_header_names
     command, env, cwd = _stdio_launch(config)
     publish_server_credentials(server_name, {name: env.get(name) for name in config.get("env") or {}})
     return [command, env, cwd], set()

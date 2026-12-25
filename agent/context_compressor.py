@@ -31,9 +31,9 @@ from agent.auxiliary_client import (
     extract_content_or_reasoning,
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
-from agent.context_compressor_durable import DurableStateMixin
-from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
-from agent.context_compressor_prellm import PreLlmSkipMixin
+from agent.compaction.context_compressor_durable import DurableStateMixin
+from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
+from agent.compaction.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
@@ -42,21 +42,21 @@ from agent.context_compressor_prune import (
 from agent.context_compressor_summary import (
     SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
-from agent.context_compressor_sampling import SummaryInputSamplingMixin
-from agent.context_compressor_prompt_rules import (
+from agent.compaction.context_compressor_sampling import SummaryInputSamplingMixin
+from agent.compaction.context_compressor_prompt_rules import (
     BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, OLD_QUOTE_LABEL, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt, carried_task,
     format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
 )
-from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
+from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
-from agent.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
-from agent.micro_compaction import MicroCompactionMixin
+from agent.compaction.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
     CHARS_PER_TOKEN, MINIMUM_CONTEXT_LENGTH, get_model_context_length, estimate_messages_tokens_rough, estimate_tokens_rough,
@@ -4042,7 +4042,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         no_progress (#131412). Under ``allow_split_turn`` a start whose span holds tool-call bodies over
         ``soft_ceiling`` (priced like the walk, #84371) falls back to the next later visible row of the reply.
         """
-        from agent.conversation_compression_reply_anchor import _reply_turn_start_candidates
+        from agent.compaction.conversation_compression_reply_anchor import _reply_turn_start_candidates
         last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
         if last_asst_idx < 0:
             return cut_idx

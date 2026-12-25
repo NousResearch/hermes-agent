@@ -1023,9 +1023,16 @@ async def _discover(client, provider):
 async def _device_metadata(client, server_url, auth_server_url):
     from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.client.auth.utils import build_oauth_authorization_server_metadata_discovery_urls  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.auth.coordinator import entra_issuer_template_matches, metadata_issued_by_origin  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import (  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+        entra_issuer_template_matches,
+        mcp_host_metadata_names_server,
+        mcp_host_metadata_url,
+        metadata_issued_by_origin,
+    )
     DeviceOAuthMetadata = _device_oauth_metadata_cls()
-    for url in build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url):
+    own_copy = mcp_host_metadata_url(auth_server_url, server_url)
+    urls = build_oauth_authorization_server_metadata_discovery_urls(auth_server_url, server_url)
+    for url in [*urls, own_copy] if own_copy else urls:
         response = await client.get(url)
         if response.status_code == 404:
             continue
@@ -1033,6 +1040,8 @@ async def _device_metadata(client, server_url, auth_server_url):
         if not data.get("device_authorization_endpoint"):
             raise RuntimeError("Server does not advertise device authorization; use --flow browser if supported")
         metadata = DeviceOAuthMetadata.model_validate(data)
+        if url == own_copy and not mcp_host_metadata_names_server(metadata, auth_server_url):
+            raise OAuthFlowError(f"Authorization server metadata at {url} does not belong to {auth_server_url}")
         expected = auth_server_url.rstrip("/") if auth_server_url else auth_server_url
         if expected and not metadata_issued_by_origin(metadata, expected, response):
             if (
@@ -1062,10 +1071,11 @@ def _payload(response, label):
 async def _register(client, provider, cfg):
     from mcp.client.auth.oauth2 import OAuthRegistrationError, check_registration_usable  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere, registration_grant_types  # health: allow PLC0415 -- coordinator imports flows
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
-    metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
+    metadata.update(grant_types=registration_grant_types(context.oauth_metadata, [DEVICE_GRANT, "refresh_token"]),
+                    response_types=[])
     # A configured client bound to another authorization server keeps its secret: register here instead.
     client_id, storage, advertised = cfg.get("client_id"), context.storage, provider._hermes_discovered_issuer()
     if client_id:

@@ -40,7 +40,16 @@ def vault_prompt_scope(turn, agent):
     Tool workers inherit them through ``tools.context.propagate_context_to_thread``. A messaging
     turn gets at most the one-time-code prompt (``gateway/session_vault_code_card.py``)."""
     from gateway.run_turn_progress import local_viewer_turn
-    if not local_viewer_turn(turn):
+    # 19/12/2026 — un tour rattache a un viewer mobile/webapp (session avec abonnes sur son flux)
+    # doit aussi recevoir les cartes de coffre : sur mobile il n'y a pas de Platform.LOCAL, donc
+    # local_viewer_turn() repondait non et le coffre restait sans surface (prompt_unavailable).
+    owner = getattr(turn, "_approval_owner", None)
+    viewer_turn = local_viewer_turn(turn)
+    if not viewer_turn and owner is not None:
+        authority, session_id, _generation = owner
+        live = authority.sessions.get(session_id)
+        viewer_turn = bool(live is not None and getattr(live, "subscribers", None))
+    if not viewer_turn:
         from gateway.session_vault_code_card import code_card_scope
         with code_card_scope(turn, agent):
             yield

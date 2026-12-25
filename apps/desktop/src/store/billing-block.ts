@@ -45,9 +45,9 @@ export function setBillingBlock(sessionId: string, block: BillingBlock, occurren
   return true
 }
 
-/** The Nous account recovered (`credits.restored`): its wall is over in every session. */
-export function clearNousBillingBlock(): void {
-  if ($billingBlock.get()?.block.is_nous) {
+/** `credits.restored` means the Nous account recovered: its wall is over in every session. */
+export function clearBillingBlockOnNotice(noticeKey?: null | string): void {
+  if (noticeKey === 'credits.restored' && $billingBlock.get()?.block.is_nous) {
     $billingBlock.set(null)
   }
 }

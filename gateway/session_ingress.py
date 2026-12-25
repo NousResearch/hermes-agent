@@ -16,6 +16,7 @@ from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
 from agent.stream_diag import claimed_turn_trace
+from gateway.warning_notifications import warning_notifications_enabled
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
 from hermes_cli.profile_env import is_process_home
@@ -49,6 +50,14 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
                           'version was not saved. Send it again as a new message to continue.')
 
 
+def _admission_notice(event, reason, text):
+    """Native refusal diagnostics use the receiving event's logical platform policy."""
+    if warning_notifications_enabled(event.source.platform):
+        return text
+    logger.info('Native admission notice suppressed: %s', reason)
+    return None
+
+
 async def admit_message(authority, event):
     from gateway.session_authority import messaging_admission
     accepted, committed = busy_acceptance.get(), busy_commit.get()
@@ -67,8 +76,9 @@ async def admit_message(authority, event):
             # The reply reaches the whole chat, so only content clauses are named; trust and provenance
             # clauses (and any new one) stay generic, and gateway.log keeps the clause (``_refuse``).
             named = f'{exc.reason}: {exc.field}' if exc.field in _CONTENT_CLAUSES else exc.reason
-            return (f'⚠️ Hermes refused this message ({named}), so it was not saved '
-                    'or answered. Ask the operator to check gateway.log.')
+            return _admission_notice(event, exc.reason,
+                f'⚠️ Hermes refused this message ({named}), so it was not saved '
+                'or answered. Ask the operator to check gateway.log.')
         runner = authority.runner
         if exc.reason == 'runtime_draining' and runner._draining:
             # A restart's after-turn wait or a stop refused it before commit: the same notice the
@@ -80,11 +90,11 @@ async def admit_message(authority, event):
             # resolves to its row in ``reconcile_native_retry``): the earlier message is the one that runs.
             logger.warning('Native message %s refused: its id is already admitted with other content',
                            getattr(event, 'message_id', None))
-            return ALREADY_ADMITTED_REPLY
+            return _admission_notice(event, exc.reason, ALREADY_ADMITTED_REPLY)
         if exc.reason != 'queue_full':
             raise
         # Nothing was committed (main's busy-queue cap): say so instead of a generic turn error.
-        return QUEUE_FULL_REPLY
+        return _admission_notice(event, exc.reason, QUEUE_FULL_REPLY)
     finally:
         messaging_admission.reset(ingress)
     if receipt.status == 'terminal':

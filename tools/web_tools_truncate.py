@@ -31,18 +31,23 @@ def _clamp_char_limit(value: Any) -> int:
     return max(_CHAR_LIMIT_FLOOR, min(int(value), _CHAR_LIMIT_CEILING))
 
 
-def _clamp_or_default(value: Any) -> int:
-    """``_clamp_char_limit(value)``; ``None`` or non-numeric input falls back to the default."""
+def _clamp_or_default(value: Any, default: int = DEFAULT_EXTRACT_CHAR_LIMIT) -> int:
+    """``_clamp_char_limit(value)``; ``None`` or non-numeric input falls back to ``default``."""
     try:
-        return DEFAULT_EXTRACT_CHAR_LIMIT if value is None else _clamp_char_limit(value)
+        return default if value is None else _clamp_char_limit(value)
     except (TypeError, ValueError):
-        return DEFAULT_EXTRACT_CHAR_LIMIT
+        return default
 
 
-def _get_extract_char_limit() -> int:
-    """``web.extract_char_limit`` clamped to a sane range, else the default."""
+def _get_extract_char_limit(key: str = "extract_char_limit", default: int = DEFAULT_EXTRACT_CHAR_LIMIT) -> int:
+    """``web.<key>`` clamped to a sane range, else ``default``."""
     from tools.web_tools import _load_web_config  # lazy: tests patch tools.web_tools._load_web_config
-    return _clamp_or_default(_load_web_config().get("extract_char_limit"))
+    return _clamp_or_default(_load_web_config().get(key), default)
+
+
+def _get_extract_char_limit_min() -> int:
+    """``web.extract_char_limit_min``: the least a per-call ``char_limit`` can ask for."""
+    return _get_extract_char_limit("extract_char_limit_min", _CHAR_LIMIT_FLOOR)
 
 
 def convert_base64_images_to_links(text: str) -> str:
@@ -131,8 +136,10 @@ def _truncate_with_footer(content: str, url: str, char_limit: int) -> tuple[str,
 
 
 def _effective_char_limit(char_limit: Optional[int]) -> int:
-    """Caller's ``char_limit`` (else config) clamped; non-numeric input falls back to the default."""
-    return _clamp_or_default(char_limit) if char_limit is not None else _get_extract_char_limit()
+    """Caller's ``char_limit`` (else config) clamped, never below ``web.extract_char_limit_min``;
+    non-numeric input falls back to the default."""
+    requested = _clamp_or_default(char_limit) if char_limit is not None else _get_extract_char_limit()
+    return max(requested, _get_extract_char_limit_min())
 
 
 _UNAMBIGUOUS_BINARY_KINDS = ("SQLite", "ZIP", "gzip", "bzip2", "xz", "7-Zip", "ELF", "Mach-O", "PNG", "JPEG", "GIF", "TIFF", "FLAC", "Ogg")

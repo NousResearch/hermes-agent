@@ -1,0 +1,35 @@
+name: agent-threads
+title: Agent Threads
+repo: https://github.com/aryswisnu/hermes-agent-threads
+sha: 96de741f4bdc8422183cf4e8e1b079befbbaffd9
+description: |
+  Every agent's chats in one Hermes Desktop list, grouped by what needs you.
+
+  - Needs you, Working, Finished, Snoozed and Settled groups, across every agent
+  - Start a thread with any agent; it opens in its own tab
+  - Settle a thread when you are done with it, or snooze it until later, with Undo
+  - Tidy up settles threads you have already read
+  - Filter by agent, or search by title or agent name
+
+  Disclosure: reads the agent list, each agent's chat list (titles, short message previews, working folder, times) and running state through the Desktop SDK. New thread and Branch are the only actions that write to Hermes. Settled and snoozed marks stay in plugin storage; no chat is archived or changed. No network calls of its own, credentials, shell, background process or telemetry.
+maintainer: aryswisnu
+tier: community
+category: desktop
+requires_hermes: ">=1.1.1"
+version: "0.1.0"
+docs_url: https://github.com/aryswisnu/hermes-agent-threads#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/aryswisnu/hermes-agent-threads/96de741f4bdc8422183cf4e8e1b079befbbaffd9/assets/needs-you.png
+  - https://raw.githubusercontent.com/aryswisnu/hermes-agent-threads/96de741f4bdc8422183cf4e8e1b079befbbaffd9/assets/row-menu.png
+known_issues:
+  - Requires Hermes Desktop; enable the plugin after installation.
+  - Lists from the 500 most recently created chats per agent, scheduled runs included. Past that, also looks through the 1,000 most recently active and up to 200 open ones.
+  - Settled and snoozed marks stay on the device where they were made.
+  - Screenshots and video use made-up chats and a scripted model.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

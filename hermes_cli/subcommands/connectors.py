@@ -59,6 +59,13 @@ def build_connectors_parser(subparsers) -> None:
         toggle = actions.add_parser(verb, help=what)
         toggle.add_argument("app", help="App to turn on or off, for example gmail")
 
+    watch = actions.add_parser(
+        "watch", help="Check an account for new items and get told when something matters",
+        description="Without arguments, list the watched accounts. Only the default profile can watch accounts.")
+    watch.add_argument("account", nargs="?", help="gmail, googlecalendar or slack, <app>/<account name> when you have "
+                                                  "several, or mcp:<server> for a configured MCP server")
+    watch.add_argument("state", nargs="?", choices=("on", "off"), help="Turn watching on or off")
+
     call = actions.add_parser(
         "call", help="Run one read-only app call and print its result as JSON",
         description="For scripts: no model, no prompts and no browser. Only tools labelled read-only run. Prints one "

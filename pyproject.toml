@@ -736,6 +736,8 @@ include = [
   "gateway.*",
   "tui_gateway",
   "tui_gateway.*",
+  "awareness",
+  "awareness.*",
   "cron",
   "cron.*",
   "acp_adapter",

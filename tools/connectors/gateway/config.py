@@ -64,10 +64,22 @@ def set_connector_allowed(connector: str, allowed: bool) -> None:
     config mutation lock, and on a local file the write is checked against the version read, retried
     on a conflict, so two switches at once (in this process or the CLI beside it) keep both entries.
     A bare ``tools.connectors: false`` is kept as ``enabled: false``, never widened to the enabled default."""
+    slug = connector.strip().lower()
+
+    def change(raw: Any) -> dict[str, Any]:
+        off = set(ConnectorConfig.from_raw(raw).disabled_connectors)
+        off.discard(slug) if allowed else off.add(slug)
+        return {"disabled_connectors": sorted(off)}
+
+    update_connector_config(change)
+
+
+def update_connector_config(change: Callable[[Any], Optional[dict[str, Any]]]) -> bool:
+    """Write the ``tools.connectors`` keys *change* returns for the stored value, under the lock and version
+    check :func:`set_connector_allowed` describes; ``None`` writes nothing. Whether it wrote."""
     from hermes_cli.config_backend import (  # health: allow PLC0415 -- config backend stays off this module's import path
         CONFIG_MUTATION_LOCK, ConfigVersionConflictError, supports_file_tooling)
 
-    slug = connector.strip().lower()
     store = ConfigStore.active()
     for _attempt in range(5):
         with CONFIG_MUTATION_LOCK:
@@ -75,17 +87,17 @@ def set_connector_allowed(connector: str, allowed: bool) -> None:
             version = store.cas_version() if cas else None
             tools = store.read_unbuffered().get("tools")
             raw = tools.get("connectors") if isinstance(tools, dict) else None
-            config = ConnectorConfig.from_raw(raw)
-            off = set(config.disabled_connectors)
-            off.discard(slug) if allowed else off.add(slug)
-            change = ({"tools.connectors.disabled_connectors": sorted(off)} if isinstance(raw, dict)
-                      else {"tools.connectors": {"enabled": config.enabled, "disabled_connectors": sorted(off)}})
+            updates = change(raw)
+            if updates is None:
+                return False
+            keys = ({f"tools.connectors.{key}": value for key, value in updates.items()} if isinstance(raw, dict)
+                    else {"tools.connectors": {"enabled": ConnectorConfig.from_raw(raw).enabled, **updates}})
             try:
                 if cas:
-                    store.patch_keys(set_keys=change, expected_version=version)
+                    store.patch_keys(set_keys=keys, expected_version=version)
                 else:
-                    store.patch_keys(set_keys=change)
-                return
+                    store.patch_keys(set_keys=keys)
+                return True
             except ConfigVersionConflictError:
                 continue
     raise ConfigVersionConflictError()

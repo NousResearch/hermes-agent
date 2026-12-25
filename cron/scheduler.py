@@ -483,6 +483,8 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     the full default set (#111380). The raise reaches ``run_job``'s failure path, which records the
     error on the job and opens an incident, so the operator sees it instead of a widened run.
     """
+    if job.get("builtin"):  # its context is third-party text (cron/builtin.py)
+        return []
     per_job = job.get("enabled_toolsets")
     defaulted = per_job is not None and job.get(TOOLSETS_DEFAULTED) is True
     if per_job is not None and not defaulted:

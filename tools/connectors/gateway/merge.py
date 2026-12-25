@@ -49,6 +49,8 @@ class PlannedCall:
     connector: str
     tool: str
     arguments: dict[str, Any]
+    # The one connection id this call may run on (the execute call's top-level ``account``); None: chosen by name.
+    account: Optional[str] = None
 
 
 @dataclass

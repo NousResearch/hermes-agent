@@ -1000,7 +1000,7 @@ def _scan_and_format(
 
 ALL_ROOTS = (
     "hermes_cli", "gateway", "tools", "browser", "speech", "approval", "bots",
-    "terminal_backends", "cron", "agent", "plugins", "scripts", "acp_adapter",
+    "terminal_backends", "cron", "awareness", "agent", "plugins", "scripts", "acp_adapter",
 )
 
 

@@ -34,6 +34,7 @@ FOOTGUN_ROOTS = (
     "bots",
     "terminal_backends",
     "cron",
+    "awareness",
     "agent",
     "plugins",
     "scripts",

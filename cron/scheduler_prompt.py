@@ -17,6 +17,7 @@ from typing import Optional
 
 from agent.hook_output_spill import spill_injected
 from cron import prompt_scan
+from cron.builtin import pre_check_source
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -372,7 +373,7 @@ def _build_job_prompt(
         prompt = f"{prompt}\n\n## Run Context\n{runtime_data_prompt}"
         has_injected_data = True
 
-    script_path = job.get("script")
+    script_path = pre_check_source(job)
     if script_path:
         success, script_output = (
             prerun_script if prerun_script is not None

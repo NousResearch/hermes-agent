@@ -766,6 +766,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "kanban_decomposer": _aux(180),
         "profile_describer": _aux(60),   # 1-2 sentence profile blurb; short, cheap
         "goal_judge": _aux(60),          # /goal satisfaction + contract drafting; JSON calls
+        "awareness": _aux(60),           # sorts new items from watched accounts; fast/cheap model OK
         "group_router": _aux(20),        # Group Chat routing "auto": who answers; fast/cheap model OK
         # Curator skill-usage review can take minutes on reasoning models (umbrellas over hundreds
         # of skills); route cheaper via `hermes model` → auxiliary → Curator.
@@ -1951,8 +1952,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Remote connector discovery/lifecycle through the Nous tool gateway.
         # The flag is the user's off switch; availability additionally requires
         # the portal sign-in every managed tool gates on.
-        "connectors": {"enabled": True},
+        # watch: accounts Hermes checks for new items (`hermes connectors watch`); empty = none.
+        "connectors": {"enabled": True, "watch": []},
     },
+    # Watched accounts (`hermes connectors watch`): local times and the most alerts in one day.
+    "awareness": {"quiet_start": "22:00", "quiet_end": "07:00", "digest_at": "07:30", "max_alerts_per_day": 12},
     "logging": {  # File logging to ~/.hermes/logs/: agent.log captures INFO+, errors.log WARNING+.
         "level": "INFO",       # minimum level for agent.log: DEBUG, INFO, WARNING
         "max_size_mb": 5,      # max size per log file before rotation

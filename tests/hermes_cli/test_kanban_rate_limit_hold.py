@@ -563,3 +563,355 @@ def test_worker_log_fallback_rejects_output_from_a_prior_attempt(kanban_home, mo
         monkeypatch.setattr(kbd, "_worker_final_output", stale_log)
         assert guard._rate_limit_reset_hint(conn, tid, board="other-board") is None
         assert log_reads == []
+
+
+# ---------------------------------------------------------------------------
+# Review regressions (structured reset, route changes, temp errors, log offset)
+# ---------------------------------------------------------------------------
+
+
+def test_session_kanban_persists_failure_resets_at_reason_and_route(kanban_home, monkeypatch):
+    """Managed worker_result saves failure_resets_at, failure_reason, provider, model, agent."""
+    import os
+    from types import SimpleNamespace
+    from gateway import session_kanban as sk
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="managed nous limit", assignee="fixer")
+        claimed = kb.claim_task(conn, tid, claimer=f"{host}:w")
+        run_id = claimed.current_run_id
+        with kb.write_txn(conn):
+            kb._append_event(
+                conn, tid, "worker_bound",
+                {"pid": os.getpid(), "claim_lock": claimed.claim_lock}, run_id=run_id,
+            )
+
+    resets_at = 1_900_000_000.5
+    monkeypatch.setattr(
+        sk, "_run_task_turns",
+        lambda *_a, **_kw: {
+            "completed": False, "failed": True,
+            "failure_reason": "billing", "failure_resets_at": resets_at,
+            "final_response": "You've hit your daily limit \u00b7 resets 23:52",
+        },
+    )
+    frame = {
+        "policy": {
+            "kanban_json": json.dumps({
+                "db": str(kb.kanban_db_path()), "task_id": tid, "run_id": run_id,
+                "claim_lock": claimed.claim_lock, "profile": "fixer", "skills": [],
+            }),
+        },
+    }
+    agent = SimpleNamespace(provider="nous", model="deepseek/deepseek-v4.1-flash-1214")
+    sk._run_worker_turns(agent, frame, [])
+
+    with kbc.connect() as conn:
+        row = conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND run_id=? AND kind='worker_result'",
+            (tid, run_id),
+        ).fetchone()
+    payload = json.loads(row["payload"])
+    assert payload["exit_code"] == RATE_LIMIT
+    assert payload["failure_reason"] == "billing"
+    assert payload["failure_resets_at"] == resets_at
+    assert payload["provider"] == "nous"
+    assert payload["model"] == "deepseek/deepseek-v4.1-flash-1214"
+    assert payload["agent"] == "fixer"
+
+
+def test_past_structured_failure_resets_at_releases_instead_of_re_reading_tomorrow(
+    kanban_home, monkeypatch,
+):
+    """A saved failure_resets_at that passed 61s ago releases immediately (never tomorrow)."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    base_now = int(time.time())
+    announced = base_now - 61
+    local_clock = datetime.fromtimestamp(announced).strftime("%H:%M")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="61s late reap", assignee="fixer")
+        kb.claim_task(conn, tid, claimer=f"{host}:w")
+        run_id = kb.get_task(conn, tid).current_run_id
+        kb._append_event(
+            conn, tid, "worker_result",
+            {
+                "pid": 71020, "claim_lock": f"{host}:w", "exit_code": RATE_LIMIT,
+                "failure_reason": "billing", "failure_resets_at": float(announced),
+                "last_output": f"You've hit your daily limit \u00b7 resets {local_clock}",
+            },
+            run_id=run_id,
+        )
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (71020, tid))
+        conn.commit()
+        monkeypatch.setattr(kb.time, "time", lambda: base_now)
+        kbd._record_worker_exit(71020, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+
+        assert kbd.check_respawn_guard(conn, tid) is None
+        # Even without cached run metadata, _rate_limit_reset_hint must not fall through to text.
+        with kb.write_txn(conn):
+            conn.execute("UPDATE task_runs SET metadata=NULL WHERE id=?", (run_id,))
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_structured_failure_resets_at_honours_multi_day_nous_limits(kanban_home, monkeypatch):
+    """Multi-day limits whose display copy says 'Sat 12:00' still hold via failure_resets_at."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    now = int(time.time())
+    resets_at = now + 48 * 3600
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="multi-day nous", assignee="fixer")
+        kb.claim_task(conn, tid, claimer=f"{host}:w")
+        run_id = kb.get_task(conn, tid).current_run_id
+        kb._append_event(
+            conn, tid, "worker_result",
+            {
+                "pid": 71021, "claim_lock": f"{host}:w", "exit_code": RATE_LIMIT,
+                "failure_reason": "billing", "failure_resets_at": float(resets_at),
+                "last_output": "You've hit your weekly limit \u00b7 resets Sat 12:00",
+            },
+            run_id=run_id,
+        )
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (71021, tid))
+        conn.commit()
+        kbd._record_worker_exit(71021, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+
+        assert _run_metadata(conn, run_id)["quota_resets_at"] == resets_at
+        monkeypatch.setattr(kb.time, "time", lambda: resets_at - 60)
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+        monkeypatch.setattr(kb.time, "time", lambda: resets_at + 1)
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_text_only_reset_anchors_at_worker_result_event_time_when_reaped_late(
+    kanban_home, monkeypatch,
+):
+    """When the gateway was down past the reset, text parses against worker_result.created_at."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    zone = ZoneInfo("Asia/Tokyo")
+    event_time = int(time.time()) - 900  # 15m ago
+    reset_clock = datetime.fromtimestamp(event_time, tz=zone) + timedelta(minutes=2)  # 13m ago
+    hour12 = reset_clock.hour % 12 or 12
+    meridiem = "pm" if reset_clock.hour >= 12 else "am"
+    reap_time = event_time + 900
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="late reap text", assignee="fixer")
+        kb.claim_task(conn, tid, claimer=f"{host}:w")
+        run_id = kb.get_task(conn, tid).current_run_id
+        kb._append_event(
+            conn, tid, "worker_result",
+            {
+                "pid": 71022, "claim_lock": f"{host}:w", "exit_code": RATE_LIMIT,
+                "failure_reason": "rate_limit",
+                "last_output": (
+                    f"You've hit your daily limit \u00b7 resets {hour12}:{reset_clock.minute:02d}"
+                    f"{meridiem} (Asia/Tokyo)"
+                ),
+            },
+            run_id=run_id,
+        )
+        conn.execute(
+            "UPDATE task_events SET created_at=? WHERE task_id=? AND run_id=? AND kind='worker_result'",
+            (event_time, tid, run_id),
+        )
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (71022, tid))
+        conn.commit()
+        monkeypatch.setattr(kb.time, "time", lambda: reap_time)
+        kbd._record_worker_exit(71022, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+
+        # Parsed against event_time (15m ago), +2m was 13m ago -> released immediately at reap_time.
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_set_model_override_and_assign_task_lift_rate_limit_hold(kanban_home, monkeypatch):
+    """Switching provider, model, or agent lifts an active hold; re-pinning the same route does not."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    now = int(time.time())
+    resets_at = now + 590 * 60
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        # 1. set_model_override to another provider lifts the 590m hold.
+        tid1 = kb.create_task(
+            conn, title="switch provider", assignee="fixer",
+            provider_override="nous", model_override="deepseek/deepseek-v4.1-flash-1214",
+        )
+        kb.claim_task(conn, tid1, claimer=f"{host}:w1")
+        r1 = kb.get_task(conn, tid1).current_run_id
+        kb._append_event(
+            conn, tid1, "worker_result",
+            {
+                "pid": 71023, "claim_lock": f"{host}:w1", "exit_code": RATE_LIMIT,
+                "failure_reason": "billing", "failure_resets_at": float(resets_at),
+                "provider": "nous", "model": "deepseek/deepseek-v4.1-flash-1214", "agent": "fixer",
+            },
+            run_id=r1,
+        )
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (71023, tid1))
+        conn.commit()
+        kbd._record_worker_exit(71023, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+
+        assert kbd.check_respawn_guard(conn, tid1) == "rate_limit_cooldown"
+        # No-op override to the exact same provider+model keeps the hold.
+        kb.set_model_override(conn, tid1, "deepseek/deepseek-v4.1-flash-1214", provider="nous")
+        assert kbd.check_respawn_guard(conn, tid1) == "rate_limit_cooldown"
+        # Switching to Kimi lifts the hold immediately.
+        kb.set_model_override(conn, tid1, "k3.2-flash", provider="custom:kimi-coding-plan")
+        assert kbd.check_respawn_guard(conn, tid1) is None
+
+        # 2. assign_task to another agent lifts the 590m hold.
+        tid2 = kb.create_task(conn, title="switch agent", assignee="fixer")
+        kb.claim_task(conn, tid2, claimer=f"{host}:w2")
+        r2 = kb.get_task(conn, tid2).current_run_id
+        kb._append_event(
+            conn, tid2, "worker_result",
+            {
+                "pid": 71024, "claim_lock": f"{host}:w2", "exit_code": RATE_LIMIT,
+                "failure_reason": "billing", "failure_resets_at": float(resets_at),
+                "provider": "nous", "model": "deepseek/deepseek-v4.1-flash-1214", "agent": "fixer",
+            },
+            run_id=r2,
+        )
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (71024, tid2))
+        conn.commit()
+        kbd._record_worker_exit(71024, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+
+        assert kbd.check_respawn_guard(conn, tid2) == "rate_limit_cooldown"
+        kb.assign_task(conn, tid2, "security")
+        assert kbd.check_respawn_guard(conn, tid2) is None
+
+        # 3. set_model_override applied while still running (before death booking) still lifts.
+        tid3 = kb.create_task(
+            conn, title="mid-run override", assignee="fixer",
+            provider_override="nous", model_override="deepseek/deepseek-v4.1-flash-1214",
+        )
+        kb.claim_task(conn, tid3, claimer=f"{host}:w3")
+        r3 = kb.get_task(conn, tid3).current_run_id
+        kb.set_model_override(conn, tid3, "k3.2-flash", provider="custom:kimi-coding-plan")
+        kb._append_event(
+            conn, tid3, "worker_result",
+            {
+                "pid": 71025, "claim_lock": f"{host}:w3", "exit_code": RATE_LIMIT,
+                "failure_reason": "billing", "failure_resets_at": float(resets_at),
+                "provider": "nous", "model": "deepseek/deepseek-v4.1-flash-1214", "agent": "fixer",
+            },
+            run_id=r3,
+        )
+        conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (71025, tid3))
+        conn.commit()
+        kbd._record_worker_exit(71025, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+        assert kbd.check_respawn_guard(conn, tid3) is None
+
+
+@pytest.mark.parametrize("reason", ["server_error", "overloaded", "timeout"])
+def test_temporary_provider_failures_stay_on_flat_cooldown(kanban_home, monkeypatch, reason):
+    """Repeated 503/timeout/overload exit-75 runs never enter exponential backoff."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_MAX_COOLDOWN_SECONDS", "21600")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title=f"outage {reason}", assignee="fixer")
+        # Simulate 8 consecutive exit-75 runs during a multi-hour outage.
+        for i in range(8):
+            kb.claim_task(conn, tid, claimer=f"{host}:o{i}")
+            run_id = kb.get_task(conn, tid).current_run_id
+            kb._append_event(
+                conn, tid, "worker_result",
+                {
+                    "pid": 71030 + i, "claim_lock": f"{host}:o{i}", "exit_code": RATE_LIMIT,
+                    "failure_reason": reason,
+                    "last_output": "HTTP 503 Service Unavailable — upstream overloaded",
+                },
+                run_id=run_id,
+            )
+            conn.execute("UPDATE tasks SET worker_pid=? WHERE id=?", (71030 + i, tid))
+            conn.commit()
+            kbd._record_worker_exit(71030 + i, _exited_status(RATE_LIMIT))
+            kbd.detect_crashed_workers(conn)
+
+        latest = conn.execute(
+            "SELECT ended_at, metadata FROM task_runs WHERE task_id=? ORDER BY id DESC LIMIT 1",
+            (tid,),
+        ).fetchone()
+        ended_at = int(latest["ended_at"])
+        assert "quota_resets_at" not in json.loads(latest["metadata"])
+
+        # Held within the flat 5m cooldown, released immediately once 300s pass (NOT 6h).
+        monkeypatch.setattr(kb.time, "time", lambda: ended_at + 299)
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+        monkeypatch.setattr(kb.time, "time", lambda: ended_at + 301)
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_worker_log_offset_reads_only_the_current_attempts_slice(kanban_home, monkeypatch):
+    """An appended log with an older 11h reset and a newer 2h reset holds for 2h, not 11h."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="appended log", assignee="fixer")
+        log_path = kb.worker_log_path(tid)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        # Attempt 1 writes an 11-hour reset to the per-task log (starting at byte 0).
+        kb.claim_task(conn, tid, claimer=f"{host}:a1")
+        r1 = kb.get_task(conn, tid).current_run_id
+        kbd._set_worker_pid(conn, tid, 71040, run_id=r1, claim_lock=f"{host}:a1", log_offset=0)
+        log_path.write_text("Limit resets at 09:31 (in 11h).\n", encoding="utf-8")
+        kbd._record_worker_exit(71040, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+        r1_reset = _run_metadata(conn, r1)["quota_resets_at"]
+        assert r1_reset > time.time() + 10 * 3600
+
+        # Attempt 2 launches at the end of attempt 1's output and writes a 2-hour reset.
+        offset_a2 = log_path.stat().st_size
+        kb.claim_task(conn, tid, claimer=f"{host}:a2")
+        r2 = kb.get_task(conn, tid).current_run_id
+        kbd._set_worker_pid(conn, tid, 71041, run_id=r2, claim_lock=f"{host}:a2", log_offset=offset_a2)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("Limit resets at 09:31 (in 2h).\n")
+        kbd._record_worker_exit(71041, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+        r2_reset = _run_metadata(conn, r2)["quota_resets_at"]
+        assert abs(r2_reset - (time.time() + 2 * 3600)) <= 120
+        assert r2_reset < r1_reset - 8 * 3600
+
+        # Attempt 3 writes no reset hint -> must not inherit attempt 1's 11h or attempt 2's 2h.
+        offset_a3 = log_path.stat().st_size
+        kb.claim_task(conn, tid, claimer=f"{host}:a3")
+        r3 = kb.get_task(conn, tid).current_run_id
+        kbd._set_worker_pid(conn, tid, 71042, run_id=r3, claim_lock=f"{host}:a3", log_offset=offset_a3)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write("HTTP 429: too many requests\n")
+        kbd._record_worker_exit(71042, _exited_status(RATE_LIMIT))
+        kbd.detect_crashed_workers(conn)
+        assert "quota_resets_at" not in _run_metadata(conn, r3)

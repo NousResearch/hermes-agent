@@ -30,7 +30,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from agent.file_safety import (
     HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES, deny_key, deny_path_under, get_nt_namespace_error,
-    get_write_denied_error, is_write_approval_required, resolved_home_credential_stores,
+    get_write_denied_error, is_write_approval_required, resolved_home_credential_stores, stores_near,
 )
 from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
@@ -156,11 +156,12 @@ def _is_sensitive_path(path: PurePath) -> bool:
 
 def _local_stores() -> tuple[set[str], list[str], list[str]]:
     """The resolved home and Hermes credential stores (``mcp-tokens -> ~/elsewhere`` names no store
-    once resolved) and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
+    once resolved) as ``deny_key`` text and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
     and ``.json``, for the active home, the root and every profile home)."""
     files, dirs = credential_locations()
-    return set(files), list(dirs), [os.path.join(str(home), name).casefold()
-                                    for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
+    return {deny_key(f) for f in files}, list(dirs), [
+        os.path.join(str(home), name).casefold()
+        for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
 
 
 def _is_home_only_store(real: str, anchored: list[str]) -> bool:
@@ -183,7 +184,7 @@ def _is_local_sensitive_path(
         real = real if real is not None else os.path.realpath(path)
     except (OSError, ValueError):
         return True  # fail closed: a path that cannot be resolved cannot be cleared
-    return (deny_key(real) in {deny_key(f) for f in files} or any(deny_path_under(real, d) for d in dirs)
+    return (deny_key(real) in files or any(deny_path_under(real, d) for d in dirs)
             or _is_home_only_store(real, anchored))
 
 
@@ -822,11 +823,13 @@ def list_managed_files(request: Request, path: Optional[str] = None):
         raise HTTPException(status_code=400, detail="Path is not a directory")
 
     stores, base = _local_stores(), os.path.realpath(target)
+    near = stores_near(stores, base)
     with _io_errors("Directory is not readable", "Could not read directory"), os.scandir(target) as scan:
         entries = []
         for entry in scan:
             entry_path = Path(entry.path)
-            if _is_local_sensitive_path(entry_path, stores, _scan_entry_realpath(base, entry)):
+            real = _scan_entry_realpath(base, entry)
+            if _is_local_sensitive_path(entry_path, stores if real is None else near, real):
                 continue
             metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
             if metadata is not None:
@@ -1204,10 +1207,12 @@ _FS_LIST_ERRNO = (
 
 def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
     entries, stores, base = [], _local_stores(), os.path.realpath(target)
+    near = stores_near(stores, base)
     with os.scandir(target) as scan:
         for entry in scan:
             real = _scan_entry_realpath(base, entry)
-            if entry.name in _FS_READDIR_HIDDEN or _is_local_sensitive_path(Path(entry.path), stores, real):
+            if entry.name in _FS_READDIR_HIDDEN or _is_local_sensitive_path(
+                    Path(entry.path), stores if real is None else near, real):
                 continue
             entries.append({
                 "name": entry.name,

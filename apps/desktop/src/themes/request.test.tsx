@@ -1,6 +1,6 @@
 import { act, cleanup, render } from '@testing-library/react'
 import { useLayoutEffect } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
@@ -137,6 +137,27 @@ describe('requestTheme', () => {
       act(() => $selectedStoredSessionId.set(null))
       forgetSessionOwnerHintsForSession(work)
       act(() => $connection.set(null))
+    }
+  })
+
+  it('holds transitions through the first paint even between two dark skins', () => {
+    vi.useFakeTimers()
+    try {
+      skinPref.assign('default', 'noir')
+      modePref.assign('default', 'dark')
+      renderProbe()
+      const root = window.document.documentElement
+      delete root.dataset.themeSwitching
+      act(() => ctx.setTheme('midnight'))
+      vi.advanceTimersToNextFrame()
+      expect(root.dataset.themeSwitching).toBeDefined()
+      act(() => ctx.setTheme('noir'))
+      vi.advanceTimersToNextFrame()
+      expect(root.dataset.themeSwitching).toBeDefined()
+      vi.advanceTimersToNextFrame()
+      expect(root.dataset.themeSwitching).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
     }
   })
 

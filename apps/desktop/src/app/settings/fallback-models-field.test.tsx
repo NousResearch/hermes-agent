@@ -101,7 +101,10 @@ describe('FallbackModelsField', () => {
       api_mode: 'chat_completions',
       transport: 'chat_completions',
       base_url: 'https://fallback-fixture.invalid/v1',
-      key_env: 'FALLBACK_FIXTURE_KEY'
+      key_env: 'FALLBACK_FIXTURE_KEY',
+      api_key_env: 'FALLBACK_FIXTURE_KEY',
+      api_key: 'fixture-row-key',
+      api: 'fixture-row-key'
     }
     const onChange = renderField([routed, CHAIN[1]])
 

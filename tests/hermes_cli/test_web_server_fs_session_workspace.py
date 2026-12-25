@@ -476,12 +476,12 @@ def test_save_keeps_a_files_mode_and_gives_a_new_file_the_default_one(client, sa
     from utils.files import default_new_file_mode
 
     note, fresh = sandboxes["shared"] / "note.txt", tmp_path / "fresh.txt"
-    note.chmod(0o640)
+    note.chmod(0o4640)  # a set-id bit too: writing clears it, so the mode has to be set after the text
     for path in ("/workspace/note.txt", str(fresh)):
         saved = client.post("/api/fs/write-text", json={"path": path, "content": "edited"})
         assert saved.status_code == 200, saved.text
 
-    assert (note.read_text(encoding="utf-8"), stat.S_IMODE(note.stat().st_mode)) == ("edited", 0o640)
+    assert (note.read_text(encoding="utf-8"), stat.S_IMODE(note.stat().st_mode)) == ("edited", 0o4640)
     assert (fresh.read_text(encoding="utf-8"), stat.S_IMODE(fresh.stat().st_mode)) == ("edited", default_new_file_mode())
 
 

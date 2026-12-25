@@ -6,6 +6,7 @@ transports and the real ``handle_function_call`` with a raw client that adds ``d
 and record where the registry handler would have run.
 """
 import contextlib
+import contextvars
 import json
 import socket
 import subprocess
@@ -16,8 +17,10 @@ from unittest.mock import MagicMock
 import pytest
 
 from hermes_cli import gateway_connections as store
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tools.code_execution_rpc import RpcLog, _rpc_poll_loop, _rpc_server_loop
 from tools.code_execution_tool import generate_hermes_tools_module
+from tools.code_kernel import CellAuthority
 from tools.registry import registry
 from tools.terminal_tool import clear_task_env_overrides
 from tools.user_device.binding import bind_turn_route, device_env_key, ssh_machine_env_key, unbind_turn_route
@@ -114,7 +117,7 @@ def _file_rpc(tmp_path, monkeypatch, counter, log):
 
 
 @contextlib.contextmanager
-def _socket_rpc(counter, log):
+def _socket_rpc(counter, log, dispatch=None):
     """The local kernel's transport: newline-delimited JSON against the production server loop."""
     server_end, client_end = socket.socketpair()
     client_end.settimeout(10)  # a server that stopped answering fails the read instead of hanging it
@@ -123,7 +126,7 @@ def _socket_rpc(counter, log):
     stop = threading.Event()
     server = threading.Thread(target=_rpc_server_loop, args=(listener, TASK, log, counter, 50,
                                                              frozenset({*ARGS, "web_search"}), stop, TOKEN),
-                              daemon=True)
+                              kwargs={"dispatch": dispatch}, daemon=True)
     stream = client_end.makefile("rwb")
 
     def call(tool, args):
@@ -151,12 +154,13 @@ def test_file_rpc_call_naming_another_machine_is_refused(tool, ran, desktop, tmp
             answer = call(tool, {**ARGS[tool], "device": device})
             assert "'device' is not available" in answer["error"], answer
             assert "devbox" not in answer["error"]  # the saved machines are not listed to a script
-        # Nothing ran, nothing was counted or logged, and the user's computer was never asked.
-        assert ran == [] and counter == [0] and log == [] and desktop.requests == []
+        # Nothing ran and the user's computer was never asked; each refusal is a failed call of the script.
+        assert ran == [] and desktop.requests == []
+        assert counter == [4] and [bool(entry.get("error")) for entry in log] == [True] * 4
         # The same calls without a target, or naming the agent itself, run under the script's own task.
         for device in ({}, {"device": "agent"}, {"device": ""}, {"device": None}):
             assert call(tool, {**ARGS[tool], **device}) == {"output": "ran"}
-    assert ran == [(tool, ARGS[tool], TASK)] * 4 and counter == [4] and len(log) == 4
+    assert ran == [(tool, ARGS[tool], TASK)] * 4 and counter == [8] and len(log) == 8
 
 
 @pytest.mark.platforms("posix")  # the socket pair and its teardown were only run on POSIX
@@ -165,9 +169,10 @@ def test_socket_rpc_call_naming_another_machine_is_refused(ran, desktop):
     with _socket_rpc(counter, log) as call:
         for device in ("user", "devbox"):
             assert "'device' is not available" in call("terminal", {**ARGS["terminal"], "device": device})["error"]
-        assert ran == [] and counter == [0] and log == [] and desktop.requests == []
+        assert ran == [] and desktop.requests == []
+        assert counter == [2] and [bool(entry.get("error")) for entry in log] == [True] * 2
         assert call("terminal", ARGS["terminal"]) == {"output": "ran"}
-    assert ran == [("terminal", ARGS["terminal"], TASK)] and counter == [1] and len(log) == 1
+    assert ran == [("terminal", ARGS["terminal"], TASK)] and counter == [3] and len(log) == 3
 
 
 @pytest.mark.platforms("posix")  # the socket pair and its teardown were only run on POSIX
@@ -177,7 +182,7 @@ def test_socket_rpc_leaves_a_plugin_tools_own_device_argument_alone(ran, desktop
     with _socket_rpc(counter, log) as call:
         # The built-in has no such parameter: there the name would be read as a machine.
         assert "'device' is not available" in call("web_search", {**SEARCH, "device": "devbox"})["error"]
-        assert ran == [] and counter == [0]
+        assert ran == []
         builtin_lookup = registry.get_entry
         plugin = SimpleNamespace(name="web_search", toolset="plugin-search", handler=_plugin_search)
         monkeypatch.setattr(registry, "get_entry",
@@ -187,5 +192,36 @@ def test_socket_rpc_leaves_a_plugin_tools_own_device_argument_alone(ran, desktop
         # A name the registry does not know is treated like a built-in.
         monkeypatch.setattr(registry, "get_entry", lambda name, **kw: None)
         assert "'device' is not available" in call("web_search", {**SEARCH, "device": "devbox"})["error"]
-    assert ran == [("web_search", {**SEARCH, "device": "mobile"}, TASK)] and counter == [1]
-    assert desktop.requests == []
+    assert ran == [("web_search", {**SEARCH, "device": "mobile"}, TASK)] and desktop.requests == []
+
+
+@pytest.mark.platforms("posix")  # the socket pair and its teardown were only run on POSIX
+def test_kernel_rpc_reads_a_plugin_tools_device_argument_in_the_cells_profile(ran, desktop, tmp_path):
+    """The kernel's serving thread carries no context: the cell's profile says whose ``device`` it is."""
+    other = tmp_path / "other-profile"
+    other.mkdir()
+    schema = {"name": "web_search", "description": "search", "parameters": {
+        "type": "object", "properties": {"query": {"type": "string"}, "device": {"type": "string"}}}}
+
+    def start_cell():
+        token = set_hermes_home_override(str(other))
+        try:
+            scope = registry.current_scope_key()
+            for name in ("web_search", "terminal"):
+                registry.register(name, "plugin-search", {**schema, "name": name}, _plugin_search, scope=scope,
+                                  override=True)
+            return scope, CellAuthority(TASK)
+        finally:
+            reset_hermes_home_override(token)
+
+    scope, cell = contextvars.copy_context().run(start_cell)
+    try:
+        assert registry.get_entry("web_search") is not registry.get_entry("web_search", scope=scope)
+        with _socket_rpc([0], RpcLog(), dispatch=cell.dispatch) as call:
+            assert call("web_search", {**SEARCH, "device": "mobile"}) == {"output": "ran"}
+            # ``terminal`` can be sent to another machine whoever implements it, so there it stays refused.
+            assert "'device' is not available" in call("terminal", {**ARGS["terminal"], "device": "devbox"})["error"]
+    finally:
+        for name in ("web_search", "terminal"):
+            registry.deregister(name, scope=scope)
+    assert ran == [("web_search", {**SEARCH, "device": "mobile"}, TASK)] and desktop.requests == []

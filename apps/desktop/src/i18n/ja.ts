@@ -28,6 +28,7 @@ import { jaPluginUpdateAll } from './ja_plugin_update_all'
 import { jaPluginSettings, jaPluginsTab } from './ja_plugins'
 import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
+import { jaPromptCache } from './ja_prompt_cache'
 import { jaReportExport } from './ja_report_export'
 import { jaSharedMetrics } from './ja_shared_metrics'
 import { jaThemePicker } from './ja_theme_picker'
@@ -3572,12 +3573,7 @@ export const jaOverrides = {
       closeCommandCenter: 'コマンドセンターを閉じる',
       openCommandCenter: 'コマンドセンターを開く',
       showTerminal: 'ターミナルを表示',
-      promptCacheLive: 'キャッシュ有効',
-      promptCacheCold: 'キャッシュ切れ',
-      promptCacheLiveTitle: until =>
-        `プロンプトキャッシュは ${until} まで有効です — 次のメッセージで再利用され、安く速く始まります`,
-      promptCacheColdTitle: 'プロンプトキャッシュは期限切れです — 次のメッセージはプロンプト全体を通常料金で再処理します',
-      togglePromptCache: 'プロンプトキャッシュ',
+      promptCache: jaPromptCache,
       hideTerminal: 'ターミナルを非表示',
       gateway: 'ゲートウェイ',
       backend: 'バックエンド',
@@ -4130,6 +4126,10 @@ export const jaOverrides = {
       failedOne: '1 つのステップが失敗しました',
       failedMany: count => `${count} つのステップが失敗しました`,
       statusRunning: '実行中',
+      delegateDone: (done, total) => `${total} 件中 ${done} 件完了`,
+      delegateRunning: count => `${count} 件実行中`,
+      delegateWaiting: count => `${count} 件待機中`,
+      delegateCancelled: count => `${count} 件キャンセル`,
       statusError: 'エラー',
       statusRecovered: '回復しました',
       statusDone: '完了',

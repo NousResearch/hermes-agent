@@ -1451,7 +1451,7 @@ class GatewayInboundMixin(
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
         stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        from agent.compression_lock_attestation import deferred_session
+        from agent.compaction.compression_lock_attestation import deferred_session
         deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa

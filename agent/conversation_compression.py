@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from agent import compression_lock_attestation
+from agent.compaction import compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
@@ -35,31 +35,34 @@ from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
-from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.compaction.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
-from agent.conversation_compression_deadline import (
+from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
-from agent.conversation_compression_scaffolding import (
+from agent.compaction.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
     strip_stale_todo_snapshot_from_merge_prefix,
 )
-from agent.conversation_compression_telemetry import (
+from agent.compaction.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
-from agent.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
+from agent.compaction.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
+from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
-from agent.conversation_compression_watermark import held_history_predates_commit, held_watermark
-from agent.conversation_compression_store import (
+from agent.compaction.conversation_compression_watermark import held_history_predates_commit, held_watermark
+from agent.compaction.conversation_compression_store import (
     UNREAD_ROWS_BLOCK, RetainedTail, _adopted_head,
     _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
@@ -85,16 +88,14 @@ _TERMINAL_COMPRESSION_PROVENANCES = frozenset(
 
 # Split failures are usually transient lease/DB conditions, so use the FIRST
 # timeout-ladder rung (60s), not the 600s summary-provider cooldown.
-# Cooldown armed when a compression SPLIT fails (session_split_failed / rotation rollback, #97948 symptom
-# B).
+# Cooldown armed when a compression SPLIT fails (session_split_failed / rotation rollback, #97948 symptom B).
 _SPLIT_FAILURE_COOLDOWN_SECONDS = 60
 
 COMPACTION_STATUS_MARKER = "Compacting context"
 COMPACTION_STATUS = CompactionProgressText(
     f"🗜️ {COMPACTION_STATUS_MARKER} — summarizing earlier conversation so I can continue..."
 )
-# Periodic heartbeat re-emitted while a long compression is still running so remote transports with
-# idle-turn watchdogs (#98371) see progress.
+# Heartbeat re-emitted during a long compression so remote transports' idle-turn watchdogs (#98371) see progress.
 COMPACTION_HEARTBEAT_STATUS = CompactionProgressText(
     f"🗜️ {COMPACTION_STATUS_MARKER} — still summarizing earlier conversation so I can continue..."
 )
@@ -1316,8 +1317,8 @@ def run_compress_context_with_progress_timeout(
             fence.revoke_commit_admission()
 
 
-from agent.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
-from agent.conversation_compression_feasibility import lazy_compression_feasibility_check
+from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
+from agent.compaction.conversation_compression_feasibility import lazy_compression_feasibility_check
 
 
 def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: bool = True) -> None:
@@ -2279,7 +2280,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
         steer_text = _extract_steer_text_from_message(message)
         if steer_text:
             return _insert_real_user_anchor(compressed, {"role": "user", "content": steer_text})
-    from agent.conversation_compression_reply_anchor import _continuation_marker_outcome
+    from agent.compaction.conversation_compression_reply_anchor import _continuation_marker_outcome
     return _continuation_marker_outcome(original_messages, compressed)
 
 
@@ -2806,7 +2807,7 @@ def _run_summary_dispatch(
     # flow. Any active hook (even no-op) selects the streamed path: the timeout is
     # inactivity-based and a byte-trickling provider hits the stream total ceiling.
     from agent.auxiliary_client import aux_interrupt_protection, aux_progress_hook
-    from agent.conversation_compression_deadline import compression_deadline_scope
+    from agent.compaction.conversation_compression_deadline import compression_deadline_scope
     _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger
     # ceiling; share the host deadline (live: prompt reading pushes it back) so orphans stop with it.
@@ -2935,12 +2936,9 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
     """Refresh tool schemas (``tool_undo``: see ``refresh_agent_mcp_tools``) and rebuild the system prompt at the
     commit boundary."""
     if getattr(agent, "_retain_seeded_system_prompt", False) is True:
-        # Gateway hygiene / gateway /compress run a detached agent with a reduced toolset and no live
-        # surface: its builder output drops the skills index, external provider blocks and tool guidance,
-        # and the commit below would persist that over the live session's snapshot (restored verbatim by
-        # the next fresh agent). Keep the seeded bytes; the live agent's own compaction propagates updates.
-        # Returning here also deliberately skips _refresh_agent_tool_definitions: its MCP refresh persists
-        # the agent's tool names, which would overwrite the session's saved tools[] with the memory-only set.
+        # Detached gateway compression has only a reduced toolset. Rebuilding here would persist
+        # an incomplete prompt and overwrite the live session's saved tools. Keep both intact;
+        # after commit the next live turn can refresh the prompt with the full toolset.
         if agent._cached_system_prompt:
             from agent.system_prompt import reconstruct_static_prefix
             reconstruct_static_prefix(agent, system_message=system_message, log_label="compression seeded-prompt")
@@ -3063,7 +3061,7 @@ def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: An
     transfer clears the ancestor's row, then restored so an inherited auto-title stays upgradeable.
     """
     # /goal, /heartbeat, /loop: carried locally, or atomically by the owner on a RuntimeSessionStore.
-    from agent.compression_automation import carry_compression_automation
+    from agent.compaction.compression_automation import carry_compression_automation
     carry_compression_automation(agent, old_session_id)
     with _swallow('Could not carry rejected thinking on compression: %s'):
         from agent.anthropic_thinking_replay import carry_rejected_thinking_to_session
@@ -3126,7 +3124,7 @@ def _publish_rotated_compaction(
     store = agent_interface(agent)
     if _parent_deliberately_ended(agent._session_db, old_session_id, store):
         raise RuntimeError(f"Compression parent already ended: {old_session_id}")
-    from agent.conversation_compression_archive import prepare_rotation_tail, rotation_tail_terms
+    from agent.compaction.conversation_compression_archive import prepare_rotation_tail, rotation_tail_terms
     supports_exclusions, own_uids, pre_flush_ceiling = prepare_rotation_tail(
         messages, lambda: _active_watermark(store, agent._session_db, agent.session_id), agent._session_db)
     with contextlib.suppress(Exception):  # best-effort — don't block compression on a flush error
@@ -3159,7 +3157,7 @@ def _publish_rotated_compaction(
     from session_rules.recovery import without_projected_orphans
     durable = without_projected_orphans(compressed)
     if store is not None:
-        from agent.conversation_compression_archive import post_commit_annotations
+        from agent.compaction.conversation_compression_archive import post_commit_annotations
         from persistence.conversation.lineage import CompressionChild
         from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live
         stamps = store.lineage.publish_compression_child(
@@ -3215,24 +3213,6 @@ def _warn_summary_or_aux_fallback(agent: Any) -> None:
                 f"ℹ Configured compression model '{_aux_fail_model}' failed, so Hermes summarised "
                 "with your main model instead. Check auxiliary.compression.model in your config."
             )
-
-
-def _reset_read_dedup_caches(task_id: str, *, session_id: str = "") -> None:
-    """Advance the file-read and skill_view repeat-read dedup to a fresh generation after a boundary.
-    The mtime map is kept: the first read of each unchanged key returns full content compaction may have
-    omitted; later reads return stubs, and stub-hit counters restart at the same boundary (#84857).
-    The computer_use screenshot dedup is session-keyed and forgets its last frame for the same reason.
-    """
-    with contextlib.suppress(Exception):
-        from tools.builtin.files.tracking import reset_file_dedup
-        reset_file_dedup(task_id)
-    if session_id:
-        with contextlib.suppress(Exception):
-            from tools.computer_use.tool import reset_screenshot_dedup
-            reset_screenshot_dedup(session_id)
-    with contextlib.suppress(Exception):
-        from tools.skills_tool import reset_skill_view_dedup
-        reset_skill_view_dedup(task_id)
 
 
 def _finish_compaction_boundary(
@@ -3487,7 +3467,7 @@ def _commit_compaction(
                 # copy and is recalled twice. Only rows still active: a live list keeps the ids after an
                 # earlier compaction archived them.
                 from agent.agent_init_session import agent_interface
-                from agent.conversation_compression_archive import ABSORBED_ROW_IDS, _positive_id
+                from agent.compaction.conversation_compression_archive import ABSORBED_ROW_IDS, _positive_id
                 store = agent_interface(agent)
                 role_of = store.messages.message_role if store is not None else agent._session_db.get_message_role
                 tail_count += len({
@@ -3501,7 +3481,7 @@ def _commit_compaction(
                     # would build, and count their originals as carried duplicates like compress()'s tail.
                     persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
                     tail_count += len(verbatim_tail)
-                from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+                from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
                 covered_ids, unresolved_held = (lease.covered_ids, []) if lease.covered_ids else coverage_for_commit(
                     agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
                 commit_compaction(
@@ -4027,7 +4007,7 @@ def compress_context(
         # next render drops it from the surface (#118900). It runs FIRST: the
         # todo fold rewrites the trailing user row, and both later passes place themselves around the tail, so the
         # reply has to be back in its chronological slot before they look.
-        from agent.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
+        from agent.compaction.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
 
         # `/compress here N` hands only the HEAD in as `messages` and carries the kept tail
         # separately: the head's last assistant is an OLD reply the user explicitly asked to
@@ -4052,6 +4032,7 @@ def compress_context(
             return messages, _existing_system_prompt(agent, system_message)
         request_state = RequestState(agent)
         new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message, request_state.tool_refresh)
+        drop_superseded_notes(agent, compressed)
         commit = _commit_compaction(
             agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,
             tail_tagged_ids=tail_tagged_ids, compressed_user_turn_outcome=compressed_user_turn_outcome,
@@ -4088,8 +4069,12 @@ def compress_context(
         agent._last_compression_outcome = (
             committed_outcome if lifecycle.history_kept or commit.old_session_id else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
-            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
+            _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
+            with contextlib.suppress(Exception):
+                from tools.vision_tools_history_budget import forget_compacted_attachments
+                forget_compacted_attachments(compressed)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
+            refresh_if_seeded(agent)
         _emit_compression_attempt_telemetry(
             agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,
             failure_class=("session_split_failed" if split_status in {"failed_not_indexed", "aborted"} else None),

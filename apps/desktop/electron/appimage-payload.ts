@@ -13,6 +13,7 @@ import { promisify } from 'node:util'
 
 import { packagedReleaseChannel } from './app-version'
 import { mountTypeFor, payloadCopyKey } from './appimage-payload-shared.mjs'
+import { spawnTiedRuntime } from './appimage-runtime'
 import { hasBundleCliLinks, removeBundleCliLinks } from './cli-provision'
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
 import { ownAppImage } from './relaunch-target'
@@ -76,6 +77,8 @@ export interface PayloadCopyHost {
   staged?: boolean
   /** Keep stale builds that still have a managed CLI symlink in `binDir` pointing into them. */
   preserveCliLinked?: boolean
+  /** Unpacking an update ahead of its restart: yield to the user's work, and never evict a copy that has been used. */
+  background?: boolean
 }
 
 export interface RunnableResourcesHost extends Omit<PayloadCopyHost, 'plan'> {
@@ -93,6 +96,7 @@ const MARKER = 'complete.json'
 const PARTIAL_PREFIX = '.partial-'
 const BLOCK_SLACK_BYTES = 4096
 const RESERVE_BYTES = 1024 ** 3
+const TALLY_DIRECTORIES = 64
 
 /** hermes_cli/gateway.py user_systemd_unit_dir() and _SYSTEM_UNIT_DIR. */
 export function gatewayUnitDirs(env: NodeJS.ProcessEnv, home: string): string[] {
@@ -107,12 +111,16 @@ export function payloadCopiesRoot(env: NodeJS.ProcessEnv, home: string): string 
   return path.join(xdg && path.isAbsolute(xdg) ? xdg : path.join(home, '.local', 'share'), 'hermes', 'bundles')
 }
 
+export function servedFromFuse(resourcesPath: string, mountinfo: string): boolean {
+  return /^fuse(\.|blk$|$)/.test(mountTypeFor(resourcesPath, mountinfo) ?? '')
+}
+
 /** Only a payload served from the AppImage's FUSE mount is copied; an extracted AppImage runs in place. */
 export function payloadCopyPlan(
   host: Pick<RunnableResourcesHost, 'env' | 'home' | 'resourcesPath' | 'stamp' | 'log'>,
   mountinfo: string
 ): PayloadCopyPlan | null {
-  if (!/^fuse(\.|blk$|$)/.test(mountTypeFor(host.resourcesPath, mountinfo) ?? '')) {
+  if (!servedFromFuse(host.resourcesPath, mountinfo)) {
     return null
   }
 
@@ -137,35 +145,31 @@ export function payloadCopyPlan(
   }
 }
 
+/** A few directories at a time: the main process walks ~130k entries here, and all at once stalls every window. */
 export async function tallyTree(root: string): Promise<PayloadTally> {
   const tally: PayloadTally = { entries: 0, files: 0, links: 0, bytes: 0 }
+  const pending: string[] = [root]
 
-  const walk = async (dir: string): Promise<void> => {
-    const entries: fs.Dirent[] = await fs.promises.readdir(dir, { withFileTypes: true })
-
+  while (pending.length > 0) {
     await Promise.all(
-      entries.map(async (entry): Promise<void> => {
-        const full: string = path.join(dir, entry.name)
-        tally.entries += 1
+      pending.splice(0, TALLY_DIRECTORIES).map(async (dir): Promise<void> => {
+        for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+          const full: string = path.join(dir, entry.name)
+          tally.entries += 1
 
-        if (entry.isDirectory()) {
-          return walk(full)
+          if (entry.isDirectory()) {
+            pending.push(full)
+          } else if (entry.isSymbolicLink()) {
+            tally.links += 1
+          } else {
+            const { size } = await fs.promises.lstat(full)
+            tally.files += 1
+            tally.bytes += size
+          }
         }
-
-        if (entry.isSymbolicLink()) {
-          tally.links += 1
-
-          return
-        }
-
-        const { size } = await fs.promises.lstat(full)
-        tally.files += 1
-        tally.bytes += size
       })
     )
   }
-
-  await walk(root)
 
   return tally
 }
@@ -179,14 +183,15 @@ const copyTree = (from: string, to: string): Promise<void> =>
     force: false
   })
 
-function appImageExtract(appimage: string, cwd: string): Promise<void> {
+function appImageExtract(appimage: string, cwd: string, background: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(appimage, ['--appimage-extract', `resources/${PAYLOAD_DIR}/*`], {
-      cwd,
-      stdio: ['ignore', 'ignore', 'pipe']
-    })
+    const args: string[] = ['--appimage-extract', `resources/${PAYLOAD_DIR}/*`]
+    const child = background
+      ? spawnTiedRuntime(appimage, args, cwd)
+      : spawn(appimage, args, { cwd, stdio: ['ignore', 'ignore', 'pipe'] })
 
     let stderr = ''
+    child.stdout?.resume()
     child.stderr.on('data', (chunk: Buffer) => void (stderr = `${stderr}${chunk}`.slice(-2000)))
     child.on('error', reject)
     child.on('close', (code: number | null) =>
@@ -201,9 +206,14 @@ async function unpackPayload(host: PayloadCopyHost, target: string): Promise<voi
   const unpacked: string = path.join(path.dirname(target), 'squashfs-root')
 
   try {
-    await appImageExtract(appimage, path.dirname(target))
+    await appImageExtract(appimage, path.dirname(target), Boolean(host.background))
     await fs.promises.rename(path.join(unpacked, 'resources', PAYLOAD_DIR), target)
   } catch (error) {
+    // Reading it all back through the mount is slow and busy; the update's own launch can do that if it must.
+    if (host.background) {
+      throw error
+    }
+
     host.log(`[payload] ${appimage} could not unpack its payload (${String(error)}); copying it from the mount`)
     // A failed unpack can hold most of the payload; the space check allowed for one tree, not two.
     await fs.promises.rm(target, { recursive: true, force: true })
@@ -333,14 +343,11 @@ async function updateCompletedBuildMarker(
       }
     }
   } else if (updates.staged === false) {
-    if ('staged' in parsed) {
-      delete next.staged
-      changed = true
-    }
-
-    if ('stagedUpgrade' in parsed) {
-      delete next.stagedUpgrade
-      changed = true
+    for (const field of ['staged', 'prestaged', 'stagedUpgrade']) {
+      if (field in parsed) {
+        delete next[field]
+        changed = true
+      }
     }
   }
 
@@ -387,28 +394,36 @@ function parseStagedUpgradeMeta(raw: unknown): StagedUpgradeMeta | null {
 
 export async function readStagedBuildMeta(
   buildDir: string
-): Promise<{ staged: boolean; stagedUpgrade: StagedUpgradeMeta | null }> {
+): Promise<{ staged: boolean; prestaged: boolean; stagedUpgrade: StagedUpgradeMeta | null }> {
   try {
     const raw = await fs.promises.readFile(path.join(buildDir, MARKER), 'utf8')
     const data = JSON.parse(raw) as unknown
 
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
-      return { staged: false, stagedUpgrade: null }
+      return { staged: false, prestaged: false, stagedUpgrade: null }
     }
 
     const record = data as Record<string, unknown>
 
     return {
       staged: record.staged === true,
+      prestaged: record.prestaged === true,
       stagedUpgrade: parseStagedUpgradeMeta(record.stagedUpgrade)
     }
   } catch {
-    return { staged: false, stagedUpgrade: null }
+    return { staged: false, prestaged: false, stagedUpgrade: null }
   }
 }
 
-export async function isCompletedBuildStaged(buildDir: string): Promise<boolean> {
-  return (await readStagedBuildMeta(buildDir)).staged
+/** The AppImage a staged copy was unpacked from, which leaves the updater's cache once a newer one replaces it. */
+async function awaitsItsUpdate(buildDir: string): Promise<boolean> {
+  try {
+    const marker = JSON.parse(await fs.promises.readFile(path.join(buildDir, MARKER), 'utf8'))
+
+    return fs.existsSync(marker.appImagePath)
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -493,6 +508,56 @@ export async function listCompletedAppImageBuilds(root: string): Promise<Complet
 const openFd = promisify(fs.open)
 const heldCopies = new Map<string, number>()
 
+type CleanupHost = Omit<PayloadCopyHost, 'progress' | 'freeBytes' | 'pid'>
+
+async function abandonedPartials({ plan, isAlive = pidAlive }: CleanupHost): Promise<string[]> {
+  return (await fs.promises.readdir(plan.root, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && entry.name.startsWith(PARTIAL_PREFIX))
+    .filter(entry => !isAlive(Number.parseInt(entry.name.slice(PARTIAL_PREFIX.length), 10)))
+    .map(entry => path.join(plan.root, entry.name))
+}
+
+/** Other builds' copies that may go unless something still uses them (see collectStalePayloadCopies). */
+async function expendableBuilds(host: CleanupHost, keepPrevious: boolean): Promise<string[]> {
+  const { root, key } = host.plan
+  const builds: { dir: string; used: number; unused: boolean }[] = []
+
+  for (const entry of await fs.promises.readdir(root, { withFileTypes: true })) {
+    const dir: string = path.join(root, entry.name)
+
+    if (!entry.isDirectory() || entry.name === key || entry.name.startsWith(PARTIAL_PREFIX)) {
+      continue
+    }
+
+    // The launch guard records an upgrade on the copies it takes over, and they can be in use from then on.
+    const { prestaged, stagedUpgrade } = await readStagedBuildMeta(dir)
+    const unused: boolean = prestaged && !stagedUpgrade
+    const waiting: boolean = unused && (keepPrevious || Boolean(host.background)) && (await awaitsItsUpdate(dir))
+
+    if (waiting || (host.background && !unused)) {
+      continue
+    }
+
+    builds.push({ dir, used: await lastUsed(dir), unused })
+  }
+
+  builds.sort((a, b) => b.used - a.used)
+
+  const previous = keepPrevious ? builds.find(build => !build.unused) : undefined
+
+  return builds.filter(build => build !== previous).map(build => build.dir)
+}
+
+/** Stop holding a copy this process does not run (see holdPayloadCopy). */
+export function releasePayloadCopy(build: string): void {
+  const fd: number | undefined = heldCopies.get(build)
+
+  if (fd !== undefined) {
+    heldCopies.delete(build)
+    fs.close(fd, () => undefined)
+  }
+}
+
 /**
  * Hold this build's marker open for the life of the process, then check it is still complete. An
  * open Desktop runs Electron from its mount, so until its gateway starts nothing under the copy shows
@@ -522,43 +587,33 @@ async function holdPayloadCopy(build: string, key: string): Promise<boolean> {
 const gib = (bytes: number): string => (bytes / 1024 ** 3).toFixed(1)
 
 /**
+ * Delete a copy under a partial name. Quitting partway through would otherwise leave a copy that still
+ * says it is complete; a partial one is finished off by the next launch's cleanup.
+ */
+async function discardPayloadCopy(dir: string): Promise<void> {
+  const doomed: string = path.join(path.dirname(dir), `${PARTIAL_PREFIX}${process.pid}-${randomUUID()}`)
+  await fs.promises.rename(dir, doomed).catch(error => {
+    // Another launch's cleanup got here first.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error
+    }
+  })
+  await fs.promises.rm(doomed, { recursive: true, force: true })
+}
+
+/**
  * Remove copies of other builds that no live process runs from or holds open (an open Desktop holds
  * its own; see holdPayloadCopy) and no installed gateway unit runs, and partial copies whose writer
  * died. `keepPrevious` keeps the most recently used other build so switching between two
- * installed AppImages does not copy the payload again on every switch.
+ * installed AppImages does not copy the payload again on every switch. It also keeps an update that
+ * was unpacked ahead of its restart, but not one a newer download replaced before it was ever used.
  */
-export async function collectStalePayloadCopies(
-  host: Omit<PayloadCopyHost, 'progress' | 'freeBytes' | 'pid'>,
-  keepPrevious: boolean
-): Promise<string[]> {
-  const { root, key } = host.plan
-  const alive = host.isAlive ?? pidAlive
+export async function collectStalePayloadCopies(host: CleanupHost, keepPrevious: boolean): Promise<string[]> {
   const held: string[] = await (host.livePaths ?? procHeldPaths)()
   const units: string[] = await gatewayUnits(host.serviceUnitDirs ?? [])
-  const doomed: string[] = []
-  const builds: { dir: string; used: number }[] = []
+  const doomed: string[] = await abandonedPartials(host)
 
-  for (const entry of await fs.promises.readdir(root, { withFileTypes: true })) {
-    const dir: string = path.join(root, entry.name)
-
-    if (!entry.isDirectory() || entry.name === key) {
-      continue
-    }
-
-    if (entry.name.startsWith(PARTIAL_PREFIX)) {
-      if (!alive(Number.parseInt(entry.name.slice(PARTIAL_PREFIX.length), 10))) {
-        doomed.push(dir)
-      }
-
-      continue
-    }
-
-    builds.push({ dir, used: await lastUsed(dir) })
-  }
-
-  builds.sort((a, b) => b.used - a.used)
-
-  for (const { dir } of builds.slice(keepPrevious ? 1 : 0)) {
+  for (const dir of await expendableBuilds(host, keepPrevious)) {
     const real: string = await fs.promises.realpath(dir)
 
     if (held.some(used => used.startsWith(`${real}${path.sep}`))) {
@@ -598,7 +653,7 @@ export async function collectStalePayloadCopies(
   }
 
   for (const dir of doomed) {
-    await fs.promises.rm(dir, { recursive: true, force: true })
+    await discardPayloadCopy(dir)
     host.log(`[payload] removed stale payload copy ${dir}`)
   }
 
@@ -609,10 +664,7 @@ export async function collectStalePayloadCopies(
  * Remove ONE specific superseded payload build directory (never touching unrelated channel builds)
  * only after confirming no live process and no user/system systemd gateway unit uses it.
  */
-export async function removeSupersededPayloadCopy(
-  host: Omit<PayloadCopyHost, 'progress' | 'freeBytes' | 'pid'>,
-  supersededKey: string
-): Promise<boolean> {
+export async function removeSupersededPayloadCopy(host: CleanupHost, supersededKey: string): Promise<boolean> {
   if (!supersededKey || supersededKey === host.plan.key || supersededKey.includes('/') || supersededKey.includes('..')) {
     return false
   }
@@ -645,7 +697,7 @@ export async function removeSupersededPayloadCopy(
   }
 
   removeBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir)
-  await fs.promises.rm(dir, { recursive: true, force: true })
+  await discardPayloadCopy(dir)
   host.log(`[payload] removed superseded payload copy ${dir}`)
 
   return true
@@ -654,6 +706,7 @@ export async function removeSupersededPayloadCopy(
 async function copyBuild(host: PayloadCopyHost, build: string, partial: string): Promise<void> {
   const { root, key, source } = host.plan
   const freeBytes = host.freeBytes ?? statfsFree
+  await host.progress?.('backend.payload', 'Preparing this Hermes version (first launch only)…', 28)
   const expected: PayloadTally = await tallyTree(source)
   const needed: number = expected.bytes + expected.entries * BLOCK_SLACK_BYTES + RESERVE_BYTES
   let free: number = await freeBytes(root)
@@ -667,7 +720,6 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
     throw new Error(`the copy needs ${gib(needed)} GiB free in ${root}, which has ${gib(free)} GiB`)
   }
 
-  await host.progress?.('backend.payload', 'Preparing this Hermes version (first launch only)…', 28)
   host.log(`[payload] unpacking the AppImage payload (${gib(expected.bytes)} GiB) to ${build}`)
   const started: number = Date.now()
   const target: string = path.join(partial, PAYLOAD_DIR)
@@ -684,7 +736,8 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
     ...(host.plan.version ? { version: host.plan.version } : {}),
     ...(host.plan.appimage ? { appImagePath: host.plan.appimage } : {}),
     ...(host.plan.channel ? { channel: host.plan.channel } : {}),
-    ...(host.staged ? { staged: true } : {})
+    ...(host.staged ? { staged: true } : {}),
+    ...(host.background ? { prestaged: true } : {})
   }
 
   await fs.promises.writeFile(path.join(partial, MARKER), `${JSON.stringify(markerPayload, null, 2)}\n`)
@@ -715,9 +768,19 @@ export async function preparePayloadCopy(host: PayloadCopyHost): Promise<string 
   const build: string = path.join(root, key)
 
   if (await holdPayloadCopy(build, key)) {
-    // Preserve staged=true during ordinary reuse so an interrupted upgrade (e.g. primary
-    // upgrade-stop-failed continuing boot) still retries on the next launch until explicitly activated.
-    if (!host.staged && !(await isCompletedBuildStaged(build))) {
+    const { staged, prestaged, stagedUpgrade } = await readStagedBuildMeta(build)
+
+    if (staged) {
+      // Preserve staged=true during ordinary reuse so an interrupted upgrade (e.g. primary
+      // upgrade-stop-failed continuing boot) still retries on the next launch until explicitly
+      // activated. An update unpacked ahead of time has no upgrade to retry: Canary has no launch
+      // guard, and Stable gets here after Keep running here. Its AppImage has left the updater's cache.
+      const activate: boolean = !host.staged && prestaged && !stagedUpgrade
+      await updateCompletedBuildMarker(build, {
+        appImagePath: host.plan.appimage,
+        ...(activate ? { staged: false } : {})
+      })
+    } else if (!host.staged) {
       const now = new Date()
       await fs.promises.utimes(path.join(build, MARKER), now, now).catch(() => undefined)
     }
@@ -742,7 +805,9 @@ export async function preparePayloadCopy(host: PayloadCopyHost): Promise<string 
     return build
   } catch (error) {
     host.log(
-      `[payload] running from the AppImage mount: ${String(error)}. CLI links and the gateway stop working when the app quits.`
+      host.background
+        ? `[payload] could not unpack the update ahead of its restart: ${String(error)}`
+        : `[payload] running from the AppImage mount: ${String(error)}. CLI links and the gateway stop working when the app quits.`
     )
     await fs.promises.rm(partial, { recursive: true, force: true }).catch(() => undefined)
 

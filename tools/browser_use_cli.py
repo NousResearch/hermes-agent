@@ -157,6 +157,8 @@ def _export_session_cdp(env: dict, get_session_info: Callable[[str], Any], cache
     """Export the CDP endpoint from ``get_session_info(cache_key)``; error string on failure / no CDP."""
     try:
         cdp = str((get_session_info(cache_key) or {}).get("cdp_url") or "")
+    except browser_connect.RealProfileSettingsUnreadable:
+        raise  # not a browser that failed to start: _route_exec stops the call
     except Exception as e:
         return fail_msg(e)
     if not cdp:
@@ -972,8 +974,11 @@ def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, lo
         _real_profile_fallback_choice.pop(route_key, None)
         _real_profile_fallback.pop(route_key, None)
         _real_profile_note_delivered.discard(route_key)
-    route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
-                               real_profile=route_key not in _real_profile_fallback)
+    try:
+        route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
+                                   real_profile=route_key not in _real_profile_fallback)
+    except browser_connect.RealProfileSettingsUnreadable as exc:  # changed while this call was being routed
+        route_err = f"The user's browser profile can't be used: {exc} Nothing was run."
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
     if note:
         _real_profile_fallback.setdefault(route_key, note)
@@ -1243,8 +1248,8 @@ _HEADER_VISION = (
 )
 
 _TEXT_FIRST = (
-    "page_info() for state, js() for reading/extracting DOM text, fill_input(selector, text) for inputs, and "
-    "js(\"document.querySelector('…').click()\") for clicks."
+    "page_list() to read the page and its controls, click_ref(ref) and fill_ref(ref, text) to act on them, and js() for "
+    "extracting data."
 )
 
 # The non-native header states a transport fact (screenshots do not ride back inside THIS
@@ -1274,11 +1279,12 @@ _HELPERS_DIGEST = (
     "navigates the current tab, wait_for_load() after navigation, page_info() summarizes the current page "
     "state, js(expr) evaluates a JS expression and returns its value (js('document.title'); wrap function "
     "bodies as js('(() => {...})()') — a bare '() => {...}' returns the function itself, uncalled), "
-    "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
-    "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
-    "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
-    "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
-    "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
+    "page_list(find='') returns the page's visible text and controls in order, each control with a ref (kfdqw12 button \"Save\"); "
+    "click_ref('kfdqw12') and fill_ref('kfdqw13', text) (also picks a select's option by label) act with real input and "
+    "return what changed, so print that instead of listing again; refs last across calls until the page "
+    "navigates or redraws the control. fill_input(selector, text) types by CSS selector, click_at_xy(x, y) clicks viewport "
+    "coordinates, capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is "
+    "raw CDP. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
     "credentials; see the vault note below if present, otherwise stop and ask the user."
 )
 

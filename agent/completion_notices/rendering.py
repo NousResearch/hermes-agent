@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from contextlib import suppress
 from typing import Callable
 
-from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
+from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
 
 from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config

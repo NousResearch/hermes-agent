@@ -149,6 +149,48 @@ describe('AppImage strategy', () => {
     expect(deps.updater.downloadUpdate).toHaveBeenCalledTimes(1)
   })
 
+  it('is ready to restart only once the update is unpacked, and unpacks it once', async () => {
+    let unpacked = (): void => undefined
+    const unpackDownload = vi.fn(() => new Promise<void>(resolve => (unpacked = resolve)))
+    const { deps, strategy, events } = fixture({ unpackDownload })
+    vi.mocked(deps.updater.downloadUpdate).mockResolvedValue(['/cache/Hermes-0.99.1.AppImage'])
+
+    const preparing = strategy.prepare()
+    await vi.waitFor(() => expect(unpackDownload).toHaveBeenCalledWith('/cache/Hermes-0.99.1.AppImage'))
+    expect(strategy.preparedVersion()).toBeUndefined()
+    expect((await strategy.check()).prestageStatus).toBeUndefined()
+
+    // Clicking now waits for the unpack instead of restarting into another one.
+    const applying = strategy.apply()
+    await new Promise(resolve => setImmediate(resolve))
+    expect(events).not.toContain('stop')
+    expect(deps.emitProgress).toHaveBeenLastCalledWith(expect.objectContaining({ stage: 'prepare' }))
+
+    unpacked()
+    expect(await preparing).toEqual({ version: '0.99.1' })
+    expect(await applying).toMatchObject({ ok: true, handedOff: true })
+    expect(events.slice(-2)).toEqual(['stop', 'install'])
+    expect(unpackDownload).toHaveBeenCalledTimes(1)
+  })
+
+  it('unpacks while the running version still works when nothing was prepared ahead', async () => {
+    const { deps, strategy, events } = fixture({
+      unpackDownload: vi.fn(async () => {
+        events.push('unpack')
+      })
+    })
+    vi.mocked(deps.updater.downloadUpdate).mockResolvedValue(['/cache/Hermes-0.99.1.AppImage'])
+
+    await strategy.apply()
+
+    expect(events).toEqual(['check', 'unpack', 'stop', 'install'])
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'prepare',
+      message: 'Unpacking the update.',
+      percent: null
+    })
+  })
+
   it('blocks before teardown and install when saved-state compatibility fails (incompatible, unverified, or omitted)', async () => {
     const blocked = {
       ok: false as const,

@@ -584,16 +584,18 @@ PLATFORM_HINTS = {
         # Maintainer-verified live: the CLI prints raw text.
         "You are in a plain terminal (CLI). Markdown does NOT render — asterisks, headers, and fences appear as "
         "literal characters, so write plain text (indentation and blank lines are your only layout tools). Files: "
-        "there is no attachment channel and MEDIA:/path tags are NOT intercepted here (they print as literal text) — "
         # The cron local-only delivery caveat lives in cronjob_manage's deliver description (deferred: paid
         # only when the tool is loaded), not in every CLI/TUI prompt.
-        "deliver a file by stating its absolute path or URL in plain text; the user opens it themselves."
+        "a raw terminal has no attachment channel and MEDIA:/path tags print as literal text — state the absolute "
+        "path or URL in plain text; when this session is viewed in the Hermes app, dashboard or mobile app, ALSO "
+        "emit a MEDIA:/absolute/path line on its own, since that client renders it as a downloadable card."
     ),
     "tui": (
-        # Same file-delivery reality as the CLI: no MEDIA: interception in tui/.
-        "You are in the Hermes terminal UI (TUI). Files: there is no attachment channel and MEDIA:/path tags "
-        "are NOT intercepted here (they print as literal text) — deliver a file by stating its absolute path "
-        "or URL in plain text."
+        # Same file-delivery reality as the CLI: raw tui/ prints the tag; an attached app/dashboard viewer renders it.
+        "You are in the Hermes terminal UI (TUI). Files: a raw terminal has no attachment channel and MEDIA:/path "
+        "tags print as literal text — state the file's absolute path or URL in plain text; when this session is "
+        "viewed in the Hermes app, dashboard or mobile app, ALSO emit a MEDIA:/absolute/path line on its own, since "
+        "that client renders it as a downloadable card."
     ),
     "desktop": (
         # Every claim verified against the shipping renderer (inline-preview-directive.tsx). Widget text is

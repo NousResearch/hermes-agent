@@ -33,6 +33,7 @@ import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
+import { MediaOutsideChatContext, useSessionMediaPath } from '@/hooks/use-session-media-path'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
 import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
@@ -107,7 +108,9 @@ function preprocessWithTailRepair(text: string): string {
   }
 }
 
-function MediaAttachment({ path }: { path: string }) {
+function MediaAttachment({ path: rawPath }: { path: string }) {
+  const path = useSessionMediaPath(rawPath)
+
   // Never auto-read UNC or remote-host file:// media on render (triggers
   // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
   if (isBlockedRemoteFileMediaPath(path)) {
@@ -389,7 +392,7 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
 // conditional return inside it would have to sit after every hook call, which
 // would still fire an image resolve for media we never render as an image.
 export function MarkdownImage(props: ComponentProps<'img'>) {
-  const rawSrc = typeof props.src === 'string' ? props.src : ''
+  const rawSrc = useSessionMediaPath(typeof props.src === 'string' ? props.src : '')
 
   // Never auto-fetch UNC or remote-host file:// targets from markdown: on
   // Windows, stat/read opens an outbound SMB session with NTLM auth on render.
@@ -403,7 +406,7 @@ export function MarkdownImage(props: ComponentProps<'img'>) {
     return <MediaAttachment path={rawSrc} />
   }
 
-  return <MarkdownImageContent {...props} />
+  return <MarkdownImageContent {...props} src={rawSrc} />
 }
 
 // A cold frame is ~4:3 because that is the envelope an image can occupy here
@@ -896,13 +899,15 @@ export function MessageTextContent({
   text
 }: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & { media?: boolean; text: string }) {
   return (
-    <MarkdownTextContent
-      decorateText={decorateText}
-      disableArtifacts
-      isRunning={false}
-      previewOnly={previewOnly}
-      text={media ? renderMediaTags(text) : text}
-    />
+    <MediaOutsideChatContext value={true}>
+      <MarkdownTextContent
+        decorateText={decorateText}
+        disableArtifacts
+        isRunning={false}
+        previewOnly={previewOnly}
+        text={media ? renderMediaTags(text) : text}
+      />
+    </MediaOutsideChatContext>
   )
 }
 

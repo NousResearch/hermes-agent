@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import { PreviewTilePane } from '@/app/chat/right-rail/preview'
 import { LocalFilePreview } from '@/app/chat/right-rail/preview-file'
-import { SessionViewProvider } from '@/app/chat/session-view'
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
 import { $previewTabs } from '@/store/preview'
 import { $connection, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
@@ -119,10 +119,14 @@ describe('media in a session sandbox', () => {
   })
 
   it('plays a transcript clip from the transcript session', async () => {
-    const view = { $runtimeId: atom<null | string>('runtime-1'), $storedId: atom<null | string>('stored-1') }
+    const view = {
+      ...PRIMARY_SESSION_VIEW,
+      $runtimeId: atom<null | string>('runtime-1'),
+      $storedId: atom<null | string>('stored-1')
+    }
 
     const { container } = render(
-      <SessionViewProvider value={view as never}>
+      <SessionViewProvider value={view}>
         <MarkdownImage alt="clip" src={CLIP} />
       </SessionViewProvider>
     )
@@ -132,10 +136,14 @@ describe('media in a session sandbox', () => {
   })
 
   it('reads a transcript image from the transcript session workspace', async () => {
-    const view = { $runtimeId: atom<null | string>('runtime-1'), $storedId: atom<null | string>('stored-1') }
+    const view = {
+      ...PRIMARY_SESSION_VIEW,
+      $runtimeId: atom<null | string>('runtime-1'),
+      $storedId: atom<null | string>('stored-1')
+    }
 
     const { container } = render(
-      <SessionViewProvider value={view as never}>
+      <SessionViewProvider value={view}>
         <MarkdownImage alt="shot" src={SHOT} />
       </SessionViewProvider>
     )

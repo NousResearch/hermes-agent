@@ -35,13 +35,13 @@ def register_vault_redaction_value(value) -> None:
     can echo the value back into model context. Also registers the form a text input normalizes
     it to (CR/LF stripped), since that is what the page holds.
     """
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value.strip():
         return
     normalized = value.replace("\r", "").replace("\n", "")
     with _VAULT_REDACTION_LOCK:
         bucket = _VAULT_REDACTION_VALUES.setdefault(vault_scope(), {})
         for v in (value, normalized):
-            if v:
+            if v and v.strip():
                 bucket.pop(v, None)  # re-registering refreshes recency
                 bucket[v] = None
         while len(bucket) > _VAULT_REDACTION_MAX_PER_PROFILE:
@@ -59,7 +59,11 @@ def vault_values(scope: str) -> tuple[str, ...]:
     shadows its superstring)."""
     with _VAULT_REDACTION_LOCK:
         bucket = _VAULT_REDACTION_VALUES.get(scope)
-        return tuple(sorted(bucket, key=len, reverse=True)) if bucket else ()
+        return (
+            tuple(sorted((v for v in bucket if v and v.strip()), key=len, reverse=True))
+            if bucket
+            else ()
+        )
 
 
 def redact_registered_vault_values(text: str) -> str:

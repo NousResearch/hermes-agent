@@ -128,12 +128,12 @@ HOST_UNSUPPORTED_HOOKS: dict[str, str] = {
 }
 
 
-def _plugins_config(config: Optional[Mapping[str, Any]] = None) -> Mapping[str, Any]:
+def _plugins_config(config: Optional[Mapping[str, Any]] = None) -> Optional[Mapping[str, Any]]:
     if config is None:
         from hermes_cli.config import load_config_readonly
         config = load_config_readonly() or {}
-    section = config.get("plugins") if isinstance(config, Mapping) else None
-    return section if isinstance(section, Mapping) else {}
+    section = config.get("plugins", {}) if isinstance(config, Mapping) else {}
+    return section if isinstance(section, Mapping) else None
 
 
 # Set in the plugin host's environment: inside the host, plugin code is already out of Hermes, so
@@ -141,16 +141,34 @@ def _plugins_config(config: Optional[Mapping[str, Any]] = None) -> Mapping[str, 
 HOST_PROCESS_ENV = "HERMES_PLUGIN_HOST_PROCESS"
 
 
+def parse_isolation(raw: Any) -> Optional[str]:
+    """The mode a ``plugins.isolation`` value names (unset or empty means the in-process default), or
+    ``None`` when it names none: case and ``-``/``_`` are forgiven, anything else is not guessed at."""
+    mode = str(raw or ISOLATION_IN_PROCESS).strip().lower().replace("-", "_")
+    return mode if mode in _ISOLATION_MODES else None
+
+
 def isolation_mode(config: Optional[Mapping[str, Any]] = None) -> str:
-    """``plugins.isolation`` for the active profile; an unknown value warns and means in-process."""
+    """``plugins.isolation`` for the active profile.
+
+    An unknown value (a typo such as ``hos``, a spelling from a newer Hermes) means ``host``, with an
+    error naming it: the value exists to keep plugin code out of a shared process, so a mistake in it
+    must not quietly import every user plugin into that process. ``validate_config_structure``
+    reports the same value in ``hermes doctor`` and the startup config warnings.
+    """
     if os.environ.get(HOST_PROCESS_ENV) == "1":
         return ISOLATION_IN_PROCESS
-    raw = _plugins_config(config).get("isolation", ISOLATION_IN_PROCESS)
-    mode = str(raw or ISOLATION_IN_PROCESS).strip().lower().replace("-", "_")
-    if mode not in _ISOLATION_MODES:
-        logger.warning("plugins.isolation=%r is not one of %s; loading plugins in-process",
-                       raw, ", ".join(sorted(_ISOLATION_MODES)))
-        return ISOLATION_IN_PROCESS
+    plugins = _plugins_config(config)
+    if plugins is None:
+        logger.error("plugins must be a mapping. Running third-party plugins in the plugin host.")
+        return ISOLATION_HOST
+    raw = plugins.get("isolation")
+    mode = parse_isolation(raw)
+    if mode is None:
+        logger.error("plugins.isolation=%r is not one of %s; running third-party plugins in the plugin "
+                     "host as if it were 'host'. Set plugins.isolation to one of those values.",
+                     raw, ", ".join(sorted(_ISOLATION_MODES)))
+        return ISOLATION_HOST
     return mode
 
 
@@ -165,14 +183,14 @@ def host_launcher(config: Optional[Mapping[str, Any]] = None, *, home: Any = Non
     if config is None:
         from hermes_cli.managed_scope import apply_managed_overlay
         managed = contextvars.Context().run(apply_managed_overlay, {})  # no scope bound
-        host = _plugins_config(managed).get("host")
+        host = (_plugins_config(managed) or {}).get("host")
         if (isinstance(host, Mapping) and "launcher" in host) or run_elsewhere_refusal(home) is not None:
             return _launcher_in(managed)
     return _launcher_in(config)
 
 
 def _launcher_in(config: Optional[Mapping[str, Any]]) -> list[str]:
-    host = _plugins_config(config).get("host")
+    host = (_plugins_config(config) or {}).get("host")
     launcher = host.get("launcher") if isinstance(host, Mapping) else None
     if not launcher:
         return []

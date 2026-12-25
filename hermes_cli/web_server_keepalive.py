@@ -48,6 +48,7 @@ never fires.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import logging
 import socket
@@ -249,6 +250,11 @@ _DRAIN_GUARDED: dict[Any, type[Any]] = {}
 #: ``text`` must be a str, which costs a 16 MiB reply a decode and then an encode on the event loop.
 WS_UTF8_TEXT = "hermes.utf8_text"
 
+#: Messages from this size are compressed in a worker (~0.5 ms of deflate; zlib drops the GIL).
+WS_DEFLATE_OFFLOAD_BYTES = 32 * 1024
+# Not asyncio.to_thread's pool: its workers can all be blocked on a send that waits for this one.
+_deflate_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="ws-deflate")
+
 
 def _sock_counters(sock: Any) -> Optional[tuple[int, int]]:
     """``(unsent, acked)`` for one TCP socket: the kernel send queue (``SIOCOUTQ``: bytes not yet
@@ -369,18 +375,70 @@ def _make_drain_guard_protocol(base: type) -> type:
     return DrainGuardProtocol
 
 
-def _make_utf8_text_protocol(base: type) -> type:
-    """*base* (a sansio transport) accepting ``WS_UTF8_TEXT`` messages; on the wire an ordinary text frame."""
+def _large_message(message: Mapping[str, Any]) -> tuple[Any, bytes] | None:
+    """``(opcode, payload)`` of a data message worth compressing off the loop."""
+    from websockets.frames import Opcode
+    binary, text = message.get("bytes"), message.get("text")
+    data = message.get(WS_UTF8_TEXT) if binary is None else binary
+    if data is None and text is not None and len(text) >= WS_DEFLATE_OFFLOAD_BYTES:
+        data = text.encode()
+    if data is None or len(data) < WS_DEFLATE_OFFLOAD_BYTES:
+        return None
+    return (Opcode.TEXT if binary is None else Opcode.BINARY), data
+
+
+def _make_listener_send_protocol(base: type) -> type:
+    """*base* (a sansio transport) that accepts ``WS_UTF8_TEXT`` messages (on the wire an ordinary text
+    frame) and compresses large messages in a worker.
+
+    The compressor's window spans messages, so its input order must be the wire order and a message it
+    has taken must reach the peer, or no later one decodes. ``_send_order`` keeps the first; for the
+    second, a cancelled sender leaves its compressing message to finish. Control frames are never
+    compressed: pings and pongs go out meanwhile."""
     from uvicorn.protocols.utils import ClientDisconnected
     from websockets.exceptions import InvalidState
+    from websockets.frames import Frame
+    from websockets.protocol import State
 
-    class Utf8TextProtocol(base):  # type: ignore[valid-type]
+    class ListenerSendProtocol(base):  # type: ignore[valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._send_order = asyncio.Lock()
+
         def handle_connect(self, event: Any) -> None:
             super().handle_connect(event)
             if self.response.status_code == 101:
                 self.scope["extensions"][WS_UTF8_TEXT] = {}
 
         async def send(self, message: Any) -> None:
+            if not self.conn.extensions:  # nothing compresses: each message is written in one step
+                await self._send_now(message)
+                return
+            large = _large_message(message)
+            if large is None:
+                async with self._send_order:
+                    await self._send_now(message)
+                return
+            await self._send_order.acquire()
+            try:
+                await self.writable.wait()
+                writing = self.loop.create_task(self._send_compressed(*large))
+            except BaseException:
+                self._send_order.release()
+                raise
+            writing.add_done_callback(lambda _done: self._send_order.release())
+            await asyncio.shield(writing)
+
+        async def _send_compressed(self, opcode: Any, data: bytes) -> None:
+            if self.disconnected or self.conn.state is not State.OPEN:
+                raise ClientDisconnected()
+            wire = await self.loop.run_in_executor(
+                _deflate_pool, lambda: Frame(opcode, data).serialize(mask=False, extensions=self.conn.extensions))
+            if self.disconnected or self.conn.state is not State.OPEN:  # it closed while we compressed
+                raise ClientDisconnected()
+            self.transport.write(wire)
+
+        async def _send_now(self, message: Any) -> None:
             data = message.get(WS_UTF8_TEXT)
             if data is None:
                 await super().send(message)
@@ -394,7 +452,7 @@ def _make_utf8_text_protocol(base: type) -> type:
                 raise ClientDisconnected() from None
             self.transport.write(b"".join(self.conn.data_to_send()))
 
-    return Utf8TextProtocol
+    return ListenerSendProtocol
 
 
 def listener_ws_protocol(ws_ping: tuple[Optional[float], Optional[float]]) -> Any:
@@ -414,6 +472,6 @@ def listener_ws_protocol(ws_ping: tuple[Optional[float], Optional[float]]) -> An
     guarded = _DRAIN_GUARDED.get(chosen)
     if guarded is None:
         sansio = _sansio_strike_base()  # None: not the transport whose ``send`` this extends
-        extended = _make_utf8_text_protocol(chosen) if sansio and issubclass(chosen, sansio) else chosen
+        extended = _make_listener_send_protocol(chosen) if sansio and issubclass(chosen, sansio) else chosen
         guarded = _DRAIN_GUARDED[chosen] = _make_drain_guard_protocol(extended)
     return guarded

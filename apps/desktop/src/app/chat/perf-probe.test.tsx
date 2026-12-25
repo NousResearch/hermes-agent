@@ -7,19 +7,20 @@ import { Script } from 'node:vm'
 
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { readActiveTerminal, registerTerminalReader, setActiveTerminalId } from '@/app/right-sidebar/terminal/buffer'
+import { createClientSessionState } from '@/lib/chat-runtime'
+import { reconnectGateway } from '@/store/gateway-reconnect'
+import { setInterfaceMode } from '@/store/interface-mode'
+import { $reviewOpen, closeReview } from '@/store/review'
+import { $currentCwd, $sessionsLoading, setBusy } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
+
+// Typed by the sibling .d.mts declarations (the convention for .mjs modules a TypeScript file imports).
 import { requireDriver, SELECTORS } from '../../../scripts/perf/lib/cdp.mjs'
 import { readinessProbe } from '../../../scripts/perf/lib/composer-ready.mjs'
 import { waitIdle } from '../../../scripts/perf/lib/idle.mjs'
 import { BUSY_WORKSPACE_DRIVE, reopenReview, SAMPLE_TERMINALS } from '../../../scripts/perf/scenarios/busy-workspace.mjs'
 import { FIRST_PROGRESS_DRIVE, recorder } from '../../../scripts/perf/scenarios/first-progress.mjs'
-
-import { readActiveTerminal, registerTerminalReader, setActiveTerminalId } from '@/app/right-sidebar/terminal/buffer'
-import { createClientSessionState } from '@/lib/chat-runtime'
-import { reconnectGateway } from '@/store/gateway-reconnect'
-import { $reviewOpen, closeReview } from '@/store/review'
-import { setInterfaceMode } from '@/store/interface-mode'
-import { $currentCwd, $sessionsLoading, setBusy } from '@/store/session'
-import { $sessionStates } from '@/store/session-states'
 
 vi.mock('@/store/gateway-reconnect', () => ({ reconnectGateway: vi.fn(async () => undefined) }))
 
@@ -115,7 +116,7 @@ describe('perf scenario page code against the bundled probe, with no module load
   })
 
   it('the first-progress recorder samples the chat working and idle as the app flips busy, and stops listening', async () => {
-    await page.eval(recorder(0, { evidence: 'evidence', answer: 'answer' }))
+    await page.eval(recorder(0, { evidence: ['evidence'], answer: 'answer' }))
     const frames = () => window.__FIRST_PROGRESS__!.frames.map(f => f.working)
     setBusy(true)
     await frame()

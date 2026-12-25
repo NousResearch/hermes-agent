@@ -399,6 +399,14 @@ Local sessions (classic CLI, TUI, Desktop, ACP editor) follow the interactive CL
 - `delegate_task` children and `/bg` / `/btw` side tasks
 - a viewer's turn that runs while no viewer who can approve is attached
 
+### Text sent to a background process [#process-stdin]
+
+A shell or interpreter started as a background `terminal` command reads further commands from its stdin. Text sent there with `process_manage` (`write`, `submit`, `close`) is checked as the text of a `terminal` command is: the deny rules, the hardline blocklist and the patterns above apply, and a flagged line gets the same prompt, or the same `cron_mode`, `single_query_mode` or `unattended_mode` decision. A refused call writes nothing. A process that has exited or has no stdin answers with that error and nobody is asked.
+
+The check reads finished lines. Text sent without a line end is written at once and remembered; when a later call ends the line (a line end, an end-of-input character, or `close`), the line is checked as a whole and its ending is written only if it passes. Text from a refused line that was already written stays typed into the process and is checked again with whatever ends that line. At most 2,048 characters of an unfinished line are remembered: a longer line is checked in overlapping parts, so a flagged command spread wider than that within one line is not recognised.
+
+This is the same text check, with the same limits, and it reads the text sent, not what the program makes of it. It does not follow state a program keeps from one line to the next (a shell variable set on one line and used on a later one), editing keys and control characters, or input a program acts on before a line ends.
+
 ### Approval Flow (CLI)
 
 In the interactive CLI, dangerous commands show an inline approval prompt:

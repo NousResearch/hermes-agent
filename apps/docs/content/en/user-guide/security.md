@@ -226,6 +226,16 @@ approvals:
     browser_navigate: deny                    # never allow, even under yolo
 ```
 
+:::warning[`deny` blocks a tool, not a result]
+A rule stops calls to the tools it matches and nothing else. With only `write_file: deny`, the agent can still create the same file with `patch`, `terminal`, `execute_code` or `browser_exec`. The refusal tells the model not to reach the same target another way, but that is an instruction, not a lock.
+
+Those five are examples, not a complete list, so denying all of them does not guarantee that files stay unchanged. `skill_manage` still saves skill files, an MCP or plugin tool can write whatever its own code writes, and the script of an existing cron job still runs.
+
+`terminal.backend: docker` narrows this but does not close it. By default the terminal, the file tools and `execute_code` then run in the container, where the only host files they can change are in folders mounted into it. `skill_manage` and cron scripts still write on the host, `browser_exec` can too, and a tool call that picks a [saved SSH machine](#saved-ssh-machines-hermes-machines-deny) runs there instead of in the container.
+
+For something that must never happen, isolate the whole Hermes process: run it as a separate OS user, or in a container or VM, where the protected paths are read-only or absent and there are no credentials for other machines.
+:::
+
 Details:
 
 - A rule is a tool name or [fnmatch](https://docs.python.org/3/library/fnmatch.html) glob, matched case-insensitively. Add `(argument=glob)` to narrow it to calls whose argument matches: `send_message(target=telegram:*)`, `"mcp__gmail__*(to=*@example.com)"`. The rule matches if any value the argument carries does: each entry of a list or nested object, each comma- or semicolon-separated item of a text value, and the bare address inside `Name <addr>`, so `to=*@blocked.example` still catches `"ok@a.example, Bob <bad@blocked.example>"`. Surrounding whitespace is ignored, and a missing argument reads as the tool's default (`send_message` without `action` is a `send`) or as empty.
@@ -236,6 +246,18 @@ Details:
 - Preview a rule set before you rely on it. `hermes approvals test --tool send_message --args '{"target": "discord:123"}'` prints the call as an approval prompt would show it (secrets redacted), the verdict, the rule that decided it and every rule that matched, without running, prompting or saving anything (exit 0 allow, 2 ask, 3 deny; `--json` for scripts).
 - An ask rule names the tool explicitly, so it fires **even under `--yolo` / `/yolo` / `approvals.mode: off`**, and it is never auto-approved: cron jobs, `-q` runs and other contexts with nobody to answer block the call (`cron_mode: approve` does not cover it), and so do subagents under `delegation.subagent_auto_approve: true`. `deny` beats every bypass too.
 - Both tool dispatch paths enforce the policy on the final arguments (after plugin hooks and `tool_execution` middleware): the agent loop, and direct calls from `execute_code` scripts, Tool Search `tool_call`, and connector batches. Built-in, MCP and plugin tools are all covered. The terminal tool keeps its own command-level pipeline; use `approvals.deny` for command granularity, and `terminal: ask` only if you want every shell command gated.
+
+### Saved SSH Machines (`hermes machines deny`)
+
+`hermes machines deny <name>` stops the agent from choosing a saved SSH machine as the `device` for its tools; `hermes machines list` then shows it as `[agent:off]`. It closes that one route. It does not take away your SSH key, so an agent with the `terminal` tool can still run `ssh` to the same machine, or turn access back on with `hermes machines allow <name>`. By default neither a plain `ssh` login nor that command asks for approval.
+
+To block those commands in the `terminal` tool too:
+
+```bash
+hermes config set approvals.deny '["ssh *", "scp *", "sftp *", "rsync *", "hermes machines *"]'
+```
+
+This replaces the whole `approvals.deny` list, so include the rules you already have. You can still run the commands in your own terminal. Deny rules match command text, so a script, or Python in `execute_code`, that opens its own connection gets past them. For a machine the agent must never reach, isolate the whole Hermes process (a separate OS user, container or VM) and give it no key or password the machine accepts. An isolated terminal backend alone is not enough, because some tools still run on the host.
 
 ### Approval Timeout
 

@@ -436,6 +436,7 @@ class ProactivePruneMixin:
     def prune_tool_results_only(
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None, accept: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
+        account_as_cold: bool | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """Deterministic, no-LLM tool-result prune: on an already-expired provider cache (``cold_cache``,
         on by default), else gated on ``proactive_prune_tokens`` (off by default).
@@ -444,7 +445,9 @@ class ProactivePruneMixin:
         index that names no user row skips the round. The protected tail never starts inside one assistant
         step's parallel results (its boundary moves back to the step); each older result is selected on its
         own. ``accept`` (optional) sees the archived candidate before anything durable is written; a
-        ``False`` discards its archives and returns the input untouched. Every result that is shortened has its full original written to ``cache/pruned/`` first and its stub names the file; a
+        ``False`` discards its archives and returns the input untouched. ``account_as_cold`` (default: ``cold_cache``)
+        decides only the post-commit runway/credit update, for a caller that enters on the cold gate while the
+        cache may still be warm. Every result that is shortened has its full original written to ``cache/pruned/`` first and its stub names the file; a
         result whose write fails is left whole, so no committed prune loses an original (unflushed rows
         included: the store never needs to have seen the body).
 
@@ -535,7 +538,8 @@ class ProactivePruneMixin:
             if not accepted:
                 discard_archives(archives)
                 return messages, 0
-        if cold_cache:  # Nothing to protect: keep the warm runway and credit the reclaim to the next warm gate.
+        if cold_cache if account_as_cold is None else account_as_cold:
+            # Nothing to protect: keep the warm runway and credit the reclaim to the next warm gate.
             next_rearm_tokens, cold_credit = self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit + reclaimed
         else:  # Require a full trigger-sized regrowth before the next cache-breaking rewrite.
             next_rearm_tokens, cold_credit = after + max(reclaimed, self.proactive_prune_tokens, gate), 0

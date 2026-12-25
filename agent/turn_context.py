@@ -59,14 +59,16 @@ def _str_attr(agent: Any, name: str) -> str:
 
 
 def _preflight_request_tokens(
-    agent: Any, messages: list[dict[str, Any]], system_prompt: str
+    agent: Any, messages: list[dict[str, Any]], system_prompt: str, *, anchored: bool = True
 ) -> int:
     """Token estimate for automatic preflight compression: a valid provider usage anchor,
-    else the checkpoint-pruned native wire payload, else the generic estimator."""
-    anchored = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
-    agent._request_pressure_anchored = anchored is not None
-    if anchored is not None:
-        return anchored
+    else the checkpoint-pruned native wire payload, else the generic estimator. ``anchored=False``
+    skips the anchor (and leaves ``_request_pressure_anchored`` alone): the rough figure only."""
+    if anchored:
+        reading = anchored_context_tokens(messages, getattr(agent, "_usage_anchor", None))
+        agent._request_pressure_anchored = reading is not None
+        if reading is not None:
+            return reading
     tools = getattr(agent, "tools", None) or None
     try:
         from agent.codex_responses_adapter import estimate_native_responses_preflight_tokens

@@ -572,7 +572,9 @@ def _config_credential_env_refs(node: Any) -> set:
     (``api_key: "prefix-${VAR}"``), parsed exactly as the config loader expands them.
     Must be the unexpanded config: the merged one already holds the value, not the name. The
     top-level ``mcp_servers`` block is skipped: its ``env:`` refs are what a server is meant to get.
-    Its ``headers`` are the exception: Hermes' own HTTP client sends them, no child reads them."""
+    Its ``headers`` are the exception: Hermes' own HTTP client sends them, no child reads them.
+    ``terminal.ssh_key`` is skipped too: it holds the path of an identity file
+    (``${HOME}/.ssh/id_ed25519``), and withholding ``HOME`` leaves ``git`` unable to run."""
     from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name
 
     def ref_name(value: str) -> set:
@@ -593,7 +595,10 @@ def _config_credential_env_refs(node: Any) -> set:
 
     if not isinstance(node, dict):
         return set()
-    names = walk({k: v for k, v in node.items() if k != "mcp_servers"})
+    top = {k: v for k, v in node.items() if k != "mcp_servers"}
+    if isinstance(top.get("terminal"), dict):
+        top["terminal"] = {k: v for k, v in top["terminal"].items() if k != "ssh_key"}
+    names = walk(top)
     servers = node.get("mcp_servers")
     for server in servers.values() if isinstance(servers, dict) else ():
         headers = server.get("headers") if isinstance(server, dict) else None

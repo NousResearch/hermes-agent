@@ -404,3 +404,29 @@ def test_managed_names_apply_only_while_the_config_backend_uses_the_managed_file
     monkeypatch.setattr(local_env_policy, "get_config_backend",
                         lambda: SimpleNamespace(honors_managed_config=lambda: False))
     assert set(MANAGED_REFS) <= set(local._sanitize_subprocess_env(dict(os.environ)))
+
+
+@pytest.mark.parametrize("scope", ["managed", "profile"])
+@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal"])
+def test_ssh_identity_file_path_does_not_withhold_home_or_user(managed_config, isolated_home, monkeypatch,
+                                                               builder, scope):
+    """``terminal.ssh_key`` holds the path of an identity file, not a secret: the variables its
+    path is built from stay in every child, while a credential field's reference is still withheld."""
+    body = ("terminal:\n"
+            "  ssh_key: ${HOME}/.ssh/${USER}_ed25519\n"
+            "providers:\n"
+            "  corp:\n"
+            f"    api_key: prefix-${{{MANAGED_REFS[0]}}}\n")
+    if scope == "managed":
+        _write_managed(managed_config, body, 1)
+    else:
+        (isolated_home / "hermes" / "config.yaml").write_text(body, encoding="utf-8")
+    monkeypatch.setenv(MANAGED_REFS[0], SECRET)
+    names = ["HOME", "USER", MANAGED_REFS[0]]
+    if builder == "foreground":
+        observed = observe_terminal(local.LocalEnvironment(cwd=str(isolated_home), timeout=30), names)
+    elif builder == "background":
+        observed = observe_child(local._make_run_env(dict(os.environ)), names)
+    else:
+        observed = observe_child(local._sanitize_subprocess_env(dict(os.environ)), names)
+    assert observed == {"HOME": os.environ["HOME"], "USER": "env-test", MANAGED_REFS[0]: None}

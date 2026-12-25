@@ -31,10 +31,11 @@ FEEDS: dict[str, tuple[str, ...]] = {
     "windows": (WINDOWS_FEED,),
     "linux": ("releases/linux/light/canary/canary-linux.yml", "releases/linux/light/canary/canary-linux-arm64.yml"),
 }
-# What the canary page offers per platform, by the end of the package's name.
+# What the canary page offers per platform, by the end of the package's name. Windows has only its
+# App Installer feed: the smokes run the universal bundle that installs, not the per-arch ones.
 DOWNLOADS: dict[str, tuple[str, ...]] = {
     "macos": ("mac-arm64.dmg",),
-    "windows": ("win-x64.msixbundle", "win-arm64.msixbundle"),
+    "windows": (),
     "linux": ("linux-x86_64.AppImage", "linux-arm64.AppImage"),
 }
 
@@ -52,7 +53,7 @@ TARGETS: dict[str, Target] = {
                            ("arm64-canary-mac.yml", "metadata-macos-arm64.json")),
     "win32-x64": Target(("HermesLight-*-win-x64.msix",), ("metadata-windows-x64.json",)),
     "win32-arm64": Target(("HermesLight-*-win-arm64.msix",), ("metadata-windows-arm64.json",)),
-    "windows-universal": Target(("HermesLight-*.msixbundle",)),
+    "windows-universal": Target(("HermesLight-*-win.msixbundle",)),
     "linux-x64": Target(("HermesLight-*-linux-x86_64.AppImage",), ("canary-linux.yml",)),
     "linux-arm64": Target(("HermesLight-*-linux-arm64.AppImage",), ("canary-linux-arm64.yml",)),
 }

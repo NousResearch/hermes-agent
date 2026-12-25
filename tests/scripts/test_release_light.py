@@ -5,6 +5,7 @@ import base64
 import dataclasses
 import hashlib
 import json
+import re
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -152,8 +153,12 @@ def test_publish_moves_every_ready_platform_and_lists_it_on_the_canary_page(tmp_
     page = r2_server.store[r2.channel_page_key_for("canary")][0].decode()
     assert page.index("<h2>Hermes Desktop</h2>") < page.index("<h2>Hermes Light (remote-only client)</h2>") < page.index("smoke</h2>")
     section = page.split("<h2>Hermes Light (remote-only client)</h2>")[1].split("</table>")[0]
-    assert section.count("<tr><td>") == 6
-    assert f"{BASE}/{light.WINDOWS_FEED}" in section and "HermesBundled" not in section
+    # Only what an install smoke ran: on Windows that is the universal bundle, which App Installer installs.
+    prefix = f"{BASE}/releases/tag/{TAG}"
+    assert re.findall(r'href="([^"]+)"', section) == [
+        f"{prefix}/{_name(TAG, 'mac-arm64.dmg')}", f"{BASE}/{light.WINDOWS_FEED}",
+        f"{prefix}/{_name(TAG, 'linux-x86_64.AppImage')}", f"{prefix}/{_name(TAG, 'linux-arm64.AppImage')}"]
+    assert not any(key.endswith(("-win-x64.msixbundle", "-win-arm64.msixbundle")) for key in r2_server.store)
 
     # A rerun of the publish job changes nothing.
     before = {key: value[0] for key, value in r2_server.store.items()}

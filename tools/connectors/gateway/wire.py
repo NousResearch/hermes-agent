@@ -7,7 +7,19 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
+from pydantic import ConfigDict, Field, StrictBool, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
+
+from tools.connectors.gateway._generated_search_wire import (
+    ConnectorConnectionStatus,
+    ConnectorSearchQuery,
+    ConnectorSearchRequest,
+    ConnectorSearchResponse,
+    ConnectorSearchResult,
+    ConnectorToolSchema,
+    SearchSourceStatus,
+    SearchToolSchema,
+    _Wire,
+)
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
@@ -108,75 +120,6 @@ def failure_settles_call(code: str, family: Optional[str], status: Optional[int]
         return True
     family = execute_error_family(code, family)
     return family == "product" or code in SETTLED_BACKEND_CODES or (status is None and family is None)
-
-
-class _Wire(BaseModel):
-    model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-
-class ConnectorSearchQuery(_Wire):
-    use_case: str = Field(alias="useCase")
-    known_fields: Optional[str] = Field(default=None, alias="knownFields")
-
-
-class ConnectorSearchRequest(_Wire):
-    queries: list[ConnectorSearchQuery]
-
-
-class ConnectorToolSchema(_Wire):
-    connector: str
-    tool: str
-    description: str = ""
-    input_schema: dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
-    file_downloadable: bool | None = Field(default=None, alias="fileDownloadable")
-
-
-class SearchToolSchema(ConnectorToolSchema):
-    source: Literal["native", "composio"] = "composio"
-    search_hint: str | None = Field(default=None, alias="searchHint")
-    display_name: str | None = Field(default=None, alias="displayName")
-    skill: str | None = None
-    toolkit_complete: bool = Field(default=False, alias="toolkitComplete")
-
-
-class ConnectorSearchResult(_Wire):
-    index: int
-    use_case: Optional[str] = Field(default=None, alias="useCase")  # None: not echoed, which is not a blank echo.
-    tools: Optional[list[str]] = None  # None: the reply named no list, which is not an empty one.
-    related_tools: list[str] = Field(default_factory=list, alias="relatedTools")
-    connectors: list[str] = Field(default_factory=list)
-    guidance: Optional[str] = None
-    plan_steps: Optional[list[str]] = Field(default=None, alias="planSteps")
-    pitfalls: Optional[list[str]] = None
-    error: Optional[str] = None
-
-    @field_validator("use_case")
-    @classmethod
-    def _reject_null_echo(cls, value: Optional[str]) -> str:
-        if value is None:
-            raise ValueError("useCase must be a string when present")
-        return value
-
-
-class ConnectorConnectionStatus(_Wire):
-    connector: str
-    connected: bool | None = None
-    description: str = ""
-    display_name: str | None = Field(default=None, alias="displayName")
-
-
-class SearchSourceStatus(_Wire):
-    status: str
-    code: str | None = None
-
-
-class ConnectorSearchResponse(_Wire):
-    results: list[ConnectorSearchResult] = Field(default_factory=list)
-    schemas: dict[str, SearchToolSchema] = Field(default_factory=dict)
-    sources: dict[str, SearchSourceStatus] = Field(default_factory=dict)
-    known_connectors: list[str | ConnectorConnectionStatus] = Field(default_factory=list, alias="knownConnectors")
-    connections: list[ConnectorConnectionStatus] = Field(default_factory=list)
-    next_steps: list[str] = Field(default_factory=list, alias="nextSteps")
 
 
 class ConnectorSchemasRequest(_Wire):

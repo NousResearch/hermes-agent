@@ -72,8 +72,8 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     const labelledBy = el.getAttribute('aria-labelledby')
     // A click can remove `el` before it is named: a detached subtree has no
     // `getElementById`, so ask the document then.
-    const root = el.getRootNode() as Document
-    const labelled = labelledBy ? (root.getElementById ? root : doc).getElementById(labelledBy) : null
+    const root = el.getRootNode() as Document | Element | ShadowRoot
+    const labelled = labelledBy ? ('getElementById' in root ? root : doc).getElementById(labelledBy) : null
     const source = labelled || (secret ? null : el)
     const read = source ? secrets.textOf(source) : { text: '', whole: true }
     const text = read.text.trim().replace(/\s+/g, ' ')

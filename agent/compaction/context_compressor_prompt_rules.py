@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any, Optional
 
-from agent.compression_marker import elide
+from agent.compaction.compression_marker import elide
 from session_rules.turns import _HISTORICAL_TASK_SECTION_RE
 
 UNVERIFIED_SECTION_HEADING = "## Unverified / Working Hypotheses"

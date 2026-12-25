@@ -121,11 +121,11 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
     /** The pick as written, un-normalized. */
     stored,
     resolve: (profile: string): T => normalize(stored(profile)),
-    assign: (profile: string, value: T): void => {
-      if (profile === 'default') {
-        persistString(legacy, value)
-      } else {
+    assign: (profile: string, value: T, mirror = true): void => {
+      if (profile !== 'default') {
         persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
+      }
+      if (profile === 'default' || mirror) {
         persistString(legacy, value)
       }
     }
@@ -704,13 +704,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // material, titlebar, new-window pre-paint background).
   useEffect(() => syncNativeTheme(mode, renderedMode), [mode, renderedMode])
 
-  const setTheme = useCallback((name: string) => {
+  const commitTheme = useCallback((name: string, profile: string) => {
     const next = normalizeSkin(name)
+    const focused = profile === $focusedWindowProfile.get()
     recordFeatureUse('skins')
-    setPreview(null)
-    setThemeNameState(next)
-    skinPref.assign($focusedWindowProfile.get(), next)
+    skinPref.assign(profile, next, focused)
+    if (focused) {
+      setPreview(null)
+      setThemeNameState(next)
+    }
   }, [])
+
+  // Both Marketplace pickers can finish downloading after a chat switch. Keep the
+  // initiating render's owner without repainting or changing the new chat's fallback.
+  const setTheme = useCallback((name: string) => commitTheme(name, focusedProfile), [commitTheme, focusedProfile])
 
   const setMode = useCallback((next: ThemeMode) => {
     recordFeatureUse('skins')
@@ -729,7 +736,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const stopSkin = $pendingSkinApply.subscribe(name => {
       if (name) {
-        setTheme(name)
+        commitTheme(name, $focusedWindowProfile.get())
         $pendingSkinApply.set(null)
       }
     })
@@ -744,7 +751,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       stopSkin()
       stopMode()
     }
-  }, [setTheme, setMode])
+  }, [commitTheme, setMode])
 
   // The light/dark toggle (Shift+X by default) is owned by the keybind runtime
   // (`appearance.toggleMode`) so it shows up in the hotkey map and is rebindable.

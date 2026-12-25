@@ -93,13 +93,13 @@ const findRow = async (id: string) => {
 
 it('lists a Keyboard Shortcuts action when its name is typed and runs it when selected', async () => {
   const ran: string[] = []
-  const opener = document.body.appendChild(document.createElement('button'))
+  const opener = window.document.body.appendChild(window.document.createElement('button'))
   opener.focus()
   stopRunner = registerBuiltinActionRunner(id => {
     // The palette is gone by the time the action runs, so it cannot take focus back, and actions
     // that go by focus ("Close tab") see what was focused before it opened.
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(document.activeElement).toBe(opener)
+    expect(window.document.activeElement).toBe(opener)
     ran.push(id)
 
     return id === 'session.archive'

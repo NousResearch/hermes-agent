@@ -767,21 +767,53 @@ def _with_default_user_agent(kwargs: dict) -> dict:
     return {**kwargs, "headers": headers}
 
 
+def _blocked_redirect_error(target: str) -> SSRFConnectionBlocked:
+    return SSRFConnectionBlocked(f"Blocked redirect to private/internal address: {_url_hostname(target) or '<unparseable>'}")
+
+
+def _recheck_redirect(response: Any) -> None:
+    target = redirect_target_from_response(response)
+    if target and not is_safe_url(target):
+        raise _blocked_redirect_error(target)
+
+
+async def _async_recheck_redirect(response: Any) -> None:
+    target = redirect_target_from_response(response)
+    if target and not await async_is_safe_url(target):
+        raise _blocked_redirect_error(target)
+
+
+def _with_redirect_recheck(kwargs: dict, recheck: Any) -> dict:
+    """``kwargs`` with *recheck* after the caller's ``response`` hooks when the client follows
+    redirects. The connect-time guard never sees a hop sent through a proxy mount, so without this
+    a followed redirect to an internal address is checked on direct connections only. A client
+    built without ``follow_redirects`` is left alone: its caller reads the 3xx and decides."""
+    if not kwargs.get("follow_redirects"):
+        return kwargs
+    hooks = dict(kwargs.get("event_hooks") or {})
+    hooks["response"] = [*hooks.get("response", ()), recheck]
+    return {**kwargs, "event_hooks": hooks}
+
+
 def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     """``httpx.AsyncClient`` with connect-time SSRF validation: direct HTTP(S) connections are
     resolved, validated, and dialed by IP while the hostname is preserved for Host, SNI, and
-    certificate verification. Proxied requests delegate resolution to the proxy. Sends
-    ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
+    certificate verification. Proxied requests delegate resolution to the proxy. Built with
+    ``follow_redirects=True``, every redirect target is also checked with :func:`is_safe_url`
+    before it is followed, proxied or not (a per-request ``follow_redirects=True`` on a client
+    built without it is not covered). Sends ``DEFAULT_USER_AGENT`` unless the caller sets a
+    ``User-Agent``."""
     import httpx
-    client = httpx.AsyncClient(**_with_default_user_agent(kwargs))
+    client = httpx.AsyncClient(**_with_redirect_recheck(_with_default_user_agent(kwargs), _async_recheck_redirect))
     _install_ssrf_guard_on_client(client, is_async=True)
     return client
 
 
 def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
-    """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default)."""
+    """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default and the
+    same redirect check when built with ``follow_redirects=True``)."""
     import httpx
-    client = httpx.Client(**_with_default_user_agent(kwargs))
+    client = httpx.Client(**_with_redirect_recheck(_with_default_user_agent(kwargs), _recheck_redirect))
     _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
 

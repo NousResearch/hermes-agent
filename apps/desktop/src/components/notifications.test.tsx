@@ -67,6 +67,22 @@ describe('toast titles', () => {
     }
   )
 
+  it('lets users close a toast that returns while Refresh is dismissing it', async () => {
+    const onDismiss = vi.fn()
+    const notice = { id: 'provider-auth', message: 'Sign in again', durationMs: 0 }
+    notify({ ...notice, secondaryAction: { label: 'Refresh', onClick: vi.fn() } })
+    render(<NotificationStack />)
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    act(() => {
+      notify({ ...notice, onDismiss })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
+
+    expect(onDismiss).toHaveBeenCalledOnce()
+    await waitFor(() => expect(screen.queryByText(notice.message)).toBeNull())
+  })
+
   it('preserves focus when a visible toast is updated in place', () => {
     const notice = { id: 'provider-auth', action: { label: 'Sign in', onClick: vi.fn() }, durationMs: 0 }
     notify({ ...notice, message: 'Checking sign-in' })

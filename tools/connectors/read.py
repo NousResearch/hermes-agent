@@ -44,9 +44,11 @@ class ConnectorReadError(Exception):
 
 def read_connector(
     connector: str, tool: str, arguments: Optional[Mapping[str, Any]] = None, *, timeout: float = READ_TIMEOUT_SECONDS,
+    account: Optional[str] = None,
 ) -> dict[str, Any]:
     """The result of one read, or :class:`ConnectorReadError`. Returns within *timeout* seconds whatever
-    the network does: a read still running then is abandoned on its daemon thread and sends nothing more."""
+    the network does: a read still running then is abandoned on its daemon thread and sends nothing more.
+    *account* (hosted apps) is a connection id: the read runs on that account or fails, never on another."""
     expired = threading.Event()
     outcome: dict[str, Any] = {}
 
@@ -55,7 +57,7 @@ def read_connector(
             if connector.startswith(MCP_PREFIX):
                 outcome["result"] = _read_mcp(connector.removeprefix(MCP_PREFIX), tool, dict(arguments or {}), expired)
             else:
-                outcome["result"] = _read_hosted(connector.strip().lower(), tool, dict(arguments or {}), expired)
+                outcome["result"] = _read_hosted(connector.strip().lower(), tool, dict(arguments or {}), expired, account)
         except BaseException as exc:  # health: allow BLE001 -- re-raised on the caller's thread
             outcome["error"] = exc
 
@@ -87,7 +89,8 @@ def read_tool_slug(tools: Iterable[ConnectorTool], connector: str, tool: str) ->
     return slug
 
 
-def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: threading.Event) -> dict[str, Any]:
+def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: threading.Event,
+                 account: Optional[str] = None) -> dict[str, Any]:
     try:
         validate_slug(connector)
     except InvalidConnectorSlug:
@@ -109,7 +112,7 @@ def _read_hosted(connector: str, tool: str, arguments: dict[str, Any], expired: 
         if not isinstance(listing, ConnectorToolsListing) or listing.connector != connector:
             raise ConnectorReadError("INVALID_RESPONSE", f"Nous Portal did not answer for {connector}.")
         slug = read_tool_slug(listing.tools, connector, tool)
-        plan = PlannedCall(0, format_connector_name(connector, slug), connector, slug, arguments)
+        plan = PlannedCall(0, format_connector_name(connector, slug), connector, slug, arguments, account)
         results = ConnectorClient().execute([plan], before_send=lambda: "The read timed out." if expired.is_set() else None)
     except ToolGatewayError as exc:
         sign_in = _leg_failure(exc) in (NOT_SET_UP, SIGN_IN_EXPIRED)

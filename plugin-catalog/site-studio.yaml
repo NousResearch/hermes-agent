@@ -1,0 +1,42 @@
+name: site-studio
+repo: https://github.com/sneakyhipp0/hermes-site-studio
+sha: 86dfdac18eea3d994af63d74593047a56f23db76
+description: >-
+  A Hermes Desktop page for building and running small-business websites: a live preview of a Next.js (or
+  WordPress-over-SSH) site with a design agent beside it (Claude Code lead designer, Codex second opinion, optional
+  local model through OpenCode); pick elements, ask for changes, step through and reroll edits; a New-site wizard
+  from a public starter; Site Health checks (including Google's PageSpeed phone score, run on Google's servers) with one-press fix requests; publishing through GitHub and Vercel; and
+  Google tools (Search Console, Business Profile compared with the site, reviews with drafted replies, profile
+  numbers) on the user's own Google Cloud client, signed in with `hermes auth add site-studio:google`. Since 1.3:
+  approval cards on Telegram (site-doctor fixes, Google review replies and offer posts, blog and social posts),
+  hourly up-checks, Vercel Web Analytics visitor numbers with a monthly client report, social posting to Facebook,
+  Instagram and Google with a guided Meta setup, and a brand name search for domains and social usernames. Disclosure —
+  runs node/npm/git and, on the user's press, gh, vercel, ssh and the Claude Code/Codex/OpenCode CLIs (Claude Code
+  edits files in the site folder and can run the site's typecheck script; Codex can run commands in its own sandbox;
+  none of these programs receives Hermes' keys unless the user turns on agent_api_keys); keeps a dev server and preview proxy on 127.0.0.1 per open site; reads
+  the user's sites and live pages one at a time (never .php), and calls Google, GitHub, Vercel (also domain prices and,
+  on the user's press, a domain purchase for the exact price shown), Cloudflare, Resend, Meta's Graph API, Google
+  Trends' public feed and public profile pages on YouTube, TikTok, Pinterest, Bluesky and GitHub only for the features
+  the user uses; registers a Telegram callback handler and two background threads in the gateway that send the
+  user's own approval cards and post only approved posts; during a Meta login a one-time listener waits on
+  localhost:53682; Google sign-in held by Hermes (plugin oauth), keys are Hermes secrets (the Meta setup saves its
+  keys there); commits, publishing, DNS changes, Google replies and posts, social posts, purchases and email only on
+  the user's press or approval; Windows only for now.
+maintainer: sneakyhipp0
+tier: community
+category: desktop
+title: Site Studio
+docs_url: https://github.com/sneakyhipp0/hermes-site-studio#readme
+version: "1.3.5"
+requires_hermes: ">=1.0.3"
+platforms: [windows]
+screenshots:
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/86dfdac18eea3d994af63d74593047a56f23db76/docs/screenshots/site-editor.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/86dfdac18eea3d994af63d74593047a56f23db76/docs/screenshots/site-health.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/86dfdac18eea3d994af63d74593047a56f23db76/docs/screenshots/business-profile.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/86dfdac18eea3d994af63d74593047a56f23db76/docs/screenshots/next-card.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -859,6 +859,7 @@ def _stage_turn_user_message(
     persist_user_timestamp: Optional[float], persist_user_platform_id: Optional[str],
     persist_user_display_kind: Optional[str],
     persist_user_display_metadata: Optional[dict[str, Any]],
+    persist_user_message_uid: Optional[str] = None,
 ) -> tuple[dict[str, Any], Any]:
     """Build this turn's user dict, reusing CLI-staged input only when its clean text
     matches this turn (a stale handoff must not replace later input; voice turns
@@ -881,8 +882,18 @@ def _stage_turn_user_message(
             agent._pending_cli_user_message = None
     # pre_llm_call and turn-start compress() see this dict before the first flush writes its row; the
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
+    # A background notice turn names its wire turn id instead: the persisted row and the
+    # ``message.start`` Desktop replays share one identity, so a hydrate-then-replay paints one card.
+    supplied_turn_uid = (
+        isinstance(persist_user_message_uid, str) and bool(persist_user_message_uid)
+        and message_uid_or_none(user_msg) is None)
+    if supplied_turn_uid:
+        user_msg["message_uid"] = persist_user_message_uid
+    # A supplied uid still names this turn's own new prompt row, so the turn owns it: reserving the id keeps a
+    # retry after a lost turn-start acknowledgement from inserting the prompt a second time.
     agent._issued_turn_user_uid = (
-        (agent.session_id, stamp_message_uid(user_msg)) if message_uid_or_none(user_msg) is None else None)
+        (agent.session_id, stamp_message_uid(user_msg))
+        if supplied_turn_uid or message_uid_or_none(user_msg) is None else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
     agent._current_turn_message_uid, agent._current_turn_staged = message_uid_or_none(user_msg), user_msg
     agent._current_turn_uids = {agent._current_turn_message_uid}  # staged once per turn, right after the reset
@@ -903,6 +914,8 @@ def _stage_turn_user_message(
     # recovery dedups via ``has_platform_message_id`` against this row.
     if persist_user_platform_id is not None:
         user_msg["platform_message_id"] = persist_user_platform_id
+    from agent.interrupt_control import name_leftover_row
+    name_leftover_row(agent, expected_persist_content, user_msg)
     from agent.voice_turn_route import take_voice_aside
     if mode := take_voice_aside(agent, expected_persist_content):
         _mark_spoken_aside_turn(agent, user_msg, expected_persist_content, mode)
@@ -1507,7 +1520,8 @@ def build_turn_context(
     conversation_history: Optional[list[dict[str, Any]]], task_id: Optional[str], stream_callback,
     persist_user_message: Optional[Any], persist_user_timestamp: Optional[float]=None,
     persist_user_platform_id: Optional[str]=None, *, persist_user_display_kind: Optional[str]=None,
-    persist_user_display_metadata: Optional[dict[str, Any]]=None, turn_author: Optional[dict[str, Any]]=None,
+    persist_user_display_metadata: Optional[dict[str, Any]]=None,
+    persist_user_message_uid: Optional[str]=None, turn_author: Optional[dict[str, Any]]=None,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
     set_current_write_origin, ra,
@@ -1603,6 +1617,7 @@ def build_turn_context(
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,
+        persist_user_message_uid,
     )
     _hydrate_from_history(agent, conversation_history)
     # Every estimator this turn prices images at the cost learned from this model's real usage.
@@ -1900,8 +1915,9 @@ def build_api_messages(
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).
-    from agent.image_replay import replay_for_agent
+    from agent.image_replay import replay_for_agent, replay_newest_clips
     replay_for_agent(agent, api_messages)
+    replay_newest_clips(agent, api_messages)  # and the newest message's audio files and videos
 
     # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
     # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.

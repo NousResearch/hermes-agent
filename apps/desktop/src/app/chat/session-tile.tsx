@@ -238,6 +238,12 @@ export function requestTileResumeRetry(storedSessionId: string, options?: { manu
  *  resume even when an earlier request is still hanging. */
 function retryTileFromCard(storedSessionId: string): void {
   patchSessionTile(storedSessionId, { error: undefined })
+  const bound = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.runtimeId
+
+  if (bound) {
+    unbindTileRuntime(bound)
+  }
+
   requestTileResumeRetry(storedSessionId, { manual: true })
 }
 

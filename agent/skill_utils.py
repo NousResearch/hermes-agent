@@ -16,6 +16,12 @@ from hermes_constants import (
     get_skills_dir,
     get_subprocess_home,
 )
+# Stale-module bridge: a pre-handoff updater re-imports this file with the old root ``utils``
+# still cached, and ``utils.files`` cannot load from it. See hermes_cli.stale_modules.
+from hermes_cli.stale_modules import drop_stale_root_modules
+
+drop_stale_root_modules()
+
 from utils.files import content_digest
 
 logger = logging.getLogger(__name__)
@@ -80,6 +86,15 @@ def yaml_load(content: str):
 def _frontmatter_end(content: str) -> Optional[re.Match]:
     """Closing fence of BOM-free *content* (offsets relative to ``content[3:]``), or None."""
     return re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
+
+
+def frontmatter_block(content: str) -> str:
+    """*content* up to and including its closing frontmatter fence, ``""`` without frontmatter.
+    ``parse_frontmatter`` and ``may_declare_name`` answer the same frontmatter and verdict for the
+    block as for the whole text, so a cache can keep the block instead of the skill body."""
+    content = content.removeprefix("\ufeff")
+    end_match = _frontmatter_end(content)
+    return content[: end_match.end() + 3] if end_match else ""
 
 
 def may_declare_name(content: str, name: str) -> bool:

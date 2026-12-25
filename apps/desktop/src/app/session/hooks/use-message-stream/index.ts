@@ -15,6 +15,7 @@ import {
   hasUnresolvedToolCall,
   hiddenTurnMark,
   isRedeliveredToolEvent,
+  isTurnPrompt,
   mergeFinalAssistantText,
   normalizeWs,
   partsText,
@@ -59,6 +60,7 @@ import { $voiceStreamPaintOwners } from '@/store/voice-stream-paint'
 
 import type { ClientSessionState } from '../../../types'
 import { retireStop } from '../use-prompt-actions/stop-turn'
+import { noteTurnSettled } from '../use-session-actions/settled-turns'
 
 import {
   collapseDuplicateFinalAfterToolInterim,
@@ -69,10 +71,50 @@ import {
 import { terminalCompletionState } from './completion-terminal-state'
 import { useGatewayEventHandler } from './gateway-event'
 import { handleServerRequest as dispatchServerRequest } from './gateway-event/server-requests'
-import { bindReceiptUserRows } from './receipt-user-rows'
+import { bindReceiptUserRows, hasMissingReceiptUserRow } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
 import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
+
+function shouldHydrateCompletedTurn({
+  adoptedRunningTurn,
+  completionError,
+  deferredBatchPrompt,
+  finalText,
+  hasInlineError,
+  localVisibleText,
+  messages,
+  pendingBranchGroup,
+  persistedTurn,
+  sawAssistantPayload,
+  unresolvedUserTail
+}: {
+  adoptedRunningTurn: boolean
+  completionError: string | null | undefined
+  deferredBatchPrompt?: boolean
+  finalText: string
+  hasInlineError: boolean
+  localVisibleText: string
+  messages: readonly ChatMessage[]
+  pendingBranchGroup: string | null
+  persistedTurn?: PersistedTurn | null
+  sawAssistantPayload: boolean
+  unresolvedUserTail: boolean
+}): boolean {
+  return (
+    !completionError &&
+    !hasInlineError &&
+    (!unresolvedUserTail || !finalText) &&
+    !(localVisibleText && !finalText) &&
+    // A deferred combined batch must always re-read stored history: the live
+    // bubbles cover only the sends already on screen, never the whole joined
+    // prompt, so binding the batch's single stored row cannot substitute.
+    (deferredBatchPrompt === true ||
+      adoptedRunningTurn ||
+      !sawAssistantPayload ||
+      (!pendingBranchGroup && hasMissingReceiptUserRow(messages, persistedTurn)))
+  )
+}
 
 interface MessageStreamOptions {
   activeGatewayProfile?: string
@@ -117,7 +159,7 @@ function continuesInterim(finalText: string, existingText: string) {
 function lastTurnPrompt(state: ClientSessionState, sessionId: string) {
   const responding = state.streamId || state.heartbeatSettledStreamId || state.sawAssistantPayload || state.interimBoundaryPending
   return state.messages.findLastIndex(
-    message => message.role === 'user' && !(responding && message.id === `user-queued-${sessionId}`)
+    message => isTurnPrompt(message) && !(responding && message.id === `user-queued-${sessionId}`)
   )
 }
 
@@ -892,7 +934,7 @@ export function useMessageStream({
           const opensTurn = hiddenTurnMark(state, nextMessages)
           const lastUserIndex = opensTurn.afterHiddenPrompt
             ? nextMessages.length
-            : nextMessages.findLastIndex(message => message.role === 'user')
+            : nextMessages.findLastIndex(isTurnPrompt)
           const normalizedText = authoritativeText.replace(/\s+/g, ' ').trim()
 
           const prevSameText = nextMessages.findLast(
@@ -1278,24 +1320,26 @@ export function useMessageStream({
         // visible assistant text and the terminal frame is empty. In that
         // case hydrate would replace the live bubble with a stored empty
         // row (#95514; adoptedRunningTurn must not short-circuit).
-        shouldHydrate =
-          !completionError &&
-          !hasInlineError &&
-          // A visible user message with no reply after the terminal frame
-          // means this window never rendered the turn's output. When the
-          // frame also carries no text, the reply only exists in stored
-          // history — hydrate to catch up instead of leaving the transcript
-          // blank until restart (#88036). A non-empty frame still settles
-          // locally, so the user-tail guard keeps applying there.
-          (!unresolvedUserTail || !finalText) &&
-          !(localVisibleText && !finalText) &&
-          (state.adoptedRunningTurn || !state.sawAssistantPayload)
+        shouldHydrate = shouldHydrateCompletedTurn({
+          adoptedRunningTurn: state.adoptedRunningTurn,
+          completionError,
+          deferredBatchPrompt: state.deferredBatchPrompt,
+          finalText,
+          hasInlineError,
+          localVisibleText,
+          messages: nextMessages,
+          pendingBranchGroup: state.pendingBranchGroup,
+          persistedTurn,
+          sawAssistantPayload: state.sawAssistantPayload,
+          unresolvedUserTail
+        })
 
         return {
           ...state,
           messages: nextMessages,
           failedTurnMessageId: completionError ? (streamId ?? nextMessages.at(-1)?.id) : null,
           adoptedRunningTurn: false,
+          deferredBatchPrompt: false,
           heartbeatSettledStreamId: null,
           streamId: null,
           pendingBranchGroup: null,
@@ -1344,6 +1388,7 @@ export function useMessageStream({
 
   const failAssistantMessage = useCallback(
     (sessionId: string, errorMessage: string, occurredAt = Date.now() / 1000, surface?: ErrorSurface | null) => {
+      let endedTurn = false
       updateSessionState(sessionId, state => {
         const groupId = state.pendingBranchGroup ?? undefined
         const prev = state.messages
@@ -1360,8 +1405,8 @@ export function useMessageStream({
         // compute_host_bridge also reports a failed manual compression through
         // the generic error channel. It isn't a turn and owns no turn slot.
         const standalone = !state.turnLive && error.startsWith('compression failed:')
+        endedTurn = !standalone
         const streamId = (!standalone && failureTarget(state)) || nextStreamMessageId('assistant-error')
-
         const failedCard = (message?: ChatMessage): ChatMessage => ({
           ...(message ?? { id: streamId, role: 'assistant' as const, timestamp: occurredAt, branchGroupId: groupId }),
           completedAt: occurredAt,
@@ -1388,6 +1433,8 @@ export function useMessageStream({
           sawAssistantPayload: true,
           heartbeatSettledStreamId: standalone ? state.heartbeatSettledStreamId : null,
           awaitingResponse: false,
+          adoptedRunningTurn: false,
+          deferredBatchPrompt: false,
           busy: false,
           needsInput: false,
           interimBoundaryPending: false,
@@ -1395,6 +1442,9 @@ export function useMessageStream({
           turnLive: false
         }
       })
+      if (endedTurn) {
+        noteTurnSettled(sessionId, false)
+      }
     },
     [updateSessionState]
   )

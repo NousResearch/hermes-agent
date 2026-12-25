@@ -62,7 +62,14 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
         <Thread />
       </ThreadRuntime>
     )
-    const toggle = await waitFor(() => view.getByRole('button', { name: /worked/i, expanded: false }))
+    // One line per call, each after the text that came before it.
+    const toggles = await waitFor(() => {
+      const found = view.container.querySelectorAll<HTMLElement>('[data-slot="aui_turn-work-summary"] [aria-expanded="false"]')
+      expect(found).toHaveLength(3)
+
+      return [...found]
+    })
+
     expect(view.container.textContent).toContain(notice)
     expect(view.container.textContent).toContain(detail)
     expect(view.getAllByText('Checking.')).toHaveLength(1)
@@ -72,10 +79,10 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
         .closest('[data-slot="aui_assistant-message-root"]')
         ?.querySelector('[data-slot="aui_work-folded-message"]')
     ).toBeNull()
-    fireEvent.click(toggle)
+    toggles.forEach(toggle => fireEvent.click(toggle))
     expect(view.container.textContent).toContain('Checking.')
     expect(view.getAllByText('Your queued message was saved.')).toHaveLength(1)
-    fireEvent.click(toggle)
+    toggles.forEach(toggle => fireEvent.click(toggle))
     expect(view.getAllByText('Checking.')).toHaveLength(1)
     expect(view.container.textContent).toContain('Your queued message was saved.')
     view.unmount()

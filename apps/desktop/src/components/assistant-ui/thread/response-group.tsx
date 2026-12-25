@@ -15,11 +15,14 @@ import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } f
 import { threadMessageIndex } from './thread-message-index'
 import {
   finiteSeconds,
+  type TurnWorkAction,
   type TurnWorkFold,
   turnWorkFold,
   TurnWorkFoldContext,
   type TurnWorkRow,
   turnWorkRow,
+  type TurnWorkRun,
+  type TurnWorkSpan,
   TurnWorkSummary
 } from './turn-work-fold'
 import { VoiceSpokenLines } from './voice-spoken-lines'
@@ -280,12 +283,35 @@ export const ResponseMessages = memo(
   (previous, next) => previous.components === next.components && sameIds(previous.ids, next.ids)
 )
 
-/** One turn's fold inside a response section: its "Worked for" line sits above `startId`. */
+/** One turn's fold inside a response section. */
 export interface StretchWorkFold extends TurnWorkFold {
   /** The turn's place in the section, counting every turn with rows: its open state's lasting identity. Live
    *  bubbles and the stored rows that replace them carry different ids, but the same turns in order. */
   ordinal: number
-  startId: string
+}
+
+/** The "Worked for" line of one run that made calls. */
+interface WorkLine {
+  actions: readonly TurnWorkAction[]
+  /** The reader's open state: the response, the turn in it, the line in that turn. Live and stored rows agree on all three. */
+  disclosureId: string
+  run: TurnWorkRun
+}
+
+function workLines(folds: readonly StretchWorkFold[], responseId: string): WorkLine[] {
+  return folds.flatMap((fold, index) => {
+    // The first line keeps the response's own id (an earlier open state still applies).
+    const turnId = index ? `${responseId}:turn-${fold.ordinal}` : responseId
+    let calls = 0
+
+    return fold.runs
+      .filter(run => run.calls > 0)
+      .map((run, nth) => ({
+        actions: fold.actions.slice(calls, (calls += run.calls)),
+        disclosureId: nth ? `${turnId}:run-${nth}` : turnId,
+        run
+      }))
+  })
 }
 
 interface CachedTurnWorkRow {
@@ -319,7 +345,7 @@ function cachedTurnWorkRow(id: string, message: GroupMessage): TurnWorkRow {
  *
  * A background delivery (an async delegation result, a background process
  * notice) joins the section, but the turn it wakes is new work. Each stretch
- * between deliveries folds on its own and gets its own "Worked for" line where
+ * between deliveries folds on its own and gets its own "Worked for" lines where
  * its work was, so the answer written before a delivery stays visible, and a
  * woken turn stopped before it wrote anything (a message sent to interrupt it)
  * still shows the work it did. A reply behind a hidden prompt
@@ -360,6 +386,12 @@ export function responseTurnWorkFoldSignature(
     }
 
     stretches.at(-1)!.rows.push(cachedTurnWorkRow(id, message))
+
+    // Only the settled reply carries a receipt. Even a viewer that missed the next
+    // message.start must not fold this answer into the next turn's work.
+    if (Array.isArray(message.metadata?.custom?.turnRowIds)) {
+      stretches.push({ rows: [] })
+    }
   }
 
   // Only turns with rows count: back-to-back deliveries open empty stretches live and stored history
@@ -369,7 +401,7 @@ export function responseTurnWorkFoldSignature(
     .flatMap(({ rows, start }, ordinal) => {
       const fold = turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp))
 
-      return fold ? [{ ...fold, ordinal, startId: rows[0]!.id }] : []
+      return fold ? [{ ...fold, ordinal }] : []
     })
 
   return folds.length ? JSON.stringify(folds) : ''
@@ -397,24 +429,22 @@ function useTurnWorkFolds(ids: readonly string[], promptId?: string): readonly S
 const NO_FOLDS: readonly StretchWorkFold[] = []
 
 const BoundTurnWorkSummary = memo(function BoundTurnWorkSummary({
-  disclosureId,
-  fold,
+  line: { actions, disclosureId, run },
   open
 }: {
-  disclosureId: string
-  fold: StretchWorkFold
+  line: WorkLine
   open: boolean
 }) {
   const onToggle = useCallback(() => setToolDisclosureOpen(disclosureId, !open), [disclosureId, open])
 
   return (
     <TurnWorkSummary
-      action={fold.actions.length === 1 ? fold.actions[0] : undefined}
-      actions={fold.actions}
-      durationS={fold.durationS}
+      action={actions.length === 1 ? actions[0] : undefined}
+      actions={actions}
+      durationS={run.durationS}
       onToggle={onToggle}
       open={open}
-      userDevice={fold.userDevice}
+      userDevice={run.userDevice}
     />
   )
 })
@@ -429,7 +459,7 @@ function useOpenDisclosures(ids: readonly string[]): string {
   return useStore($open)
 }
 
-/** A response's container, and the line each of its turns' finished work folds into (`turn-work-fold.tsx`). */
+/** A response's container, and the lines its turns' finished work folds into (`turn-work-fold.tsx`). */
 function TurnWorkSection({
   children,
   ids,
@@ -450,7 +480,7 @@ function TurnWorkSection({
   // An opened fold stays open while the turn is re-read under other ids and
   // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
   // key is the response's lasting identity in the chat's stored session, plus
-  // the turn's own first row after the first turn.
+  // the line's place in it (`WorkLine`).
   const rowKeys = use(TranscriptRowKeysContext)
   const view = useSessionView()
   const transcriptStoredId = useStore(view.$transcriptStoredId)
@@ -463,61 +493,65 @@ function TurnWorkSection({
     ids.map(id => rowKeys.keyFor(id)),
     rows
   )}`
-  // The first line keeps the response's own id (an earlier open state still applies).
-  const disclosureIds = useMemo(
-    () => folds.map((fold, index) => (index ? `${responseId}:turn-${fold.ordinal}` : responseId)),
-    [folds, responseId]
-  )
-  const open = useOpenDisclosures(disclosureIds)
+  const lines = useMemo(() => workLines(folds, responseId), [folds, responseId])
+  const open = useOpenDisclosures(useMemo(() => lines.map(line => line.disclosureId), [lines]))
 
   const summaryOwned = useMemo(
     () =>
       new Set(
-        folds.flatMap(fold =>
-          fold.actions.length === 1 &&
-          fold.actions[0]!.toolName === 'delegate_task' &&
-          (fold.actions[0]!.tasks?.length ?? 0) > 0
-            ? [fold.actions[0]!.id]
-            : []
+        lines.flatMap(({ actions: [action, ...others] }) =>
+          !others.length && action?.toolName === 'delegate_task' && action.tasks?.length ? [action.id] : []
         )
       ),
-    [folds]
+    [lines]
   )
 
-  const context = useMemo(() => {
-    const closed = folds.filter((_, index) => open[index] !== '1')
+  const { above, context } = useMemo(() => {
+    const above = new Map<string, ReactNode>()
+    const inside: Record<string, Record<number, ReactNode>> = {}
+    const shown: Record<string, TurnWorkSpan[]> = {}
+    const opened = new Set(lines.filter((_, index) => open[index] === '1').map(line => line.run))
 
-    return folds.length
-      ? {
-          cutoffs: Object.assign({}, ...closed.map(fold => fold.cutoffs)),
-          folded: closed.length > 0,
-          lateAfter: Object.assign({}, ...closed.map(fold => fold.lateAfter)),
-          summaryOwned
+    for (const run of folds.flatMap(fold => fold.runs)) {
+      if (!run.calls || opened.has(run)) {
+        for (const [id, span] of Object.entries(run.spans)) {
+          ;(shown[id] ??= []).push(span)
         }
-      : null
-  }, [folds, open, summaryOwned])
+      }
+    }
 
-  const summaries = useMemo(
-    () =>
-      new Map(
-        folds.map((fold, index) => [
-          fold.startId,
-          <BoundTurnWorkSummary
-            disclosureId={disclosureIds[index]!}
-            fold={fold}
-            key={`turn-work-summary:${fold.startId}`}
-            open={open[index] === '1'}
-          />
-        ])
-      ),
-    [disclosureIds, folds, open]
-  )
+    for (const line of lines) {
+      const { at, id, inside: between } = line.run
+      const summary = <BoundTurnWorkSummary key={`turn-work-summary:${id}`} line={line} open={opened.has(line.run)} />
+
+      // A run that opens its bubble draws above it: a bubble of nothing but folded work is hidden whole.
+      if (between) {
+        ;(inside[id] ??= {})[at] = summary
+      } else {
+        above.set(id, summary)
+      }
+    }
+
+    return {
+      above,
+      context: folds.length
+        ? {
+            cutoffs: Object.assign({}, ...folds.map(fold => fold.cutoffs)),
+            folded: opened.size < lines.length,
+            lateAfter: Object.assign({}, ...folds.map(fold => fold.lateAfter)),
+            lines: inside,
+            shown,
+            summaryOwned
+          }
+        : null
+    }
+  }, [folds, lines, open, summaryOwned])
 
   return (
     <TurnWorkFoldContext.Provider value={context}>
       <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
         {/* Keyed siblings, never wrappers: a line appearing beside a message must not remount it. */}
-        {ids.flatMap((id, index) => [summaries.get(id), children[index]])}
+        {ids.flatMap((id, index) => [above.get(id), children[index]])}
       </div>
     </TurnWorkFoldContext.Provider>
   )

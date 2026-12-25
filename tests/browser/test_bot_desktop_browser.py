@@ -285,6 +285,22 @@ def test_dock_exec_line_survives_spaces_in_the_executable_and_profile_paths():
     assert "--remote-debugging-port=0" in line
 
 
+def test_dock_exec_line_writes_a_literal_percent_as_two(monkeypatch):
+    """In Exec= a ``%`` starts a field code (``%u`` a URL, ``%c`` the entry's name), so the spec has a
+    literal one written ``%%``. Xfce's expansion otherwise consumes the ``%`` and the character after it:
+    a configured ``--proxy-server=http://proxy:8080/%7Epath`` loses ``%7``, and an argument ending in
+    ``%`` loses its closing quote, which leaves the whole command unparseable."""
+    from browser import session_cloud
+    monkeypatch.setattr(session_cloud, "chromium_args", lambda: [
+        "--proxy-server=http://proxy.example:8080/%7Epath", "--user-agent=Hermes/1.0 (%user)", "--zoom=150%"])
+    line = browser.dock_exec_line("/opt/chrome", "/home/100% me/profile", sandbox_bypass=False)
+    assert '"--user-data-dir=/home/100%% me/profile"' in line
+    assert '"--proxy-server=http://proxy.example:8080/%%7Epath"' in line
+    assert '"--user-agent=Hermes/1.0 (%%user)"' in line
+    assert line.endswith('"--zoom=150%%"')
+    assert "%" not in line.replace("%%", ""), "no bare % is left for the launcher to read as a field code"
+
+
 def test_headless_shell_override_is_not_a_headed_browser(tmp_path, monkeypatch):
     """The official Docker image ships only Playwright's chrome-headless-shell and its boot hook exports it
     as the browser override. That binary cannot open a window: taken at face value the dock's

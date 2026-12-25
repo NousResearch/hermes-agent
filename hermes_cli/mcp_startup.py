@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+import time
 import weakref
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
@@ -423,14 +424,16 @@ def wait_for_boot_mcp_discovery(on_status: Callable[[str], None], stopped: Calla
     thread = start_boot_mcp_discovery(home_key, boot)
     if thread is None:
         return not boot.interrupted
-    thread.join(_WAIT_NOTICE_AFTER_S)
-    if thread.is_alive():
-        from tools.mcp.manager import get_mcp_status
-        names = ", ".join(row["name"] for row in get_mcp_status() if row["status"] == "connecting")
-        on_status(f"Waiting for MCP servers to connect{': ' + names if names else ''}")
+    notice_at = time.monotonic() + _WAIT_NOTICE_AFTER_S
     while thread.is_alive():
-        if stopped():
+        # A background build has no agent to interrupt while discovery waits for a lock.
+        if boot.interrupted or stopped():
             return False
+        if time.monotonic() >= notice_at:
+            from tools.mcp.manager import get_mcp_status
+            names = ", ".join(row["name"] for row in get_mcp_status() if row["status"] == "connecting")
+            on_status(f"Waiting for MCP servers to connect{': ' + names if names else ''}")
+            notice_at = float("inf")
         thread.join(0.25)
     return not (boot.interrupted or stopped())
 

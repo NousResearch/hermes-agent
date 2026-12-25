@@ -11,14 +11,15 @@ import os
 import signal as _signal
 import threading
 import time
-import weakref
 from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
+import psutil
+
+from hermes_cli.process_identity import release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
 from tools.mcp.models import ServerSpec
@@ -43,13 +44,7 @@ _orphan_stdio_pid_servers: dict[int, str] = {}
 _stdio_pgids: dict[int, int] = {}
 _stdio_starttimes: dict[int, int] = {}
 
-_NON_MCP_CHILD_CMDLINE_MARKERS: tuple[str, ...] = (
-    "tui_gateway.slash_worker",
-    "tui_gateway.entry",
-    "-dorg.eclipse.equinox.launcher",
-    "eclipse.jdt.ls",
-    "org.eclipse.equinox.launcher_",
-)
+_STDIO_SPAWN_ID = "HERMES_MCP_SPAWN_ID"
 
 
 class _LockCookie:
@@ -367,15 +362,6 @@ def _ensure_mcp_loop():
         ready.wait()
 
 
-# One per loop: an asyncio lock stays bound to the loop it first contended on, and the MCP loop is replaceable.
-_spawn_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
-
-
-def stdio_spawn_lock() -> asyncio.Lock:
-    """Serializes stdio spawns on the running loop while each identifies its own child."""
-    return _spawn_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
-
-
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
     
     with _store.lock:
@@ -482,31 +468,21 @@ def _snapshot_child_pids() -> set[int]:
     except (FileNotFoundError, OSError, ValueError):
         pass
     try:
-        import psutil
-
         return {c.pid for c in psutil.Process(my_pid).children()}
     except Exception:
         return set()
 
 
-def _filter_mcp_children(pids: set[int]) -> set[int]:
-    if not pids:
-        return pids
-    try:
-        import psutil
-    except ImportError:
-        return pids
-    kept: set[int] = set()
-    for pid in pids:
+def _stdio_spawn_pids(before: set[int], spawn_id: str) -> set[int]:
+    """The SDK returns streams, not a PID. Only this transport received this spawn ID."""
+    matched = set()
+    for pid in _snapshot_child_pids() - before:
         try:
-            argv = psutil.Process(pid).cmdline()
-        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            if psutil.Process(pid).environ().get(_STDIO_SPAWN_ID) == spawn_id:
+                matched.add(pid)
+        except (psutil.Error, OSError, SystemError):  # unreadable child environment is not proof of ownership
             continue
-        if is_owner_death_supervisor(argv):
-            continue
-        if not any(marker in arg for arg in argv[1:] for marker in _NON_MCP_CHILD_CMDLINE_MARKERS):
-            kept.add(pid)
-    return kept
+    return matched if len(matched) == 1 else set()
 
 
 def _clear_connect_cooldowns(keys=None) -> None:
@@ -682,10 +658,6 @@ def _signal_mcp_process(
 
 
 def _kill_windows_process_tree(pid: int, sig: int) -> None:
-    try:
-        import psutil
-    except ImportError:
-        return
     try:
         descendants = psutil.Process(pid).children(recursive=True)
     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):

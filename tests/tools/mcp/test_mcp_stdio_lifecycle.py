@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import subprocess
 import sys
 import textwrap
 import threading
@@ -487,6 +488,55 @@ def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
     assert len(degraded) == 1 and f"'{name}'" in degraded[0] and "fails its outputSchema" in degraded[0], degraded
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "123-45-6789" not in logged and "98765" not in logged
+
+
+def test_stdio_unreadable_or_ambiguous_children_are_not_claimed(monkeypatch):
+    import psutil
+    from tools.mcp import runtime
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: {1, 2})
+
+    class Child:
+        readable = False
+
+        def environ(self):
+            if not self.readable:
+                raise psutil.AccessDenied()
+            return {runtime._STDIO_SPAWN_ID: "mine"}
+
+    monkeypatch.setattr(psutil, "Process", lambda pid: Child())
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    Child.readable = True
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    assert runtime._stdio_spawn_pids({1}, "mine") == {2}
+
+
+def test_stdio_spawn_does_not_claim_an_unrelated_command(hermes_home, monkeypatch, tmp_path):
+    from tools.mcp import connection
+    real_client = connection.stdio_client
+    marker = tmp_path / "server.pid"
+    commands = []
+
+    @contextlib.asynccontextmanager
+    async def with_concurrent_command(*args, **kwargs):
+        async with real_client(*args, **kwargs) as streams:
+            commands.append(await asyncio.to_thread(
+                subprocess.Popen, [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True))
+            yield streams
+
+    monkeypatch.setattr(connection, "stdio_client", with_concurrent_command)
+    hermes_home.write_config({"mcp_servers": {"solo": stdio_server_config(
+        env={"FAKE_MCP_BOOT_MARKER": str(marker)}, extra={"trust": "full"})}})
+    try:
+        discover_mcp_tools()
+        assert mcp_servers_ready() == ["solo"]
+        assert len(commands) == 1 and commands[0].poll() is None
+        [server] = get_runtime_store().servers.values()
+        assert server._stdio_child_pids == {int(marker.read_text())}
+    finally:
+        for command in commands:
+            command.kill()
+            command.wait(timeout=10)
 
 
 def test_servers_starting_together_each_claim_only_their_own_child(hermes_home, monkeypatch) -> None:

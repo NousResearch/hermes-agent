@@ -130,11 +130,13 @@ async def test_a_stop_ends_the_wait_of_that_turn_alone(profile_homes, monkeypatc
         builder = asyncio.create_task(asyncio.to_thread(build_agent))
         assert await asyncio.to_thread(waiting.wait, 10)
         mcp_startup.interrupt_boot_mcp_discovery()
-        release.set()
+        # A discovery blocked on another process's lock can outlive shutdown grace.
         with pytest.raises(InterruptedError):
-            await asyncio.wait_for(builder, timeout=10)
+            await asyncio.wait_for(asyncio.shield(builder), timeout=3)
+        assert not discovery.done()
     finally:
         release.set()
+        await asyncio.gather(builder, return_exceptions=True)
         await discovery
 
 

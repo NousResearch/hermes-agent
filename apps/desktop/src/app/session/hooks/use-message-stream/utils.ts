@@ -1,4 +1,10 @@
-import { type ChatMessage, chatMessageText, type GatewayEventPayload, isTurnPrompt, textPart } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  chatMessageText,
+  type GatewayEventPayload,
+  isTurnPrompt,
+  textPart
+} from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isTodoToolName } from '@/lib/todos'

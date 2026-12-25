@@ -187,28 +187,31 @@ export function useZoomPan<T extends HTMLElement = HTMLElement>(options: UseZoom
 
   // A horizontal two-finger swipe (trackpad) is navigation, not zoom: it
   // steps once per gesture when the caller listens, and otherwise does nothing.
-  const onHorizontalWheel = useCallback((deltaX: number) => {
-    const state = swipeGesture
+  const onHorizontalWheel = useCallback(
+    (deltaX: number) => {
+      const state = swipeGesture
 
-    if (state.timer !== null) {
-      window.clearTimeout(state.timer)
-    }
+      if (state.timer !== null) {
+        window.clearTimeout(state.timer)
+      }
 
-    state.timer = window.setTimeout(() => {
-      Object.assign(swipeGesture, { dx: 0, fired: false, timer: null })
-    }, SWIPE_IDLE_MS)
+      state.timer = window.setTimeout(() => {
+        Object.assign(swipeGesture, { dx: 0, fired: false, timer: null })
+      }, SWIPE_IDLE_MS)
 
-    if (state.fired || !onSwipe) {
-      return
-    }
+      if (state.fired || !onSwipe) {
+        return
+      }
 
-    state.dx += deltaX
+      state.dx += deltaX
 
-    if (Math.abs(state.dx) >= SWIPE_DISTANCE) {
-      state.fired = true
-      onSwipe(state.dx > 0 ? 1 : -1)
-    }
-  }, [onSwipe])
+      if (Math.abs(state.dx) >= SWIPE_DISTANCE) {
+        state.fired = true
+        onSwipe(state.dx > 0 ? 1 : -1)
+      }
+    },
+    [onSwipe]
+  )
 
   // Native, non-passive wheel so we can preventDefault page scroll. Attached to
   // the surface node (ref) only while the viewer is enabled, so it never

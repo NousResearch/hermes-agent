@@ -585,7 +585,9 @@ export async function runRewindSubmit(
         ...(resolvedOrdinal === undefined && (resolvedRowId !== undefined || truncateOrdinal === 0)
           ? { confirm_empty_truncate: true }
           : {}),
-        ...(rebindRowIds?.length ? { rebind_survivor_row_ids: [...new Set(rebindRowIds.filter(Number.isInteger))] } : {})
+        ...(rebindRowIds?.length
+          ? { rebind_survivor_row_ids: [...new Set(rebindRowIds.filter(Number.isInteger))] }
+          : {})
       }
 
       try {
@@ -1043,9 +1045,7 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
 
   return {
     ...sourceAttachmentRefs(source),
-    ...(submissionId
-      ? { restoredMessage: { ...source, id: `user-${submissionId}`, submissionId }, submissionId }
-      : {}),
+    ...(submissionId ? { restoredMessage: { ...source, id: `user-${submissionId}`, submissionId }, submissionId } : {}),
     sourceIndex,
     sourceText: sourceText || text,
     text,

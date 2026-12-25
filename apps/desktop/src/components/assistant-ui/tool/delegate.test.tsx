@@ -117,9 +117,12 @@ describe('delegate tasks', () => {
   })
 
   it('shows a failed task as Failed in text, not colour alone', () => {
-    const { getByText } = renderCard({ tasks: [{ goal: 'Sync notes' }] }, {
-      results: [{ status: 'error', summary: 'Permission denied' }]
-    })
+    const { getByText } = renderCard(
+      { tasks: [{ goal: 'Sync notes' }] },
+      {
+        results: [{ status: 'error', summary: 'Permission denied' }]
+      }
+    )
 
     expect(getByText('Failed')).toBeTruthy()
   })
@@ -156,7 +159,13 @@ describe('delegate tasks', () => {
     const openSpy = vi.spyOn(windowsStore, 'openSessionInNewWindow').mockResolvedValue()
     upsertSubagent(
       SESSION,
-      { child_session_id: 'child-sess-42', delegation_id: 'batch-watch', goal: 'Inspect logs', subagent_id: 'worker-42', task_index: 0 },
+      {
+        child_session_id: 'child-sess-42',
+        delegation_id: 'batch-watch',
+        goal: 'Inspect logs',
+        subagent_id: 'worker-42',
+        task_index: 0
+      },
       true,
       'subagent.start'
     )

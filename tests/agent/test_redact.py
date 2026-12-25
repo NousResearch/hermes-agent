@@ -896,6 +896,30 @@ class TestStrictUrlCredentialRedaction:
         assert (redact_sensitive_text(f"https://x.test/cb?{key}=NESTED_KEY_SECRET&view=public", redact_url_credentials=True)
                 == f"https://x.test/cb?{key}=***&view=public")
 
+    @pytest.mark.parametrize(("text", "expected"), [
+        ("https://x.test/?urls[]=https://y.test/cb?access_token[]=SECRET&view=public",
+         "https://x.test/?urls[]=https://y.test/cb?access_token[]=***&view=public"),
+        ("?items[]=/a?urls[]=/b?token[]=SECRET#frag", "?items[]=/a?urls[]=/b?token[]=***#frag"),
+        ("?access_token[]=ab?view[]=SECRET&view[]=public", "?access_token[]=***&view[]=public"),
+    ])
+    def test_array_credential_nested_in_a_public_array_value_is_masked(self, text, expected):
+        assert redact_sensitive_text(text, redact_url_credentials=True) == expected
+
+    @pytest.mark.parametrize(("text", "expected"), [
+        ("/cb?access_token[]=abc'tailSECRET&view=public", "/cb?access_token[]=***&view=public"),
+        ("/cb?access_token[]='abcSECRET&view=public", "/cb?access_token[]=***&view=public"),
+        ("open('/cb?access_token[]=abc').strip()", "open('/cb?access_token[]=***').strip()"),
+    ])
+    def test_array_value_follows_the_scalar_apostrophe_rule(self, text, expected):
+        assert redact_sensitive_text(text, redact_url_credentials=True) == expected
+
+    def test_long_chain_of_public_array_params_is_scanned_in_linear_time(self):
+        chain = "/m" + "?a[]=b" * 40_000
+        t0 = time.perf_counter()
+        assert (redact_sensitive_text(f"{chain}&token[]=SECRET", redact_url_credentials=True)
+                == f"{chain}&token[]=***")
+        assert time.perf_counter() - t0 < 2.0
+
     def test_long_run_of_encoded_bracket_pairs_classifies_in_linear_time(self):
         # A name that ends in something else after the run: each pair restarted the suffix scan (quadratic).
         text = "/m?a" + "%5B%5D" * 40_000 + "x=1"

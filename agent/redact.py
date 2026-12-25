@@ -22,6 +22,7 @@ from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONN
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+from agent.redaction.array_params import mask_array_params
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -761,8 +762,6 @@ _URL_USERINFO_RE = re.compile(r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@")
 # followed by a token character is part of the value (``?token=abc'tail``); one followed by
 # anything else closes a quoted URL (``'…?token=abc')``, ``',``, ``'.strip()``) and stays.
 _STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
-# Array keys (``token[]=v``) in a pass of their own; no ``;`` and no index, which program text writes as statements.
-_STRICT_URL_ARRAY_PARAM_RE = re.compile(r"([?#&])([A-Za-z0-9_.~+%\-]+(?:\[\])+)=([^#&;\s\"'<>]*)")
 
 # Userinfo in absolute and network-path (``//user:pass@host``) references; the
 # authority stops at path/query/fragment delimiters. Anchored on the mandatory
@@ -1232,9 +1231,10 @@ def _is_sensitive_url_param(name: str) -> bool:
 def _redact_strict_url_credentials(text: str) -> str:
     """Strict egress-boundary redaction of URL credentials (absolute, relative and
     network references); preserves keys, separators, public params, hosts, paths."""
-    def _mask(m: re.Match) -> str:
-        return f"{m.group(1)}{m.group(2)}=***" if _is_sensitive_url_param(m.group(2)) else m.group(0)
-    text = _STRICT_URL_ARRAY_PARAM_RE.sub(_mask, _STRICT_URL_PARAM_RE.sub(_mask, text))
+    text = _STRICT_URL_PARAM_RE.sub(
+        lambda m: f"{m.group(1)}{m.group(2)}=***"
+        if _is_sensitive_url_param(m.group(2)) else m.group(0), text)
+    text = mask_array_params(text, _is_sensitive_url_param)
     return _STRICT_URL_USERINFO_RE.sub("//***:***@", text)
 
 

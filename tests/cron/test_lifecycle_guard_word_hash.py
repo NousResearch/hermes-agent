@@ -58,6 +58,33 @@ def test_cron_job_blocks_lifecycle_command_after_word_internal_hash():
         check_gateway_lifecycle("grep -c restart notes#1.txt && hermes gateway stop")
 
 
+@pytest.mark.parametrize("before, line", [
+    # ANSI-C quote: the POSIX quote model reads it as left open.
+    ("echo $'it\\'s'", "echo 'x #y'; sh {script}"),
+    ("echo $'it\\'s'", 'sh {script} # 5" disk'),
+    # An apostrophe in a heredoc body.
+    ("cat <<EOF\nit's\nEOF", 'sh {script} # 5" disk'),
+])
+def test_misread_quote_on_an_earlier_line_does_not_hide_a_later_command(tmp_path, before, line):
+    from cron.lifecycle_guard import scan_gateway_lifecycle
+
+    script = tmp_path / "restart.sh"
+    script.write_text("#!/bin/sh\nhermes gateway restart\n", encoding="utf-8")
+
+    command = f"{before}\n{line.format(script=script)}"
+
+    assert scan_gateway_lifecycle(command, cwd=str(tmp_path))[0] is True
+
+
+def test_hash_after_a_non_blank_space_character_is_not_a_comment(tmp_path):
+    from cron.lifecycle_guard import scan_gateway_lifecycle
+
+    script = tmp_path / "restart.sh"
+    script.write_text("#!/bin/sh\nhermes gateway restart\n", encoding="utf-8")
+
+    assert scan_gateway_lifecycle(f"echo a\u00a0#b; sh {script}", cwd=str(tmp_path))[0] is True
+
+
 def test_word_internal_hash_alone_is_not_blocked(monkeypatch, tmp_path):
     import tools.terminal_tool as tt
 

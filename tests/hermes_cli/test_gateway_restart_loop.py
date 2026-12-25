@@ -1274,7 +1274,7 @@ class TestLifecycleGuardModule:
         # Must not raise; relative script cannot resolve without a home.
         check_gateway_lifecycle("daily ops", "relative-script.sh")
 
-    @pytest.mark.skipif(os.name != "posix", reason="os.mkfifo is POSIX-only")
+    @pytest.mark.platforms("posix")  # os.mkfifo
     def test_hash_inside_word_is_literal_in_multiline_single_quote(self, tmp_path):
         from cron.lifecycle_guard import (
             contains_gateway_lifecycle_command_or_referenced_script,

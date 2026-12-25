@@ -616,10 +616,11 @@ def _refuse_unreadable(budget: _LifecycleScanBudget, path: Path, reason: str) ->
 def _mask_shell_comments(text: str) -> str:
     """Blank shell comments while preserving quoted and word-internal hashes.
 
-    The quote dialect intentionally matches :func:`_split_logical_lines`: it
-    models POSIX single and double quotes, not ANSI-C ``$'...'`` or locale
-    ``$\"...\"`` strings.  Keeping the two state machines aligned preserves
-    the conservative tokenization fallback for unsupported quote forms.
+    The quote dialect is ``shlex``'s POSIX one (single and double quotes, not
+    ANSI-C ``$'...'`` or locale ``$\"...\"`` strings), and callers mask one
+    tokenized line at a time, never a whole command: a quote this model
+    misreads (``$'it\\'s'``, an apostrophe in a heredoc body) must not make a
+    quoted ``#`` on a LATER line look like a comment.
 
     This is deliberately a conservative comment model rather than exact shell
     emulation.  In particular, redirects are not treated as word boundaries,
@@ -668,7 +669,7 @@ def _mask_shell_comments(text: str) -> str:
             masked[index] = " "
             comment = True
             continue
-        if char == "\n" or char.isspace() or char in _CONTROL_CHARS:
+        if char in " \t\n" or char in _CONTROL_CHARS:  # the shell's blanks; str.isspace() is wider
             word_start = True
         else:
             word_start = False
@@ -701,14 +702,14 @@ def _split_logical_lines(text: str) -> list[str]:
     return lines
 
 
-def _shlex_tokens(line: str, punctuation_chars: str = ";&|()", *, comments: bool = True) -> list[str]:
+def _shlex_tokens(line: str, punctuation_chars: str = ";&|()") -> list[str]:
     """POSIX-tokenize one shell line, honoring quotes and `#` comments; raises ValueError.
 
     Comments are masked here rather than by ``shlex``, which ends the line at ANY ``#``: a
-    word-internal one (``notes#1.txt``) would drop every command after it from the scan.
-    ``comments=False`` is for a caller that masked the text already."""
-    lexer = shlex.shlex(_mask_shell_comments(line) if comments else line, posix=True,
-                        punctuation_chars=punctuation_chars)
+    word-internal one (``notes#1.txt``) would drop every command after it from the scan. The
+    mask starts from a fresh quote state per call, as ``shlex`` does, so it never hides text
+    ``shlex``'s own comment handling kept."""
+    lexer = shlex.shlex(_mask_shell_comments(line), posix=True, punctuation_chars=punctuation_chars)
     lexer.whitespace_split = True
     lexer.commenters = ""
     return list(lexer)
@@ -734,14 +735,13 @@ def _split_segments(tokens: list[str], *, keep_controls: bool = False) -> Iterat
 def _iter_command_segments(command: str) -> Iterator[list[str]]:
     """Yield shell-tokenized command segments per logical line; a line shlex rejects (unbalanced
     quotes) falls back to per-physical-line tokenization."""
-    normalized = _mask_shell_comments(command.replace("\\\n", ""))
-    for line in _split_logical_lines(normalized):
+    for line in _split_logical_lines(command.replace("\\\n", "")):
         try:
-            tokens = _shlex_tokens(line, comments=False)
+            tokens = _shlex_tokens(line)
         except ValueError:
             for physical_line in line.splitlines():
                 try:
-                    yield from _split_segments(_shlex_tokens(physical_line, comments=False))
+                    yield from _split_segments(_shlex_tokens(physical_line))
                 except ValueError:
                     continue
             continue

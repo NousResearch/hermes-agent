@@ -104,8 +104,10 @@ async def test_reviewed_reads_run_after_a_local_session_is_handed_to_messaging(o
 @pytest.mark.asyncio
 @pytest.mark.parametrize('command,shown', [
     ('usage reset', '/usage reset'),
-    ('goal pause', '/goal pause'),
-    ('title stolen', '/title stolen'),
+    ('goal pause', '/goal'),
+    ('title stolen', '/title'),
+    ('kanban --board foo create x', '/kanban'),
+    ('approve abc once', '/approve'),
 ])
 async def test_mutating_commands_on_a_messaging_session_name_the_owning_chat(owner, command, shown):
     ref = _telegram(owner, chat_id='write-chat')
@@ -130,7 +132,12 @@ async def test_a_long_write_argument_does_not_truncate_the_owning_chat_hint(owne
     assert error.get('message') == 'unsupported_command', reply
     assert (error.get('data') or {}).get('field') == 'session_source', reply
     assert detail == '/usage reset runs in the telegram chat that owns this session, not from this viewer', reply
-    assert 'runs in the telegram chat' in detail and len(detail) <= 160
+    assert detail.endswith('runs in the telegram chat that owns this session, not from this viewer')
+    long = await owner.dispatch(
+        'slash.exec', session_id=ref.session_id, command='usage ' + ('y' * 120))
+    long_detail = ((long.get('error') or {}).get('data') or {}).get('detail') or ''
+    assert long_detail.endswith('runs in the telegram chat that owns this session, not from this viewer'), long
+    assert 'y' * 120 not in long_detail
 
 
 @pytest.mark.asyncio
@@ -169,6 +176,42 @@ async def test_interactive_skills_on_a_messaging_session_are_refused_not_admitte
 
 
 @pytest.mark.asyncio
+async def test_a_trusted_project_skill_on_a_handed_off_session_names_the_owning_chat(owner, monkeypatch):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    repo = owner.workdir / 'trusted-repo'
+    (repo / '.git').mkdir(parents=True)
+    skill = repo / '.hermes' / 'skills' / 'repo-skill'
+    skill.mkdir(parents=True)
+    (skill / 'SKILL.md').write_text(
+        '---\nname: repo-skill\ndescription: Trusted project fixture\n---\n# Repo\n')
+    (owner.home / 'config.yaml').write_text(
+        'model: {default: fake-model, provider: custom, base_url: "http://127.0.0.1:9/v1"}\n'
+        'gateway: {multiplex_profiles: false}\n'
+        f"skills: {{trusted_project_dirs: ['{repo}']}}\n")
+    elsewhere = owner.workdir / 'elsewhere'
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    created = await owner.dispatch('session.create', request_id='project-skill', source='cli',
+                                   cwd=str(repo), toolsets=[])
+    assert 'result' in created, created
+    sid = created['result']['session_id']
+    handed = owner.authority.register(SessionSource(
+        platform=Platform.TELEGRAM, chat_id='project-handoff', chat_type='dm', user_id='human'))
+    live = owner.authority.sessions[sid]
+    live.source = owner.authority.sessions[handed.session_id].source
+    live.route = owner.authority.sessions[handed.session_id].route
+    reply = await owner.dispatch('slash.exec', session_id=sid, command='repo-skill go')
+    error = reply.get('error') or {}
+    assert error.get('message') == 'unsupported_command', reply
+    assert (error.get('data') or {}).get('field') == 'session_source', reply
+    detail = (error.get('data') or {}).get('detail') or ''
+    assert detail == '/repo-skill runs in the telegram chat that owns this session, not from this viewer', reply
+
+
+@pytest.mark.asyncio
 async def test_a_wrong_profile_local_source_still_fails_closed(owner):
     from gateway.config import Platform
     from gateway.session import SessionSource
@@ -185,7 +228,7 @@ async def test_a_wrong_profile_local_source_still_fails_closed(owner):
 @pytest.mark.parametrize('action,shown', [
     ('heartbeat.clear', 'Clearing the heartbeat'),
     ('subgoal.clear', 'Clearing subgoals'),
-    ('goal.pause', '/goal pause'),
+    ('goal.pause', '/goal'),
 ])
 async def test_session_control_writes_on_a_messaging_session_name_the_owning_chat(owner, action, shown):
     ref = _telegram(owner, chat_id='card-chat')
@@ -206,20 +249,20 @@ async def test_matrix_and_api_sessions_use_chat_or_session_wording(owner):
         platform=Platform.MATRIX, chat_id='!room:example', chat_type='dm', user_id='human'))
     reply = await owner.dispatch('slash.exec', session_id=matrix.session_id, command='goal pause')
     detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
-    assert detail == '/goal pause runs in the matrix chat that owns this session, not from this viewer', reply
+    assert detail == '/goal runs in the matrix chat that owns this session, not from this viewer', reply
 
     api = owner.authority.register(SessionSource(
         platform=Platform.API_SERVER, chat_id='api-chat', chat_type='dm', user_id='human'))
     reply = await owner.dispatch('slash.exec', session_id=api.session_id, command='goal pause')
     detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
-    assert detail == '/goal pause runs in the api session, not from this viewer', reply
+    assert detail == '/goal runs in the api session, not from this viewer', reply
     assert 'chat' not in detail
 
     webhook = owner.authority.register(SessionSource(
         platform=Platform.WEBHOOK, chat_id='hook-chat', chat_type='dm', user_id='human'))
     reply = await owner.dispatch('slash.exec', session_id=webhook.session_id, command='goal pause')
     detail = ((reply.get('error') or {}).get('data') or {}).get('detail') or ''
-    assert detail == '/goal pause runs in the webhook session, not from this viewer', reply
+    assert detail == '/goal runs in the webhook session, not from this viewer', reply
     assert 'chat' not in detail
 
 
@@ -239,7 +282,7 @@ async def test_missing_source_and_local_without_authorities_fail_closed_for_read
     runner = NS(_adapters_for_profile=lambda _profile: {})
     source = SessionSource(platform=Platform.LOCAL, chat_id='local-orphan', user_id='human')
     try:
-        refuse_unless_local_command(runner, source, read=True, command='status')
+        refuse_unless_local_command(runner, source, command='status')
     except AuthorityRefusal as exc:
         assert exc.reason == 'permission_denied' and not exc.detail
     else:

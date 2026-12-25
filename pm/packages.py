@@ -1959,7 +1959,8 @@ class LlamaCppMetal(LlamaCpp):
 
     name = "llamacpp-metal"
     backend = "metal"
-    assets = {"darwin-x64": "macos-x64", "darwin-arm64": "macos-arm64"}
+    # Upstream stopped shipping the Intel macOS archive at b13465.
+    assets = {"darwin-arm64": "macos-arm64"}
 
 
 @register
@@ -1971,7 +1972,6 @@ class LlamaCppCpu(LlamaCpp):
         "win32-arm64": "win-cpu-arm64",
         "linux-x64": "ubuntu-x64",
         "linux-arm64": "ubuntu-arm64",
-        "darwin-x64": "macos-x64",
         "darwin-arm64": "macos-arm64",
     }
 

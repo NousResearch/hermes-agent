@@ -351,10 +351,6 @@
           "sha256": "e0cc727cd259ab9d6019c42fac923bada1ea6b99399922ee80b0ade3f4ed61f9",
           "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-arm64.tar.gz"
         },
-        "darwin-x64": {
-          "sha256": "4f721762584e9b7d237e82dbec634aad57b80c05ac9723948316ad5f413c3185",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-x64.tar.gz"
-        },
         "linux-arm64": [
           {
             "sha256": "fb1c8c29ffc6c9caa23ada6b3c0263179e74f49a79f6332195ac2c9a6e159a0a",
@@ -489,10 +485,6 @@
         "darwin-arm64": {
           "sha256": "e0cc727cd259ab9d6019c42fac923bada1ea6b99399922ee80b0ade3f4ed61f9",
           "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-arm64.tar.gz"
-        },
-        "darwin-x64": {
-          "sha256": "4f721762584e9b7d237e82dbec634aad57b80c05ac9723948316ad5f413c3185",
-          "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12969/llama-b12969-bin-macos-x64.tar.gz"
         }
       },
       "version": "12969"

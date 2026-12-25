@@ -762,7 +762,7 @@ def activate_dependencies(project_root: Path) -> None:
     prefix = [str(path) for path in directories if path.is_dir()]
     if prefix:
         remember_inherited_path()
-        from pm.package import dedup_path
+        from pm.filesystem import dedup_path
 
         os.environ["PATH"] = dedup_path(os.pathsep.join([*prefix, os.environ.get("PATH", "")]))
 

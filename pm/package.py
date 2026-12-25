@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Optional
 
-from pm.filesystem import native
+from pm.filesystem import dedup_path, native
 
 if TYPE_CHECKING:
     from pm.store import Store
@@ -64,30 +64,6 @@ class InstallError(RuntimeError):
         self.cause = cause
         self.remedy = remedy or "retry, or run `hermes pm doctor`"
         super().__init__(f"{package}: {cause} — {self.remedy}")
-
-
-def dedup_path(value: str) -> str:
-    """PATH with repeated entries removed, first occurrence winning.
-
-    Shell profiles that re-prepend the machine PATH leave the same dirs in
-    several times; composing over that grows PATH without bound, and past
-    ~8k chars cmd.exe drops PATH entirely (its 8192-char limit), so every
-    program a script spawns by name -- pnpm's lifecycle ``node`` included --
-    stops being found. Duplicates are inert (first match wins), so dropping
-    later ones changes nothing but the length.
-    """
-    seen: set[str] = set()
-    out: list[str] = []
-    for entry in value.split(os.pathsep):
-        core = entry.rstrip("/\\") if len(entry) > 1 else entry
-        if len(core) == 2 and core[1] == ":":  # a Windows drive root, not "C:"
-            core = entry
-        key = os.path.normcase(core or entry)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(entry)
-    return os.pathsep.join(out)
 
 
 def compose_env(diffs: list[dict], base: Optional[dict] = None) -> dict[str, str]:

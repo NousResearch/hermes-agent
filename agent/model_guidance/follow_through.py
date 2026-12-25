@@ -21,7 +21,7 @@ FOLLOW_THROUGH_GUIDANCE = (
     "When the user asks how something works, wants an opinion, or is planning with you, answer and change nothing."
 )
 
-# Cron jobs and subagents: nobody is there to stop a repair, so a saved "check nginx" stays a check.
+# Where no person asked (``side_question_lease.no_person_asked``) nobody can stop a repair, so a saved "check nginx" stays a check.
 UNATTENDED_FOLLOW_THROUGH_GUIDANCE = (
     "# Following through\n"
     "The outcome of the task counts, not a report about it. Act in the same turn; never end with a promise or a plan for work you could do now.\n"

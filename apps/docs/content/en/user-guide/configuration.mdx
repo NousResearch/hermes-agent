@@ -2443,7 +2443,7 @@ agent:
 
 In a session where a person is asking, the block tells the model that a question about something broken is a request to fix it, that looking into a problem includes fixing it, to act on a finished subagent or background job, and to take dates and arithmetic from a tool. Reviews, opinions, planning and questions about how something works still get an answer with nothing changed, and destructive, costly or public steps still wait for your approval.
 
-Cron jobs and subagents get a shorter version: finish the task, check the result, and do not widen it, so a saved check does not turn into a repair. Claude gets no block there by default.
+Where no person asked, the block is shorter: finish the task, check the result, and do not widen it, so a saved check does not turn into a repair. That covers cron jobs, webhooks, subagents, Kanban cards, `hermes -z`, and runs that Hermes itself launched. With `"auto"`, Claude gets no block there; `true` or a matching list turns it on.
 
 Gemini and Gemma also get **Google operational guidance**: conciseness, absolute paths and verify-before-edit patterns.
 

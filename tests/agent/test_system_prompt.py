@@ -365,12 +365,34 @@ class TestFollowThroughBlock:
         for model in ("openai/gpt-6.3-astra", "google/gemini-4-hydrogen", "x-ai/grok-4.7", "moonshotai/kimi-k3", "mistral/large"):
             assert self._block(model) == "attended", model
             # Nobody is there to stop a repair: a saved check stays a check.
-            for unattended in (dict(platform="cron"), dict(platform="subagent"), dict(_delegate_depth=1)):
+            for unattended in (dict(platform="cron"), dict(platform="subagent"), dict(platform="webhook"), dict(_delegate_depth=1)):
                 assert self._block(model, **unattended) == "unattended", (model, unattended)
+            # A person's client talks through api_server, and a detached fork replays its parent's prompt.
+            for attended in (dict(platform="api_server"), dict(_persist_disabled=True)):
+                assert self._block(model, **attended) == "attended", (model, attended)
         assert self._block("anthropic/claude-opus-5.6") == "attended"
         assert self._block("anthropic/claude-opus-5.6", platform="cron") is None
         assert self._block("nvidia/nemotron-3.5-super-vl") is None
         assert self._block("openai/gpt-6.3-astra", valid_tool_names=()) is None
+
+    def test_scripted_runs_count_as_unattended_and_stay_so(self, monkeypatch):
+        from gateway.session_finite import finite_turn_scope
+
+        gpt = "openai/gpt-6.3-astra"
+        with finite_turn_scope(True):  # `hermes chat -q`: a person typed it
+            assert self._block(gpt) == "attended"
+        with finite_turn_scope(True, hermes_launched=True):
+            assert self._block(gpt) == "unattended"
+        agent = _make_agent(valid_tool_names=["terminal"], model=gpt, _tool_use_enforcement="auto")
+        with finite_turn_scope(True, unattended=True):  # `hermes -z`
+            first = _stable_prompt(agent)
+        assert self.UNATTENDED in first and _stable_prompt(agent) == first  # a rebuild outside the turn: same bytes
+        monkeypatch.setattr("agent.delegation_context.owned_kanban_task", lambda: "t1")
+        assert self._block(gpt) == "unattended"
+
+    def test_explicit_opt_in_reaches_unattended_claude(self):
+        for keys in ((True,), (["claude"],), ("auto", True)):
+            assert self._block("anthropic/claude-opus-5.6", *keys, platform="cron") == "unattended", keys
 
     def test_both_config_keys_keep_working(self):
         gpt, other = "openai/gpt-6.3-astra", "mycorp/custom-llm-7b"

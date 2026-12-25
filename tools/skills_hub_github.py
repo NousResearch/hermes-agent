@@ -212,7 +212,7 @@ class GitHubSource(SkillSource):
         {"repo": "openai/skills", "path": "skills/.system/"},
         {"repo": "anthropics/skills", "path": "skills/"},
         # Adjacent directories contain evaluation fixtures. Index just the Hermes skill.
-        {"repo": "intel/dokimi", "path": "dokimi/data/skills/dokimi-hermes-dream/SKILL.md"},
+        {"repo": "intel/dokimi", "path": "dokimi/data/skills/hermes-memory-review/SKILL.md"},
         {"repo": "huggingface/skills", "path": "skills/"},
         # NVIDIA-verified skills (CUDA-X, NeMo, cuOpt, ...), each with a signed skill.oms.sig
         # + governance card; `trusted` via tools/skills_guard.py::TRUSTED_REPOS.

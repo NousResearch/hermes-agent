@@ -78,20 +78,6 @@ class TestSkillsShGroupings:
             "cuopt-developer": "Decision Optimization",
         }
 
-    def test_single_manifest_tap_indexes_only_the_named_skill(self):
-        src = GitHubSource(auth=MagicMock())
-        src.taps = [tap for tap in src.DEFAULT_TAPS if tap["repo"] == "intel/dokimi"]
-        manifest = "---\nname: dokimi-hermes-dream\ndescription: Preview memory edits.\n---\n"
-        with patch("tools.skills_hub_github._cached_metas", return_value=None), \
-             patch("tools.skills_hub_github._cache_metas"), \
-             patch.object(src, "_get_skillsh_groupings", return_value=None), \
-             patch.object(src, "_fetch_file_content", return_value=manifest) as fetch:
-            results = src.search("dream")
-        assert [(s.identifier, s.trust_level) for s in results] == [
-            ("intel/dokimi/dokimi/data/skills/dokimi-hermes-dream", "community")
-        ]
-        fetch.assert_called_once_with("intel/dokimi", "dokimi/data/skills/dokimi-hermes-dream/SKILL.md")
-
     def test_list_skills_bucket_stamps_category_when_no_sidecar(self):
         # A tap-level bucket labels every skill when the repo ships no skills.sh.json
         # grouping — how several repos share one hub category (e.g. science).

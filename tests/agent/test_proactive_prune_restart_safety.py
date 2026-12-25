@@ -731,28 +731,34 @@ def test_in_place_prune_succeeds_past_repaired_durable_rows(store, loader: str, 
     assert sum(1 for r in rows_after if r["active"]) == rows_before
 
 
-def test_in_place_prune_still_falls_back_when_durable_user_merged_with_unwritten_turn(store) -> None:
-    """A durable user row that absorbed an *unpersisted* user turn carries ``_merged_turn_prefix``
-    without ``_merged_durable_rows``. Sitting before later durable rows, it still holds new text
-    not yet on disk and must take the full-writer fallback rather than being skipped in place.
+@pytest.mark.parametrize("initial_content", ["start", ""], ids=["non_empty_prefix", "empty_prefix"])
+def test_in_place_prune_still_falls_back_when_durable_user_merged_with_unwritten_turn(
+    store, initial_content: str,
+) -> None:
+    """A durable user row (non-empty or empty) that absorbed an *unpersisted* user turn via
+    ``repair_message_sequence`` loses ``_merged_durable_rows``. Loaded with ``include_row_ids=True``
+    (no ``_db_row_snapshot``), skipping it in place would prevent the follow-up flush from
+    persisting the new text; the prune must fall back to ``compact`` so the text survives.
     """
-    session_id = "PRUNE_REPAIRED_UNWRITTEN_MERGE"
+    from session_rules.turns import repair_message_sequence
+
+    session_id = f"PRUNE_REPAIRED_UNWRITTEN_MERGE_{initial_content or 'empty'}"
     seed_session(store, session_id, "telegram")
-    seed_messages(store, session_id, *_history())
+    history = [{"role": "user", "content": initial_content}, *_history()[1:]]
+    seed_messages(store, session_id, *history)
     agent = _build_agent(store, session_id)
     _configure_pruning(agent)
-    messages = conversation(store, session_id, _WITH_ROW_IDS)
-    merged_with_unwritten = {
-        **messages[0],
-        "content": f"{messages[0]['content']}\n\nnew unpersisted text",
-        "_merged_turn_prefix": messages[0]["content"],
-    }
-    merged_with_unwritten.pop("_db_persisted", None)
-    merged_with_unwritten.pop("_merged_durable_rows", None)
-    held = [merged_with_unwritten, *messages[1:]]
+    messages = conversation(
+        store, session_id, ConversationRequest(repair_alternation=True, include_row_ids=True),
+    )
+    held = [messages[0], {"role": "user", "content": "new unpersisted text"}, *messages[1:]]
+    assert repair_message_sequence(agent, held) >= 1
+    assert not held[0].get("_db_persisted")
+    assert not held[0].get("_merged_durable_rows")
 
     with patch.object(store.messages, "compact", wraps=store.messages.compact) as full_rewrite:
-        _, count = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+        pruned, count = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+    agent._flush_messages_to_session_db(pruned)
 
     assert count >= 1
     assert full_rewrite.call_count == 1

@@ -15,9 +15,9 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Optional
 
-from agent.video_gen_provider import error_response, prepare_media_batch, save_bytes_video, save_url_video, success_response
-
-from tools.context import is_interrupted
+from agent.video_gen_provider import (
+    error_response, prepare_media_batch, render_interrupted, save_bytes_video, save_url_video, success_response,
+)
 
 from . import timeline
 
@@ -58,7 +58,7 @@ def _clip_url(path: Path) -> str:
 
 def _render(provider: Any, segment: dict[str, Any], clip: Path, request: dict[str, Any]) -> Optional[str]:
     """Submit one segment and download it, recording the outcome on ``segment``. Returns the error, or None."""
-    if is_interrupted():
+    if render_interrupted():
         return "Edit interrupted before submission"
     segment["status"] = "submitted"
     try:

@@ -16,7 +16,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from hermes_platform.resolver import locate_command
+from agent.video_gen_provider import video_command
 
 FPS = 24
 MIN_FRAMES, MAX_FRAMES = 4 * FPS, 30 * FPS
@@ -171,9 +171,7 @@ def _ffmpeg(*args: str) -> str:
 
 
 def _run(tool: str, *args: str) -> str:
-    command = locate_command(tool).command
-    if not command:
-        raise RuntimeError(f"{tool} is not installed; editing a clip needs it")
+    command = video_command(tool)
     try:
         done = subprocess.run([*command, "-v", "error", *args], stdin=subprocess.DEVNULL, capture_output=True, check=False,
                               encoding="utf-8", errors="replace", timeout=_TIMEOUT_SECONDS)

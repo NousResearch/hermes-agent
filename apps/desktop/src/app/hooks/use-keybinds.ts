@@ -363,6 +363,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       $currentProvider.get(),
       $currentModel.get()
     )
+    if (levels?.length === 0) {
+      return
+    }
     const next = stepReasoningEffort(rollback, direction, fallback, levels)
 
     if (next === rollback.trim().toLowerCase()) {

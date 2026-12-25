@@ -440,6 +440,10 @@ _ACTIVE_VENV_MARKER_VARS = ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME")
 _SUPERVISED_PROCESS_IDENTITY_VARS = (
     "HERMES_LAUNCHD_LABEL", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR", "NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID",
     "HERMES_SERVE_HEADLESS",
+    # ELECTRON_RUN_AS_NODE says how the process that launched Hermes was started (an editor's
+    # extension host, an Electron app's helper). Inherited, it makes every Electron program the
+    # agent runs (``code``, Desktop, Electron-based CLIs) start as bare Node and exit (#135635).
+    "ELECTRON_RUN_AS_NODE",
 )
 _SUPERVISED_PROCESS_IDENTITY_FOLDED = frozenset(k.upper() for k in _SUPERVISED_PROCESS_IDENTITY_VARS)
 # The supervisor markers are also profile pins: a CLI under them skips the sticky active_profile

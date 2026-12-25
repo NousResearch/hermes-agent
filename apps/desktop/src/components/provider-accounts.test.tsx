@@ -1,17 +1,21 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
+
 import { ProviderAccounts } from './provider-accounts'
 
 it('selects an account by stable ID, renames it and restores Auto', async () => {
   const row = { id: 'abc123', label: 'Work', selected: false, kind: 'api_key' }
   const api = vi.fn(async ({ body }) => {
-    if (body?.label) row.label = body.label
-    else if (body) row.selected = body.account === row.id
+    if (body?.label) {
+      row.label = body.label
+    } else if (body) {
+      row.selected = body.account === row.id
+    }
     return { accounts: [{ ...row }], pinned: row.selected }
   })
   vi.stubGlobal('hermesDesktop', { api })
   try {
-    render(<ProviderAccounts provider="openrouter" profile="team" />)
+    render(<ProviderAccounts profile="team" provider="openrouter" />)
     await screen.findByText(/Work/)
     const select = screen.getByRole('combobox')
     fireEvent.change(select, { target: { value: row.id } })
@@ -32,7 +36,7 @@ it('keeps the API key masked and posts it only to the scoped add endpoint', asyn
   const api = vi.fn(async () => ({ accounts: [], pinned: false, keys: true }))
   vi.stubGlobal('hermesDesktop', { api })
   try {
-    render(<ProviderAccounts provider="openrouter" profile={{ profile: 'team', connectionId: 'other' }} />)
+    render(<ProviderAccounts profile={{ profile: 'team', connectionId: 'other' }} provider="openrouter" />)
     fireEvent.click(await screen.findByText('Add key'))
     const key = screen.getByLabelText('API key')
     expect(key.getAttribute('type')).toBe('password')
@@ -58,7 +62,7 @@ it('offers a second device login even before the first account is pinned', async
   const addLogin = vi.fn()
   vi.stubGlobal('hermesDesktop', { api: async () => ({ accounts: [], pinned: false, keys: false }) })
   try {
-    render(<ProviderAccounts provider="openai-codex" profile="team" addLogin={addLogin} />)
+    render(<ProviderAccounts addLogin={addLogin} profile="team" provider="openai-codex" />)
     fireEvent.click(await screen.findByText('Add login'))
     expect(addLogin).toHaveBeenCalledOnce()
     expect(screen.queryByText('Add key')).toBeNull()

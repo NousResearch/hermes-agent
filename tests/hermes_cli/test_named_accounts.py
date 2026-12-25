@@ -214,6 +214,16 @@ def test_model_accounts_cli_and_slash(rows, capsys):
     assert "Work Plan" in output and "row1" in output and "fixture-key" not in output
     cli._handle_model_switch('/model accounts openrouter use auto')
     assert accounts.default_id("openrouter") is None
+    capsys.readouterr()
+    cli._handle_model_switch('/model Accounts openrouter')  # the Ink TUI matches any case
+    assert "openrouter accounts" in capsys.readouterr().out
+
+
+def test_accounts_command_in_any_case_never_reaches_the_live_model_switch(monkeypatch):
+    from tui_gateway import server
+    monkeypatch.setitem(server._SLASH_MIRRORS, "model", lambda *_: pytest.fail("treated as a model name"))
+    for word in ("accounts", "Accounts"):
+        assert server._mirror_slash_side_effects("sid", {}, f"/model {word} openrouter") == ""
 
 
 def test_model_accounts_without_arguments_lists_the_configured_provider(rows, capsys):

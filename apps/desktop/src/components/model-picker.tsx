@@ -49,10 +49,10 @@ import type { HermesGateway } from '../hermes'
 import { startManualOnboarding, startManualProviderOAuth } from '../store/onboarding'
 
 import { InlineNotice } from './notifications'
+import { ProviderAccounts } from './provider-accounts'
 import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
-import { ProviderAccounts } from './provider-accounts'
 import { Button } from './ui/button'
 import {
   Command,
@@ -127,13 +127,15 @@ function PickerAccounts({
 }) {
   const provider = providers.find(p => highlight.startsWith(`${p.slug}:`))?.slug || current
   const scope = owner.connectionId === undefined ? owner.profile : owner
-  if (!open || !provider) return null
+  if (!open || !provider) {
+    return null
+  }
   const add = () => {
     startManualProviderOAuth(provider, scope, 'new')
     close()
   }
   return (
-    <ProviderAccounts provider={provider} profile={scope} addLogin={provider === 'openai-codex' ? add : undefined} />
+    <ProviderAccounts addLogin={provider === 'openai-codex' ? add : undefined} profile={scope} provider={provider} />
   )
 }
 
@@ -293,12 +295,12 @@ export function ModelPickerDialog({
           </DialogDescription>
         </DialogHeader>
         <PickerAccounts
-          open={open}
-          providers={providers}
-          highlight={highlight}
-          current={currentProvider}
-          owner={modelSetupOwner(ownerConnectionId, profile, setupProfile)}
           close={() => onOpenChange(false)}
+          current={currentProvider}
+          highlight={highlight}
+          open={open}
+          owner={modelSetupOwner(ownerConnectionId, profile, setupProfile)}
+          providers={providers}
         />
 
         <Command className="rounded-none bg-card" onValueChange={setHighlight} shouldFilter={false} value={highlight}>

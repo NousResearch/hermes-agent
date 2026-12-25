@@ -165,7 +165,7 @@ with every claim attributed to the platform it came from:
 | Source type | Route | What it adds |
 |---|---|---|
 | Open web | `web_search` → `web_extract` | official docs, articles, announcements |
-| Community discussion | `reddit-reading` (`search`, `thread`) | real user experience, complaints, workarounds |
+| Community discussion | `reddit-reading` (`web_search` `site:reddit.com`, then `web_extract`) | real user experience, complaints, workarounds |
 | Blogs / releases / changelogs | `rss-feeds` (`read`, `discover`) | dated primary posts, version history |
 | Video | `youtube-content` | walkthroughs, demos, talks |
 | Code | `terminal` with `gh search repos` / `gh search issues` | implementations, open bugs |

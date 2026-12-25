@@ -2021,9 +2021,8 @@ def _tick_spawn_budget(
     conn: sqlite3.Connection,
     result: DispatchResult,
     *,
-    max_spawn: Optional[int],
-    max_in_progress: Optional[int],
-    board: Optional[str],
+    max_spawn: Optional[int], max_in_progress: Optional[int],
+    board: Optional[str], pressure: Optional[str] = None,
 ) -> tuple[bool, Optional[int]]:
     """``(may_spawn, spawn_budget)`` for this tick; ``budget None`` = uncapped.
 
@@ -2059,7 +2058,7 @@ def _tick_spawn_budget(
     # critical -> spawn nothing this tick; elevated -> at most one new worker.
     # Reclaim/promotion already ran, so bookkeeping stays live; deferred tasks
     # wait for a later tick. "unknown" imposes no restriction.
-    pressure = _memory_pressure_level()
+    pressure = pressure or _memory_pressure_level()
     if pressure == "critical":
         result.memory_pressure = pressure
         _kb._log.warning(
@@ -2162,16 +2161,17 @@ def _dispatch_once_locked(
         conn, result, stale_timeout_seconds=stale_timeout_seconds,
         failure_limit=failure_limit, reconcile_orphans=reconcile_orphans, board=board,
     )
+    ready_rows = _lane_rows(conn, "ready")
+    review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
+    # Nothing to start and no pressure to report: skip the count that opens every other board's DB (#150278).
+    pressure = None if ready_rows or review_rows else _memory_pressure_level()
+    if pressure not in (None, "elevated", "critical"):
+        return result
     may_spawn, spawn_budget = _tick_spawn_budget(
-        conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board,
-    )
+        conn, result, max_spawn=max_spawn, max_in_progress=max_in_progress, board=board, pressure=pressure)
     if not may_spawn:
         return result
 
-    ready_rows = _lane_rows(conn, "ready")
-    # Review rows are enumerated up front so the budget split can see whether
-    # review work exists at all.
-    review_rows = _lane_rows(conn, "review") if review_dispatch_enabled() else []
     # Per-profile cap. Deferred tasks go to skipped_per_profile_capped, not
     # skipped_unassigned — "busy, retry later" differs from "needs routing".
     # Resolved BEFORE the review reservation so the reservation can see which

@@ -30,6 +30,19 @@ def _link_bash(bin_dir: Path) -> None:
         target.symlink_to(bash)
 
 
+def _backing_git() -> str | None:
+    """A git binary that runs under a fake ``DEVELOPER_DIR``: macOS's ``/usr/bin/git`` launcher needs a real one."""
+    real_git = shutil.which("git")
+    if real_git is None or os.path.realpath(real_git) != "/usr/bin/git" or not os.path.exists("/usr/bin/xcode-select"):
+        return real_git
+    proc = subprocess.run(
+        ["/usr/bin/xcode-select", "-p"],
+        capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False, timeout=2,
+    )
+    backing = Path(proc.stdout.strip()) / "usr" / "bin" / "git"
+    return str(backing) if backing.is_file() else None
+
+
 def _init_repo(repo: Path, branch: str = "feature/clt-guard") -> Path:
     real_git = shutil.which("git")
     assert real_git is not None, "git is required for git-guard contract tests"
@@ -498,7 +511,7 @@ def test_working_apple_git_returns_branch_and_ordered_safe_directories(tmp_path,
     from hermes_cli import doctor_tools
     from tui_gateway import git_probe
 
-    real_git = shutil.which("git")
+    real_git = _backing_git()
     assert real_git is not None
     repo = _init_repo(tmp_path / "repo", branch="feature/apple-clt-ok")
     system_cfg, global_cfg = _make_safe_directory_configs(tmp_path)
@@ -551,7 +564,7 @@ def test_custom_homebrew_git_with_clt_absent_works_normally(tmp_path, monkeypatc
     from hermes_cli import doctor_tools
     from tui_gateway import git_probe
 
-    real_git = shutil.which("git")
+    real_git = _backing_git()
     assert real_git is not None
     repo = _init_repo(tmp_path / "repo", branch="feature/homebrew-git")
     system_cfg, global_cfg = _make_safe_directory_configs(tmp_path)
@@ -706,18 +719,9 @@ def test_macos_native_custom_git_works_with_absent_clt(tmp_path, monkeypatch, ca
     from hermes_cli import doctor_tools
     from tui_gateway import git_probe
 
-    real_git = shutil.which("git")
+    real_git = _backing_git()
     if real_git is None:
-        pytest.skip("git not installed")
-    if os.path.realpath(real_git) == "/usr/bin/git":
-        proc = subprocess.run(
-            ["/usr/bin/xcode-select", "-p"],
-            capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False, timeout=2,
-        )
-        backing = Path(proc.stdout.strip()) / "usr" / "bin" / "git"
-        if not backing.is_file():
-            pytest.skip("no working git binary on host")
-        real_git = str(backing)
+        pytest.skip("no working git binary on host")
 
     repo = _init_repo(tmp_path / "repo", branch="feature/mac-custom")
     system_cfg, global_cfg = _make_safe_directory_configs(tmp_path)

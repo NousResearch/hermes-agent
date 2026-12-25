@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import update_cmd
-from tests.hermes_cli.test_update_target_identity import git, update_tree
+from tests.hermes_cli.test_update_target_identity import clt_stub_check, git, update_tree
 
 
 def init_repo(root, monkeypatch):
@@ -227,6 +227,8 @@ def test_command_hands_off_after_existing_main_switch(update_tree, monkeypatch, 
     run = subprocess.run
 
     def local_git_only(command, *args, **kwargs):
+        if clt_stub_check(command):
+            return run(command, *args, **kwargs)
         assert Path(command[0]).name.lower() in {"git", "git.exe"}, command
         assert Path(kwargs["cwd"]).resolve() in {t.clone, t.origin}, command
         return run(command, *args, **kwargs)

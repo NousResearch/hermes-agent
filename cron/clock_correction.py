@@ -45,11 +45,19 @@ def _seconds_ahead(value: Any, now: datetime) -> Optional[float]:
 
 def _future_stamp(job: dict[str, Any], next_ahead: float, now: datetime) -> Optional[str]:
     """A stamp from after *now* that ``next_run_at`` can have been computed at (so not later than
-    it), or None."""
-    stamps = [job.get(key) for key in ("last_run_at", "created_at", "manual_run_at", SET_AT_KEY)]
-    for key, field in (("last_dispatch", "dispatched_at"), ("fire_claim", "at")):
-        record = job.get(key)
-        stamps.append(record.get(field) if isinstance(record, dict) else None)
+    it), or None. Only stamps written as the clock's "now" count."""
+    from cron import extra_fire, quota_hold
+
+    stamps = [job.get("last_run_at")]
+    # A quota hold is made in the same save as ``last_run_at``, so older stamps say nothing about
+    # it, and it moves a queued run-now's ``manual_run_at`` to the provider's reopening time.
+    if job.get(quota_hold.STATE_KEY) != job.get("next_run_at"):
+        stamps += [job.get("created_at"), job.get(SET_AT_KEY)]
+        if extra_fire.queued(job):
+            stamps.append(job.get("manual_run_at"))
+        for key, field in (("last_dispatch", "dispatched_at"), ("fire_claim", "at")):
+            record = job.get(key)
+            stamps.append(record.get(field) if isinstance(record, dict) else None)
     return next((s for s in stamps if 0 < (_seconds_ahead(s, now) or 0) <= next_ahead), None)
 
 
@@ -85,7 +93,7 @@ def reanchor(job: dict[str, Any], scan: Any, next_run: Optional[str]) -> Optiona
     fresh_ahead = _seconds_ahead(fresh, now)
     if fresh is None or fresh_ahead is None or ahead is None or fresh_ahead >= ahead:
         return next_run
-    _release_ledgers(job["id"], fresh, now)
+    _release_ledgers(job["id"], now)
     logger.warning(
         "Job '%s': the clock was set back (stored stamp %s is in the future); next run moved from "
         "%s to %s", job.get("name", job["id"]), stamp, next_run, fresh)
@@ -100,17 +108,21 @@ def reanchor(job: dict[str, Any], scan: Any, next_run: Optional[str]) -> Optiona
     return fresh
 
 
-def _release_ledgers(job_id: str, fresh: str, now: datetime) -> None:
-    """Undo what a run under the wrong clock left in the ledgers: it may have completed the very
-    slot that is still to come, and its failure alert would mute repeats until that future date.
+def _release_ledgers(job_id: str, now: datetime) -> None:
+    """Undo what runs under the wrong clock left in the ledgers: they completed slots that are
+    still to come (one claimed by now is a real, slightly early run and stays completed), and
+    their failure alert would mute repeats until that future date.
     Runs before the job record changes, so a ledger error leaves the repair for the next tick."""
     from cron import executions, incidents
     from cron.occurrences import scheduled_instant
 
     with executions._transaction() as conn:
-        conn.execute(
-            "UPDATE executions SET scheduled_instant=NULL WHERE job_id=? AND scheduled_instant=?",
-            (job_id, scheduled_instant(fresh)))
+        rows = conn.execute(
+            "SELECT id, claimed_at FROM executions WHERE job_id=? AND status='completed' "
+            "AND scheduled_instant>?", (job_id, scheduled_instant(now.isoformat()))).fetchall()
+        conn.executemany(
+            "UPDATE executions SET scheduled_instant=NULL WHERE id=?",
+            [(row["id"],) for row in rows if (_seconds_ahead(row["claimed_at"], now) or 0) > 0])
     with incidents._transaction() as conn:
         rows = conn.execute(
             "SELECT id, alerted_at FROM cron_incidents WHERE job_id=?", (job_id,)).fetchall()

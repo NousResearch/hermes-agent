@@ -193,3 +193,78 @@ def test_repair_gives_back_the_real_slot_and_unmutes_the_alert(clock):
     assert not scheduler._repeat_alert_withheld(incidents.get_incident(incident))
     clock.set(datetime.fromisoformat(slot) + timedelta(seconds=5))
     assert _scan() == [job["id"]]
+
+
+def _run_due(clock, minutes):
+    """Scan, claim, run and book like the ticker; returns (time, prompt) of every run."""
+    ran = []
+    for _ in range(minutes):
+        for job_id in clock.tick(1):
+            job = jobs.get_job(job_id)
+            run = create_execution(job_id, source="builtin", scheduled_instant=job["next_run_at"])
+            assert jobs.claim_job_for_fire(job_id)
+            mark_execution_running(run["id"])
+            finish_execution(run["id"], success=True)
+            jobs.mark_job_run(job_id, True)
+            ran.append((clock.wall, job.get("manual_run_prompt")))
+    return ran
+
+
+@pytest.mark.parametrize("schedule", ["every 10m", "*/10 * * * *"])
+@pytest.mark.parametrize("created_ahead", [False, True])
+@pytest.mark.parametrize("prompt", [None, "only this once"])
+def test_quota_hold_made_on_the_true_clock_survives(clock, schedule, created_ahead, prompt):
+    clock.set(NOW + timedelta(hours=2 if created_ahead else 0))
+    job = jobs.create_job(prompt="x", schedule=schedule)
+    clock.set(NOW)
+    if prompt:  # a run-now queued while an earlier manual run is still going
+        assert jobs.claim_job_for_fire(job["id"], manual=True)
+        jobs.trigger_job(job["id"], prompt)
+    jobs.mark_job_run(job["id"], False, "down", quota_hold_seconds=5 * 3600.0)
+    held = _stored()
+    until = datetime.fromisoformat(held[0][quota_hold.STATE_KEY])
+    assert _run_due(clock, 300) == [] and _stored() == held
+    ran = _run_due(clock, 10)
+    assert ran[0] == (until, prompt)
+
+
+@pytest.mark.parametrize("parked_by", ["quota hold", "run now"])
+def test_hold_or_run_now_made_on_the_wrong_clock_is_repaired(clock, parked_by):
+    job = jobs.create_job(prompt="x", schedule="every 10m")
+    clock.set(AHEAD)
+    if parked_by == "run now":
+        jobs.trigger_job(job["id"], "only this once")
+    else:
+        jobs.mark_job_run(job["id"], False, "down", quota_hold_seconds=5 * 3600.0)
+    clock.set(NOW)
+    assert _scan() == [] and clock.tick(15) == []
+    assert _next(job) == (clock.wall + timedelta(minutes=10)).isoformat()
+
+
+def test_every_slot_run_ahead_of_time_runs_again_when_it_really_arrives(clock):
+    jobs.create_job(prompt="x", schedule="* * * * *")
+    clock.set(NOW + timedelta(minutes=58))
+    ahead = [at for at, _ in _run_due(clock, 6)]
+    assert len(ahead) >= 3
+    clock.set(NOW)
+    ran = [at for at, _ in _run_due(clock, 70)]
+    assert set(ahead) <= set(ran)
+    assert len(ran) == len(set(ran))
+
+
+def test_repair_keeps_a_slot_that_ran_at_its_true_time(clock):
+    """A fire a few seconds early (scheduler clock skew) has completed a slot still to come."""
+    job = jobs.create_job(prompt="x", schedule="* * * * *")
+    clock.set(AHEAD)
+    jobs.mark_job_run(job["id"], True)
+    clock.set(NOW)
+    assert _scan() == [] and clock.tick(14) == []
+    clock.set(NOW + timedelta(minutes=14, seconds=55))
+    clock.real += 60
+    early = (NOW + timedelta(minutes=15)).isoformat()
+    run = create_execution(job["id"], source="external", scheduled_instant=early)
+    mark_execution_running(run["id"])
+    finish_execution(run["id"], success=True)
+    assert _scan() == [] and _next(job) == early  # repaired
+    clock.set(NOW + timedelta(minutes=15, seconds=2))
+    assert _scan() == []

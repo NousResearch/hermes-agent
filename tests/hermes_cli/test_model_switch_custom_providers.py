@@ -1467,7 +1467,7 @@ def test_custom_providers_uses_live_models_for_multi_model_endpoint(monkeypatch)
         "gateway-model-a",
         "gateway-model-b",
         "gateway-model-c",
-    ], "Live models must replace the static subset"
+    ], "Live models must extend the static subset"
     assert gateway_prov["total_models"] == 3
 
 
@@ -1605,7 +1605,7 @@ def test_discovered_models_auto_saved_to_cache(monkeypatch):
         None,
     )
     assert gateway_prov is not None
-    assert gateway_prov["models"] == ["discovered-a", "discovered-b", "discovered-c"]
+    assert gateway_prov["models"] == ["only-model", "discovered-a", "discovered-b", "discovered-c"]
 
 
 

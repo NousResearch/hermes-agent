@@ -643,9 +643,12 @@ def _absorb_entry_models(grp: dict, entry: dict, active_model: Any) -> None:
     from hermes_cli.model_switch import _declared_model_ids, _entry_models_discovered, _models_config_is_allowlist
     _extend_unique(grp["models"], [active_model])
     models_field = entry.get("models")
-    if _models_config_is_allowlist(models_field, _entry_models_discovered(entry)):
+    declared, discovered = _declared_model_ids(models_field), _entry_models_discovered(entry)
+    if _models_config_is_allowlist(models_field, discovered):
         grp["has_explicit_models"] = True
-    _extend_unique(grp["models"], _declared_model_ids(models_field))
+    if not discovered:  # a catalog Hermes saved itself may name ids the endpoint has since dropped
+        _extend_unique(grp["declared"], declared)
+    _extend_unique(grp["models"], declared)
     _split_chain_entries(grp["models"])
 
 
@@ -663,6 +666,16 @@ def _extend_unique(target: list, items) -> None:
     for item in items:
         if item and item not in target:
             target.append(item)
+
+
+def _merge_declared_models(declared: list, discovered: list) -> list:
+    """User-declared ``models:`` ids first, then the rest of the endpoint's ``/models`` list, which
+    may omit private ids. A native Ollama catalog is the exact set of installed models: kept as is."""
+    if not declared or isinstance(discovered, _NativePickerModelList):
+        return discovered
+    merged = list(declared)
+    _extend_unique(merged, discovered)
+    return merged
 
 
 def _norm_url(url: Any) -> str:
@@ -933,10 +946,10 @@ class _PickerBuild:
         headers: dict | None, api_mode: str | None, discovery_allowed: bool, is_current: bool,
     ) -> tuple[list | None, bool, bool]:
         """Probe policy shared by sections 3 and 4 (returns ``(models, native_empty, probed)``):
-        with an api_key live /models is the source of truth (replaces the partial ``models:``
-        subset); without one, an allowlist-shaped ``models:`` narrows a public endpoint and skips
-        the probe. A dict-shaped ``models:`` is metadata, so still probe; pin with
-        ``discover_models: false``."""
+        with an api_key probe live /models (callers keep the user-declared ``models:`` ids beside
+        it, see ``_merge_declared_models``); without one, an allowlist-shaped ``models:`` narrows a
+        public endpoint and skips the probe. A dict-shaped ``models:`` is metadata, so still probe;
+        pin with ``discover_models: false``."""
         probe_live = (
             discovery_allowed and (bool(api_key) or not has_explicit_models)
             and self.can_probe_custom(row_is_current=is_current))
@@ -1145,7 +1158,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             # else key_env through the per-profile secret scope).
             ep_groups[group_key] = {
                 "slug": ep_name, "name": _group_display_name(display_name), "api_url": api_url, "models": [],
-                "has_explicit_models": False,
+                "declared": [], "has_explicit_models": False,
                 "api_key": inline_api_key or _scoped_key_env(key_env),
                 "headers": headers, "api_mode": ep_cfg.get("api_mode"),
                 "discovery_allowed": bool(api_url) and _discover_flag(ep_cfg), "raw_names": [], "aliases": set()}
@@ -1171,7 +1184,7 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
             grp["has_explicit_models"], headers=grp["headers"] or None, api_mode=grp["api_mode"],
             discovery_allowed=grp["discovery_allowed"], is_current=is_current)
         if discovered is not None:
-            models_list = discovered
+            models_list = _merge_declared_models(grp["declared"], discovered)
         elif b.incomplete_catalogs is not None and grp["discovery_allowed"]:
             b.incomplete_catalogs.add(ep_name)
 
@@ -1271,7 +1284,8 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         display_name = prefix or raw_name
         grp = groups.setdefault(group_key, {
             "slug": custom_provider_slug(display_name, provider_key), "name": display_name,
-            "api_url": api_url, "api_key": "", "credential_identity": cred_identity, "models": [], "has_explicit_models": False,
+            "api_url": api_url, "api_key": "", "credential_identity": cred_identity, "models": [],
+            "declared": [], "has_explicit_models": False,
             "discover_models": True, "api_mode": api_mode, "extra_headers": entry_extra_headers,
             "aliases": set()})
         grp["api_key"] = grp["api_key"] or api_key  # first member with a key wins
@@ -1314,7 +1328,7 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
             api_mode=grp.get("api_mode"), discovery_allowed=bool(api_url) and grp.get("discover_models", True),
             is_current=is_current)
         if discovered is not None:
-            grp["models"] = discovered
+            grp["models"] = _merge_declared_models(grp["declared"], discovered)
             if probe_live:  # a successful live probe persists the catalog for no-probe surfaces
                 try:
                     _save_discovered_models_to_config(

@@ -255,4 +255,18 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
     expect(fs.existsSync(path.join(root, 'mounted'))).toBe(false)
     expect(logs.join('\n')).toMatch(/without FUSE/)
   })
+
+  it('drops a replaced update even when this launch has no FUSE', async () => {
+    const { download, host, builds } = installed()
+    const first = download('0.25.0')
+    await stageDownloadedPayload(first, host)
+    fs.rmSync(first)
+
+    await stageDownloadedPayload(download('0.26.0'), {
+      ...host,
+      readMountinfo: async () => '22 1 259:2 / / rw - ext4 /dev/sda rw'
+    })
+
+    expect(builds()).toEqual([])
+  })
 })

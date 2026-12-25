@@ -16,6 +16,7 @@ so does a PID file naming another LIVE instance.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any, Optional
 
@@ -50,3 +51,19 @@ def names_a_previous_gateway(pid_record: dict[str, Any], lock_record: dict[str, 
         return live is not None and not status._start_times_agree(live, recorded)
     except (TypeError, ValueError):
         return False
+
+
+_own_start_time: Optional[tuple[int, int]] = None  # (pid, start time) of this process; read again after a fork
+
+
+def own_start_time() -> Optional[int]:
+    """This process's start-time fingerprint, read once: it cannot change while the process lives."""
+    global _own_start_time
+    from gateway import status
+
+    pid = os.getpid()
+    if _own_start_time is None or _own_start_time[0] != pid:
+        if (start := status._get_process_start_time(pid)) is None:
+            return None
+        _own_start_time = (pid, start)
+    return _own_start_time[1]

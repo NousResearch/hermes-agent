@@ -135,7 +135,11 @@ if (winParam === 'overlay') {
   // animations stop producing frames when nobody can see them.
   installRendererAnimationPauseState()
   startTerminalFontPrewarm()
-  scheduleTerminalWorkspacePreload()
+
+  // Neither the HUD nor a popped-out Browser has a terminal.
+  if (winParam !== 'hud' && winParam !== 'browser') {
+    scheduleTerminalWorkspacePreload()
+  }
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

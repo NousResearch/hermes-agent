@@ -25,6 +25,13 @@ const nested = vi.hoisted(() => ({
   routineDeletes: vi.fn(async () => undefined)
 }))
 
+const win = vi.hoisted(() => ({ hud: false }))
+
+vi.mock('@/store/windows', async importOriginal => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  isHudWindow: () => win.hud
+}))
+
 const page = (name: string) => () => <h1>{name}</h1>
 
 vi.mock('./capabilities', () => ({
@@ -151,6 +158,18 @@ describe('rail page preloading', () => {
     stop()
 
     expect(nested.directory).toHaveBeenCalled()
+  })
+
+  it('warms nothing in the HUD, which has no rail', () => {
+    win.hud = true
+
+    try {
+      $shellChoice.set(true)
+      preloadRailPagesInRedesign()
+      expect(idle.size).toBe(0)
+    } finally {
+      win.hud = false
+    }
   })
 
   it('stops warming when the shell unmounts', async () => {

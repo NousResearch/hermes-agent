@@ -4,6 +4,7 @@
  */
 import { lazyView } from '@/lib/lazy-view'
 import { $portalShell } from '@/store/shell-variant'
+import { isHudWindow } from '@/store/windows'
 
 export const AgentsView = lazyView(async () => (await import('./agents')).AgentsView)
 export const ArtifactsView = lazyView(async () => (await import('./artifacts')).ArtifactsView)
@@ -94,9 +95,14 @@ export function preloadRailPagesWhenIdle(): () => void {
 }
 
 /** Warms the rail destinations while this window renders the redesign, whose global rail they are.
+ *  The HUD renders it without a rail, so there is nothing to warm there.
  *  Classic has no rail and loads each page (and its reads) only when it opens, as on main. Returns
  *  a canceller. */
 export function preloadRailPagesInRedesign(): () => void {
+  if (isHudWindow()) {
+    return () => undefined
+  }
+
   let cancel: (() => void) | undefined
 
   const stop = $portalShell.subscribe(portal => {

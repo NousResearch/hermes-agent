@@ -12,6 +12,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState
 } from 'react'
@@ -486,8 +487,9 @@ interface SessionRowTrailingMetaProps {
   pinned: boolean
   row: SessionInfo
   showAgent?: boolean
-  agentLabel?: (row: SessionInfo) => null | string
-  agentDetails?: boolean
+  /** The agent named beside the age, and the id its row button is described by. */
+  agent: string | undefined
+  agentId: string
 }
 
 function SessionSourceBadge({ source }: { source: string }) {
@@ -519,8 +521,8 @@ function SessionSourceBadge({ source }: { source: string }) {
 
 function SessionRowTrailingMeta({
   activeSubagents,
-  agentDetails = true,
-  agentLabel,
+  agent,
+  agentId,
   dotState,
   mode,
   now,
@@ -533,8 +535,6 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile =
-    showAgent && agentDetails && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const messagingSource = messagingSessionSource(row.source)
   const label = (
     <PortalTypeLabel
@@ -548,11 +548,15 @@ function SessionRowTrailingMeta({
 
   return (
     <span className="portal-session-meta" data-slot="session-meta">
-      {profile && (
+      {agent && (
         <>
-          <OverflowTip label={profile} placement="row">
-            <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
-              {profile}
+          <OverflowTip label={agent} placement="row">
+            <span
+              aria-label={`${t.simplifiedAgents.agents}: ${agent}`}
+              className="portal-session-meta-agent"
+              id={agentId}
+            >
+              {agent}
             </span>
           </OverflowTip>
           <span aria-hidden="true" className="portal-session-meta-sep">
@@ -689,8 +693,13 @@ type RowActionProps = Omit<ComponentProps<typeof SessionActionsMenu>, 'children'
 /** A row's ⋯ menu. A genuine twin only offers Unpin: the pin write names the row's own
  *  `connection_id`/`profile`, so it can never reach the other machine's twin (HADESK-1258). Every
  *  other verb resolves a bare id and stands down; an unpinned twin has no menu at all. */
-function unpinOnlyItems(labels: { pin: string; unpin: string }, onPin: (() => void) | undefined) {
-  return (kit: MenuKit) => renderActionItem(kit, buildSessionPinActionItem({ labels, onPin, pinned: true }))
+function unpinOnlyItems(labels: { pin: string; unpin: string }, { heading, onPin }: RowActionProps) {
+  return (kit: MenuKit) => (
+    <>
+      {heading && <kit.Label>{heading}</kit.Label>}
+      {renderActionItem(kit, buildSessionPinActionItem({ labels, onPin, pinned: true }))}
+    </>
+  )
 }
 
 function SessionRowActionsButton({
@@ -732,7 +741,7 @@ function SessionRowActionsButton({
         <ActionsMenu
           {...menu.placement}
           ariaLabel={t.sidebar.row.sessionActions}
-          items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+          items={unpinOnlyItems(t.sidebar.row, actions)}
           onOpenChange={menu.onOpenChange}
         >
           {trigger}
@@ -773,7 +782,7 @@ function SessionRowMenuWrapper({
   return (
     <ActionsContextMenu
       ariaLabel={t.sidebar.row.sessionActions}
-      items={unpinOnlyItems(t.sidebar.row, actions.onPin)}
+      items={unpinOnlyItems(t.sidebar.row, actions)}
     >
       {children}
     </ActionsContextMenu>
@@ -782,6 +791,21 @@ function SessionRowMenuWrapper({
 
 function rowShowsActions(ambiguous: boolean, pinned: boolean, hasPinMenu: boolean): boolean {
   return !ambiguous || (pinned && hasPinMenu)
+}
+
+/** The agent a Pinned row belongs to, with its machine when the agents span several: `name` for the
+ *  row's menus, `shown` for its meta, and the ids that describe the row button. */
+function usePinnedRowAgent(
+  row: SessionInfo,
+  { agentDetails, agentLabel, showAgent }: Pick<SessionRowProps, 'agentDetails' | 'agentLabel' | 'showAgent'>,
+  live: boolean,
+  popoverId: false | string
+) {
+  const id = useId()
+  const name = showAgent ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : undefined
+  const shown = agentDetails === false || live ? undefined : name
+
+  return { describedBy: [popoverId, shown && id].filter(Boolean).join(' ') || undefined, id, name, shown }
 }
 
 function StoredSessionRow({
@@ -816,6 +840,7 @@ function StoredSessionRow({
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
+  const agent = usePinnedRowAgent(row, props, liveTurn, popoverOpenHere && popoverId)
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
@@ -855,6 +880,7 @@ function StoredSessionRow({
 
   const actions = {
     archived: Boolean(row.archived),
+    heading: agent.name,
     onArchive: () => props.onArchiveSession(row.id, row),
     onBranch: () => props.onBranchSession(row.id, row.profile, row),
     onDelete: () => props.onDeleteSession(row.id, row),
@@ -963,7 +989,7 @@ function StoredSessionRow({
       </span>
       <RowButton
         aria-current={selected ? 'page' : undefined}
-        aria-describedby={popoverOpenHere ? popoverId : undefined}
+        aria-describedby={agent.describedBy}
         aria-label={rowAccessibleName}
         className="portal-session-open"
         onBlur={() => {
@@ -1007,8 +1033,8 @@ function StoredSessionRow({
       </span>
       <SessionRowTrailingMeta
         activeSubagents={activeSubagents}
-        agentDetails={props.agentDetails}
-        agentLabel={props.agentLabel}
+        agent={agent.shown}
+        agentId={agent.id}
         dotState={dotState}
         mode={mode}
         now={now}

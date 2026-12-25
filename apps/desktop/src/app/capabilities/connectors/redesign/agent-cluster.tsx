@@ -15,6 +15,9 @@ export function AgentAccessProvider({ children }: { children: ReactNode }) {
   return window.hermesDesktop?.portalAgentAccess ? <AccessReader>{children}</AccessReader> : children
 }
 
+/** Whether agents get access per account, so an app's older on and off switch has no place. */
+export const useAgentAccessActive = () => use(AccessContext)?.active === true
+
 /** The agents that can use an app. It reads access itself, so a change to it redraws no other part of the row. */
 export function AgentCluster({ slug }: { slug: string }) {
   const access = use(AccessContext)

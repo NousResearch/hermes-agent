@@ -423,6 +423,7 @@
   "connectors.access.read": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.access.readWrite": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.access.same": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
+  "connectors.access.turnedOff": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.access.watch": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.access.write": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "connectors.access.added": ["ar","de","es","fr","ja","ru","zh","zh-hant"],

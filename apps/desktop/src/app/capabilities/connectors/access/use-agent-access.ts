@@ -125,6 +125,15 @@ function useSaveAccess(client: QueryClient, bridge: PortalAgentAccessBridge | un
 /** The agent each profile on this machine signs in as; none where Hermes is not installed. */
 const readLocalLogins = async () => ((await localBootstrapNeeded()) ? null : listConnectors(local))
 
+/** @param unread the Portal failed for a person who has agent access. For anyone else that is no news. */
+const accessStatus = (read: boolean, unread: boolean, deviceError: boolean) => ({
+  /** The Portal limits agents for this person, whether or not it can be read right now. */
+  active: read || unread,
+  /** The local gateway could not say which agent this device is. */
+  deviceFailed: read && deviceError,
+  failed: unread || (read && deviceError)
+})
+
 export function useAgentAccess(surface: 'agent' | 'sheet') {
   const bridge = window.hermesDesktop?.portalAgentAccess
   const client = useQueryClient()
@@ -150,18 +159,13 @@ export function useAgentAccess(surface: 'agent' | 'sheet') {
   // Until the local gateway says which agent it is, this device would be listed among the others.
   const loading = query.isLoading || (!!data && (device.isLoading || cloud.isLoading))
   const shown = loading ? null : data
-  const deviceFailed = !!data && device.isError
-
   return {
+    ...accessStatus(!!data, query.isError && !!device.data?.agent, device.isError),
     agents: shown
       ? listAgents(shown, device.isError ? null : (device.data?.profile_agents ?? {}), known, cloud.data ?? new Map())
       : nobody,
     accounts: shown?.accounts.filter(account => account.usable) ?? nothing,
     loading,
-    /** The local gateway could not say which agent this device is. */
-    deviceFailed,
-    // A Portal that fails for a person without agent access is no news to them.
-    failed: deviceFailed || (query.isError && !!device.data?.agent),
     refresh: () => Promise.all([query.refetch(), device.refetch()]),
     save,
     notices: openNotices(query.data, edits)

@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { stubMenuDomApis } from '@/test/jsdom'
 
@@ -201,17 +202,19 @@ function baseViewProps(overrides: Partial<ConnectionsViewProps> = {}): Connectio
 function DirectoryHarness({
   cards = DIRECTORY_CARDS,
   onSubviewChange,
+  onToggleForMe,
   hosted = hostedView()
 }: {
   cards?: readonly ConnectorCardModel[]
   hosted?: HostedConnectorsView
   onSubviewChange?: (inSubview: boolean) => void
+  onToggleForMe?: ConnectionsViewProps['onToggleForMe']
 }) {
   const [open, setOpen] = useState<ConnectorCardModel | null>(null)
 
   return (
     <ConnectionsView
-      {...baseViewProps({ cards, hosted, onSubviewChange })}
+      {...baseViewProps({ cards, hosted, onSubviewChange, onToggleForMe })}
       onCloseCard={() => setOpen(null)}
       onOpenCard={setOpen}
       openCard={open}
@@ -244,6 +247,7 @@ afterEach(() => {
   cleanup()
   previewInterfaceMode(null)
   vi.clearAllMocks()
+  setPrimaryGateway(null)
   vi.unstubAllGlobals()
 })
 
@@ -294,36 +298,87 @@ describe('ConnectionsView directory', () => {
     await waitFor(() => expect(onSubviewChange).toHaveBeenLastCalledWith(false))
   })
 
-  it('shows who can use an app in the directory and on its category page', async () => {
+  /** The directory in the app, with what the Portal says agents may do. */
+  function renderWithAccess(answer: 'access' | 'failing' | 'off', slack = SLACK, onToggleForMe = vi.fn()) {
     const read = { delete: false, read: true, watch: false, write: false }
     const agent = { createdAt: '', kind: 'install', revoked: false }
     const account = { connector: 'slack', mailbox: null, named: true, usable: true }
     const own = { accounts: { home: read, work: read }, customized: true, profile: 'default' }
+    const access = {
+      accounts: ['home', 'work'].map(id => ({ ...account, id, label: id })),
+      agents: [
+        { ...agent, id: 'one', name: 'Studio', profiles: [own] },
+        { ...agent, id: 'two', name: 'Kiosk', profiles: [{ ...own, accounts: {} }] }
+      ],
+      kind: 'access'
+    }
+    const reader = {
+      access: async () => access,
+      failing: () => Promise.reject(new Error('down')),
+      off: async () => ({ kind: 'off' })
+    }
+    const reads = vi.fn(reader[answer])
     vi.stubGlobal('hermesDesktop', {
-      portalAgentAccess: {
-        agentsAt: async () => [],
-        read: async () => ({
-          accounts: ['home', 'work'].map(id => ({ ...account, id, label: id })),
-          agents: [
-            { ...agent, id: 'one', name: 'Studio', profiles: [own] },
-            { ...agent, id: 'two', name: 'Kiosk', profiles: [{ ...own, accounts: {} }] }
-          ],
-          kind: 'access'
-        })
-      }
+      portalAgentAccess: { agentsAt: async () => [], read: reads },
+      probeLocalBackend: async () => ({ bootstrapNeeded: false })
     })
+    setPrimaryGateway({ request: async () => ({ agent: { id: 'one' }, profile_agents: { default: 'one' } }) } as never)
+    setPrimaryGatewayConnectionId('local')
+    const client = new QueryClient()
     render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={client}>
         <I18nProvider>
-          <DirectoryHarness />
+          <DirectoryHarness cards={[slack, ...DIRECTORY_CARDS.slice(1)]} onToggleForMe={onToggleForMe} />
         </I18nProvider>
       </QueryClientProvider>
     )
 
-    expect(await screen.findByRole('img', { name: 'Studio' })).toBeTruthy()
+    return {
+      onToggleForMe,
+      openSlack: async () => {
+        await waitFor(() => expect(reads).toHaveBeenCalled())
+        await waitFor(() => expect(client.isFetching()).toBe(0))
+        fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+        await screen.findByRole('heading', { level: 2, name: 'Slack' })
+        await waitFor(() => expect(client.isFetching()).toBe(0))
+      }
+    }
+  }
+
+  it('shows who can use an app in the directory and on its category page', async () => {
+    renderWithAccess('access')
+
+    expect(await screen.findByRole('img', { name: 'Hermes' })).toBeTruthy()
     fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))
     expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
-    expect(screen.getByRole('img', { name: 'Studio' })).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'Hermes' })).toBeTruthy()
+  })
+
+  it.each([
+    ['access', 0],
+    ['failing', 0],
+    ['off', 1]
+  ] as const)('with agent access %s, an app has %i on and off switches', async (answer, switches) => {
+    const { openSlack } = renderWithAccess(answer)
+    await openSlack()
+
+    expect(screen.queryAllByRole('switch', { name: 'Available to this agent' })).toHaveLength(switches)
+    expect(screen.queryByRole('button', { name: 'Turn back on' })).toBeNull()
+  })
+
+  it('lets a person turn an app back on that the hidden switch had turned off', async () => {
+    const hosted = { ...SLACK.ways.hosted!, offBy: 'me' as const, state: 'off' as const }
+    const { onToggleForMe, openSlack } = renderWithAccess('access', {
+      ...SLACK,
+      state: 'off',
+      ways: { hosted, local: null }
+    })
+    await openSlack()
+
+    expect(screen.getByText('This app is turned off for this agent.')).toBeTruthy()
+    expect(screen.queryByRole('switch', { name: 'Available to this agent' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn back on' }))
+    expect(onToggleForMe).toHaveBeenCalledWith(expect.objectContaining({ slug: 'slack' }), true)
   })
 
   it('stays on the tools page when its Disconnect confirmation is canceled', async () => {

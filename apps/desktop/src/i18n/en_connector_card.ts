@@ -72,6 +72,7 @@ export const enConnectorCard: Translations['connectors'] = {
     applying: 'Saved, but not in effect yet.',
     loadFailed: 'Couldn’t load agent access.',
     none: 'No access',
+    turnedOff: 'This app is turned off for this agent.',
     account: name => `Account ${name}`
   },
   grantCard: {

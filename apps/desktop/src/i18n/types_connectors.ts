@@ -54,6 +54,7 @@ export interface ConnectorCardTranslations {
     read: string
     readWrite: string
     full: string
+    turnedOff: string
     watch: string
     write: string
     delete: string

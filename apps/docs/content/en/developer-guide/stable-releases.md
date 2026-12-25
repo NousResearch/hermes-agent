@@ -495,6 +495,8 @@ the run that really ran it, so you can chain retries) and builds the plan:
   pass runs again instead of refusing the retry, since nothing gates on it. It
   counts as passed only if every install smoke inside it ran and passed
   (`resume.DIAGNOSTIC_SMOKES`); a canary's feed jobs then publish what it staged.
+  A rebuild keeps the packages an earlier run staged (`handoff stage
+  --keep-staged`) and runs the smoke again on those.
 
 Admission turns reused jobs off in its `jobs` output and lists them in
 `reused`. The acceptance and final gates, and `candidate-manifest`, read a

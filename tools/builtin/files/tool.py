@@ -25,6 +25,8 @@ from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+from tools.terminal_output_artifacts import PREFIX as TERMINAL_ARTIFACT_PREFIX, read_terminal_output
+from tools.results import get_max_line_length, pageable_archive_text
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.models import (
@@ -463,6 +465,41 @@ def _special_file_kind(path) -> str | None:
                 "a special (non-regular) file")
 
 
+def _read_before_resolution(reference: str, offset: int, limit: int, tail: int | None) -> str | None:
+    """Reject NT namespace paths and handle virtual references before filesystem resolution."""
+    # On the RAW model-supplied string, before any expanduser()/resolve():
+    # on Windows resolving \??\UNC\host\share already sends SMB auth (NTLM
+    # leak); on POSIX the task-base join would anchor the prefix as a
+    # relative segment and hide it from every resolved-path check below.
+    nt_err = get_nt_namespace_error(reference, verb="Read")
+    if nt_err:
+        return tool_error(nt_err)
+    if not isinstance(reference, str) or not reference.startswith(TERMINAL_ARTIFACT_PREFIX):
+        return None
+    try:
+        data = read_terminal_output(reference)
+    except OSError:
+        return tool_error("Terminal output reference is invalid, expired, or unavailable")
+    max_chars = _get_max_read_chars()
+    width = max(1, min(get_max_line_length(), max_chars - _ARCHIVE_GUTTER_CHARS))
+    rendered, wrapped = pageable_archive_text(data.decode("utf-8", errors="replace"), reference, width)
+    lines = rendered.removesuffix("\n").split("\n") if rendered else []
+    offset = tail_start(len(lines), tail, offset)
+    page = lines[offset - 1:offset + limit - 1]
+    content = "\n".join(f"{index}|{line}" for index, line in enumerate(page, start=offset))
+    result = {
+        "artifact_ref": reference, "content": content, "file_size": len(data),
+        "total_lines": len(lines), "truncated": offset + limit - 1 < len(lines),
+    }
+    if wrapped:
+        result["long_lines_wrapped_at"] = width
+    if result["truncated"]:
+        result["next_offset"] = offset + limit
+    if len(content) > max_chars:
+        _apply_char_budget(result, content, offset, len(lines), max_chars)
+    return json.dumps(result, ensure_ascii=False)
+
+
 def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task_id: str,
                              tail: int | None = None) -> str | None:
     """Render an extractable document (.docx/.xlsx/.pdf/...) as paginated text.
@@ -705,14 +742,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         raw_offset = offset
         offset, limit = normalize_read_pagination(offset, limit)
         tail, limit = tail_request(raw_offset, limit)
-
-        # On the RAW model-supplied string, before any expanduser()/resolve():
-        # on Windows resolving \??\UNC\host\share already sends SMB auth (NTLM
-        # leak); on POSIX the task-base join would anchor the prefix as a
-        # relative segment and hide it from every resolved-path check below.
-        nt_err = get_nt_namespace_error(path, verb="Read")
-        if nt_err:
-            return tool_error(nt_err)
+        special = _read_before_resolution(path, offset, limit, tail)
+        if special is not None:
+            return special
         path = _hosted_tilde(path, task_id)  # a hosted read sends the path as given: ``~`` is the sandbox's home
 
         device_base, unanchored = _read_device_base(path, task_id)

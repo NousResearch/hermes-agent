@@ -1039,15 +1039,15 @@ def _redact_private_key_blocks(text: str) -> str:
     ``AccountKey=-----BEGIN`` first would break the PEM header and leave the body visible."""
     if "-----BEGIN" in text and "-----END" in text:  # no END, no match: skip the quadratic scan
         text = _PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
-    if "PRIVATE KEY-----" in text:
+    if "END PGP PRIVATE KEY BLOCK" in text:  # run complete PGP block before partial-key scan
+        text = _PGP_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
+    if "PRIVATE KEY-----" in text or "PRIVATE KEY BLOCK-----" in text:
         text = _redact_partial_private_keys(text)
     if "LS0tLS1CRUdJTi" in text:
         text = _B64_PEM_RE.sub(
             lambda m: "[REDACTED PRIVATE KEY]" if _is_b64_pem_key(m.group(0)) else m.group(0),
             text,
         )
-    if "END PGP PRIVATE KEY BLOCK" in text:  # no END, no match: skip the quadratic scan
-        text = _PGP_PRIVATE_KEY_RE.sub("[REDACTED PRIVATE KEY]", text)
     if "Private-Lines:" in text:
         text = _PUTTY_PRIVATE_LINES_RE.sub(
             lambda m: m.group(1) + "[REDACTED PRIVATE KEY]" + m.group("eol"), text

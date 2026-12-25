@@ -1,6 +1,6 @@
 """Process-handle plumbing for ``terminal_backends.environment``.
 
-Bounded output capture (head/tail window + disk spill), the ``ProcessHandle``
+Bounded output capture (head/tail window + private overflow buffer), the ``ProcessHandle``
 duck type, the SDK adapter ``_ThreadedProcessHandle``, stdin piping, and the
 stdout drain thread used by ``BaseEnvironment._wait_for_process``.
 """
@@ -13,6 +13,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from io import StringIO
 from pathlib import Path
 from typing import IO, Callable
 
@@ -41,12 +42,26 @@ class RawTextWatch:
     cues: tuple[str, ...]
 
 
-class _BoundedOutputCollector:
-    """Retain a bounded 40/60 head-tail window of streamed text. When ``spill_path`` is set,
-    the FULL stream is also teed to that file once eviction begins (up to ``_SPILL_CAP_CHARS``)
-    so a truncated foreground result is recoverable without re-running."""
+class TerminalCapture(StringIO):
+    """Private handoff to the foreground tool. Never put unredacted output on disk."""
 
-    # Hard ceiling on spill file size; protects disk from runaway output.
+    def __init__(self, directory: Path, limit: int):
+        super().__init__()
+        self.directory = directory
+        self.limit = limit
+        self.capped = False
+
+    def append(self, text: str) -> None:
+        if self.capped:
+            return
+        remaining = self.limit - self.tell()
+        self.write(text[:remaining])
+        self.capped = len(text) > remaining
+
+
+class _BoundedOutputCollector:
+    """Retain a 40/60 head-tail preview and optionally a bounded, in-memory prefix for paging."""
+
     _SPILL_CAP_CHARS = 5_000_000
 
     # Longest control line held back (a path); past it the prefix is plain output.
@@ -92,48 +107,27 @@ class _BoundedOutputCollector:
         self._total_chars = 0
         self._lock = threading.Lock()
         self._spill_path = spill_path
-        self._spill_fh: IO[str] | None = None
-        self._spill_chars = 0
-        self._spill_capped = False
+        self._spill: TerminalCapture | None = None
 
     def _maybe_spill(self, text: str) -> None:
-        """Tee ``text`` to the spill file (opened lazily on first overflow)."""
-        if self._spill_path is None or self._spill_capped:
+        if self._spill_path is None or self._total_chars + len(text) <= self.max_chars:
             return
-        try:
-            if self._spill_fh is None:
-                from utils.spill_safety import ensure_spill_dir, open_exclusive
-                # Raw pre-redaction output: private perms + symlink-refusing
-                # exclusive create (a planted link must fail, never redirect).
-                ensure_spill_dir(self._spill_path.parent, private=True)
-                self._spill_fh = open_exclusive(self._spill_path, private=True, errors="replace")
-                # Backfill what's retained so the file holds the stream from byte 0.
-                backlog = "".join(self._head) + "".join(self._tail)
-                self._spill_fh.write(backlog)
-                self._spill_chars = len(backlog)
-            budget = self._SPILL_CAP_CHARS - self._spill_chars
-            if budget <= 0 or len(text) > budget:
-                self._spill_fh.write(text[:max(0, budget)])
-                self._spill_fh.write("\n... [spill capped at 5,000,000 chars] ...\n")
-                self._spill_capped = True
-            else:
-                self._spill_fh.write(text)
-            self._spill_chars += len(text)
-        except OSError:
-            # Disk trouble must never break command execution.
-            self._spill_capped = True
+        if self._spill is None:
+            self._spill = TerminalCapture(self._spill_path, self._SPILL_CAP_CHARS)
+            self._spill.append("".join(self._head))
+            self._spill.append("".join(self._tail))
+        self._spill.append(text)
 
-    def close_spill(self) -> str | None:
-        """Close the spill file and return its path if it was used."""
+    def close_spill(self) -> TerminalCapture | None:
+        """Transfer ownership once. A late drain cannot restart capture."""
         with self._lock:
-            if self._spill_fh is None:
-                return None
-            try:
-                self._spill_fh.close()
-            except OSError:
-                pass
-            self._spill_fh = None
-            return str(self._spill_path)
+            self._spill_path = None
+            capture, self._spill = self._spill, None
+            return capture
+
+    def discard_spill(self) -> None:
+        if capture := self.close_spill():
+            capture.close()
 
     @property
     def buffered_chars(self) -> int:
@@ -272,10 +266,7 @@ class _BoundedOutputCollector:
         if not text:
             return
         text_len = len(text)
-        # Spill tee activates at the first overflow, then mirrors every chunk.
-        if self._spill_path is not None and (
-            self._spill_fh is not None or self._total_chars + text_len > self.max_chars):
-            self._maybe_spill(text)
+        self._maybe_spill(text)
         self._total_chars += text_len
         start = 0
 
@@ -357,9 +348,8 @@ class _BoundedOutputCollector:
 def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "", *,
                           trailing_markers: tuple[str, ...] = (), watch: RawTextWatch | None = None) -> _BoundedOutputCollector:
     """Build the collector for one ``_wait_for_process`` call. ``bounded_capture`` (foreground
-    terminal path only) caps retention at ``tool_output.max_bytes`` and tees overflow to a
-    spill file under ``$HERMES_HOME/cache/terminal-output`` (created only on actual overflow;
-    spills older than 7 days are pruned opportunistically). Otherwise the collector is
+    terminal path only) caps the preview at ``tool_output.max_bytes``. On overflow the tool can
+    also recover the first five million characters after redaction. Otherwise the collector is
     effectively unbounded so internal consumers keep full-fidelity output. *trailing_markers* and
     *watch* matter only to the bounded (masking) collector: see ``_BoundedOutputCollector``."""
     if not bounded_capture:
@@ -376,9 +366,9 @@ def _new_output_collector(proc, bounded_capture: bool, control_marker: str = "",
         return _BoundedOutputCollector(capture_limit, control_marker=control_marker, scrubber=scrubber,
                                        trailing_markers=trailing_markers, watch=watch)
     try:
-        spill_dir = get_hermes_home() / "cache" / "terminal-output"
-        spill_path = spill_dir / f"out-{int(time.time())}-{os.getpid()}-{id(proc) & 0xffff:x}.log"
-        unlink_files_older_than(spill_dir, "out-*.log", _SPILL_MAX_AGE_S)
+        # Continue aging out legacy logs, but never create a raw file here.
+        spill_path = get_hermes_home() / "cache" / "terminal-output"
+        unlink_files_older_than(spill_path, "out-*.log", _SPILL_MAX_AGE_S)
     except Exception:
         spill_path = None
     return _BoundedOutputCollector(capture_limit, spill_path=spill_path, control_marker=control_marker,
@@ -395,7 +385,7 @@ def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, ret
     spill = collector.close_spill()
     if spill:
         result["output_total_chars"] = collector.total_chars
-        result["full_output_path"] = spill
+        result["_terminal_capture"] = spill
     return result
 
 

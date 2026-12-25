@@ -23,6 +23,7 @@ import {
 } from '@/store/updates'
 import { packagedUpdateChannel, sourceUpdateChannel, sourceUpdateTrack } from '@/store/updates-channel'
 
+import { AutoUpdateSetting } from './auto-update-setting'
 import { MachineVersionList } from './machine-version-rows'
 import { SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import {
@@ -107,7 +108,9 @@ function AppUpdatesSettings({ includeUninstall }: AppUpdatesSettingsProps): Reac
           <>
             <SectionHeading icon={RefreshCw} title={t.settings.about.updates} />
             <div className="grid gap-3" id={settingElementId(SETTING_IDS.about.updates)}>
-              <UpdateStatusCard target="client" version={version} />
+              <UpdateStatusCard target="client" version={version}>
+                <AutoUpdateSetting />
+              </UpdateStatusCard>
               <UpdateChannelRow />
               <PrestageUpdatesRow />
               {/* Client and remote backend updates are independent. Only the client has release notes. */}

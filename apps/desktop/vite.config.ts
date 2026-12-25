@@ -263,6 +263,15 @@ export default defineConfig(({ command }) => ({
     host: '127.0.0.1',
     port: 5174,
     strictPort: true,
+    // File watches come out of one per-user budget (Linux: `fs.inotify.max_user_watches`,
+    // often 65,536), and Vite takes one per file under this directory. The running app
+    // never loads these, and they are nearly half of the tree. Vitest reads this config
+    // too, and its watch mode reruns a test when the test file changes.
+    watch: {
+      ignored: process.env.VITEST
+        ? []
+        : ['**/*.test.*', ...['docs', 'e2e', 'pr-assets', 'release'].map(dir => path.join(__dirname, dir, '**'))]
+    },
     fs: {
       allow: fsAllow
     }

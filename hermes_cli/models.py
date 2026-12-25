@@ -1582,16 +1582,22 @@ def probe_profile_catalog(normalized: str, profile, api_key: Optional[str], base
 def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -> Optional[list[str]]:
     """Combine a profile's live catalog with its curated list the way the ``/model`` picker does, so
     first-time setup (``model_setup_flows._api_key_provider_model_list``) offers the same rows the
-    picker will later show. Empty live → ``fallback_models`` (None when the profile has none)."""
+    picker will later show. Empty live → ``fallback_models`` (None when the profile has none).
+
+    For ``_LIVE_FIRST_PICKER_PROVIDERS`` (authoritative live catalogs such as OpenCode Zen/Go), a
+    healthy non-empty live response is used directly without unioning curated-only ids back in so
+    retired models are never resurrected (#169390); the curated floor only applies when live fetch
+    fails or returns empty."""
     if not live:
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
+    elif normalized in _LIVE_FIRST_PICKER_PROVIDERS:
+        rows = _merge_unique(live, (), key=_model_dedup_key)
     else:
         curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
         if not curated:
             rows = live
         else:
-            primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)
-            rows = _merge_unique(primary, secondary, key=_model_dedup_key)
+            rows = _merge_unique(curated, live, key=_model_dedup_key)
     return _drop_delisted_opencode_models(normalized, rows)
 
 

@@ -775,6 +775,8 @@ def _build_result_entry(
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
+    if getattr(child, "_fallback_activated", False) is True:  # a child without a labelled route has no other sign of it
+        entry.update(provider=_str_or_none(getattr(child, "provider", None)), fallback_activated=True)
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")

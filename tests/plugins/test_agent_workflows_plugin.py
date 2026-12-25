@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_yaml as yaml
-from agent.subagent_lifecycle import SubagentLifecycleService, SubagentState
+from agent.subagent_lifecycle import SubagentHandle, SubagentLifecycleService, SubagentState
 
 
 @pytest.fixture
@@ -330,3 +330,35 @@ def test_interrupted_workflow_cancels_running_children_and_starts_nothing_more(w
     assert ran["success"] is False and ran["cancelled"] == "tool timed out", ran
     assert [launch["correlation_id"].split(":")[-1] for launch in workflows.launches] == ["fix"]
     assert workflows.cancels and stages["review"]["state"] == "SKIPPED"
+
+
+@pytest.mark.parametrize("backup_works", [True, False])
+def test_a_stage_answered_by_a_fallback_names_the_model_that_answered(workflows, monkeypatch, backup_works):
+    """When a fallback took over a stage, the result says which provider and model answered; a stage whose
+    fallback failed too was answered by nobody. The child runs through the real ``_run_single_child`` and the
+    real terminal result."""
+    from agent.subagents.spawn import _run_single_child
+    from tests.agent.subagents.test_delegate_stale_heartbeat_collect import _Child, _parent
+
+    class Child(_Child):
+        provider, model = "first-provider", "first-model"
+
+        def run_conversation(self, **_kwargs):
+            if self.session_id == "sa-2":  # what installing a fallback route leaves on the agent
+                self.provider, self.model, self._fallback_activated = "backup-provider", "backup-model", True
+                if not backup_works:
+                    return {"final_response": "", "failed": True, "error": "402", "api_calls": 2, "messages": []}
+            return {"final_response": "done", "completed": True, "api_calls": 1, "messages": []}
+
+    def result(self, handle):
+        entry = _run_single_child(0, "goal", child=Child(handle.subagent_id), parent_agent=_parent())
+        launched = SubagentHandle(1, handle.subagent_id, None, None, 0.0, "first-provider", "first-model", "leaf", 1, "")
+        return SubagentLifecycleService._finish(launched, entry, None, SubagentState.INTERRUPTED)
+
+    monkeypatch.setattr(SubagentLifecycleService, "result", result)
+    ran = workflows.call({"action": "run", "spec": _spec()})
+    fix, review = ran["stages"]
+    assert (fix["provider"], fix["model"]) == ("first-provider", "first-model") and "fallback" not in fix
+    assert (review["provider"], review["model"], review["fallback"]) == ("backup-provider", "backup-model", True)
+    assert review["state"] == ("SUCCEEDED" if backup_works else "FAILED")
+    assert ran["answered_by_fallback"] == (["review"] if backup_works else [])

@@ -115,7 +115,8 @@ def test_partial_seed_copy_is_rolled_back_not_duplicated(monkeypatch, tmp_path):
 
         assert server._persist_session_row_for_submit("rid", server._sessions[sid]) is None
         assert [r["content"] for r in conversation(db, key)] == ["hi", "hello"]
-        assert server._sessions[sid]["pending_title"] == "Welcome"  # still queued: the turn applies it, as for any lazy row
+        assert db.sessions.get_title(key) == "Welcome"  # lands with the row, as for any lazy row (#148805)
+        assert server._sessions[sid]["pending_title"] is None
     finally:
         if sid:
             server._sessions.pop(sid, None)

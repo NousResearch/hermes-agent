@@ -113,6 +113,8 @@ def test_live_supervised_serve_suppresses_cold_start(sleeper, monkeypatch, tmp_p
     # pause phase would plan a cold start; WITH it, no plan.
     monkeypatch.setattr(hermes_gateway, "find_gateway_pids", lambda **_k: [])
     monkeypatch.setattr(gateway_windows, "is_installed", lambda: True)
+    # Enabled (or unknown) — a host with a disabled Hermes_Gateway must not suppress this fixture (#169146).
+    monkeypatch.setattr(gateway_windows, "is_task_enabled", lambda: True)
     assert update_cmd._pause_windows_gateways_for_update() is None
 
     # Dead serve → ownership drops → plan returns.

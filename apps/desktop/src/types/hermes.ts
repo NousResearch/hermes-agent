@@ -8,6 +8,7 @@ import type {
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
+import type { LocalHardwareGpu } from '@/types/local-models'
 
 import type { CatalogManagedInstallation, CatalogProvider } from './skill-catalog'
 
@@ -1634,6 +1635,8 @@ export interface LocalHardware {
   gpu_name: string | null
   gpu_util_percent: number | null
   vram_used_bytes: number | null
+  /** Every NVIDIA adapter. Absent on older backends; the top-level GPU fields are then GPU 0. */
+  gpus?: LocalHardwareGpu[]
 }
 
 export interface LocalCatalogModel {

@@ -175,7 +175,7 @@ class RateLimitCreditsMixin:
             if state.is_usage_window:
                 from agent.credits_tracker import restore_window_notices
                 restore_window_notices(session_id, latch)
-            elif state.paid_access:
+            if state.paid_access:
                 from agent.credits_tracker import restore_depleted_notice
                 restore_depleted_notice(session_id, latch)
             latch_before = copy.deepcopy(latch)

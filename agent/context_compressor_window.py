@@ -248,7 +248,14 @@ class CompactionWindowMixin:
         )
         tail_offset = summary_tail_offset(kept_head, merge_into_tail, force_user_leading, first_tail_visible_idx)
         kept = [*kept_head, {"content": summary}, *kept_tail[tail_offset:]]
-        return compressor._assemble_compressed(messages, start, end, scan, summary + archive_list_for_summary(named, kept))
+        unstored_handoff = any(
+            compressor._is_context_summary_message(msg)
+            and not (msg.get(_DB_PERSISTED_MARKER) or isinstance(msg.get("_row_id"), int))
+            for msg in messages if isinstance(msg, dict)
+        )
+        return compressor._assemble_compressed(
+            messages, start, end, scan,
+            summary + archive_list_for_summary(named, kept, cap=not unstored_handoff))
 
     def _offload_window_results(
         self, plan: list[dict[str, Any]], start: int, end: int,

@@ -45,7 +45,7 @@ async def test_default_restart_waits_for_idle_without_deadline(monkeypatch, capl
     _record_call_later(monkeypatch, delays)
 
     assert runner.request_restart(detached=False, via_service=True)
-    await asyncio.sleep(0.35)
+    await asyncio.sleep(0.35)  # health: allow HX013 -- asserts that nothing happens; there is no signal to wait for
     assert not delays
     assert not runner._restart_task.done()
     assert not runner._restart_force_event.is_set()
@@ -88,7 +88,7 @@ async def test_process_watcher_holds_default_restart_until_deadline_is_configure
     runner = _deadline_runner(None)
     runner._live_process_watchers = {"watched-process"}
     assert runner.request_restart(via_service=True)
-    await asyncio.sleep(0.35)
+    await asyncio.sleep(0.35)  # health: allow HX013 -- asserts that nothing happens; there is no signal to wait for
     assert not runner._restart_task.done()
     runner.stop.assert_not_awaited()
     runner._restart_task.cancel()

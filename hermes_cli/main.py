@@ -455,6 +455,9 @@ try:
     _export_scratch_tmp_env()
 except Exception:
     pass  # an unwritable home leaves the system temp dir in place; never block startup
+if sys.argv[1:2] == ["gateway"] and sys.argv[2:3] in (["ensure"], ["attach"]):  # a current, ready owner answers now
+    from hermes_cli.gateway_runtime_cli import answer_ready_owner_early
+    answer_ready_owner_early(sys.argv[1:])
 
 # PM runs after profile resolution but before application dependency imports.
 if sys.argv[1:2] == ["pm"]:
@@ -465,11 +468,8 @@ if sys.argv[1:2] == ["pm"]:
 # the managed bin dir, outside the checkout because ``hermes update``'s autostash (``git stash push
 # --include-untracked``) once swept ``<checkout>\bin`` copies off disk, the desktop updater's
 # ``--keep-stash`` never restored them, and ``hermes`` stopped resolving (venv\Scripts must stay off
-# PATH: it shadows the user's ``python``, #83797). Re-staging at process start reaches already-broken
-# installs via the desktop app's ``python -m hermes_cli.main`` spawn. Sits AFTER the profile override
-# on purpose (no hermes module may import before profiles resolve); the helper anchors on the DEFAULT
-# root, so profile sessions heal the same shared dir. A few stat calls when healthy; gates fail toward
-# inaction so source checkouts are untouched.
+# PATH: it shadows the user's ``python``, #83797). Re-staging here reaches broken installs via the desktop
+# app's spawn, after the profile override on purpose (the helper anchors on the DEFAULT root).
 if sys.platform == "win32":
     try:
         from hermes_cli import _install_repair as _install_repair_mod

@@ -331,6 +331,18 @@ def _owed_steps(known: dict) -> list[str]:
     return owed + (["migrate_config"] if owed_config_migration(known) is not None else [])
 
 
+def maintenance_settled(project_root: Path, home: Path, identity: str) -> bool:
+    """Whether a start of *identity* on *home* has no home maintenance to run or retry. Reads one record;
+    a home that is neither the default nor a named profile is answered False."""
+    from hermes_constants import get_default_hermes_root, named_profile_home
+
+    named = named_profile_home(home)
+    if home != (named or get_default_hermes_root()):
+        return False
+    known = read_last_known(install_state_dir(project_root) / "bootstrap" / f"{named.name if named else 'default'}.json")
+    return known.get("identity") == identity and not _owed_steps(known)
+
+
 def _retry_owed_migration(record: Path, identity: str, known: dict):
     """This revision's maintenance is done, but a step is still owed (:func:`_owed_steps`): rerun those
     steps on every start until they succeed. A config migration warns once per start; the default-plugin

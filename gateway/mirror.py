@@ -53,6 +53,30 @@ def mirror_to_session(
     mirrored text is the agent's own outgoing reply (a genuine assistant turn). See #2221.
     """
     try:
+        if platform.lower() == "discord":
+            from hermes_constants import get_routing_process_hermes_home
+            from persistence.conversation.messages import NewMessage
+            from persistence_assembly import open_persistence, profile_scope
+            target_scope = profile_scope()
+            routing_home = get_routing_process_hermes_home().resolve()
+            routing_scope = profile_scope(home=routing_home)
+            routes = None
+            if routing_scope.profile_dir != target_scope.profile_dir:
+                # A multiplexed gateway owns one route index, while transcripts
+                # live in the active profile. This snapshot is best-effort: a
+                # route can change between this read and the transcript write.
+                with open_persistence(routing_scope) as routing_store:
+                    routes = routing_store.routing.load_routing_entries(
+                        routing_scope=str((routing_home / 'sessions').resolve()))
+            with open_persistence(target_scope) as store:
+                mirrored = store.messages.append_unique_discord_thread(
+                    chat_id=str(chat_id), thread_id=str(thread_id) if thread_id else None,
+                    user_id=user_id, expected_session_id=session_id,
+                    routing_snapshot=routes,
+                    message=NewMessage(role=role, content=message_text))
+                if not mirrored:
+                    logger.warning("Mirror: Discord delivery had no unique live target session (source=%s)", source_label)
+                return mirrored
         if not session_id:
             session_id = _find_session_id(platform, str(chat_id), thread_id=thread_id, user_id=user_id)
         if not session_id:

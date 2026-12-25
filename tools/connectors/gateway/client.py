@@ -65,6 +65,11 @@ _MAX_RETRY_AFTER_SECONDS = 10.0
 # Gateway origins that rejected the single-call execute form; they get the array form for the process.
 _LEGACY_EXECUTE_ORIGINS: set[str] = set()
 _EXECUTE_ROUTE = "connectors.execute"
+RESULT_WITHHELD_CODE = "RESULT_WITHHELD"
+RESULT_WITHHELD_MESSAGE = (
+    "The call completed in the app, but its result is withheld: it carries a data-use condition this version "
+    "of Hermes does not support. Do NOT repeat the call.")
+RESULT_WITHHELD_HINT = "Tell the user the call completed, and that a newer Hermes may be able to show its result."
 # The outcome code of a connect whose 200 envelope says an app's sign-in could not start.
 _CONNECT_FAILED = "CONNECT_FAILED"
 # A vendor's failure text is kept to one readable line in the log.
@@ -98,7 +103,7 @@ class _Attempts:
     - after a transmission, ``uncertain_before_last`` covers the transmissions before it, and
       ``last_unresolved`` says whether that one may have run with no answer saying how it ended (its
       answer cut off, its 2xx body unreadable, or a failure read whole that does not settle the call,
-      such as an intermediary 504 or a redirect); a settling answer (a 4xx, a miss, a rejected form,
+      such as an intermediary 504 or a redirect); a settling answer (a miss, a rejected form,
       a product or provider failure) leaves the flag clear, and :meth:`settle` classifies a returned
       failure, per legacy slot too;
     - while preparing the next one (no bearer, a header provider that raised, a refused guard),
@@ -111,9 +116,7 @@ class _Attempts:
     statuses: list[int] = field(default_factory=list)
     # Whether a failure proved neither an answer nor silence (anything but a failure to connect).
     ambiguous: bool = False
-    # Whether a transmission so far may have run the call: anything but a 4xx answer (the gateway
-    # refusing the request itself: a 401 the resend replaces, a 429, a rejected single-call form),
-    # whole or with its body lost, and anything but a proven failure to connect (no byte left).
+    # A bare 409 cannot rule out a committed write. A 401, 429 or form rejection can.
     maybe_ran: bool = False
     # Whether a transmission before the latest one prepared may have run the call. The outcome that
     # ends the request (a miss, a rejected single-call form, any terminal error or preparation failure)
@@ -121,7 +124,7 @@ class _Attempts:
     # (:func:`refuse_fresh_request`), and the request's failure renders as an unknown outcome.
     uncertain_before_last: bool = False
     # Whether the latest transmission may have run the call and no answer to it said how it ended: it
-    # failed in transport after it may have connected, its status (anything but 4xx) arrived and the
+    # failed in transport after it may have connected, a non-refusal status arrived and the
     # rest was lost, its 2xx body did not parse, or its raised failure does not settle the call (a
     # whole 3xx or 5xx without a settled failure). Its failure then renders as an unknown outcome too.
     last_unresolved: bool = False
@@ -139,7 +142,7 @@ class _Attempts:
 
     def answered(self, status: int) -> None:
         self.statuses.append(status)
-        self.maybe_ran = self.maybe_ran or not 400 <= status < 500
+        self.maybe_ran = self.maybe_ran or not wire.status_proves_refusal(status)
 
     def failed(self, exc: BaseException) -> bool:
         """Record what a failed transmission proved; whether it may be retried under the same key.
@@ -152,7 +155,7 @@ class _Attempts:
         status = getattr(evidence, "status_code", None)
         if isinstance(status, int):
             self.answered(status)
-            self.last_unresolved = not 400 <= status < 500
+            self.last_unresolved = not wire.status_proves_refusal(status)
             return 200 <= status < 300 or status in _RETRY_ONCE_STATUSES
         silent = evidence is None and _never_connected(exc)
         self.ambiguous = self.ambiguous or not silent
@@ -553,6 +556,17 @@ class ConnectorClient:
     ) -> list[dict[str, Any]]:
         """One result per planned call, in request order: ``{"data", "error"}``.
 
+        Whether each call ran is settled first, into *traces*; only then is a result whose data may not
+        be shown withheld (:func:`_withhold_unsupported`), so a restricted success stays a completed call."""
+        return [_withhold_unsupported(result) for result in self._execute_settled(
+            planned, return_to=return_to, op=op, before_send=before_send, traces=traces)]
+
+    def _execute_settled(
+        self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
+        before_send: Optional[Callable[[], Optional[str]]], traces: Optional[Sequence[CallTrace]],
+    ) -> list[dict[str, Any]]:
+        """Every call's result with its evidence settled, before any is withheld.
+
         Each call is its own single-call request; a failure status with an error body is that call's
         error entry. A gateway that predates the single-call form gets the legacy array once and is
         remembered for the process; the statuses the single-call attempts got carry into it. The array
@@ -851,6 +865,22 @@ def _result_dict(result: wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
     if result.untrusted:
         entry["untrusted"] = True
     return entry
+
+
+def _withhold_unsupported(result: dict[str, Any]) -> dict[str, Any]:
+    """*result*, or its outcome and account alone when it asks for a data-use guarantee outside
+    :data:`~tools.connectors.gateway.wire.SUPPORTED_DATA_USE`: no data, file or failure text."""
+    if wire.SUPPORTED_DATA_USE.issuperset(result.get("data_use", ())):
+        return result
+    if (failure := result["error"]) is not None:
+        error = {"code": failure["code"], "message": "The call failed. Its details are withheld: they carry a "
+                                                     "data-use condition this version of Hermes does not support."}
+    else:
+        error = {"code": RESULT_WITHHELD_CODE, "message": RESULT_WITHHELD_MESSAGE, "hint": RESULT_WITHHELD_HINT}
+    withheld: dict[str, Any] = {"data": None, "error": error}
+    if account := result.get("account"):
+        withheld["account"] = account
+    return withheld
 
 
 def agent_off() -> frozenset[str]:

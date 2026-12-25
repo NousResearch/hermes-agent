@@ -47,6 +47,7 @@ def kanban_home(tmp_path, monkeypatch):
     "create t --body-file -",
     "create t --workspace dir:{path}",
     "create t --workspace worktree:{path}",
+    "create t --workspace ' dir:{path}'",
     "attach {task} {path}",
     "boards export -o {path}",
     "boards export",
@@ -58,6 +59,8 @@ def kanban_home(tmp_path, monkeypatch):
 ])
 def test_run_slash_without_host_paths_refuses_each_form_that_names_one(kanban_home, tmp_path, monkeypatch, form):
     monkeypatch.chdir(tmp_path)
+    # A regression fails here at once instead of starting the real dispatcher loop.
+    monkeypatch.setitem(kc._HANDLERS, "daemon", lambda args: pytest.fail("the daemon started"))
     target = tmp_path / "host-file.txt"
     target.write_text("HOST-FILE-CONTENT", encoding="utf-8")
     with kbc.connect() as conn:

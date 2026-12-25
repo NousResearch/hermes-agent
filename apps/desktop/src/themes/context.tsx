@@ -360,16 +360,24 @@ function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypog
   }
 }
 
-/** A live Light/Dark switch swaps every colour token at once; a control whose `color` eases (hover
- *  returns, chrome buttons) would spend its transition passing through the new background, so its
- *  label reads blank for a frame. Transitions stand down until the new mode has painted. */
-function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 'light') {
-  if (!root.dataset.hermesMode || root.dataset.hermesMode === rendered) {
+// A palette swap can start a colour transition on every control, even between
+// two dark skins. Only the latest switch may release the hold after its paint.
+let switchFrame: number | undefined
+function holdTransitionsThroughSwitch(root: HTMLElement, skin: string, mode: 'dark' | 'light') {
+  if (!root.dataset.hermesMode || (root.dataset.hermesMode === mode && root.dataset.hermesTheme === skin)) {
     return
   }
 
+  if (switchFrame !== undefined) {
+    cancelAnimationFrame(switchFrame)
+  }
   root.dataset.themeSwitching = ''
-  requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
+  switchFrame = requestAnimationFrame(() => {
+    switchFrame = requestAnimationFrame(() => {
+      delete root.dataset.themeSwitching
+      switchFrame = undefined
+    })
+  })
 }
 
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
@@ -391,7 +399,7 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   // exactly as drawn. An accent-retinted copy of Portal is still Portal (it only moves the accent).
   const customSkin = (theme.accentOf ?? skinName) !== PORTAL_SKIN_NAME
 
-  holdTransitionsThroughModeSwitch(root, rendered)
+  holdTransitionsThroughSwitch(root, skinName, rendered)
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered

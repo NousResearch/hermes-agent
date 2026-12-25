@@ -254,7 +254,7 @@ async function switchProfile(cdp, profile) {
 
 // Reopen the pending review the way ⌘G does (openReviewFor(null)) for the chat's repo, and time
 // it until the pending file is listed again. The page polls per frame, so the time is paint-true.
-async function reopenReview(cdp, reviewCwd, pendingFile) {
+export async function reopenReview(cdp, reviewCwd, pendingFile) {
   const started = Date.now()
   const result = await cdp.eval(`(async () => {
     const drive = window.__PERF_DRIVE__

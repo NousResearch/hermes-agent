@@ -68,7 +68,7 @@ export function classifyPair(pair, { evidence, answer, userSelector }) {
   return { shown: pair.innerText.trim() !== '', evidence: evidence.some(e => work.includes(e)), final: work.includes(answer) }
 }
 
-const recorder = (baseTurns, { evidence, answer }) => `(async () => {
+export const recorder = (baseTurns, { evidence, answer }) => `(async () => {
   window.__FIRST_PROGRESS__?.stop()
   const drive = window.__PERF_DRIVE__
   const evidence = ${JSON.stringify(evidence)}

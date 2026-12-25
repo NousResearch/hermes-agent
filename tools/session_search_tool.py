@@ -25,7 +25,7 @@ from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
-from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRow
+from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
@@ -292,7 +292,7 @@ def _is_search_echo(persistence, hit: SearchHit) -> bool:
     query words because an earlier agent *searched* for them, not because it did the work."""
     if hit.role != "assistant" or not hit.session_id or not hit.message_id:
         return False
-    view = _quiet(lambda: persistence.messages.read_around(hit.session_id, hit.message_id, window=0, exclude_rewound=True), None,
+    view = _quiet(lambda: persistence.messages.read_around(hit.session_id, hit.message_id, window=0), None,
                   "search-echo lookup failed for %s", hit.message_id)
     row = next((m for m in (view.window if view else ()) if m.id == hit.message_id), None)
     if row is None or _content_text(row.content).strip() or not row.tool_calls:
@@ -637,6 +637,8 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
         view = persistence.messages.read_anchored_view(hit_sid, msg_id, window=5, bookend=3 if full else 0, exclude_rewound=True)
     except Exception as e:
         logging.warning("get_anchored_view failed for %s/%s: %s", hit_sid, msg_id, e, exc_info=True)
+        return None
+    if not view.window:  # an undone message's archived copy, on a store without the uid index to filter it earlier
         return None
     # Hydrate when/title from the session that owns the hit — a long-lived gateway
     # lineage's root can be months older than the matched conversation (#103184).
@@ -1078,7 +1080,7 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
         rebind_view = _same_lineage(persistence, session_id, owning) and _in_scope(persistence, scope, owning) and _quiet(
             lambda: persistence.messages.read_around(owning, around_message_id, window=window, exclude_rewound=True),
             None, "rebind get_messages_around failed: %s", with_exc=True)
-        if rebind_view and rebind_view.window:
+        if rebind_view:  # an undone id empties the window: the nearest-message fallback then runs in its owner
             extra["warning"] = (f"around_message_id {around_message_id} lives in {owning} "
                                 f"(child of {session_id}); rebound transparently")
             view, messages, session_id = rebind_view, rebind_view.window, owning

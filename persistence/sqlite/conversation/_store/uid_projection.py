@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from session_rules.turns import INFLIGHT_TASK_RESTATEMENT, MODEL_ONLY_DISPLAY_METADATA_KEY, _INFLIGHT_TASK_REPLAY_HEADER
 from persistence.sqlite._schema_ddl import _sql_json_extract
-from persistence.sqlite.conversation._store.compaction_display import not_a_later_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import legacy_copy_filter, not_a_later_copy_sql
 
 from persistence.sqlite.conversation._store.messages_sql import logger
 
@@ -418,17 +418,18 @@ def resolve_uid_rows(conn, session_id: str, rows: list[Any], refetch: Callable[[
     return out
 
 
-# A rewound row whose text survives nowhere else: compaction replaced it with a rewritten copy (same uid, different
-# content; a demoted tool result's stub), live or archived by a later compaction. Undo rows and verbatim carried
-# copies have no such twin.
-SUPERSEDED_ORIGINAL_SQL = (
-    "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
-    "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
-    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")
+def recall_visible_sql(conn, sid: str = "?1") -> str:
+    """The rows recall may show (alias ``m``): live ones, and those whose message's newest stored copy is not undone.
+    That keeps originals compaction retired, and hides every copy of an undone message, archived ones included.
 
-# A later surviving copy proves that this id was retired by compaction, not undo.
-# Unlike original-text search, scrolling must also preserve unchanged copies.
-RECALL_VISIBLE_SQL = (
-    "(m.active = 1 OR m.compacted = 1 OR (m.message_uid IS NOT NULL AND EXISTS ("
-    "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
-    "AND twin.id > m.id AND (twin.active = 1 OR twin.compacted = 1))))")
+    Without the uid index the per-row lookup would rescan the session, so the undone uids of session *sid* are read
+    once per statement. A store older than message uids only has the row flags."""
+    if not legacy_copy_filter(conn):
+        return "(m.active = 1 OR m.compacted = 1)"
+    if has_uid_index(conn):
+        kept = (f"(SELECT copy.active = 1 OR copy.compacted = 1 FROM messages copy INDEXED BY {UID_INDEX} WHERE copy.session_id = m.session_id "
+                "AND copy.message_uid IS NOT NULL AND copy.message_uid = m.message_uid ORDER BY copy.id DESC LIMIT 1)")
+    else:
+        kept = (f"m.message_uid NOT IN (SELECT message_uid FROM messages WHERE session_id = {sid} AND message_uid != '' GROUP BY message_uid "
+                "HAVING MAX(id) = MAX(CASE WHEN active = 0 AND compacted = 0 THEN id END))")
+    return f"(m.active = 1 OR CASE WHEN COALESCE(m.message_uid, '') = '' THEN m.compacted = 1 ELSE {kept} END)"

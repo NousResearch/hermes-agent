@@ -27,7 +27,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
     carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
 )
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
-from persistence.sqlite.conversation._store.uid_projection import RECALL_VISIBLE_SQL, UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
+from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
     _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies,
     link_legacy_display_copies, snapshot_display_links)
@@ -1425,10 +1425,10 @@ def find_pr_url_messages(holder: StoreHolder, session_ids: list[str]) -> list[di
 def get_messages_around(holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5, *, exclude_rewound: bool = False) -> dict[str, Any]:
     """Count up to *window* neighbours per side, excluding the anchor. Foreign or excluded anchor: empty."""
     window = max(window, 0)
-    visible = f" AND {RECALL_VISIBLE_SQL}" if exclude_rewound else ""
     with holder._read_ctx() as conn:
-        anchor = conn.execute(f"SELECT m.* FROM messages m WHERE id = ? AND session_id = ?{visible}",
-                              (around_message_id, session_id)).fetchone()
+        visible = f" AND {recall_visible_sql(conn)}" if exclude_rewound else ""
+        anchor = conn.execute(f"SELECT m.* FROM messages m WHERE session_id = ? AND id = ?{visible}",
+                              (session_id, around_message_id)).fetchone()
         if anchor is None:
             return {"window": [], "messages_before": 0, "messages_after": 0}
         before_rows = conn.execute(

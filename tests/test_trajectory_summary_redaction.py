@@ -96,6 +96,8 @@ def _over_budget_trajectory():
 
 
 def _public_compressor(monkeypatch):
+    # Display redaction switched off by the user must not switch this scrub off.
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", False)
     monkeypatch.setattr(TrajectoryCompressor, "_init_tokenizer", lambda self: None)
     monkeypatch.setattr(TrajectoryCompressor, "_init_summarizer", lambda self: None)
     compressor = TrajectoryCompressor(CompressionConfig(
@@ -156,3 +158,21 @@ def test_compress_trajectory_async_sends_no_key_to_the_summary_client(monkeypatc
     prompt = create.call_args.kwargs["messages"][0]["content"]
     assert SECRET not in prompt
     assert "request succeeded" in prompt
+
+
+def test_compress_trajectory_async_sends_no_key_through_the_provider_router(monkeypatch):
+    compressor = _public_compressor(monkeypatch)
+    compressor._use_call_llm, compressor._llm_provider = True, "test-provider"
+    sent = {}
+
+    async def async_call_llm(**kwargs):
+        sent.update(kwargs)
+        return _reply()
+
+    monkeypatch.setattr("agent.auxiliary_client.async_call_llm", async_call_llm)
+
+    _compressed, metrics = asyncio.run(compressor.compress_trajectory_async(_over_budget_trajectory()))
+
+    assert metrics.was_compressed
+    assert SECRET not in sent["messages"][0]["content"]
+    assert "request succeeded" in sent["messages"][0]["content"]

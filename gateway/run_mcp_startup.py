@@ -59,6 +59,9 @@ async def _run_queued(queued: dict[str, Optional[Path]]) -> None:
 
     try:
         await asyncio.gather(*(run_one(key, home) for key, home in queued.items()))
+    except asyncio.CancelledError:  # the gateway is stopping, with or without turns to interrupt:
+        mcp_startup.interrupt_boot_mcp_discovery()  # one still waiting for a lock must not connect after teardown
+        raise
     finally:
         mcp_startup.drop_boot_mcp_discovery(queued)
 

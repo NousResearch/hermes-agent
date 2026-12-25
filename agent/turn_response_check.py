@@ -278,12 +278,14 @@ def check_api_response(
     start_prompt_cache_warming(agent, api_kwargs, response)
 
     _retry.has_retried_429 = False
-    # Clearing Nous rate-limit state proves the limit reset so other sessions may resume.
+    # A served request proves a named account's limit reset. It proves nothing for the free tier, which
+    # keeps serving a running task's tool follow-ups after its allowance is spent.
     if agent.provider == "nous":
         try:
             from agent.nous_rate_guard import clear_nous_rate_limit
             from hermes_cli.anon_auth import is_anonymous_agent
-            clear_nous_rate_limit(anonymous=is_anonymous_agent(agent))
+            if not is_anonymous_agent(agent):
+                clear_nous_rate_limit()
         except Exception:
             pass
     from agent import relay_llm

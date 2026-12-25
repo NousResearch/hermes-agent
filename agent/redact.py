@@ -259,13 +259,22 @@ _CLI_LOGIN_P_RE = re.compile(
     r"(?P<flag>\b(?:docker|podman|nerdctl)\s+login\b[^\n;|&]*?\s-p\s*)"
     rf"(?P<value>{_QUOTED_FLAG_VALUE})"
 )
+_CLI_MYSQL_CLIENTS = r"(?:mysql|mariadb|mysqldump|mariadb-dump|mysqladmin|mysqlcheck|mysqlimport)"
+_CLI_MYSQL_P_RE = re.compile(
+    rf"(?P<flag>\b{_CLI_MYSQL_CLIENTS}\b(?:[^\n;|&]|\\\r?\n)*?\s-p)(?=\S)(?P<value>{_QUOTED_FLAG_VALUE})"
+)
+_CLI_SSHPASS_P_RE = re.compile(
+    r"(?P<flag>\bsshpass\b(?:[^\n;|&]|\\\r?\n)*?\s-p\s*)"
+    rf"(?P<value>{_QUOTED_FLAG_VALUE})"
+)
 # The same flags as quoted argument-list items (``['cmd','-token','x']``, ``["docker", "login", "-p", "x"]``),
 # where neither rule above sees a separator. The value is one word that is not the next flag (``"-c"``), a dict
 # key (``{"api_key": "--api-key", "base_url": …}``) or a word/metavar (``@click.option("--token", "token")``).
 _ARGV_ITEM_VALUE = r"\"(?!-)(?:\\.|[^\"\\\s]){1,512}+\"|'(?!-)(?:\\.|[^'\\\s]){1,512}+'"
 _CLI_SECRET_ARGV_RE = re.compile(
     rf"(?P<flag>(?P<q>['\"])(?:--?{_CLI_SECRET_FLAG_NAMES}"
-    r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
+    r"|(?:docker|podman|nerdctl)(?P=q)\s*,\s*(?P=q)login(?P=q)[^\n\])]*?(?P=q)-p"
+    r"|sshpass(?P=q)[^\n\])]*?(?P=q)-p)(?P=q))"
     r"(?P<sep>\s*,\s*)"
     rf"(?P<value>{_ARGV_ITEM_VALUE})(?!\s*:)",
     re.IGNORECASE,
@@ -274,6 +283,8 @@ _CLI_SECRET_ARGV_RE = re.compile(
 # Cheap pre-gates: every flag the regexes above can match contains one of these.
 _CLI_SECRET_FLAG_GATE = re.compile(r"-{1,2}[A-Za-z]")
 _CLI_LOGIN_GATE = re.compile(r"(?:docker|podman|nerdctl)\s+login\b", re.IGNORECASE)
+_CLI_MYSQL_GATE = re.compile(rf"\b{_CLI_MYSQL_CLIENTS}\b")
+_CLI_SSHPASS_GATE = re.compile(r"\bsshpass\b")
 
 # Lowercase env names: only underscore-boundary forms (``openai_key=``) — NOT
 # bare ``password=``/``token=``, which appear in prose, URLs, and form bodies.
@@ -1026,6 +1037,10 @@ def _redact_cli_secrets(text: str, mask=None) -> str:
             text = _CLI_SECRET_FLAG_RE.sub(sub, text)
         if _CLI_LOGIN_GATE.search(text):
             text = _CLI_LOGIN_P_RE.sub(sub, text)
+        if _CLI_MYSQL_GATE.search(text):
+            text = _CLI_MYSQL_P_RE.sub(sub, text)
+        if _CLI_SSHPASS_GATE.search(text):
+            text = _CLI_SSHPASS_P_RE.sub(sub, text)
     if "," in text and _CLI_SECRET_FLAG_GATE.search(text):
         text = _CLI_SECRET_ARGV_RE.sub(sub, text)
     if _CONNSTR_GATE.search(text):

@@ -142,13 +142,18 @@ export function FallbackModelsField({
 
         const entry: FallbackEntry = { ...item.entry, ...patch }
         const previous = item.entry.provider
-        const picked = providers.find(provider => provider.slug === entry.provider)
+        const lowered = previous.toLowerCase()
 
         // One provider is saved under several names (`custom:<key>` for the catalog's `<key>`,
-        // another letter case): picking its catalog row again is not a switch.
-        const sameProvider =
-          previous.toLowerCase() === entry.provider.toLowerCase() ||
-          (picked !== undefined && catalogProviderMatches(picked, previous))
+        // another letter case). Resolve the saved name to its own catalog row, exact id first:
+        // only picking that row again is not a switch.
+        const current =
+          providers.find(provider => provider.slug.toLowerCase() === lowered) ??
+          providers.find(
+            provider => catalogProviderMatches(provider, previous) || catalogProviderMatches(provider, lowered)
+          )
+
+        const sameProvider = entry.provider === previous || current?.slug === entry.provider
 
         if (previous && !sameProvider) {
           // These overrides belong to the outgoing endpoint, not the new provider. A row that had

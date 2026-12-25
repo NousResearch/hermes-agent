@@ -153,7 +153,7 @@ describe('FallbackModelsField', () => {
 
     const routing = { base_url: 'https://fallback-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY' }
     const onChange = renderField([
-      { provider: 'custom:gateway', model: 'gateway-fixture', ...routing },
+      { provider: 'custom:Gateway', model: 'gateway-fixture', ...routing },
       { provider: 'NOUS', model: 'hermes-4', ...routing }
     ])
 
@@ -173,6 +173,27 @@ describe('FallbackModelsField', () => {
       { provider: 'gateway', model: 'gateway-fixture', ...routing },
       { provider: 'nous', model: 'hermes-4', ...routing }
     ])
+  })
+
+  it('resets a row switched to another provider whose display name is the saved provider id', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'OpenRouter', slug: 'openrouter', models: ['openrouter-fixture'] },
+        { name: 'openrouter', slug: 'or-proxy', models: ['proxy-fixture'] }
+      ]
+    })
+
+    const onChange = renderField([
+      { provider: 'openrouter', model: 'openrouter-fixture', base_url: 'https://fallback-fixture.invalid/v1' }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'openrouter' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'proxy-fixture' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'or-proxy', model: 'proxy-fixture' }])
   })
 
   it('adding a blank row does not persist a partial entry', async () => {

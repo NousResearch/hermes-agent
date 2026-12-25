@@ -102,6 +102,7 @@ def home(tmp_path, monkeypatch):
     served = tmp_path / "bot-a"
     served.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(served))
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))  # shared screens' leases live here
     screen_registry._reset_for_tests()  # type: ignore[attr-defined]
     yield str(served.resolve())  # /var -> /private/var: the bridge and the lease must agree on the home
     screen_registry._reset_for_tests()  # type: ignore[attr-defined]

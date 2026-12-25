@@ -64,6 +64,7 @@ from agent.checkpoints.scope import (
     check_nested_repos_for_restore,
     check_subfolder_full_restore,
     commit_has_path,
+    merge_scope_ledgers,
     path_in_subdir,
     resolve_candidate_dir,
     resolve_checkpoint_scope as _resolve_scope,
@@ -71,6 +72,7 @@ from agent.checkpoints.scope import (
     resolve_scope_for_commit,
     resolve_subfolder_file_path,
     scoped_diff_pathspecs,
+    subfolder_noop_error,
 )
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
@@ -1072,7 +1074,8 @@ class CheckpointManager:
             logger.debug("record_agent_write failed for %s: %s", file_path, exc)
 
     def _safe_restore_plan(
-        self, working_dir: str, commit_hash: str, *, subdir: Optional[str] = None,
+        self, working_dir: str, commit_hash: str, *,
+        subdir: Optional[str] = None, caller_dir: Optional[str] = None,
     ) -> dict:
         """Classify files changed since ``commit_hash`` for a safe restore.
 
@@ -1109,8 +1112,13 @@ class CheckpointManager:
         if not ok:
             return {"success": False, "error": f"Could not compute changed files: {err}"}
 
-        # Read the same marker-walked project key as record_agent_write.
-        ledger = _load_ledger(store, self._ledger_key(abs_dir))
+        # Read the marker-walked project ledger; when restoring an ancestor-store commit from
+        # a subfolder, also merge narrower scope ledgers so agent writes split across a newly
+        # registered subfolder store stay recognized without polluting own-store empty ledgers.
+        ledger_keys = [self._ledger_key(abs_dir)]
+        if subdir is not None and caller_dir is not None:
+            ledger_keys.extend(_project_hash(r) for r, _ in resolve_checkpoint_scopes(caller_dir))
+        ledger = merge_scope_ledgers(store, ledger_keys, _load_ledger)
         if not ledger:
             # No agent-write ledger yet (pre-existing store, or Hermes has
             # not written any files here since the ledger was introduced).
@@ -1237,7 +1245,7 @@ class CheckpointManager:
                     seen.add(entry["hash"])
                     merged.append((sort_ts, -rank, entry))
         merged.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [entry for _, _, entry in merged[: self.max_snapshots]]
+        return [entry for _, _, entry in merged]
 
     def list_all_checkpoints(self) -> list[dict]:
         """List checkpoints across every registered project (most recent first).
@@ -1471,7 +1479,7 @@ class CheckpointManager:
         failed_deletes: list[str] = []
         restore_paths: Optional[list[str]] = None
         if safe and not file_path:
-            plan = self._safe_restore_plan(abs_dir, commit_hash, subdir=subdir)
+            plan = self._safe_restore_plan(abs_dir, commit_hash, subdir=subdir, caller_dir=raw_dir)
             if not plan.get("success"):
                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
             if plan.get("ledger_empty"):
@@ -1483,23 +1491,7 @@ class CheckpointManager:
                 skipped_user_edits = plan["skipped"]
                 if not restore_paths:
                     if subdir is not None:
-                        if skipped_user_edits:
-                            return {
-                                "success": False,
-                                "error": (
-                                    f"Nothing to restore inside '{subdir}' "
-                                    f"(only user-edited files changed under this subfolder: "
-                                    f"{', '.join(skipped_user_edits[:5])})"
-                                ),
-                                "skipped_user_edits": skipped_user_edits,
-                            }
-                        return {
-                            "success": False,
-                            "error": (
-                                f"Nothing to restore inside '{subdir}' "
-                                f"(no changes under this subfolder since checkpoint {commit_hash[:8]})"
-                            ),
-                        }
+                        return subfolder_noop_error(subdir, commit_hash, skipped_user_edits)
                     return {
                         "success": True,
                         "restored_to": commit_hash[:8],

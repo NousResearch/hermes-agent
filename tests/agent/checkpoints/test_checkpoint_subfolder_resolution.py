@@ -496,7 +496,7 @@ def test_subfolder_rollback_when_only_outside_file_changed_refuses_and_keeps_cha
         server._sessions.pop(sid, None)
 
 
-@pytest.mark.parametrize("magic_dir", [":!x", ":^x", ":(exclude)x"])
+@pytest.mark.parametrize("magic_dir", [":!x", ":^x", ":(exclude)x", ":(top)"])
 def test_subfolder_named_like_git_pathspec_magic_never_overwrites_outside_files(
     tmp_path, monkeypatch, magic_dir
 ):
@@ -644,5 +644,120 @@ def test_patch_then_destructive_terminal_in_subfolder_merges_both_stores_and_pre
     assert r_patch["success"] is True, r_patch
     assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
     assert (demo / "notes.txt").read_text(encoding="utf-8") == "USER ROOT EDIT\n"
+
+
+def test_ancestor_checkpoints_never_evict_subfolder_own_checkpoint_from_merged_list(
+    tmp_path, monkeypatch
+):
+    """U1/U10: newer ancestor checkpoints beyond max_snapshots must never push the subfolder's
+    own terminal checkpoint off list_checkpoints(sub) or list_all_checkpoints(), and restoring
+    that own-store checkpoint still treats an empty subfolder ledger as ledger_empty."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    demo, sub = _make_project(tmp_path)
+    mgr = CheckpointManager(enabled=True, max_snapshots=3)
+
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(str(sub), "before terminal: rm memo.txt") is True
+    (sub / "memo.txt").unlink()
+
+    for i in range(4):
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(demo / "notes.txt")), f"edit {i}")
+        (demo / "notes.txt").write_text(f"agent {i}\n", encoding="utf-8")
+        mgr.record_agent_write(str(demo / "notes.txt"))
+
+    sub_list = mgr.list_checkpoints(str(sub))
+    term_entry = next((c for c in sub_list if c["reason"] == "before terminal: rm memo.txt"), None)
+    assert term_entry is not None, [c["reason"] for c in sub_list]
+    assert any(c["hash"] == term_entry["hash"] for c in mgr.list_all_checkpoints())
+
+    # Restoring sub's own terminal checkpoint works even though demo/'s ledger is non-empty
+    res = mgr.restore(str(sub), term_entry["hash"], safe=True)
+    assert res["success"] is True, res
+    assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
+    assert (demo / "notes.txt").read_text(encoding="utf-8") == "agent 3\n"
+
+
+def test_safe_restore_merges_ledgers_across_subfolder_registration_boundary(tmp_path, monkeypatch):
+    """U2: patch (demo ledger), terminal (registers sub), patch (sub ledger) — plain safe
+    rollback from sub to the first demo checkpoint recognizes the later agent write while
+    still preserving an actual user hand-edit."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _demo, sub = _make_project(tmp_path)
+    mgr = CheckpointManager(enabled=True)
+
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(sub / "memo.txt")), "before patch 1")
+    (sub / "memo.txt").write_text("v2\n", encoding="utf-8")
+    mgr.record_agent_write(str(sub / "memo.txt"))
+
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(str(sub), "before terminal: rm tmp.txt") is True
+
+    mgr.new_turn()
+    mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(sub / "memo.txt")), "before patch 2")
+    (sub / "memo.txt").write_text("v3\n", encoding="utf-8")
+    mgr.record_agent_write(str(sub / "memo.txt"))
+
+    oldest = mgr.list_checkpoints(str(sub))[-1]["hash"]
+    res = mgr.restore(str(sub), oldest, safe=True)
+    assert res["success"] is True, res
+    assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
+
+    # A real user hand-edit after the agent's second write is still preserved
+    (sub / "memo.txt").write_text("USER HAND EDIT\n", encoding="utf-8")
+    res_user = mgr.restore(str(sub), oldest, safe=True)
+    assert res_user["success"] is False
+    assert (sub / "memo.txt").read_text(encoding="utf-8") == "USER HAND EDIT\n"
+
+
+def test_subfolder_full_restore_proceeds_when_preflight_staging_fails(tmp_path, monkeypatch):
+    """U9: a transient git add -A failure during check_subfolder_full_restore must not
+    falsely refuse a real --all restore from a subfolder as 'no changes'."""
+    from agent.checkpoints import manager as cm
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _demo, sub = _make_project(tmp_path)
+    mgr = CheckpointManager(enabled=True)
+
+    assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(sub / "memo.txt")), "before patch")
+    (sub / "memo.txt").write_text("v2\n", encoding="utf-8")
+    target = mgr.list_checkpoints(str(sub))[0]["hash"]
+
+    real_run_git = cm._run_git
+    monkeypatch.setattr(
+        cm,
+        "_run_git",
+        lambda args, *a, **k: (False, "", "simulated timeout")
+        if args and "add" in args
+        else real_run_git(args, *a, **k),
+    )
+    res = mgr.restore(str(sub), target, safe=False)
+    assert res["success"] is True, res
+    assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
+
+
+def test_mixed_turn_subfolder_restore_reverts_sub_and_leaves_outside_edit_alone(
+    tmp_path, monkeypatch
+):
+    """When one turn edits both inside demo/sub and outside in demo/, restoring from demo/sub
+    reverts demo/sub/memo.txt and intentionally leaves demo/notes.txt untouched."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    demo, sub = _make_project(tmp_path)
+    mgr = CheckpointManager(enabled=True)
+
+    assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(sub / "memo.txt")), "before patch")
+    (sub / "memo.txt").write_text("sub agent edit\n", encoding="utf-8")
+    mgr.record_agent_write(str(sub / "memo.txt"))
+    (demo / "notes.txt").write_text("root agent edit\n", encoding="utf-8")
+    mgr.record_agent_write(str(demo / "notes.txt"))
+
+    target = mgr.list_checkpoints(str(sub))[0]["hash"]
+    res = mgr.restore(str(sub), target, safe=True)
+    assert res["success"] is True, res
+    assert res.get("restored_files") == ["sub/memo.txt"]
+    assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
+    assert (demo / "notes.txt").read_text(encoding="utf-8") == "root agent edit\n"
+
 
 

@@ -14,7 +14,7 @@ import os
 import re
 import tempfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 PROJECT_MARKERS: frozenset[str] = frozenset({
     ".git", "pyproject.toml", "package.json", "Cargo.toml",
@@ -147,14 +147,19 @@ def check_subfolder_full_restore(
             "success": False,
             "error": f"No files under '{subdir}' existed in checkpoint '{commit_hash[:8]}'",
         }
-    run_git(stage_all_args, store, abs_dir, timeout=timeout, index_file=index_file)
+    stage_ok, _, _ = run_git(stage_all_args, store, abs_dir, timeout=timeout, index_file=index_file)
+    if not stage_ok:
+        run_git(["read-tree", ref_name], store, abs_dir, index_file=index_file, allowed_returncodes={128})
+        return None
     pathspecs = scoped_diff_pathspecs(store_excludes, subdir)
     ok, names_out, _ = run_git(
         ["diff", "--name-only", "-z", commit_hash, "--cached", *pathspecs],
         store, abs_dir, index_file=index_file,
     )
     run_git(["read-tree", ref_name], store, abs_dir, index_file=index_file, allowed_returncodes={128})
-    if not (ok and names_out.strip("\x00\n")):
+    if not ok:
+        return None
+    if not names_out.strip("\x00\n"):
         return {
             "success": False,
             "error": (
@@ -163,6 +168,50 @@ def check_subfolder_full_restore(
             ),
         }
     return None
+
+
+def merge_scope_ledgers(
+    store: Path,
+    ledger_keys: Iterable[str],
+    load_ledger: Callable[[Path, str], dict],
+) -> dict:
+    """Merge agent-write ledgers across scopes, keeping the newest entry per file path."""
+    merged: dict = {}
+    seen: set[str] = set()
+    for key in ledger_keys:
+        if key in seen:
+            continue
+        seen.add(key)
+        for path_str, entry in load_ledger(store, key).items():
+            if not isinstance(entry, dict):
+                continue
+            prev = merged.get(path_str)
+            if prev is None or float(entry.get("ts") or 0) >= float(prev.get("ts") or 0):
+                merged[path_str] = entry
+    return merged
+
+
+def subfolder_noop_error(
+    subdir: str, commit_hash: str, skipped_user_edits: list[str],
+) -> dict[str, Any]:
+    """Return a ``success=False`` payload when safe restore has nothing to revert under *subdir*."""
+    if skipped_user_edits:
+        return {
+            "success": False,
+            "error": (
+                f"Nothing to restore inside '{subdir}' "
+                f"(only user-edited files changed under this subfolder: "
+                f"{', '.join(skipped_user_edits[:5])})"
+            ),
+            "skipped_user_edits": skipped_user_edits,
+        }
+    return {
+        "success": False,
+        "error": (
+            f"Nothing to restore inside '{subdir}' "
+            f"(no changes under this subfolder since checkpoint {commit_hash[:8]})"
+        ),
+    }
 
 
 def path_in_subdir(rel_posix: str, subdir: Optional[str]) -> bool:

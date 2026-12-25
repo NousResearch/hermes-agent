@@ -4,9 +4,8 @@
 every reply. Both run on the gateway's event loop, which serves every other platform too. Three
 patterns rescanned the rest of a run from each position in it (a run of empty lines, tag openings
 with no ``>`` after them, a long word with no ``@`` after it), so one 1 MB message kept the loop
-busy for minutes. What the filters replace is unchanged, apart from the two differences the rows
-below name: empty lines in front of a role marker stay, and an address is matched from at most 64
-characters before its ``@``.
+busy for minutes. What the filters replace is unchanged, apart from the one difference the rows
+below name: empty lines in front of a role marker stay.
 """
 import time
 
@@ -69,13 +68,27 @@ def test_long_word_without_an_at_sign_is_scanned_once():
 @pytest.mark.parametrize("address", [
     "alice@example.com",
     "first.last+tag@mail.sub.example.co.uk",
-    "a" * 64 + "@example.org",  # the longest local part an address can have
-    pytest.param("bob@" + "sub." * 80 + "example.org", id="long-domain"),  # the domain has no bound
+    # Neither part has a bound: bounce and reply-token addresses carry a name in a long local part.
+    pytest.param("alice.smith+token_" + "a1b2" * 15 + "@inbound.example.com", id="long-local-part"),
+    pytest.param("x" * 5_000 + "@example.org", id="very-long-local-part"),
+    pytest.param("bob@" + "sub." * 80 + "example.org", id="long-domain"),
 ])
 def test_addresses_are_still_redacted_whole(address):
     assert security.redact_outbound(f"write to {address} today") == "write to [redacted-email] today"
 
 
-def test_overlong_local_part_keeps_no_usable_address():
-    """Past 64 characters the redaction starts inside the local part: the domain never ships."""
-    assert security.redact_outbound("x" * 80 + "@example.com") == "x" * 16 + "[redacted-email]"
+@pytest.mark.parametrize("text, expected", [
+    # An address that directly follows another one starts inside a run of address characters.
+    ("alice@example.com_bob@example.com", "[redacted-email][redacted-email]"),
+    ("a@b.com@c.org", "[redacted-email]@c.org"),
+    ("no.address-here, x@y and user@host", "no.address-here, x@y and user@host"),  # no domain: not an address
+])
+def test_joined_addresses_and_plain_words(text, expected):
+    assert security.redact_outbound(text) == expected
+
+
+def test_long_runs_around_at_signs_are_scanned_once():
+    text = ("a" * 999 + "@") * 300 + " " + "b@" + ".-" * 150_000 + " mail alice@example.com now"
+    out, elapsed = _timed(security.redact_outbound, text)
+    assert elapsed < _BOUND_SECONDS
+    assert out == text.replace("alice@example.com", "[redacted-email]")

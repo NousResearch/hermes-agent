@@ -224,9 +224,9 @@ PRIVACY_PREFIX = (
 )
 
 # PII the canonical secret redactor deliberately leaves alone; a peer is a third party.
-# The local part is bounded like an address's (64 characters): an unbounded run with no "@" after it
-# is rescanned from each of its characters.
-_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]{1,64}@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# The domain is optional so that a run with no address in it is consumed in one match: with a required "@"
+# the run is rescanned from each of its characters. Only a match that has the domain is replaced.
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+(@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})?")
 
 
 def filter_inbound(text: str) -> str:
@@ -254,7 +254,7 @@ def redact_outbound(text: str) -> str:
         return text
     from agent.redact import redact_for_egress
 
-    return _EMAIL_RE.sub("[redacted-email]", redact_for_egress(text))
+    return _EMAIL_RE.sub(lambda m: "[redacted-email]" if m.group(1) else m.group(0), redact_for_egress(text))
 
 
 def is_loopback_host_header(host_header: Optional[str], public_url: str = "") -> bool:

@@ -8,18 +8,9 @@ from typing import TYPE_CHECKING
 
 from tools.connectors import live
 from tools.connectors import managed
-from tools.connectors.contract import (
-    LINK_STILL_VALID,
-    NOT_ALLOWED,
-    SETTLED,
-    UNKNOWN_TARGET,
-    Actor,
-    SettleReason,
-    TargetState,
-    allowed,
-)
+from tools.connectors.contract import NOT_ALLOWED, Actor, SettleReason, TargetState, allowed
 from tools.connectors.effects import forget_accounts
-from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
+from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target, validate_retry_targets
 from tools.connectors.run import drive_account_operation
 
 if TYPE_CHECKING:
@@ -113,15 +104,9 @@ def _run(start: AccountOperationStart, action: str, initiator: ConnectorInitiato
 
 def reissue(operation: ConnectionOperation, names: list[str], *,
             initiator: ConnectorInitiator | None = None) -> str | None:
-    """New links for the failed or expired apps of an account operation, or why there are none."""
-    raw_targets = [operation.target(name) for name in names]
-    if any(target is None for target in raw_targets):
-        return UNKNOWN_TARGET
-    targets = [target for target in raw_targets if target is not None]
-    if any(target.state not in (TargetState.failed, TargetState.expired) for target in targets):
-        return LINK_STILL_VALID
-    if operation.settled:
-        return SETTLED
+    targets, problem = validate_retry_targets(operation, names)
+    if problem is not None or targets is None:
+        return problem
     if any(allowed(target.kind, target.state, TargetState.initiated) is None for target in targets):
         return NOT_ALLOWED
     client = managed.managed_client(creates_guest=True, initiator=initiator or managed.CARD_RETRY, call=operation.call)

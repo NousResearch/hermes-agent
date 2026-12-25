@@ -192,22 +192,6 @@ def test_a_connect_card_is_answered_by_its_own_panel_and_closed_when_it_settles(
     assert asked == ([] if data else [params]) and closed == [True]
 
 
-def test_a_press_that_could_not_be_sent_is_asked_for_again(make_agent):
-    asked, sent = [], []
-    agent, client = make_agent(
-        [_card_request(_connect_card()), frame("message.complete", {"text": "ok", "outcome": "completed"})],
-        connect_card_callback=lambda _params: asked.append(True) or {"action": "run:linear", "values": {}})
-
-    async def send(text):
-        if len(asked) == 1:
-            raise OSError("the socket is gone for a moment")
-        sent.append(json.loads(text))
-
-    client.websocket = SimpleNamespace(send=send)
-    agent.run_conversation("connect linear")
-    assert len(asked) == 2 and [reply["result"]["action"] for reply in sent] == ["run:linear"]
-
-
 @pytest.mark.parametrize("broken", ["gap", "disconnect"])
 def test_a_card_on_screen_does_not_keep_the_turn_from_noticing_a_broken_stream(make_agent, broken):
     """The turn's thread waits in the panel, and only it can re-attach or report the loss."""

@@ -19,17 +19,13 @@ from typing import Any
 from tools.cards.connect import CONTINUE, RUN, SAID, SAY, SKIP, field_id
 from tools.cards.model import CardAnswer, CardView, InvalidAnswer, check_answer
 from tools.cards.run import CardChannel
-from tools.connectors.contract import LINK_STILL_VALID, NOT_ALLOWED, SETTLED, UNKNOWN_TARGET, TargetState
-from tools.connectors.operation import OPERATION_DEADLINE_SECONDS, ConnectionOperation
+from tools.connectors.contract import NOT_ALLOWED, TargetState
+from tools.connectors.operation import OPERATION_DEADLINE_SECONDS, ConnectionOperation, validate_retry_targets
 from tools.connectors.ui_payload import connector_ui_payload
 
-# How long a call waits for its press to show on the card before it answers.
 _PRESS_SECONDS = 30.0
-
-# A skip of such a row comes too late, and says nothing about the others.
 _ENDED = (TargetState.connected, TargetState.skipped, TargetState.not_connected)
-
-_open: dict[str, EventClients] = {}  # by operation id
+_open: dict[str, EventClients] = {}
 
 
 def of(operation: ConnectionOperation) -> EventClients | None:
@@ -37,19 +33,15 @@ def of(operation: ConnectionOperation) -> EventClients | None:
 
 
 def request_payload(operation: ConnectionOperation | None) -> dict[str, Any] | None:
-    """The open card as ``connection.request`` carries it, or None."""
     clients = of(operation) if operation is not None else None
     return clients.request_payload() if clients is not None and clients.shown else None
 
 
 def card_id(operation: ConnectionOperation) -> str:
-    """Known before the card is shown: the rows can move while the operation is still being prepared."""
     return f"card_{operation.op_id}"
 
 
 class EventClients:
-    """``CardChannel`` that also reaches the clients without cards."""
-
     def __init__(self, channel: CardChannel, operation: ConnectionOperation):
         self._channel = channel
         self._operation = operation
@@ -82,14 +74,12 @@ class EventClients:
             "deadline_at": self._operation.deadline_at, "timeout_seconds": OPERATION_DEADLINE_SECONDS,
             "targets": snapshot["targets"], "tool_call_id": self._operation.tool_call_id, "display": data.get("display")})
 
-    # -- the card's side ---------------------------------------------------------------------
-
     def draws(self, card_type: str) -> bool:
         return self._channel.draws(card_type)
 
     def send(self, event: str, payload: dict[str, Any]) -> None:
         if event == "card.update":
-            self._sent = None  # the card moved to working, or ended: it took the answer
+            self._sent = None
         self._channel.send(event, payload)
 
     def ask(self, request: dict[str, Any], on_answer: Callable[[dict[str, Any] | None], None]) -> Callable[[str], None]:
@@ -116,11 +106,7 @@ class EventClients:
                 self._question = None
         question.withdraw(reason)
 
-    # -- the calls' side ---------------------------------------------------------------------
-
     def respond(self, targets: list[tuple[str, dict[str, str] | None]], *, said: str | None, end: bool) -> bool:
-        """``targets`` pairs a row with the values to run it with, or None to skip it. Returns whether the card ended;
-        raises :class:`InvalidAnswer` for an answer the card does not offer."""
         self._wait(lambda: self._shows([name for name, _env in targets]))
         presses = [(f"{SKIP}:{name}", {}) if env is None else (f"{RUN}:{name}", self._values(name, env))
                    for name, env in targets if env is not None or self._row_state(name) not in _ENDED]
@@ -137,14 +123,9 @@ class EventClients:
         return self._ended or self._operation.settled
 
     def run_again(self, names: list[str]) -> str | None:
-        """Try again on failed rows, once their new attempt shows; the reason when there is none to make."""
-        targets = [self._operation.target(name) for name in names]
-        if any(target is None for target in targets):
-            return UNKNOWN_TARGET
-        if any(target.state not in (TargetState.failed, TargetState.expired) for target in targets if target is not None):
-            return LINK_STILL_VALID
-        if self._operation.settled:
-            return SETTLED
+        _, problem = validate_retry_targets(self._operation, names)
+        if problem is not None:
+            return problem
         # A failed row can be run again once the run that failed is over.
         self._wait(lambda: self._shows(names) and not self._working(names))
         try:

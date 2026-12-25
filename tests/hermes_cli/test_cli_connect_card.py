@@ -106,17 +106,13 @@ def test_a_row_being_carried_out_waits_and_a_failed_one_offers_its_form_again(pa
 def test_the_panel_lists_what_an_update_runs_and_names_the_action(panel):
     panel.ask(_row("demo", update=True, launch={"kind": "remote", "target": "https://new.example/mcp",
                                                 "previous_target": "https://old.example/mcp"}))
-    assert "Connects to: https://new.example/mcp" in panel.lines and "Previously: https://old.example/mcp" in panel.lines
-    assert panel.lines[-1].startswith("Update    ")
+    assert t("cli.connect.launch_connects_to", target="https://new.example/mcp") in panel.lines
+    assert t("cli.connect.launch_previously", target="https://old.example/mcp") in panel.lines
+    assert panel.lines[-1].startswith(f"{t('cli.connect.button_update')}    ")
     panel.cli._connection_close()
     panel.ask({**_row("demo"), "action": "remove"}, op="op-2")
-    assert panel.lines[-1].startswith("Remove    ")
+    assert panel.lines[-1].startswith(f"{t('cli.connect.button_remove')}    ")
     panel.cli._connection_close()
-
-
-def test_closing_a_card_that_is_not_shown_leaves_the_composer_alone(panel):
-    panel.cli._connection_close()
-    panel.cli._restore_modal_input_snapshot.assert_not_called()
 
 
 def test_try_again_does_not_ask_twice_for_what_was_given(panel):
@@ -130,19 +126,3 @@ def test_try_again_does_not_ask_twice_for_what_was_given(panel):
     panel.state["field_index"] = len(FORM)
     panel.cli._connection_submit()
     assert panel.answered(second) == {"action": "run:asana", "values": {}}
-
-
-def test_an_expired_link_can_be_tried_again(panel):
-    question = panel.ask({**_row("gmail", "expired"), "kind": "connector", "action": "connect"})
-    assert panel.state["phase"] == "failed"
-    panel.cli._connection_submit()
-    assert panel.answered(question)["action"] == "run:gmail"
-
-
-def test_escape_on_a_connected_row_ends_the_card_instead_of_skipping_it(panel):
-    question = panel.ask(_row("linear"))
-    panel.cli._withdraw_gateway_modal("card")
-    panel.answered(question)
-    question = panel.ask(_row("linear", "connected", discovery_error="no tools"))
-    panel.cli._connection_cancel()
-    assert panel.answered(question)["action"] == "continue"

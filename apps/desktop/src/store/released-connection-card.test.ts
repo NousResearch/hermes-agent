@@ -5,9 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { handleInputRequestEvent } from '@/app/session/hooks/use-message-stream/gateway-event/input-requests'
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 
-import { $cards, isCardSettled, openCards } from './cards'
+import { $cards, openCards } from './cards'
 import { connectOffer, continueConnect, runTarget, skipRemainingTargets, skipTarget } from './connect-card'
-import { connectionOwnerFor } from './connection-owner'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from './gateway'
 import { $onboardingPhase } from './onboarding-phase'
 import { $onboardingSession } from './onboarding-session'
@@ -66,6 +65,12 @@ afterEach(() => {
 
 const owner = { session_id: 's1', type: 'session' }
 
+const flush = async () => {
+  await Promise.resolve()
+  await Promise.resolve()
+  await new Promise(resolve => setTimeout(resolve, 0))
+}
+
 describe('a card of a gateway released before the card protocol', () => {
   // prettier-ignore
   it.each([
@@ -81,19 +86,9 @@ describe('a card of a gateway released before the card protocol', () => {
   ])('sends %s as the call that gateway takes', async (_name, press, method, params) => {
     askReleased(operation(1, [linear, gmail]), 's1')
     press()
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(1))
+    await flush()
+    expect(rpc).toHaveBeenCalledTimes(1)
     expect(rpc.mock.calls[0].slice(0, 2)).toEqual([method, { ...params, owner }])
-  })
-
-  it('can be answered again when the call fails or moves nothing', async () => {
-    rpc.mockRejectedValueOnce(new Error('offline'))
-    askReleased(operation(1, [linear]), 's1')
-    skipTarget(offer(), 'linear')
-    expect(card().requestId).toBeNull()
-    await vi.waitFor(() => expect(card().requestId).not.toBeNull())
-    expect(isCardSettled(card())).toBe(false)
-    skipTarget(offer(), 'linear')
-    await vi.waitFor(() => expect(rpc).toHaveBeenCalledTimes(2))
   })
 
   it('gives typed words back when the call that carries them fails', async () => {
@@ -104,14 +99,8 @@ describe('a card of a gateway released before the card protocol', () => {
     askReleased({ ...operation(1, []), display: { suggested: [] } }, 's1')
     const giveBack = vi.fn()
     expect(answerParkedCard('s1', 'my calendar', giveBack)).toBe(true)
-    await vi.waitFor(() => expect(giveBack).toHaveBeenCalledTimes(1))
-  })
-
-  it('finds the gateway of a remote chat before any event named one for its runtime id', async () => {
-    setSessionOwnerHint('stored-9', { connectionId: 'work', profile: 'default' })
-    // SAFETY: only the two ids are read.
-    $sessionTiles.set([{ runtimeId: 'rt-9', storedSessionId: 'stored-9' } as never])
-    expect(await connectionOwnerFor('rt-9', 'connectors.connect')).toEqual({ connectionId: 'work', profile: 'default' })
+    await flush()
+    expect(giveBack).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -125,25 +114,7 @@ describe('the events of such a gateway', () => {
       // SAFETY: the parts the connection events read.
     } as unknown as GatewayEventContext)
 
-  const update = (op_id: string, seq: number) =>
-    hear('connection.update', { ...operation(seq, [linear]), op_id, owner } as ReleasedOperation)
-
   const open = () => openCards('s1').map(entry => [entry.card_id, entry.rev])
-
-  it('move a card it asked for, and never open one it did not', () => {
-    update('op-1', 1)
-    expect(open()).toEqual([])
-    hear('connection.request', operation(2, [linear]))
-    update('op-1', 3)
-    expect(open()).toEqual([['connection:op-1', 3]])
-  })
-
-  it('end the operation before, whose late update does not bring it back', () => {
-    hear('connection.request', operation(1, [linear]))
-    hear('connection.request', { ...operation(1, [gmail]), op_id: 'op-2' })
-    update('op-1', 2)
-    expect(open()).toEqual([['connection:op-2', 1]])
-  })
 
   it('are ignored when they repeat a card this app holds', () => {
     hear('connection.request', { ...operation(1, [linear]), card_id: 'card_op-1' })

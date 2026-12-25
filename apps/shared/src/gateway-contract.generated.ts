@@ -1200,7 +1200,7 @@ export interface ConnectionOperationStatus {
 }
 /** ``tools/connectors/contract.py::SettleReason``. */
 export type ConnectionSettleReason = 'all_resolved' | 'continue' | 'deadline' | 'interrupt'
-/** ``Target.snapshot``: the link minted up front rides here, never in the model result. ``extra`` keys a leg records (``tools``, ``hint``) are typed here as they appear. */
+/** ``Target.snapshot``: ``connect_url`` rides here, never in the model result. */
 export interface ConnectionOperationTarget {
   name: string
   kind: ConnectionTargetKind
@@ -1247,9 +1247,7 @@ export interface ConnectionOperationTarget {
 }
 export type ConnectionTargetKind = 'connector' | 'mcp' | 'plugin' | 'skill'
 export type ConnectionTargetAction = 'authorize' | 'connect' | 'disable' | 'enable' | 'install' | 'reconnect' | 'remove'
-/** ``tools/connectors/contract.py::TargetState``. */
 export type ConnectionTargetState = 'pending' | 'initiated' | 'connected' | 'skipped' | 'failed' | 'expired' | 'not_connected'
-/** One credential an MCP install still needs; the card renders a field per entry and sends the values back with the approval. */
 export interface ConnectionTargetEnvField {
   name: string
   required: boolean
@@ -1257,7 +1255,7 @@ export interface ConnectionTargetEnvField {
   default: string
   prompt?: string | null
 }
-/** What an MCP row will run (``stdio`` command line) or contact (``remote`` URL); scrubbed display text, never env values or headers. */
+/** Scrubbed MCP launch display text; never env values or headers. */
 export interface ConnectionTargetLaunch {
   kind: ConnectionTargetLaunchKind
   target: string
@@ -1267,23 +1265,19 @@ export interface ConnectionTargetLaunch {
 }
 export type ConnectionTargetLaunchKind = 'remote' | 'stdio'
 export type CatalogTier = 'official' | 'verified' | 'community'
-/** The catalog's security scan of the pinned commit; read-only on the card. */
 export interface CatalogScan {
   status: CatalogScanStatus
   summary: string
 }
 export type CatalogScanStatus = 'passed' | 'warnings' | 'failed'
-/** The desktop app a catalog plugin drives, from its ``hermes_platform`` declaration. */
 export type CatalogAppState = 'present' | 'missing_app' | 'app_not_running' | 'unknown'
 /** The slow steps of an install, as ids; the desktop catalog card words them in its own language. */
 export type InstallPhase = 'downloading' | 'python_packages' | 'loading_tools'
-/** The non-secret Advanced choices the user approved on a catalog row; a Try again after the operation settled repeats them. */
 export interface CatalogApproved {
   force: boolean
   enable: boolean
   ref?: string | null
 }
-/** An MCP server an installed plugin brought that did not connect, with the raw reason. */
 export interface CatalogServerError {
   name: string
   error: string
@@ -3731,7 +3725,6 @@ export interface ConnectionRequestPayload {
   tool_call_id?: string | null
   display?: ConnectionDisplay | null
 }
-/** ``manage_connections`` action ``display``: the list of apps, with these slugs pinned as Suggested. */
 export interface ConnectionDisplay {
   suggested: string[]
 }

@@ -29,15 +29,11 @@ export function openCardRequest(
 
   const card = $cards.get()[params.card_id]
 
-  // The row the card is drawn on: `tool.start` may not have arrived yet.
-  if (card.tool_call_id) {
+  if (isNew && card.tool_call_id) {
     deps.upsertToolCall(sessionId, cardToolPayload(card), 'running')
   }
 
-  deps.updateSessionState(sessionId, state => ({
-    ...state,
-    needsInput: true
-  }))
+  deps.updateSessionState(sessionId, state => (state.needsInput ? state : { ...state, needsInput: true }))
 
   if (!isNew) {
     return

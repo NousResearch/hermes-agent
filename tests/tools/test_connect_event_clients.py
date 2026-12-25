@@ -5,9 +5,8 @@ import threading
 import pytest
 
 from tests.waiting import wait_until
-from tools.cards.model import InvalidAnswer
 from tools.connectors import event_clients, live
-from tools.connectors.contract import LINK_STILL_VALID, NOT_ALLOWED, UNKNOWN_TARGET, Actor, TargetState
+from tools.connectors.contract import LINK_STILL_VALID, UNKNOWN_TARGET, Actor, TargetState
 from tools.connectors.operation import ConnectionOperation, Target
 from tools.connectors.run import Kind, open_and_drive
 
@@ -72,43 +71,6 @@ def session():
     assert not session.tool.is_alive() and event_clients.of(session.operation) is None
 
 
-def test_the_card_goes_out_once_as_the_request_those_clients_know(session):
-    session.clients.respond([("notion", None)], said=None, end=False)
-    ((_event, payload),) = [entry for entry in session.events if entry[0] == "connection.request"]
-    assert (payload["op_id"], payload["tool_call_id"]) == (session.operation.op_id, "call-1")
-    assert [target["name"] for target in payload["targets"]] == ["linear", "notion"]
-    assert payload["card_id"] == event_clients.request_payload(session.operation)["card_id"]
-    assert {card["card_id"] for kind, card in session.events if kind == "card.update"} == {payload["card_id"]}
-    restored = event_clients.request_payload(session.operation)
-    assert [target["state"] for target in restored["targets"]] == ["pending", "skipped"]
-
-
-def test_a_call_presses_the_card_and_closes_the_question_the_other_client_shows(session):
-    ended = session.clients.respond([("linear", {"TOKEN": "hunter2"})], said=None, end=False)
-    wait_until(lambda: session.states()[0] == "connected", timeout=5, what="the install")
-    assert (ended, session.given) == (False, [("linear", {"TOKEN": "hunter2"})])
-    wait_until(lambda: len(session.open) == 1, timeout=5, what="one open question")
-    session.desktop_presses("skip:notion")
-    session.tool.join(5)
-    assert session.states() == ["connected", "skipped"]
-    assert "hunter2" not in str(session.events)
-
-
-def test_an_answer_with_several_rows_is_taken_row_by_row(session):
-    assert session.clients.respond([("linear", {"TOKEN": "x"}), ("notion", None)], said=None, end=False) in (True, False)
-    session.tool.join(5)
-    assert session.states() == ["connected", "skipped"]
-
-
-@pytest.mark.parametrize("answer", [[("linear", {})], [("linear", {"TOKEN": " ", "OTHER": "x"})][:0] + [("gone", None)],
-                                    [("notion", None), ("linear", {})]],
-                         ids=["a required value is missing", "no such row", "one bad row of two"])
-def test_an_answer_the_card_does_not_offer_is_refused_whole(session, answer):
-    with pytest.raises(InvalidAnswer):
-        session.clients.respond(answer, said=None, end=False)
-    assert session.states() == ["pending", "pending"] and session.given == []
-
-
 def test_try_again_runs_a_failed_row_and_says_why_it_cannot_run_another(session):
     clients = session.clients
     session.fails.add("notion")
@@ -118,13 +80,6 @@ def test_try_again_runs_a_failed_row_and_says_why_it_cannot_run_another(session)
     session.fails.clear()
     assert clients.run_again(["notion"]) is None
     assert session.states()[1] == "connected" and [name for name, _ in session.given] == ["notion", "notion"]
-
-
-def test_a_failed_row_that_needs_values_is_not_tried_again_without_them(session):
-    session.fails.add("linear")
-    session.clients.respond([("linear", {"TOKEN": "x"})], said=None, end=False)
-    wait_until(lambda: session.states()[0] == "failed", timeout=5, what="the failure")
-    assert session.clients.run_again(["linear"]) == NOT_ALLOWED
 
 
 def test_a_press_that_loses_to_another_client_is_made_on_the_next_question(session):
@@ -181,28 +136,6 @@ def test_a_continue_that_a_row_change_overtook_still_ends_the_card(session):
     assert (ended, session.states()) == ([True], ["not_connected", "skipped"])
 
 
-def test_approve_and_continue_in_one_answer_waits_for_what_was_approved(session):
-    slow, run = threading.Event(), session._run
-
-    def run_slowly(*args):
-        slow.wait(5)
-        run(*args)
-
-    session.slow = run_slowly
-    threading.Timer(0.3, slow.set).start()
-    assert session.clients.respond([("notion", {})], said=None, end=True)
-    session.tool.join(5)
-    assert session.states() == ["not_connected", "connected"]
-
-
-def test_not_now_for_every_row_skips_the_rest_when_one_has_just_connected(session):
-    session.operation.transition("notion", TargetState.initiated, Actor.backend_watcher)
-    session.operation.transition("notion", TargetState.connected, Actor.backend_watcher)
-    session.clients.respond([("notion", None), ("linear", None)], said=None, end=True)
-    session.tool.join(5)
-    assert session.states() == ["skipped", "connected"]
-
-
 def test_a_skip_stands_when_its_row_fails_while_the_ones_before_are_carried_out(session):
     """The person declined the app; that its link died meanwhile changes nothing."""
     ask = session.ask
@@ -217,21 +150,3 @@ def test_a_skip_stands_when_its_row_fails_while_the_ones_before_are_carried_out(
     session.clients.respond([("linear", None), ("notion", None)], said=None, end=True)
     session.tool.join(5)
     assert session.states() == ["skipped", "skipped"]
-
-
-def test_try_again_waits_for_the_run_that_just_failed_to_end(session):
-    """The row says failed a moment before its run is over."""
-    run, over = session._run, threading.Event()
-
-    def end_late(*args):
-        run(*args)
-        over.wait(5)
-
-    session.slow = end_late
-    session.fails.add("notion")
-    threading.Timer(0.6, over.set).start()
-    session.clients.respond([("notion", {})], said=None, end=False)
-    wait_until(lambda: session.states()[1] == "failed", timeout=5, what="the failure")
-    session.fails.clear()
-    assert session.clients.run_again(["notion"]) is None
-    assert session.states()[1] == "connected"

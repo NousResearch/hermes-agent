@@ -47,13 +47,19 @@ class _Rows:
         self._tick_seconds = tick_seconds
         self._next_look = 0.0
         self._runs: dict[str, threading.Thread] = {}
+        self._last_key: tuple[int, tuple[str, ...]] | None = None
 
-    def data(self) -> ConnectData:
-        snapshot = self._operation.snapshot()
+    def _working(self) -> tuple[str, ...]:
+        return tuple(target.name for target in self._operation.targets if self._running(target.name))
+
+    def data(self, snapshot: dict | None = None, working: tuple[str, ...] | None = None) -> ConnectData:
+        snapshot = self._operation.snapshot() if snapshot is None else snapshot
+        working = self._working() if working is None else working
+        self._last_key = (snapshot["seq"], working)
         return ConnectData.model_validate({
             "op_id": self._operation.op_id,
             "targets": connector_ui_payload(snapshot["targets"]),
-            "working": [target.name for target in self._operation.targets if self._running(target.name)],
+            "working": list(working),
             "display": None if self._kind.suggested is None else {"suggested": self._kind.suggested},
         })
 
@@ -68,14 +74,20 @@ class _Rows:
     def answer(self, card: Card[ConnectData], answer: CardAnswer) -> None:
         verb, _, name = str(answer.action).partition(":")
         _PRESSES[verb](self, name, answer.values)
-        card.change(state=CardState.open)
-        self._redraw(card)
+        self._redraw(card, force_open=True)
 
-    def _redraw(self, card: Card[ConnectData]) -> None:
+    def _redraw(self, card: Card[ConnectData], *, force_open: bool = False) -> None:
         settled = self._operation.settle_if_all_resolved() or self._operation.settled
-        data = self.data()
-        if settled or data != card.data:
-            card.change(data=data, state=CardState.done if settled else None)
+        snapshot = self._operation.snapshot()
+        working = self._working()
+        key = (snapshot["seq"], working)
+        if not settled and not force_open and key == self._last_key:
+            return
+        data = self.data(snapshot, working)
+        if settled:
+            card.change(data=data, state=CardState.done)
+        elif force_open or data != card.data:
+            card.change(data=data, state=CardState.open if force_open else None)
 
     def _run(self, name: str, values: dict[str, str | bool]) -> None:
         target = self._operation.target(name)

@@ -10,7 +10,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Dict, List, Optional
 
-from tools.connectors.contract import Actor, SettleReason, TargetState, allowed, resolves
+from tools.connectors.contract import (
+    LINK_STILL_VALID, SETTLED, UNKNOWN_TARGET, Actor, SettleReason, TargetState, allowed, resolves)
 
 logger = logging.getLogger(__name__)
 
@@ -277,3 +278,15 @@ class ConnectionOperation:
 class DetachedOperation(ConnectionOperation):
 
     on_change = None
+
+
+def validate_retry_targets(operation: ConnectionOperation, names: list[str]) -> tuple[list[Target] | None, str | None]:
+    raw_targets = [operation.target(name) for name in names]
+    if any(target is None for target in raw_targets):
+        return None, UNKNOWN_TARGET
+    targets = [target for target in raw_targets if target is not None]
+    if any(target.state not in (TargetState.failed, TargetState.expired) for target in targets):
+        return None, LINK_STILL_VALID
+    if operation.settled:
+        return None, SETTLED
+    return targets, None

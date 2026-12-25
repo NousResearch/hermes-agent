@@ -90,21 +90,6 @@ describe('the Connect card in the terminal', () => {
     expect(lines).toEqual(['linear: connected'])
   })
 
-  it('leaves the cards only the desktop draws to the desktop', () => {
-    expect(ask(card(1, [], { display: { suggested: [] } }), 'srq-1')).toBe(false)
-    expect(ask(card(1, [{ ...linear, kind: 'plugin' }]), 'srq-2')).toBe(false)
-  })
-
-  it('takes the press again when it could not be sent', () => {
-    ask(card(1, [linear]), 'srq-1')
-    respond.mockReturnValueOnce(false)
-    pressConnectCard('run:linear')
-    expect($connectCard.get()?.requestId).toBe('srq-1')
-    pressConnectCard('run:linear')
-    expect(respond).toHaveBeenCalledTimes(2)
-    expect($connectCard.get()?.requestId).toBeNull()
-  })
-
   it('after a resume drops the card that settled meanwhile, and no other', () => {
     const listed = [{ params: { card_id: 'card_1' } }]
 

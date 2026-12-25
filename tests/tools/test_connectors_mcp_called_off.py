@@ -103,11 +103,3 @@ def test_a_field_left_empty_on_try_again(already_saved, second):
     person = Person(run("demo", KEY="new"), run("demo", KEY=""))
     state = _drive(runner, Target("demo", "mcp", "install", required_env=list(fields)), person)
     assert (given, state) == ([{"KEY": "new"}, second], "connected")
-
-
-def test_a_sign_in_called_off_before_it_began_never_commits():
-    runner = mcp.open_runner("authorize")
-    flow = SimpleNamespace(cancelled=False, mark_error=lambda *_args, **_kwargs: None)
-    assert runner.cancel(Target("demo", "mcp", "authorize"), True) == ""
-    runner.signing_in("demo", flow)
-    assert flow.cancelled

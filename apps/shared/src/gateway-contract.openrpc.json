@@ -13945,7 +13945,6 @@
         "type": "object"
       },
       "CatalogAppState": {
-        "description": "The desktop app a catalog plugin drives, from its ``hermes_platform`` declaration.",
         "enum": [
           "present",
           "missing_app",
@@ -13957,7 +13956,6 @@
       },
       "CatalogApproved": {
         "additionalProperties": false,
-        "description": "The non-secret Advanced choices the user approved on a catalog row; a Try again after the\noperation settled repeats them.",
         "properties": {
           "force": {
             "title": "Force",
@@ -14023,7 +14021,6 @@
       },
       "CatalogScan": {
         "additionalProperties": false,
-        "description": "The catalog's security scan of the pinned commit; read-only on the card.",
         "properties": {
           "status": {
             "$ref": "#/components/schemas/CatalogScanStatus"
@@ -14051,7 +14048,6 @@
       },
       "CatalogServerError": {
         "additionalProperties": false,
-        "description": "An MCP server an installed plugin brought that did not connect, with the raw reason.",
         "properties": {
           "name": {
             "title": "Name",
@@ -16050,7 +16046,6 @@
       },
       "ConnectionDisplay": {
         "additionalProperties": false,
-        "description": "``manage_connections`` action ``display``: the list of apps, with these slugs pinned as Suggested.",
         "properties": {
           "suggested": {
             "items": {
@@ -16174,7 +16169,7 @@
       },
       "ConnectionOperationTarget": {
         "additionalProperties": false,
-        "description": "``Target.snapshot``: the link minted up front rides here, never in the model result. ``extra``\nkeys a leg records (``tools``, ``hint``) are typed here as they appear.",
+        "description": "``Target.snapshot``: ``connect_url`` rides here, never in the model result.",
         "properties": {
           "name": {
             "title": "Name",
@@ -16825,7 +16820,6 @@
       },
       "ConnectionTargetEnvField": {
         "additionalProperties": false,
-        "description": "One credential an MCP install still needs; the card renders a field per entry and sends the\nvalues back with the approval.",
         "properties": {
           "name": {
             "title": "Name",
@@ -16877,7 +16871,7 @@
       },
       "ConnectionTargetLaunch": {
         "additionalProperties": false,
-        "description": "What an MCP row will run (``stdio`` command line) or contact (``remote`` URL); scrubbed\ndisplay text, never env values or headers.",
+        "description": "Scrubbed MCP launch display text; never env values or headers.",
         "properties": {
           "kind": {
             "$ref": "#/components/schemas/ConnectionTargetLaunchKind"
@@ -16942,7 +16936,6 @@
         "type": "string"
       },
       "ConnectionTargetState": {
-        "description": "``tools/connectors/contract.py::TargetState``.",
         "enum": [
           "pending",
           "initiated",

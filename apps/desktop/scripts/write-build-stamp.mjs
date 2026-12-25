@@ -9,7 +9,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs"
 import { resolve, join, relative, posix } from "path"
 import productIdentity from "../product-identity.cjs"
-import { COMMIT_TAG_RE, channelBuildRequest, releaseVersion } from "../../../scripts/msix-shared.mjs"
+import { CANARY_TAG_RE, COMMIT_TAG_RE, channelBuildRequest, releaseVersion } from "../../../scripts/msix-shared.mjs"
 import { validateBundleEnvironment } from "./bundle-env.mjs"
 import { execFileSync } from "child_process"
 
@@ -260,7 +260,11 @@ export function buildStampPayload(stamp, env = process.env, platform = process.p
     store: 'microsoft-store',
     // Linux bundles ship only an AppImage; the app falls back to external when it runs as anything else.
     bundled: { win32: 'app-installer', darwin: 'electron-updater', linux: 'electron-updater' }[platform] || 'external',
-    light: platform === 'darwin' ? 'electron-updater' : 'external'
+    // Only Canaries publish Light's Windows and Linux feeds; any other Light build has none to poll.
+    light: {
+      darwin: 'electron-updater',
+      ...(CANARY_TAG_RE.test(env.HERMES_PAYLOAD_TAG || '') && { win32: 'app-installer', linux: 'electron-updater' })
+    }[platform] || 'external'
   }[variant]
   if (!updateMechanism) throw new Error(`Unknown desktop variant: ${variant}`)
   if (channelBuild && (updateMechanism === 'external' || platform === 'linux')) throw new Error('Channel builds require a supported native update owner')

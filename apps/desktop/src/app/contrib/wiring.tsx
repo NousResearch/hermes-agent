@@ -195,6 +195,7 @@ import { useSessionTileDelegate } from './hooks/use-session-tile-delegate'
 import { MainWindowOverlays } from './main-window-overlays'
 import { McpInstallDeepLinkDialog } from './mcp-install-deeplink-dialog'
 import { useTitlebarToolContributions } from './panes'
+import { ScopedTitlebarBody } from './scoped-titlebar-body'
 import { type AmbientGatewayRequest, createSessionRpcDispatcher } from './session-rpc-dispatcher'
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
 import { ChatRoutesSurface, SidebarSurface, StatusbarSurface, TerminalSurface } from './surfaces'
@@ -1274,8 +1275,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const titlebarToolsWidth =
     paneToolCount > 0 ? `calc(${systemToolsWidth} + ${titlebarToolsWidthCss(paneToolCount)})` : systemToolsWidth
 
-  const leftToolsWidth = titlebarToolsWidthCss(clusters.left)
-
   // Native caption reservations can translate chrome without resizing it.
   useEffect(() => {
     window.dispatchEvent(new CustomEvent(TITLEBAR_CHROME_CHANGED_EVENT))
@@ -1290,26 +1289,26 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           style={
             {
               ...controlsVars,
-              '--titlebar-controls-width': leftToolsWidth,
               '--titlebar-controls-y-nudge': titlebarControlsYNudge(titlebarChrome),
-              '--titlebar-tools-right': titlebarToolsRight,
-              '--titlebar-tools-width': titlebarToolsWidth,
-              '--shell-preview-toolbar-gap': systemToolsWidth
+              '--titlebar-tools-right': titlebarToolsRight
             } as CSSProperties
           }
         >
-          {/* HUD and the popped-out Browser have no titlebar to hang these off —
-            the clusters are `fixed`, so without this they'd float over the
-            surface as orphaned buttons. */}
-          {!isHudWindow() && !isBrowserWindow() && (
-            <TitlebarControls
-              leftTools={leftTitlebarTools}
-              onOpenSettings={() => navigate(SETTINGS_ROUTE)}
-              tools={rightTitlebarTools}
-            />
-          )}
-          {children}
-          {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
+          <ScopedTitlebarBody
+            controls={
+              <TitlebarControls
+                leftTools={leftTitlebarTools}
+                onOpenSettings={() => navigate(SETTINGS_ROUTE)}
+                tools={rightTitlebarTools}
+              />
+            }
+            sessionTab={<TitlebarSessionTab />}
+            showChrome={!isHudWindow() && !isBrowserWindow()}
+            systemToolsWidth={systemToolsWidth}
+            titlebarToolsWidth={titlebarToolsWidth}
+          >
+            {children}
+          </ScopedTitlebarBody>
           {!isHudWindow() && customWindowControls && (
             <WindowControls
               isFullscreen={Boolean(connection?.isFullscreen)}

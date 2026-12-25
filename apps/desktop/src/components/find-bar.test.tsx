@@ -934,4 +934,12 @@ describe('FindBar files pane positioning', () => {
     aside.remove()
     await waitFor(() => expect(bar.style.right).toBe(''))
   })
+
+  it('portals directly into document.body so opening avoids ancestor shell style invalidation', async () => {
+    openFindBar()
+    renderFindBar()
+
+    const bar = await screen.findByRole('search')
+    expect(bar.parentElement).toBe(globalThis.document.body)
+  })
 })

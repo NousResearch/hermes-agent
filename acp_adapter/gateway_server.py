@@ -528,6 +528,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         current = self._admissions.get(session_id)
         return list(dict.fromkeys([*reversed(inflight), *([current] if current is not None else [])]))
 
+    def _automation_admissions(self, session_id):
+        """The running turn's admissions when the gateway started it itself (finished background work, a
+        timer), by the owner's own ``automation`` label. Nobody is waiting on that turn, so Stop here is
+        its Stop. A person's input in the same execution makes it theirs, and it is left alone."""
+        running = [row for row in self._snapshots.get(session_id, {}).get("pending", [])
+                   if row.get("status") == "started"]
+        return [row["admission_id"] for row in running] if all(row.get("automation") for row in running) else []
+
     def _session_input_ids(self, session_id):
         retained = self._unacked.get(session_id)
         return list(dict.fromkeys([
@@ -586,12 +594,14 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
 
     async def _cancel_session_work(self, session_id, *, tolerate_not_found=False, extra_admission=None):
         """Cancel all ACP-owned work for *session_id* (unacked/in-flight input_ids + owned
-        admissions) queued-first on the authority, falling back cleanly on older owners."""
+        admissions) and a running turn the gateway started itself, queued-first on the authority,
+        falling back cleanly on older owners."""
         from hermes_cli.gateway_client import GatewayRPCError
         self._cancel_active_staging(session_id)
         owned = self._owned_admissions(session_id)
         if extra_admission is not None and extra_admission not in owned:
             owned.append(extra_admission)
+        owned.extend(aid for aid in self._automation_admissions(session_id) if aid not in owned)
         input_ids = self._session_input_ids(session_id)
         if not input_ids and not owned:
             return

@@ -1682,7 +1682,7 @@ def _register_connected_into_current_scope(servers: dict) -> int:
                    if scope in scopes and _key_name(key) not in servers
                    and not (session_owned and _key_scope(key) == scope)}
         foreign = {_key_name(key) for key in _store.servers if _key_scope(key) != scope}
-    from tools.mcp.manager import _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
+    from tools.mcp.manager import _forget_lazy_server, _owner_secret_scope  # health: allow PLC0415 -- avoid handlers<->manager cycle
     with _owner_secret_scope():
         profile_servers = _transport._load_mcp_config() if omitted else {}
         judged = {**{name: profile_servers.get(name) for name in omitted}, **servers}
@@ -1691,7 +1691,7 @@ def _register_connected_into_current_scope(servers: dict) -> int:
                         if name in foreign and config is not None and mcp_server_enabled(config)}
 
     with _store.lock:
-        stale = []
+        stale, lazy_stale = [], []
         for key, scopes in _store.tool_scopes.items():
             if scope not in scopes:
                 continue
@@ -1700,11 +1700,12 @@ def _register_connected_into_current_scope(servers: dict) -> int:
                 continue
             server = _store.servers.get(key)
             config = judged[name]
-            if (server is None and key in _store.lazy_configs
-                    and config is not None and mcp_server_enabled(config)):
-                # A lazy server has no connection until its first call. Judged as a dead shared
-                # connection it loses its tools here while the lazy ledgers still list it as
-                # registered, so no later pass offers them again.
+            if server is None and _key_scope(key) == scope and key in _store.lazy_configs:
+                # A lazy server has no connection until its first call, so it is not judged as a dead
+                # one: its cached tools stay while the entry they were registered from is unchanged.
+                spec = _models.ServerSpec.from_config
+                if config is None or spec(name, _store.lazy_configs[key]) != spec(name, config):
+                    lazy_stale.append(key)
                 continue
             cross_profile = _key_scope(key) != scope
             if (config is None or not mcp_server_enabled(config) or server is None
@@ -1714,7 +1715,9 @@ def _register_connected_into_current_scope(servers: dict) -> int:
                 stale.append(key)
             elif cross_profile:
                 _store.adopted_identities.setdefault(key, {})[scope] = resolved_ids.get(name)
-    for key in stale:
+    for key in lazy_stale:
+        _forget_lazy_server(key)  # or no later pass registers the server again
+    for key in stale + lazy_stale:
         _remove_server_scope(key, scope)
 
     registered_servers = 0

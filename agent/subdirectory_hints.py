@@ -126,6 +126,21 @@ def _nav_targets(cmd: str) -> list:
     return targets
 
 
+def _cat_operands(cmd: Any) -> list:
+    """Files a lone ``cat a b`` prints whole; nothing once a pipe, redirect or second command is involved."""
+    if not isinstance(cmd, str):
+        return []
+    lexer = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    if tokens[:1] != ["cat"] or any(set(t) <= set("();<>|&") for t in tokens):
+        return []
+    return [t for t in tokens[1:] if not t.startswith("-")]
+
+
 # A container cwd is not a host path: a docker/local session whose working dir is the backend
 # container's default /home (or /root) home must not start hint discovery either — the same
 # vacuous-containment hazard as the desktop home pin, just container-shaped (#76902).
@@ -214,30 +229,35 @@ class SubdirectoryHintTracker:
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
         if self._home_is_working_dir:
             return None
-        read_targets = self._read_targets(tool_args)
+        whole_reads = self._whole_reads(tool_name, tool_args)
         all_hints = [
             h for d in self._extract_directories(tool_name, tool_args)
-            if (h := self._load_hints_for_directory(d, read_targets=read_targets))
+            if (h := self._load_hints_for_directory(d, whole_reads=whole_reads))
         ]
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
-    def _read_targets(self, args: dict[str, Any]) -> set[Path]:
-        """Resolved files named directly by the call's path args. A hint file the
-        model is reading itself must not come back a second time as a hint
-        (reading ``apps/desktop/AGENTS.md`` doubled the file in the result)."""
-        targets: set[Path] = set()
-        for key in _PATH_ARG_KEYS:
-            val = args.get(key)
-            if not (isinstance(val, str) and val.strip()):
-                continue
+    def _whole_reads(self, tool_name: str, args: dict[str, Any]) -> dict[Path, float]:
+        """``{resolved file: line limit}`` for files this call returns from their first line on. Such a
+        hint file must not come back a second time as a hint (reading ``apps/desktop/AGENTS.md`` doubled
+        it in the result). A patch, a grep or a slice does not show the file, so it still gets the hint."""
+        limit = float("inf")
+        if tool_name == "read_file":
+            names = [args.get("path") or args.get("file_path") or ""]
             try:
-                p = Path(val).expanduser()
-                p = (p if p.is_absolute() else self.working_dir / p).resolve()
-                if p.is_file():
-                    targets.add(p)
-            except (OSError, ValueError, RuntimeError):
+                if int(args.get("offset") or 1) != 1:
+                    return {}
+                limit = int(args.get("limit") or 0) or limit
+            except (TypeError, ValueError):
+                return {}
+        else:
+            names = _cat_operands(args.get("command")) if tool_name in _COMMAND_TOOLS else []
+        reads: dict[Path, float] = {}
+        for name in names:
+            try:
+                reads[(self.working_dir / Path(name).expanduser()).resolve()] = limit
+            except (OSError, TypeError, ValueError, RuntimeError):
                 pass
-        return targets
+        return reads
 
     def _extract_directories(self, tool_name: str, args: dict[str, Any]) -> list:
         """Extract directory paths from tool call arguments."""
@@ -321,7 +341,7 @@ class SubdirectoryHintTracker:
             return True  # outside the tree — already rejected upstream
         return any(part in _EXCLUDED_DIR_NAMES for part in rel_parts)
 
-    def _load_hints_for_directory(self, directory: Path, read_targets: Optional[set[Path]] = None) -> Optional[str]:
+    def _load_hints_for_directory(self, directory: Path, whole_reads: Optional[dict[Path, float]] = None) -> Optional[str]:
         """Load the first hint file in *directory*; formatted text or None."""
         self._loaded_dirs.add(directory)
         if self._home_is_working_dir or not self._within_working_dir(directory):
@@ -345,7 +365,7 @@ class SubdirectoryHintTracker:
                     logger.debug("Skipping duplicate hint content at %s (digest %s)", hint_path, digest[:12])
                     return None
                 self._loaded_digests.add(digest)
-                if target in (read_targets or ()):
+                if len(content.splitlines()) <= (whole_reads or {}).get(target, 0):
                     # The call itself returns this file; the digest is now loaded so a later
                     # visit to the directory does not re-send it either.
                     logger.debug("Skipping hint %s: the tool call reads that file directly", hint_path)

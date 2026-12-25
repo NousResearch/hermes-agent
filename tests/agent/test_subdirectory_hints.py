@@ -470,16 +470,28 @@ class TestHomeWorkingDirGuard:
 
 
 class TestDirectlyReadHintFile:
-    """Reading a hint file itself must not append the same file again as a hint
-    (port of anomalyco/opencode#52382)."""
+    """A call that returns a hint file whole must not append the same file again as a hint; a call that
+    only touches it must, or the agent works in that folder without its rules."""
 
-    def test_reading_the_hint_file_is_not_echoed_as_a_hint(self, project):
+    @pytest.mark.parametrize("tool,args", [
+        ("read_file", {"path": "backend/AGENTS.md"}),
+        ("read_file", {"path": "backend/AGENTS.md", "offset": 1, "limit": 500}),
+        ("terminal", {"command": "cat backend/AGENTS.md"}),
+    ])
+    def test_reading_the_hint_file_is_not_echoed_as_a_hint(self, project, tool, args):
         tracker = SubdirectoryHintTracker(str(project))
-        assert tracker.check_tool_call("read_file", {"path": str(project / "backend" / "AGENTS.md")}) is None
+        assert tracker.check_tool_call(tool, args) is None
         # The model holds the content now: a later visit to the directory stays quiet too.
         assert tracker.check_tool_call("read_file", {"path": str(project / "backend" / "src" / "main.py")}) is None
 
-    def test_reading_a_sibling_file_still_discovers_the_hint(self, project):
-        tracker = SubdirectoryHintTracker(str(project))
-        hints = tracker.check_tool_call("read_file", {"path": str(project / "backend" / "src" / "main.py")})
+    @pytest.mark.parametrize("tool,args", [
+        ("read_file", {"path": "backend/src/main.py"}),
+        ("read_file", {"path": "backend/AGENTS.md", "limit": 1}),
+        ("read_file", {"path": "backend/AGENTS.md", "offset": 3}),
+        ("patch", {"path": "backend/AGENTS.md", "old_string": "FastAPI", "new_string": "Flask"}),
+        ("terminal", {"command": "cat backend/AGENTS.md | grep hints"}),
+        ("terminal", {"command": "wc -l backend/AGENTS.md"}),
+    ])
+    def test_a_call_that_does_not_show_the_whole_file_still_gets_the_hint(self, project, tool, args):
+        hints = SubdirectoryHintTracker(str(project)).check_tool_call(tool, args)
         assert hints and "Use FastAPI" in hints

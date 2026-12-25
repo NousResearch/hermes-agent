@@ -41,7 +41,7 @@ import sys
 import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from html import escape as _html_escape
 from pathlib import Path
@@ -2343,7 +2343,7 @@ class MatrixAdapter(BasePlatformAdapter):
         try:
             from hermes_cli.lifecycle import has_hook
             return has_hook("gateway_platform_event")
-        except Exception:
+        except Exception:  # health: allow BLE001 -- optional hook-registry lookup; a missing hook means no subscriber
             return False
 
     async def _emit_matrix_platform_event(
@@ -2384,7 +2384,7 @@ class MatrixAdapter(BasePlatformAdapter):
         new_content = new_content if isinstance(new_content, dict) else source_content
         raw_text = new_content.get("body")
         text = raw_text[:8192] if isinstance(raw_text, str) else None
-        edited_at = datetime.fromtimestamp(event_ts, tz=timezone.utc).isoformat() if event_ts else None
+        edited_at = datetime.fromtimestamp(event_ts, tz=UTC).isoformat() if event_ts else None
         await self._emit_matrix_platform_event(
             "message_edited",
             {"chat_id": room_id, "message_id": str(target_id), "thread_id": None,

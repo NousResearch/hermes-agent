@@ -539,6 +539,12 @@ def _relabel_message_images(msg: Any, sanitized: dict | None) -> dict | None:
     return {**base, "content": parts} if changed else sanitized
 
 
+def failed_finish_reason(response: Any) -> str | None:
+    """The finish reason with which the provider says this reply failed, or None."""
+    reason = _normalize_finish_reason(getattr(response.choices[0], "finish_reason", None))
+    return reason if reason in PROVIDER_ERROR_FINISH_REASONS else None
+
+
 class ChatCompletionsTransport(ProviderTransport):
     """Transport for api_mode='chat_completions'."""
 
@@ -796,7 +802,7 @@ class ChatCompletionsTransport(ProviderTransport):
         """Check that response has valid choices and is not a router failure shim."""
         if response is None or not getattr(response, "choices", None):
             return False
-        if _normalize_finish_reason(getattr(response.choices[0], "finish_reason", None)) in PROVIDER_ERROR_FINISH_REASONS:
+        if failed_finish_reason(response):
             return False  # the provider says this reply failed: retry it, never keep it as the answer
         return not is_router_timeout_shim(response)
 

@@ -61,13 +61,16 @@ _RUNNER_CAPTURE_BYTES = 1_000_000
 # Runner-side cap on a cell's full-stdout spill, in characters (the runner slices str).
 _RUNNER_SPILL_CHARS = 5_000_000
 
+# Where a running cell's printed text is mirrored, in the kernel's own directory.
+_LIVE_OUTPUT_NAME = "cell_live_output.txt"
+
 # Read bound for a cell spill file, in bytes: the runner writes at most _RUNNER_SPILL_CHARS
 # characters as UTF-8 (<= 4 bytes each) plus a short marker, so anything larger at that
 # name is a swapped-in file, not our spill. A char-count bound here would refuse genuine
 # multibyte (CJK, accented) spills and drop them to the clipped-head fallback.
 _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 
-# Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
+# Shared by both generated runners (which define _CAPTURE_LIMIT and _LIVE_PATH first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
@@ -129,6 +132,40 @@ def _move_to_terminal_cwd(new_cwd):
     _PYTHONPATH_BLOCK = moved
 
 
+class _LiveText(io.StringIO):
+    """Captured cell text, mirrored to a file as it is printed: a cell killed at its time limit
+    never replies, so the host reads what it printed from there."""
+    def __init__(self, mirror):
+        super().__init__()
+        self._mirror, self._room = mirror, 1_000_000
+
+    def write(self, text):
+        written = super().write(text)
+        if self._room > 0:
+            try:
+                self._mirror.write(text[:self._room].encode("utf-8", "replace"))
+                self._room -= len(text)
+            except Exception:  # no mirror, closed, or disk full: the capture above still holds the text
+                self._room = 0
+        return written
+
+
+def _open_mirror():
+    try:
+        fd = os.open(_LIVE_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        return os.fdopen(fd, "wb", buffering=0)
+    except OSError:
+        return None
+
+
+def _drop_mirror(mirror):
+    try:
+        mirror.close()
+        os.unlink(_LIVE_PATH)
+    except Exception:
+        pass
+
+
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
 
@@ -181,7 +218,8 @@ def _starting_directory():
 def run_cell(request, execution_count):
     """Exec one cell; returns (response payload, FULL stdout text)."""
     global _LAST_TERMINAL_CWD
-    out, err = io.StringIO(), io.StringIO()
+    mirror = _open_mirror()
+    out, err = _LiveText(mirror), _LiveText(mirror)
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
@@ -201,6 +239,7 @@ def run_cell(request, execution_count):
         status, trace = "exit", "SystemExit: " + repr(exc.code)
     except BaseException:
         status, trace = "error", traceback.format_exc()
+    _drop_mirror(mirror)
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
@@ -229,6 +268,7 @@ _SENTINEL = os.environ["HERMES_KERNEL_SENTINEL"]
 _CAPTURE_LIMIT = {_RUNNER_CAPTURE_BYTES}
 _SPILL_DIR = os.environ.get("HERMES_KERNEL_SPILL_DIR", "")
 _SPILL_CAP = {_RUNNER_SPILL_CHARS}
+_LIVE_PATH = os.path.join(_SPILL_DIR, "{_LIVE_OUTPUT_NAME}")
 _PARENT_PROCESS_HANDLE = os.environ.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", "")
 
 
@@ -1073,6 +1113,20 @@ def _sanitize_cell_spill(kernel: SessionKernel, cell_spill: str) -> str:
         return ""
 
 
+def _read_live_output(kernel: SessionKernel) -> str:
+    """What a cell that never replied had printed. Cell code can replace the file, so only a
+    bounded regular file is read (a FIFO would park this thread)."""
+    try:
+        fd = os.open(os.path.join(kernel.tmpdir or "", _LIVE_OUTPUT_NAME),
+                     os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as fh:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return ""
+            return fh.read(_CELL_SPILL_READ_CAP).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
 def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[str, Any], *,
                  timeout: int, sandbox_tools: frozenset, reused: bool,
                  state_reset: bool, exec_start: float, lost_why: str = "") -> dict[str, Any]:
@@ -1084,6 +1138,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         return _sanitize_output_text(text)
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
+        payload = {**payload, "stdout": _read_live_output(kernel)}  # before the teardown removes the file
         _REGISTRY.discard(key, kernel)
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))

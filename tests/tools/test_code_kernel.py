@@ -333,8 +333,9 @@ class TestKernelLifecycle(unittest.TestCase):
 
     def test_timeout_kills_the_kernel_and_reports_state_loss(self):
         with _kernel_config(timeout=1):
-            slow = _run("import time\ntime.sleep(30)")
+            slow = _run("import time\nprint('item 7 sent', flush=True)\ntime.sleep(30)")
             self.assertEqual(slow["status"], "timeout", slow)
+            self.assertTrue(slow["output"].startswith("item 7 sent"), slow)  # else the work gets repeated
             self.assertIn("state was lost", slow["error"])
         self.assertEqual(len(_KERNELS), 0)
         with _kernel_config():

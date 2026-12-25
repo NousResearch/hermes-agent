@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, tool_errors_since
-from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
+from tools.code_kernel import _LIVE_OUTPUT_NAME, RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +54,7 @@ import traceback
 KDIR = os.environ["HERMES_KERNEL_DIR"]
 CELLS = os.path.join(KDIR, "cells")
 _CAPTURE_LIMIT = {capture_limit}
+_LIVE_PATH = os.path.join(CELLS, "{live_name}")
 IDLE_EXIT_SECONDS = {idle_exit}
 
 {cell_source}
@@ -252,7 +253,7 @@ def _spawn_remote_kernel(env, env_type: str, owner: str, task_env_id: str,
                          "remote kernel dir setup", timeout=15)
         rpc_token = secrets.token_urlsafe(32)
         _remote_write(env, f"{kernel_dir}/kernel_runner.py", REMOTE_KERNEL_RUNNER_SOURCE.format(
-            cell_source=RUNNER_CELL_SOURCE, capture_limit=MAX_STDOUT_BYTES, idle_exit=idle_exit), check=True)
+            cell_source=RUNNER_CELL_SOURCE, live_name=_LIVE_OUTPUT_NAME, capture_limit=MAX_STDOUT_BYTES, idle_exit=idle_exit), check=True)
         _remote_write(env, f"{kernel_dir}/hermes_tools.py",
                       generate_hermes_tools_module(list(sandbox_tools), transport="file"), check=True)
         # kernel.env is removed after sourcing: the runner's env keeps the
@@ -371,7 +372,12 @@ def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str
                 logger.debug("remote kernel: cell result cleanup failed", exc_info=True)
             return status, payload
         time.sleep(_CELL_POLL_INTERVAL)
-    return "timeout", {}
+    try:
+        return "timeout", {"stdout": kernel.sh(f"cat {q_cells}/{_LIVE_OUTPUT_NAME} 2>/dev/null", timeout=20)}
+    except Exception:
+        # The timeout itself must still be reported when the sandbox cannot be read any more.
+        logger.warning("remote kernel: could not read the timed-out cell's output", exc_info=True)
+        return "timeout", {}
 
 
 def execute_in_remote_kernel(

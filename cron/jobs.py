@@ -41,7 +41,7 @@ from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_enabled_toolsets, _normalize_failure_deliver,
     _normalize_job_optional_text, drop_default_mark_on_tool_edit,
 )
-from cron import jobs_time
+from cron import clock_correction, jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
@@ -2127,6 +2127,8 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
         jobs_time.prune_inherited_knobs(updated)
     if "jitter_seconds" in updates:
         jobs_time.prune_inherited_knobs(updated)
+    if {"schedule", "timezone"}.intersection(updates):
+        updated[clock_correction.SET_AT_KEY] = _hermes_now().isoformat()
     if "schedule" in updates:
         _apply_schedule_update(updated, updates, job_id)
         # next_run_at now follows the new schedule; a stale quota_hold_until would only shield
@@ -2630,7 +2632,6 @@ def claim_dispatch(job_id: str) -> bool:
             # A prior tick claimed the dispatch then died — a genuinely wedged claim. Remove it so
             # it stops appearing due, leaving an operator-visible diagnostic.
             jobs.pop(i)
-            # See #73973.
             save_jobs(jobs, removed_ids={job_id})
             from cron.jobs_oneshot_diagnostics import write_wedged
             write_wedged(job)
@@ -2894,8 +2895,7 @@ def get_due_jobs() -> list[dict[str, Any]]:
     """Return all jobs due now. A recurring job more than one period stale (gateway down, or a run
     overran the interval) has its backlog collapsed — next_run_at fast-forwards so nothing
     burst-fires — but still fires ONCE now (via mark_job_run, consuming one ``repeat.times`` run),
-    avoiding the perpetual-defer loop (#33315) for runs longer than interval + grace.
-    """
+    avoiding the perpetual-defer loop (#33315) for runs longer than interval + grace."""
     from cron.occurrences import shared_ledger_connection
 
     with _jobs_lock(), shared_ledger_connection():  # one executions.db open per scan (#133883)
@@ -2921,6 +2921,8 @@ class _DueScan:
         """Write *fields* onto the raw record for *job_id* and flag a save (no-op if missing)."""
         rj = self.find(job_id)
         if rj is not None:
+            if "next_run_at" in fields:
+                fields[clock_correction.SET_AT_KEY] = self.now.isoformat()
             rj.update(fields)
             self.needs_save = True
 
@@ -3214,6 +3216,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
         return False
 
     next_run = _restore_unclaimed_slot(job, scan) or job.get("next_run_at") or _recover_missing_next_run(job, scan)
+    next_run = clock_correction.reanchor(job, scan, next_run)
     if not next_run:
         return False
     # A pinned job's stored instant must be normalized into ITS zone: the cron repair and
@@ -3274,7 +3277,6 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     # late.
     if not manual_run and recurring:
         lateness = max(0.0, _elapsed_seconds(now, d.next_run_dt))
-        # See #99879.
         dispatch_stamp = {
             "scheduled_at": next_run,
             "dispatched_at": now.isoformat(),

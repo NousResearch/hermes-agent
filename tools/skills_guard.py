@@ -13,9 +13,12 @@ import hashlib
 import io
 import json
 import tokenize
+from bisect import bisect_right
+from collections import Counter
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone, UTC
+from itertools import accumulate
 from pathlib import Path
 from typing import List, Tuple
 
@@ -1041,22 +1044,44 @@ def _padded_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
 _JS_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ""}
 _JS_RUN = (r"(?:\brunIn(?:This|New)?Context|\bnew\s+(?:[\w$]+\.)?Script|\bnew\s+Function|(?<![.\w$\"'`])eval"
            r"|\._compile)\s*\(\s*")
-_JS_UNPACK = (r"(?:(?:[\w$]+\.)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
-              r"(?:Buffer\.from\s*\([^()\n]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
+_JS_UNPACK = (r"(?:(?:[\w$]+\s*\.\s*)?(?:inflate|inflateRaw|gunzip|unzip|brotliDecompress)Sync\s*\(\s*)?"
+              r"(?:Buffer\s*\.\s*from\s*\([^()]*['\"]base64['\"]|(?:[\w$]+\.)?atob\s*\()")
 _JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
-_JS_NAMES_UNPACKED = re.compile(r"(?<![\w$.])([\w$]+)\s*=\s*" + _JS_UNPACK)
-# The variable itself, not a slice of it, under a name minifiers do not hand out again and again (`e`, `t`).
-_JS_RUNS_NAME = re.compile(_JS_RUN + r"([\w$]{3,})\s*(?:[,)]|\.toString\b)")
+# Braces, a variable given the unpacked data, and a variable run as code: itself, not a slice of it, under a name
+# minifiers do not hand out again and again (`e`, `t`).
+_JS_SCOPE_EVENTS = re.compile(
+    rf"(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
+    rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)")
+
+
+def _runs_unpacked_variable(text: str) -> list[int]:
+    """Offsets where a variable holding unpacked data runs as code, while the block that assigned it is still open:
+    an unrelated function's parameter of the same name is another value."""
+    hits, blocks, live = [], [[]], Counter()
+    for m in _JS_SCOPE_EVENTS.finditer(text):
+        if m["unpacked"]:
+            blocks[-1].append(m["unpacked"])
+            live[m["unpacked"]] += 1
+        elif m["run"]:
+            if live[m["run"]]:
+                hits.append(m.start())
+        elif m["brace"] == "{":
+            blocks.append([])
+        else:
+            live.subtract(blocks.pop())
+            blocks = blocks or [[]]
+    return hits
 
 
 def _packed_code_findings(lines: list[str], rel_path: str) -> list[Finding]:
     if Path(rel_path).suffix.lower() not in _JS_SUFFIXES:
         return []
-    unpacked = {m[1] for line in lines for m in _JS_NAMES_UNPACKED.finditer(line)}
-    return [Finding("packed_code_exec", "high", "obfuscation", rel_path, i, line.strip()[:120],
-                    "unpacks base64 data and runs it as code (the scanner cannot read what it runs)")
-            for i, line in enumerate(lines, start=1)
-            if _JS_RUNS_UNPACKED.search(line) or any(m[1] in unpacked for m in _JS_RUNS_NAME.finditer(line))]
+    text = "\n".join(lines)
+    offsets = [m.start() for m in _JS_RUNS_UNPACKED.finditer(text)] + _runs_unpacked_variable(text)
+    starts = list(accumulate((len(line) + 1 for line in lines), initial=0))
+    at = sorted({bisect_right(starts, offset) for offset in offsets})
+    return [Finding("packed_code_exec", "high", "obfuscation", rel_path, i, lines[i - 1].strip()[:120],
+                    "unpacks base64 data and runs it as code (the scanner cannot read what it runs)") for i in at]
 
 
 def _hidden_code_findings(lines: list[str], rel_path: str) -> list[Finding]:

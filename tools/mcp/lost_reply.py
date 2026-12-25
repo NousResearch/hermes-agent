@@ -6,7 +6,7 @@ memory and loads ``handlers`` from the new files, so a name added to them would 
 
 from typing import Optional
 
-from tools.mcp.errors import _iter_exception_nodes
+from tools.mcp.errors import _iter_exception_nodes, _optional_types
 
 LOST_REPLY_MSG = (
     "This write-capable call to MCP server '{s}' was sent, but its reply was lost ({why}). The outcome is UNKNOWN: "
@@ -14,7 +14,7 @@ LOST_REPLY_MSG = (
     "whether it took effect (e.g. with a read-only tool) before calling it again.")
 
 # Codes the MCP SDK puts on errors it writes itself when no usable reply arrived. A server may use the
-# same codes, so all but the timeout also need the SDK's own words (mcp.client.streamable_http,
+# same codes, so each also needs the SDK's own words (mcp.client.streamable_http,
 # mcp.shared.jsonrpc_dispatcher).
 _CONNECTION_CLOSED, _REQUEST_TIMEOUT, _INTERNAL_ERROR, _PARSE_ERROR = -32000, -32001, -32603, -32700
 
@@ -25,12 +25,13 @@ def reply_lost(exc: BaseException, status: Optional[int]) -> bool:
     An error the server wrote itself is an answer."""
     if status is not None and 400 <= status < 500:
         return False
+    no_answer = (TimeoutError, *_optional_types("anyio", "BrokenResourceError", "ClosedResourceError", "EndOfStream"))
     for node in _iter_exception_nodes(exc):
-        if isinstance(node, TimeoutError):
+        if isinstance(node, no_answer):
             return True
         error = getattr(node, "error", None)
         code, words = getattr(error, "code", None), str(getattr(error, "message", "") or node).strip().lower()
-        if (code == _REQUEST_TIMEOUT
+        if ((code == _REQUEST_TIMEOUT and words.startswith("request ") and words.endswith(" timed out"))
                 or (code == _CONNECTION_CLOSED and (words == "connection closed" or words.startswith("sse stream ")))
                 or (code == _PARSE_ERROR and words.startswith("failed to parse "))
                 or (code == _INTERNAL_ERROR and words == "server returned an error response" and (status or 0) >= 500)):

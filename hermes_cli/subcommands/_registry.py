@@ -514,7 +514,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("egress",), _reg_egress),
     SubcommandEntry(("migrate",), _reg_migrate),
     SubcommandEntry(("codex-runtime",), _reg_codex_runtime),
-    SubcommandEntry(("gateway", "proxy"), _reg_gateway),
+    SubcommandEntry(("gateway", "proxy", "start", "stop", "restart"), _reg_gateway),
     SubcommandEntry(("lsp",), _reg_lsp),
     SubcommandEntry(("setup",), _reg_setup),
     SubcommandEntry(("whatsapp",), _reg_whatsapp),

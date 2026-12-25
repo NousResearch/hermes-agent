@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from agent.runtime_cwd import process_cwd
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
@@ -921,7 +922,7 @@ def _cmd_complete(args: argparse.Namespace) -> int:
             try:
                 done = kb.complete_task(conn, tid, result=args.result, summary=summary, metadata=metadata,
                                         expected_run_id=_worker_run_id_for(tid),
-                                        force=bool(getattr(args, "force", False)))
+                                        force=bool(getattr(args, "force", False)), caller_cwd=process_cwd())
             except kb.LiveClaimError:
                 fail_msg[tid] = (f"cannot complete {tid}: a live worker is running it. Wait for the "
                                  f"worker, `hermes kanban reclaim {tid}` to release it, or re-run with "
@@ -1059,7 +1060,8 @@ def _cmd_request_review(args: argparse.Namespace) -> int:
         try:
             ok, reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=getattr(args, "reviewer", None),
-                expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True)
+                expected_run_id=_worker_run_id_for(tid), force=bool(getattr(args, "force", False)), with_reason=True,
+                caller_cwd=process_cwd())
         except kb.ArtifactPreservationError as artifact_err:
             ok, reason = False, f"{artifact_err}. Nothing changed; fix the path and retry."
         if not ok:

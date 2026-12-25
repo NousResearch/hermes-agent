@@ -38,6 +38,9 @@ class Layer(str, enum.Enum):
     ALLOW_ALL_BRIDGE = "allow_all_bridge"
     """The process's own profile's ``config.yaml`` ``allow_all_users`` grant, which lives only in
     ``os.environ`` (bridged by ``gateway.config_loader``)."""
+    SHARED_PROVIDER_DOTENV = "shared_provider_dotenv"
+    """Whitelisted model-provider API keys and base URLs inherited read-only from the default
+    root when ``profiles.share_model_providers`` is enabled (never channel or tool secrets)."""
     SOURCE_FILL = "source_fill"
     """A name a secret source supplied but did not apply over the ``.env`` (``override_existing`` off, or the
     name in ``preserve_existing``): it fills a name the ``.env`` lacks or leaves empty once expanded and cleaned
@@ -104,11 +107,13 @@ def _walk(home: Path, layers: Mapping[Layer, Mapping[str, str]], *, process_home
                               process_home=process_home, template_env=template_env)
     from hermes_cli.env_loader import cleaned_credential
 
-    # A source fills a name the .env leaves empty as well as one it lacks: the load treats both as unset, once
-    # it cleans the value. The values stay as written: only the readers clean them (``prefer_profile_value``).
-    for name, value in layers[Layer.SOURCE_FILL].items():
-        if provenance.get(name) is Layer.PROFILE_DOTENV and cleaned_credential(name, values[name]) == "":
-            values[name], provenance[name] = value, Layer.SOURCE_FILL
+    # A source (or shared provider key) fills a name the .env leaves empty as well as one it lacks: the load
+    # treats both as unset, once it cleans the value. The values stay as written: only the readers clean them
+    # (``prefer_profile_value``). Higher-precedence fill (SOURCE_FILL) wins over SHARED_PROVIDER_DOTENV.
+    for fill_layer in (Layer.SHARED_PROVIDER_DOTENV, Layer.SOURCE_FILL):
+        for name, value in layers[fill_layer].items():
+            if provenance.get(name) is Layer.PROFILE_DOTENV and cleaned_credential(name, values[name]) == "":
+                values[name], provenance[name] = value, fill_layer
     return ProfileSecretSnapshot(home, values, provenance)
 
 
@@ -176,9 +181,12 @@ def _layers(home: Path, *, process_home: Optional[bool], launch_env: Optional[Ma
     bridged = bridged_allow_all_users()
     # A secondary never inherits the process's own profile's grant (#80099 class).
     owned_grant = bridged is not None and _owns(home, process_home)
+    from hermes_cli.shared_providers import shared_provider_env_values
+    shared_provider_env = shared_provider_env_values(home)
     return {
         Layer.LAUNCH_ENV: dict(launch_env or {}),
         Layer.ALLOW_ALL_BRIDGE: {"GATEWAY_ALLOW_ALL_USERS": bridged} if owned_grant else {},
+        Layer.SHARED_PROVIDER_DOTENV: shared_provider_env,
         Layer.SOURCE_FILL: {k: v for k, v in sources.items() if k not in overrides},
         Layer.PROFILE_DOTENV: dotenv,
         Layer.SECRET_SOURCES: {k: v for k, v in sources.items() if k in overrides},

@@ -360,13 +360,18 @@ def unique_custom_pick(config: dict, slug: str, url: str | None, model: str) -> 
     found = _select_named_custom_provider(slug, config=config, resolve_credentials=False)
     if not found or not url or _route_key(found[0]["base_url"]) != _route_key(url):
         return False
-    providers = config.get("providers")
-    legacy = config.get("custom_providers")
-    entries = [(('providers', k), _normalize_custom_provider_entry(v, provider_key=k))
-               for k, v in (providers.items() if isinstance(providers, dict) else ())
-               if isinstance(v, dict) and is_provider_enabled(v)]
+    from hermes_cli.shared_providers import effective_providers_map, shared_root_legacy_custom_providers
+    providers = effective_providers_map(config)
+    raw_legacy = config.get("custom_providers")
+    legacy: list[Any] = [*(raw_legacy if isinstance(raw_legacy, list) else ()),
+                         *shared_root_legacy_custom_providers()]
+    entries: list[tuple[tuple[str, Any], Optional[dict[str, Any]]]] = [
+        (('providers', k), _normalize_custom_provider_entry(v, provider_key=k))
+        for k, v in (providers.items() if isinstance(providers, dict) else ())
+        if isinstance(v, dict) and is_provider_enabled(v)
+    ]
     entries.extend((('custom_providers', i), _normalize_custom_provider_entry(v))
-                   for i, v in enumerate(legacy if isinstance(legacy, list) else ()))
+                   for i, v in enumerate(legacy))
     # A suffix invented for display may actually name a different server. Neither
     # a second spelling of the same route nor another seller of this model is unique.
     key = _normalize_custom_provider_name(slug)
@@ -408,7 +413,8 @@ def _select_named_custom_provider(
     rp = _rp()
     if config is None:
         config = rp.load_config()
-    providers = config.get("providers")
+    from hermes_cli.shared_providers import effective_providers_map
+    providers = effective_providers_map(config)
     if shadowed and isinstance(providers, dict):
         # A bare built-in name (any case) means the user's ``providers:`` entry under that KEY when
         # the entry declares its own endpoint; a tuning-only block (no base_url) keeps the built-in.
@@ -435,7 +441,8 @@ def _compatible_entry_path(config: dict[str, Any], entry: dict[str, Any]) -> Opt
     """Where a ``get_compatible_custom_providers`` entry lives in *config*. The view keeps the first
     of identical legacy entries, so the first raw entry normalizing to it is its source."""
     from hermes_cli.config_providers import _normalize_custom_provider_entry
-    providers = config.get("providers")
+    from hermes_cli.shared_providers import effective_providers_map
+    providers = effective_providers_map(config)
     key = entry.get("provider_key")
     if key and isinstance(providers, dict):
         return next((("providers", k) for k in providers if str(k).strip() == key), None)
@@ -487,9 +494,10 @@ def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
     except Exception:
         logger.debug("custom identity lookup could not load config", exc_info=True)
         return []
+    from hermes_cli.shared_providers import effective_providers_map
     found: list[str] = []
     owned = set()
-    providers = config.get("providers")
+    providers = effective_providers_map(config)
     if isinstance(providers, dict):
         for ep_name, entry in providers.items():
             if not (isinstance(entry, dict) and is_provider_enabled(entry)):
@@ -704,7 +712,8 @@ def is_routable_provider(provider: Optional[str]) -> bool:
         from hermes_cli.providers import resolve_provider_full
         rp = _rp()
         config = rp.load_config()
-        return resolve_provider_full(name, config.get("providers"), rp.get_compatible_custom_providers(config)) is not None
+        from hermes_cli.shared_providers import effective_providers_map
+        return resolve_provider_full(name, effective_providers_map(config), rp.get_compatible_custom_providers(config)) is not None
     except Exception:
         return False
 

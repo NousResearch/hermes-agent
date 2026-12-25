@@ -1613,7 +1613,8 @@ def _saved_entry_on_other_origin(name: str, base_url: str) -> bool:
     from hermes_cli.config import load_config
     from hermes_cli.config_providers import ENDPOINT_ADDRESS_FIELDS
 
-    saved = (load_config().get("providers") or {}).get(name)
+    from hermes_cli.shared_providers import effective_providers_map
+    saved = effective_providers_map(load_config()).get(name)
     if not isinstance(saved, dict):
         return False
     old_urls = (str(saved.get(field) or "").strip() for field in ENDPOINT_ADDRESS_FIELDS)
@@ -1686,7 +1687,8 @@ def alias_route_provider(target: str, user_providers: Any) -> str:
         return "custom"
     if clean.lower() in {"custom", "local"}:
         return clean
-    providers = read_user_config_raw().get("providers") if user_providers is None else user_providers
+    from hermes_cli.shared_providers import effective_providers_map
+    providers = effective_providers_map(read_user_config_raw()) if user_providers is None else user_providers
     return "custom" if find_provider_entry(providers, clean)[1] is not None else clean
 
 

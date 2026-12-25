@@ -6,6 +6,12 @@ import json
 
 import pytest
 
+import gateway.run as gateway_run
+import hermes_cli.config as config_mod
+import hermes_startup_watchdog
+import tools.mcp.manager as mcp_manager
+import tools.mcp.models as mcp_models
+import tools.mcp.runtime as mcp_runtime
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
 from tools.mcp.manager import (
     discover_mcp_tools,
@@ -188,3 +194,196 @@ async def test_gateway_headless_discovery_suppresses_interactive_oauth_even_unde
 
     assert browser_opened == []
     assert "headless_oauth" not in mcp_servers_ready()
+
+
+@pytest.mark.asyncio
+async def test_multiplex_mcp_discovery_runs_profiles_concurrently_in_isolated_scopes(
+    hermes_home,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Served profiles discover in parallel (bounded), each in its own scope context."""
+    import contextlib
+    import contextvars
+    import threading
+    import time
+    import types
+
+    names = ["default", "argus", "bronze", "titane"]
+    probe: contextvars.ContextVar[str] = contextvars.ContextVar("discovery_profile_probe", default="unset")
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0}
+    seen: list[str] = []
+    phases: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_scope(profile_home):
+        token = probe.set(profile_home.name)
+        try:
+            yield
+        finally:
+            probe.reset(token)
+
+    def fake_discover(*_args, **_kwargs):
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+            seen.append(probe.get())
+        time.sleep(0.3)
+        with lock:
+            state["active"] -= 1
+        return []
+
+    monkeypatch.setattr(gateway_run, "_multiplex_profile_homes",
+                        lambda cfg: [(n, hermes_home.path / "profiles" / n) for n in names])
+    monkeypatch.setattr(gateway_run, "_async_profile_runtime_scope", fake_scope)
+    monkeypatch.setattr(mcp_manager, "discover_mcp_tools", fake_discover)
+    monkeypatch.setattr(mcp_runtime, "discovery_pass_lease_seconds", lambda: 60.0)
+    monkeypatch.setattr(hermes_startup_watchdog, "report_startup_progress",
+                        lambda lease, phase=None: phases.append(phase))
+    monkeypatch.setattr(config_mod, "load_config", lambda *a, **k: {})
+
+    started = time.monotonic()
+    await gateway_run._discover_gateway_mcp_tools(types.SimpleNamespace(multiplex_profiles=True))
+    elapsed = time.monotonic() - started
+
+    assert state["peak"] == 3, "default profile_discovery_concurrency must bound the fan-out"
+    assert sorted(seen) == sorted(names), "each profile's pass must run in its own scope context"
+    assert sorted(phases) == sorted(f"mcp_discovery:{n}" for n in names)
+    assert elapsed < 0.3 * len(names), "profiles must overlap instead of running one after another"
+
+
+@pytest.mark.asyncio
+async def test_multiplex_mcp_discovery_zero_concurrency_and_one_failure_is_contained(
+    hermes_home,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``profile_discovery_concurrency: 0`` means all at once; one profile's error must not
+    abort or skip the other profiles' discovery."""
+    import contextlib
+    import contextvars
+    import threading
+    import time
+    import types
+
+    names = ["default", "argus", "bronze", "titane"]
+    probe: contextvars.ContextVar[str] = contextvars.ContextVar("discovery_failure_probe", default="unset")
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0}
+    seen: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_scope(profile_home):
+        token = probe.set(profile_home.name)
+        try:
+            yield
+        finally:
+            probe.reset(token)
+
+    def fake_discover(*_args, **_kwargs):
+        name = probe.get()
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+            seen.append(name)
+        time.sleep(0.2)
+        with lock:
+            state["active"] -= 1
+        if name == "argus":
+            raise RuntimeError("boom")
+        return []
+
+    monkeypatch.setattr(gateway_run, "_multiplex_profile_homes",
+                        lambda cfg: [(n, hermes_home.path / "profiles" / n) for n in names])
+    monkeypatch.setattr(gateway_run, "_async_profile_runtime_scope", fake_scope)
+    monkeypatch.setattr(mcp_manager, "discover_mcp_tools", fake_discover)
+    monkeypatch.setattr(mcp_runtime, "discovery_pass_lease_seconds", lambda: 60.0)
+    monkeypatch.setattr(hermes_startup_watchdog, "report_startup_progress", lambda *a, **k: None)
+    monkeypatch.setattr(config_mod, "load_config",
+                        lambda *a, **k: {"mcp": {"profile_discovery_concurrency": 0}})
+
+    await gateway_run._discover_gateway_mcp_tools(types.SimpleNamespace(multiplex_profiles=True))
+
+    assert state["peak"] == len(names), "0 = every served profile discovers at once"
+    assert sorted(seen) == sorted(names), "the failing profile must not skip the others"
+
+
+@pytest.mark.parametrize(("raw", "count", "expected"), [
+    (None, 6, 3),          # unset -> default
+    (0, 6, 6),             # 0 = all served profiles
+    (2, 6, 2),             # explicit bound
+    ("bad", 6, 3),         # invalid -> default (warns)
+    (-1, 6, 3),            # negative -> default (warns)
+])
+def test_multiplex_discovery_concurrency_config(hermes_home, monkeypatch: pytest.MonkeyPatch,
+                                                raw: object, count: int, expected: int) -> None:
+    config = {} if raw is None else {"mcp": {"profile_discovery_concurrency": raw}}
+    monkeypatch.setattr(config_mod, "load_config", lambda *a, **k: config)
+    assert gateway_run._multiplex_discovery_concurrency(count) == expected
+
+
+@pytest.mark.asyncio
+async def test_gateway_startup_discovery_applies_and_resets_connect_timeout_cap(
+    hermes_home,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Startup discovery sees mcp.startup_connect_timeout; normal connects keep their own
+    connect_timeout once discovery has returned (the cap is a startup-only contextvar)."""
+    import contextlib
+    import types
+
+    seen_caps: list[float] = []
+
+    @contextlib.asynccontextmanager
+    async def fake_scope(_profile_home):
+        yield
+
+    def fake_discover(*_args, **_kwargs):
+        seen_caps.append(mcp_models.connect_timeout_for({"connect_timeout": 60}))
+        return []
+
+    monkeypatch.setattr(config_mod, "load_config",
+                        lambda *a, **k: {"mcp": {"startup_connect_timeout": 4}})
+    monkeypatch.setattr(gateway_run, "_multiplex_profile_homes",
+                        lambda cfg: [("default", hermes_home.path)])
+    monkeypatch.setattr(gateway_run, "_async_profile_runtime_scope", fake_scope)
+    monkeypatch.setattr(mcp_manager, "discover_mcp_tools", fake_discover)
+    monkeypatch.setattr(mcp_runtime, "discovery_pass_lease_seconds", lambda: 60.0)
+    monkeypatch.setattr(hermes_startup_watchdog, "report_startup_progress", lambda *a, **k: None)
+
+    await gateway_run._discover_gateway_mcp_tools(types.SimpleNamespace(multiplex_profiles=True))
+
+    assert seen_caps == [4.0]
+    assert mcp_models.connect_timeout_for({"connect_timeout": 60}) == 60.0
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    (None, 10.0),    # unset -> default cap
+    (4, 4.0),        # explicit cap
+    (0, 0.0),        # 0 = no cap
+    ("bad", 10.0),   # invalid -> default
+    (-1, 10.0),      # negative -> default
+])
+def test_startup_mcp_connect_timeout_config(hermes_home, monkeypatch: pytest.MonkeyPatch,
+                                            raw: object, expected: float) -> None:
+    config = {} if raw is None else {"mcp": {"startup_connect_timeout": raw}}
+    monkeypatch.setattr(config_mod, "load_config", lambda *a, **k: config)
+    assert gateway_run._startup_mcp_connect_timeout() == expected
+
+
+def test_connect_timeout_for_applies_startup_cap_only() -> None:
+    """A down server's 60 s connect_timeout becomes the startup cap; short or uncapped
+    timeouts are left alone."""
+    assert mcp_models.connect_timeout_for({"connect_timeout": 60}) == 60.0
+    token = mcp_models._startup_connect_timeout_cap.set(10.0)
+    try:
+        assert mcp_models.connect_timeout_for({"connect_timeout": 60}) == 10.0
+        assert mcp_models.connect_timeout_for({}) == 10.0       # default 60 capped to 10
+        assert mcp_models.connect_timeout_for({"connect_timeout": 5}) == 5.0
+        assert mcp_models.connect_timeout_for({"connect_timeout": "bad"}) == 10.0
+    finally:
+        mcp_models._startup_connect_timeout_cap.reset(token)
+    token = mcp_models._startup_connect_timeout_cap.set(0.0)   # 0 = no cap
+    try:
+        assert mcp_models.connect_timeout_for({"connect_timeout": 60}) == 60.0
+    finally:
+        mcp_models._startup_connect_timeout_cap.reset(token)

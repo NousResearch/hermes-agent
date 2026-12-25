@@ -1721,32 +1721,89 @@ def load_gateway_config_for_runner() -> "GatewayConfig":
     return scoped
 
 
+def _multiplex_discovery_concurrency(profile_count: int) -> int:
+    """How many served profiles discover MCP servers in parallel at startup:
+    ``mcp.profile_discovery_concurrency`` from config (0 = every profile at once). Bounds the
+    boot-time spawn fan-out on a multi-profile fleet; a bad value warns and falls back to the
+    default rather than stalling startup."""
+    default = 3
+    try:
+        from hermes_cli.config import load_config
+        raw = (load_config().get("mcp") or {}).get("profile_discovery_concurrency", default)
+    except Exception:
+        raw = default
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        logger.warning("mcp.profile_discovery_concurrency=%r is not a non-negative integer; using %d",
+                       raw, default)
+        raw = default
+    return raw or max(1, profile_count)
+
+
+def _startup_mcp_connect_timeout() -> float:
+    """Cap (seconds) on every per-server connect attempt made by startup MCP discovery:
+    ``mcp.startup_connect_timeout`` from config (0 = no cap; each server keeps its own
+    connect_timeout). A disconnected MCP server must never hold the boot for its full
+    connect_timeout on each served profile; a bad value warns and falls back to the default."""
+    default = 10.0
+    try:
+        from hermes_cli.config import load_config
+        raw = (load_config().get("mcp") or {}).get("startup_connect_timeout", default)
+    except Exception:
+        raw = default
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw < 0:
+        logger.warning("mcp.startup_connect_timeout=%r is not a non-negative number; using %s",
+                       raw, default)
+        raw = default
+    return float(raw)
+
+
 async def _discover_gateway_mcp_tools(config: object) -> None:
     """Run startup MCP discovery with interactive OAuth suppressed (unattended gateways cannot
     complete browser OAuth). Single-profile gateways keep the unscoped call; under multiplex, run
     once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
-    progress lease and logging start/end per profile (#160479)."""
+    progress lease and logging start/end per profile (#160479).
+
+    The served profiles run CONCURRENTLY (bounded by ``mcp.profile_discovery_concurrency``): a
+    sequential loop made a single slow/unreachable server cost its full connect timeout on every
+    profile in a row (5 profiles x 60 s at boot). Each profile still gets its own task context,
+    so its home/secret/scope bindings never bleed into another profile's pass.
+
+    Every per-server connect attempt is also capped by ``mcp.startup_connect_timeout`` (read by
+    ``tools.mcp.models.connect_timeout_for``): a server that is down is recorded failed within
+    the cap instead of holding the boot for its own connect_timeout."""
     from hermes_startup_watchdog import report_startup_progress
     from tools.mcp.auth import suppress_interactive_oauth
     from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.models import _startup_connect_timeout_cap
     from tools.mcp.runtime import discovery_pass_lease_seconds
     loop = asyncio.get_running_loop()
-    with suppress_interactive_oauth():
-        if not getattr(config, "multiplex_profiles", False):
-            await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            return
-        lease_s = discovery_pass_lease_seconds()
-        for profile_name, profile_home in _multiplex_profile_homes(config):
-            report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
-            started = time.monotonic()
-            logger.info("MCP tool discovery starting for profile '%s'", profile_name)
-            try:
-                async with _async_profile_runtime_scope(Path(profile_home)):  # also leaves each scope prepared (#152902)
-                    await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            except Exception:
-                logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
-            else:
-                logger.info("MCP tool discovery finished for profile '%s' in %.2fs", profile_name, time.monotonic() - started)
+    cap = _startup_mcp_connect_timeout()
+    cap_token = _startup_connect_timeout_cap.set(cap if cap > 0 else None)
+    try:
+        with suppress_interactive_oauth():
+            if not getattr(config, "multiplex_profiles", False):
+                await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
+                return
+            lease_s = discovery_pass_lease_seconds()
+            profile_homes = list(_multiplex_profile_homes(config))
+            semaphore = asyncio.Semaphore(_multiplex_discovery_concurrency(len(profile_homes)))
+
+            async def _discover_one(profile_name: str, profile_home: object) -> None:
+                async with semaphore:
+                    report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
+                    started = time.monotonic()
+                    logger.info("MCP tool discovery starting for profile '%s'", profile_name)
+                    try:
+                        async with _async_profile_runtime_scope(Path(profile_home)):  # also leaves each scope prepared (#152902)
+                            await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
+                    except Exception:
+                        logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
+                    else:
+                        logger.info("MCP tool discovery finished for profile '%s' in %.2fs", profile_name, time.monotonic() - started)
+
+            await asyncio.gather(*(_discover_one(name, home) for name, home in profile_homes))
+    finally:
+        _startup_connect_timeout_cap.reset(cap_token)
 
 
 def _platform_has_bot_credential(platform: "Platform", platform_config: "PlatformConfig") -> bool:

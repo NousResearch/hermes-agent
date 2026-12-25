@@ -1073,6 +1073,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             if name != "default" and profile_is_parked(home):
                 logger.info("profile '%s' is parked (gateway.parked); not served by this gateway", name)
         claimed = self._primary_resource_claims(active)
+        # Primary adapters prepared but still connecting (parallel boot): they already own their
+        # bots/listeners, so a secondary started alongside them must not claim the same ones.
+        pending_claims = getattr(self, "_primary_pending_claims", None)
+        if pending_claims:
+            claimed = {**pending_claims, **claimed}
         profile_homes = _multiplex_profile_homes(self.config)
         self._served_profile_signatures = {}
         transient_failed: set[str] = set()

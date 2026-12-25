@@ -97,6 +97,27 @@ _MCP_DISCOVERY_LOCK_MAX_RETRIES = int(_MCP_DISCOVERY_PASS_MAX_SEC / _MCP_DISCOVE
 _connect_server_claim: contextvars.ContextVar[Optional[Callable[[Any], None]]] = contextvars.ContextVar(
     "mcp_connect_server_claim", default=None
 )
+# Startup-discovery cap (seconds): set by the gateway around startup MCP discovery so a
+# server that does not answer cannot hold the boot for its own configured connect_timeout
+# (60 s by default) on every served profile. None = no cap. Read via connect_timeout_for().
+_startup_connect_timeout_cap: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "mcp_startup_connect_timeout_cap", default=None
+)
+
+
+def connect_timeout_for(config: dict) -> float:
+    """Effective connect timeout (seconds) for a server *config*: its own ``connect_timeout``
+    (``_DEFAULT_CONNECT_TIMEOUT`` when absent), reduced to the active startup-discovery cap
+    when one is set. A disconnected MCP server must not delay the gateway boot."""
+    raw = config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT)
+    try:
+        base = float(raw)
+    except (TypeError, ValueError):
+        base = float(_DEFAULT_CONNECT_TIMEOUT)
+    cap = _startup_connect_timeout_cap.get()
+    if cap is not None and cap > 0 and base > cap:
+        return cap
+    return base
 
 
 def _bump_server_error(server_name: str, *, application: bool = False) -> None:

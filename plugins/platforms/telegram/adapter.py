@@ -5145,7 +5145,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         progress, proxy and follow-up paths call this directly, not through ``_keep_typing`` (#40885)."""
         if not getattr(getattr(self, "config", None), "typing_indicator", True):
             return
-        if not self._bot or not typing_may_fire(self, chat_id):
+        if not self._bot:
             return
         _is_dm_topic: bool = False
         message_thread_id: Optional[int] = None
@@ -5156,6 +5156,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         try:
             _is_dm_topic = self._dm_topic_fallback(metadata)
             message_thread_id = self._message_thread_id_for_typing(self._metadata_thread_id(metadata))
+            if not typing_may_fire(self, chat_id, message_thread_id=message_thread_id):
+                return
             await _action(message_thread_id=message_thread_id)
         except Exception as e:
             # DM topic lanes: Telegram may reject message_thread_id — retry without it so the indicator at

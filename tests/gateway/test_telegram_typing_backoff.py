@@ -88,19 +88,57 @@ async def test_typing_bad_thread_failure_does_not_cool_down(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_typing_is_one_call_per_chat_across_topics_and_leaves_the_shared_slot_free():
-    """N DM topics share one chat id: their keep-alives must not multiply sendChatAction (#99643).
-    A typing call never takes the send+edit slot: a held slot skips the stream's interim edits."""
+async def test_typing_debounces_per_thread_without_starving_sibling_topics(monkeypatch):
+    """Concurrent forum/DM topics in one chat each get their own typing indicator without
+    phase-lock starvation, while rapid calls for the same thread collapse and never claim
+    the chat's send+edit outbound slot."""
     adapter = _make_adapter()
+    now = {"value": 100.0}
+    monkeypatch.setattr(
+        "plugins.platforms.telegram.telegram_typing_gate.asyncio.get_running_loop",
+        lambda: type("Loop", (), {"time": lambda self: now["value"]})(),
+    )
+    monkeypatch.setattr(
+        "plugins.platforms.telegram.telegram_draft_budget.asyncio.get_running_loop",
+        lambda: type("Loop", (), {"time": lambda self: now["value"]})(),
+    )
     adapter._bot.send_chat_action = AsyncMock(return_value=None)
 
-    for topic in ("11", "12", "13"):
-        await adapter.send_typing("4242", metadata={"thread_id": topic})
+    # Active topic 1 fires; sibling topic 3865 arrives 0.8s later and must NOT be starved.
+    await adapter.send_typing("-1003713100227", metadata={"thread_id": "1"})
+    now["value"] += 0.8
+    await adapter.send_typing("-1003713100227", metadata={"thread_id": "3865"})
+    # Repeated tick for the same topic inside 2.0s still collapses.
+    await adapter.send_typing("-1003713100227", metadata={"thread_id": "3865"})
 
-    assert adapter._bot.send_chat_action.await_count == 1
-    assert adapter._chat_outbound_slot_remaining("4242") == 0  # the next preview edit is not skipped
-    await adapter.send_typing("777")  # another chat has its own budget
     assert adapter._bot.send_chat_action.await_count == 2
+    sent_threads = [c.kwargs["message_thread_id"] for c in adapter._bot.send_chat_action.await_args_list]
+    assert sent_threads == [1, 3865]
+    assert adapter._chat_outbound_slot_remaining("-1003713100227") == 0
+
+
+@pytest.mark.asyncio
+async def test_typing_across_many_topics_still_respects_shared_per_chat_ai_budget(monkeypatch):
+    """Per-thread debounce must still obey Telegram's shared per-chat draft+typing cap (20/5s)."""
+    adapter = _make_adapter()
+    now = {"value": 500.0}
+    monkeypatch.setattr(
+        "plugins.platforms.telegram.telegram_typing_gate.asyncio.get_running_loop",
+        lambda: type("Loop", (), {"time": lambda self: now["value"]})(),
+    )
+    monkeypatch.setattr(
+        "plugins.platforms.telegram.telegram_draft_budget.asyncio.get_running_loop",
+        lambda: type("Loop", (), {"time": lambda self: now["value"]})(),
+    )
+    adapter._bot.send_chat_action = AsyncMock(return_value=None)
+
+    for topic in range(1, 26):
+        await adapter.send_typing("-1003713100227", metadata={"thread_id": str(topic)})
+
+    # Capped by claim_ai_action's 5s window (20 calls/peer), while another chat stays unaffected.
+    assert adapter._bot.send_chat_action.await_count == 20
+    await adapter.send_typing("777")
+    assert adapter._bot.send_chat_action.await_count == 21
 
 
 @pytest.mark.asyncio

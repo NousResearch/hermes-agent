@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent.context_compressor import _PRUNE_MIN_CHARS, _summarize_tool_result, _is_summary_stub, _skill_view_failed
+from agent.context_compressor import ContextCompressor, _PRUNE_MIN_CHARS, _summarize_tool_result, _is_summary_stub, _skill_view_failed
 from agent.context_compressor_prune import fallback_tool_action
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import ARCHIVE_POINTER_SEP
@@ -50,8 +50,39 @@ def test_uncertain_status_survives_fallback_without_archive(name, body, label):
     assert fallback_tool_action(name, "{}", {"content": stub}, stub) == stub
 
 
+@pytest.mark.parametrize("disposition,outcome", [("unknown", f"FAILED, {UNKNOWN}"), ("none", "FAILED, not run")])
+def test_missing_worker_result_keeps_the_rows_own_disposition(disposition, outcome):
+    """The executor writes the same text for a worker that started and one that never did."""
+    args = {"path": "a.py", "content": "x\ny"}
+    call = {"id": "c1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps(args)}}
+    row = make_tool_result_message(
+        "write_file", "Error executing tool 'write_file': thread did not return a result", "c1", effect_disposition=disposition)
+    turns = [{"role": "user", "content": "write it"}, {"role": "assistant", "content": "", "tool_calls": [call]}, row]
+    compressor = ContextCompressor(model="test/model", quiet_mode=True, config_context_length=100_000)
+    assert outcome in compressor._serialize_for_summary(turns)
+    line = next(a for a in compressor._fallback_anchors(turns)["completed"] if "[write_file]" in a)
+    assert line.endswith(f"[write_file] `a.py` {outcome}")
+    turns[2] = {**row, "content": row["content"] + " " * _PRUNE_MIN_CHARS}
+    assert compressor._demote_tool_result_at(turns, 2, {"c1": ("write_file", json.dumps(args))}, _PRUNE_MIN_CHARS)
+    assert turns[2]["content"] == f"[write_file] `a.py` {outcome}"
+
+
+@pytest.mark.parametrize("payload,outcome", [
+    ({"status": "blocked", "error": "BLOCKED: tool policy"}, "BLOCKED, not run"),
+    ({"status": "blocked", "error": "BLOCKED: The user has NOT consented to this action."}, "BLOCKED, not run; the user did NOT consent"),
+    ({"status": "pending_approval", "error": ""}, "awaiting the user's approval, not run"),
+])
+@pytest.mark.parametrize("name,args", [("terminal", {"command": "make deploy"}), ("write_file", {"path": "a.py"}), ("skill_view", {"name": "demo"})])
+def test_refused_call_survives_fallback_without_archive(name, args, payload, outcome):
+    stub = _stub(name, args, json.dumps(payload))
+    assert outcome in stub and fallback_tool_action(name, json.dumps(args), {"content": stub}, stub) == stub
+    assert name != "skill_view" or _skill_view_failed(stub)
+
+
 def test_interrupted_skill_does_not_become_a_reload_request():
-    stub = _stub("skill_view", {"name": "demo"}, "[Tool execution interrupted — skill_view was already running]")
+    raw = "[Tool execution interrupted — skill_view was already running]"
+    stub = _stub("skill_view", {"name": "demo"}, raw)
+    assert _skill_view_failed(raw)
     assert _skill_view_failed(stub)
     assert _skill_view_failed(stub + ARCHIVE_POINTER_SEP + "~/result.txt")
     assert not _skill_view_failed('[skill_view] demo (20 chars)')

@@ -5,25 +5,24 @@
 
 import * as path from 'node:path'
 
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 
 import { REPO_ROOT } from './harness'
 
-test('hovering or focusing a pinned row gives the hidden agent name’s width to the title', async ({ browser }) => {
-  const page = await browser.newPage()
-
+async function mountRow(page: Page, badge = '') {
   await page.setContent(`
     <html data-shell="portal">
-    <style>* { box-sizing: border-box; padding: 0; border: 0 } .portal-session-item { position: relative; width: 280px }</style>
+    <style>* { box-sizing: border-box; padding: 0; border: 0 } .portal-session-item { width: 280px }</style>
     <div class="portal-sidebar">
       <div class="portal-session-item" data-actions="">
         <div class="portal-session-row">
-          <button class="portal-session-open">
+          <button class="portal-session-open" aria-label="Chat" aria-describedby="agent">
             <span class="portal-session-title">A pinned chat title long enough to be clipped at any width</span>
           </button>
           <span class="portal-session-meta">
-            <span class="portal-session-meta-agent">Hermes · Server</span>
-            <span class="portal-session-meta-sep">·</span>
+            <span class="portal-session-meta-agent" id="agent" aria-label="Agents: Hermes · Server">Hermes · Server</span>
+            <span class="portal-session-meta-sep" aria-hidden="true">·</span>
+            ${badge}
             <time>6d</time>
           </span>
         </div>
@@ -39,32 +38,70 @@ test('hovering or focusing a pinned row gives the hidden agent name’s width to
     await page.addStyleTag({ path: path.join(REPO_ROOT, 'apps/desktop/src/app', file) })
   }
 
+  const box = async (selector: string) => (await page.locator(selector).boundingBox())!
   const title = page.locator('.portal-session-title')
-  const width = () => title.evaluate(el => el.clientWidth)
-  const agentWidth = await page.locator('.portal-session-meta-agent').evaluate(el => el.clientWidth)
-  const rest = await width()
+  const rest = (await box('.portal-session-title')).width
+  const agentWidth = (await box('.portal-session-meta-agent')).width
 
-  expect(agentWidth).toBeGreaterThan(0)
+  expect(await title.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
+  expect(agentWidth).toBeGreaterThan(1)
 
   const expectWidened = async () => {
-    expect(await width()).toBeGreaterThanOrEqual(rest + agentWidth)
+    const { width, x } = await box('.portal-session-title')
 
-    const titleBox = (await title.boundingBox())!
-    const ageBox = (await page.locator('time').boundingBox())!
-
+    expect(width).toBeGreaterThanOrEqual(rest + agentWidth)
+    expect(x + width).toBeLessThanOrEqual((await box('.portal-row-action')).x)
     // The age is invisible but still holds the space the action stands on.
-    expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(ageBox.x)
+    expect(x + width).toBeLessThanOrEqual((await box('time')).x)
   }
+
+  const expectResting = async () => expect((await box('.portal-session-title')).width).toBe(rest)
+
+  return { box, expectResting, expectWidened, title }
+}
+
+test('hover and keyboard focus give the hidden agent name’s width to the title', async ({ page }) => {
+  const { expectResting, expectWidened, title } = await mountRow(page)
 
   await title.hover()
   await expectWidened()
 
   await page.mouse.move(600, 400)
-  expect(await width()).toBe(rest)
+  await expectResting()
 
   await page.keyboard.press('Tab')
-  await expect(page.locator('.portal-session-open')).toBeFocused()
-  await expectWidened()
 
-  await page.close()
+  const open = page.locator('.portal-session-open')
+
+  await expect(open).toBeFocused()
+  await expectWidened()
+  // Clipped from view, the agent and machine are still there to be read out.
+  await expect(open).toHaveAccessibleDescription('Agents: Hermes · Server')
+  await expect(page.locator('.portal-sidebar')).toMatchAriaSnapshot('- text: /Hermes · Server/')
+})
+
+test('crossing onto the source badge restores the agent name without moving the badge', async ({ page }) => {
+  const { box, expectResting, expectWidened, title } = await mountRow(
+    page,
+    '<span class="portal-session-source-badge" role="img" aria-label="Telegram" tabindex="0"></span>'
+  )
+
+  const fixed = async () => [
+    await box('.portal-session-source-badge'),
+    await box('time'),
+    await box('.portal-row-action')
+  ]
+
+  const rest = await fixed()
+
+  await title.hover()
+  await expectWidened()
+  expect(await fixed()).toEqual(rest)
+
+  await page.locator('.portal-session-source-badge').hover()
+  await expectResting()
+  expect(await fixed()).toEqual(rest)
+
+  await title.hover()
+  await expectWidened()
 })

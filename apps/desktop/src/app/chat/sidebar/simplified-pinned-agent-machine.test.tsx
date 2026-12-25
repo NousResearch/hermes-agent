@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
@@ -25,14 +25,18 @@ const agent = (connectionId: string, gateway: string, label = 'Hermes'): Simplif
 const chat = (id: string, connectionId: string) =>
   makeSessionInfo({ connection_id: connectionId, id, profile: 'default', title: `Chat ${id}` })
 
-function pinnedAgentText(agents: SimplifiedAgent[], sessions: ReturnType<typeof chat>[]) {
+function pinnedAgentText(
+  agents: SimplifiedAgent[],
+  sessions: ReturnType<typeof chat>[],
+  ambiguousIds: ReadonlySet<string> = new Set()
+) {
   render(
     <MemoryRouter>
       <StableNavigateProvider>
         <RootTooltipProvider>
           <SimplifiedPinnedSessions
             agentLabel={sessionAgentLabeler(agents, 'laptop')}
-            ambiguousIds={new Set()}
+            ambiguousIds={ambiguousIds}
             onArchiveSession={noop}
             onBranchSession={noop}
             onDeleteSession={noop}
@@ -77,4 +81,26 @@ it('deduplicates when a machine’s default agent shares its machine name across
   const agents = [agent('spark', 'Spark', 'Spark'), agent('atlas', 'Atlas', 'Atlas')]
 
   expect(pinnedAgentText(agents, [chat('a', 'spark'), chat('b', 'atlas')])).toEqual(['Spark', 'Atlas'])
+})
+
+it('describes each row by its agent and machine', () => {
+  pinnedAgentText([agent('laptop', 'Laptop'), agent('server', 'Build server')], [chat('a', 'server')])
+
+  const row = window.document.querySelector('.portal-session-open')!
+
+  expect(window.document.getElementById(row.getAttribute('aria-describedby')!)?.textContent).toBe(
+    'Hermes · Build server'
+  )
+})
+
+// Hover clips the name on the row, so the menu is where a pointer reads it in full.
+it.each([
+  ['a full menu', new Set<string>()],
+  ['a twin’s Unpin-only menu', new Set(['a'])]
+])('names the agent and machine at the top of %s', async (_menu, ambiguousIds) => {
+  pinnedAgentText([agent('laptop', 'Laptop'), agent('server', 'Build server')], [chat('a', 'server')], ambiguousIds)
+
+  fireEvent.pointerDown(window.document.querySelector('.portal-row-action')!, { button: 0, pointerType: 'mouse' })
+
+  expect((await screen.findByRole('menu')).firstElementChild?.textContent).toBe('Hermes · Build server')
 })

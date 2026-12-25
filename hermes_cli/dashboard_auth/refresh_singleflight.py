@@ -172,7 +172,8 @@ def _refresh_in_chain(provider: DashboardAuthProvider, token: str, chain: _Chain
             with _guard:
                 if generation == chain.generation:
                     _cache[key] = (latest[0] + _SUCCESS_TTL, provider, session)
-                    _link_chain_token(key, chain, now)
+                    # The caller's chain link keeps its own original expiry: serving a grace hit
+                    # must not turn a rotated-away ancestor's link into a sliding permanent window.
                     _prune(now)
             return session
         call_token = token
@@ -189,7 +190,11 @@ def _refresh_in_chain(provider: DashboardAuthProvider, token: str, chain: _Chain
                 if session is None or provider.refresh_reuse_detection:
                     _cache[key] = (now + (_SUCCESS_TTL if session is not None else _FAILURE_TTL), provider, session)
                 if session is not None:
-                    _record_chain_rotation(provider, token, session, now, chain=chain)
+                    # Re-link the token actually consumed at the provider (the chain tip when an
+                    # ancestor rotated it), not just the caller's presentation. Otherwise the
+                    # consumed tip's link keeps its issuance-clock expiry and a delayed retry with
+                    # it misses the chain and replays the consumed RT into reuse detection.
+                    _record_chain_rotation(provider, call_token, session, now, chain=chain)
             _prune(now)
         return session
 

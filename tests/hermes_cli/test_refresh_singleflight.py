@@ -286,7 +286,7 @@ def test_an_unrelated_logout_keeps_a_rotating_burst_on_one_rotation():
 class _StrictChainProvider(StubAuthProvider):
     """Models a Portal that rotates each RT and revokes the family on any replayed token."""
 
-    def __init__(self, *, overlap_barrier: threading.Barrier | None = None):
+    def __init__(self):
         super().__init__()
         self.name = "owner"
         self.refresh_reuse_detection = True
@@ -297,24 +297,21 @@ class _StrictChainProvider(StubAuthProvider):
         self.revoked = False
         self.active = 0
         self.max_active = 0
-        self.overlap_barrier = overlap_barrier
         self.refresh_entered = threading.Event()
+        self.second_entered = threading.Event()
         self.allow_refresh = threading.Event()
         self.allow_refresh.set()
         self._mu = threading.Lock()
 
     def refresh_session(self, *, refresh_token):
         with self._mu:
+            if self.active > 0:
+                self.second_entered.set()  # entered while another provider call is still in flight
             self.active += 1
             self.max_active = max(self.max_active, self.active)
         try:
             self.refresh_entered.set()
             assert self.allow_refresh.wait(5), "test provider timed out"
-            if self.overlap_barrier is not None:
-                try:
-                    self.overlap_barrier.wait(timeout=0.15)
-                except threading.BrokenBarrierError:
-                    pass
             with self._mu:
                 self.calls += 1
                 if self.revoked or refresh_token in self.used_rt:
@@ -366,20 +363,26 @@ def test_staggered_ancestor_retry_past_grace_rotates_tip_not_consumed_rt(monkeyp
 
 
 def test_overlapping_rotations_across_chain_tokens_serialize_portal_calls(monkeypatch):
-    provider = _StrictChainProvider(overlap_barrier=threading.Barrier(2))
+    provider = _StrictChainProvider()
     register_provider(provider)
     now = [1000.0]
     monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
 
     assert _refresh("rt-0") is not None
     now[0] += replay._SUCCESS_TTL + 10
+    provider.refresh_entered.clear()
+    provider.allow_refresh.clear()
     with ThreadPoolExecutor(max_workers=2) as pool:
-        futures = [pool.submit(_refresh, token) for token in ("rt-0", "rt-1")]
-        results = [f.result(5) for f in futures]
-
-    assert all(result is not None for result in results)
-    assert provider.calls == 2
-    assert provider.max_active == 1  # one Portal call at a time for the whole rotation family
+        leader = pool.submit(_refresh, "rt-0")
+        assert provider.refresh_entered.wait(3)
+        follower = pool.submit(_refresh, "rt-1")
+        # While the leader holds Portal I/O, the follower must wait on chain.lock, not enter the
+        # provider. On a no-chain-lock mutation the follower's entry sets second_entered here.
+        assert not provider.second_entered.wait(timeout=0.15)
+        assert provider.max_active == 1
+        provider.allow_refresh.set()
+        assert leader.result(5) is not None
+        assert follower.result(5) is not None
     assert provider.reuse_attempts == 0 and not provider.revoked
 
 
@@ -422,4 +425,49 @@ def test_chain_link_expiry_during_rotation_keeps_waiting_descendant(monkeypatch)
     assert descended is not None and descended[0].refresh_token == "rt-2"
     assert provider.calls == 2
     assert provider.reuse_attempts == 0 and not provider.revoked
+
+
+def test_consumed_tip_link_is_relinked_when_ancestor_rotates_the_tip(monkeypatch):
+    provider = _StrictChainProvider()
+    register_provider(provider)
+    now = [2000.0]
+    monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
+
+    first, _ = _refresh("rt-0")
+    assert first is not None  # tip rt-1 issued at t=2000 (link expiry 2300)
+
+    # Ancestor-driven rotation of tip rt-1 at t=2290 (past the grace window) must re-link the
+    # consumed tip on the rotation clock, not leave its link expiring at 2300.
+    now[0] += replay._CHAIN_LINK_TTL - 10
+    rotated, _ = _refresh("rt-0")
+    assert rotated is not None and rotated.refresh_token == "rt-2"
+
+    # rt-1 retry at t=2310 (20s after being consumed): must resolve to the chain's rt-2 session
+    # instead of falling through to the legacy path and replaying the consumed RT.
+    now[0] = 2310.0
+    result = _refresh("rt-1")
+    retried = result[0] if result is not None else None
+    assert retried is not None and retried.refresh_token == "rt-2"
+    assert provider.reuse_attempts == 0 and not provider.revoked
+
+
+def test_ancestor_chain_link_expires_without_renewal_on_grace_hits(monkeypatch):
+    provider = _StrictChainProvider()
+    register_provider(provider)
+    now = [2000.0]
+    monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
+
+    assert _refresh("rt-0") is not None  # tip rt-1; rt-0's own link expires at t=2300
+
+    # Repeated ancestor retries keep rotating the chain tip, but they must not renew rt-0's link.
+    now[0] += 50  # t=2050, outside the 30s grace window but inside the link TTL
+    assert _refresh("rt-0") is not None
+    now[0] += 50  # t=2100
+    assert _refresh("rt-0") is not None
+
+    # Past rt-0's fixed 300s link expiry, a stale ancestor retry falls back to the legacy path,
+    # and a strict reuse-detecting IdP refuses it rather than being kept alive indefinitely.
+    now[0] = 2301.0
+    result = _refresh("rt-0")
+    assert result is None and provider.reuse_attempts == 1 and provider.revoked
 

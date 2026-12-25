@@ -26,10 +26,18 @@
 import { computed } from 'nanostores'
 
 import { stableArray, stableRecord } from '@/lib/stable-array'
+import type { SessionInfo } from '@/types/hermes'
 
 import { $backgroundRunningSessionIds, $backgroundStatusBySession } from './composer-status'
 import { $pausedQueueSessionIds } from './owner-queue-reconcile'
-import { $cronSessions, $messagingSessions, $sessions, $unreadFinishedSessionIds, lineageAliases } from './session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  $unreadFinishedSessionIds,
+  lineageAliases,
+  sessionMatchesStoredId
+} from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
 import { isSessionOwnerRoute } from './session-request-router'
 import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-runtime-owners'
@@ -330,6 +338,49 @@ export function unreadSessionCount(
   }
 
   return n
+}
+
+type AttentionRow = Pick<SessionInfo, '_lineage_ids' | '_lineage_root_id' | 'id'> & { archived?: boolean }
+
+const attentionRank = (state: SessionDotState | undefined): 0 | 1 | null =>
+  state === 'needs-input' ? 0 : state === 'unread' ? 1 : null
+
+// The last jump's target and tier. Opening a finished chat marks it read, which would drop it from the
+// walk and send the next press back to the first blocked chat instead of on to the next finished one.
+let lastJump: { id: string; rank: 0 | 1 } | null = null
+
+/** The session a "jump to what needs me" press opens: a blocked prompt
+ *  (approval, question) before a finished-but-unread turn, list order within a
+ *  tier. Starts after `currentId` (any id of its lineage: a tile can still hold
+ *  the one from before a compression) so repeated presses walk every waiting
+ *  session instead of reopening the one already on screen. Cron rows are left
+ *  out for the same reason as the titlebar badge (#93552). */
+export function nextAttentionSessionId(
+  byId: Readonly<Record<string, SessionDotState>>,
+  currentId: null | string,
+  ...lists: Array<readonly AttentionRow[]>
+): null | string {
+  const rows = lists.flat().filter(row => !row.archived)
+  const current = currentId ? rows.find(row => sessionMatchesStoredId(row, currentId))?.id : undefined
+
+  const rank = (id: string) =>
+    attentionRank(byId[id]) ?? (id === current && id === lastJump?.id ? lastJump.rank : null)
+
+  const candidates = [
+    ...new Set([0, 1].flatMap(tier => rows.filter(row => rank(row.id) === tier).map(row => row.id)))
+  ]
+
+  const target = candidates[((current ? candidates.indexOf(current) : -1) + 1) % candidates.length]
+  const targetRank = target ? attentionRank(byId[target]) : null
+
+  // Only the chat just read is left: nothing is waiting any more.
+  if (!target || targetRank === null) {
+    return null
+  }
+
+  lastJump = { id: target, rank: targetRank }
+
+  return target
 }
 
 /** The titlebar badge. Cron sessions are deliberately EXCLUDED: cron runs

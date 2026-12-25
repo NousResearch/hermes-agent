@@ -74,7 +74,7 @@ import {
   toggleSidebarOpen
 } from '@/store/layout'
 import { requestNewAgent } from '@/store/new-agent-request'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
@@ -96,11 +96,14 @@ import {
   $currentProvider,
   $currentReasoningEffort,
   $defaultReasoningEffort,
+  $messagingSessions,
   $selectedStoredSessionId,
+  $sessions,
   markComposerSelectionManual,
   setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
+import { $sessionDotStateById, nextAttentionSessionId } from '@/store/session-dot-state'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { reopenLastClosedTile } from '@/store/session-states'
 import {
@@ -452,6 +455,28 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'session.newWindow': () => void openNewWindow(),
     'session.next': () => cycleTab(1),
     'session.prev': () => cycleTab(-1),
+    'session.nextAttention': () => {
+      const target = nextAttentionSessionId(
+        $sessionDotStateById.get(),
+        $focusedStoredSessionId.get(),
+        $sessions.get(),
+        $messagingSessions.get()
+      )
+
+      if (target) {
+        // Fronting a chat that is already on screen leaves the route alone, so Settings (or any
+        // overlay) would keep covering the waiting prompt.
+        if (isOverlayView(appViewForPath(location.pathname))) {
+          const selected = $selectedStoredSessionId.get()
+
+          void navigate(selected ? sessionRoute(selected) : NEW_CHAT_ROUTE)
+        }
+
+        goToSession(target)
+      } else {
+        notify({ durationMs: 2000, kind: 'info', message: translateNow('keybinds.nothingNeedsYou'), placement: 'default' })
+      }
+    },
     ...sessionSlotHandlers,
     ...tabSlotHandlers,
     'session.focusSearch': requestSessionSearchFocus,

@@ -750,7 +750,9 @@ class TeamsAdapter(BasePlatformAdapter):
         source = self.build_source(
             chat_id=conv.id,
             chat_name=getattr(conv, "name", None) or "",
-            chat_type=_CHAT_TYPES.get(getattr(conv, "conversation_type", None) or "", "dm"),
+            # The SDK leaves the type optional. Only a stated "personal" is one-to-one: a DM label on an
+            # unknown conversation would post pairing codes where others may read them.
+            chat_type=_CHAT_TYPES.get(getattr(conv, "conversation_type", None) or "", "group"),
             user_id=str(user_id),
             user_name=getattr(from_account, "name", None) or "",
             guild_id=getattr(conv, "tenant_id", None) or self._tenant_id,

@@ -12,7 +12,6 @@ import importlib.util
 import inspect
 import logging
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -25,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, TypedDict, cast
 
 from hermes_constants import get_hermes_home
+from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.relay_plugin_cutover import (RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
 
 if TYPE_CHECKING:
@@ -1353,212 +1353,34 @@ def current_profile_key() -> str:
     return _PROFILE_KEY_CACHE.get(str(home)) or _PROFILE_KEY_CACHE.setdefault(str(home), str(home.resolve()))
 
 
-_STDLIB_SUBPROCESS_RUN = subprocess.run
-_PROBE_ENV_KEYS = (
-    "PATH",
-    "SYSTEMROOT",
-    "WINDIR",
-    "COMSPEC",
-    "PATHEXT",
-    "TEMP",
-    "TMP",
-    "TMPDIR",
-    "LD_LIBRARY_PATH",
-    "DYLD_LIBRARY_PATH",
-    "DYLD_FALLBACK_LIBRARY_PATH",
-    "VIRTUAL_ENV",
-    "CONDA_PREFIX",
-)
-_WINDOWS_CRASH_NTSTATUS = {
-    0xC0000005: "STATUS_ACCESS_VIOLATION",
-    0xC000001D: "STATUS_ILLEGAL_INSTRUCTION",
-    0xC0000409: "STATUS_STACK_BUFFER_OVERRUN",
-}
-_PROBE_CHILD_CODE = (
-    "import sys\n"
-    "if sys.platform == 'win32':\n"
-    "    try:\n"
-    "        import ctypes\n"
-    "        ctypes.windll.kernel32.SetErrorMode(0x0003)\n"
-    "    except Exception:\n"
-    "        pass\n"
-    "else:\n"
-    "    try:\n"
-    "        import resource\n"
-    "        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))\n"
-    "    except Exception:\n"
-    "        pass\n"
-    "import importlib.util, pathlib\n"
-    "raw = sys.stdin.buffer.read().decode('utf-8', 'surrogateescape')\n"
-    "sys.path[:] = [p for p in raw.split('\\0') if p]\n"
-    "spec = importlib.util.find_spec('nemo_relay')\n"
-    "assert spec and spec.origin and pathlib.Path(spec.origin).resolve() == "
-    "pathlib.Path(sys.argv[1]).resolve(), (spec and spec.origin, sys.argv[1])\n"
-    "import nemo_relay\n"
-)
+@functools.cache
+def _nemo_relay_crash_code() -> int | None:
+    """Exit code of a child that importing the native binding killed, else ``None``.
 
-
-def _run_nemo_relay_import_probe(
-    cmd: list[str],
-    env: dict[str, str],
-    *,
-    cwd: str,
-    stdin_data: bytes = b"",
-) -> subprocess.CompletedProcess[bytes]:
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-    return _STDLIB_SUBPROCESS_RUN(
-        cmd,
-        input=stdin_data,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        timeout=15,
-        check=False,
-        cwd=cwd,
-        env=env,
-        creationflags=creationflags,
-    )
-
-
-def _nemo_relay_native_signature(origin: str) -> tuple[tuple[str, int, int], ...]:
-    """Fingerprint the native binaries next to ``origin`` (mtime/size); empty when pure Python."""
-    pkg_dir = Path(origin).parent
-    files: list[Path] = []
-    for pattern in ("_native*.so", "_native*.pyd", "_native*.dylib"):
-        try:
-            files.extend(pkg_dir.glob(pattern))
-        except OSError:
-            continue
-    entries: list[tuple[str, int, int]] = []
-    for p in sorted(files, key=lambda f: f.name):
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        entries.append((p.name, st.st_mtime_ns, st.st_size))
-    return tuple(entries)
-
-
-def _child_search_paths() -> list[bytes]:
-    """Snapshot the parent's effective ``str`` ``sys.path`` entries (matching CPython ``PathFinder``)."""
+    A native crash cannot be caught in-process, so a child imports first (#176141). Only a crash counts:
+    after an ordinary error, or no answer in time, the real import runs and reports for itself.
+    """
+    code = "import sys; sys.path[:] = sys.argv[1:]; import nemo_relay"
     try:
-        parent_cwd: str | None = str(Path.cwd().resolve())
-    except OSError:
-        parent_cwd = None
-    encoded: list[bytes] = []
-    for entry in list(sys.path):
-        if not isinstance(entry, str):
-            continue
-        if entry == "":
-            resolved = parent_cwd
-        elif os.path.isabs(entry):
-            resolved = entry
-        elif parent_cwd is not None:
-            resolved = os.path.join(parent_cwd, entry)
-        else:
-            resolved = None
-        if resolved is None:
-            continue
-        try:
-            encoded.append(resolved.encode("utf-8", "surrogateescape"))
-        except UnicodeEncodeError:
-            continue
-    return encoded
-
-
-def _run_uncached_nemo_relay_probe(resolved_origin: str) -> tuple[bool, str | None]:
-    """Return ``(cacheable, failure_reason)`` for a single isolated child import probe."""
-    if not sys.executable:
-        return True, "nemo_relay native import probe unavailable: sys.executable is unset"
-    env = {key: val for key in _PROBE_ENV_KEYS if (val := os.getenv(key))}
-    stdin_data = b"\0".join(_child_search_paths())
-    pkg_dir = str(Path(resolved_origin).parent)
-    try:
-        proc = _run_nemo_relay_import_probe(
-            [sys.executable, "-I", "-B", "-X", "utf8", "-c", _PROBE_CHILD_CODE, resolved_origin],
-            env,
-            cwd=pkg_dir,
-            stdin_data=stdin_data,
-        )
-    except subprocess.TimeoutExpired as exc:
-        return False, f"nemo_relay native import probe timed out: {exc}"
-    except (OSError, subprocess.SubprocessError) as exc:
-        return True, f"nemo_relay native import probe failed: {exc}"
-    if proc.returncode == 0:
-        return True, None
-    if proc.returncode < 0:
-        try:
-            sig_name = signal.Signals(-proc.returncode).name
-        except ValueError:
-            sig_name = f"SIG{-proc.returncode}"
-        return True, (
-            f"nemo_relay native module crashed during import with {sig_name} (exit {proc.returncode}); "
-            "CPU may lack required instructions"
-        )
-    if proc.returncode >= 0xC0000000:
-        nt_name = _WINDOWS_CRASH_NTSTATUS.get(proc.returncode, f"NTSTATUS 0x{proc.returncode:08X}")
-        return True, (
-            f"nemo_relay native module crashed during import with {nt_name} (0x{proc.returncode:08X}); "
-            "CPU may lack required instructions"
-        )
-    stderr_text = (
-        proc.stderr.decode("utf-8", "replace")
-        if isinstance(proc.stderr, (bytes, bytearray))
-        else (proc.stderr or "")
-    )
-    lines = [ln for ln in stderr_text.strip().splitlines() if ln.strip()]
-    detail = lines[-1].strip()[:200] if lines else ""
-    return False, f"nemo_relay native import probe exited with status {proc.returncode}" + (
-        f": {detail}" if detail else ""
-    )
-
-
-class _NemoRelayProbeCache:
-    """Single-flight, selectively cached child import probe for native ``nemo_relay``."""
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._cache: dict[tuple[str, tuple[tuple[str, int, int], ...]], str | None] = {}
-
-    def __call__(self, resolved_origin: str, native_sig: tuple[tuple[str, int, int], ...]) -> str | None:
-        key = (resolved_origin, native_sig)
-        with self._lock:
-            if key in self._cache:
-                return self._cache[key]
-            cacheable, failure = _run_uncached_nemo_relay_probe(resolved_origin)
-            if cacheable:
-                self._cache[key] = failure
-            return failure
-
-    def cache_clear(self) -> None:
-        with self._lock:
-            self._cache.clear()
-
-
-_probe_nemo_relay_native = _NemoRelayProbeCache()
+        returncode = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", code, *(os.path.abspath(entry) for entry in sys.path)],
+            stdin=subprocess.DEVNULL, capture_output=True,  # waiting on a pipe avoids wait()'s 50 ms polling
+            timeout=15, check=False, creationflags=windows_hide_flags(),
+        ).returncode
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Killed by a signal, or a Windows NTSTATUS error such as 0xC000001D (illegal instruction).
+    return returncode if returncode < 0 or returncode >= 0xC0000000 else None
 
 
 def _load_nemo_relay() -> Any:
     """Load the binding only when a producer or consumer needs Relay."""
-    loaded = sys.modules.get("nemo_relay")
-    already_initialized = (
-        loaded is not None and not getattr(getattr(loaded, "__spec__", None), "_initializing", False)
-    )
-    if not already_initialized:
-        try:
-            spec = importlib.util.find_spec("nemo_relay")
-        except (ImportError, ValueError):
-            spec = None
-        if spec is not None and spec.origin:
-            if native_sig := _nemo_relay_native_signature(spec.origin):
-                try:
-                    resolved_origin = str(Path(spec.origin).resolve())
-                except OSError as exc:
-                    raise ModuleNotFoundError(
-                        f"nemo_relay origin could not be resolved: {exc}",
-                        name="nemo_relay",
-                    ) from exc
-                if (failure := _probe_nemo_relay_native(resolved_origin, native_sig)) is not None:
-                    raise ModuleNotFoundError(failure, name="nemo_relay")
+    if "nemo_relay" not in sys.modules and importlib.util.find_spec("nemo_relay"):
+        if (code := _nemo_relay_crash_code()) is not None:
+            raise ModuleNotFoundError(
+                f"nemo_relay cannot run on this machine: importing it crashed a test process (exit {code})",
+                name="nemo_relay",
+            )
     return importlib.import_module("nemo_relay")
 
 

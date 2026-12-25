@@ -102,6 +102,52 @@ def test_object_list_display_value_and_item_save(plugin_home):
     assert "not-real" not in (plugin_home / "config.yaml").read_text(encoding="utf-8")
 
 
+def test_save_object_list_item_leaves_no_orphan_secret_on_failed_save(plugin_home):
+    from hermes_cli.config import load_env
+
+    plugin_dir = plugin_home / "plugins" / "cli-demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.yaml").write_text(
+        "name: cli-demo\nversion: 1.0.0\nconfig_schema:\n"
+        "  sites:\n"
+        "    type: object_list\n"
+        "    max_items: 1\n"
+        "    fields:\n"
+        "      url: {type: string}\n"
+        "      password: {type: secret}\n",
+        encoding="utf-8",
+    )
+    items, _where = cli.save_object_list_item(
+        "cli-demo", plugin_dir, "sites", [],
+        index=None, item={"url": "https://one.example"}, secret_updates={"password": "first-secret"},
+    )
+    before = dict(load_env())
+    with pytest.raises(ValueError, match="at most 1"):
+        cli.save_object_list_item(
+            "cli-demo", plugin_dir, "sites", items,
+            index=None, item={"id": "second01", "url": "https://two.example"},
+            secret_updates={"password": "orphan-secret"},
+        )
+    assert dict(load_env()) == before
+
+    reserved_dir = plugin_home / "plugins" / "telegram"
+    reserved_dir.mkdir(parents=True)
+    (reserved_dir / "plugin.yaml").write_text(
+        "name: telegram\nversion: 1.0.0\nconfig_schema:\n"
+        "  bot:\n"
+        "    type: object_list\n"
+        "    fields:\n"
+        "      home_channel: {type: secret}\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="reserved"):
+        cli.save_object_list_item(
+            "telegram", reserved_dir, "bot", [],
+            index=None, item={"id": "a99749fc"}, secret_updates={"home_channel": "orphan-pw"},
+        )
+    assert dict(load_env()) == before
+
+
 REQUIRED_KEY = MANIFEST.replace(
     "api_key: {type: secret, env: DEMO_API_KEY}", "api_key: {type: secret, env: DEMO_API_KEY, required: true}")
 

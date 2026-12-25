@@ -934,26 +934,39 @@ export async function saveAgentPluginSettings(
   const generation = loadGeneration
 
   try {
+    const hasValues = Object.keys(opts.values).length > 0
+    const wroteSecret = Object.values(opts.secrets).some(Boolean)
+
+    // Validate and save config.yaml values before writing any secrets to .env so a server-side
+    // validation failure (max_items, reserved derived env name, invalid type) leaves no orphan secrets.
+    let result: { ok?: boolean; plugin?: AgentPluginRow | null } | null = hasValues
+      ? await request<{ ok?: boolean; plugin?: AgentPluginRow | null }>(
+          'plugins.manage',
+          withProfile({ action: 'settings', key: opts.key, values: opts.values }, opts.profile)
+        )
+      : null
+
+    if (result && !result.ok) {
+      throw new Error(opts.failMessage)
+    }
+
     for (const [env, value] of Object.entries(opts.secrets)) {
       if (value) {
         await opts.writeSecret(env, value)
       }
     }
 
-    // A secret-only save still makes the (empty) settings call: the backend's save is what tells a
-    // Desktop half `plugin.<id>.settings.changed`, and a new API key is the change it most needs.
-    const wroteSecret = Object.values(opts.secrets).some(Boolean)
+    // A secret save still sends an empty settings call after secrets land: the backend's save is what
+    // tells a Desktop half `plugin.<id>.settings.changed` and refreshes `has_value` on the row.
+    if (wroteSecret) {
+      result = await request<{ ok?: boolean; plugin?: AgentPluginRow | null }>(
+        'plugins.manage',
+        withProfile({ action: 'settings', key: opts.key, values: {} }, opts.profile)
+      )
 
-    const result =
-      Object.keys(opts.values).length > 0 || wroteSecret
-        ? await request<{ ok?: boolean; plugin?: AgentPluginRow | null }>(
-            'plugins.manage',
-            withProfile({ action: 'settings', key: opts.key, values: opts.values }, opts.profile)
-          )
-        : null
-
-    if (result && !result.ok) {
-      throw new Error(opts.failMessage)
+      if (result && !result.ok) {
+        throw new Error(opts.failMessage)
+      }
     }
 
     // The shared list may belong to another profile by now (a scope switch

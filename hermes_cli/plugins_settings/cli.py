@@ -265,6 +265,7 @@ def save_object_list_item(
 ) -> tuple[list[dict[str, Any]], str]:
     """Save an added or edited ``object_list`` item and any updated per-item secrets."""
     import secrets as _secrets
+    from hermes_cli.config import require_env_writable
     from hermes_cli.credential_lifecycle import save_provider_env_credential
     from hermes_constants import display_hermes_home
 
@@ -281,10 +282,17 @@ def save_object_list_item(
         next_items.append(entry)
     else:
         next_items[index] = entry
-    for skey, svalue in secret_updates.items():
-        if svalue:
-            save_provider_env_credential(item_secret_env_name(plugin_id, field_key, item_id, skey), svalue)
+    env_updates = [
+        (item_secret_env_name(plugin_id, field_key, item_id, skey), svalue)
+        for skey, svalue in secret_updates.items() if svalue
+    ]
+    # Validate .env writability and persist/validate config.yaml before touching .env so a failed
+    # save (max_items, reserved derived env var, invalid subfield, managed install) leaves no orphan secret.
+    for env_name, _svalue in env_updates:
+        require_env_writable(env_name, "set")
     save_plugin_settings(plugin_id, plugin_dir, {field_key: next_items})
+    for env_name, svalue in env_updates:
+        save_provider_env_credential(env_name, svalue)
     return next_items, f"{display_hermes_home()}/config.yaml"
 
 
@@ -298,12 +306,19 @@ def _edit_object_list(
     item_label = str(field.get("item_label") or "Item")
     max_items = field.get("max_items")
     subfields = list(field.get("fields") or [])
-    subspecs = spec.get("fields") if isinstance(spec.get("fields"), Mapping) else {}
+    raw_subspecs = spec.get("fields")
+    subspecs: Mapping[str, Any] = raw_subspecs if isinstance(raw_subspecs, Mapping) else {}
     status = "Enter edits an entry"
     while True:
-        fresh = next((f for f in plugin_settings_fields(plugin_id, plugin_dir) if f["key"] == field_key), field)
-        items = list(fresh.get("value") or []) if isinstance(fresh.get("value"), list) else []
-        all_secrets = fresh.get("item_secrets") if isinstance(fresh.get("item_secrets"), Mapping) else {}
+        fresh: Mapping[str, Any] = next(
+            (f for f in plugin_settings_fields(plugin_id, plugin_dir) if f["key"] == field_key), field,
+        )
+        raw_items = fresh.get("value")
+        items: list[dict[str, Any]] = (
+            [dict(x) for x in raw_items if isinstance(x, Mapping)] if isinstance(raw_items, list) else []
+        )
+        raw_all_secrets = fresh.get("item_secrets")
+        all_secrets: Mapping[str, Any] = raw_all_secrets if isinstance(raw_all_secrets, Mapping) else {}
         options = [_item_summary(item, i, item_label, subfields) for i, item in enumerate(items)]
         can_add = max_items is None or len(items) < max_items
         if can_add:
@@ -329,7 +344,10 @@ def _edit_object_list(
         )
         if action == 0:
             try:
-                secrets_meta = all_secrets.get(str(chosen.get("id") or ""), {})
+                raw_secrets_meta = all_secrets.get(str(chosen.get("id") or ""))
+                secrets_meta: Mapping[str, Mapping[str, Any]] = (
+                    raw_secrets_meta if isinstance(raw_secrets_meta, Mapping) else {}
+                )
                 edited_item, secret_updates = _prompt_item_values(
                     plugin_id, field_key, subfields, subspecs, chosen, secrets_meta,
                 )

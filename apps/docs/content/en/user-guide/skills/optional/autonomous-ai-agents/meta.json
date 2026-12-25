@@ -7,6 +7,7 @@
     "autonomous-ai-agents-dynamic-workflow",
     "autonomous-ai-agents-grok",
     "autonomous-ai-agents-opencode",
-    "autonomous-ai-agents-openhands"
+    "autonomous-ai-agents-openhands",
+    "autonomous-ai-agents-spawn-visible-chat"
   ]
 }

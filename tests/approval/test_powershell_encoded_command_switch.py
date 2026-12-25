@@ -38,6 +38,7 @@ def test_other_switches_do_not_raise_the_encoded_command_rule(command):
 
 @pytest.mark.parametrize("command", [
     "pwsh -File report.ps1 -en value",
+    'bash -lc "pwsh \\"-Command\\" Get-Content notes.txt -En utf8"',
     "pwsh -fi report.ps1 -ec value",
     'pwsh -Command "Get-Content notes.txt -En utf8"',
     'pwsh -NoProfile -c "Get-Content notes.txt -Encod utf8"',
@@ -57,6 +58,45 @@ def test_newly_listed_spellings_are_not_read_from_script_arguments_or_command_te
 
 
 @pytest.mark.parametrize("command", [
+    "pwsh ./report.ps1 -en value",
+    "pwsh -NoProfile build.ps1 -enco utf8",
+    'pwsh "-nop" -sta "./my report.ps1" -en utf8',
+    'pwsh "-NoProfile" ./report.ps1 -en utf8',
+    "pwsh -Login ./report.ps1 -en utf8",
+    "pwsh -ExecutionPolicy Bypass ./report.ps1 -ec value",
+    "pwsh -Interactive ./report.ps1 -en utf8",
+    "pwsh --NoLogo ./report.ps1 -en utf8",
+    'pwsh "$HOME/report.ps1" -en utf8',
+    "pwsh $(pwd)/report.ps1 -en utf8",
+    'cmd /c "pwsh \\"-File\\" report.ps1 -en utf8"',
+    'ssh build-host "pwsh \\"-File\\" report.ps1 -en utf8"',
+    'powershell "Get-Content notes.txt -En utf8"',
+    'pwsh /c "Get-Content notes.txt -En utf8"',
+    "pwsh --file report.ps1 -en value",
+    'pwsh -com "Get-Content pwsh.log -En utf8"',
+    "grep -r pwsh . | grep -ec foo",
+    "which pwsh || echo -en missing",
+    "pwsh -v; echo -en done",
+    "pwsh -nop\necho -en done",
+])
+def test_newly_listed_spellings_end_at_the_script_and_at_the_next_command(command):
+    """PowerShell runs the first word that is not one of its options as the script; `|`, `;`, a newline start another command."""
+    assert detect_dangerous_command(command) == (False, None, None)
+
+
+@pytest.mark.parametrize("command", ["pwsh ./report.ps1 -en value", "which pwsh || echo -en missing"])
+def test_unattended_job_still_runs_a_script_argument_or_a_later_command(monkeypatch, command):
+    approval_module._permanent_approved.clear()
+    reset_session_vars()
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("approval.context._get_cron_approval_mode", lambda: "deny")
+
+    assert check_all_command_guards(command, "local")["approved"] is True
+
+
+@pytest.mark.parametrize("command", [
     'pwsh -c "Get-Date"; pwsh -ec dABvAHUAYwBoAA==',
     "pwsh -File build.ps1 && powershell.exe -NoProfile -encodedc dABvAHUAYwBoAA==",
     "pwsh -ec dABvAHUAYwBoAA== -File build.ps1",
@@ -65,6 +105,43 @@ def test_newly_listed_spellings_are_not_read_from_script_arguments_or_command_te
     'pwsh "-NoProfile" -en dABvAHUAYwBoAA==',
     'pwsh "-ec" dABvAHUAYwBoAA== "-File" build.ps1',
     'pwsh "-File" build.ps1; pwsh -en dABvAHUAYwBoAA==',
+    "pwsh -nop -w hidden -ep bypass -ec dABvAHUAYwBoAA==",
+    'pwsh "-wd" "C:/work dir" -ec dABvAHUAYwBoAA==',
+    'pwsh -WorkingDirectory:"C:/work dir" -en dABvAHUAYwBoAA==',
+    'pwsh -WorkingDirectory "a;b" -en dABvAHUAYwBoAA==',
+    'pwsh -WorkingDirectory "/tmp/build -c" -ec dABvAHUAYwBoAA==',
+    "pwsh -CustomPipeName 'svc -f' -en dABvAHUAYwBoAA==",
+    "pwsh -CustomPipeName -c -ec dABvAHUAYwBoAA==",
+    'pwsh -nop "-work" -File -ec dABvAHUAYwBoAA==',
+    "pwsh -Version 5.1 -en dABvAHUAYwBoAA==",
+    'cmd /c "pwsh -wd \\"C:/work dir\\" -ec dABvAHUAYwBoAA=="',
+    'cmd /c "pwsh \\"-CustomPipeName\\" \\"-c\\" -ec dABvAHUAYwBoAA=="',
+    """ssh build-host 'pwsh "-ec" dABvAHUAYwBoAA=='""",
+    "pwsh -config '' -ec dABvAHUAYwBoAA==",
+    "pwsh -wd $(dirname $(pwd)) -ec dABvAHUAYwBoAA==",
+    "pwsh " + "-nop " * 100 + "-ec dABvAHUAYwBoAA==",
+    "powershell /NoProfile /ep bypass -ec dABvAHUAYwBoAA==",
+    "pwsh-preview -NoProfile -ec dABvAHUAYwBoAA==",
+    "$(which pwsh) -NoProfile -ec dABvAHUAYwBoAA==",
+    "$(command -v pwsh 2>/dev/null) -NoProfile -ec dABvAHUAYwBoAA==",
+    "& (Get-Command pwsh).Source -NoProfile -ec dABvAHUAYwBoAA==",
+    "dotnet /opt/microsoft/powershell/7/pwsh.dll -nop -ec dABvAHUAYwBoAA==",
+    'pwsh -NoProfile "$@" -ec dABvAHUAYwBoAA==',
+    "pwsh $env:PSARGS -ec dABvAHUAYwBoAA==",
+    "pwsh -NoProfile @common -ec dABvAHUAYwBoAA==",
+    "pwsh %PSOPTS% -ec dABvAHUAYwBoAA==",
+    "pwsh $OPTS$MORE -ec dABvAHUAYwBoAA==",
+    'pwsh -config "" -ep bypass -ec dABvAHUAYwBoAA==',
+    "pwsh -NoProfile `\n  -ep bypass `\n  -ec dABvAHUAYwBoAA==",
+    "powershell.exe -NoProfile ^\r\n  -ec dABvAHUAYwBoAA==",
+    "pwsh -nop 2>&1 -ec dABvAHUAYwBoAA==",
+    "pwsh > out.txt -ec dABvAHUAYwBoAA==",
+    'pwsh "$OPTS" -ec dABvAHUAYwBoAA==',
+    "pwsh -wd $(pwd) -noe -ec dABvAHUAYwBoAA==",
+    "docker exec build pwsh -nop -ec dABvAHUAYwBoAA==",
+    '"C:/Program Files/PowerShell/7/pwsh.exe" -ec dABvAHUAYwBoAA==',
+    """'/opt/my tools/pwsh' -wd "C:/work dir" -ec dABvAHUAYwBoAA==""",
+    """pwsh -wd 'C:/work dir' "-ec" dABvAHUAYwBoAA==""",
 ])
 def test_a_spelling_among_the_programs_own_options_prompts(command):
     assert detect_dangerous_command(command)[2] == ENCODED

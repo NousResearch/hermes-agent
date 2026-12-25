@@ -19,8 +19,7 @@
  */
 import { computed, type ReadableAtom } from 'nanostores'
 
-import { capabilityScoped, getApiRequestConnection } from '@/api/client'
-import { mutateSessionFenced } from '@/api/sessions'
+import { capabilityScoped } from '@/api/client'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { openSession, type OpenSessionIntent } from '@/app/open-session'
 import { $activeOverviewKey, $overviewPaneVisible, toggleOverviewPane } from '@/app/redesign/developer-tool-panel'
@@ -42,7 +41,7 @@ import {
 } from '@/components/pane-shell/workspace-scope'
 import { onGatewayEvent } from '@/contrib/events'
 import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
-import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
+import { deleteProfile, getLogs, getStatus, type HermesGateway } from '@/hermes'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
@@ -98,15 +97,14 @@ import {
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
 import { redialWindowMachineForUserOpen } from '@/store/window-machine-redial'
-import type { PaginatedSessions, UsageStats } from '@/types/hermes'
-
-import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
+import type { UsageStats } from '@/types/hermes'
 
 import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
 import { i18nHost } from './i18n'
 import { openPluginWorkspace } from './open-workspace'
+import { persistedSessionsHost } from './persisted-sessions'
 import { planPluginOpenSession } from './plugin-open-session-plan'
 import { profileBackendHost } from './profile-backend'
 import { dropLeftoverProfilePrefs, warmProfile } from './profile-local'
@@ -1320,79 +1318,9 @@ export const host = {
     return retainGatewayForAgent(null, route.trim() || 'default', options)
   },
 
-  /** Read persisted sessions from a profile's owning source without dialing
-   *  that profile's gateway. The source primary opens state.db directly. */
-  listPersistedSessions: async (
-    route: PluginProfileRoute | null,
-    options: { profile: string; limit?: number }
-  ): Promise<PaginatedSessions> => {
-    if (route && (!route.connectionId.trim() || !route.profile.trim() || !route.targetProfile.trim())) {
-      throw new Error('Profile route must include connectionId, profile, and targetProfile')
-    }
-
-    const profile = options.profile.trim()
-
-    if (!profile) {
-      throw new Error('Persisted session reads require a profile')
-    }
-
-    const limit = Math.min(500, Math.max(0, options.limit ?? 200))
-
-    const query = new URLSearchParams({
-      limit: String(limit),
-      offset: '0',
-      min_messages: '0',
-      archived: 'exclude',
-      order: 'created',
-      profile
-    })
-
-    return hermesApi<PaginatedSessions>({
-      ...(route ? { connectionId: route.connectionId } : {}),
-      ...(route?.mode === 'remote' ? { passive: true } : {}),
-      path: `/api/profiles/sessions?${query.toString()}`,
-      timeoutMs: 60_000
-    })
-  },
-
-  /** Mutate the durable hidden flag through the source primary. Keeping the
-   *  owner profile in the body (not request.profile) prevents Electron from
-   *  starting a profile backend merely to reconcile persisted visibility. */
-  setPersistedSessionHidden: async (
-    route: PluginProfileRoute | null,
-    options: { sessionId: string; profile: string; hidden: boolean }
-  ): Promise<{ ok: boolean; hidden: boolean }> => {
-    if (route && (!route.connectionId.trim() || !route.profile.trim() || !route.targetProfile.trim())) {
-      throw new Error('Profile route must include connectionId, profile, and targetProfile')
-    }
-
-    const profile = options.profile.trim()
-
-    if (!profile || !options.sessionId.trim()) {
-      throw new Error('Persisted session updates require a profile and session id')
-    }
-
-    // Null keeps the window's v1 route (a remote primary stays remote).
-    const scope = { connectionId: route?.connectionId || getApiRequestConnection() }
-    const path = `/api/sessions/${encodeURIComponent(options.sessionId)}`
-    const payload = { hidden: options.hidden, profile }
-
-    return mutateSessionFenced(
-      JSON.stringify([scope, options.sessionId, payload]),
-      () =>
-        hermesApi<SessionMutationSnapshot>({
-          ...scope,
-          path: `${path}/mutation-snapshot?profile=${encodeURIComponent(profile)}`
-        }),
-      identity =>
-        hermesApi<{ ok: boolean; hidden: boolean }>({
-          ...scope,
-          path,
-          method: 'PATCH',
-          body: { ...payload, ...identity }
-        })
-    )
-  },
+  /** listPersistedSessions, setPersistedSessionArchived and
+   *  setPersistedSessionHidden: stored sessions without opening them. */
+  ...persistedSessionsHost,
 
   /** Gateway JSON-RPC — sessions, config, skills, cron, kanban, everything
    *  the app itself uses. Lazy: resolves the LIVE socket per call. `timeoutMs`

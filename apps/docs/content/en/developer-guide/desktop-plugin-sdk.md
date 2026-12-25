@@ -1661,6 +1661,13 @@ host.sessions.pin(storedSessionId, pinned?, index?)  // pin/unpin (default pinne
 host.sessions.reorder(ids)                 // replace the manual Recents order (what a drag persists); [] resets
 host.sessions.reorderPinned(ids)           // permute the Pinned section (the pinned drag path)
 host.sessions.setColor(storedSessionId, color | null)  // per-session colour override; null clears
+host.listPersistedSessions(route, { profile, limit?, archived? })  // a profile's stored sessions, read from its
+                                           //   state.db without dialing it; archived: 'exclude' (default),
+                                           //   'include' or 'only'
+host.setPersistedSessionArchived(route, { sessionId, profile, archived })  // archive or restore a stored
+                                           //   session without opening it; the same write as the sidebar's
+                                           //   Archive (archiving also unpins). Chats and other devices follow.
+host.setPersistedSessionHidden(route, { sessionId, profile, hidden })  // hide or show a stored session
 host.skills.list(profile?)                 // every skill for the scope (Capabilities endpoints)
 host.skills.setEnabled(name, on, profile?)  // enable/disable a skill — the Capabilities toggle
 host.toolsets.list(profile?)               // toolsets + enabled state

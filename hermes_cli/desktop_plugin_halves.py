@@ -515,9 +515,11 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
         homes = _homes(hermes_root)
         followed = _followed_packages(_all_homes(hermes_root), app_root)
         # A copy taken from a profile a plugin runs elsewhere since keeps its name and its bytes: the pass
-        # neither refreshes it from that home nor hands the name to another home's package by itself.
-        seen: set[str] = {name for name, package_dir in followed if package_dir.parent.parent not in homes}
-        followed = [entry for entry in followed if entry[0] not in seen]
+        # neither refreshes it from that home, nor hands the name to another home's package by itself, nor
+        # prunes it while that package still has a desktop half (its recorded layout may have moved).
+        kept = {name for name, package_dir in followed if package_dir.parent.parent not in homes}
+        seen = set(kept)
+        followed = [entry for entry in followed if entry[0] not in kept]
         candidates = followed + [
             (name, home / "plugins" / name) for home in homes for name in _list_dirs(home / "plugins", follow_links=True)
         ]
@@ -546,7 +548,7 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
         for name in _list_dirs(app_root, follow_links=True):
             folder = app_root / name
             marker = read_package_marker(folder)
-            if marker and _source_gone(name, Path(marker["source"]) / "plugin.js"):
+            if marker and name not in kept and _source_gone(name, Path(marker["source"]) / "plugin.js"):
                 if _is_link(folder):
                     folder.unlink(missing_ok=True)
                 else:

@@ -232,3 +232,31 @@ def test_a_copy_taken_before_its_agent_ran_elsewhere_is_not_handed_to_another_ag
     later = os.stat(work / "plugin.js").st_mtime + 5
     os.utime(work / "plugin.js", (later, later))
     assert _loaded(webapp)["shared"][0] == "from work, later"
+
+
+def test_a_kept_copy_survives_its_package_changing_layout_while_its_agent_runs_elsewhere(webapp, hermes_root):
+    """A copy that is kept for an agent that runs elsewhere is not pruned while its package is still
+    installed, whichever layout the package has by then; it goes once the package has no desktop half."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    desktop = _package(hermes_root / "profiles" / "work", "shared", "from work")
+    assert _loaded(webapp)["shared"][0] == "from work"
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (desktop / "plugin.js").unlink()
+    (desktop.parent / "plugin.js").write_text("from work, root layout", encoding="utf-8")
+    _package(hermes_root, "shared", "from the default home")
+
+    for _ in range(2):
+        report = webapp.post("/api/desktop-plugins/reconcile").json()
+        assert (report["touched"], report["refused"]) == ([], [])
+    assert _loaded(webapp)["shared"][0] == "from work"
+
+    clear_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    text, marker = _loaded(webapp)["shared"]
+    assert (text, marker["source"]) == ("from work, root layout", str(desktop.parent))
+
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (desktop.parent / "plugin.js").unlink()
+    webapp.post("/api/desktop-plugins/reconcile")
+    assert _loaded(webapp)["shared"][0] == "from the default home"
+

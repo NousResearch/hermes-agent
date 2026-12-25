@@ -444,33 +444,40 @@ def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
 
     The key is what the home's config names, so a caller can edit that home's selection.
     """
+    from hermes_cli.plugin_identity import installed_trees, one_bundled_walk
     from pm.plugins_state import enabled_selection
 
-    selection = enabled_selection(
-        proposed_home=proposed_home, enabled=enabled, disabled=disabled, installing=installing,
-        skip_invalid_secondary=skip_invalid_secondary, staged=staged,
-    )
     entries = []
-    for plugins_dir, pairs in selection.items():
-        for name, tree in pairs:
-            plugin_dir = tree if tree is not None else selected_plugin_dir(plugins_dir, name, installing=installing)
-            if plugin_dir is not None:
-                entries.append((plugins_dir, name, plugin_dir))
+    with one_bundled_walk():
+        selection = enabled_selection(
+            proposed_home=proposed_home, enabled=enabled, disabled=disabled, installing=installing,
+            skip_invalid_secondary=skip_invalid_secondary, staged=staged,
+        )
+        for plugins_dir, pairs in selection.items():
+            trees = None  # one scan answers for all of this home's keys
+            for name, tree in pairs:
+                if tree is None:
+                    trees = installed_trees(plugins_dir) if trees is None else trees
+                    tree = selected_plugin_dir(plugins_dir, name, installing=installing, trees=trees)
+                if tree is not None:
+                    entries.append((plugins_dir, name, tree))
     return entries
 
 
-def selected_plugin_dir(plugins_dir: Path, name: str, *, installing: Path | None = None) -> Path | None:
+def selected_plugin_dir(plugins_dir: Path, name: str, *, installing: Path | None = None,
+                        trees: dict[Path, frozenset[str]] | None = None) -> Path | None:
     """The tree a home's selection key names: the first installed tree in *plugins_dir* the key names
     (``hermes_cli.plugin_identity``, the loader's rule), else the dir it names by path there
     (``plugin_identity.path_tree``: a manifest-less or staged tree, the home's own ``<name>`` before a core-era
-    key's catalog dir), then core's, else None."""
+    key's catalog dir), then core's, else None. *trees* is ``installed_trees(plugins_dir)`` when the caller has it."""
     from hermes_cli.plugin_identity import installed_trees, path_tree
     from pm.plugins_state import _is_directory
 
     relative = Path(name)
     if relative.is_absolute() or ".." in relative.parts:
         raise InstallError("venv", f"invalid plugin key: {name}")
-    trees = installed_trees(plugins_dir)
+    if trees is None:
+        trees = installed_trees(plugins_dir)
     named = next((tree for tree, identity in trees.items() if name in identity), None)
     if named is not None:
         return named

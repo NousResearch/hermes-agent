@@ -22,7 +22,7 @@ from hermes_constants import get_hermes_home, hermes_home_key, mkdir_under_herme
 from plugins.context_engine import normalize_engine_name
 from hermes_cli.config import cfg_get
 from hermes_cli.plugin_capabilities import _child_dict
-from hermes_cli.plugins_manifest import package_manifest_version
+from hermes_cli.plugins_manifest import package_manifest_version, parsed_manifest_version
 # Tests patch these two on the facade; the install/remove siblings read them through it.
 from hermes_cli.secret_prompt import masked_secret_prompt
 from utils import rmtree_readonly
@@ -953,6 +953,7 @@ def cmd_disable(name: str, *, force: bool = False) -> None:
 def _read_manifest_info(d: Path, prefix: str):
     """Read a native or portable manifest and return display metadata."""
     manifest_file = _native_manifest_file(d)
+    parsed_ok = False
     if manifest_file is None:
         if not _has_portable_manifest(d):
             return None
@@ -960,20 +961,24 @@ def _read_manifest_info(d: Path, prefix: str):
             from hermes_cli.agent_plugins import read_agent_plugin_manifest
             manifest = read_agent_plugin_manifest(d)[0]
             name = manifest["name"]
+            parsed_ok = True
         except Exception:
             return None
     else:
         # Unreadable YAML (or no yaml module) degrades to the directory name, silently.
         try:
             manifest = _load_yaml_manifest(manifest_file)
+            parsed_ok = isinstance(manifest, dict)
         except Exception:
             manifest = {}
         if not isinstance(manifest, dict):
             manifest = {}
         name = manifest.get("name", d.name)
     key = f"{prefix}/{d.name}" if prefix else name
-    # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
-    return name, package_manifest_version(d), manifest.get("description", ""), key
+    version = parsed_manifest_version(manifest) if parsed_ok else None
+    if version is None:
+        version = package_manifest_version(d)
+    return name, version, manifest.get("description", ""), key
 
 
 def _manifest_parse_error(dir_path) -> str:

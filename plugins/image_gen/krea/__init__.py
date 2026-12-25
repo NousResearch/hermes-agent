@@ -16,9 +16,10 @@ import mimetypes
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
-import requests
+if TYPE_CHECKING:
+    import requests
 
 from agent.secret_scope import get_secret
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, save_url_image, success_response
@@ -27,6 +28,20 @@ from plugins.image_gen._common import (
     post_json, prompt_required_error, resolve_static_model)
 
 logger = logging.getLogger(__name__)
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests (~55ms) off plugin discovery
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 BASE_URL = "https://api.krea.ai"
 
@@ -232,6 +247,7 @@ def _poll_krea_job(
             return None
         return on_error(kind, detail)
 
+    requests = _requests()
     while True:
         time.sleep(interval)
         interval = min(interval * _POLL_BACKOFF, _POLL_MAX_INTERVAL)
@@ -299,7 +315,7 @@ def _enhance_image(
     # The prompt guides detail; default ai_strength (0.4) adds detail without redrawing.
     payload = {"image_url": image_url, "image_scaling_factor": _ENHANCE_SCALE_FACTOR, "prompt": prompt}
     try:
-        resp = requests.post(
+        resp = _requests().post(
             f"{base_url}{_ENHANCE_PATH}", headers=_headers(auth_token, managed=managed, json_body=True),
             json=payload, timeout=30)
         resp.raise_for_status()

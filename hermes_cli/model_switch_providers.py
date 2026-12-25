@@ -368,6 +368,7 @@ def _iter_builtin_candidates(models_dev_data: dict, excluded: set, seen: set):
     from hermes_cli.auth import PROVIDER_REGISTRY, is_runtime_provider_routable
     from hermes_cli.models import _AGGREGATOR_PROVIDERS
     from hermes_cli.providers import ALIASES
+    has_registry_entries = any(isinstance(v, dict) for v in models_dev_data.values())
     for hermes_id, mdev_id in models_dev_provider_map().items():
         alias_target = ALIASES.get(hermes_id)
         if alias_target and alias_target != hermes_id and alias_target in _AGGREGATOR_PROVIDERS:
@@ -384,9 +385,13 @@ def _iter_builtin_candidates(models_dev_data: dict, excluded: set, seen: set):
         if hermes_id.lower() in excluded or mdev_id.lower() in excluded:
             continue
         pdata = models_dev_data.get(mdev_id)
-        if not isinstance(pdata, dict):
-            continue
         pconfig = PROVIDER_REGISTRY.get(hermes_id)
+        if not isinstance(pdata, dict):
+            # A cold/empty models.dev cache must not drop api_key providers whose env vars
+            # PROVIDER_REGISTRY already declares (e.g. xAI falling through to xai-oauth).
+            if has_registry_entries or not (pconfig and pconfig.api_key_env_vars):
+                continue
+            pdata = {}
         if (pconfig and pconfig.auth_type != "api_key") or not is_runtime_provider_routable(hermes_id):
             continue
         env_vars = list(pconfig.api_key_env_vars) if pconfig and pconfig.api_key_env_vars else pdata.get("env", [])
@@ -524,7 +529,7 @@ def _live_or_curated_ids(slug: str, curated: dict, *fallback_keys: str, merge_mo
             incomplete.add(slug)
         model_ids = _first_curated(curated, fallback_keys or (slug,))
         if merge_models_dev and slug in _MODELS_DEV_PREFERRED:
-            model_ids = _merge_with_models_dev(slug, model_ids)
+            model_ids = _merge_with_models_dev(slug, model_ids, allow_network=not non_blocking)
     return without_generation_models(model_ids)
 
 
@@ -967,7 +972,8 @@ def _lap_lmstudio_row(b: _PickerBuild, user_providers: dict) -> None:
     from hermes_cli.model_switch import _declared_model_ids
     configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
     model_ids = list(dict.fromkeys([*configured_models, *b.curated.get("lmstudio", [])]))
-    b.add_builtin_row("lmstudio", get_label("lmstudio"), is_current, model_ids, "hermes")
+    label = get_label("lmstudio", allow_network=False) if b.non_blocking_catalogs else get_label("lmstudio")
+    b.add_builtin_row("lmstudio", label, is_current, model_ids, "hermes")
 
 
 def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None:
@@ -988,7 +994,7 @@ def _lap_builtin_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         configured = user_providers.get(hermes_id) if isinstance(user_providers, dict) else None
         configured_models = _declared_model_ids(configured.get("models")) if isinstance(configured, dict) else []
         model_ids = list(dict.fromkeys([*configured_models, *model_ids]))
-        pinfo = get_provider_info(mdev_id)
+        pinfo = get_provider_info(mdev_id, allow_network=False) if b.non_blocking_catalogs else get_provider_info(mdev_id)
         display_name = pconfig.name if pconfig and pconfig.name else (pinfo.name if pinfo else mdev_id)
         b.add_builtin_row(
             hermes_id, display_name, b.current_provider in (hermes_id, mdev_id), model_ids, "built-in")
@@ -1064,7 +1070,8 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         elif hermes_slug == "nous":
             # A guest identity never needs the Portal catalog: add_builtin_row pins nous/welcome
             # (or drops the row when nous.guest is off), so only a real account fetches.
-            tier_row = _free_tier_nous_row({"name": get_label(hermes_slug), "models": []})
+            nous_label = get_label(hermes_slug, allow_network=False) if b.non_blocking_catalogs else get_label(hermes_slug)
+            tier_row = _free_tier_nous_row({"name": nous_label, "models": []})
             real_account = tier_row is not None and not tier_row["models"]
             model_ids = _nous_picker_model_ids(b.curated, b.force_fresh_nous_tier) if real_account else []
         else:
@@ -1075,8 +1082,9 @@ def _lap_overlay_rows(b: _PickerBuild, data: dict, user_providers: dict) -> None
         configured = user_providers.get(hermes_slug) or user_providers.get(pid) if isinstance(user_providers, dict) else None
         if isinstance(configured, dict):
             model_ids = list(dict.fromkeys([*_declared_model_ids(configured.get("models")), *model_ids]))
+        overlay_label = get_label(hermes_slug, allow_network=False) if b.non_blocking_catalogs else get_label(hermes_slug)
         b.add_builtin_row(
-            hermes_slug, get_label(hermes_slug), b.current_provider in (hermes_slug, pid), model_ids, "hermes")
+            hermes_slug, overlay_label, b.current_provider in (hermes_slug, pid), model_ids, "hermes")
         b.seen_slugs.add(pid.lower())
 
 
@@ -1424,7 +1432,11 @@ def list_authenticated_providers(
     current_base_url = str(current_base_url or "").strip()
     current_model = str(current_model or "").strip()
     user_providers = stringify_provider_map(user_providers)
-    data = fetch_models_dev()
+    data = (
+        fetch_models_dev(allow_network=False, background_refresh=True)
+        if non_blocking_catalogs
+        else fetch_models_dev()
+    )
 
     # A single excluded entry like ``kimi-coding`` hides the provider under every key it surfaces
     # as (hermes_id / mdev_id / canonical slug).

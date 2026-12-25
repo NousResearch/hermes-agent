@@ -16,7 +16,6 @@ as :class:`BoundedResult`); a timeout here is OUR deadline, not the provider's (
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 from contextlib import contextmanager
 import faulthandler
@@ -27,7 +26,10 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Optional, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Protocol, TypeVar
+
+if TYPE_CHECKING:
+    import asyncio
 
 logger = logging.getLogger(__name__)
 
@@ -269,6 +271,8 @@ async def run_bounded_async(
     Operation exceptions (incl. ``CancelledError`` from a caller cancelling *us*) propagate
     unchanged. On timeout the task is cancelled and **abandoned** (never awaited —
     cancellation-shielded scopes are exactly the paths that wedge); ``on_abandon`` runs detached."""
+    import asyncio  # here, not at module top: every CLI start loads this module (via hermes_cli.update_cmd)
+
     timeout_s = clamp_timeout(timeout)
     start = time.monotonic()
     if timeout_s is None:

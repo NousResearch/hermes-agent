@@ -598,3 +598,22 @@ def test_reads_go_through_the_handle_usage_analytics(populated_db):
     expected.pop("generated_at")
     report.pop("generated_at")
     assert report == expected
+
+
+def test_empty_insights_needs_no_insights_or_pricing_backend(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+sys.modules['agent.insights'] = None
+sys.modules['agent.usage_pricing'] = None
+from hermes_cli.main_agent_cmds import cmd_insights
+cmd_insights(None)
+"""],
+        env={**os.environ, "HERMES_HOME": str(tmp_path), "LANG": "C.UTF-8"},
+        capture_output=True, text=True, check=True,
+    )
+    assert "No session data yet" in result.stdout

@@ -16,9 +16,10 @@ import secrets
 import threading
 import time
 import urllib.parse
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCodeError, LoginStart, ProviderError, RefreshExpiredError, Session,
@@ -219,6 +220,20 @@ def parse_json_body(response: httpx.Response) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~60ms) off plugin discovery
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 def exchange_token(
     url: str, data: dict[str, str], *, headers: Optional[dict[str, str]] = None, bad_request_exc: type[Exception],
     idp: str, endpoint: str, token_key: str, missing_msg: str) -> tuple[str, dict[str, Any]]:
@@ -230,6 +245,7 @@ def exchange_token(
     ``token_key`` or non-bearer ``token_type`` raises ``ProviderError``. Redirects are
     deliberately NOT followed: the body carries an auth code / refresh token.
     """
+    httpx = _httpx()
     try:
         response = httpx.post(url, data=data, headers={**JSON_HEADERS, **(headers or {})}, timeout=TOKEN_ENDPOINT_TIMEOUT_SEC)
     except httpx.RequestError as exc:

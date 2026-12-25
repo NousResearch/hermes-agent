@@ -1,6 +1,7 @@
 """Skills Hub official sources: repo-shipped optional skills and the centralized Hermes index."""
 
 import logging
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Dict, List, Optional, Tuple, Union
 
@@ -144,7 +145,7 @@ class OptionalSkillSource(SkillSource):
     def list_local(self) -> list[SkillMeta]:
         """Every optional skill in the local checkout, with frontmatter metadata
         (backs the dashboard/desktop "built-in optional skills" catalog)."""
-        return self._scan_all()
+        return list(self._scan_all())
 
     def _get_github(self) -> GitHubSource:
         if self._github is None:
@@ -268,9 +269,8 @@ class OptionalSkillSource(SkillSource):
         """Find a skill directory by name anywhere in optional-skills/."""
         return next((md.parent for md in self._local_skill_mds() if md.parent.name == name), None)
 
-    def _scan_all(self) -> list[SkillMeta]:
-        """Enumerate all optional skills with metadata."""
-        results: list[SkillMeta] = []
+    def _scan_all(self) -> Iterator[SkillMeta]:
+        """Read metadata on demand so inspect and limited searches can stop early."""
         for skill_md in self._local_skill_mds():
             parent = skill_md.parent
             try:
@@ -279,10 +279,11 @@ class OptionalSkillSource(SkillSource):
                 continue
             fm = _parse_frontmatter(content)
             tags = _hermes_tags(fm)
-            results.append(self._meta(parent.relative_to(self._optional_dir).as_posix(), fm.get("name", parent.name),
-                                      fm.get("description", "")[:200], tags if isinstance(tags, list) else [],
-                                      upstream=self._upstream_pointer_from_frontmatter(fm)))
-        return results
+            yield self._meta(
+                parent.relative_to(self._optional_dir).as_posix(), fm.get("name", parent.name),
+                fm.get("description", "")[:200], tags if isinstance(tags, list) else [],
+                upstream=self._upstream_pointer_from_frontmatter(fm),
+            )
 
 
 class HermesIndexSource(SkillSource):

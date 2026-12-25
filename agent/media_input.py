@@ -149,7 +149,7 @@ def _lookup_supports(kind: str, provider: str, model: str, cfg: Optional[dict[st
         from hermes_cli.models_reasoning_caps import nous_model_accepts
 
         return nous_model_accepts(model, kind, allow_fetch=True)
-    from agent.model_metadata import strip_codex_context_variant_suffix
+    from agent.codex_context_variants import strip_codex_context_variant_suffix
     from agent.models_dev import get_model_info
 
     info = get_model_info(canonical, strip_codex_context_variant_suffix(model) if canonical == "openai-codex" else model)

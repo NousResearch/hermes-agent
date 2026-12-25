@@ -584,3 +584,20 @@ class TestDirectoryPluginKeepsIdentityOverEntryPoint:
         rows = [r for r in _discover_all_plugins() if r[0] == "twin"]
         assert [r[3] for r in rows] == ["user"]
         assert str(rows[0][4]).endswith("plugins/twin")
+
+
+def test_equal_manifests_are_read_once_but_never_share_state(tmp_path, monkeypatch):
+    """A command that reads several profiles sweeps the same bundled manifests once per profile."""
+    from hermes_cli import plugins_manifest
+    parsed = []
+    load = plugins_manifest.fast_safe_load
+    monkeypatch.setattr(plugins_manifest, "fast_safe_load", lambda text: parsed.append(text) or load(text))
+    plugin = _write_plugin(tmp_path, "read_once", {"provides_tools": ["one"], "config_schema": {"depth": {"type": "int"}}})
+
+    first, second = (plugins_manifest.parse_manifest_file(plugin / "plugin.yaml", plugin, "bundled", "") for _ in range(2))
+    assert first == second and len(parsed) == 1
+    first.provides_tools.append("two")
+    first.config_schema["depth"]["type"] = "str"
+    assert second.provides_tools == ["one"] and second.config_schema["depth"]["type"] == "int"
+    third = plugins_manifest.parse_manifest_file(plugin / "plugin.yaml", plugin, "bundled", "")
+    assert third == second

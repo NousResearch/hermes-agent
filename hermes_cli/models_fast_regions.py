@@ -36,7 +36,7 @@ def openai_tier_route(model_id: Optional[str], provider: Optional[str], base_url
 
 def openai_fast_region_allows(base_url: Optional[str], model_id: Optional[str], tier: Optional[str] = None) -> bool:
     """True when a regional OpenAI host documents fast tiers for this model."""
-    from agent.model_metadata import strip_codex_context_variant_suffix
+    from agent.codex_context_variants import strip_codex_context_variant_suffix
     from hermes_cli.models import _strip_vendor_prefix
     from utils import base_url_hostname
 

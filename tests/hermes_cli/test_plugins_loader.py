@@ -1,3 +1,6 @@
+import importlib.machinery
+import os
+import sys
 import threading
 
 import pytest
@@ -34,3 +37,29 @@ def test_nested_plugin_load_runs_inline_on_deadline_worker(monkeypatch):
     assert observed_threads[0] is observed_threads[1]
     # The outer timeout abandons only contexts still loading, not a nested load that already finished.
     assert abandoned == ["outer", "hung"]
+
+
+def test_installed_plugin_is_recompiled_only_when_its_source_changes(tmp_path, monkeypatch):
+    """Every command loads the installed plugins, so their bytecode is kept between processes. It is tied to the
+    source's content: two releases of equal size installed within one timestamp tick must not share it."""
+    compiled = []
+    compile_source = importlib.machinery.SourceFileLoader.source_to_code
+    monkeypatch.setattr(importlib.machinery.SourceFileLoader, "source_to_code",
+                        lambda self, data, path, **kw: compiled.append(path) or compile_source(self, data, path, **kw))
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    entry = tmp_path / "plugins" / "demo" / "__init__.py"
+    entry.parent.mkdir(parents=True)
+    entry.write_text("release = 1\n", encoding="utf-8")
+
+    def release_in_a_new_process():
+        namespace = {}
+        exec(plugins_loader._PackageSource("demo_plugin", str(entry)).get_code("demo_plugin"), namespace)
+        return namespace["release"]
+
+    assert [release_in_a_new_process(), release_in_a_new_process()] == [1, 1]
+    assert len(compiled) == 1
+    first = entry.stat()
+    entry.write_text("release = 2\n", encoding="utf-8")
+    os.utime(entry, ns=(first.st_atime_ns, first.st_mtime_ns))
+    assert entry.stat().st_size == first.st_size
+    assert release_in_a_new_process() == 2

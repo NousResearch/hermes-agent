@@ -28,7 +28,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import urllib.request
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -213,6 +212,7 @@ def _index_headers(url: str) -> dict:
 
 def _get_json(url: str) -> dict | list:
     from hermes_cli.urllib_security import open_credentialed_url
+    from urllib.request import Request  # here: boot reads this registry to find git
 
     def request():
         headers = _index_headers(url)
@@ -221,7 +221,7 @@ def _get_json(url: str) -> dict | list:
         if responses is not None and key in responses:
             return responses[key]
         with open_credentialed_url(
-            urllib.request.Request(url, headers=headers), timeout=60
+            Request(url, headers=headers), timeout=60
         ) as resp:
             result = json.load(resp)
         if responses is not None:
@@ -233,6 +233,7 @@ def _get_json(url: str) -> dict | list:
 
 def _get_text(url: str, headers: Optional[dict] = None) -> str:
     from hermes_cli.urllib_security import open_credentialed_url
+    from urllib.request import Request  # see _get_json
 
     hdrs = _index_headers(url)
     if headers:
@@ -244,7 +245,7 @@ def _get_text(url: str, headers: Optional[dict] = None) -> str:
         if responses is not None and key in responses:
             return responses[key]
         with open_credentialed_url(
-            urllib.request.Request(url, headers=hdrs), timeout=60
+            Request(url, headers=hdrs), timeout=60
         ) as resp:
             result = resp.read().decode("utf-8", "replace")
         if responses is not None:

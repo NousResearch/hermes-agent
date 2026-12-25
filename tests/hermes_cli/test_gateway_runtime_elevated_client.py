@@ -63,7 +63,9 @@ def test_an_elevated_client_still_starts_the_registered_task(tmp_path, monkeypat
 def test_an_elevated_client_without_a_split_token_still_starts(tmp_path, monkeypatch):
     import hermes_dir_acl
     from hermes_cli import gateway_runtime_start as start
+    from providers import ensure_providers_discovered
 
+    ensure_providers_discovered()  # its first run creates directories, which the fake elevation would have to grant
     monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: True)
     monkeypatch.setattr(hermes_dir_acl, "process_elevation_type", lambda: hermes_dir_acl.TOKEN_ELEVATION_TYPE_DEFAULT)
     monkeypatch.setattr(start, "start_gateway_job", lambda *a, **k: None)  # macOS: the direct spawn, too

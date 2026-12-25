@@ -43,7 +43,8 @@ def humanize_key(key: str) -> str:
 def _env_fields(manifest: Mapping[str, Any], declared: set[str]) -> list[dict[str, Any]]:
     """``requires_env`` entries as fields (skipping names a ``secret`` setting already covers). Masking
     uses the platform setup's own rule (``password``/``secret``, or a token-shaped name)."""
-    from hermes_cli.config import _platform_manifest_env_entries, get_env_value
+    from hermes_cli.config import get_env_value
+    from hermes_cli.config_defaults_env import _platform_manifest_env_entries
     out = []
     for name, is_secret, spec in _platform_manifest_env_entries(dict(manifest), optional=False):
         if name in declared:

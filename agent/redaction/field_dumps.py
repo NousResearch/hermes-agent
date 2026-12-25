@@ -12,13 +12,14 @@ import re
 
 from agent.redact_credential_stores import _LINE_NUMBER_GUTTER
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE
+from agent.redaction.lazy_pattern import lazy_compile
 
 _YAML_CFG_NAMES = (
     r"(?:api[ _.\-]?key|token|secret|passwd|password|credential"
     r"|client[ _.\-]?key[ _.\-]?data|(?:private|signing|encryption|master|hmac)[ _.\-]?key)"
 )
 
-_LABELLED_FIELD_RE = re.compile(
+_LABELLED_FIELD_RE = lazy_compile(
     rf"(^[ \t]{{0,64}}{_LINE_NUMBER_GUTTER}(?:db[ \t]{{1,8}})?field[ \t]{{1,8}}"
     rf"[A-Za-z0-9_.\-]{{0,64}}{_YAML_CFG_NAMES}[A-Za-z0-9_.\-]{{0,64}})"
     r"(:[ \t]{0,16}(?:[A-Za-z][A-Za-z0-9_\[\],.]{0,63}[ \t]{0,16}=[ \t]{0,16}|(?=['\"])))"

@@ -32,7 +32,7 @@ def test_every_static_plugin_platform_declares_its_env_bridge():
 def test_env_override_secrets_stay_in_terminal_secret_blocklist():
     """The terminal tool's adapter-secret blocklist is built at import time and cannot load adapters,
     so every secret a plugin's env rows read must already be declared where that policy looks."""
-    from hermes_cli.config import PLATFORM_SECRET_ENV_SUFFIXES
+    from hermes_cli.config_defaults_env import PLATFORM_SECRET_ENV_SUFFIXES
     from hermes_cli.profile_channels import config_env_table_keys
     from terminal_backends.local_env_policy import _ADAPTER_SECRET_ENV
 

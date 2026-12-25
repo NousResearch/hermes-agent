@@ -16,37 +16,49 @@ from typing import Any, Optional, Tuple
 from agent.credential_source import VERTEX_OAUTH, tag_credential_source
 from agent.secret_scope import get_secret as _get_secret, is_multiplex_active
 
-try:
-    import google.auth
-    import google.auth.transport.requests
-    from google.oauth2 import service_account
-except ImportError:
-    google = None  # type: ignore[assignment]
+
+def _import_google_auth() -> tuple[Any, Any]:
+    import google as _google  # health: allow PLC0415 -- defer google-auth (~40ms) off startup/status checks
+    import google.auth  # health: allow PLC0415 -- defer google-auth (~40ms) off startup/status checks
+    import google.auth.transport.requests  # health: allow PLC0415 -- defer google-auth (~40ms) off startup/status checks
+    from google.oauth2 import service_account as _service_account  # health: allow PLC0415 -- defer google-auth (~40ms) off startup/status checks
+    _ = (google.auth, google.auth.transport.requests)
+    return _google, _service_account
 
 
 def _ensure_google_auth() -> bool:
     """Bind ``google.auth`` on first use, installing the [vertex] extra through PM if needed.
 
-    The extra left [all] under the lazy-install policy (2026-05-12) so a plain ``hermes-agent``
-    install still reaches Vertex after selecting a Gemini model. This runs at the first
-    credential request, never at import: an import-time sync would rebuild the dependency
-    environment of whatever process happens to import this module.
+    Deferred off module import (~40 ms) because ``has_vertex_credentials()`` only reads env and
+    config. The extra left [all] under the lazy-install policy (2026-05-12) so a plain
+    ``hermes-agent`` install still reaches Vertex after selecting a Gemini model.
     """
-    global google, service_account
-    if google is not None:
+    if globals().get("google") is not None:
         return True
     try:
-        from pm import ensure_import
-        ensure_import("vertex")
-        import google.auth as _auth
-        import google.auth.transport.requests
-        from google.oauth2 import service_account as _service_account
-    except Exception as exc:
-        logger.warning("google-auth package not installed (%s). Cannot use Vertex AI.", exc)
-        return False
-    import google as _google
-    google, service_account = _google, _service_account
+        _google, _service_account = _import_google_auth()
+    except ImportError:
+        try:
+            from pm import ensure_import  # health: allow PLC0415 -- lazy install only when Vertex is used
+            ensure_import("vertex")
+            _google, _service_account = _import_google_auth()
+        except Exception as exc:
+            logger.warning("google-auth package not installed (%s). Cannot use Vertex AI.", exc)
+            globals()["service_account"] = None
+            globals()["google"] = None
+            return False
+    # Publish service_account before google: other threads treat ``google is not None`` as ready.
+    globals()["service_account"] = _service_account
+    globals()["google"] = _google
     return True
+
+
+def __getattr__(name: str) -> Any:
+    """PEP 562 lazy binding for ``google`` and ``service_account`` (~40 ms saved when Vertex is unused)."""
+    if name in ("google", "service_account"):
+        _ensure_google_auth()
+        return globals().get(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 logger = logging.getLogger(__name__)
 
@@ -118,12 +130,16 @@ def _sa_snapshot(resolved_path: Optional[str]) -> tuple[Optional[bytes], tuple[A
 
 def _load_credentials(resolved_path: Optional[str], sa_raw: Optional[bytes]) -> Optional[tuple[Any, Optional[str]]]:
     """Build (credentials, project_id) for a cache miss; None when ADC must be refused."""
+    if not _ensure_google_auth():
+        return None
+    sa = globals()["service_account"]
+    google_mod = globals()["google"]
     if resolved_path:
         if sa_raw is not None:
-            creds = service_account.Credentials.from_service_account_info(json.loads(sa_raw), scopes=_CLOUD_PLATFORM_SCOPES)
+            creds = sa.Credentials.from_service_account_info(json.loads(sa_raw), scopes=_CLOUD_PLATFORM_SCOPES)
         else:
             # Unreadable at key time: let the SDK try the file directly.
-            creds = service_account.Credentials.from_service_account_file(resolved_path, scopes=_CLOUD_PLATFORM_SCOPES)
+            creds = sa.Credentials.from_service_account_file(resolved_path, scopes=_CLOUD_PLATFORM_SCOPES)
         return creds, creds.project_id
     # google.auth.default() reads GOOGLE_APPLICATION_CREDENTIALS from os.environ (set by whichever
     # profile loaded first); this profile doesn't define it, so refuse a stranger's identity.
@@ -134,7 +150,7 @@ def _load_credentials(resolved_path: Optional[str], sa_raw: Optional[bytes]) -> 
             "profile's .env instead of relying on ADC."
         )
         return None
-    return google.auth.default(scopes=_CLOUD_PLATFORM_SCOPES)
+    return google_mod.auth.default(scopes=_CLOUD_PLATFORM_SCOPES)
 
 
 def _needs_refresh(creds) -> bool:
@@ -176,7 +192,7 @@ def get_vertex_credentials(credentials_path: Optional[str] = None) -> tuple[Opti
             return None, None
         creds, project_id = cached
         if _needs_refresh(creds):
-            creds.refresh(google.auth.transport.requests.Request())
+            creds.refresh(globals()["google"].auth.transport.requests.Request())
         return creds.token, _resolve_project_override() or project_id
     except Exception as e:
         logger.error(f"Failed to resolve Vertex AI credentials: {e}")

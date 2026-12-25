@@ -1252,7 +1252,7 @@ def _fast_mode_route_supported(
 
 def model_supports_ultrafast(model_id: Optional[str]) -> bool:
     """OpenAI Ultrafast (``service_tier: "ultrafast"``) is published per model, not per family."""
-    from agent.model_metadata import strip_codex_context_variant_suffix
+    from agent.codex_context_variants import strip_codex_context_variant_suffix
 
     base = _strip_vendor_prefix(strip_codex_context_variant_suffix(str(model_id or ""))).split(":")[0]
     return base in _OPENAI_ULTRAFAST_MODELS
@@ -1286,12 +1286,12 @@ def _model_dedup_key(model_id: str) -> str:
         return key
 
 
-def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
+def _merge_with_models_dev(provider: str, curated: list[str], *, allow_network: bool = True) -> list[str]:
     """models.dev entries first (their order), then curated-only extras, case-insensitively deduped
     while preserving curated casing. Curated unchanged when models.dev is unreachable/empty."""
     try:
         from agent.models_dev import list_agentic_models
-        mdev = list_agentic_models(provider)
+        mdev = list_agentic_models(provider, allow_network=allow_network)
     except Exception:
         mdev = []
     if not mdev:

@@ -18,7 +18,6 @@ from hermes_cli.config import get_env_path, get_env_value, get_hermes_home, load
 from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE, DEFAULT_VERCEL_IMAGE
 from hermes_cli.models import provider_label
 from hermes_cli.runtime_provider import resolve_requested_provider
-from hermes_cli.vercel_auth import describe_vercel_auth
 from hermes_cli.status_auth import (  # renderers wired into _SECTIONS below
     _render_api_keys, _render_apikey_providers, _render_auth_providers, _render_nous_gateway)
 from hermes_constants import OPENROUTER_MODELS_URL
@@ -166,6 +165,8 @@ def _render_terminal(ctx):
             value = (os.getenv(var, "") or default) if empty_is_unset else os.getenv(var, default)
             print(f"  {label:<13} {value}")
     elif terminal_env == "vercel_sandbox":
+        from hermes_cli.vercel_auth import describe_vercel_auth  # health: allow PLC0415 -- avoid importing vercel_sandbox/httpx when terminal_env != vercel_sandbox
+
         persist = os.getenv("TERMINAL_CONTAINER_PERSISTENT")
         persist_enabled = (bool(terminal_cfg.get("container_persistent", True)) if persist is None
                            else persist.lower() in {"1", "true", "yes", "on"})

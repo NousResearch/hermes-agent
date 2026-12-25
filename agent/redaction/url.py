@@ -23,14 +23,15 @@ from agent import redact_secret_sources as _sources
 from agent import redact_vault_values as _vault
 from agent import secret_scope
 from hermes_cli.profile_env import load_env_file
+from agent.redaction.lazy_pattern import lazy_compile
 
 # ``scheme://authority`` (group 1) then the path: the authority ends at ``/``, ``?`` or
 # ``#`` (urlsplit's split, which reads a ``\`` as authority so ``…\@host`` counts as userinfo) and
 # the path ends at ``?`` or ``#``. A URL without this shape gets no exception.
-_URL_HEAD_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*://([^/?#]*)[^?#]*")
-_WORD_CHUNK_RE = re.compile(r"[a-z]{2,20}|[0-9]{2,4}")
-_SEPARATORS_RE = re.compile(r"[-_.]")
-_EXTENSION_RE = re.compile(r"[a-z0-9]{1,5}")
+_URL_HEAD_RE = lazy_compile(r"[A-Za-z][A-Za-z0-9+.\-]*://([^/?#]*)[^?#]*")
+_WORD_CHUNK_RE = lazy_compile(r"[a-z]{2,20}|[0-9]{2,4}")
+_SEPARATORS_RE = lazy_compile(r"[-_.]")
+_EXTENSION_RE = lazy_compile(r"[a-z0-9]{1,5}")
 # A held value shorter than this (after separators are dropped) is too common a string to match on.
 _MIN_HELD_CHARS = 8
 # A longer held value matches on any run of this many of its chars, so a slug carrying only part of

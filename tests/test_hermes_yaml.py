@@ -185,3 +185,9 @@ def test_comment_lines_above_an_emptied_value_stay_after_it(empty):
     text = stream.getvalue()
     assert yaml.safe_load(text)["z"] == 1 and not yaml.safe_load(text)["sec"]
     assert text.startswith(("sec: {}\n" + above, "sec: []\n" + above))
+
+
+def test_text_load_keeps_spelling_and_reads_what_only_the_pure_parser_accepts():
+    assert yaml.text_load("version: 1.10\nport: 0x10\nflag: yes\n") == {"version": "1.10", "port": "0x10", "flag": "yes"}
+    # libyaml rejects this flow mapping; the pure parser defines what parses, as for safe_load.
+    assert yaml.text_load("[{url: http://h}]") == [{"url": "http://h"}]

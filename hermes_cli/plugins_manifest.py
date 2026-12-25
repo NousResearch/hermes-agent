@@ -5,12 +5,14 @@ Split out of :mod:`hermes_cli.plugins`; validation warns and never fails a load.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.util
 import logging
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple, Union
 
@@ -629,11 +631,19 @@ def _env_name_list(value: Any) -> list:
 MANIFEST_FILES = ("plugin.yaml", "plugin.yml", "plugin.json")
 
 
-def declared_version(text: str) -> str:
+def parsed_manifest_version(manifest: Mapping[str, Any]) -> str | None:
+    """A missing version is empty. Only a non-string scalar needs the original spelling."""
+    raw = manifest.get("version", "")
+    return raw.strip() if isinstance(raw, str) else None
+
+
+def declared_version(text: str, *, parsed: Any = None) -> str:
     """The ``version`` a manifest's text declares, spelled as written: ``version: 1.10`` is ``1.10``, not
     the float ``1.1``. JSON is YAML, so ``plugin.json`` reads here too. The agent row and the app's
     desktop-half marker both read versions here; Electron's marker writer parses the same text with
     YAML's failsafe schema (``packageVersion`` in ``desktop-plugins-root.ts``)."""
+    if isinstance(parsed, Mapping) and (version := parsed_manifest_version(parsed)) is not None:
+        return version
     data = yaml.text_load(text) if yaml is not None else None
     version = data.get("version") if isinstance(data, Mapping) else None
     return version.strip() if isinstance(version, str) else ""
@@ -656,6 +666,12 @@ def package_manifest_version(package_dir: Path) -> str:
     return ""
 
 
+@lru_cache(maxsize=256)
+def _manifest_yaml(text: str) -> Any:
+    """Keyed by content: every profile's sweep reads the same bundled manifests. Callers copy the result."""
+    return fast_safe_load(text)
+
+
 def parse_manifest_file(
     manifest_file: Path, plugin_dir: Path, source: str, prefix: str
 ) -> Optional[PluginManifest]:
@@ -665,7 +681,7 @@ def parse_manifest_file(
             logger.warning("ruamel.yaml not installed – cannot load %s", manifest_file)
             return None
         text = manifest_file.read_text(encoding="utf-8-sig")
-        data = fast_safe_load(text) or {}
+        data = copy.deepcopy(_manifest_yaml(text)) or {}
         if not isinstance(data, Mapping):
             logger.warning("Failed to parse %s: top level must be a mapping, got %s (#14066)",
                            manifest_file, type(data).__name__)
@@ -680,7 +696,7 @@ def parse_manifest_file(
         for own_name in (str(name), key):  # a category plugin's id comes from its folder, not its name
             legacy_config_key(legacy_key, own_name)
         return PluginManifest(
-            name=name, version=declared_version(text),
+            name=name, version=declared_version(text, parsed=data),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
             requires_env=_env_name_list(data.get("requires_env")),
             optional_env=_env_name_list(data.get("optional_env")),

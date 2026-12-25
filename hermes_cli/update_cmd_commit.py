@@ -119,6 +119,13 @@ def load_post_move_modules() -> None:
             importlib.import_module(name)
         except Exception as exc:  # health: allow BLE001 -- protection, not a gate: the step that needs it reports it
             logger.warning("Could not load %s before the checkout moves: %s", name, exc)
+    # A restarted gateway's environment needs the credential blocklist, which imports the provider
+    # and platform tables on first use.
+    try:
+        from terminal_backends.local_env_policy import _hermes_provider_env_blocklist
+        _hermes_provider_env_blocklist()
+    except Exception as exc:  # health: allow BLE001 -- as above
+        logger.warning("Could not build the child environment policy before the checkout moves: %s", exc)
 
 
 def past_commit_point() -> bool:

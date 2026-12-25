@@ -11,7 +11,7 @@ Invariant tests only, no list snapshots. They pin what would silently regress:
 """
 
 from agent.auxiliary_client import _compression_threshold_for_model
-from agent.model_metadata import (
+from agent.codex_context_variants import (
     _verified_codex_ctx_for_slug,
     is_codex_900k_base,
     strip_codex_context_variant_suffix,
@@ -69,7 +69,7 @@ def test_openrouter_omits_disable_the_openai_ladder_rejects(monkeypatch):
 
 
 def test_gpt61_sol_900k_is_opt_in_exact_and_billed_as_the_base():
-    from agent.model_metadata import is_codex_context_variant
+    from agent.codex_context_variants import is_codex_context_variant
     from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
 
     ids = _finalize_codex_models(["gpt-6.1-sol"])  # what live discovery hands the picker

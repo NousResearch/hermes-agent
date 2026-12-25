@@ -204,17 +204,26 @@ def register_provider(profile: ProviderProfile) -> None:
         _sync_auth_registry()
 
 
-def bundled_profile(name: str) -> ProviderProfile | None:
-    """Return the bundled registration even if a later profile shadows it.
+def ensure_providers_discovered(label: str = "provider registry") -> None:
+    """Run provider discovery once and wait if another thread is currently completing it.
 
-    Called on another thread while discovery runs, it waits up to ``_DISCOVERY_WAIT_S`` for it.
+    For runtime lookup paths (never module-import paths, which would invert the import lock
+    against a plugin imported by discovery — see the comment on ``_REGISTRATION_TARGET``).
     """
     if not _discovered:
         _discover_providers()
     if (_discovering and _discovery_thread != threading.get_ident()
             and not _DISCOVERY_DONE.wait(_DISCOVERY_WAIT_S)):
         logger.warning("Provider discovery still running after %.0fs; %s resolved without waiting for it",
-                       _DISCOVERY_WAIT_S, name)
+                       _DISCOVERY_WAIT_S, label)
+
+
+def bundled_profile(name: str) -> ProviderProfile | None:
+    """Return the bundled registration even if a later profile shadows it.
+
+    Called on another thread while discovery runs, it waits up to ``_DISCOVERY_WAIT_S`` for it.
+    """
+    ensure_providers_discovered(name)
     return _BUNDLED.get(name)
 
 

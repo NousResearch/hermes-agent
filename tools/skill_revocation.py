@@ -321,7 +321,7 @@ def match_installed(record: Mapping[str, Any], entries: list[Revocation]) -> Opt
 def _install_dir(skills: Path, name: str, record: Mapping[str, Any]) -> Optional[Path]:
     """The directory a lock record installed to, or None when it names none strictly below *skills*. The
     installer and uninstaller hold records to the same path rule."""
-    from tools.skills_hub_models import _normalize_lock_install_path  # health: allow PLC0415 -- only a listed record needs it
+    from tools.skills_hub_paths import _normalize_lock_install_path  # health: allow PLC0415 -- only a listed record needs it
 
     try:  # a link back up the tree would cover every skill; an unencodable name cannot be resolved
         recorded = record.get("install_path")  # None: an older record, installed under its name

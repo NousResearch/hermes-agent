@@ -30,7 +30,6 @@ from hermes_cli.config import (
 )
 from hermes_cli.mcp_config import _get_mcp_servers, _probe_single_server, _remove_mcp_server, _save_mcp_server
 from hermes_cli.plugins import discover_plugins, get_plugin_manager
-from hermes_cli.web_routers._common import config_write_scope
 from hermes_constants import get_hermes_home
 from tools.connectors.mcp_launch import launch_target
 from tools.connectors.mcp_oauth import fence_server_mutation, server_mutation_guard
@@ -236,6 +235,8 @@ def _probe_with_submitted_env(server_name: str, cfg: dict[str, Any], cleaned_env
 
 
 def probe_and_commit_plain_install(server_name: str, cfg: dict[str, Any], submitted_env: Mapping[str, str]) -> McpInstallOutcome:
+    from hermes_cli.web_routers._common import config_write_scope  # health: allow PLC0415 -- avoid importing fastapi at tool registration
+
     cleaned_env = validate_env_writable(submitted_env)
     probed = _probe_with_submitted_env(server_name, cfg, cleaned_env)
     commit_env_secrets(cleaned_env)
@@ -276,6 +277,7 @@ def rotate_plain_server_secrets(server_name: str, cfg: dict[str, Any], submitted
 
 
 def set_plain_server_enabled(server_name: str, *, enabled: bool) -> None:
+    from hermes_cli.web_routers._common import config_write_scope  # health: allow PLC0415 -- avoid importing fastapi at tool registration
     from tools.mcp.models import write_mcp_server_enabled  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 
     def mutate() -> None:
@@ -296,6 +298,7 @@ def set_plain_server_enabled(server_name: str, *, enabled: bool) -> None:
 
 
 def remove_plain_server(server_name: str) -> None:
+    from hermes_cli.web_routers._common import config_write_scope  # health: allow PLC0415 -- avoid importing fastapi at tool registration
     from tools.mcp.auth import HermesTokenStorage  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- avoid connectors<->mcp startup import
 

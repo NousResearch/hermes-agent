@@ -19,6 +19,7 @@ import { atom } from 'nanostores'
 import { INBOX_ROUTE } from '@/app/routes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { markdownPreviewText } from '@/lib/turn-done-notification-body'
 import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -128,7 +129,9 @@ function announce(fresh: InboxItem[]): void {
   const [first] = fresh
   const single = fresh.length === 1
   const title = single ? first.job_name : translateNow('inbox.newResultsTitle', fresh.length)
-  const body = single ? first.preview || translateNow('inbox.noPreview') : translateNow('inbox.newResultsBody')
+  const body = single
+    ? markdownPreviewText(first.preview) || translateNow('inbox.noPreview')
+    : translateNow('inbox.newResultsBody')
 
   notify({ icon: 'inbox', kind: 'info', message: body, title })
   // Global: a cron result belongs to no open chat. Fires only while Hermes is

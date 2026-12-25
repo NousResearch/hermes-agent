@@ -806,8 +806,22 @@ def _sidebar_sessions_payload(
             "messaging": _failed_load_slice(retryable, total=0),
             "errors": errors, "storage": storage}
 
+    # The merged window below applies the recents cap across profiles, so it can hide a
+    # profile's oldest rows even when that profile's own slice came back short of the cap.
+    # Flag whatever the window drops, counted on the tagged rows themselves rather than
+    # inferred from the usage totals (#169998).
+    recents_before: dict[str, int] = {}
+    for row in rows["recents"]:
+        recents_before[row["profile"]] = recents_before.get(row["profile"], 0) + 1
+    windowed = _window("recents")
+    shown: dict[str, int] = {}
+    for row in windowed:
+        shown[row["profile"]] = shown.get(row["profile"], 0) + 1
+    recents_truncated = {name: truncated or shown.get(name, 0) < recents_before.get(name, 0)
+                         for name, truncated in recents_truncated.items()}
+
     body: dict[str, Any] = {
-        "recents": {"sessions": _window("recents"), "profiles_truncated": recents_truncated,
+        "recents": {"sessions": windowed, "profiles_truncated": recents_truncated,
                     "profiles_usage": profile_totals},
         "cron": {"sessions": _window("cron")},
         "messaging": {"sessions": _window("messaging"), "total": len(rows["messaging"])},

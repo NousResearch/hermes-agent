@@ -83,6 +83,9 @@ VOICE_TURN_NOTE = (
     "narrate your tool calls: start with the answer, and keep it a brief spoken answer, not a "
     "written report.]"
 )
+SPOKEN_REPLY_NOTE = (
+    "[This reply will be spoken aloud. Use natural spoken paragraphs, without imposing brevity.]"
+)
 
 
 def voice_instructions(voice: Any) -> str:
@@ -228,7 +231,7 @@ def _spoken_reply_note() -> str:
     from utils import is_truthy_value
     enabled = voice.get("concise_responses", True) if isinstance(voice, dict) else True
     extra = voice_instructions(voice)
-    parts = (VOICE_TURN_NOTE if is_truthy_value(enabled, default=True) else "",
+    parts = (VOICE_TURN_NOTE if is_truthy_value(enabled, default=True) else SPOKEN_REPLY_NOTE,
              f"[Voice instructions from the user: {extra}]" if extra else "")
     return "\n".join(part for part in parts if part)
 

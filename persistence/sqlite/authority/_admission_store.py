@@ -504,6 +504,30 @@ def rehome_queued_inputs(holder, *, epoch: int, old_session_id: str, new_session
     return holder._execute_write(write)
 
 
+def _store_payload(conn, session_id, row, payload):
+    """Replace *row*'s payload and re-key its digest to it."""
+    stored_payload = _sqlite_payload_json(payload)
+    digest = admission_fingerprint(canonical_target=session_id, payload={
+        'input': retry_input(json.loads(stored_payload)), 'intent': row['intent']})
+    conn.execute('UPDATE session_admissions SET payload_json=?,payload_digest=? WHERE admission_id=?',
+                 (stored_payload, digest, row['admission_id']))
+
+
+def move_local_automation(conn, session_id, old_route, new_route):
+    """A local conversation moved to *new_route*: its background results go with it. The drain accepts them
+    under its route only, and a producer that offers one again is answered by the row it finds there, so
+    the settled ones move too."""
+    for row in conn.execute('SELECT * FROM session_admissions WHERE target_session_id=? AND principal_id=?',
+                            (session_id, 'automation:' + old_route)).fetchall():
+        payload = json.loads(row['payload_json'])
+        descriptor = payload.get('local_automation_v1') if isinstance(payload, dict) else None
+        if isinstance(descriptor, dict) and descriptor.get('route') == old_route:
+            descriptor['route'] = new_route
+            _store_payload(conn, session_id, row, payload)
+        conn.execute('UPDATE session_admissions SET principal_id=? WHERE admission_id=?',
+                     ('automation:' + new_route, row['admission_id']))
+
+
 def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_id: str,
                                old_targets, new_target: str) -> list[str]:
     """Point a LOCAL owner's still-queued ``principal_id`` automation rows (a Bot Chat's queued
@@ -531,11 +555,7 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
             if not isinstance(descriptor, dict) or descriptor.get('target') not in old_targets:
                 continue
             descriptor['target'] = new_target
-            stored_payload = _sqlite_payload_json(payload)
-            digest = admission_fingerprint(canonical_target=session_id, payload={
-                'input': retry_input(json.loads(stored_payload)), 'intent': row['intent']})
-            conn.execute("UPDATE session_admissions SET payload_json=?,payload_digest=? WHERE admission_id=? AND status='queued'",
-                         (stored_payload, digest, row['admission_id']))
+            _store_payload(conn, session_id, row, payload)
             moved.append(row['admission_id'])
         if moved:
             conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (session_id,))

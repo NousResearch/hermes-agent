@@ -11,10 +11,12 @@ from persistence import AuthorityRefusal, PermanentStoreError, SessionId
 from persistence.authority.bindings import SessionBinding
 from persistence.conversation.sessions import SessionLineageKind
 from persistence.core.identity import JsonValue
+from persistence.housekeeping.profile_identity import profile_namespace
 from session_rules.surfaces import created_surface
 
 from ..conversation.sessions import blank_session_row
 from ..conversation.sessions_titles_config import sync_lineage_markers
+from .admissions_rows import digest, session_rows
 from .bindings_lineage import (
     LEGACY_PREFIX,
     RECEIPT_PREFIX,
@@ -22,6 +24,7 @@ from .bindings_lineage import (
     advance_local_target,
     commit_local_target,
     decode,
+    store_route,
     validate_local_lineage,
     with_adopted_compression,
 )
@@ -125,7 +128,7 @@ def hand_off_conversations(meta: dict[str, Any], sessions: dict[str, Any], moved
 
 
 class LineageWriteVerbs:
-    """``adopt_untracked_compression``, ``reset_target`` and ``release_handed_off_receipts``; the host class provides ``_backend`` and ``_state``."""
+    """``adopt_untracked_compression``, ``reset_target``, ``release_handed_off_receipts``, ``move_local_routes`` and ``record_yolo``; the host class provides ``_backend`` and ``_state``."""
 
     _backend: Any
 
@@ -188,3 +191,64 @@ class LineageWriteVerbs:
             meta, sessions = staged.authority["meta"], staged.scope.setdefault("sessions", {})
             moved = {owner: pair for owner, pair in moved_receipts(meta, sessions).items() if pair[1] in lanes}
             return hand_off_conversations(meta, sessions, moved)
+
+    def move_local_routes(self, *, epoch: int, old_name: str, new_name: str) -> int:
+        old, new = profile_namespace(old_name), profile_namespace(new_name)
+
+        def renamed(origin: dict[str, Any]) -> dict[str, Any]:
+            kept = {name: value for name, value in origin.items() if name != "profile"}
+            return kept if new_name == "default" else {**kept, "profile": new_name}
+
+        state = self._state()
+        with state.transaction() as staged:
+            state.require_epoch(staged.authority, epoch)
+            meta, sessions = staged.authority["meta"], staged.scope.setdefault("sessions", {})
+            routes = staged.scope.setdefault("routing", {}).setdefault("", {})
+            moved = 0
+            for route, owner in {(row.get("session_key"), row.get("chat_id")) for row in sessions.values()}:
+                saved = meta.get(f"{RECEIPT_PREFIX}{owner}") if isinstance(route, str) and route.startswith(old + "local:") else None
+                receipt = copy.deepcopy(decode(saved)) if saved is not None else {}
+                entry = receipt.get("entry") or {}
+                if receipt.get("route") != route or entry.get("session_key") != route or entry["origin"].get("profile") not in (None, "", old_name, new_name):
+                    continue
+                target = new + route[len(old):]
+                entry.update(session_key=target, origin=renamed(entry["origin"]))
+                if entry.get("yolo_toggle") is None:
+                    entry.update(yolo=False, yolo_toggle=False)
+                receipt["route"] = target
+                meta[f"{RECEIPT_PREFIX}{owner}"] = receipt
+                for row in sessions.values():
+                    if row.get("session_key") == route:
+                        row.update(session_key=target, origin=renamed(row["origin"]) if row.get("origin") else row.get("origin"))
+                if routes.pop(route, None) is not None:
+                    store_route(staged.scope, target, entry)
+                generations = staged.scope.get("messages", {}).get("generations", {})
+                for source, key in [peer for peer in generations if peer[1] == route]:
+                    generations[(source, target)] = max(generations.pop((source, key)), generations.get((source, target), 0))
+                for row in session_rows(staged.authority, owner):
+                    if row["principal_id"] == "automation:" + route:
+                        descriptor = row["payload"].get("local_automation_v1")
+                        if isinstance(descriptor, dict) and descriptor.get("route") == route:
+                            descriptor["route"] = target
+                        row.update(principal_id="automation:" + target, digest=digest(owner, row["payload"], row["intent"]))
+                for row in staged.scope.get("async_delegations", {}).values():
+                    if row["origin_session"] == route:
+                        row["origin_session"] = target
+                        if isinstance(row.get("event"), dict) and row["event"].get("session_key") == route:
+                            row["event"]["session_key"] = target
+                moved += 1
+            return moved
+
+    def record_yolo(self, *, epoch: int, session_id: SessionId, enabled: bool | None) -> None:
+        state = self._state()
+        with state.transaction() as staged:
+            state.require_epoch(staged.authority, epoch)
+            saved = staged.authority["meta"].get(f"{RECEIPT_PREFIX}{session_id}")
+            if saved is None:
+                return
+            receipt = copy.deepcopy(decode(saved))
+            receipt["entry"].update(yolo=enabled is True, yolo_toggle=enabled)
+            staged.authority["meta"][f"{RECEIPT_PREFIX}{session_id}"] = receipt
+            if (routed := staged.scope.setdefault("routing", {}).setdefault("", {}).get(receipt["route"])) is not None:
+                entry = json.loads(routed.entry_json)
+                store_route(staged.scope, receipt["route"], {**entry, "yolo": enabled is True, "yolo_toggle": enabled})

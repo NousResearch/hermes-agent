@@ -87,6 +87,14 @@ class SQLiteSessionBindingRepository:
         with refused():
             return _local.release_handed_off_receipts(self._store.holder(), epoch=epoch, lanes=lanes)
 
+    def move_local_routes(self, *, epoch: int, old_name: str, new_name: str) -> int:
+        with refused():
+            return _local.move_local_routes(self._store.holder(), epoch=epoch, old_name=old_name, new_name=new_name)
+
+    def record_yolo(self, *, epoch: int, session_id: SessionId, enabled: bool | None) -> None:
+        with refused():
+            _local.record_yolo(self._store.holder(), epoch=epoch, session_id=session_id, enabled=enabled)
+
     # Reads
 
     def target_has_history(self, session_id: str) -> bool:

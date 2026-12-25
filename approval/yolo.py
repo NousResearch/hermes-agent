@@ -4,8 +4,8 @@ The bypass itself is ``approval.gate``'s in-memory per-key set, so every process
 Each surface persists it where its session identity lives: CLI, TUI and Desktop on the session row
 (``model_config.yolo_mode``), the messaging gateway on the routing entry, whose key outlives compression
 rotations; sessions the gateway owns for CLI/TUI/Desktop clients (``config.set key=yolo``) and their managed
-workers use that same routing entry. The surface hands its writer in as ``persist(enabled)``; everything else
-is decided here, so the CLI ``/yolo``, the TUI Shift+Tab, the Desktop zap and a Telegram ``/yolo`` behave the same.
+workers use that same routing entry, copied into the session's receipt. The surface hands its writer in as
+``persist(enabled)``; everything else is decided here, so the CLI ``/yolo``, the TUI Shift+Tab, the Desktop zap and a Telegram ``/yolo`` behave the same.
 """
 
 import logging
@@ -72,11 +72,13 @@ def apply_launch_yolo(session_key: str) -> None:
     approval.enable_session_yolo(session_key)
 
 
-def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch: bool = False) -> None:
+def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch: bool = False,
+                         fresh: bool = False) -> None:
     """Restore the authoritative routing value, including OFF, before frozen launch seeding.
 
     ``persisted`` None means nobody toggled this route: the ``--yolo`` launch policy (*launch*) is seeded
-    once per boundary instead, so an untouched entry never reads as a revocation.
+    once per boundary instead, so an untouched entry never reads as a revocation. *fresh*: the stored
+    value replaces what this process holds, because another gateway may have changed it in between.
     """
     if not session_key:
         return
@@ -85,7 +87,7 @@ def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch:
             apply_launch_yolo(session_key)
         return
     with approval._lock:
-        if session_key in approval._launch_yolo_applied:
+        if session_key in approval._launch_yolo_applied and not fresh:
             return  # after restoration, the live toggle remains authoritative in this process
         approval._launch_yolo_applied.add(session_key)
         (approval._session_yolo.add if persisted else approval._session_yolo.discard)(session_key)

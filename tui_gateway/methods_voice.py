@@ -839,7 +839,19 @@ def _(rid, params: dict) -> dict:
     except Exception as e:
         return _err(rid, 5026, "voice module not available" if isinstance(e, ImportError) else str(e))
     from agent.memory_provider import spawn_context_thread
-    spawn_context_thread(_speak_text_with_barge, name="voice-tts-rpc", args=(text,)).start()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    # Register before replying: a stop sent right after this reply must find the pair in
+    # _fd_speak_pipelines even if the worker thread has not run yet (#169469).
+    stop, done = threading.Event(), threading.Event()
+    with _fd_listener_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        _fd_speak_pipelines.add((stop, done))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    try:
+        spawn_context_thread(_speak_text_with_barge, name="voice-tts-rpc",  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                             args=(text, stop, done)).start()
+    except RuntimeError as e:  # thread could not start; deregister so the pair cannot leak
+        done.set()
+        with _fd_listener_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            _fd_speak_pipelines.discard((stop, done))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+        return _err(rid, 5026, str(e) or type(e).__name__)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _ok(rid, {"status": "speaking"})
 
 

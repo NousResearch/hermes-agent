@@ -10,6 +10,7 @@ post-turn follow-ups (queued prompt, goal continuation, notifications).
 from __future__ import annotations
 
 import dataclasses
+import threading
 from typing import Any
 
 from tui_gateway import user_device_sidecar
@@ -486,7 +487,19 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
     if st.tts_queue is None and isinstance(raw, str) and raw.strip() and _voice_tts_enabled():
         try:
             from agent.memory_provider import spawn_context_thread
-            spawn_context_thread(_speak_text_with_barge, name="voice-tts-fallback", args=(raw,)).start()
+            # Register before spawning, as the voice.tts handler does (#169469): a stop
+            # landing before the worker runs must find the pair, not speak anyway.
+            stop, done = threading.Event(), threading.Event()
+            with _fd_listener_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                _fd_speak_pipelines.add((stop, done))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            try:
+                spawn_context_thread(_speak_text_with_barge, name="voice-tts-fallback",  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                                     args=(raw, stop, done)).start()
+            except Exception:
+                done.set()
+                with _fd_listener_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                    _fd_speak_pipelines.discard((stop, done))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                raise
         except ImportError:
             logger.warning("voice TTS skipped: hermes_cli.voice unavailable")
         except Exception as e:

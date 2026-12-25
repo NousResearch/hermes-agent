@@ -786,7 +786,34 @@ class TestSkillTextDescription:
         assert overrides["description"].startswith(bu_cli._HEADER_BASE)
         assert overrides["description"].endswith(bu_cli._HELPERS_DIGEST)
 
+    @pytest.mark.parametrize("with_vault", [False, True])
+    def test_login_refusal_guidance_in_effective_description(self, monkeypatch, with_vault):
+        """A site may refuse automated sign-in: the description they actually get says stop, go supported
+        (API/OAuth or the user signing in), never bypass; the vault note stays only when the vault exists."""
+        from tools import schemas as tool_schemas
+        from tools.registry import registry
 
+        monkeypatch.setattr("browser.lightpanda.lightpanda_engine_status", lambda: (False, ""))
+        monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: False)
+        names = ["browser_exec", "terminal"] + (["browser_vault"] if with_vault else [])
+        defs = []
+        for name in names:
+            entry = registry.get_entry(name)
+            assert entry is not None, name
+            schema = dict(entry.schema)
+            if entry.dynamic_schema_overrides:
+                schema.update(entry.dynamic_schema_overrides())
+            defs.append({"type": "function", "function": schema})
+        desc = next(
+            t["function"]["description"] for t in tool_schemas._apply_dynamic_schemas(defs)
+            if t["function"]["name"] == "browser_exec"
+        ).lower()
+
+        assert "never guess credentials" in desc
+        assert "stop retrying" in desc
+        assert "api/oauth" in desc and "sign in manually in a supported browser" in desc
+        assert "never bypass" in desc
+        assert ("never type a password" in desc) is with_vault
 
 
 class TestBrowserExec:

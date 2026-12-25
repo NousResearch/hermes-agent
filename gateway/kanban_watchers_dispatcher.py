@@ -12,7 +12,7 @@ import sqlite3
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from gateway.kanban_watchers_common import _board_slugs, _cap_int, _positive_int_setting, logger
 
@@ -197,9 +197,10 @@ class _KanbanDispatcher:
 
     CORRUPT_BOARD_RETRY_AFTER_SECONDS = 300
 
-    def __init__(self, kb: Any, settings: _DispatcherSettings) -> None:
+    def __init__(self, kb: Any, settings: _DispatcherSettings, stopping: Callable[[], bool] = lambda: False) -> None:
         self.kb = kb
         self.settings = settings
+        self.stopping = stopping
         self.disabled_corrupt_boards: dict[str, tuple[tuple[str, int | None, int | None], float]] = {}
         self._cap_read_warned = False
 
@@ -288,9 +289,10 @@ class _KanbanDispatcher:
             # HERMES_KANBAN_DB every enumerated slug must resolve to the pinned
             # file, or the dispatcher reads per-slug DBs nobody writes.
             from hermes_cli import kanban_db as _kb
+            from hermes_cli.kanban_owner_recovery import dispatching_as_gateway
             # Same scope the auto-decompose tick installs: the hook fired by
             # dispatch_once runs off-turn, where get_secret fails closed (#151126).
-            with _default_profile_secret_scope(), _kb.pin_first_board_resolution():
+            with _default_profile_secret_scope(), _kb.pin_first_board_resolution(), dispatching_as_gateway(self.stopping):
                 conn = _kbc().connect(board=slug)
                 return _kbd().dispatch_once(conn, board=slug, **kwargs)
         except Exception as exc:

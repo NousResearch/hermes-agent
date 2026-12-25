@@ -4155,8 +4155,17 @@ def _try_configured_fallback_chain(
             continue
         fb_model = fb_model_raw or None
         label = f"fallback_chain[{i}]({fb_provider})"
+        if task == "vision" and (
+            fb_provider.lower() in _PROVIDERS_WITHOUT_VISION
+            or (fb_model and not _main_model_supports_vision(fb_provider, fb_model))
+        ):
+            tried.append(f"{label} (no vision)")
+            continue
         try:
-            fb_client, resolved_model = _resolve_fallback_entry(entry)
+            if task == "vision":
+                fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=True)
+            else:
+                fb_client, resolved_model = _resolve_fallback_entry(entry)
         except Exception:
             fb_client, resolved_model = None, None
         if fb_client is not None and _fallback_lane(fb_client, resolved_model or fb_model, label) not in skip_lanes:
@@ -4192,17 +4201,21 @@ def _fallback_entry_api_key(entry: dict[str, Any]) -> Optional[str]:
     return resolve_entry_api_key(entry)
 
 
-def _resolve_fallback_entry(entry: dict[str, Any]) -> tuple[Optional[Any], Optional[str]]:
+def _resolve_fallback_entry(entry: dict[str, Any], *, is_vision: bool = False) -> tuple[Optional[Any], Optional[str]]:
     """Resolve one fallback entry through the central provider router."""
     provider = str(entry.get("provider") or "").strip()
     model = str(entry.get("model") or "").strip() or None
     if not provider or not model:
         return None, None
-    client, resolved_model = resolve_provider_client(
-        provider, model=model, explicit_base_url=str(entry.get("base_url") or "").strip() or None,
-        explicit_api_key=_fallback_entry_api_key(entry),
-        api_mode=str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
-    )
+    resolve_kwargs: dict[str, Any] = {
+        "model": model,
+        "explicit_base_url": str(entry.get("base_url") or "").strip() or None,
+        "explicit_api_key": _fallback_entry_api_key(entry),
+        "api_mode": str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
+    }
+    if is_vision:
+        resolve_kwargs["is_vision"] = True
+    client, resolved_model = resolve_provider_client(provider, **resolve_kwargs)
     if client is not None:
         with contextlib.suppress(Exception):
             client._hermes_fallback_destination = _fallback_destination_from_entry(entry, client, resolved_model)
@@ -4246,8 +4259,17 @@ def _try_main_fallback_chain(
             _log_skip_unhealthy(fb_norm, task, base_url=fb_base_url, model=fb_model)
             tried.append(f"{label} (unhealthy)")
             continue
+        if task == "vision" and (
+            fb_norm in _PROVIDERS_WITHOUT_VISION
+            or not _main_model_supports_vision(fb_provider, fb_model)
+        ):
+            tried.append(f"{label} (no vision)")
+            continue
         try:
-            fb_client, resolved_model = _resolve_fallback_entry(entry)
+            if task == "vision":
+                fb_client, resolved_model = _resolve_fallback_entry(entry, is_vision=True)
+            else:
+                fb_client, resolved_model = _resolve_fallback_entry(entry)
         except Exception as exc:
             logger.debug("Auxiliary %s: main fallback %s failed to resolve: %s", task or "call", label, exc)
             fb_client, resolved_model = None, None
@@ -5377,7 +5399,7 @@ def _vision_auto_route(
     runtime: dict[str, Any], resolved_model: Optional[str], resolved_api_mode: Optional[str],
     async_mode: bool,
 ) -> tuple[Optional[str], Optional[Any], Optional[str]]:
-    """Auto-detect order: 1. main provider + model, 2. OpenRouter, 3. Nous Portal, 4. DeepInfra, 5. stop."""
+    """Auto-detect order: 1. main provider + model, 2. auxiliary.vision.fallback_chain, 3. main fallback_providers, 4. OpenRouter, 5. Nous Portal, 6. DeepInfra, 7. stop."""
     main_provider = str(runtime.get("provider") or _read_main_provider())
     main_model = str(runtime.get("model") or _read_main_model())
     if main_provider.strip().lower() == "moa":
@@ -5391,6 +5413,22 @@ def _vision_auto_route(
         client, default_model = _vision_main_provider_client(main_provider, main_model, runtime, resolved_model, resolved_api_mode)
         if client is not None:
             return _finalize_vision_client(main_provider, client, default_model, resolved_model, async_mode)
+    # Consult task-specific auxiliary.vision.fallback_chain, then main fallback_providers
+    # (capability-filtered for vision) before falling back to built-in discovery.
+    fb_client, fb_model, fb_label = _try_configured_fallback_chain(
+        "vision", main_provider or "auto", reason="main provider unavailable",
+        failed_model=main_model or None,
+    )
+    if fb_client is not None:
+        return _finalize_vision_client(
+            _fallback_provider_from_label(fb_label), fb_client, fb_model, resolved_model, async_mode,
+        )
+    fb_client, fb_model, fb_label = _try_main_fallback_chain(
+        "vision", main_provider or "auto", reason="main provider unavailable",
+        failed_model=main_model or None,
+    )
+    if fb_client is not None:
+        return _finalize_vision_client(fb_label, fb_client, fb_model, resolved_model, async_mode)
     # Aggregators use their dedicated vision model, not the user's main model.
     for candidate in _VISION_AUTO_PROVIDER_ORDER:
         if candidate == main_provider:

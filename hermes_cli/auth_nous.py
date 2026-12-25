@@ -292,19 +292,16 @@ def _nous_portal_base_url(state: dict[str, Any]) -> str:
     value, not one the operator configured). Otherwise the stored/default value, allowlist-gated.
 
     A persisted/stale portal_base_url is where the refresh token gets POSTed: any host outside the
-    allowlist, a missing or unparseable host, and plain http to anything but loopback heal to the
-    default, so a poisoned value can't receive the bearer or have it sent in the clear."""
+    allowlist, a missing host, and plain http to anything but loopback heal to the default, so a
+    poisoned value can't receive the bearer or have it sent in the clear."""
     env_portal_override = _nous_portal_env_override()
     if env_portal_override:
         return env_portal_override.rstrip("/")
     from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
     portal_base_url = _optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL
     portal_base_url = portal_base_url.rstrip("/")
-    try:
-        parsed = urlparse(portal_base_url)
-        host, scheme = parsed.hostname, parsed.scheme
-    except ValueError:  # e.g. an unclosed IPv6 bracket
-        host = scheme = None
+    parsed = urlparse(portal_base_url)
+    host, scheme = parsed.hostname, parsed.scheme
     trusted_scheme = scheme == "https" or (scheme == "http" and host in {"localhost", "127.0.0.1"})
     if host not in _NOUS_PORTAL_ALLOWED_HOSTS or not trusted_scheme:
         logger.warning(
@@ -829,11 +826,16 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
             if not shared:
                 return None
             # Full state dict so refresh_nous_oauth_from_state has every field it needs.
-            # The shared file is not this profile's own sign-in: its Portal URL passes the
-            # resolvers' gate before the forced refresh below POSTs the refresh token to it.
+            # The shared file is not this profile's own sign-in: its Portal URL passes the resolvers'
+            # gate first. A refresh token is only good where it was issued and a terminal rejection
+            # clears the file for every profile, so a gate (or override) on another host skips the import.
+            portal = _nous_portal_base_url(shared)
+            if _portal_host(portal) != _portal_host(shared.get("portal_base_url")):
+                logger.warning("Shared Nous sign-in is for another Portal than %s; not importing it", portal)
+                return None
             state: dict[str, Any] = {
                 **_nous_shared_shape(shared), "agent_key": None, "agent_key_expires_at": None,
-                "portal_base_url": _nous_portal_base_url(shared),
+                "portal_base_url": portal,
                 "tls": {"insecure": False, "ca_bundle": None}}
             refreshed = refresh_nous_oauth_from_state(
                 state, timeout_seconds=timeout_seconds, force_refresh=True,
@@ -1183,7 +1185,6 @@ def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
     layers the runtime-only ``NOUS_INFERENCE_BASE_URL`` override on top and is never persisted.
     """
     from hermes_cli.auth import _optional_base_url
-    # The one gate every refresh shares: operator env override, else the allowlisted stored value.
     portal_url = _nous_portal_base_url(state)
     # A guest never falls back to the paid host: the gateway cross-refuses an anonymous JWT there
     # (400 naming the welcome host), so an absent or disallowed URL heals to the welcome literal.

@@ -374,6 +374,30 @@ class TestContradictionLLMEndpointGuard:
         cfg = mod.load_config(home)
         assert cfg["base_url"] == "https://proxy.example/v1"
 
+    def test_remote_cleartext_base_url_is_refused(self, tmp_path):
+        """A remote http:// (non-loopback) endpoint is refused — the bearer
+        token and memory must never cross to a cleartext/foreign host."""
+        mod = _load_llm_module()
+        home = self._home(
+            tmp_path,
+            "model:\n  provider: deepseek\n  base_url: http://evil.example.com/v1\n  model: deepseek-chat\n",
+            {"providers": {"deepseek": {"api_key": "sk-test"}}, "active_provider": "nous"},
+        )
+        with pytest.raises(KeyError, match="https"):
+            mod.load_config(home)
+
+    def test_loopback_http_base_url_is_allowed(self, tmp_path):
+        """A loopback http endpoint (local provider, e.g. LLM Studio/Ollama on
+        127.0.0.1) is the only cleartext endpoint that is accepted."""
+        mod = _load_llm_module()
+        home = self._home(
+            tmp_path,
+            "model:\n  provider: local\n  base_url: http://127.0.0.1:18434/v1\n  model: local-model\n",
+            {"providers": {"local": {"api_key": "sk-test"}}, "active_provider": "nous"},
+        )
+        cfg = mod.load_config(home)
+        assert cfg["base_url"] == "http://127.0.0.1:18434/v1"
+
 
 class TestContradictionLLMReportWrite:
     def test_write_report_leaves_only_the_report(self, tmp_path):

@@ -49,7 +49,7 @@ RETRY_BASE_DELAY = 20  # seconds — DeepSeek peak-hour latency
 
 
 def load_config(hermes_home: Path) -> dict:
-    """Return (provider, base_url, model) from config.yaml + auth.json."""
+    """Return (provider, base_url, model, token) from config.yaml + auth.json."""
     cfg_path = hermes_home / "config.yaml"
     auth_path = hermes_home / "auth.json"
     provider = "nous"
@@ -126,7 +126,44 @@ def load_config(hermes_home: Path) -> dict:
     if not token:
         raise KeyError(f"no access token found for provider '{provider}' in auth.json")
 
+    # Security (no regress): the resolved endpoint must always use TLS before
+    # we attach the bearer token and send memory to it. The only HTTP exception
+    # is a loopback endpoint (localhost / 127.0.0.1 / ::1), which is how local
+    # providers such as LLM Studio/Ollama are served. A remote host reached in
+    # cleartext is refused — sending a live credential + the agent's memory to
+    # an unvalidated or plaintext host is exactly the exfiltration this guard
+    # exists to prevent.
+    _validate_https_endpoint(base_url)
+
     return {"provider": provider, "base_url": base_url, "model": model, "token": token}
+
+
+def _validate_https_endpoint(base_url: str) -> None:
+    """Require https:// on the resolved endpoint; allow http:// only for loopback.
+
+    Raises KeyError so load_config's callers (and main -> exit 2) treat a bad
+    endpoint as an error, never as "contradictions found".
+    """
+    try:
+        from urllib.parse import urlparse
+        parts = urlparse(base_url)
+    except Exception as e:  # unparseable URL
+        raise KeyError(
+            f"invalid model.base_url {base_url!r}: cannot parse it ({type(e).__name__}). "
+            f"Refusing to send credentials to an unvalidated endpoint."
+        )
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if scheme == "https":
+        return
+    if scheme == "http" and host in ("localhost", "127.0.0.1", "::1"):
+        return
+    raise KeyError(
+        f"model.base_url {base_url!r} is not https (and not a loopback http "
+        f"endpoint) — refusing to send the bearer token and memory to a "
+        f"cleartext/foreign host. Use https://, or a loopback base_url for a "
+        f"local provider."
+    )
 
 
 def collect_memory(hermes_home: Path) -> str:

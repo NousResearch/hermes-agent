@@ -126,7 +126,7 @@ class TestQueryOllamaSupportsVision:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1"):
+def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1", model="gemma3:27b"):
     import agent.context_compressor as cc_mod
     with (
         patch("tools.schemas.get_tool_definitions", return_value=[]),
@@ -144,7 +144,7 @@ def _build_agent(cfg, probed_ctx, base_url="http://localhost:11434/v1"):
     ):
         from run_agent import AIAgent
         return AIAgent(
-            model="gemma3:27b",
+            model=model,
             api_key="ollama",
             base_url=base_url,
             quiet_mode=True,
@@ -176,6 +176,29 @@ class TestCompressorClampsToNumCtx:
         # num_ctx above the resolved window must not RAISE the compressor
         # window: the clamp is one-directional.
         assert agent.context_compressor.context_length == 65536
+
+
+def test_custom_proxy_context_pin_does_not_apply_global_num_ctx():
+    """A local OpenAI-compatible proxy is not Ollama: its route-specific context pin
+    must survive the global num_ctx default used by the user's real local models."""
+    router_url = "http://127.0.0.1:23456/v1"
+    with patch("agent.agent_init_ollama.query_ollama_num_ctx", return_value=None):
+        agent = _build_agent(
+            {
+                "agent": {},
+                "model": {"ollama_num_ctx": 65536},
+                "custom_providers": [{
+                    "name": "cc-router",
+                    "base_url": router_url,
+                    "models": {"model-fable": {"context_length": 1000000}},
+                }],
+            },
+            probed_ctx=1000000,
+            base_url=router_url,
+            model="model-fable",
+        )
+    assert agent._ollama_num_ctx is None
+    assert agent.context_compressor.context_length == 1000000
 
 
 class TestServedNumCtxSatisfiesTheFloor:

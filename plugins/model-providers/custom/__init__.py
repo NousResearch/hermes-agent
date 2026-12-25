@@ -4,9 +4,8 @@ provider="custom" (Ollama, vLLM, llama.cpp, GLM-5.2 on ARK, …)."""
 from typing import Any
 
 from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
-from hermes_cli.model_normalize import is_ollama_endpoint
 from providers import register_provider
-from providers.base import ProviderProfile
+from providers.base import ProviderProfile, is_ollama_endpoint
 from utils import base_url_host_matches
 
 

@@ -1,0 +1,28 @@
+name: tab-pantheon
+title: Tab Pantheon
+repo: https://github.com/eightyFJ/hermes-pantheon
+sha: "31f1cb957c1a028a56a1ecdf8c09f92b43039850"
+description: "A small Greek god in your terminal tab that shows what Hermes is doing: animated emoji frames while the agent works (Hephaestus's hammer and sparks by default), a waiting mark while it needs your approval or answer, and an idle mark once the turn is done, followed by the session's title; the same state shows as a short status-bar segment in the skin's colours. /summon picks one of 23 gods. Disclosure — the pre_llm_call, on_session_end, on_human_input_request/resolved and on_session_finalize hooks are called for every turn of every session (pre_llm_call with the user's message) and keep only each session's state and title in memory; it reads the session's title from Hermes's session store at the start and end of a turn; it stores the last summoned god in its plugin state; it pushes plugin.tab-pantheon.terminal session events to that session's viewers and skips messaging platforms; the optional set_tab_title tool is hidden from the model unless naming_tool is set; it registers the /summon slash command and the `hermes tab-pantheon` CLI command (list, and preview, which sets the calling terminal's own title); no network calls, no telemetry, no self-update, no third-party dependencies."
+maintainer: eightyFJ
+tier: community
+category: tools
+requires_hermes: ">=0.23.3"
+version: "0.1.0"
+platforms: []
+readme: true
+known_issues:
+  - "The animated tab title and status-bar segment need a Hermes chat that renders plugin.<id>.terminal events (proposed in NousResearch/hermes-agent#159956); until then only `hermes tab-pantheon preview` shows the gods."
+  - "Tested only on native Windows 11 in Windows Terminal with Hermes 0.23.3 and local models; macOS and Linux terminals are untested."
+  - "The TUI and the Desktop app do not render the events."
+  - "The waiting state is covered by unit tests but has not been seen in a live approval prompt."
+capabilities:
+  provides_tools:
+    - set_tab_title
+  provides_hooks:
+    - pre_llm_call
+    - on_session_end
+    - on_human_input_request
+    - on_human_input_resolved
+    - on_session_finalize
+  provides_middleware: []
+  requires_env: []

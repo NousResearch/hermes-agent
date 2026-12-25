@@ -495,10 +495,10 @@ def _extract_docx(path: str) -> str:
         if para in hidden:
             continue
         # w:rt is the ruby (phonetic) guide over w:rubyBase; it annotates the text, it is not text.
-        skip = hidden.union(n for rt in para.iter(f"{w}rt") for n in rt.iter())
+        guide = {n for rt in para.iter(f"{w}rt") for n in rt.iter()}
         text = "".join(
             (n.text or "") if n.tag == f"{w}t" else breaks.get(n.tag, "")
-            for n in para.iter() if n not in skip)
+            for n in para.iter() if n not in hidden and n not in guide)
         lines.extend(text.split("\n"))
     return _joined(lines, "DOCX contains no extractable text")
 

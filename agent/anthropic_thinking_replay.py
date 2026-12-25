@@ -182,6 +182,8 @@ def apply_rejected_thinking_suppression(agent: Any, messages: Any) -> int:
     chat = getattr(agent, "api_mode", None) == "chat_completions"
     if not isinstance(messages, list) or not (chat or tracks_rejected_thinking(agent)):
         return 0
+    if chat and not any(map(_sealed_details, messages)):
+        return 0  # nothing sealed to compare: most chats never read the store
     rejected = _rejected(agent)
     if not rejected:
         return 0

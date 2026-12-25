@@ -1,0 +1,16 @@
+name: hermes-pstack
+title: pstack for Hermes (iap)
+repo: https://github.com/iap/pstack
+sha: e0c73f4d9eaa1566487835ac58d731f54ab270a0
+description: "Rigorous agent workflows for Hermes in 61 skills: poteto-mode router and playbooks, how/why/architect/arena/swarm/interrogate/reflect, 24 principles, verification and formal-verification skill generators, plus an 11-role model panel set up by setup-pstack. Independent Hermes port derived from cursor/plugins pstack (MIT, Lauren Tan). Disclosure — skills only; registers no tools, hooks, middleware or env vars. In a run, skills delegate via delegate_task, run shell/git/gh commands, and when authorized push branches (including force-with-lease on their own branch), open/update and squash-merge PRs, post forge comments, and schedule hermes cron wake jobs. poteto-mode and statechart helper scripts install Bun/Node dependencies from their lockfiles; statechart may fetch checksum-pinned Java/TLA+ tools via mise on first use. setup-pstack writes pstack-models.json beside the profile config.yaml."
+maintainer: iap
+tier: community
+category: tools
+docs_url: https://github.com/iap/pstack
+version: "1.12.4"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

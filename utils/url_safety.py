@@ -767,53 +767,72 @@ def _with_default_user_agent(kwargs: dict) -> dict:
     return {**kwargs, "headers": headers}
 
 
-def _blocked_redirect_error(target: str) -> SSRFConnectionBlocked:
-    return SSRFConnectionBlocked(f"Blocked redirect to private/internal address: {_url_hostname(target) or '<unparseable>'}")
+# Request extension naming the URL a redirect came from. httpx copies a request's extensions onto
+# the request it builds for the redirect, so the hop that follows carries it; nothing else reads it.
+_REDIRECTED_FROM = "hermes_redirected_from"
 
 
-def _recheck_redirect(response: Any) -> None:
-    target = redirect_target_from_response(response)
-    if target and not is_safe_url(target):
-        raise _blocked_redirect_error(target)
+def _note_redirect(response: Any) -> None:
+    """``response`` hook: mark the request whose answer is a redirect httpx can follow."""
+    if getattr(response, "has_redirect_location", False):
+        response.request.extensions[_REDIRECTED_FROM] = str(response.request.url)
 
 
-async def _async_recheck_redirect(response: Any) -> None:
-    target = redirect_target_from_response(response)
-    if target and not await async_is_safe_url(target):
-        raise _blocked_redirect_error(target)
+def _redirect_hop_url(request: Any) -> Optional[str]:
+    """The URL of *request* when it is a redirect hop (a re-send of the redirected request is not)."""
+    origin, url = request.extensions.get(_REDIRECTED_FROM), str(request.url)
+    return url if origin is not None and url != origin else None
 
 
-def _with_redirect_recheck(kwargs: dict, recheck: Any) -> dict:
-    """``kwargs`` with *recheck* after the caller's ``response`` hooks when the client follows
-    redirects. The connect-time guard never sees a hop sent through a proxy mount, so without this
-    a followed redirect to an internal address is checked on direct connections only. A client
-    built without ``follow_redirects`` is left alone: its caller reads the 3xx and decides."""
-    if not kwargs.get("follow_redirects"):
-        return kwargs
+def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
+    return SSRFConnectionBlocked(f"Blocked redirect to private/internal address: {_url_hostname(url) or '<unparseable>'}")
+
+
+def _check_redirect_hop(request: Any) -> None:
+    url = _redirect_hop_url(request)
+    if url and not is_safe_url(url):
+        raise _blocked_redirect_error(url)
+
+
+async def _async_check_redirect_hop(request: Any) -> None:
+    url = _redirect_hop_url(request)
+    if url and not await async_is_safe_url(url):
+        raise _blocked_redirect_error(url)
+
+
+async def _async_note_redirect(response: Any) -> None:
+    _note_redirect(response)
+
+
+def _with_redirect_check(kwargs: dict, note: Any, check: Any) -> dict:
+    """``kwargs`` with the redirect check added after the caller's own event hooks. The connect-time
+    guard never sees a hop sent through a proxy mount, so without this a followed redirect is
+    checked on direct connections only. The check runs in a ``request`` hook: httpx calls those
+    only for a request it is about to send, so a 3xx the client does not follow is returned as is."""
     hooks = dict(kwargs.get("event_hooks") or {})
-    hooks["response"] = [*hooks.get("response", ()), recheck]
+    hooks["response"] = [*hooks.get("response", ()), note]
+    hooks["request"] = [*hooks.get("request", ()), check]
     return {**kwargs, "event_hooks": hooks}
 
 
 def create_ssrf_safe_async_client(**kwargs: Any) -> Any:
     """``httpx.AsyncClient`` with connect-time SSRF validation: direct HTTP(S) connections are
     resolved, validated, and dialed by IP while the hostname is preserved for Host, SNI, and
-    certificate verification. Proxied requests delegate resolution to the proxy. Built with
-    ``follow_redirects=True``, every redirect target is also checked with :func:`is_safe_url`
-    before it is followed, proxied or not (a per-request ``follow_redirects=True`` on a client
-    built without it is not covered). Sends ``DEFAULT_USER_AGENT`` unless the caller sets a
-    ``User-Agent``."""
+    certificate verification. Proxied requests delegate resolution to the proxy. Every redirect
+    the client follows is also checked with :func:`is_safe_url` before it is sent, proxied or
+    not. Sends ``DEFAULT_USER_AGENT`` unless the caller sets a ``User-Agent``."""
     import httpx
-    client = httpx.AsyncClient(**_with_redirect_recheck(_with_default_user_agent(kwargs), _async_recheck_redirect))
+    client = httpx.AsyncClient(**_with_redirect_check(
+        _with_default_user_agent(kwargs), _async_note_redirect, _async_check_redirect_hop))
     _install_ssrf_guard_on_client(client, is_async=True)
     return client
 
 
 def create_ssrf_safe_client(*, public_only: bool = False, **kwargs: Any) -> Any:
     """Create an ``httpx.Client`` with connect-time SSRF validation (same UA default and the
-    same redirect check when built with ``follow_redirects=True``)."""
+    same check of followed redirects)."""
     import httpx
-    client = httpx.Client(**_with_redirect_recheck(_with_default_user_agent(kwargs), _recheck_redirect))
+    client = httpx.Client(**_with_redirect_check(_with_default_user_agent(kwargs), _note_redirect, _check_redirect_hop))
     _install_ssrf_guard_on_client(client, public_only=public_only)
     return client
 

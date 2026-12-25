@@ -366,7 +366,9 @@ export async function desktopGitRoot(path: string): Promise<string | null> {
   return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
 }
 
-export async function desktopDefaultCwd(scope?: DesktopFsSessionScope): Promise<{ branch: string; cwd: string } | null> {
+export async function desktopDefaultCwd(
+  scope?: DesktopFsSessionScope
+): Promise<{ branch: string; cwd: string } | null> {
   if (!routesToGateway(scope)) {
     return null
   }

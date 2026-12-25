@@ -1,8 +1,4 @@
-import type {
-  ProfileSessionsChangePayload,
-  ProjectsChangedPayload,
-  SessionsChangedPayload
-} from '@hermes/shared'
+import type { ProfileSessionsChangePayload, ProjectsChangedPayload, SessionsChangedPayload } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import {
@@ -317,15 +313,11 @@ export function notifyCronChanged(): void {
   $cronChangeTick.set($cronChangeTick.get() + 1)
 }
 
-export function notifySessionsChanged(
-  payload?: null | SessionsChangedPayload,
-  origin?: ChangeNoticeOrigin
-): void {
+export function notifySessionsChanged(payload?: null | SessionsChangedPayload, origin?: ChangeNoticeOrigin): void {
   const connectionId = normalizeChangeConnectionId(origin?.connectionId)
   const replayEpoch = String(origin?.replayEpoch ?? '').trim() || undefined
-  const broadcastId = typeof payload?.broadcast_id === 'string' && payload.broadcast_id.trim()
-    ? payload.broadcast_id.trim()
-    : undefined
+  const broadcastId =
+    typeof payload?.broadcast_id === 'string' && payload.broadcast_id.trim() ? payload.broadcast_id.trim() : undefined
 
   if (!rememberBroadcastId('sessions', connectionId, broadcastId)) {
     return
@@ -392,7 +384,12 @@ function admitProjectProfileSeqs(
 
   for (const profile of profiles) {
     const seq = rawSeqs[profile]
-    const verdict = evaluateProfileSeq(projectsSeqByOwner, changeNoticeOwnerKey(connectionId, profile), seq, replayEpoch)
+    const verdict = evaluateProfileSeq(
+      projectsSeqByOwner,
+      changeNoticeOwnerKey(connectionId, profile),
+      seq,
+      replayEpoch
+    )
 
     if (!verdict.stale) {
       activeProfiles.push(profile)
@@ -406,16 +403,11 @@ function admitProjectProfileSeqs(
   return { activeProfiles, profileSeqs }
 }
 
-export function notifyProjectsChanged(
-  payload?: null | ProjectsChangedPayload,
-  origin?: ChangeNoticeOrigin
-): void {
+export function notifyProjectsChanged(payload?: null | ProjectsChangedPayload, origin?: ChangeNoticeOrigin): void {
   const connectionId = normalizeChangeConnectionId(origin?.connectionId)
   const replayEpoch = String(origin?.replayEpoch ?? '').trim() || undefined
   const broadcastId =
-    typeof payload?.broadcast_id === 'string' && payload.broadcast_id.trim()
-      ? payload.broadcast_id.trim()
-      : undefined
+    typeof payload?.broadcast_id === 'string' && payload.broadcast_id.trim() ? payload.broadcast_id.trim() : undefined
 
   if (!rememberBroadcastId('projects', connectionId, broadcastId)) {
     return

@@ -740,6 +740,20 @@ function escapeLoneTildes(text: string): string {
     .join('')
 }
 
+// Windows paths in prose: a drive, `%VAR%`, `$env:VAR` or `~` root, then its
+// segments. Stops at a link label's end and skips link targets (`](C:\…)`),
+// which the file router reads.
+const WINDOWS_PATH_RE = /(?<![\w\\/]|\]\(<?)(?:[a-z]:|%\w+%|\$env:\w+|~)\\(?:<(?!br\b|\/)[^<>\n]*>|(?!\][[(])[^\s<>"'`|*?])*/gi
+
+/** Keep a Windows path as written. Markdown reads the separator before `.` or
+ *  `<` as an escape, so `C:\Users\me\.hermes` lost it, and the entity a
+ *  `<placeholder>` becomes below showed as a literal `&lt;`. */
+function preserveWindowsPaths(text: string): string {
+  return text.replace(WINDOWS_PATH_RE, path =>
+    path.replace(/(?<!\\)\\(?=[.<])/g, '\\\\').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  )
+}
+
 function escapeUnknownHtmlLikeTags(text: string): string {
   return text.replace(HTML_TAG_RE, (tag: string, name: string) => {
     if (SAFE_HTML_TAG_NAMES.has(name.toLowerCase())) {
@@ -832,7 +846,7 @@ function collectSourceListIds(text: string): Set<string> {
 }
 
 function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
-  let out = segment
+  let out = segment.includes('\\') ? preserveWindowsPaths(segment) : segment
 
   if (out.includes('```')) {
     out = out.replace(/`{3,}/g, '')

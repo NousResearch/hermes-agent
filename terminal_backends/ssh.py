@@ -2,12 +2,14 @@
 
 import contextlib
 import hashlib
+import io
 import logging
 import os
 import shlex
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import threading
 import uuid
@@ -92,6 +94,22 @@ def _open_control_dir() -> tuple[Path, bool]:
 
 
 _MSYS_UNAME_PREFIXES = ("MINGW", "MSYS", "CYGWIN")
+
+
+def _stdin_as_tar(data: str) -> tuple[str | bytes, int]:
+    """``data`` as the only entry (``stdin``) of an uncompressed tar, and its size in bytes. Text without a
+    byte form comes back as it is with an impossible size: the pipe reports the encoding error and the
+    receiving end refuses to start the command."""
+    try:
+        raw = data.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        return data, -1
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as tar:
+        entry = tarfile.TarInfo("stdin")
+        entry.size = len(raw)
+        tar.addfile(entry, io.BytesIO(raw))
+    return archive.getvalue(), len(raw)
 
 
 _CONTROL_SOCKET_LOCK = threading.Lock()
@@ -270,8 +288,8 @@ class SSHEnvironment(BaseEnvironment):
                 if len(lines) > 1:
                     self._remote_msys = lines[1].strip().upper().startswith(_MSYS_UNAME_PREFIXES)
                     if self._remote_msys:
-                        logger.info("SSH: %s runs MSYS (Git Bash); bulk uploads extract with the native "
-                                    "Windows tar", self.host)
+                        logger.info("SSH: %s runs MSYS (Git Bash); uploads and command input are received by "
+                                    "the native Windows tar", self.host)
                 logger.debug("SSH: remote home = %s", home)
                 self._remote_home_detected = True
                 return home
@@ -313,6 +331,25 @@ class SSHEnvironment(BaseEnvironment):
         # MSYS tar writing to stdout streams correctly. --no-overwrite-dir has no Windows meaning.
         return (f't="$(cygpath -u "$SYSTEMROOT")/System32/tar.exe"; if [ -x "$t" ]; then '
                 f'"$t" -xf - -C "$(cygpath -w {shlex.quote(base)})"; else {posix}; fi')
+
+    def _receive_stdin_from_tar(self, command: str, size: int) -> str:
+        """Prefix ``command`` so an MSYS remote receives its ``size`` bytes of stdin as the one-entry tar
+        :func:`_stdin_as_tar` built. An MSYS reader (``cat``, ``head``, its ``tar``) loses bytes of a
+        Win32-OpenSSH stdin pipe past about 4 KB or spins forever, see :meth:`_remote_extract_command`; only
+        the native tar reads the pipe, and a host without it is refused.
+
+        ``command`` starts only once its whole input is staged and the staged file is unlinked again. The
+        entry is asked for by name because the native tar calls a stream of zero bytes a valid empty archive."""
+        staged = shlex.quote(self._staged_stdin_path())
+        return (f"trap {shlex.quote(f'rm -f -- {staged}')} EXIT\n"
+                '( umask 077; t="$(cygpath -u "$SYSTEMROOT" 2>/dev/null)/System32/tar.exe"\n'
+                '[ -x "$t" ] || { echo "SSH: this host has no System32/tar.exe to receive command input; '
+                'the command was not run" >&2; exit 1; }\n'
+                f'"$t" -xOf - stdin > {staged} && [ "$(wc -c < {staged})" -eq {size} ] || '
+                '{ echo "SSH: the command input did not arrive complete; the command was not run" >&2; exit 1; }\n'
+                f") || exit 1\nexec 0< {staged} || exit 1\nrm -f -- {staged} || "
+                '{ echo "SSH: the staged command input could not be removed; the command was not run" >&2; exit 1; }\n'
+                f"trap - EXIT\n{command}")
 
     def _ssh_bulk_upload(self, files: list[tuple[str, str]]) -> None:
         """Upload many files in one tar-over-SSH stream: local ``tar c`` piped through one SSH
@@ -425,10 +462,17 @@ class SSHEnvironment(BaseEnvironment):
             if getattr(self, "_passthrough_env", True) else ({}, set())
         )
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
-        script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)
+        command = prepend_unset(cmd_string, unset_names)
+        stdin: str | bytes | None = stdin_data
+        staged = stdin_data is not None and self._remote_is_msys()
+        if stdin_data is not None and staged:
+            stdin, size = _stdin_as_tar(stdin_data)
+            command = self._receive_stdin_from_tar(command, size)
+        script = record_exec_group(command, pidfile)
+        cmd = self._build_ssh_command(send_env=values, own_connection=staged)
+        cmd += bash_argv(shlex.quote(script), login)
         client_env = client_env_with(values)
-        proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        proc = _popen_bash(cmd, stdin, env=client_env) if client_env is not None else _popen_bash(cmd, stdin)
         proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
         return proc
 

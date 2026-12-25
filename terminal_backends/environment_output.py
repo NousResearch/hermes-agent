@@ -401,9 +401,9 @@ def _finalize_wait_result(collector: _BoundedOutputCollector, rendered: str, ret
 
 
 # --- Stdin / spawn helpers ---
-def _pipe_stdin(proc: subprocess.Popen, data: str) -> None:
+def _pipe_stdin(proc: subprocess.Popen, data: str | bytes) -> None:
     """Write *data* to proc.stdin on a daemon thread to avoid pipe-buffer deadlocks.
-    Writes go through ``proc.stdin.buffer`` as UTF-8 bytes we encode ourselves: Windows
+    Writes go through ``proc.stdin.buffer`` as UTF-8 bytes we encode ourselves (``bytes`` go as they are): Windows
     text-mode stdin would translate ``\\n`` -> ``\\r\\n`` and corrupt every write_file/patch
     payload. Encoding uses ``surrogateescape`` (exact inverse of the read-side decode);
     surrogates outside U+DC80-U+DCFF raise, the error is recorded on
@@ -442,7 +442,7 @@ def _pipe_stdin(proc: subprocess.Popen, data: str) -> None:
     thread.start()
 
 
-def _popen_bash(cmd: list[str], stdin_data: str | None = None, **kwargs) -> subprocess.Popen:
+def _popen_bash(cmd: list[str], stdin_data: str | bytes | None = None, **kwargs) -> subprocess.Popen:
     """Spawn a subprocess with standard stdout/stderr/stdin setup; *stdin_data* is written
     asynchronously via :func:`_pipe_stdin`. Backends with special Popen needs (e.g. local's
     ``preexec_fn``) can bypass this and call :func:`_pipe_stdin` directly."""

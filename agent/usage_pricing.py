@@ -872,6 +872,9 @@ def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str
     # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
     # threshold the *_above rates apply to the entire request; None falls back.
     above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
+    input_rate = entry.input_cost_per_million
+    if above and entry.input_cost_per_million_above is not None:
+        input_rate = entry.input_cost_per_million_above
     charges: dict[str, Decimal] = {}
     for kind, tokens, rate, rate_above, note in (
         ("input", usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
@@ -884,6 +887,10 @@ def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str
             continue
         if above and rate_above is not None:
             rate = rate_above
+        if rate is None and kind == "cache_write":
+            # No write rate published means no write premium: the tokens bill as ordinary input. Cache reads
+            # get no such fallback, because they are discounted and the input rate would over-bill them.
+            rate = input_rate
         if rate is None:
             return {}, note
         charges[kind] = charges.get(kind, _ZERO) + Decimal(tokens) * rate / _ONE_MILLION

@@ -18,6 +18,7 @@ identically on Linux, macOS, and Windows (with minor quoting differences).
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -92,6 +93,11 @@ def _python_copy_input_command(copy_dest: str) -> str:
     payload = ("import sys, shutil; shutil.copyfile(sys.argv[1], sys.argv[3]); "
                "open(sys.argv[2], 'w', encoding='utf-8').write(sys.argv[1])")
     return f'"{interpreter}" -c "{payload}" {{input_path}} {{output_path}} {copy_dest}'
+
+
+def _is_staged_name(name: str, suffix: str) -> bool:
+    """``input-<per-call token><suffix>``: nothing of the received file's name but a known extension."""
+    return re.fullmatch(rf"input-[a-z0-9_]+{re.escape(suffix)}", name) is not None
 
 
 def _python_probe_command(code: str, *placeholders: str) -> str:
@@ -337,7 +343,7 @@ class TestNormalizeCommandSTTInput:
             result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
         transcode.assert_not_called()
         assert result["success"] is True
-        assert Path(result["transcript"]).name == "input.wav"
+        assert _is_staged_name(Path(result["transcript"]).name, ".wav")
 
     def test_normalize_true_passes_transcoded_file(self, tmp_path):
         import speech.transcription.command as mod
@@ -356,7 +362,7 @@ class TestNormalizeCommandSTTInput:
             result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
         transcode.assert_called_once()
         # The transcoder reads the staged file, so its output name is Hermes-chosen as well.
-        assert Path(transcode.call_args.args[0]).name == "input.wav"
+        assert _is_staged_name(Path(transcode.call_args.args[0]).name, ".wav")
         assert result["success"] is True
         assert Path(result["transcript"]) == converted
         # The original file is never modified.
@@ -391,7 +397,7 @@ class TestNormalizeCommandSTTInput:
             result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
         transcode.assert_not_called()
         assert result["success"] is True
-        assert Path(result["transcript"]).name == "input.wav"
+        assert _is_staged_name(Path(result["transcript"]).name, ".wav")
 
 
 class TestCommandSTTInputName:
@@ -412,7 +418,7 @@ class TestCommandSTTInputName:
     def test_command_receives_content_under_a_hermes_chosen_name(self, tmp_path):
         audio = _make_silent_wav(tmp_path / "cache" / "doc_1a2b3c_Team call (final) v2.wav")
         received, content = self._received(tmp_path, audio)
-        assert received.name == "input.wav"
+        assert _is_staged_name(received.name, ".wav")
         assert received.parent != audio.parent
         assert content == audio.read_bytes()
         assert not received.exists()  # staged in the run's temp dir, removed with it
@@ -421,7 +427,7 @@ class TestCommandSTTInputName:
     def test_extension_is_lowercased(self, tmp_path):
         audio = _make_silent_wav(tmp_path / "Voice Memo.WAV")
         received, content = self._received(tmp_path, audio)
-        assert received.name == "input.wav"
+        assert _is_staged_name(received.name, ".wav")
         assert content == audio.read_bytes()
 
     def test_unknown_extension_is_dropped(self, tmp_path):
@@ -431,7 +437,7 @@ class TestCommandSTTInputName:
         cfg = {"type": "command", "command": _python_echo_input_command()}
         result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
         assert result["success"] is True, result
-        assert Path(result["transcript"]).name == "input"
+        assert _is_staged_name(Path(result["transcript"]).name, "")
 
     def test_command_receives_a_whole_regular_file(self, tmp_path):
         """A command that packs its input or mounts the input's directory elsewhere needs the
@@ -456,21 +462,22 @@ class TestCommandSTTInputName:
 
     @pytest.mark.parametrize("where", ["{output_dir}", "{input_path}"])
     @pytest.mark.parametrize("normalize", [False, True])
-    def test_scratch_file_named_like_the_input_leaves_the_recording_intact(self, tmp_path, where, normalize):
+    def test_writing_over_the_staged_files_leaves_the_recording_intact(self, tmp_path, where, normalize):
         """Nothing the command writes in ``{output_dir}`` or beside ``{input_path}`` reaches the
-        received recording, not even a file called ``input.wav``."""
+        received recording: not a new ``input.wav``, not a rewrite of every file it finds there."""
         import speech.transcription.command as mod
 
         audio = _make_silent_wav(tmp_path / "cache" / "voice note.wav")
         original = audio.read_bytes()
 
         def fake_transcode(file_path, work_dir):
-            converted = Path(work_dir) / "input-stt.m4a"
+            converted = Path(work_dir) / "normalized-stt.m4a"
             converted.write_bytes(b"fake m4a")
             return str(converted), None
 
         code = ("import os, sys; d = sys.argv[1] if os.path.isdir(sys.argv[1]) else os.path.dirname(sys.argv[1]); "
-                "open(os.path.join(d, 'input.wav'), 'wb').write(b'scratch'); open(sys.argv[2], 'w').write('ok')")
+                "[open(os.path.join(d, n), 'wb').write(b'scratch') for n in os.listdir(d) + ['input.wav']]; "
+                "open(sys.argv[2], 'w').write('ok')")
         cfg = {"type": "command", "normalize": normalize,
                "command": _python_probe_command(code, where, "{output_path}")}
         with patch.object(mod, "_transcode_audio_for_stt", side_effect=fake_transcode):
@@ -480,6 +487,31 @@ class TestCommandSTTInputName:
 
 
 _HAS_FFMPEG = bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe"))
+
+
+class TestCommandSTTInputNameIsPerCall:
+    """A command may copy its input somewhere shared under the input's own file name (a folder a
+    long-running transcriber watches). Two recordings must not land on one name there."""
+
+    @pytest.mark.parametrize("normalize", [
+        False, pytest.param(True, marks=pytest.mark.skipif(not _HAS_FFMPEG, reason="ffmpeg/ffprobe not installed"))])
+    def test_two_recordings_copied_by_name_into_one_directory_stay_apart(self, tmp_path, normalize):
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        code = ("import os, shutil, sys; "
+                "shutil.copyfile(sys.argv[1], os.path.join(sys.argv[3], os.path.basename(sys.argv[1]))); "
+                "open(sys.argv[2], 'w').write('ok')")
+        cfg = {"type": "command", "normalize": normalize,
+               "command": _python_probe_command(code, "{input_path}", "{output_path}", f'"{shared}"')}
+        recordings = [_make_silent_wav(tmp_path / "cache" / "first.wav", seconds=0.1),
+                      _make_silent_wav(tmp_path / "cache" / "second.wav", seconds=0.3)]
+        for audio in recordings:
+            result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
+            assert result["success"] is True, result
+        copies = sorted(shared.iterdir())
+        assert len(copies) == 2
+        if not normalize:
+            assert {c.read_bytes() for c in copies} == {a.read_bytes() for a in recordings}
 
 
 def _make_opus_webm(path: Path) -> Path:

@@ -73,9 +73,11 @@ def _stage_command_stt_input(audio: Path, input_dir: str) -> str:
     own name can come from outside Hermes (a file name a chat platform passed along), and
     quoting cannot protect a template that re-parses its placeholders, so only the extension
     survives, and only when it is a known audio one. A private copy, never a link: a command
-    may write a file of the same name, or pack or mount the directory its input is in."""
+    may write a file of the same name, or pack or mount the directory its input is in. The name
+    carries *input_dir*'s random token, for commands that copy inputs somewhere shared by name."""
     suffix = audio.suffix.lower()
-    staged = Path(input_dir) / f"input{suffix if suffix in SUPPORTED_FORMATS else ''}"
+    token = Path(input_dir).name.rsplit("-", 1)[-1]
+    staged = Path(input_dir) / f"input-{token}{suffix if suffix in SUPPORTED_FORMATS else ''}"
     shutil.copyfile(audio.resolve(), staged)
     return str(staged)
 

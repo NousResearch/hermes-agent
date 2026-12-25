@@ -122,7 +122,13 @@ def _fd_link_matches(fd_dir: str, fd: int, candidate_paths: set[str]) -> bool:
     never touches the backing filesystem, so a stalled FUSE metadata request on an unrelated
     descriptor (#176294) cannot delay the scan: callers that know which paths they are looking
     for filter here FIRST and let ``fstat`` run only on the candidates. A `` (deleted)`` suffix
-    is tolerated: the descriptor may still belong to the file whose path was replaced."""
+    is tolerated: the descriptor may still belong to the file whose path was replaced.
+
+    The filter only bites where the kernel resolves fd links at all. Linux does
+    (``/proc/self/fd``, and ``/dev/fd`` when it is the same procfs), so this is a Linux-only
+    speed-up in practice: on macOS/BSD ``readlink("/dev/fd/<n>")`` raises EINVAL, every fd takes
+    the unreadable-link branch below, and the scan degrades to the old full ``fstat`` sweep —
+    conservative, unchanged from before this filter, and no descriptor is ever skipped."""
     try:
         target = os.readlink(f"{fd_dir}/{fd}")
     except OSError:
@@ -150,7 +156,10 @@ def own_descriptors(candidate_paths: Optional[set[str]] = None) -> Optional[list
     With *candidate_paths* — the path spellings of the files being searched for — descriptors
     whose fd link names none of them are skipped WITHOUT ``fstat`` (see :func:`_fd_link_matches`,
     #176294: one slow ``fstat`` on an unrelated SSHFS descriptor used to hold the writer mutex
-    for the whole scan). Without candidates every descriptor is ``fstat``ed, as before.
+    for the whole scan). Without candidates every descriptor is ``fstat``ed, as before. The
+    filtering needs a kernel that resolves fd links, so in practice it is a Linux-only speed-up:
+    where ``readlink`` on the fd link raises (macOS/BSD ``/dev/fd``) every descriptor keeps the
+    old full-scan ``fstat``, unchanged from before this filter.
     """
     for fd_dir in ("/proc/self/fd", "/dev/fd"):
         try:
@@ -230,7 +239,6 @@ def release(held: Held, db_path=None) -> None:
     """
     if not supported() or not held:
         return
-    candidates = _candidate_paths(db_path) if db_path is not None else None
     with _LOCK:
         to_unlock: Held = {}
         for ident, rng in held.items():
@@ -243,6 +251,7 @@ def release(held: Held, db_path=None) -> None:
         held.clear()
         if not to_unlock:
             return
+        candidates = _candidate_paths(db_path) if db_path is not None else None
         try:
             for fd, ident in _own_fds_for(set(to_unlock), candidates):
                 start, length = to_unlock[ident]

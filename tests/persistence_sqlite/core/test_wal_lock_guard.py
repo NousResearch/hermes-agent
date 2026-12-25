@@ -77,3 +77,35 @@ def test_guard_scan_filters_descriptors_before_fstat(tmp_path, monkeypatch):
     assert other_fd not in fstat_seen, \
         "an unrelated descriptor was fstat'ed despite the readlink filter"
     db.close()
+
+
+def test_unreadable_fd_link_keeps_the_full_scan(tmp_path, monkeypatch):
+    """#176294 fallback: where the kernel refuses the fd link (macOS/BSD raise EINVAL on
+    ``readlink("/dev/fd/<n>")``), every descriptor must still be fstat'ed — the filter may only
+    ever make the scan narrower on a *successful* read, never drop a descriptor it could not read.
+    """
+    pin_wal(monkeypatch)
+    db = make_db(tmp_path / "state.db", "s", "seed")
+    require_wal(db)
+    with (tmp_path / "other").open("wb") as other:
+        other_fd = other.fileno()
+        fstat_seen: list[int] = []
+        real_fstat = os.fstat
+
+        def tracked_fstat(fd):
+            fstat_seen.append(fd)
+            return real_fstat(fd)
+
+        def refusing_readlink(path):
+            raise OSError(22, "Invalid argument")  # the Darwin/BSD /dev/fd shape
+
+        monkeypatch.setattr(os, "readlink", refusing_readlink)
+        monkeypatch.setattr(os, "fstat", tracked_fstat)
+        descriptors = lg.own_descriptors(lg._candidate_paths(db.db_path))
+    assert descriptors is not None
+    db_stat = os.stat(db.db_path)
+    assert (db_stat.st_dev, db_stat.st_ino) in {ident for _, ident in descriptors}, \
+        "an unreadable fd link made the scan skip the database's own descriptor"
+    assert other_fd in fstat_seen, \
+        "an unreadable fd link must fall back to the full scan, not silently drop descriptors"
+    db.close()

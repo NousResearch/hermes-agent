@@ -96,7 +96,7 @@ def _titles(inbox):
 
 # The real client in a process of its own, which dies on the first event at the moment named by argv.
 _DYING_CLIENT = """
-import asyncio, os, signal, sys
+import asyncio, os, signal, sys, threading
 from pathlib import Path
 from gateway.events_client import EventsLink
 from tools.connectors.event_inbox import EventInbox
@@ -104,12 +104,15 @@ from tools.connectors.event_inbox import EventInbox
 url, path, moment = sys.argv[1:]
 inbox = EventInbox(Path(path))
 save = inbox.save
+def die():
+    os.kill(os.getpid(), signal.SIGKILL)
+    threading.Event().wait()  # macOS lets a thread run on for a moment after the signal
 def dying(agent_id, incarnation, through, events=()):
     if events and moment == "before the save":
-        os.kill(os.getpid(), signal.SIGKILL)
+        die()
     save(agent_id, incarnation, through, events)
     if events:
-        os.kill(os.getpid(), signal.SIGKILL)
+        die()
 inbox.save = dying
 async def token():
     return "token"

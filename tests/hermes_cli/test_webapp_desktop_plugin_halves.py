@@ -209,3 +209,26 @@ def test_an_agent_a_plugin_runs_elsewhere_brings_no_desktop_half(webapp, hermes_
     assert loaded["radar"][0] == "from the marked agent"
     assert loaded["meshy"][0] == "from the marked default home"
     assert loaded["early"][0] == "written by the other backend"
+
+
+def test_a_copy_taken_before_its_agent_ran_elsewhere_is_not_handed_to_another_agents_package(webapp, hermes_root):
+    """The app's copy follows the package it was taken from. While that agent runs elsewhere the copy is
+    left alone: another agent's package of the same name does not take it over, so the copy follows its
+    own package again once the marker is cleared."""
+    from hermes_cli.profiles_run_elsewhere import clear_profile_run_elsewhere, mark_profile_run_elsewhere
+
+    work = _package(hermes_root / "profiles" / "work", "shared", "from work")
+    assert _loaded(webapp)["shared"][0] == "from work"
+    _package(hermes_root, "shared", "from the default home")
+    mark_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+
+    report = webapp.post("/api/desktop-plugins/reconcile").json()
+    assert (report["touched"], report["refused"]) == ([], [])
+    text, marker = _loaded(webapp)["shared"]
+    assert (text, marker["source"]) == ("from work", str(work))
+
+    clear_profile_run_elsewhere("work", "sandbox-plugin", root=hermes_root)
+    (work / "plugin.js").write_text("from work, later", encoding="utf-8")
+    later = os.stat(work / "plugin.js").st_mtime + 5
+    os.utime(work / "plugin.js", (later, later))
+    assert _loaded(webapp)["shared"][0] == "from work, later"

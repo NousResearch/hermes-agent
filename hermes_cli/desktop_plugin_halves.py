@@ -447,12 +447,15 @@ def _package_profile(hermes_root: Path, package_dir: Path) -> str:
     return "default" if home == hermes_root else home.name
 
 
+def _all_homes(hermes_root: Path) -> list[Path]:
+    return [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
+
+
 def _homes(hermes_root: Path) -> list[Path]:
     """The default home and every profile's, without the home of a profile a plugin runs elsewhere
     (Electron's ``localHomes``): the backend that runs it writes that home, so nothing in it may
     become code the app loads."""
-    homes = [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
-    return [home for home in homes if run_elsewhere_for_home(home) is None]
+    return [home for home in _all_homes(hermes_root) if run_elsewhere_for_home(home) is None]
 
 
 def _followed_packages(homes: list[Path], app_root: Path) -> list[tuple[str, Path]]:
@@ -508,10 +511,13 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
     with ROOT_WRITER:
         touched: list[str] = []
         refused: list[dict[str, str]] = []
-        seen: set[str] = set()
         held: set[str] = set()
         homes = _homes(hermes_root)
-        followed = _followed_packages(homes, app_root)
+        followed = _followed_packages(_all_homes(hermes_root), app_root)
+        # A copy taken from a profile a plugin runs elsewhere since keeps its name and its bytes: the pass
+        # neither refreshes it from that home nor hands the name to another home's package by itself.
+        seen: set[str] = {name for name, package_dir in followed if package_dir.parent.parent not in homes}
+        followed = [entry for entry in followed if entry[0] not in seen]
         candidates = followed + [
             (name, home / "plugins" / name) for home in homes for name in _list_dirs(home / "plugins", follow_links=True)
         ]

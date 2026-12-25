@@ -94,6 +94,22 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     return false
   }
 
+  /** Inside an `aria-hidden` or `inert` subtree. `closest` stops at a shadow
+   *  root, so ask again from each host. */
+  const withheld = (el: Element): boolean => {
+    for (let at: Element | null = el; at; ) {
+      if (at.closest('[aria-hidden="true"], [inert]')) {
+        return true
+      }
+
+      const root = Node.prototype.getRootNode.call(at) as ShadowRoot
+
+      at = root.nodeType === 11 ? root.host : null
+    }
+
+    return false
+  }
+
   const visible = (el: Element): boolean => {
     if (!shown(el)) {
       return false
@@ -105,15 +121,8 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     // be clicked at all. Disabled controls are deliberately NOT filtered here —
     // they stay in the inventory so the agent is told a button is disabled
     // rather than hunting for one that appears not to exist.
-    // `closest` stops at a shadow root, so ask again from each host.
-    for (let at: Element | null = el; at; ) {
-      if (at.closest('[aria-hidden="true"], [inert]')) {
-        return false
-      }
-
-      const root = Node.prototype.getRootNode.call(at) as ShadowRoot
-
-      at = root.nodeType === 11 ? root.host : null
+    if (withheld(el)) {
+      return false
     }
 
     const rect = el.getBoundingClientRect()

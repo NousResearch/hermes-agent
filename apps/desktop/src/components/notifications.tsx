@@ -171,7 +171,11 @@ function TopCenterStack({
     >
       <NotificationDeck expanded={expanded} notifications={notifications} />
       {older.length > 0 && (
-        <div className="hermes-toast-controls pointer-events-auto flex min-h-8 items-center justify-between px-3 text-xs">
+        <div
+          className="hermes-toast-controls pointer-events-auto flex min-h-8 items-center justify-between px-3 text-xs"
+          // "Clear all" unmounts this row before a dialog handles the press, so the row carries the tag too.
+          data-toast-region=""
+        >
           <Button className="-ml-2" onClick={onToggleExpanded} size="xs" type="button" variant="text">
             {expanded ? copy.hide : copy.show} {copy.more(older.length)}
           </Button>
@@ -233,7 +237,10 @@ function BottomRightStack({
       role="region"
     >
       {older.length > 0 && (
-        <div className="hermes-toast-controls pointer-events-auto flex items-center justify-between px-2 text-xs">
+        <div
+          className="hermes-toast-controls pointer-events-auto flex items-center justify-between px-2 text-xs"
+          data-toast-region=""
+        >
           <Button onClick={() => setExpanded(value => !value)} size="xs" variant="text">
             {expanded ? copy.hide : copy.show} {copy.more(older.length)}
           </Button>

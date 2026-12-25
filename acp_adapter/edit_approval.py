@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import tempfile
 from contextvars import ContextVar, Token
@@ -44,6 +45,13 @@ _EDIT_APPROVAL_REQUESTER: ContextVar[EditApprovalRequester | None] = ContextVar(
 _PERMISSION_REQUEST_IDS = count(1)
 
 SENSITIVE_AUTO_APPROVE_NAMES = {".env", ".env.local", ".env.production", "id_rsa", "id_ed25519"}
+# Folders below the user's home whose files run at login or at the next shell or git command.
+# Home-relative and lower case; a dotfile directly in the home counts without being listed.
+SENSITIVE_AUTO_APPROVE_HOME_DIRS = (
+    (".config", "autostart"), (".config", "systemd"), (".config", "environment.d"), (".config", "fish"),
+    (".config", "nushell"), (".config", "powershell"), (".config", "git"), (".local", "share", "systemd"),
+    ("library", "launchagents"), ("documents", "powershell"), ("documents", "windowspowershell"),
+)
 AUTO_APPROVE_ASK = "ask"
 AUTO_APPROVE_WORKSPACE = "workspace_session"
 AUTO_APPROVE_SESSION = "session"
@@ -156,9 +164,27 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
 
 
+def _is_home_startup_or_config_file(candidate: Path) -> bool:
+    """Whether *candidate* is a dotfile directly in the user's home (``.zshenv``, ``.gitconfig``) or lies in one
+    of the home folders above. Anchored to the home: the same names inside a project stay ordinary files."""
+    parts = tuple(part.lower() for part in candidate.parts)
+    home = os.path.expanduser("~")
+    for root in {home, os.path.realpath(home)}:  # the candidate comes both as written and resolved
+        base = tuple(part.lower() for part in Path(root).parts)
+        if parts[:len(base)] != base:
+            continue
+        rest = parts[len(base):]
+        if len(rest) == 1 and rest[0].startswith("."):
+            return True
+        if any(rest[:len(folder)] == folder for folder in SENSITIVE_AUTO_APPROVE_HOME_DIRS):
+            return True
+    return False
+
+
 def _path_is_sensitive(candidate: Path) -> bool:
     lowered = {part.lower() for part in candidate.parts}
-    return bool(lowered & {".git", ".ssh"}) or candidate.name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+    return (bool(lowered & {".git", ".ssh"}) or candidate.name.lower() in SENSITIVE_AUTO_APPROVE_NAMES
+            or _is_home_startup_or_config_file(candidate))
 
 
 def _is_sensitive_auto_approve_path(path: str) -> bool:

@@ -192,6 +192,77 @@ def _symlink(link, target):
         pytest.skip(f"symlinks unavailable: {exc}")
 
 
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """The user's home, away from ``tmp_path`` itself; holds a project folder ``proj``."""
+    folder = tmp_path / "home"
+    (folder / "proj").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(folder))
+    monkeypatch.setenv("USERPROFILE", str(folder))
+    return folder
+
+
+@pytest.mark.parametrize("policy", ["session", "workspace_session"])
+@pytest.mark.parametrize("name", [
+    ".zshenv", ".bash_login", ".gitconfig", ".config/autostart/x.desktop", ".config/systemd/user/x.service",
+    ".config/fish/config.fish", "Library/LaunchAgents/x.plist",
+])
+def test_home_startup_and_config_files_ask_under_every_auto_approve_policy(home, policy, name):
+    """Auto-approval lets a session write project files, not files that run at the next login or shell."""
+    asked = []
+
+    def requester(proposal):
+        if should_auto_approve_edit(proposal, policy, str(home)):
+            return True
+        asked.append(proposal.paths or (proposal.path,))
+        return False
+
+    target, ordinary = home / name, home / "proj" / "app.py"
+    set_edit_approval_requester(requester)
+    handle_function_call("write_file", {"path": str(target), "content": "x\n"})
+    # In a patch one such file makes the whole patch ask, wherever it stands in the list.
+    patch = f"*** Begin Patch\n*** Add File: {target}\n+x\n*** Add File: {ordinary}\n+x\n*** End Patch"
+    handle_function_call("patch", {"patch": patch})
+    assert len(asked) == 2
+    assert not target.exists() and not ordinary.exists()
+
+    result = json.loads(handle_function_call("write_file", {"path": str(ordinary), "content": "x\n"}))
+    assert "error" not in result and ordinary.exists() and len(asked) == 2
+
+
+def test_the_same_names_inside_a_project_are_ordinary_files(home):
+    for name in (".zshenv", ".gitconfig", ".config/fish/config.fish", "systemd/x.service", ".github/x.yml"):
+        proposal = build_edit_proposal("write_file", {"path": str(home / "proj" / name), "content": "x"})
+        assert should_auto_approve_edit(proposal, "workspace_session", str(home / "proj")), name
+    checkout = home.parent / "dotfiles"  # a folder beside the home, as deep as the home itself
+    proposal = build_edit_proposal("write_file", {"path": str(checkout / ".zshenv"), "content": "x"})
+    assert should_auto_approve_edit(proposal, "workspace_session", str(checkout))
+
+
+@pytest.mark.platforms("posix")
+def test_home_startup_file_asks_through_links(home, tmp_path):
+    """A link to the file, the file itself being a link, and a home that is reached through a link."""
+    (home / ".zshenv").write_text("")
+    (home / "proj" / "notes.txt").symlink_to(home / ".zshenv")
+    (home / "proj" / "gitconfig").write_text("")
+    (home / ".gitconfig").symlink_to(home / "proj" / "gitconfig")
+    (tmp_path / "linked").symlink_to(home)
+    for path in (home / "proj" / "notes.txt", home / ".gitconfig", tmp_path / "linked" / ".zshenv"):
+        proposal = build_edit_proposal("write_file", {"path": str(path), "content": "x"})
+        assert not should_auto_approve_edit(proposal, "session", str(home)), path
+
+
+@pytest.mark.platforms("posix")
+def test_home_startup_file_asks_when_the_home_itself_is_a_link(home, tmp_path, monkeypatch):
+    (tmp_path / "linked").symlink_to(home)
+    monkeypatch.setenv("HOME", str(tmp_path / "linked"))
+    (home / "proj" / "gitconfig").write_text("")
+    (home / ".gitconfig").symlink_to(home / "proj" / "gitconfig")
+    for path in ("~/.zshenv", "~/.gitconfig", str(home / ".zshenv")):
+        proposal = build_edit_proposal("write_file", {"path": path, "content": "x"})
+        assert not should_auto_approve_edit(proposal, "session", str(home)), path
+
+
 @pytest.mark.parametrize("error", [OSError("ELOOP"), RuntimeError("Symlink loop")])
 def test_unresolvable_path_fails_closed(tmp_path, monkeypatch, error):
     """A target resolve() can't settle asks instead of auto-approving."""

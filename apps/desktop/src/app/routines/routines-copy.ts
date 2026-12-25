@@ -759,8 +759,9 @@ const es: RoutinesCopy = {
 }
 
 const ko: RoutinesCopy = {
-  groups: { attention: '확인 필요', scheduled: '예약됨', paused: '일시 중지됨', finished: '완료됨' },
+  groups: { attention: '확인 필요', scheduled: '예약됨', external: '외부 스케줄러', paused: '일시 중지됨', finished: '완료됨' },
   search: '예약 작업 검색',
+  externalSchedulerHint: '외부 스케줄러를 사용하도록 설정되어 있습니다. 여기서는 이 실행의 상태를 확인할 수 없습니다.',
   status: {
     failed: '실패',
     delivery: '전달 안 됨',

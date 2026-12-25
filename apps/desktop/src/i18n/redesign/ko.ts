@@ -424,11 +424,11 @@ export const koRedesign: RedesignOverlay = {
     toolsets: {
       browserRealProfile: {
         prompt: {
-          body: '에이전트가 기본 브라우저 프로필의 스냅샷으로 탐색하게 하여, 에이전트와 앱 내 브라우저 탭 모두에서 사이트가 로그인된 상태로 열리게 합니다.'
+          body: '에이전트가 브라우저 프로필의 스냅샷으로 탐색하게 하여, 에이전트와 앱 내 브라우저 탭 모두에서 사이트가 로그인된 상태로 열리게 합니다.'
         },
         description:
-          '기본 브라우저의 로그인 정보와 쿠키를 에이전트가 탐색에 사용하는 관리형 스냅샷으로 복사하고, 앱 내 브라우저 탭도 같은 정보로 로그인시킵니다. 실제 프로필은 직접 열리지 않습니다. 새 채팅에 적용됩니다.',
-        enabledMessage: '새 채팅은 기본 브라우저 프로필의 스냅샷으로 탐색합니다.',
+          '브라우저의 로그인 정보와 쿠키를 에이전트가 탐색에 사용하는 관리형 스냅샷으로 복사하고, 앱 내 브라우저 탭도 같은 정보로 로그인시킵니다. 실제 프로필은 직접 열리지 않습니다. 새 채팅에 적용됩니다.',
+        enabledMessage: '새 채팅은 브라우저 프로필의 스냅샷으로 탐색합니다.',
         disabledMessage:
           '프로필 스냅샷이 삭제되고 앱 내 브라우저에서 로그아웃됩니다. 새 채팅은 깨끗한 브라우저를 사용합니다.'
       },
@@ -689,6 +689,8 @@ export const koRedesign: RedesignOverlay = {
     }
   },
   sidebar: {
+    hidePinnedDetails: '에이전트와 머신 숨기기',
+    showPinnedDetails: '에이전트와 머신 표시',
     filter: {
       profile: '에이전트'
     },
@@ -742,6 +744,9 @@ export const koRedesign: RedesignOverlay = {
     newSessionIn: label => `${label}에서 새 채팅`
   },
   composer: {
+    voiceEngineGeminiLive: 'Gemini Live(전이중, 에이전트에 위임)',
+    voiceEngineGrokLive: 'Grok Voice(전이중, 에이전트에 위임)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime(전이중, 에이전트에 위임)',
     portalPlaceholders: [
       agent => `${agent}에게 무엇이든 물어보세요`,
       agent => `${agent}에게 작업을 맡겨 보세요`,
@@ -921,6 +926,20 @@ export const koRedesign: RedesignOverlay = {
       targetProfile: profile => `${profile} 에이전트에 설치됩니다`
     },
     tool: {
+      cronRow: {
+        running: '루틴 설정 중',
+        leftOutUnnamed: '루틴 하나를 제외함',
+        done: {
+          create: name => `"${name}" 설정함`
+        },
+        unnamed: {
+          create: '루틴을 설정함',
+          update: '루틴을 업데이트함',
+          remove: '루틴을 제거함',
+          pause: '루틴을 일시 중지함',
+          resume: '루틴을 다시 시작함'
+        }
+      },
       titles: {
         cronjob: {
           done: '루틴',
@@ -969,7 +988,8 @@ export const koRedesign: RedesignOverlay = {
     cwdStagedMessage: '이 활성 채팅에 cwd 변경 사항을 적용하려면 데스크톱 백엔드를 다시 시작하세요.',
     sessionExported: '채팅을 내보냈습니다',
     sessionExportFailed: '채팅을 내보내지 못했습니다',
-    sessionOpenFailed: '이 채팅을 열지 못했습니다'
+    sessionOpenFailed: '이 채팅을 열지 못했습니다',
+    sessionReconnectFailed: '이 채팅에 다시 연결하지 못했습니다'
   },
   tips: {
     items: {

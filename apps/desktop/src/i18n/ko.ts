@@ -2,6 +2,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { introKo } from './intro-ko'
+import { koPromptCache } from './ko_prompt_cache'
 
 export const koOverrides = {
   intro: introKo,
@@ -570,7 +571,8 @@ export const koOverrides = {
     whatIsCollected: '집계 항목',
     collectedActivity: '세션: 길이, 결과, 오류 유형, 일별 활성 시간',
     collectedModels: '모델: 사용한 모델, 토큰 합계',
-    collectedNames: '기능: 사용하거나 끈 내장 도구, 명령, 앱 영역, 설정',
+    collectedNames:
+      '기능: 사용한 내장 도구·명령·앱 영역, 바꾸거나 끈 설정. 일별 화면 구성: 기존 또는 새 디자인 인터페이스, 저장된 사이드바 스타일, 인터페이스 밀도와 대화 목록 밀도(기본값 포함). 기능 시험: 정보를 공유하는 새 설치는 새 기능을 다른 설치보다 늦게 받을 수 있으며, 어느 쪽에 속하는지 집계합니다',
     collectedMilestones: '설정: 완료한 단계, 공급자 연결, 스킬·플러그인·작업 개수',
     collectedReliability: '앱 상태: 비정상 종료, 시작 및 응답 속도, 업데이트, 메시징 연결',
     collectedUsage: '에이전트 품질: 실패한 편집, 잘못된 도구 호출, 갇힌 루프, 작업당 비용',
@@ -881,7 +883,8 @@ export const koOverrides = {
       gatewayConnectionChanged: '작업 중에 Hermes가 다시 연결되었습니다. 다시 시도하세요.',
       gatewayNotConnected: 'Hermes가 아직 연결되지 않았습니다. 잠시 후 다시 시도하세요.',
       gatewayUnreachable: 'Hermes에 연결할 수 없습니다. 실행 중인지 확인한 뒤 다시 시도하세요.',
-      gatewayRestarting: 'Hermes가 다시 시작되는 중입니다. 잠시 후 다시 시도하세요.'
+      gatewayRestarting: 'Hermes가 다시 시작되는 중입니다. 잠시 후 다시 시도하세요.',
+      tooLarge: '오류 메시지가 너무 커서 표시할 수 없습니다.'
     },
     actions: {
       restartHermes: 'Hermes 재시작',
@@ -978,7 +981,11 @@ export const koOverrides = {
       allowAction: '허용',
       denyAction: '거부',
       networkTitle: '웹사이트 접근 필요',
-      networkTitleNamed: session => `웹사이트 접근 필요 — ${session}`
+      networkTitleNamed: session => `웹사이트 접근 필요 — ${session}`,
+      scheduleEditTitle: 'Hermes가 작업 변경을 요청합니다',
+      scheduleEditTitleNamed: session => `Hermes가 작업 변경을 요청합니다 — ${session}`,
+      scheduleTitle: 'Hermes가 작업 예약을 요청합니다',
+      scheduleTitleNamed: session => `Hermes가 작업 예약을 요청합니다 — ${session}`
     },
     configIssues: {
       title: 'config.yaml 문제',
@@ -3593,22 +3600,23 @@ export const koOverrides = {
       browserRealProfile: {
         label: '내 실제 브라우저 프로필 사용',
         description:
-          '기본 브라우저의 로그인과 쿠키를 에이전트가 사용할 관리형 스냅샷으로 복사하고, 앱 내 브라우저 탭에도 같은 로그인을 적용합니다. 실제 사용 중인 프로필을 직접 여는 일은 없습니다. 새 세션에 적용됩니다.',
+          '브라우저의 로그인과 쿠키를 에이전트가 사용할 관리형 스냅샷으로 복사하고, 앱 내 브라우저 탭에도 같은 로그인을 적용합니다. 실제 사용 중인 프로필을 직접 여는 일은 없습니다. 새 세션에 적용됩니다.',
         enabledTitle: '실제 프로필 브라우징 켜짐',
-        enabledMessage: '새 세션은 기본 브라우저 프로필의 스냅샷으로 탐색합니다.',
+        enabledMessage: '새 세션은 브라우저 프로필의 스냅샷으로 탐색합니다.',
         disabledTitle: '실제 프로필 브라우징 꺼짐',
         disabledMessage:
           '프로필 스냅샷이 삭제되고 앱 내 브라우저에서 로그아웃되며, 새 세션은 깨끗한 브라우저를 씁니다.',
         failedSave: '실제 프로필 설정을 저장하지 못했습니다',
         prompt: {
           title: '사이트에 로그인된 상태 유지',
-          body: 'Hermes가 기본 브라우저 프로필의 스냅샷으로 탐색하게 하면, 에이전트와 앱 내 브라우저 탭 모두에서 사이트가 이미 로그인된 상태로 열립니다.',
+          body: 'Hermes가 브라우저 프로필의 스냅샷으로 탐색하게 하면, 에이전트와 앱 내 브라우저 탭 모두에서 사이트가 이미 로그인된 상태로 열립니다.',
           bulletSnapshot: '쿠키와 로그인 정보가 관리형 스냅샷으로 복사됩니다.',
           bulletLiveProfile: '실제 사용 중인 브라우저 프로필을 직접 여는 일은 없습니다.',
           bulletLocal: '이 컴퓨터 밖으로 나가는 것은 없습니다.',
           dontShowAgain: '다시 보지 않기',
           notNow: '나중에',
-          enable: '내 프로필 사용'
+          enable: '내 프로필 사용',
+          bulletTarget: target => `${target} 사용. 설정에서 언제든 바꿀 수 있습니다.`
         },
         reimportSignins: '로그인 다시 가져오기',
         signinsFailed: '앱 내 브라우저로 로그인 정보를 가져오지 못했습니다',
@@ -3619,7 +3627,26 @@ export const koOverrides = {
         unavailable:
           '사용할 수 없음: Hermes가 실행되는 컴퓨터에 Chrome, Edge, Brave, Chromium이 기본 브라우저로 설정되어 있지 않아 복사할 프로필이 없습니다. 클라우드 에이전트에는 프로필이 없습니다.',
         unavailableNoProfile:
-          '아직 사용할 수 없음: Hermes가 실행되는 컴퓨터의 기본 브라우저를 한 번도 연 적이 없어 복사할 프로필이 없습니다. 브라우저를 한 번 열어 프로필을 만든 뒤 다시 돌아오세요.'
+          '아직 사용할 수 없음: Hermes가 실행되는 컴퓨터의 기본 브라우저를 한 번도 연 적이 없어 복사할 프로필이 없습니다. 브라우저를 한 번 열어 프로필을 만든 뒤 다시 돌아오세요.',
+        importingSignins: '로그인 정보 가져오는 중…',
+        picker: {
+          browserDescription: '에이전트가 로그인 정보를 빌려 올 설치된 브라우저입니다.',
+          browserLabel: '브라우저',
+          browsingAs: target => `${target} 프로필로 탐색 중`,
+          failedLoad: '설치된 브라우저 목록을 불러오지 못했습니다',
+          lastUsed: '마지막 사용',
+          lastUsedNamed: profile => `마지막 사용(${profile})`,
+          noAccess: '접근 불가',
+          noAccessHelp: browser =>
+            `Hermes가 ${browser} 파일을 읽을 수 없습니다. 파일 권한을 고치거나 다른 브라우저를 선택하세요.`,
+          noProfile: '실행한 적 없음',
+          notInstalled: '설치되지 않음',
+          profileDescription:
+            '해당 브라우저에서 사용할 프로필입니다. 이 프로필의 쿠키에 따라 에이전트가 로그인하는 계정이 정해집니다.',
+          profileLabel: '브라우저 프로필',
+          systemDefault: '시스템 기본값',
+          systemDefaultNamed: browser => `시스템 기본값(${browser})`
+        }
       }
     },
     backup: {
@@ -5685,7 +5712,9 @@ export const koOverrides = {
     steerRanSeparatelyFailedTitle: '별도 메시지로 전송되었으나 실패함',
     steerRanSeparatelyFailedBody:
       'Hermes가 수정 지시를 실행 중인 턴에 반영하기 전에 연결이 끊겨 대기열이 이를 별도 턴으로 실행했고, 그 턴이 오류로 끝났습니다. 전달되었으며 다시 보내지 않습니다. 채팅에서 오류를 확인하세요.',
-    turnOffDictation: '받아쓰기 끄기'
+    turnOffDictation: '받아쓰기 끄기',
+    queueAutomaticNote: '자동 생성 — 직접 보낸 메시지가 아님',
+    queuedAutomatic: count => `자동 ${count}개`
   },
   statusStack: {
     hideStack: '상태 스택 숨기기',
@@ -6130,7 +6159,12 @@ export const koOverrides = {
     copiedOutput: '복사했습니다!',
     copyOutput: '출력 복사',
     reloadRetry: '다시 불러와 재시도',
-    openLogs: '로그 열기'
+    openLogs: '로그 열기',
+    changeCloudAccount: '다른 계정 또는 팀 사용',
+    chooseCloudAgents: '에이전트를 하나 이상 선택하세요. 처음 선택한 에이전트가 바로 열립니다.',
+    fullDesktopDownload: '전체 데스크톱 앱을 내려받으세요.',
+    remoteAccessOff: '원격 에이전트는 이 컴퓨터에 대한 접근이 꺼진 상태로 시작합니다.',
+    runLocally: '이 컴퓨터에서 Hermes 실행'
   },
 
   onboarding: {
@@ -6248,7 +6282,9 @@ export const koOverrides = {
       remove: label => `${label} 제거`,
       removeDetail:
         'Hermes가 이 계정 사용을 중단하고 이 컴퓨터에서 로그인 정보를 지웁니다. 계정 자체는 바뀌지 않습니다.'
-    }
+    },
+    defaultReadyDesc: '기본 모델은 지금 바꾸거나 나중에 입력창에서 언제든 바꿀 수 있습니다.',
+    defaultUnchangedDesc: '기본 모델은 바뀌지 않았습니다. 새 모델은 모델 선택기에서 사용할 수 있습니다.'
   },
 
   freeTier: {
@@ -6636,12 +6672,7 @@ export const koOverrides = {
       modelPinned: '직접 고정함. 새 대화는 설정 기본값 대신 이 모델을 씁니다',
       modelTitle: (provider, model) => `모델 · ${provider}: ${model}`,
       providerModelTitle: (provider, model) => `${provider} · ${model}`,
-      promptCacheCold: '캐시 만료',
-      promptCacheColdTitle: '프롬프트 캐시가 만료되었습니다 — 다음 메시지는 전체 프롬프트를 정가로 다시 처리합니다',
-      promptCacheLive: '캐시 유효',
-      promptCacheLiveTitle: until =>
-        `프롬프트 캐시가 ${until}까지 유효합니다 — 다음 메시지가 이를 재사용하므로 비용이 줄고 더 빨리 시작됩니다`,
-      togglePromptCache: '프롬프트 캐시'
+      promptCache: koPromptCache
     }
   },
 
@@ -7435,6 +7466,26 @@ export const koOverrides = {
           configured: '설정됨',
           unknown: '알 수 없음'
         }
+      },
+      schedule: {
+        allowSession: '이 대화에서 허용',
+        alwaysAllowMenu: '새 작업 항상 허용…',
+        alwaysDescription:
+          'Hermes가 제안하는 작업 중 나에게만 메시지를 보내는 작업은 묻지 않고 저장합니다. 다른 곳에 게시하는 작업과 기존 작업의 모든 변경은 계속 묻습니다. 다시 확인받으려면 config.yaml의 command_allowlist에서 cron_create를 제거하세요.',
+        alwaysTitle: '새 작업을 항상 허용할까요?',
+        batchNone: '허용할 작업을 하나 이상 선택하세요',
+        batchSelected: (kept, total) => `${total}개 중 ${kept}개 선택됨`,
+        batchTitle: '이 작업들을 예약할까요?',
+        editTimedOutSystemLine:
+          '승인 시간이 초과되어 작업을 변경하지 않았습니다. Hermes에게 다시 시도하라고 요청하거나 설정 → 안전 → 승인 제한 시간에서 한도를 늘리세요.',
+        editTitle: '이 작업을 변경할까요?',
+        savedJob: name => `“${name}” 저장됨`,
+        timedOutSystemLine:
+          '승인 시간이 초과되어 작업을 만들지 않았습니다. Hermes에게 다시 시도하라고 요청하거나 설정 → 안전 → 승인 제한 시간에서 한도를 늘리세요.',
+        title: '이 작업을 예약할까요?',
+        undo: '실행 취소',
+        undoFailed: '제거하지 못했습니다',
+        undone: '제거됨'
       }
     },
     clarify: {
@@ -7651,7 +7702,33 @@ export const koOverrides = {
         unknown: '결과 알 수 없음',
         unknownDetail:
           '응답이 돌아오지 않아 앱에서 이미 실행되었을 수 있습니다. 그곳에서 무언가를 바꾸는 작업이라면 다시 시도하기 전에 확인하세요.'
-      }
+      },
+      cronRow: {
+        done: {
+          create: name => `"${name}" 예약함`,
+          pause: name => `"${name}" 일시 중지함`,
+          remove: name => `"${name}" 제거함`,
+          resume: name => `"${name}" 다시 시작함`,
+          update: name => `"${name}" 업데이트함`
+        },
+        unnamed: {
+          create: '작업을 예약함',
+          pause: '작업을 일시 중지함',
+          remove: '작업을 제거함',
+          resume: '작업을 다시 시작함',
+          update: '작업을 업데이트함'
+        },
+        leftOut: name => `"${name}" 제외함`,
+        leftOutUnnamed: '작업 하나를 제외함',
+        proposed: name => `"${name}" 제안함`,
+        proposedUnnamed: '작업을 제안함',
+        running: '작업 예약 중',
+        savedNotScheduled: '저장했지만 예약되지 않음'
+      },
+      delegateCancelled: count => `${count}개 취소됨`,
+      delegateDone: (done, total) => `${total}개 중 ${done}개 완료`,
+      delegateRunning: count => `${count}개 실행 중`,
+      delegateWaiting: count => `${count}개 대기 중`
     }
   },
   prompts: {

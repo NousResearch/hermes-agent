@@ -195,7 +195,9 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         # Always run a scrypt verify (real hash if the username matches, else the dummy)
         # and compare the username with compare_digest too, so neither the username nor
         # its length leaks via timing.
-        username_ok = hmac.compare_digest(username.encode("utf-8"), self._username.encode("utf-8"))
+        # surrogatepass: a JSON body can hold a lone surrogate, which a plain encode raises on.
+        username_ok = hmac.compare_digest(
+            username.encode("utf-8", "surrogatepass"), self._username.encode("utf-8", "surrogatepass"))
         password_ok = _verify_password(password, self._password_hash if username_ok else _DUMMY_HASH)
         if not (username_ok and password_ok):
             raise InvalidCredentialsError("invalid username or password")

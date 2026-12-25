@@ -349,11 +349,7 @@ async def mcp_oauth_callback(
             flow for flow in _mcp_oauth_flows.values()
             if flow.server_name == server_name and flow.status == "authorization_required"
         ]
-    flow = next(
-        (c for c in candidates
-         if c.expected_state is not None and state is not None and secrets.compare_digest(c.expected_state, state)),
-        None,
-    )
+    flow = next((c for c in candidates if c.state_matches(state)), None)
     if flow is None:
         return HTMLResponse(
             render_oauth_callback_page(

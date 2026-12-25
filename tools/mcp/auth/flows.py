@@ -125,13 +125,19 @@ class DashboardOAuthFlow:
             raise RuntimeError(self.error or "MCP OAuth flow ended before authorization")
         return self.authorization_url
 
+    def state_matches(self, state: str | None) -> bool:
+        """Timing-safe check of a callback's ``state``. Compared as bytes: ``compare_digest`` raises
+        on a non-ASCII str, and the callback URL is reachable without signing in."""
+        return self.expected_state is not None and state is not None and secrets.compare_digest(
+            self.expected_state.encode("utf-8", "surrogatepass"), state.encode("utf-8", "surrogatepass"))
+
     def deliver_callback(
         self, *, code: str | None, state: str | None, error: str | None, iss: str | None = None
     ) -> None:
         with self._lock:
             if self._callback_ready.is_set():
                 raise ValueError("OAuth callback already received")
-            if self.expected_state is None or state is None or not secrets.compare_digest(self.expected_state, state):
+            if not self.state_matches(state):
                 raise ValueError("OAuth callback state mismatch")
             if error:
                 self._callback_error = error

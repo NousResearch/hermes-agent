@@ -19,7 +19,14 @@ import itertools
 import os
 import re
 import shlex
+from contextvars import ContextVar
 from typing import Iterable
+
+from agent.delegation_context import is_delegated_child_context
+from agent.skill_utils import (
+    PROJECT_SKILLS_SUBDIRS, _config_str_list, _expand_path, _home_relative, _project_trusted_dirs_from_config,
+    _skills_cfg, _skills_cfg_get, get_skill_create_dir, get_skills_dir,
+)
 
 # Verbs whose every path operand is written (or removed/renamed).
 _WRITES_EVERY_OPERAND = frozenset({
@@ -146,8 +153,12 @@ def _hit(path: str, locked: list[tuple[str, str]], record: str, *, ancestor: str
 
 
 def path_refusal(paths: Iterable[str]) -> str | None:
-    """write_file/patch guard: refusal text when any path lands in a locked skill or the lock record.
+    """write_file/patch guard: refusal text when any path lands in a locked skill or the lock record, or, for a
+    delegated child, anywhere in a skills directory (:func:`child_skill_root_refusal`).
     An unreadable lock record is unknown ground: every skill is judged locked, and the refusal says so."""
+    paths = list(paths)
+    if reason := child_skill_root_refusal(paths):
+        return reason
     locked, unreadable = _guard_state()
     if unreadable:
         locked = _skill_dirs(None)  # the lock set is unknown: judge every skill in the profile as locked
@@ -157,6 +168,72 @@ def path_refusal(paths: Iterable[str]) -> str | None:
     for path in paths:
         if path and (reason := _hit(path, locked, record)):
             return UNREADABLE_RECORD_REFUSAL.format(detail=unreadable) if unreadable else reason
+    return None
+
+
+# ── delegated children: skill files change only through skill_manage ─────────────────────────────────
+
+CHILD_SKILL_FILE_REFUSAL = (
+    "{path} is inside a skills directory ({root}). A subagent cannot change skill files with write_file or "
+    "patch: skill changes go through skill_manage (available to a subagent only under delegation.skill_writes), "
+    "so the user's locks and write approval apply. Report the change you would make in your final summary.")
+
+
+def _norm_key(path: str | os.PathLike[str]) -> str:
+    """Absolute, link-resolved, case-folded where the filesystem folds case (Windows): the form two spellings
+    of one location share. A path that does not exist yet resolves through its nearest existing parent."""
+    return os.path.normcase(os.path.realpath(os.path.abspath(os.path.expanduser(str(path)))))
+
+
+def _entry_keys(path: str | os.PathLike[str]) -> list[str]:
+    """Both locations a file operation on *path* can touch: the directory entry itself (parent resolved, last
+    name kept, as ``workspace_paths._resolve_entry_for_task`` does for delete/rename) and the resolved target.
+    A link inside a skills dir that points out is deleted or moved as an entry inside the skills dir; a link
+    outside that points in is written through to the skills dir. Either landing in a skills dir refuses."""
+    target = _norm_key(path)
+    parent, name = os.path.split(os.path.abspath(os.path.expanduser(str(path))))
+    if name in ("", ".", ".."):
+        return [target]
+    entry = os.path.join(_norm_key(parent), os.path.normcase(name))
+    return list(dict.fromkeys((entry, target)))
+
+
+# Roots of every ancestor that built the running child, captured in the ancestor's own profile scope: a profile
+# route (agent/subagents/routes.py::child_profile_scope) moves the active home, so the active config alone names
+# only the child profile's roots.
+_INHERITED_CHILD_ROOTS: ContextVar[tuple[str, ...]] = ContextVar("hermes_child_inherited_skill_roots", default=())
+
+
+def _child_skill_roots() -> list[str]:
+    """Every skills directory a child must not write with file tools: the profile's, ``skills.create_dir``
+    (even before it exists), each configured ``skills.external_dirs`` entry (existing or not) and the project
+    skill dirs of every trusted root, plus the roots inherited from the parents that built this child."""
+    roots = [get_skills_dir(), get_skill_create_dir()]
+    roots += [_home_relative(_expand_path(e)) for e in _config_str_list((_skills_cfg() or {}).get("external_dirs"))]
+    # Not get_project_skills_dirs(), which lists only this cwd's existing dirs: a child on another cwd reaches the
+    # rest by absolute path, and creating a project's first skill is a skill write too.
+    if _skills_cfg_get("project_discovery") is not False:
+        roots += [root / sub for root in _project_trusted_dirs_from_config() for sub in PROJECT_SKILLS_SUBDIRS]
+    return list(dict.fromkeys([*(_norm_key(r) for r in roots if r is not None), *_INHERITED_CHILD_ROOTS.get()]))
+
+
+def child_skill_root_refusal(paths: Iterable[str]) -> str | None:
+    """Refusal text when a delegated child's write_file/patch path is in (or is a directory above) a skills
+    directory; None outside a delegated child, so the parent's file tools are unchanged. A granted child is
+    refused too: its skill writes go through skill_manage. Covers new files, overwrites and both ends of a
+    move or delete (every path the file tools check); arbitrary shell or Python is not covered."""
+    if not is_delegated_child_context():
+        return None
+    roots = None
+    for path in paths:
+        if not path:
+            continue
+        roots = roots if roots is not None else _child_skill_roots()
+        for real in _entry_keys(path):
+            for root in roots:
+                # A directory ABOVE a skills root (moving or deleting the tree that holds it) counts as inside.
+                if _inside(real, root) or (real != os.path.dirname(real) and _inside(root, real)):
+                    return CHILD_SKILL_FILE_REFUSAL.format(path=path, root=root)
     return None
 
 

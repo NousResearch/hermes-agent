@@ -122,6 +122,9 @@ TOOLSETS = {
         "instructions and knowledge",
         ["skills_list", "skill_view", "skill_manage"],
     ),
+    # skill_manage alone, so a deny can drop skill writes and keep skill reads (delegated children:
+    # agent/subagents/skill_writes.py). No checklist row: `skills` covers it.
+    "skill_writes": _ts("Create, edit and delete skills (skill_manage); part of `skills`", ["skill_manage"]),
     # web_search belongs to `web`/`search` only. Listing it here too let
     # `disabled_toolsets: [browser]` (headless/Docker deployments) strip
     # web_search from every session, because disabled toolsets are a strict

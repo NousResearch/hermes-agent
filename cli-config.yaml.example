@@ -1962,6 +1962,8 @@ code_execution:
 # The delegate_task tool spawns child agents with isolated context.
 # Supports single tasks and batch mode (default 3 parallel, configurable).
 delegation:
+  # skill_writes: "review"                    # review (recommend changes), approval (queue for human review),
+                                              # or inherit (respect existing tool permissions and skill approval).
   # backend: "default"                        # Strategy routing each delegate_task task: "default" = the keys below,
                                               # else the parent's route. model_map / profile_routes come from the
                                               # advanced-delegation plugin; a backend that is missing, disabled or

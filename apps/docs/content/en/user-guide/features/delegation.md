@@ -446,8 +446,28 @@ Certain tools are blocked for subagents even when the parent has them:
 - `send_message` — no cross-platform side effects
 - `cronjob_manage` — no scheduling more work in the parent's name
 - `desktop_project` — no changing the parent session's working directory
+- `skill_manage` — by default (`delegation.skill_writes: review`, below) no creating, editing or deleting skills. Children keep `skills_list` and `skill_view`, so they can read and follow skills. A child that wants a skill changed says so in its result and the parent applies it.
 
 Both roles retain `execute_code` (programmatic tool calling) so children can batch mechanical work.
+
+### Skill writes from subagents
+
+`delegation.skill_writes` in the profile's config decides what a subagent may do with skills:
+
+```yaml
+delegation:
+  skill_writes: review   # review (default) | approval | inherit
+```
+
+- `review` (default, and any unrecognized value): `skill_manage` is removed from the subagent's tool list, whether the parent has the `skills` toolset, a bundle such as `hermes-cli`, or every tool, and refused at dispatch (flat or `operations` shape, a stale tool list) before any staging. The subagent reads skills with `skills_list` and `skill_view`, and its skills index tells it to report skill fixes in its final response for the parent to apply.
+- `approval`: the subagent keeps `skill_manage`, but every edit is saved as a pending file for human review, even when `skills.write_approval` is off; the skill itself is unchanged. In an interactive Hermes session, `/skills pending` lists pending edits and `/skills approve <id>` applies one. A malformed call, or an edit that cannot be saved as a pending file, is refused.
+- `inherit`: normal `skill_manage`, with skill locks, `skills.write_approval` and, when `skills.guard_agent_created` is on, the skill content scan. When `skills.write_approval` is on, the edit is queued the same way and refused if it cannot be.
+
+The model-facing `delegate_task` tool cannot change this. A mode other than `review` applies only while the subagent and every agent above it, up to the top-level session, still hold `skill_manage` (directly or deferred behind `tool_call`); this is re-checked at spawn and on every call, so if the top-level session loses it, its subagents and their subagents can neither write nor queue; a route `toolsets` cap that leaves it out (for example `["file"]`) leaves the subagent without it. A subagent's own subagents never get a wider mode than it has. A task routed to another profile, and a subagent resumed with `action: "continue"` or restarted after an interruption, run in `review`. So do children launched through the plugin subagent lifecycle API.
+
+`write_file` and `patch` refuse a child's writes into a skills directory, including a granted child's: the profile's `skills/`, `skills.create_dir` (even before it exists), every `skills.external_dirs` entry, and `.hermes/skills/` and `.agents/skills/` under every `skills.trusted_project_dirs` root (even before they exist; not when `skills.project_discovery` is `false`). This covers new files, overwrites, V4A add/update/delete and both ends of a move, after resolving `..`, links and, on Windows, case and trailing dots. A child's skill changes therefore always go through `skill_manage`. Writes to ordinary project files are unaffected, and so are the parent's file tools.
+
+This is a tool policy, not a sandbox. `terminal` and `execute_code` run arbitrary shell commands and Python, which can still write files, including skill files on disk; only `terminal` has a best-effort command check, and only for user-locked skills. A program a child starts (for example another `hermes` process) runs under its own configuration. Remove `terminal` and `code_execution` from the parent if a child must not change skill files at all.
 
 ### What a worker can inherit and return
 
@@ -811,7 +831,7 @@ For **durable execution** that must survive session closure or process restart, 
 - Each subagent gets its **own terminal session** (separate from the parent)
 - Subagents inherit the parent's enabled toolsets; the model cannot select or widen them per call
 - **Nested delegation is opt-in** — children can delegate further only when `max_spawn_depth` is raised from its default of 1 (flat); the runtime decides from depth. Disable globally with `orchestrator_enabled: false`.
-- Leaf subagents **cannot** call: `delegate_task`, `clarify`, `memory`, `send_message`, `cronjob_manage`, `desktop_project`. Orchestrator subagents retain `delegate_task` but keep the other blocks. Both roles retain `execute_code` (programmatic tool calling) so children can batch mechanical work instead of burning reasoning iterations.
+- Leaf subagents **cannot** call: `delegate_task`, `clarify`, `memory`, `send_message`, `cronjob_manage`, `desktop_project`, and by default `skill_manage` (`delegation.skill_writes` can grant it; skill reads stay; see [Skill writes from subagents](#skill-writes-from-subagents)). Orchestrator subagents retain `delegate_task` but keep the other blocks. Both roles retain `execute_code` (programmatic tool calling) so children can batch mechanical work instead of burning reasoning iterations.
 - **Cancellation follows ownership** — `/stop` or closing/resetting the owning session ends its background children and the synchronous descendants beneath them; see [Lifetime and Durability](#lifetime-and-durability) for what reaches the parent
 - Only the final summary enters the parent's context, keeping token usage efficient
 - Subagents inherit the parent's **API key, provider configuration, and credential pool** (enabling key rotation on rate limits)

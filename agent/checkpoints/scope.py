@@ -1,9 +1,11 @@
 """Project-root resolution and subfolder scoping for checkpoints (#175964).
 
 File tools snapshot under the nearest registered checkpoint root or project
-marker (``.git``, ``pyproject.toml``, ``package.json``, …). When a chat's working
-directory is a subfolder of that project, readers (``/rollback``, ``/rollback diff``,
-``/diff session``, ``/undo``) resolve to the same root and scope diffs, restores,
+marker (``.git``, ``pyproject.toml``, ``package.json``, …), while destructive
+terminal commands snapshot the caller's ``cwd`` directly. When a chat's working
+directory is a subfolder of a project, readers (``/rollback``, ``/rollback diff``,
+``/diff session``, ``/undo``) resolve across both the subfolder's own store (if
+any) and the ancestor project store, and scope ancestor-store diffs, restores,
 and undo hints to that subfolder so files outside it are never touched.
 """
 from __future__ import annotations
@@ -20,12 +22,8 @@ PROJECT_MARKERS: frozenset[str] = frozenset({
 })
 
 
-def resolve_candidate_dir(candidate: Path, registered_roots: list[Path]) -> Path:
-    """Resolve directory *candidate* to its owning checkpoint root: nearest registered
-    root first, then nearest project marker below ``Path.home()``, else *candidate*."""
-    owners = [root for root in registered_roots if candidate.is_relative_to(root)]
-    if owners:
-        return max(owners, key=lambda root: len(root.parts))
+def _find_marker_root(candidate: Path) -> Optional[Path]:
+    """Walk up from *candidate* below ``Path.home()`` to the nearest project marker."""
     home = Path.home().resolve()
     broad = {home, *home.parents}
     check = candidate
@@ -33,7 +31,56 @@ def resolve_candidate_dir(candidate: Path, registered_roots: list[Path]) -> Path
         if any((check / marker).exists() for marker in PROJECT_MARKERS):
             return check
         check = check.parent
-    return candidate
+    return None
+
+
+def resolve_candidate_dir(candidate: Path, registered_roots: list[Path]) -> Path:
+    """Resolve directory *candidate* to its owning checkpoint root: nearest registered
+    root first, then nearest project marker below ``Path.home()``, else *candidate*."""
+    owners = [root for root in registered_roots if candidate.is_relative_to(root)]
+    if owners:
+        return max(owners, key=lambda root: len(root.parts))
+    marker_root = _find_marker_root(candidate)
+    return marker_root if marker_root is not None else candidate
+
+
+def resolve_checkpoint_scopes(
+    working_dir: str,
+    store: Path,
+    normalize: Callable[[str], Path],
+    list_projects: Callable[[Path], list[dict]],
+) -> list[tuple[str, Optional[str]]]:
+    """Return ordered unique ``(checkpoint_root, subdir_posix)`` scopes for *working_dir*.
+
+    Nearest registered owner comes first (so a subfolder with its own direct store
+    from a destructive terminal command is inspected first), followed by any ancestor
+    registered owner and the nearest project-marker root below ``Path.home()``.
+    Treats *working_dir* directly as a directory so a nonexistent path never steps up
+    to its parent.
+    """
+    raw = normalize(working_dir)
+    roots = [normalize(meta["workdir"]) for meta in list_projects(store) if meta.get("workdir")]
+    owners = sorted(
+        (root for root in roots if raw.is_relative_to(root)),
+        key=lambda root: len(root.parts),
+        reverse=True,
+    )
+    ordered_roots: list[Path] = []
+    seen: set[Path] = set()
+    for root in owners:
+        if root not in seen:
+            seen.add(root)
+            ordered_roots.append(root)
+    marker_root = _find_marker_root(raw)
+    if marker_root is not None and marker_root not in seen:
+        seen.add(marker_root)
+        ordered_roots.append(marker_root)
+    if not ordered_roots:
+        ordered_roots.append(raw)
+    return [
+        (str(root), raw.relative_to(root).as_posix() if raw != root and raw.is_relative_to(root) else None)
+        for root in ordered_roots
+    ]
 
 
 def resolve_checkpoint_scope(
@@ -42,19 +89,80 @@ def resolve_checkpoint_scope(
     normalize: Callable[[str], Path],
     list_projects: Callable[[Path], list[dict]],
 ) -> tuple[str, Optional[str]]:
-    """Resolve *working_dir* (a directory) to ``(checkpoint_root, subdir_posix)``.
+    """Return the primary ``(checkpoint_root, subdir_posix)`` scope for *working_dir*."""
+    return resolve_checkpoint_scopes(working_dir, store, normalize, list_projects)[0]
 
-    ``subdir_posix`` is the caller's relative path inside ``checkpoint_root`` using
-    POSIX slashes when ``working_dir`` sits below the resolved root, else ``None``.
-    Treats *working_dir* directly as a directory so a nonexistent path never steps
-    up to its parent.
-    """
-    raw = normalize(working_dir)
-    roots = [normalize(meta["workdir"]) for meta in list_projects(store) if meta.get("workdir")]
-    root = resolve_candidate_dir(raw, roots)
-    if raw != root and raw.is_relative_to(root):
-        return str(root), raw.relative_to(root).as_posix()
-    return str(root), None
+
+def resolve_scope_for_commit(
+    scopes: list[tuple[str, Optional[str]]],
+    commit_hash: str,
+    store: Path,
+    ref_name_for_dir: Callable[[str], str],
+    run_git: Callable[..., tuple[bool, str, str]],
+) -> tuple[str, Optional[str]]:
+    """Pick the owning ``(checkpoint_root, subdir_posix)`` scope for *commit_hash*."""
+    if len(scopes) <= 1:
+        return scopes[0]
+    for root_dir, subdir in scopes:
+        ok, _, _ = run_git(
+            ["merge-base", "--is-ancestor", commit_hash, ref_name_for_dir(root_dir)],
+            store, root_dir, allowed_returncodes={1, 128},
+        )
+        if ok:
+            return root_dir, subdir
+    return scopes[0]
+
+
+def commit_has_path(
+    store: Path,
+    abs_dir: str,
+    commit_hash: str,
+    path_posix: str,
+    run_git: Callable[..., tuple[bool, str, str]],
+) -> bool:
+    """True when *commit_hash* contains at least one tree entry at or under *path_posix*."""
+    ok, out, _ = run_git(
+        ["ls-tree", "-r", "--name-only", commit_hash, "--", f":(literal){path_posix}"],
+        store, abs_dir, allowed_returncodes={128},
+    )
+    return ok and bool(out.strip())
+
+
+def check_subfolder_full_restore(
+    store: Path,
+    abs_dir: str,
+    commit_hash: str,
+    subdir: str,
+    index_file: Path,
+    ref_name: str,
+    stage_all_args: list[str],
+    store_excludes: list[str],
+    timeout: int,
+    run_git: Callable[..., tuple[bool, str, str]],
+) -> Optional[dict[str, Any]]:
+    """Validate that a full subfolder checkout has tracked files in *commit_hash* and
+    actual changes on disk inside *subdir*, returning an error dict if not."""
+    if not commit_has_path(store, abs_dir, commit_hash, subdir, run_git):
+        return {
+            "success": False,
+            "error": f"No files under '{subdir}' existed in checkpoint '{commit_hash[:8]}'",
+        }
+    run_git(stage_all_args, store, abs_dir, timeout=timeout, index_file=index_file)
+    pathspecs = scoped_diff_pathspecs(store_excludes, subdir)
+    ok, names_out, _ = run_git(
+        ["diff", "--name-only", "-z", commit_hash, "--cached", *pathspecs],
+        store, abs_dir, index_file=index_file,
+    )
+    run_git(["read-tree", ref_name], store, abs_dir, index_file=index_file, allowed_returncodes={128})
+    if not (ok and names_out.strip("\x00\n")):
+        return {
+            "success": False,
+            "error": (
+                f"Nothing to restore inside '{subdir}' "
+                f"(no changes under this subfolder since checkpoint {commit_hash[:8]})"
+            ),
+        }
+    return None
 
 
 def path_in_subdir(rel_posix: str, subdir: Optional[str]) -> bool:
@@ -91,12 +199,11 @@ def escape_git_glob(path_posix: str) -> str:
     return re.sub(r"([*?\[\]\\])", r"\\\1", path_posix)
 
 
-def _safe_subfolder_git_spec(subdir: str, rel_posix: str, has_glob: bool) -> str:
-    """Build a git pathspec for *rel_posix* inside *subdir* that cannot interpret a
-    subfolder name starting with ``:`` (e.g. ``:!x``, ``:^x``, ``:(exclude)x``) as pathspec magic."""
-    if has_glob:
-        return f":(glob){escape_git_glob(subdir)}/{rel_posix}"
-    return f":(literal){PurePosixPath(subdir, rel_posix).as_posix()}"
+def _safe_subfolder_glob_spec(subdir: str, rel_posix: str) -> str:
+    """Build a default-glob git pathspec confined to *subdir* that keeps ``*`` crossing ``/``
+    (matching project-root behavior) while preventing a leading ``:`` in *subdir* (e.g. ``:!x``)
+    from being parsed as git pathspec magic."""
+    return f"./{escape_git_glob(subdir)}/{rel_posix}"
 
 
 def resolve_subfolder_file_path(
@@ -111,9 +218,9 @@ def resolve_subfolder_file_path(
 
     Returns ``(plain_rel_path, git_pathspec, error)``. Rejects absolute paths,
     traversal outside *raw_dir* or *abs_dir*, and git pathspec magic (``:...``).
-    Accepts both subfolder-relative paths (``memo.txt`` → ``sub/memo.txt``) and
-    project-relative paths copy-pasted from ``/rollback diff`` when they stay
-    inside *subdir* (``sub/memo.txt``).
+    Accepts subfolder-relative literal paths (``memo.txt``, ``a[1].txt``),
+    project-relative paths copy-pasted from ``/rollback diff`` inside *subdir*
+    (``sub/memo.txt``), and globs confined to *subdir* (``*.txt``).
     """
     req_posix = file_path.replace("\\", "/")
     if req_posix.lstrip().startswith(":") and not path_in_subdir(req_posix, subdir):
@@ -129,38 +236,28 @@ def resolve_subfolder_file_path(
 
     rebased_plain = PurePosixPath(subdir, req_posix).as_posix()
 
-    if path_in_subdir(req_posix, subdir) and not commit_has_path(rebased_plain) and commit_has_path(req_posix):
+    # Exact literal entry in the commit under subdir (including literal brackets like a[1].txt)
+    # takes precedence over glob interpretation so a[1].txt never overwrites a1.txt.
+    if commit_has_path(rebased_plain):
+        root_err = validate_fn(rebased_plain, abs_dir)
+        if root_err:
+            return None, None, root_err
+        return rebased_plain, f":(literal){rebased_plain}", None
+
+    # Copy-pasted diff path (e.g. "sub/memo.txt" from inside "sub/").
+    if path_in_subdir(req_posix, subdir) and commit_has_path(req_posix):
         root_err = validate_fn(req_posix, abs_dir)
         if root_err:
             return None, None, root_err
-        tail = req_posix[len(subdir) + 1:] if len(req_posix) > len(subdir) else ""
-        if not tail:
-            return req_posix, f":(literal){req_posix}", None
-        has_glob = any(ch in tail for ch in "*?[")
-        return req_posix, _safe_subfolder_git_spec(subdir, tail, has_glob), None
+        return req_posix, f":(literal){req_posix}", None
 
     root_err = validate_fn(rebased_plain, abs_dir)
     if root_err:
         return None, None, root_err
 
-    has_glob = any(ch in req_posix for ch in "*?[")
-    return rebased_plain, _safe_subfolder_git_spec(subdir, req_posix, has_glob), None
-
-
-def ensure_terminal_checkpoint(mgr: Any, cwd: str, command: str) -> None:
-    """Snapshot the owning project root before a destructive terminal command, falling back to
-    *cwd* when the root was refused as oversized or too broad (not when already checkpointed)."""
-    from agent.checkpoints.manager import CheckpointManager
-
-    reason = f"before terminal: {command[:60]}"
-    target = mgr.get_working_dir_for_path(cwd)
-    if not mgr.ensure_checkpoint(target, reason):
-        if (
-            target != cwd
-            and isinstance(mgr, CheckpointManager)
-            and target in mgr._fallback_eligible_dirs
-        ):
-            mgr.ensure_checkpoint(cwd, reason)
+    if any(ch in req_posix for ch in "*?["):
+        return rebased_plain, _safe_subfolder_glob_spec(subdir, req_posix), None
+    return rebased_plain, f":(literal){rebased_plain}", None
 
 
 def check_nested_repos_for_restore(
@@ -230,4 +327,3 @@ def check_nested_repos_for_restore(
             "nested_repositories": blocked_repos,
         }
     return selected_paths, None
-

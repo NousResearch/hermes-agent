@@ -105,13 +105,18 @@ def undo_changed_files(mgr, cwd: str, since, *, task_id: Optional[str] = "defaul
     try:
         if task_id is not None and mgr.unsupported_backend_reason(task_id):
             return []
-        abs_dir, subdir = cm.resolve_checkpoint_scope(cwd)
-        tree = _span_base_tree(mgr, abs_dir, since_ts)
-        files = (_changed_files(abs_dir, tree) or []) if tree else []
-        if subdir is not None:
-            from agent.checkpoints.scope import path_in_subdir
-            files = [p for p in files if path_in_subdir(p, subdir)]
-        return files
+        from agent.checkpoints.scope import path_in_subdir
+        changed: set[str] = set()
+        for abs_dir, subdir in cm.resolve_checkpoint_scopes(cwd):
+            tree = _span_base_tree(mgr, abs_dir, since_ts)
+            if not tree:
+                continue
+            files = _changed_files(abs_dir, tree) or []
+            if subdir is not None:
+                prefix = subdir + "/"
+                files = [p[len(prefix):] for p in files if path_in_subdir(p, subdir) and p.startswith(prefix)]
+            changed.update(files)
+        return sorted(changed)
     except Exception as exc:  # health: allow BLE001 -- an advisory line must never fail the /undo it follows
         logger.debug("undo rollback hint skipped: %s", exc)
         return []

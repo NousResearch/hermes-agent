@@ -1064,10 +1064,9 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
             if _is_destructive_command(command):
                 from terminal_backends.workspace_paths import container_backend_for_task
                 if container_backend_for_task(effective_task_id or "default") is None:
-                    from agent.checkpoints.scope import ensure_terminal_checkpoint
                     from agent.runtime_cwd import scope_terminal_cwd
                     cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
-                    ensure_terminal_checkpoint(agent._checkpoint_mgr, cwd, command)
+                    agent._checkpoint_mgr.ensure_checkpoint(cwd, f"before terminal: {command[:60]}")
 
 
 def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata, blocked: bool) -> None:

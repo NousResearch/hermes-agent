@@ -72,9 +72,9 @@ def test_subfolder_lists_diffs_undo_hints_and_restores_project_checkpoints(
     assert "sub/memo.txt" in sdiff["stat"]
     assert "notes.txt" not in sdiff["stat"]
 
-    # undo_changed_files is scoped to demo/sub/ (omits demo/notes.txt)
+    # undo_changed_files is scoped to demo/sub/ (omits demo/notes.txt, relative to cwd)
     undo_files = undo_changed_files(mgr, str(sub), start, task_id=None)
-    assert undo_files == ["sub/memo.txt"]
+    assert undo_files == ["memo.txt"]
 
     # Plain /rollback 1 (safe=True) restores sub/memo.txt and keeps demo/notes.txt
     res = mgr.restore(str(sub), target, safe=True)
@@ -111,13 +111,21 @@ def test_subfolder_file_scoped_restore_rebases_accepts_diff_path_and_blocks_trav
     assert r2["success"] is True
     assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
 
-    # Glob stays inside demo/sub/ and never touches demo/notes.txt
+    # Glob stays inside demo/sub/ (including nested sub/deep/) and never touches demo/notes.txt
+    deep = sub / "deep"
+    deep.mkdir()
+    (deep / "nested.txt").write_text("deep orig\n", encoding="utf-8")
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(sub / "memo.txt")), "before glob")
+    glob_target = mgr.list_checkpoints(str(sub))[0]["hash"]
     (sub / "memo.txt").write_text("g1\n", encoding="utf-8")
     (sub / "extra.txt").write_text("g2\n", encoding="utf-8")
-    r3 = mgr.restore(str(sub), target, file_path="*.txt")
+    (deep / "nested.txt").write_text("g3\n", encoding="utf-8")
+    r3 = mgr.restore(str(sub), glob_target, file_path="*.txt")
     assert r3["success"] is True
     assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
     assert (sub / "extra.txt").read_text(encoding="utf-8") == "extra orig\n"
+    assert (deep / "nested.txt").read_text(encoding="utf-8") == "deep orig\n"
     assert (demo / "notes.txt").read_text(encoding="utf-8") == "keep root\n"
 
     # Traversal outside demo/sub/ is refused
@@ -413,8 +421,8 @@ def test_subfolder_rollback_when_only_outside_file_changed_refuses_and_keeps_cha
     tmp_path, monkeypatch
 ):
     """When a chat in demo/sub runs /rollback 1 and the agent only edited demo/notes.txt
-    (outside demo/sub), restore() must fail cleanly (not claim 'all changed files were user-edited')
-    and surfaces must not rewind the chat turn."""
+    (outside demo/sub), restore() must fail cleanly across plain, --all, empty-ledger, and
+    user-edited-in-sub variants, and surfaces must never rewind the chat turn."""
     from tui_gateway import server
 
     home = tmp_path / "home"
@@ -424,7 +432,6 @@ def test_subfolder_rollback_when_only_outside_file_changed_refuses_and_keeps_cha
     mgr = CheckpointManager(enabled=True)
     assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(demo / "notes.txt")), "before patch")
     (demo / "notes.txt").write_text("agent edited outside sub\n", encoding="utf-8")
-    mgr.record_agent_write(str(demo / "notes.txt"))
 
     history = [
         {"role": "user", "content": "edit outside", "timestamp": time.time() + 1},
@@ -445,15 +452,45 @@ def test_subfolder_rollback_when_only_outside_file_changed_refuses_and_keeps_cha
         "profile_home": str(home),
     }
     try:
-        resp = server.handle_request(
-            {"id": "1", "method": "rollback.restore", "params": {"session_id": sid, "hash": "1"}}
-        )
-        result = resp["result"]
-        assert result["success"] is False
-        assert "user-edited" not in result["error"].lower()
-        assert "sub" in result["error"]
-        assert "history_removed" not in result
+        # Variant (b): empty ledger (no record_agent_write yet)
+        empty_ledger = server.handle_request(
+            {"id": "0", "method": "rollback.restore", "params": {"session_id": sid, "hash": "1"}}
+        )["result"]
+        assert empty_ledger["success"] is False and "sub" in empty_ledger["error"]
+        assert "history_removed" not in empty_ledger
         assert server._sessions[sid]["history"] == history
+
+        # Record the outside agent write so ledger is non-empty
+        mgr.record_agent_write(str(demo / "notes.txt"))
+
+        # Variant (plain): safe=True, nothing changed in sub
+        plain = server.handle_request(
+            {"id": "1", "method": "rollback.restore", "params": {"session_id": sid, "hash": "1"}}
+        )["result"]
+        assert plain["success"] is False
+        assert "user-edited" not in plain["error"].lower()
+        assert "sub" in plain["error"]
+        assert "history_removed" not in plain
+        assert server._sessions[sid]["history"] == history
+
+        # Variant (a): --all (safe=False) when nothing changed in sub
+        forced = server.handle_request(
+            {"id": "2", "method": "rollback.restore", "params": {"session_id": sid, "hash": "1", "all": True}}
+        )["result"]
+        assert forced["success"] is False and "sub" in forced["error"]
+        assert "history_removed" not in forced
+        assert server._sessions[sid]["history"] == history
+
+        # Variant (c): user hand-edited sub/mine.txt while agent only edited demo/notes.txt
+        (sub / "mine.txt").write_text("USER HAND EDIT\n", encoding="utf-8")
+        user_only = server.handle_request(
+            {"id": "3", "method": "rollback.restore", "params": {"session_id": sid, "hash": "1"}}
+        )["result"]
+        assert user_only["success"] is False
+        assert user_only.get("skipped_user_edits") == ["sub/mine.txt"]
+        assert "history_removed" not in user_only
+        assert server._sessions[sid]["history"] == history
+        assert (sub / "mine.txt").read_text(encoding="utf-8") == "USER HAND EDIT\n"
         assert (demo / "notes.txt").read_text(encoding="utf-8") == "agent edited outside sub\n"
     finally:
         server._sessions.pop(sid, None)
@@ -518,16 +555,42 @@ def test_subfolder_file_restore_refuses_git_pathspec_magic_clearly(
     assert (demo / "notes.txt").read_text(encoding="utf-8") == "USER ROOT EDIT\n"
 
 
-def test_patch_then_destructive_terminal_in_subfolder_shares_project_root_and_falls_back_when_oversized(
+def test_bracket_subfolder_and_bracket_filename_restores_exact_file_only(tmp_path, monkeypatch):
+    """T7: in folder s[1], restoring literal file a[1].txt must restore a[1].txt and never
+    overwrite sibling a1.txt."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    demo = tmp_path / "demo_bracket_file"
+    sub = demo / "s[1]"
+    sub.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q"], cwd=demo, check=True)
+    (sub / "a[1].txt").write_text("bracket orig\n", encoding="utf-8")
+    (sub / "a1.txt").write_text("plain orig\n", encoding="utf-8")
+
+    mgr = CheckpointManager(enabled=True)
+    assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(sub / "a[1].txt")), "before edit")
+    target = mgr.list_checkpoints(str(sub))[0]["hash"]
+
+    (sub / "a[1].txt").write_text("bracket changed\n", encoding="utf-8")
+    (sub / "a1.txt").write_text("USER A1 EDIT\n", encoding="utf-8")
+    res = mgr.restore(str(sub), target, file_path="a[1].txt")
+    assert res["success"] is True, res
+    assert (sub / "a[1].txt").read_text(encoding="utf-8") == "bracket orig\n"
+    assert (sub / "a1.txt").read_text(encoding="utf-8") == "USER A1 EDIT\n"
+
+
+def test_patch_then_destructive_terminal_in_subfolder_merges_both_stores_and_preserves_gitignore_protection(
     tmp_path, monkeypatch
 ):
-    """A destructive terminal command in demo/sub shares demo/'s checkpoint store with earlier
-    patch checkpoints (so /rollback from demo/sub lists both), preserves Case A (hand-edit in
-    demo/notes.txt untouched), and still falls back to demo/sub when demo/ exceeds _MAX_FILES (Case D)."""
+    """Dual-store reader (T1/T2/T8 + Case A/D): destructive terminal checkpoints stay at cwd (so
+    demo/.gitignore'd files and same-turn mid-turn states remain recoverable like main), while
+    /rollback, diff, session_diff, and restore from demo/sub see both stores newest-first without
+    duplicating entries in list_all_checkpoints()."""
     from agent.tool_executor import _ToolCallRef, _begin_tool_execution
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     demo, sub = _make_project(tmp_path)
+    (demo / ".gitignore").write_text("*.db\n", encoding="utf-8")
+    (sub / "data.db").write_text("precious db\n", encoding="utf-8")
     mgr = CheckpointManager(enabled=True)
     agent = types.SimpleNamespace(
         quiet_mode=True,
@@ -540,49 +603,46 @@ def test_patch_then_destructive_terminal_in_subfolder_shares_project_root_and_fa
         log_prefix_chars=100,
     )
 
-    # Turn 1: file edit in demo/sub -> checkpoint under demo/
+    # Same turn (T8): file edit in demo/sub -> checkpoint under demo/, then destructive terminal rm
+    # in demo/sub -> checkpoint under demo/sub (captures data.db despite demo/.gitignore!).
     assert mgr.ensure_checkpoint(mgr.get_working_dir_for_path(str(sub / "memo.txt")), "before patch")
     (sub / "memo.txt").write_text("second\n", encoding="utf-8")
     mgr.record_agent_write(str(sub / "memo.txt"))
 
-    # Turn 2: destructive terminal command in demo/sub via _begin_tool_execution -> ALSO under demo/
-    mgr.new_turn()
     _begin_tool_execution(
         agent,
-        _ToolCallRef("terminal", {"command": "rm memo.txt", "workdir": str(sub)}, "t1", "c1", []),
+        _ToolCallRef("terminal", {"command": "rm memo.txt data.db", "workdir": str(sub)}, "t1", "c1", []),
         None,
     )
     (sub / "memo.txt").unlink()
+    (sub / "data.db").unlink()
     (demo / "notes.txt").write_text("USER ROOT EDIT\n", encoding="utf-8")
 
-    # /rollback from demo/sub sees BOTH checkpoints (terminal + earlier patch)
+    # /rollback from demo/sub sees BOTH checkpoints newest-first (terminal #1, patch #2)
     cps = mgr.list_checkpoints(str(sub))
     reasons = [c["reason"] for c in cps]
     assert len(cps) == 2
-    assert reasons[0].startswith("before terminal: rm memo.txt")
+    assert reasons[0].startswith("before terminal: rm memo.txt data.db")
     assert reasons[1] == "before patch"
 
-    # Restoring to "before patch" brings back "first" and leaves demo/notes.txt untouched
-    res = mgr.restore(str(sub), cps[1]["hash"], safe=True)
-    assert res["success"] is True
+    # undo_changed_files deduplicates across both stores relative to cwd (no ["memo.txt", "sub/memo.txt"])
+    assert undo_changed_files(mgr, str(sub), time.time() - 60.0, task_id=None) == ["data.db", "memo.txt"]
+
+    # list_all_checkpoints() does not duplicate demo/'s checkpoint
+    all_hashes = [c["hash"] for c in mgr.list_all_checkpoints()]
+    assert len(all_hashes) == len(set(all_hashes)) == 2
+
+    # Restoring checkpoint #1 (terminal store in sub) recovers both patched memo.txt and gitignored data.db
+    r_term = mgr.restore(str(sub), cps[0]["hash"], safe=True)
+    assert r_term["success"] is True, r_term
+    assert (sub / "memo.txt").read_text(encoding="utf-8") == "second\n"
+    assert (sub / "data.db").read_text(encoding="utf-8") == "precious db\n"
+    assert (demo / "notes.txt").read_text(encoding="utf-8") == "USER ROOT EDIT\n"
+
+    # Restoring checkpoint #2 (project store in demo) brings back pre-patch "first" and keeps demo/notes.txt
+    r_patch = mgr.restore(str(sub), cps[1]["hash"], safe=True)
+    assert r_patch["success"] is True, r_patch
     assert (sub / "memo.txt").read_text(encoding="utf-8") == "first\n"
     assert (demo / "notes.txt").read_text(encoding="utf-8") == "USER ROOT EDIT\n"
 
-    # Case D through _begin_tool_execution: oversized demo/ falls back to checkpointing small demo/sub
-    demo2 = tmp_path / "big_demo"
-    sub2 = demo2 / "sub"
-    sub2.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=demo2, check=True)
-    (sub2 / "memo.txt").write_text("keep\n", encoding="utf-8")
-    for i in range(25):
-        (demo2 / f"f{i}.txt").write_text("x\n", encoding="utf-8")
-    monkeypatch.setattr(cm, "_MAX_FILES", 15)
-
-    mgr.new_turn()
-    _begin_tool_execution(
-        agent,
-        _ToolCallRef("terminal", {"command": "rm memo.txt", "workdir": str(sub2)}, "t2", "c2", []),
-        None,
-    )
-    assert len(mgr.list_checkpoints(str(sub2))) == 1
 

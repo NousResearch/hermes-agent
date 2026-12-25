@@ -62,9 +62,13 @@ from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
 from agent.checkpoints.scope import (
     check_nested_repos_for_restore,
+    check_subfolder_full_restore,
+    commit_has_path,
     path_in_subdir,
     resolve_candidate_dir,
     resolve_checkpoint_scope as _resolve_scope,
+    resolve_checkpoint_scopes as _resolve_scopes,
+    resolve_scope_for_commit,
     resolve_subfolder_file_path,
     scoped_diff_pathspecs,
 )
@@ -232,17 +236,22 @@ def _project_hash(working_dir: str) -> str:
 
 
 def resolve_checkpoint_scope(working_dir: str) -> tuple[str, Optional[str]]:
-    """Resolve directory *working_dir* to ``(checkpoint_root, subdir_posix)``."""
+    """Resolve directory *working_dir* to its primary ``(checkpoint_root, subdir_posix)``."""
     return _resolve_scope(working_dir, _store_path(), _normalize_path, _list_projects)
 
 
-def _commit_has_path(store: Path, abs_dir: str, commit_hash: str, path_posix: str) -> bool:
-    """True when *commit_hash* contains at least one tree entry at or under *path_posix*."""
-    ok, out, _ = _run_git(
-        ["ls-tree", "-r", "--name-only", commit_hash, "--", f":(literal){path_posix}"],
-        store, abs_dir, allowed_returncodes={128},
+def resolve_checkpoint_scopes(working_dir: str) -> list[tuple[str, Optional[str]]]:
+    """Resolve directory *working_dir* to ordered ``(checkpoint_root, subdir_posix)`` scopes."""
+    return _resolve_scopes(working_dir, _store_path(), _normalize_path, _list_projects)
+
+
+def _resolve_scope_for_commit(
+    working_dir: str, commit_hash: str, store: Path,
+) -> tuple[str, Optional[str]]:
+    return resolve_scope_for_commit(
+        resolve_checkpoint_scopes(working_dir), commit_hash, store,
+        lambda root_dir: _ref_name(_project_hash(root_dir)), _run_git,
     )
-    return ok and bool(out.strip())
 
 
 def _store_path(base: Optional[Path] = None) -> Path:
@@ -1007,7 +1016,6 @@ class CheckpointManager:
         self.max_total_size_mb = max(0, int(max_total_size_mb))
         self.max_file_size_mb = max(0, int(max_file_size_mb))
         self._checkpointed_dirs: set[str] = set()
-        self._fallback_eligible_dirs: set[str] = set()
 
     # ------------------------------------------------------------------
     # Turn lifecycle
@@ -1016,7 +1024,6 @@ class CheckpointManager:
     def new_turn(self) -> None:
         """Reset per-turn dedup.  Call at the start of each agent iteration."""
         self._checkpointed_dirs.clear()
-        self._fallback_eligible_dirs.clear()
 
     def unsupported_backend_reason(self, task_id: str = "default") -> Optional[str]:
         """Explain why host checkpoints are off limits for a container-backed session.
@@ -1150,7 +1157,6 @@ class CheckpointManager:
 
         # Skip root, home, and other overly broad directories
         if _too_broad(abs_dir):
-            self._fallback_eligible_dirs.add(abs_dir)
             logger.debug("Checkpoint skipped: directory too broad (%s)", abs_dir)
             return False
 
@@ -1165,54 +1171,73 @@ class CheckpointManager:
             # Counted before the lock, which never waits: a slow walk under it cost every
             # other session its snapshot.
             oversized = _dir_file_count(abs_dir) > _MAX_FILES
-            if oversized:
-                self._fallback_eligible_dirs.add(abs_dir)
             with store_lock(_resolve_checkpoint_base()):
                 return self._take(abs_dir, reason, oversized=oversized)
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)
             return False
 
-    def list_checkpoints(self, working_dir: str) -> list[dict]:
-        """List available checkpoints for a directory (most recent first)."""
-        abs_dir = self.resolve_working_dir(working_dir)
-        store = _store_path()
-
-        if not (store / "HEAD").exists():
-            return []
-
+    def _list_scope_checkpoints(self, store: Path, abs_dir: str) -> list[tuple[float, dict]]:
+        """Read checkpoints for one resolved root *abs_dir*, returning ``(sort_epoch, entry)``."""
         ref = _ref_name(_project_hash(abs_dir))
         ok, stdout, _ = _run_git(
-            ["log", ref, "--format=%H|%h|%aI|%s", "-n", str(self.max_snapshots)],
-            store, abs_dir,
-            allowed_returncodes={128, 129},
+            [
+                "log", ref,
+                f"--format=%H%x1f%h%x1f%aI%x1f%at%x1f%s%x1f%(trailers:key={TAKEN_AT_TRAILER},valueonly,separator=)%x1e",
+                "-n", str(self.max_snapshots),
+            ],
+            store, abs_dir, allowed_returncodes={128, 129},
         )
-
         if not ok or not stdout:
             return []
+        items: list[tuple[float, dict]] = []
+        for raw in stdout.split("\x1e"):
+            record = raw.strip("\r\n")
+            if not record:
+                continue
+            parts = record.split("\x1f", 5)
+            if len(parts) != 6:
+                continue
+            commit_hash, short_hash, iso_ts, epoch_s, reason, taken_raw = parts
+            try:
+                sort_ts = float(taken_raw.strip()) if taken_raw.strip() else float(epoch_s)
+            except ValueError:
+                sort_ts = float(epoch_s) if epoch_s.isdigit() else 0.0
+            entry = {
+                "hash": commit_hash,
+                "short_hash": short_hash,
+                "timestamp": iso_ts,
+                "reason": reason,
+                "files_changed": 0,
+                "insertions": 0,
+                "deletions": 0,
+            }
+            stat_ok, stat_out, _ = _run_git(
+                ["diff", "--shortstat", f"{commit_hash}~1", commit_hash],
+                store, abs_dir, allowed_returncodes={128, 129},
+            )
+            if stat_ok and stat_out:
+                self._parse_shortstat(stat_out, entry)
+            items.append((sort_ts, entry))
+        return items
 
-        results: list[dict] = []
-        for line in stdout.splitlines():
-            parts = line.split("|", 3)
-            if len(parts) == 4:
-                entry = {
-                    "hash": parts[0],
-                    "short_hash": parts[1],
-                    "timestamp": parts[2],
-                    "reason": parts[3],
-                    "files_changed": 0,
-                    "insertions": 0,
-                    "deletions": 0,
-                }
-                stat_ok, stat_out, _ = _run_git(
-                    ["diff", "--shortstat", f"{parts[0]}~1", parts[0]],
-                    store, abs_dir,
-                    allowed_returncodes={128, 129},
-                )
-                if stat_ok and stat_out:
-                    self._parse_shortstat(stat_out, entry)
-                results.append(entry)
-        return results
+    def list_checkpoints(self, working_dir: str) -> list[dict]:
+        """List available checkpoints for a directory (most recent first)."""
+        store = _store_path()
+        if not (store / "HEAD").exists():
+            return []
+        scopes = resolve_checkpoint_scopes(working_dir)
+        if len(scopes) == 1:
+            return [entry for _, entry in self._list_scope_checkpoints(store, scopes[0][0])]
+        merged: list[tuple[float, int, dict]] = []
+        seen: set[str] = set()
+        for rank, (root_dir, _subdir) in enumerate(scopes):
+            for sort_ts, entry in self._list_scope_checkpoints(store, root_dir):
+                if entry["hash"] not in seen:
+                    seen.add(entry["hash"])
+                    merged.append((sort_ts, -rank, entry))
+        merged.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [entry for _, _, entry in merged[: self.max_snapshots]]
 
     def list_all_checkpoints(self) -> list[dict]:
         """List checkpoints across every registered project (most recent first).
@@ -1226,12 +1251,19 @@ class CheckpointManager:
         store = _store_path()
         if not (store / "HEAD").exists():
             return []
+        workdirs = sorted(
+            (meta.get("workdir") or "" for meta in _list_projects(store) if meta.get("workdir")),
+            key=lambda w: len(Path(w).parts),
+        )
         results: list[dict] = []
-        for meta in _list_projects(store):
-            workdir = meta.get("workdir") or ""
-            if not workdir:
-                continue
+        seen_hashes: set[str] = set()
+        for workdir in workdirs:
             for entry in self.list_checkpoints(workdir):
+                commit_hash = entry.get("hash") or ""
+                if commit_hash and commit_hash in seen_hashes:
+                    continue
+                if commit_hash:
+                    seen_hashes.add(commit_hash)
                 entry["workdir"] = workdir
                 results.append(entry)
         results.sort(key=lambda x: x.get("timestamp", ""), reverse=True)
@@ -1265,11 +1297,12 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        abs_dir, subdir = resolve_checkpoint_scope(working_dir)
         store = _store_path()
 
         if not (store / "HEAD").exists():
             return {"success": False, "error": "No checkpoints exist for this directory"}
+
+        abs_dir, subdir = _resolve_scope_for_commit(working_dir, commit_hash, store)
 
         ok, _, _err = _run_git(
             ["cat-file", "-t", commit_hash], store, abs_dir,
@@ -1384,7 +1417,7 @@ class CheckpointManager:
             return file_path, file_path, None
         plain, spec, err = resolve_subfolder_file_path(
             file_path, raw_dir, abs_dir, subdir, _validate_file_path,
-            lambda p: _commit_has_path(store, abs_dir, commit_hash, p),
+            lambda p: commit_has_path(store, abs_dir, commit_hash, p, _run_git),
         )
         return plain, spec or file_path, err
 
@@ -1394,7 +1427,6 @@ class CheckpointManager:
             return {"success": False, "error": hash_err}
 
         raw_dir = str(_normalize_path(working_dir))
-        abs_dir, subdir = resolve_checkpoint_scope(working_dir)
 
         if file_path:
             path_err = _validate_file_path(file_path, raw_dir)
@@ -1405,6 +1437,8 @@ class CheckpointManager:
 
         if not (store / "HEAD").exists():
             return {"success": False, "error": "No checkpoints exist for this directory"}
+
+        abs_dir, subdir = _resolve_scope_for_commit(working_dir, commit_hash, store)
 
         ok, _, err = _run_git(
             ["cat-file", "-t", commit_hash], store, abs_dir,
@@ -1448,7 +1482,17 @@ class CheckpointManager:
                 restore_paths = plan["restore"]
                 skipped_user_edits = plan["skipped"]
                 if not restore_paths:
-                    if subdir is not None and not skipped_user_edits:
+                    if subdir is not None:
+                        if skipped_user_edits:
+                            return {
+                                "success": False,
+                                "error": (
+                                    f"Nothing to restore inside '{subdir}' "
+                                    f"(only user-edited files changed under this subfolder: "
+                                    f"{', '.join(skipped_user_edits[:5])})"
+                                ),
+                                "skipped_user_edits": skipped_user_edits,
+                            }
                         return {
                             "success": False,
                             "error": (
@@ -1467,11 +1511,15 @@ class CheckpointManager:
                     }
 
         if restore_paths is None and selected_paths is None and not file_path and subdir is not None:
-            if not _commit_has_path(store, abs_dir, commit_hash, subdir):
-                return {
-                    "success": False,
-                    "error": f"No files under '{subdir}' existed in checkpoint '{commit_hash[:8]}'",
-                }
+            dir_hash = _project_hash(abs_dir)
+            if full_err := check_subfolder_full_restore(
+                store, abs_dir, commit_hash, subdir,
+                _index_path(store, dir_hash), _ref_name(dir_hash),
+                _stage_all_args(store.parent, abs_dir),
+                _exclude_store_args(store.parent, abs_dir),
+                _GIT_TIMEOUT * 2, _run_git,
+            ):
+                return full_err
 
         # Take a pre-rollback snapshot so you can undo the undo.  Counted afresh: on a filesystem
         # whose directory timestamps do not move, a remembered refusal would lose the user's edits.

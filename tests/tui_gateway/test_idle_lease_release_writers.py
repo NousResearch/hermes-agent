@@ -112,7 +112,7 @@ def test_manual_compress_never_starts_on_the_new_owners_transcript(taken_chat, m
         summarized.append(len(history))
         raise AssertionError("compression ran on a chat another surface owns")
 
-    monkeypatch.setattr("agent.conversation_compression_manual.compress_now", summarizer)
+    monkeypatch.setattr("agent.compaction.conversation_compression_manual.compress_now", summarizer)
     monkeypatch.setattr(server, "_session_uses_compute_host", lambda *a, **k: False)
 
     response = server.handle_request({"id": "r", "method": "session.compress", "params": {"session_id": taken_chat.sid}})

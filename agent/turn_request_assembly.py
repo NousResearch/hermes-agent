@@ -136,7 +136,7 @@ def assemble_api_request(
     # Context selection may replace the request with a fresh clone of canonical history.
     # Re-apply durable rejection suppression and cached image shrinks after that final replacement hook.
     from agent.anthropic_thinking_replay import apply_rejected_thinking_suppression
-    from agent.conversation_compression_image_shrink import apply_cached_image_shrinks
+    from agent.compaction.conversation_compression_image_shrink import apply_cached_image_shrinks
 
     apply_rejected_thinking_suppression(agent, api_messages)
     apply_cached_image_shrinks(agent, api_messages)

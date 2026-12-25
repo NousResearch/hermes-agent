@@ -282,7 +282,7 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     output cap. ``pressure`` is a floor under the wire estimate. Only this payload's own cap is
     reserved; an uncapped route reserves nothing, never a reservation recorded for an earlier route."""
     from agent.chat_completion_helpers import estimate_request_context_tokens
-    from agent.conversation_compression_deadline import request_exceeds_model_window
+    from agent.compaction.conversation_compression_deadline import request_exceeds_model_window
 
     if not isinstance(payload, dict) or type(pressure) is not int or pressure < 0:
         return False

@@ -1,4 +1,4 @@
-"""Invariants for the shared manual-/compress core (``agent/conversation_compression_manual``)."""
+"""Invariants for the shared manual-/compress core (``agent/compaction/conversation_compression_manual``)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from agent.conversation_compression_manual import compress_now, parse_compress_args
+from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session

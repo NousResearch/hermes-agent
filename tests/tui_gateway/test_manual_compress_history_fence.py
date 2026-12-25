@@ -93,7 +93,7 @@ def test_manual_compress_rejects_history_rewritten_before_admission(
 
 
 def test_manual_compress_releases_lease_when_snapshot_check_raises(tmp_path, monkeypatch):
-    from agent.conversation_compression_manual import compress_now, parse_compress_args
+    from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
 
     db, agent, parent, before = _agent_with_history(tmp_path, monkeypatch)
 

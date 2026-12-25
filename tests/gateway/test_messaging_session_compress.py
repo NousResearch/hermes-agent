@@ -310,7 +310,7 @@ async def test_aborted_summary_does_not_commit_or_bump_revision(tmp_path, monkey
     """When ``compress_now`` returns status='compressed' with ``summary={'aborted': True}``
     (``result.committed is False``), ``_run_manual_compression_outcome`` returns status='failed'
     and viewer ``/compress`` refuses ``compression_failed`` without bumping revision."""
-    from agent.conversation_compression_manual import CompressRequest, CompressResult
+    from agent.compaction.conversation_compression_manual import CompressRequest, CompressResult
 
     runner, authority, _source, _route, viewer, root, fences = await _setup_messaging_chat(tmp_path)
     monkeypatch.setattr(
@@ -331,7 +331,7 @@ async def test_aborted_summary_does_not_commit_or_bump_revision(tmp_path, monkey
     persisted = []
     monkeypatch.setattr(runner, '_persist_manual_compression', lambda *a, **k: _record_coro(persisted))
 
-    import agent.conversation_compression_manual as ccm
+    import agent.compaction.conversation_compression_manual as ccm
     monkeypatch.setattr(
         ccm, 'compress_now',
         lambda agent, msgs, req, **kw: CompressResult(

@@ -1030,7 +1030,7 @@ class CLISessionMixin:
         the context-overflow error path directs users here when it is off.
         """
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import (
+        from agent.compaction.conversation_compression_manual import (
             AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args, render_compress_result)
 
         if len(self.conversation_history or ()) < MIN_MESSAGES:

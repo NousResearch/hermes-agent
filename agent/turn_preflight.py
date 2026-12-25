@@ -472,7 +472,7 @@ def _proactive_tool_result_prune(
     tool iteration); the material stays in context for the checkpointed threshold compaction.
     """
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.conversation_compression_checkpoint import (
+        from agent.compaction.conversation_compression_checkpoint import (
             _prune_would_have_run, _record_checkpoint_gate_suppression,
         )
 

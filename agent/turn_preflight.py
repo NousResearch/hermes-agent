@@ -69,28 +69,41 @@ def _compaction_committed(agent: Any, result_messages: Any, input_messages: Any)
     return result_messages is not input_messages
 
 
-def _pre_compress_window_or_pause(
+def _relief_before_summary(
     agent: Any, v: PreflightGateVerdict, compressor: Any, request_pressure_tokens: int,
-    provider_overflow_preflight: bool, turn_compaction_guard: Any, grow_fn: Any,
+    provider_overflow_preflight: bool, turn_compaction_guard: Any, turn_start: Optional[int],
+    effective_task_id: Any, grow_fn: Any,
 ) -> Optional[str]:
-    """Grow a managed local window first; otherwise return ``fallthrough`` when this turn's paused
-    guard admits sending without the elective pass (the request plus output reserve fits the window;
-    never for provider-proven overflow recovery)."""
+    """The one pre-summary admission decision, cheapest first: grow a managed local window
+    (``continue``); else, elective only, a paused guard (#163542) that admits sending as-is because
+    the request plus output reserve fits the window (``fallthrough``: no prefix rewrite at all); else
+    the recoverable tool-result projection when it alone re-measures under the threshold
+    (``continue``: re-enter and re-measure, the send-side fit check still runs). ``None`` = summarize.
+    Provider-proven overflow only ever takes growth or the summary."""
     grown = grow_fn(agent, compressor, request_pressure_tokens)
     if grown:
+        # Never reached the provider: refund like the compression path does.
         _apply_grown_window(agent, compressor, grown)
         v.api_call_count = _refund_api_call(agent, v.api_call_count)
         return "continue"
-    if not provider_overflow_preflight and turn_compaction_guard.admits_skip(agent, request_pressure_tokens):
+    if provider_overflow_preflight:
+        return None
+    if turn_compaction_guard.admits_skip(agent, request_pressure_tokens):
         return "fallthrough"
-    return None
+    projected = _project_instead_of_summary(
+        agent, compressor, v.messages, v.active_system_prompt, turn_start, effective_task_id)
+    if projected is v.messages:
+        return None
+    v.messages = projected
+    v.api_call_count = _refund_api_call(agent, v.api_call_count)
+    return "continue"
 
 
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
     system_message: Any, user_message: Any, max_compression_attempts: int, effective_task_id: Any,
-    turn_compaction_guard: TurnCompactionGuard,
+    turn_compaction_guard: TurnCompactionGuard, turn_start: Optional[int] = None,
 ) -> PreflightGateVerdict:
     """Mirror of the turn-prologue guard chain (defer on noisy estimate → skip in failure
     cooldown → ``should_compress``), rebinding the loop locals on ``v`` and setting
@@ -145,11 +158,9 @@ def run_preflight_compression(
             agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight
         )
     ):
-        # Managed local runtime: grow the context window before compressing (last
-        # resort). Only for a llamacpp provider at the supervised base_url.
-        _pre_action = _pre_compress_window_or_pause(
+        _pre_action = _relief_before_summary(
             agent, v, compressor, request_pressure_tokens, provider_overflow_preflight,
-            turn_compaction_guard, _maybe_grow_local_window,
+            turn_compaction_guard, turn_start, effective_task_id, _maybe_grow_local_window,
         )
         if _pre_action is not None:
             return _done(_pre_action)
@@ -386,6 +397,11 @@ def compress_after_tool_results(
     ):
         if defer_for_running_prepared(agent, messages, _real_tokens):
             return _verdict(False)
+        _projected = _project_instead_of_summary(
+            agent, _compressor, messages, active_system_prompt, current_turn_user_idx, effective_task_id)
+        if _projected is not messages:
+            messages = _projected
+            return _verdict(False)
         agent._deferred_prepared_pass = None
         compression_attempts += 1
         # Compression is running: reset blocked-overflow warning dedup so a
@@ -458,9 +474,27 @@ def compress_after_tool_results(
     return _verdict(False)
 
 
+def _project_instead_of_summary(
+    agent: Any, compressor: Any, messages: list, system_prompt: Any, turn_start: int | None, effective_task_id: Any,
+) -> list:
+    """Before an elective summary: the recoverable tool-result prune (byte-exact archive + pointer stub,
+    running turn kept), committed only when the projected request re-measures under the threshold. Returns
+    the projected list, else the same ``messages`` object (summary proceeds on untouched rows, so the
+    summarizer still reads the originals). The summary would rewrite the prefix anyway, so the prune runs
+    on its cold-cache gate (no trigger, no warm runway). Engines without ``accept`` are not projected."""
+    from agent import turn_context as _tc
+
+    def _fits(projected: list) -> bool:
+        return not compressor.should_compress(_tc._preflight_request_tokens(agent, projected, system_prompt or ""))
+
+    return _proactive_tool_result_prune(
+        agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
+        cold_cache=True, accept=_fits)
+
+
 def _proactive_tool_result_prune(
     agent: Any, compressor: Any, messages: list, current_tokens: int, *, turn_start: int | None = None,
-    effective_task_id: Any = None,
+    effective_task_id: Any = None, cold_cache: bool | None = None, accept: Any = None,
 ) -> list:
     """Proactive tool-result prune (deterministic, no LLM, keeps tail): the pruned list when one
     committed, else the same ``messages`` object. No-op unless proactive_prune_tokens is exceeded;
@@ -488,10 +522,14 @@ def _proactive_tool_result_prune(
             getattr(compressor, "_session_db", None) is not None and getattr(compressor, "_session_id", "")):
         return messages
     kwargs: dict[str, Any] = {"current_tokens": current_tokens}
+    if accept is not None:
+        if not accepts_keyword_argument(prune, "accept"):
+            return messages
+        kwargs["accept"] = accept
     if accepts_keyword_argument(prune, "cold_cache"):  # older plugin engines keep their signature
         from agent.prompt_cache_clock import prompt_cache_is_cold
 
-        kwargs["cold_cache"] = prompt_cache_is_cold(agent)
+        kwargs["cold_cache"] = prompt_cache_is_cold(agent) if cold_cache is None else cold_cache
     if isinstance(turn_start, int) and accepts_keyword_argument(prune, "turn_start"):
         kwargs["turn_start"] = turn_start  # the running turn is never shortened
     try:

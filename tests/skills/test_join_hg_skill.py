@@ -76,6 +76,8 @@ def test_native_hermes_tools_and_security_invariants() -> None:
     assert re.search(r"/home/(?!runner\b)[a-z0-9_-]+", text) is None, (
         "machine-local /home/<name> path forbidden"
     )
+    assert "--code" not in text, "use hgy verify --wait rather than --code"
+    assert "hgy verify --wait" in text, "expected email confirmation link verify command"
     assert "https://hyperground.net" in text
     assert "<bba-untrusted-data>" in text
     assert "Ask before you post in public" in text

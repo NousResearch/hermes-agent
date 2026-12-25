@@ -59,6 +59,26 @@ def _should_evict(held: dict, lease, viewer_id: str) -> bool:
     return bool(held["ever"])
 
 
+def _apply_lease_to_viewer(held: dict, allowed: dict, lease, viewer_id: str) -> bool:
+    """Update a viewer's input gate and report whether another holder displaced it."""
+    from bots.desktop import lease as _lease
+    allowed["input"] = lease.holder == _lease.HUMAN and lease.viewer_id == viewer_id
+    evict = _should_evict(held, lease, viewer_id)
+    if evict:
+        allowed["input"] = False
+    return evict
+
+
+async def _watch_eviction(ws, evicted: asyncio.Event, refresh) -> None:
+    """Poll the disk-backed lease off-loop so another gateway process can evict this viewer."""
+    while True:
+        await asyncio.to_thread(refresh)
+        if evicted.is_set():
+            await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
+            return
+        await asyncio.sleep(1.0)
+
+
 def _consume_display_ticket(ws: WebSocket) -> Optional[dict]:
     from hermes_cli.dashboard_auth.ws_tickets import TicketInvalid, consume_ticket
     ticket = ws.query_params.get("display_ticket", "")
@@ -187,8 +207,10 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     def _refresh_allowed(lease=None) -> None:
         if lease is None:
             lease = _lease.get(profile_key=profile_home)
-        allowed["input"] = lease.holder == _lease.HUMAN and lease.viewer_id == viewer_id
+        evict = _apply_lease_to_viewer(held, allowed, lease, viewer_id)
         allowed["at"] = loop.time()
+        if evict:
+            loop.call_soon_threadsafe(evicted.set)
 
     def _may_send_input() -> bool:
         if loop.time() - allowed["at"] > _LEASE_REFRESH_S:
@@ -196,11 +218,11 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
         return bool(allowed["input"])
 
     def _on_lease(key: str, lease) -> None:
-        if key != profile_key:
+        if key != profile_key and not _lease.same_screen(key, profile_key):
             return
-        loop.call_soon_threadsafe(_refresh_allowed, lease)
-        if _should_evict(held, lease, viewer_id):
-            loop.call_soon_threadsafe(evicted.set)
+        # Close the input gate synchronously with the lease notification; scheduling this on
+        # the event loop leaves a window in which the next client frame could pass.
+        _refresh_allowed(lease)
     unsubscribe = _lease.on_change(_on_lease)
 
     rfb_filter = RfbClientFilter(_may_send_input)
@@ -249,8 +271,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
                 await writer.drain()  # backpressure toward the browser
 
     async def watch_eviction() -> None:
-        await evicted.wait()
-        await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
+        await _watch_eviction(ws, evicted, _refresh_allowed)
 
     tasks = [asyncio.create_task(rfb_to_ws()), asyncio.create_task(ws_to_rfb()),
              asyncio.create_task(watch_eviction())]

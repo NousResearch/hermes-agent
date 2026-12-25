@@ -21,8 +21,21 @@ _LEASE_POLL_S = 0.5
 _lease_watcher_started = threading.Event()
 # profile key → last epoch broadcast or seen (in-process transitions record theirs too, so a change
 # made by THIS process is not re-broadcast when its file write is noticed a tick later).
-_lease_epochs: dict[str, int] = {}
-_lease_mtimes: dict[str, int | None] = {}
+_lease_epochs: dict[str, tuple[str, int]] = {}
+_lease_epoch_lock = threading.Lock()
+
+
+def _claim_lease_epoch(profile_key: str, path: str, epoch: int, *, local_change: bool = False,
+                       emit=None) -> bool:
+    """Claim one path/epoch transition and emit it before another claimant can pass."""
+    value = (path, epoch)
+    with _lease_epoch_lock:
+        previous = _lease_epochs.get(profile_key)
+        _lease_epochs[profile_key] = value
+        claimed = (previous is not None and previous != value) or (local_change and previous is None)
+        if claimed and emit is not None:
+            emit()
+        return claimed
 # profile key → (env mtime, launcher.pid mtime, launcher alive): the screen's running/display
 # identity. A start or stop made by another process (CLI, gateway auto-start) moves a file; a crash
 # leaves both files and only flips liveness.
@@ -56,9 +69,16 @@ def _notify_agents_of_screen_change(profile_key: str, payload: dict) -> None:
     agent per turn, so the note is staged on every live session of the profile, not just one.
     ``payload`` is the just-broadcast display.status snapshot (``running``/``display`` and the
     lease's public view), already read under the profile's home override."""
-    from hermes_constants import hermes_home_key
+    from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
     try:
         from agent.prompt_builder import bot_screen_note
+        from bots.desktop import lease as _bd_lease
+        token = set_hermes_home_override(profile_key)
+        try:
+            if _bd_lease.binding() is not None:
+                return
+        finally:
+            reset_hermes_home_override(token)
         lease_view = payload.get("lease") if isinstance(payload.get("lease"), dict) else {}
         line = bot_screen_note(bool(payload.get("running")), payload.get("display"),
                                str(lease_view.get("holder") or ""))
@@ -125,26 +145,24 @@ def _poll_idle_screens() -> None:
 
 
 def _poll_lease_files() -> None:
-    """One pass: read a home's lease only when its file mtime moved; broadcast when the epoch did."""
+    """One pass: detect changes by both authoritative record path and epoch."""
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _bd_lease
     for home in _watched_lease_homes():
         key = hermes_home_key(home)
         try:
-            mtime = (home / "bot-desktop" / "lease.json").stat().st_mtime_ns
-        except OSError:
-            mtime = None
-        if mtime == _lease_mtimes.get(key, 0):
+            path = _bd_lease.lease_path(str(home))
+            current = (str(path), _bd_lease.get(str(home)).epoch)
+        except Exception:
+            logger.debug("lease watcher could not read screen for %s", key, exc_info=True)
             continue
-        _lease_mtimes[key] = mtime
-        lease = _bd_lease.get(str(home))
-        if key not in _lease_epochs:  # first sighting seeds silently: display.status carries it
-            _lease_epochs[key] = lease.epoch
-            continue
-        if lease.epoch == _lease_epochs[key]:
-            continue
-        _lease_epochs[key] = lease.epoch
-        _broadcast_global_event("display.lease", _lease_event_payload(key, lease))
+        previous = _lease_epochs.get(key)
+        if previous is None:  # first sighting seeds silently: display.status carries it
+            _claim_lease_epoch(key, *current)
+        elif current != previous:
+            lease = _bd_lease.get(str(home))
+            _claim_lease_epoch(key, *current, emit=lambda: _broadcast_global_event(
+                "display.lease", _lease_event_payload(key, lease)))
 
 
 def _ensure_lease_watcher() -> None:
@@ -154,13 +172,6 @@ def _ensure_lease_watcher() -> None:
         return
     _lease_watcher_started.set()
     from bots.desktop import lease as _bd_lease
-
-    def _seen_locally(profile_key: str, lease) -> None:
-        # methods_display's listener broadcasts in-process transitions; only then is the file
-        # move ours to skip. Before display.status installed it, the poll below carries them.
-        if _lease_listener_installed.is_set():
-            _lease_epochs[profile_key] = lease.epoch
-    _bd_lease.on_change(_seen_locally)
 
     def _loop() -> None:
         while True:

@@ -48,14 +48,18 @@ def _screen_start(args) -> int:
 
 
 def _screen_stop(args) -> int:
-    from bots.desktop import runtime
-    if runtime.is_supported_host():
-        # Same door as display.stop: a human mid-takeover is never yanked by a runbook or a stray
-        # `screen stop`; the decision is taken under the lease lock so a takeover cannot race it.
-        from bots.desktop import lease
-        if lease.release(unless_human=not bool(getattr(args, "force", False))).holder == lease.HUMAN:
-            print("Bot Desktop: a human holds this screen; re-run with --force to take it down anyway.")
-            return 1
+    from bots.desktop import lease, runtime
+    force = bool(getattr(args, "force", False))
+    try:
+        provider = runtime.screen_provider()
+        binding = lease.binding()
+    except Exception as exc:
+        print(f"Bot Desktop: {exc}")
+        return 1
+    protected = provider is not None or binding is not None
+    if protected and lease.release(unless_human=not force).holder == lease.HUMAN:
+        print("Bot Desktop: a human holds this screen; re-run with --force to take it down anyway.")
+        return 1
     print("Bot Desktop: stopped" if runtime.stop() else "Bot Desktop: was not running")
     return 0
 

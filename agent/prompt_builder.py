@@ -1023,6 +1023,8 @@ def _bot_screen_hint() -> str:
     no screen is running, so the block simply drops out of the environment hints."""
     try:
         from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+        if _bd_lease.binding() is not None:
+            return ""
         return bot_screen_note(True, _bd_runtime.published_env().get("DISPLAY"), _bd_lease.get().holder)
     except Exception:
         return ""

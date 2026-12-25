@@ -6,7 +6,7 @@ blocked inside ``chat()``, so they would only run after the foreground turn, tur
 next-turn message (defeating mid-run injection, #34569) and starting the /bg side task after the turn
 it should run alongside (#75221). The foreground turn is left alone: no interrupt, no steer
 (``agent.steer()`` is thread-safe). A plugin command registered with ``busy_policy="dispatch"`` runs on
-a thread of its own beside the turn.
+a thread of its own beside the turn. With ``approvals.yolo_immediate`` a mid-turn /yolo applies at once.
 
 Every route invalidates after reset: ``process_command()`` prints through ``patch_stdout`` and never
 invalidates the app, so the cleared input area would keep showing the submitted text.
@@ -36,6 +36,7 @@ _ROUTES = (
     ("_should_handle_steer_command_inline", _run_now),
     ("_should_handle_background_command_inline", _run_now),
     ("_should_handle_stop_command_inline", _run_now),
+    ("_should_handle_yolo_command_inline", _run_now),
     ("_should_handle_plugin_command_inline", _run_beside_turn),
 )
 

@@ -535,6 +535,15 @@ class CLIInfoMixin:
         ``CommandDef`` entries declare ``busy_policy="dispatch"``; the classic CLI honours it here)."""
         return self._busy_inline_command(text, has_images, ("bg", "btw", "pause"))
 
+    def _should_handle_yolo_command_inline(self, text: str, has_images: bool = False) -> bool:
+        """Return True when /yolo should apply while the agent runs instead of queueing behind the turn
+        (``approvals.yolo_immediate``). The approval gate reads the session flag per command, so the
+        running turn's next dangerous command already sees the new state."""
+        from hermes_cli.yolo_inline import yolo_immediate_enabled
+        if not yolo_immediate_enabled(getattr(self, "config", None)):
+            return False
+        return text.strip().lower() == "/yolo" and self._busy_inline_command(text, has_images, ("yolo",))
+
     def _should_handle_stop_command_inline(self, text: str, has_images: bool = False) -> bool:
         """Return True when /stop should be dispatched while the agent runs: its ``CommandDef`` declares
         ``busy_policy="interrupt_then_dispatch"``, and queued it would only run after the turn it stops."""

@@ -130,6 +130,8 @@ class CLITuiRuntimeMixin:
         if isinstance(user_input, tuple):
             user_input, submit_images = user_input
 
+        from hermes_cli.yolo_inline import ComposerPrompt
+        from_composer = isinstance(user_input, ComposerPrompt)
         if isinstance(user_input, str):
             user_input = _strip_leaked_bracketed_paste_wrappers(user_input)
             user_input, _had_mouse_reports = _strip_leaked_terminal_responses_with_meta(user_input)
@@ -168,6 +170,9 @@ class CLITuiRuntimeMixin:
                     and self._consume_pending_resume_selection(user_input)):
                 return
             if not is_seeded_query:
+                # "prompt /yolo" (approvals.inline_yolo): YOLO on for the session, token stripped.
+                if from_composer:
+                    user_input = self._apply_inline_yolo(user_input)  # ty: ignore[missing-attribute]
                 if self.handle_bang_shell(user_input):
                     return
                 if _looks_like_slash_command(user_input):

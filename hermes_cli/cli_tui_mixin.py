@@ -1385,8 +1385,11 @@ class CLITuiMixin:
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
+        from hermes_cli.yolo_inline import ComposerPrompt
+        text = self._apply_inline_yolo(text, require_busy=True)  # ty: ignore[missing-attribute]
         if self._tui_enter_inline_command(event, text, has_images):
             return
+        text = ComposerPrompt(text) if "/yolo" in text.lower() else text
         images = list(self._attached_images)
         self._attached_images.clear()
         event.app.invalidate()

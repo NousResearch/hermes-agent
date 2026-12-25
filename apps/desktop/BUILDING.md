@@ -10,12 +10,24 @@ commands package the current desktop build; they do not stage a fresh runtime.
 | Windows x64 / ARM64, sideload | Signed per-architecture MSIX packages, combined into a universal `.msixbundle`; `.appinstaller` descriptor | Windows App Installer |
 | Windows x64 / ARM64, Store | Store-identity MSIX packages and a separate Store bundle | Microsoft Store |
 | macOS ARM64 (Apple Silicon) | Signed, notarized `Hermes Agent.app` in DMG and ZIP artifacts | `electron-updater` with Squirrel.Mac |
-| Linux x64 / ARM64 | AppImage, built on canary tags as an unpublished diagnostic artifact and by the local builder | External replacement; no Linux feed yet |
+| Linux x64 / ARM64 | AppImage (`x86_64` and `arm64`), built and install-smoked on canary tags and opt-in `--with linux` stable claims; the local builder (`scripts/build-bundle.sh`) builds them without the smoke | Canary and opt-in stable builds: `electron-updater` (`AppImageUpdater`) from `releases/linux/<channel>/<channel>-linux{,-arm64}.yml`, published only when both arches pass smoke (stable reconciled post-publication via `linux-evidence.json`). Local builds without a baked feed URL: external replacement |
 
 The current MSIX manifest requires Windows 11 22H2 (`10.0.22621.0`) for both
 sideload and Store builds (x64 and ARM64). The macOS bundle requires macOS 13
 Ventura (`13.0`) or later on Apple Silicon (`arm64`; Electron 44 dropped macOS
-11/12, and Intel macOS release bundles were dropped in `#148622`).
+11/12, and Intel macOS release bundles were dropped in `#148622`). The Linux
+AppImage bundles enforce a glibc floor audited at build time: Ubuntu 22.04 /
+Debian 12 (`glibc 2.35`) on `x86_64` (optional x86_64 CUDA/ROCm local inference
+engines require `glibc 2.38`), and Ubuntu 24.04 / Debian 13 (`glibc 2.39`) on
+`arm64`. On the first launch of each build, an AppImage run from its FUSE mount
+unpacks its bundled `agent-payload` into
+`$XDG_DATA_HOME/hermes/bundles/<version>-<commit>-<build time>/`
+(`~/.local/share/hermes/bundles/` when `XDG_DATA_HOME` is unset), so CLI
+symlinks and the background gateway survive after the AppImage exits. An
+extracted AppImage (`--appimage-extract-and-run`, or a `--appimage-extract`
+tree) makes no copy and runs the payload in place; `--appimage-extract-and-run`
+deletes its temporary extraction when the app quits (unless `NO_CLEANUP` is
+set), and the CLI links and gateway stop working with it.
 The source-script support ranges (`install.ps1` / `install.sh`) are separate
 from these package floors.
 Windows desktop packaging uses MSIX, not NSIS or MSI.
@@ -23,6 +35,71 @@ Windows desktop packaging uses MSIX, not NSIS or MSI.
 `bundled` carries the local runtime. `store` carries the same runtime under
 Partner Center's package identity. `light` is a remote-only client without
 Python or a local agent. Light has build/feed support but no release matrix leg.
+
+## Testing Hermes Light
+
+Use `scripts/build-bundle.sh --variant light` on Linux or macOS from a clean
+checkout. The underlying driver also supports Windows: run
+`python scripts/bundles/desktop.py --commit=FULL_SHA --variant=light --clean`
+from the repository root, substituting the full checked-out commit. These
+commands package the commit, **not** uncommitted changes. For a working-tree
+smoke test, run `HERMES_DESKTOP_VARIANT=light pnpm run pack` in `apps/desktop`
+with the desktop dependencies installed. That produces an unpacked app, not a
+release installer. On Windows it also needs `build/portable-git.sfx`, which
+`python scripts/bundles/desktop.py --variant=light --commit=FULL_SHA
+--prepare-only` fetches; packaging stops without it.
+
+Check `resources/install-stamp.json` for `payload: light` and confirm that
+`resources/agent-payload` is absent. Start with a fresh OS user or isolated
+home and app data directory. Test these paths separately:
+
+- **Sign in with Nous Portal** opens the system browser if needed. With no
+  agents, open Portal and refresh the list manually. Signing in must not create
+  an agent. With more than ten agents, filter the list and check that earlier
+  selections survive. Connect and resume the first selected agent after restart.
+- Before signing in, expand **Other ways to use Hermes** and choose **Connect
+  to a self-hosted agent**. Test an unreachable gateway URL, correct it, then
+  connect. Disconnect the last saved connection. Setup should return without
+  starting a local gateway.
+- Under **Other ways to use Hermes**, **Run Hermes on this computer** opens the
+  full Desktop download page. It does not install a runtime, change the Light
+  build, or start an existing CLI.
+- **Side by side:** launch Light and full Desktop in both orders under the same
+  test user, without a user-data override. Both windows should stay responsive.
+  Stable Light uses `HermesLight` for Electron state and the single-instance
+  lock. It does not copy full Desktop's `Hermes` directory. This separation
+  does not change the shared Hermes home or connection registry.
+
+In Light, local commands start **off**. Enable them in Safety separately for
+one saved connection and agent profile. This needs a gateway advertising
+`device_bridge_allowlist`; an older gateway cannot use the Light device.
+Installing the optional, checksum-verified ripgrep utility does not grant
+command access. It can be cancelled, retried and removed independently.
+Windows ARM64 does not offer the utility because its PM build needs a runtime
+DLL that Light does not ship.
+
+Light uses Git Bash and `cua-driver` from the computer when it finds them. When
+it does not, Safety offers `cua-driver` as a download once access is on, at the
+version and hash PM pins. The Windows build carries PM's Git, still packed, and
+unpacks it (374 MB, under `%LOCALAPPDATA%`) when access is turned on or a plugin
+cannot be read without Git. Having them grants no access. They can be removed
+with access off, or with it on once nothing is missing; until then Safety offers
+the missing tool instead. On macOS and Linux, private and uncatalogued desktop
+plugins still need the computer's own Git.
+
+To exercise the Linux unpacked build above, run this in `apps/desktop` with
+an isolated test interpreter that can run the checkout's gateway:
+
+```sh
+HERMES_DESKTOP_VARIANT=light HERMES_E2E_REQUIRE_PACKAGED=1 \
+  HERMES_E2E_PYTHON=/path/to/test/python xvfb-run -a pnpm exec playwright test \
+  -c e2e/core/playwright.config.ts packaged-smoke.spec.ts --trace=off
+```
+
+The test connects through the setup form, persists the first chat on a
+separate gateway, and checks that the client has no local backend or chat DB.
+It then reopens the app with the gateway offline, clicks Retry, and checks that
+the same chat resumes when the gateway returns, without opening History.
 
 ## Payload contents
 
@@ -51,7 +128,7 @@ need them for Git-dependent operations.
 
 User data remains outside the package. Optional additions use writable PM
 storage and complete Python environment generations, not writes into the app.
-See [Package management](../../website/docs/reference/package-management.md).
+See [Package management](../../apps/docs/content/en/reference/package-management.md).
 
 ## Python runtime contract
 
@@ -384,7 +461,7 @@ signing/notarization acceptance; a successful download is not native execution p
 
 ## Development, assets, and verification
 
-Prepare and activate the [PM developer environment](../../website/docs/reference/package-management.md#developer-workflow)
+Prepare and activate the [PM developer environment](../../apps/docs/content/en/reference/package-management.md#developer-workflow)
 first. Use Bash `source ./activate` or PowerShell `. .\activate.ps1`, and keep a
 separate development home. Activation supplies the toolchain, not `node_modules`.
 

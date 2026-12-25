@@ -17,6 +17,7 @@ _KIND_LABELS = {
     "mislabelled": "profile_name disagrees with the row's own session key",
     "wrong_store": "rows in another profile's store",
     "legacy_main": "legacy agent:main rows inside a named profile's store",
+    "stale_receipt": "local/API receipts an older repair left on agent:main",
     "unclaimed_namespace": "rows keyed to a profile that does not exist",
     "crossed_parent": "parent_session_id crossing profile namespaces",
     "routing_stray": "routing rows outside the default store",

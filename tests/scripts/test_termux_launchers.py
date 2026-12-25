@@ -1,6 +1,7 @@
 """Run generated launchers with a real interpreter and captured entrypoint."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import subprocess
 import sys
 
 import pytest
+
+from tests.waiting import pid_gone
 
 from scripts.build.launchers import write_launchers
 
@@ -49,6 +52,31 @@ def test_launchers_forward_arguments_and_export_payload_environment(tmp_path):
         assert env["PYTHONPATH"].split(os.pathsep)[0] == str(payload / "app")
         assert env["PYTHONHOME"] is None
         assert not Path(env["PYTHONPYCACHEPREFIX"]).is_relative_to(payload)
+
+
+@pytest.mark.platforms("posix")
+def test_bionic_launcher_puts_no_libpython_folder_on_the_library_path(tmp_path):
+    """Regression for #158261: children inherit the variable, and a same-minor Python would load it."""
+    usr = "data/data/com.termux/files/usr"
+    payload, prefix = tmp_path / "payload", tmp_path / "prefix"
+    for folder in (payload / "tools/python" / usr / "lib", prefix / "lib"):
+        folder.mkdir(parents=True)
+        (folder / "libpython3.14.so").write_bytes(b"")
+    (payload / "venv/bin").mkdir(parents=True)
+    (payload / "venv/bin/python").symlink_to(sys.executable)
+    (payload / "app").mkdir()
+    (payload / "app/capture_entry.py").write_text(
+        "import os\ndef main():\n    print(os.environ['LD_LIBRARY_PATH'])\n", encoding="utf-8",
+    )
+    write_launchers(payload, {"hermes": "capture_entry:main"}, python="venv/bin/python", repo="app",
+                    site="venv/lib/python3.14/site-packages", target="linux-arm64-bionic")
+    result = subprocess.run(
+        [shutil.which("sh"), str(payload / "bin/hermes")], cwd=tmp_path, check=True,
+        capture_output=True, text=True, env={**os.environ, "PREFIX": str(prefix)},
+    )
+    folders = [Path(entry) for entry in result.stdout.strip().split(os.pathsep)]
+    assert payload / "runtime-libs/lib" in folders
+    assert not [folder for folder in folders if list(folder.glob("libpython*"))]
 
 
 @pytest.mark.platforms("posix")
@@ -94,11 +122,12 @@ def test_verifier_stops_detached_descendants_before_cleanup(tmp_path):
     try:
         stop_child_tree(child)
         assert child.poll() is not None
-        assert not descendant.is_running() or descendant.status() == psutil.STATUS_ZOMBIE
+        assert pid_gone(descendant)
     finally:
         if child.poll() is None:
             child.kill()
-        if descendant.is_running() and descendant.status() != psutil.STATUS_ZOMBIE:
-            descendant.kill()
+        if not pid_gone(descendant):
+            with contextlib.suppress(psutil.NoSuchProcess):
+                descendant.kill()
         child.wait(timeout=10)
         child.stdout.close()

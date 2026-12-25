@@ -6,7 +6,7 @@ Registered onto the assembled backend as the ``state_meta`` attribute per the ap
 from __future__ import annotations
 
 import string
-from typing import Dict, Optional
+from typing import Callable, Dict, Optional
 
 from persistence import ProfileScope
 from persistence.housekeeping.state_meta import StateMetaEntry
@@ -50,6 +50,26 @@ class InMemoryStateMetaRepository:
         scope = self._backend.scope
         require_key(key)
         state_meta_table(self._backend, scope)[key] = value
+
+    def replace(self, key: str, expected: str, value: str) -> bool:
+        scope = self._backend.scope
+        require_key(key)
+        table = state_meta_table(self._backend, scope)
+        if table.get(key) != expected:
+            return False
+        table[key] = value
+        return True
+
+    def set_at_admission_boundary(self, key: str, encode: Callable[[int], str], *, expected: str | None = None) -> bool:
+        from .._authority import authority_state
+
+        require_key(key)
+        state = authority_state(self._backend, self._backend.scope)
+        with state.guarded():
+            if expected is not None and self.get(key) != expected:
+                return False
+            self.set(key, encode(state.snapshot["meta"].get("admissions_seq", 0)))
+            return True
 
     def list_prefix(self, prefix: str) -> tuple[StateMetaEntry, ...]:
         scope = self._backend.scope

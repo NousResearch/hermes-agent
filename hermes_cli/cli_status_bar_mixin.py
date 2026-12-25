@@ -81,26 +81,42 @@ class CLIStatusBarMixin:
         return segments
 
     def _prompt_cache_state(self, snapshot: dict) -> tuple[str, str] | None:
-        """``(style, "● live")`` before the gateway's prompt cache goes cold, ``"○ cold"`` after; None
-        while unknown. The idle bar repaints only on input, so a live state arms one repaint at its end."""
+        """``(style, "● live 4m")`` before the gateway's prompt cache goes cold, ``"○ cold"`` after; None
+        while unknown. The idle bar repaints only on input, so a live state arms the repaint its next
+        change needs (the minute ticking down, then the flip to cold)."""
+        from agent.prompt_cache_clock import prompt_cache_time_left
+
         warm_until = snapshot.get("prompt_cache_warm_until")
         if not isinstance(warm_until, (int, float)) or isinstance(warm_until, bool):
             return None
-        if time.time() < warm_until:
-            self._arm_cache_repaint(float(warm_until))
-            return "class:status-bar-good", t("cli.status_bar.cache_live")
+        now = time.time()
+        if now < warm_until:
+            remaining = warm_until - now
+            # The label changes as each whole minute left runs out, the last one at the deadline.
+            self._arm_cache_repaint(float(warm_until) - 60 * (int(remaining) // 60))
+            live = f"{t('cli.status_bar.cache_live')} {prompt_cache_time_left(warm_until, now=now)}"
+            return "class:status-bar-good", live
         return "class:status-bar-warn", t("cli.status_bar.cache_cold")
 
-    def _arm_cache_repaint(self, warm_until: float) -> None:
-        """One repaint just past ``warm_until``, so the bar turns cold on time; a keep-alive's later deadline is
-        read on that repaint and re-arms. A new deadline replaces the pending timer: one sleeping thread at most."""
+    def _status_bar_cache_warm_until(self, agent) -> float | None:
+        """The agent's prompt-cache end; before a resumed session's first turn builds one, the end its
+        attach snapshot carried, so reopening an old session says live or cold before you send."""
+        if agent is not None:
+            return getattr(agent, "prompt_cache_warm_until", None)
+        reader = getattr(getattr(self, "_session_db", None), "snapshot_cache_warm_until", None)
+        warm_until = reader(getattr(self, "session_id", None)) if callable(reader) else None
+        return float(warm_until) if isinstance(warm_until, (int, float)) and not isinstance(warm_until, bool) else None
+
+    def _arm_cache_repaint(self, repaint_at: float) -> None:
+        """One repaint just past ``repaint_at``; that repaint reads the deadline again (a keep-alive may have
+        moved it) and re-arms. A new time replaces the pending timer: one sleeping thread at most."""
         app = getattr(self, "_app", None)
-        if app is None or getattr(self, "_cache_repaint_at", None) == warm_until:
+        if app is None or getattr(self, "_cache_repaint_at", None) == repaint_at:
             return
-        self._cache_repaint_at = warm_until
+        self._cache_repaint_at = repaint_at
         if (pending := getattr(self, "_cache_repaint_timer", None)) is not None:
             pending.cancel()
-        timer = self._cache_repaint_timer = threading.Timer(max(0.0, warm_until - time.time()) + 0.5, app.invalidate)
+        timer = self._cache_repaint_timer = threading.Timer(max(0.0, repaint_at - time.time()) + 0.5, app.invalidate)
         timer.daemon = True
         timer.start()
 
@@ -133,7 +149,7 @@ class CLIStatusBarMixin:
             return ""
 
     def _handle_battery_command(self, cmd_original: str) -> None:
-        """``/battery`` toggles, ``/battery on|off`` sets, ``/battery status`` reports the
+        """``/statusbar battery`` toggles, ``/statusbar battery on|off`` sets, ``/statusbar battery status`` reports the
         setting plus a live reading. Persisted to ``display.battery``."""
         from cli import save_config_value
         parts = (cmd_original or "").split()
@@ -227,7 +243,8 @@ class CLIStatusBarMixin:
         from cli import _reverse_alias_for_display, datetime, format_duration_compact
         agent = getattr(self, "agent", None)
         # Prefer the agent's model name — it updates on fallback; self.model never changes.
-        model_name = (getattr(agent, "model", None) or self.model or t("cli.shared.unknown"))
+        from hermes_cli.cli_info_mixin import startup_info
+        model_name = getattr(agent, "model", None) or startup_info(self).get("model") or self.model or t("cli.shared.unknown")
         # Friendly display: reverse-alias from config ``model_aliases:`` first (turns long
         # Palantir RIDs into the user's short name), else slash/length truncation.
         model_short = _reverse_alias_for_display(model_name)
@@ -252,7 +269,7 @@ class CLIStatusBarMixin:
                 prompt_start, getattr(self, "_prompt_duration", 0.0), live=turn_live),
             "idle_since": self._format_idle_since(
                 getattr(self, "_last_turn_finished_at", None), turn_live=turn_live),
-            "prompt_cache_warm_until": getattr(agent, "prompt_cache_warm_until", None),
+            "prompt_cache_warm_until": self._status_bar_cache_warm_until(agent),
             "context_tokens": 0,
             "context_length": None,
             "context_percent": None,
@@ -263,7 +280,7 @@ class CLIStatusBarMixin:
             "active_background_subagents": 0,
             "battery_label": "",
             "battery_category": "dim",
-            "focus_label": "",  # /focus badge: the reduced-output mode is never invisible.
+            "focus_label": "",  # /verbose focus badge: the reduced-output mode is never invisible.
             "git_branch": "",
             "goal_active": False,
             "goal_turns_used": 0,
@@ -344,20 +361,17 @@ class CLIStatusBarMixin:
             # Anchor on the turn's FIRST response plus a delta estimate of appended messages.
             # The compression trigger keeps using real last-request usage.
             try:
-                from agent.usage_anchor import anchored_context_tokens
+                from agent.usage_anchor import anchored_context_tokens, unpriced_delta
 
                 _msgs = getattr(agent, "_session_messages", None)
+                _msgs = _msgs if isinstance(_msgs, list) else []
                 _anchored = anchored_context_tokens(
-                    _msgs if isinstance(_msgs, list) else [],
+                    _msgs,
                     getattr(agent, "_turn_base_usage_anchor", None),
                     charge_stale_thinking=False)
                 if _anchored is not None and _anchored > 0:
                     context_tokens = _anchored
-                    anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):]
-                    if delta and delta[0].get("role") == "assistant":
-                        delta = delta[1:]
-                    snapshot["context_estimated"] = bool(delta)
+                    snapshot["context_estimated"] = bool(unpriced_delta(_msgs, agent._turn_base_usage_anchor))
             except Exception:
                 pass
             context_length = max(0, getattr(compressor, "context_length", 0) or 0)
@@ -447,6 +461,12 @@ class CLIStatusBarMixin:
         title = pending
         db = getattr(self, "_session_db", None)
         if not pending and db is not None and session_id:
+            reader_ready = getattr(db, "reader_ready", None)
+            if reader_ready is not None and not reader_ready(self._repaint_status_bar):
+                # Never wait for state.db in a paint (the first one draws the prompt). Only this session's
+                # own last title may stand in for it: a restored snapshot can replace the session.
+                same = getattr(self, "_status_bar_title_session_id", None) == session_id
+                return str(getattr(self, "_status_bar_title_cache", "") or "") if same else ""
             try:
                 title = str(db.get_session_title(self._title_session_id()) or "").strip()
             except Exception:
@@ -455,6 +475,11 @@ class CLIStatusBarMixin:
         self._status_bar_title_cache = title
         self._status_bar_title_checked_at = now
         return title
+
+    def _repaint_status_bar(self) -> None:
+        app = getattr(self, "_app", None)
+        if app is not None:
+            app.invalidate()
 
     @staticmethod
     def _status_bar_display_width(text: str) -> int:
@@ -996,6 +1021,12 @@ class CLIStatusBarMixin:
         except Exception:
             self._voice_record_key_display_cache = "Ctrl+B"
 
+    def _voice_live_listening(self) -> bool:
+        """True while a live voice call (Grok Voice) owns the mic: there the record key pauses and
+        resumes listening and Ctrl+C ends the call, so the push-to-talk hints would lie."""
+        alive = getattr(self, "_voice_realtime_session_alive", None)
+        return bool(alive and alive())
+
     def _get_voice_status_fragments(self, width: Optional[int] = None):
         """Voice status bar fragments for the interactive TUI."""
         width = width or self._get_tui_terminal_width()
@@ -1004,6 +1035,9 @@ class CLIStatusBarMixin:
         if self._voice_recording:
             if compact:
                 return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec')} ")]
+            if self._voice_live_listening():  # the record key pauses a live call, never "stops" it
+                hint = f"{t('cli.status_bar.voice_rec')}  {t('cli.voice.realtime.record_key_hint', shortcut=label)}"
+                return [("class:voice-status-recording", f" {hint} ")]
             return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec_stop_hint', shortcut=label)} ")]
         if self._voice_processing:
             return [("class:voice-status",

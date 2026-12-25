@@ -1,4 +1,4 @@
-"""A default-plugin pass across many profile homes clones each catalog pin once.
+"""A default-plugin pass across many profile homes clones each catalog pin once and starts one PM worker.
 
 An update with 80 profiles and two new default plugins cloned from GitHub 160 times. One pass now
 clones each ``(repo, commit, subdir)`` once and gives every home its own copy of that checkout; each
@@ -170,3 +170,31 @@ def test_a_single_home_pass_clones_as_before(world, monkeypatch):
 
     assert sorted(summary["installed"]) == ["alpha", "beta"] and not summary["owed"], summary
     assert sorted(clones) == ["alpha", "beta"]
+
+
+def test_one_pass_starts_one_pm_worker_however_many_homes(world, plugin_world, tmp_path, monkeypatch):
+    """Every home's publish and enable requests go to one PM worker per pass (an 80-profile update started
+    160), and each request still lands in its own home: its receipt under that home's logs."""
+    import shutil
+    import sys
+    from hermes_cli import default_plugins
+    from pm import client
+    from tests.hermes_cli.plugin_worker_support import worker_command
+    homes, entries, _clones = world
+    starts = tmp_path / "worker-starts"
+    monkeypatch.setattr(client, "runtime_command", lambda worker, **kwargs: worker_command(
+        worker, shutil.which("uv"), sys.executable, prelude=f"open({str(starts)!r}, 'a').write('.')",
+        runtime_python=plugin_world.runtime_python))
+
+    started = []
+    for few, defaults in ((homes[:2], entries[:1]), (homes, entries[:2])):
+        starts.unlink(missing_ok=True)
+        summary = default_plugins._install_defaults_for_homes(few, say=lambda _line: None, lock=nullcontext,
+                                                              entries=defaults)
+        assert not summary["owed"], summary
+        started.append(len(starts.read_text()))
+
+    assert started == [1, 1], f"PM workers started per pass (2 homes, then 5): {started}"
+    for home in homes:
+        assert {"alpha", "beta"} <= set(_plugins(home).get("enabled") or []), home
+        assert list((home / "logs" / "update_receipts").glob("pm_*-sync-*.json")), home

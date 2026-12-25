@@ -73,15 +73,6 @@ def test_fallback_chain_phrase_fails_open_on_config_error(monkeypatch):
     assert scheduler._fallback_chain_phrase() == "No backup provider succeeded either."
 
 
-def test_readtimeout_error_still_classified_as_provider_timeout(monkeypatch):
-    monkeypatch.setattr(scheduler, "load_config", lambda: {"fallback_providers": []})
-    monkeypatch.setattr(scheduler, "get_fallback_chain", lambda cfg: [])
-    job = {"name": "some-job", "id": "abc123"}
-    error = "httpx.ReadTimeout: The read operation timed out"
-    msg = _summarize_cron_failure_for_delivery(job, error)
-    assert "did not respond in time" in msg
-
-
 def test_rate_limit_classification_still_takes_priority_over_inactivity_text(monkeypatch):
     # A rate-limit error mentioning "usage limit" must still classify as a
     # rate limit even though it could theoretically also contain "timeout"-

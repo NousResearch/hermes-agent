@@ -212,6 +212,19 @@ def withdrawn_result():
                       raw_response={WITHDRAWN: True})
 
 
+async def deliver_clarify(runner, entry, send):
+    """Await one clarify send (the native card or its numbered-text fallback); a delivered question
+    opens its record for viewers and a later owner. Module-level so a turn stand-in needs only
+    ``_approval_owner``."""
+    result = await send
+    if runner._approval_owner is not None and result.success:
+        authority, session_id, generation = runner._approval_owner
+        from gateway import local_viewer_events
+        authority.register_clarify(session_id, generation, entry,
+                                   timeout_s=local_viewer_events.prompt_timeout_s(runner, "clarify"))
+    return result
+
+
 def clarify_card_still_wanted(runner, entry) -> bool:
     """After the card's awaited explanation: False once the run went stale or the question was
     withdrawn meanwhile (cancelled, or cleared by ``/new`` / ``/stop``). An answered question keeps
@@ -221,7 +234,7 @@ def clarify_card_still_wanted(runner, entry) -> bool:
         return False
     if entry is None:
         return True
-    from tools import clarify_gateway
+    from approval import clarify_gateway
     return not (entry.event.is_set() and entry.response == clarify_gateway.CANCELLED)
 
 

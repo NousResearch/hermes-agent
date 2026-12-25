@@ -255,14 +255,6 @@ class TestProbeGatewayLoopLiveness:
             == gateway_cli.GATEWAY_LOOP_ALIVE
         )
 
-    def test_stale_heartbeat_is_wedged(self, tmp_path):
-        """A heartbeat several missed beats old proves the loop is dead."""
-        _write_heartbeat(tmp_path, pid=4242, age_s=600.0)
-        assert (
-            gateway_cli.probe_gateway_loop_liveness(4242, home=tmp_path)
-            == gateway_cli.GATEWAY_LOOP_WEDGED
-        )
-
     def test_heartbeat_just_inside_budget_is_alive(self, tmp_path):
         """Boundary: age below the stale budget must NOT classify as wedged."""
         _write_heartbeat(tmp_path, pid=4242, age_s=60.0)

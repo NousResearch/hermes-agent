@@ -14,7 +14,7 @@ from __future__ import annotations
 import html
 from urllib.parse import quote, urlencode
 
-from hermes_cli.dashboard_auth import list_interactive_providers, list_session_providers
+from hermes_cli.dashboard_auth.registry import list_interactive_entries, list_session_providers
 
 # Single curly braces are ``str.format`` placeholders; CSS curlies are doubled.
 _LOGIN_HTML_TEMPLATE = """\
@@ -398,10 +398,40 @@ _PRIVATE_LAUNCH_HTML = _render_notice_html(
     ),
 )
 
+# The same rule on the standalone loopback dashboard, whose links come from ``hermes dashboard``.
+_PRIVATE_DASHBOARD_LAUNCH_HTML = _render_notice_html(
+    title="Launch-link sign-in — Hermes Agent",
+    heading="Open with hermes dashboard",
+    body=(
+        "<p>This local dashboard opens through a one-use launch link,\n"
+        "not browser sign-in cookies.</p>\n"
+        "<p>Run <code>hermes dashboard</code> in a terminal on this computer\n"
+        "for a link that signs this browser in.</p>"
+    ),
+)
 
-def render_private_launch_html() -> str:
-    """Return the notice-only HTML for ``GET /login`` on a loopback Webapp."""
-    return _PRIVATE_LAUNCH_HTML
+
+def render_private_launch_html(surface: str = "webapp") -> str:
+    """Return the notice-only HTML for ``GET /login`` on a loopback Webapp or dashboard."""
+    return _PRIVATE_DASHBOARD_LAUNCH_HTML if surface == "dashboard" else _PRIVATE_LAUNCH_HTML
+
+
+# A repeat of a native sign-in's completed ``/auth/callback`` (``completed_callbacks``): the browser
+# step is done, so the tab points back to the app instead of the provider's invalid_grant error. It
+# claims no sign-in: the app has yet to redeem its one-time code at ``/auth/native/token``.
+_NATIVE_SIGN_IN_DONE_HTML = _render_notice_html(
+    title="Return to the app — Hermes Agent",
+    heading="You can return to the app",
+    body=(
+        "<p>This browser step is already done.</p>\n"
+        "<p>You can close this tab and return to the app.</p>"
+    ),
+)
+
+
+def render_native_sign_in_done_html() -> str:
+    """Return the notice-only HTML for a repeated native sign-in callback."""
+    return _NATIVE_SIGN_IN_DONE_HTML
 
 
 # Emitted ONLY when a ``supports_password`` provider is listed, so OAuth-only
@@ -480,7 +510,7 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
     # URL-encode then HTML-escape, matching the gate's ``_safe_next_target``
     # shape so a round-tripped value is byte-identical.
     next_qs = f"&next={html.escape(quote(next_path, safe=''), quote=True)}" if next_path else ""
-    interactive = list_interactive_providers()
+    interactive = list_interactive_entries()  # named by registry key, never a re-read of ``p.name``
     if not interactive:
         # A deployment authenticated by a provisioned credential (e.g. the
         # session-token provider): there is nothing to click. Say so instead of
@@ -496,14 +526,14 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
                          "Desktop&rsquo;s &ldquo;Session token&rdquo; remote-gateway field. "
                          "There is no browser sign-in flow."))
     buttons = [
-        _render_password_form(p, next_path, prefix=prefix)
+        _render_password_form(name, p, next_path, prefix=prefix)
         if getattr(p, "supports_password", False) else
         f'      <a class="provider-btn" '
-        f'href="{prefix}/auth/login?provider={html.escape(p.name, quote=True)}{next_qs}">'
+        f'href="{prefix}/auth/login?provider={html.escape(name, quote=True)}{next_qs}">'
         f'Sign in with {html.escape(p.display_name)}</a>'
-        for p in interactive
+        for name, p in interactive
     ]
-    needs_password_script = any(getattr(p, "supports_password", False) for p in interactive)
+    needs_password_script = any(getattr(p, "supports_password", False) for _, p in interactive)
     html_out = _LOGIN_HTML_TEMPLATE.format(
         provider_buttons="\n".join(buttons),
         password_script=_PASSWORD_FORM_SCRIPT if needs_password_script else "",
@@ -535,15 +565,17 @@ def render_native_provider_choice_html(
     """Provider picker for a native authorize request with more than one interactive provider.
 
     Every link re-enters ``/auth/native/authorize`` with the SAME desktop PKCE inputs plus an
-    explicit ``provider``, so the choice never leaves the validated native flow. ``prefix``
+    explicit ``provider`` (``providers`` are ``(registry key, provider)`` entries from
+    :func:`~hermes_cli.dashboard_auth.registry.list_interactive_entries`), so the choice never leaves
+    the validated native flow. ``prefix``
     (from ``X-Forwarded-Prefix``) marks the page so it works behind
     a reverse-proxy sub-path; the buttons' ``authorize_path`` is already prefixed by the caller.
     """
     common = {"code_challenge": code_challenge, "code_challenge_method": code_challenge_method,
               "redirect_uri": redirect_uri, "state": state}
     buttons = []
-    for p in providers:
-        href = html.escape(f"{authorize_path}?{urlencode({**common, 'provider': p.name})}",
+    for name, p in providers:
+        href = html.escape(f"{authorize_path}?{urlencode({**common, 'provider': name})}",
                            quote=True)
         buttons.append(f'      <a class="provider-btn" href="{href}">'
                        f'Sign in with {html.escape(p.display_name)}</a>')
@@ -555,18 +587,18 @@ def render_native_provider_choice_html(
         prefix)
 
 
-def _render_password_form(provider, next_path: str, *, prefix: str = "") -> str:
+def _render_password_form(name: str, provider, next_path: str, *, prefix: str = "") -> str:
     """Username/password form for a ``supports_password`` provider.
 
     ``next_path`` rides in a hidden field (already validated by the caller,
-    HTML-escaped here). The provider name is a ``data-`` attribute so the
-    script does not depend on field ordering.
+    HTML-escaped here). The provider's registry key *name* is a ``data-``
+    attribute so the script does not depend on field ordering.
 
     ``prefix`` — reverse-proxy path prefix (e.g. ``"/hermes"``); kept for
     interface parity with the other renderers (the submit handler reads
     the prefix from ``<main data-prefix>``).
     """
-    pname = html.escape(provider.name, quote=True)
+    pname = html.escape(name, quote=True)
     plabel = html.escape(provider.display_name)
     safe_next = html.escape(next_path, quote=True) if next_path else ""
     return (

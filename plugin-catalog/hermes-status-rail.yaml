@@ -1,0 +1,67 @@
+name: hermes-status-rail
+repo: https://github.com/lee1985-cn/hermes-status-rail
+sha: 201a77ae9014506bca30b3905d86faf0337f2d46
+title: Status Rail
+description: >-
+  A right-hand status rail for Hermes Desktop and the browser Webapp: an avatar
+  that follows the agent's live state (thinking / working / creating / milestone /
+  done), avatar looks (several per-state video/poster sets the user manages from
+  the rail), the current plan driven by the agent's own todo_list, the last few
+  actions, and a Context card (context-window pressure and cumulative session
+  tokens from the host's focusedUsage, plus session turns / tool steps / elapsed
+  time from GET /session-stats). Individual blocks can be switched off in the
+  plugin settings. Generic by default — the built-in avatar is drawn in code and
+  the package ships no media; name, language, avatar and per-state media are
+  plugin settings. Optional profile-local ledger: where the profile already keeps
+  its own scripts/todo_ledger.py, the rail shows a Pending tasks page and a
+  sidebar row (plus a summary block when memory/pending-tasks.md is present too);
+  without the script nothing registers — no block, no page, no sidebar row. Rows
+  are bucketed from that ledger's Chinese "blocked on" values (主人 / 我 / 上游 /
+  自动 / 条件; section labels are localized in the UI). Disclosure — the plugin
+  itself makes no network calls, has no telemetry, holds no credentials and
+  spawns no subprocess; it writes local diagnostic lines to the Hermes log (info
+  level, deduped to one line per shape/session per 5 minutes, session ids
+  truncated to 12 chars): `client diag` from POST /diag (plugin version,
+  available host atoms, the six show switches, focused stored-id prefix) and
+  `session-stats ok/miss` when
+  the Context card's /session-stats route answers — nothing leaves the machine.
+  GET /session-stats opens the profile's state.db read-only and runs two SELECTs
+  (the session row and its user-message count). For ledger writes it imports and
+  executes the profile's own scripts/todo_ledger.py in-process, so whatever that
+  script does (e.g. refreshing a chat card over the network, writing
+  .todo-*.json state files next to the ledger) runs with the plugin host's
+  permissions. It reads memory/pending-tasks.md, its own plugin-data folder, the
+  profile's state.db (session counters only) and the profile's config; it never
+  creates the ledger or the script. The agent part turns lifecycle hooks into one
+  JSON snapshot under the plugin's own plugin-data folder and broadcasts it to
+  connected clients; the Desktop part polls that snapshot every 2 s as a fallback
+  and can play the user's own per-state videos/posters when avatar is set to
+  media.
+maintainer: lee1985-cn
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "0.9.2"
+docs_url: https://github.com/lee1985-cn/hermes-status-rail#readme
+image: https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/201a77ae9014506bca30b3905d86faf0337f2d46/docs/banner.webp
+screenshots:
+  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/201a77ae9014506bca30b3905d86faf0337f2d46/docs/states.webp
+  - https://raw.githubusercontent.com/lee1985-cn/hermes-status-rail/201a77ae9014506bca30b3905d86faf0337f2d46/docs/screenshot.webp
+readme: true
+platforms: []
+known_issues:
+  - "Desktop app and browser Webapp only; the rail has no CLI or TUI surface."
+  - "The pane is off by default after install — turn Status Rail on in Capabilities → Plugins."
+  - "In the redesign shell the rail is a tab of the right-hand side panel (re-homed into the Overview zone on every page load); on narrow screens/phones it is reachable from that panel's tab strip. The classic shell keeps the classic right sidebar. In both shells the tab is hide-only (Show/Hide in the zone menu; excluded from close verbs), so it can be hidden but not closed."
+  - "The pending-task page is a profile-local integration point: it registers only where the profile already has scripts/todo_ledger.py, imports that script in-process, and expects the module attributes the plugin points at the profile's memory/ folder (BASE, LEDGER, UNDO, STATE, QUEUE, LOCK). The rail summary block additionally needs memory/pending-tasks.md."
+  - "Rows are bucketed from the ledger's Chinese 'blocked on' values (主人 / 我 / 上游 / 自动 / 条件; cron counts as 自动). Section labels are localized in the UI, and the New-task owner dropdown offers those Chinese values."
+  - "The Context card needs a shell that exposes host.state.focusedUsage; without it the card is not offered and /session-stats is never polled. Its session-counters row additionally needs host.state.focusedStoredSessionId and a matching row in the profile's state.db (drafts and new sessions show a dash); turning the Context card or the session-stats switch off stops the 5 s /session-stats polling."
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - post_llm_call
+    - on_session_end
+  provides_middleware: []
+  requires_env: []

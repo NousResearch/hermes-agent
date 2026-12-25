@@ -17,7 +17,8 @@ import pytest
 
 from tests.installation_launcher_fixture import publish_fixture_launcher
 from tests.scripts.desktop_update.legacy_desktop_reader import legacy_read
-from tests.scripts.desktop_update.windows_handoff_support import _HeldLock
+from tests.scripts.desktop_update.windows_handoff_support import _HeldLock, _dead_pid, _wait_for_log
+from tests.waiting import wait_until
 
 ROOT = Path(__file__).resolve().parent.parent.parent.parent
 SCRIPT = ROOT / 'scripts/desktop-update/windows.ps1'
@@ -121,12 +122,6 @@ def _live_protected_owner() -> tuple[int, str]:
             excluded.add(owner)
     pytest.fail('no live SYSTEM/protected process stayed CIM-readable across attempts: '
                 + ', '.join(str(pid) for pid in sorted(excluded)))
-
-
-def _dead_pid() -> int:
-    proc = subprocess.Popen([sys.executable, '-c', 'pass'])
-    proc.wait()
-    return proc.pid
 
 
 def _run(home: Path, *args: str, install: Path | None = None, timeout: int = 120):
@@ -418,6 +413,65 @@ def test_script_killed_right_after_spawning_the_update_leaves_a_live_marker(tmp_
         assert code == 0, out
     finally:
         hold.touch()
+        if script.poll() is None:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(script.pid)], capture_output=True, check=False)
+            script.wait()
+
+
+def _take_freed_pid(pid: int, done) -> subprocess.Popen | None:
+    """Start suspended processes until Windows hands one of them ``pid`` (it reuses a freed pid
+    within a second) and keep that one; None once ``done()`` holds or the budget runs out."""
+    for _ in range(3000):
+        if done():
+            return None
+        proc = subprocess.Popen(['cmd', '/c', 'exit'], creationflags=0x4)   # CREATE_SUSPENDED
+        if proc.pid == pid:
+            return proc
+        proc.kill()
+        proc.wait()
+    return None
+
+
+@pytest.mark.platforms('windows')
+def test_custodian_releases_the_marker_when_another_process_reuses_the_update_pid(tmp_path: Path) -> None:
+    """The custodian of a killed hand-off waits on the update process itself, not on its pid. Once
+    the update exits, Windows gives that pid to the next process it starts; that process must
+    not keep the marker live, nor be handed the marker as if it were still the update."""
+    install = tmp_path / 'checkout'
+    publish_fixture_launcher(install, HOLD_CLI)
+    home = tmp_path / 'home'; home.mkdir()
+    hold = tmp_path / 'release-update'
+    marker = home / MARKER
+    script = subprocess.Popen(
+        ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(SCRIPT),
+         '-InstallRoot', str(install), '-NoUi'],
+        cwd=tmp_path, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env={**os.environ, 'HERMES_HOME': str(home), 'HERMES_RUNTIME_DIR': str(tmp_path / 'empty-store'),
+             'HANDOFF_HOLD': str(hold)},
+    )
+    squatter = None
+    try:
+        # The pid file is written by the resumed update itself, so the delegate is running (the
+        # delegate line is published while it is still suspended).
+        wait_until(lambda: Path(str(hold) + '.pid').exists() or script.poll() is not None, timeout=120,
+                   what='the update child to start')
+        assert script.poll() is None, 'update child never started'
+        delegates = [line for line in _marker_lines(marker) if line.startswith('delegate:')]
+        assert delegates, _marker_lines(marker)
+        delegate = int(delegates[0].split()[0].split(':')[1])
+        subprocess.run(['taskkill', '/F', '/PID', str(script.pid)], capture_output=True, check=True)
+        script.wait(timeout=30)
+        _wait_for_log(home, f'update hand-off pid {script.pid} is gone')   # the custodian took over
+
+        hold.touch()   # the update exits; its pid is free for the next process unless still held
+        squatter = _take_freed_pid(delegate, lambda: not marker.exists())
+        wait_until(lambda: not marker.exists(), timeout=30, interval=0.2,
+                   what=f'the custodian to release the marker (pid {delegate} reused: {squatter is not None})')
+    finally:
+        hold.touch()
+        if squatter is not None:
+            squatter.kill()
+            squatter.wait()
         if script.poll() is None:
             subprocess.run(['taskkill', '/T', '/F', '/PID', str(script.pid)], capture_output=True, check=False)
             script.wait()

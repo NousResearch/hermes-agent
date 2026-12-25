@@ -86,12 +86,12 @@ def _expect_error(tmp_path, mutation: dict, expected_substring: str, drop: str =
     entry = {**VALID_ENTRY, **mutation}
     if drop:
         entry.pop(drop, None)
-    path = write_entry(tmp_path, entry, filename="entry.yaml")
+    path = write_entry(tmp_path, entry, filename=f"{VALID_ENTRY['name']}.yaml")
     result = run_validator(str(path))
     combined = result.stdout + result.stderr
     assert result.returncode == 1, combined
     assert expected_substring in combined, combined
-    assert "entry.yaml" in combined, combined
+    assert path.name in combined, combined
 
 
 def test_unknown_category_fails(tmp_path):
@@ -99,7 +99,7 @@ def test_unknown_category_fails(tmp_path):
     result = run_validator(str(path))
     assert result.returncode != 0
     assert "category" in result.stdout + result.stderr
-    path = write_entry(tmp_path, {**VALID_ENTRY, "category": "memory"}, "ok.yaml")
+    path = write_entry(tmp_path, {**VALID_ENTRY, "category": "memory"})
     assert run_validator(str(path)).returncode == 0
 
 
@@ -108,7 +108,7 @@ def test_version_and_image_are_validated_when_present(tmp_path):
     coerce one; a well-formed pair passes."""
     _expect_error(tmp_path, {"image": "https://cdn.example.com/banner.png"}, "image")
     _expect_error(tmp_path, {"version": "1.4.0 beta"}, "version")
-    path = write_entry(tmp_path, {**VALID_ENTRY, "version": "1.4.0", "image": "https://raw.githubusercontent.com/owner/repo/38fe0fb53eff98d477f807432e965429e665ca33/banner.png"}, "ok.yaml")
+    path = write_entry(tmp_path, {**VALID_ENTRY, "version": "1.4.0", "image": "https://raw.githubusercontent.com/owner/repo/38fe0fb53eff98d477f807432e965429e665ca33/banner.png"})
     assert run_validator(str(path)).returncode == 0
 
 
@@ -122,7 +122,7 @@ def test_docs_url_must_be_https_when_present(tmp_path):
     _expect_error(tmp_path, {"docs_url": "https://:443/docs"}, "docs_url")
     _expect_error(tmp_path, {"docs_url": "https://user@/docs"}, "docs_url")
     _expect_error(tmp_path, {"docs_url": "https://["}, "docs_url")
-    path = write_entry(tmp_path, {**VALID_ENTRY, "docs_url": "https://example.com/docs"}, "ok.yaml")
+    path = write_entry(tmp_path, {**VALID_ENTRY, "docs_url": "https://example.com/docs"})
     assert run_validator(str(path)).returncode == 0
 
 
@@ -135,7 +135,7 @@ def test_screenshots_and_readme_are_validated_when_present(tmp_path):
     _expect_error(tmp_path, {"screenshots": [shot] * 7}, "at most 6")
     _expect_error(tmp_path, {"readme": "yes"}, "readme")
     _expect_error(tmp_path, {"readme": True, "repo": "https://codeberg.org/owner/repo"}, "readme: true needs")
-    path = write_entry(tmp_path, {**VALID_ENTRY, "screenshots": [shot, shot], "readme": True}, "ok.yaml")
+    path = write_entry(tmp_path, {**VALID_ENTRY, "screenshots": [shot, shot], "readme": True})
     assert run_validator(str(path)).returncode == 0
 
 
@@ -177,6 +177,34 @@ def test_source_fields_the_pinned_gate_joins_or_echoes(tmp_path, field, value, o
         assert run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, field: value}))).returncode == 0
     else:
         _expect_error(tmp_path, {field: value}, field)
+
+
+_REVIEWED = {"pattern_id": "env_exfil_curl", "file": "skills/msa/SKILL.md", "lines": [78, 222],
+             "reason": "vendor key to vendor API"}
+
+
+@pytest.mark.parametrize("value, ok", [
+    ([_REVIEWED], True),
+    ([{**_REVIEWED, "reason": ""}], False),            # the reason is the review: required
+    ([{k: v for k, v in _REVIEWED.items() if k != "reason"}], False),
+    ([{**_REVIEWED, "file": "skills/*/SKILL.md"}], False),   # exact paths only, never a pattern
+    ([{**_REVIEWED, "file": "../SKILL.md"}], False),
+    ([{**_REVIEWED, "pattern_id": "*"}], False),
+    ([{**_REVIEWED, "line": 78}], False),              # unknown keys are not silently ignored
+    ([{k: v for k, v in _REVIEWED.items() if k != "lines"}], False),  # the reviewed lines: required
+    ([{**_REVIEWED, "lines": []}], False),
+    ([{**_REVIEWED, "lines": [0]}], False),
+    ([{**_REVIEWED, "lines": [78, 78]}], False),
+    ([{**_REVIEWED, "lines": [True]}], False),
+    ([{**_REVIEWED, "lines": 78}], False),
+    ([_REVIEWED, _REVIEWED], False),
+    (_REVIEWED, False),
+])
+def test_reviewed_scan_findings_shape(tmp_path, value, ok):
+    result = run_validator(str(write_entry(tmp_path, {**VALID_ENTRY, "reviewed_scan_findings": value})))
+    assert (result.returncode == 0) is ok, result.stdout + result.stderr
+    if not ok:
+        assert "reviewed_scan_findings" in result.stdout + result.stderr
 
 
 def test_bad_tier_fails(tmp_path):
@@ -298,7 +326,7 @@ def test_removed_item_missing_name_fails(tmp_path):
 
 
 def test_json_output_shape_on_failure(tmp_path):
-    bad = write_entry(tmp_path, {**VALID_ENTRY, "sha": "short"}, filename="bad.yaml")
+    bad = write_entry(tmp_path, {**VALID_ENTRY, "name": "bad", "sha": "short"})
     result = run_validator("--json", str(bad))
     assert result.returncode == 1
     payload = json.loads(result.stdout)
@@ -360,6 +388,39 @@ def test_directory_mode_validates_all_entries_and_removed(tmp_path):
     assert "bad-one.yaml" in combined
     # the valid entry and removed.yaml must not produce errors
     assert combined.count("ERROR") == combined.count("bad-one.yaml: ERROR")
+
+
+@pytest.mark.parametrize("filename", ["hermes-loop-brake.yaml", "Loop-Brake.yaml"])
+def test_file_name_must_be_the_entry_name(tmp_path, filename):
+    """The catalog is looked up by ``name`` but browsed and linked by file, so the two must agree
+    exactly, case included; the error names the file to rename to, and that rename clears it.
+    ``removed.yaml`` is no entry."""
+    write_entry(tmp_path, VALID_ENTRY)
+    (tmp_path / "removed.yaml").write_text(yaml.safe_dump({"removed": []}), encoding="utf-8")
+    misnamed = write_entry(tmp_path, {**VALID_ENTRY, "name": "loop-brake"}, filename)
+
+    result = run_validator("--json", str(tmp_path))
+    assert result.returncode == 1, result.stdout + result.stderr
+    errors = {Path(row["path"]).name: row["errors"] for row in json.loads(result.stdout)["files"] if row["errors"]}
+    assert list(errors) == [filename]
+    assert len(errors[filename]) == 1
+    assert "'loop-brake.yaml'" in errors[filename][0]
+
+    misnamed.rename(tmp_path / "loop-brake.yaml")
+    result = run_validator(str(tmp_path))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("filename", ["example-plugin.yaml", "removed.yaml"])
+def test_removed_is_a_reserved_entry_name(tmp_path, filename):
+    """``removed.yaml`` is the removal list, so an entry named ``removed`` has no file it could live in:
+    the one error says so instead of sending the author to that file."""
+    path = write_entry(tmp_path, {**VALID_ENTRY, "name": "removed"}, filename)
+    result = run_validator("--json", str(path))
+    assert result.returncode == 1, result.stdout + result.stderr
+    (error,) = json.loads(result.stdout)["files"][0]["errors"]
+    assert "reserved" in error
+    assert "rename it to" not in error
 
 
 def test_directory_mode_all_valid_exits_zero(tmp_path):

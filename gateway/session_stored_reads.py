@@ -73,8 +73,10 @@ def _readable_target(connection, ref, params):
     judged at its compression tip by the rule the stored feed lists it by and a resume adopts it by,
     and is never adopted."""
     authority = connection.authority
+    from gateway.session_local_migration import local_segment_owner
+    read_ref = local_segment_owner(authority, connection.actor, ref)
     try:
-        authorize(connection, ref, params, 'session:read')
+        authorize(connection, read_ref, params, 'session:read')
     except AuthorityRefusal as exc:
         from gateway.session_listing import legacy_readable
         if exc.reason != 'not_found':
@@ -84,7 +86,7 @@ def _readable_target(connection, ref, params):
             raise
         return tip
     from gateway.session_local_recovery import transcript_target
-    return transcript_target(authority, ref)
+    return transcript_target(authority, read_ref)
 
 
 def _uint(value):
@@ -138,9 +140,9 @@ def _decode_cursor(cursor, binding):
 def _lineage_window(store, target, latest, after, count, lineage):
     """A rotated lineage: the one display dedupe over every segment (``messages.display_generations``, as a
     resume shows it), keyed by first durable id. The page starts next to the row the cursor names,
-    wherever a compaction since moved it. The last part is the rows before the window."""
+    wherever a compaction since moved it. The last part is the row ids before the window. Only the window's
+    ``PagedMessage``s are converted back with ``as_openai_message``."""
     generations = store.messages.display_generations(target, lineage)
-    rows = [paged.message.as_openai_message() for paged in generations]
     keys = [(int(paged.durable_id),) * 2 for paged in generations]
     durable = [key[1] for key in keys]
     exact = None if after is None else next((index for index, key in enumerate(durable) if key == after[1]), None)
@@ -152,11 +154,21 @@ def _lineage_window(store, target, latest, after, count, lineage):
             (index for index, key in enumerate(durable) if key >= after[1]), len(keys))
         start = max(0, end - count)
         window = keys[start:end]
-        return rows[start:end], window, start > 0, window[0] if window else None, rows[:start]
+        return _messages(generations[start:end]), window, start > 0, window[0] if window else None, _row_ids(generations[:start])
     start = 0 if after is None else exact + 1 if exact is not None else next(
         (index for index, key in enumerate(durable) if key > after[1]), len(keys))
     window = keys[start:start + count]
-    return rows[start:start + count], window, start + count < len(rows), window[-1] if window else None, rows[:start]
+    return (_messages(generations[start:start + count]), window, start + count < len(keys),
+            window[-1] if window else None, _row_ids(generations[:start]))
+
+
+def _messages(generations):
+    return [paged.message.as_openai_message() for paged in generations]
+
+
+def _row_ids(generations):
+    """The ``_row_id`` each message's dict would carry (``as_openai_message`` writes it only when set)."""
+    return [int(paged.message.row_id) for paged in generations if paged.message.row_id]
 
 
 def _segment_window(store, segment, latest, after, count):
@@ -216,8 +228,7 @@ def _window(store, target, latest, after, count, lineage, whole=None):
     if whole is None:
         whole = _whole_lineage(store, target, lineage)
     if whole:
-        *window, prior = _lineage_window(store, target, latest, after, count, lineage)
-        ids = [row['_row_id'] for row in prior if type(row.get('_row_id')) is int]
+        *window, ids = _lineage_window(store, target, latest, after, count, lineage)
         return (*window, lineage, lambda candidates: shown_occurrences(
             message for messages in handoff_rows(store, ids, lineage).values() for message in messages))
     *window, start = _segment_window(store, target, latest, after, count)
@@ -292,27 +303,12 @@ def _bounded(message, budget):
         chars //= 2
 
 
-def _call_uids(calls, uids):
-    """Each call's own durable uid, in order: ``tool_call_uids`` maps a provider id to its uid, or to a list
-    of uids, one per occurrence, when folded turns repeat the id in one row (``index_tool_call_uids``)."""
-    from agent.message_sanitization import coalesce_tool_call_id
-    seen, out = {}, []
-    for call in calls:
-        call_id = coalesce_tool_call_id(call)
-        uid = uids.get(call_id) if isinstance(uids, dict) else None
-        if isinstance(uid, list):
-            nth = seen[call_id] = seen.get(call_id, -1) + 1
-            uid = uid[nth] if nth < len(uid) else None
-        out.append(uid if isinstance(uid, str) and uid else None)
-    return out
-
-
 def _paired_call(calls, uids, result_id, result_uid):
     """The call of *calls* (one stored row) that a result with *result_id* / *result_uid* answers: the one
     whose own uid it carries, else (a result without a uid) the row's last call naming its id."""
-    from session_rules.turns import tool_call_id_variants, tool_result_id_variants
+    from session_rules.turns import ordered_tool_call_uids, tool_call_id_variants, tool_result_id_variants
     variants = set(tool_result_id_variants(result_id))
-    matches = [(call, uid) for call, uid in zip(calls, _call_uids(calls, uids))
+    matches = [(call, uid) for call, uid in zip(calls, ordered_tool_call_uids(calls, uids))
                if variants & set(tool_call_id_variants(call))]
     if result_uid:
         return next((call for call, uid in matches if uid == result_uid), None)

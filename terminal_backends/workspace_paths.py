@@ -154,7 +154,12 @@ def _sentinel_free_abs_cwd(raw: str | None, task_id: str = "default") -> str | N
         if hosted_scope() is None:
             raise
         return None  # a hosted ``~`` the sandbox gives no meaning to anchors nothing
-    return expanded if os.path.isabs(expanded) else None
+    is_absolute = (
+        posixpath.isabs(expanded)
+        if _uses_container_paths(task_id)
+        else os.path.isabs(expanded)
+    )
+    return expanded if is_absolute else None
 
 
 def _configured_terminal_cwd(task_id: str = "default") -> str | None:
@@ -404,7 +409,7 @@ def _resolve_entry_for_task(filepath: str, task_id: str = "default") -> Path | P
 
 
 
-def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task_id: str = "default") -> str | None:
+def _path_resolution_warning(filepath: str, resolved: str | Path | PurePosixPath, task_id: str = "default") -> str | None:
     """Warn when a RELATIVE path resolved OUTSIDE the task's workspace root (the
     edit is about to land in a different checkout than the terminal's cwd).
     ``None`` for absolute paths, an unknown root, or a path under the root.
@@ -417,15 +422,24 @@ def _path_resolution_warning(filepath: str, resolved: Path | PurePosixPath, task
                 return None
             root = _resolve_ssh_path(".", task_id)
         else:
-            if Path(_expand_tilde(filepath, task_id)).is_absolute():
+            container_paths = _uses_container_paths(task_id)
+            expanded_filepath = _expand_tilde(filepath, task_id)
+            is_absolute = (
+                posixpath.isabs(expanded_filepath)
+                if container_paths
+                else Path(expanded_filepath).is_absolute()
+            )
+            if is_absolute:
                 return None
             workspace_root = _authoritative_workspace_root(task_id)
             if not workspace_root:
                 return None
-            if _uses_container_paths(task_id):
-                root = _normalize_without_host_deref(Path(_expand_tilde(workspace_root, task_id)))
+            if container_paths:
+                root = _normalize_without_host_deref(_expand_tilde(workspace_root, task_id))
             else:
                 root = Path(_expand_tilde(workspace_root)).resolve()
+        if isinstance(resolved, str):
+            resolved = type(root)(resolved)
         if resolved.is_relative_to(root):
             return None
         return (

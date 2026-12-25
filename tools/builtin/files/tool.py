@@ -895,7 +895,7 @@ def _edit_warnings(
             else:
                 w = file_state.check_stale(task_id, r)
         if not w and r:
-            w = _path_resolution_warning(p, Path(r), task_id)
+            w = _path_resolution_warning(p, r, task_id)
         if w:
             warnings.append(w)
     return warnings

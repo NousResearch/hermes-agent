@@ -25,7 +25,7 @@ import type { PersistedTurn } from '@hermes/shared'
 
 import { isRowId, isTurnUserBubble, receiptUserRowIds } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import { type ChatMessage, isLocalSystemNotice } from '@/lib/chat-messages'
+import { type ChatMessage, isLocalSystemNotice, isTurnPrompt } from '@/lib/chat-messages'
 
 /** Index of the turn's prompt in the window, by the receipt's own identity. */
 function receiptPromptIndex(window: ChatMessage[], receipt: PersistedTurn, before: number): number {
@@ -35,7 +35,7 @@ function receiptPromptIndex(window: ChatMessage[], receipt: PersistedTurn, befor
   for (let index = before; index >= 0; index -= 1) {
     const message = window[index]
 
-    if (message.role !== 'user') {
+    if (!isTurnPrompt(message)) {
       continue
     }
 

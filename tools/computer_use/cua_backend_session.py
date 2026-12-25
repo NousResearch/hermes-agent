@@ -213,6 +213,7 @@ class _CuaDriverSession:
         # #47072.
         self._capabilities: dict[str, set] = {}
         self._tool_schemas: dict[str, dict[str, Any]] = {}
+        self.event_waits = False
         self._ready_event = threading.Event()
         self._shutdown_event: Optional[asyncio.Event] = None  # created on bridge loop
         self._lifecycle_future = None  # concurrent.futures.Future
@@ -266,7 +267,10 @@ class _CuaDriverSession:
                 async with stdio_client(params) as (read, write):
                     self._startup_phase = "mcp-initialize"
                     async with ClientSession(read, write) as session:
-                        await session.initialize()
+                        info = _mcp_field(await session.initialize(), "server_info", "serverInfo")
+                        # Older drivers advertise wait_for too, but implement it by polling.
+                        self.event_waits = (getattr(info, "name", None) == "cua-driver"
+                                            and getattr(info, "version", None) == "0.82.1")
                         _t_init = _time.monotonic()
                         # Capabilities BEFORE exposing the session: the first call sees them.
                         self._startup_phase = "capability-discovery"
@@ -409,6 +413,15 @@ class _CuaDriverSession:
         False before discovery — callers treat that as "unknown"."""
         return name in self._capabilities
 
+    def supports_event_wait(self, args: dict[str, Any]) -> bool:
+        """Open step schemas also accept unknown keys; require an explicit wait_for declaration."""
+        if not self.event_waits or not all(self.supports_input_value("run_steps", k, v) for k, v in args.items()):
+            return False
+        steps = self._tool_schemas["run_steps"]["properties"]["steps"]
+        items = steps.get("items") if isinstance(steps, dict) else None
+        properties = items.get("properties") if isinstance(items, dict) else None
+        return isinstance(properties, dict) and isinstance(properties.get("wait_for"), dict)
+
     def supports_input_property(self, tool: str, property_name: str) -> bool:
         """Live tools/list schema accepts *property_name* (fails closed; no version guessing)."""
         schema = getattr(self, "_tool_schemas", {}).get(tool, {})
@@ -486,6 +499,7 @@ class _CuaDriverSession:
                     logger.debug("cua-driver session cleanup before reconnect failed: %s", e)
                 self._started = False
                 self._capabilities, self._tool_schemas = {}, {}
+                self.event_waits = False
                 self._start_lifecycle_locked()
                 self._started = True
             if clear_timeout_suspect:

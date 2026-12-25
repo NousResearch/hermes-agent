@@ -381,6 +381,8 @@ def _payload_chars(value: Any, image_cost: int) -> int:
         # under the "type" key; only scalar content-part types can ever match (#104793).
         if isinstance(part_type, str) and part_type in _IMAGE_PART_TYPES and any(k in value for k in ("image_url", "image", "source", "file_id")):
             return _image_part_chars(value, image_cost)
+        if part_type == "video_url":  # priced as the (at most 32) frames it stands for, never its base64 length
+            return image_cost * 4 * 32
         return sum(len(str(k)) + 6 + _payload_chars(v, image_cost) for k, v in value.items())
     if isinstance(value, list):
         return sum(_payload_chars(item, image_cost) for item in value) + 2 * len(value)
@@ -388,11 +390,9 @@ def _payload_chars(value: Any, image_cost: int) -> int:
 
 
 def estimate_request_context_tokens(api_payload: Any) -> int:
-    """Cheap char/4 context estimate for the stale-call detectors. Handles both
-    wire shapes so Codex turns don't report ~0 tokens: list -> Chat ``messages``;
-    dict with ``messages`` (+``tools``); dict with ``input`` (Responses API,
-    +``instructions``/``tools``); any other dict -> sum of its values. Image parts
-    cost the learned per-image price, not their base64 length."""
+    """Cheap char/4 context estimate for the stale-call detectors. Handles both wire shapes so Codex turns don't
+    report ~0 tokens: list -> Chat ``messages``; dict with ``messages`` (+``tools``); dict with ``input`` (Responses
+    API, +``instructions``/``tools``); any other dict -> sum of its values. Images cost their learned price."""
     from agent.image_token_cost import current_image_token_cost
 
     image_cost = current_image_token_cost()

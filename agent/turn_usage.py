@@ -361,6 +361,16 @@ def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool
         _note_usage_less()
 
 
+def _observe_usage_less_cache_miss(agent: Any, response: Any, receipt_route: tuple[str, str, str, str] | None) -> None:
+    """A live reply without usage still answered its request: its cache reading is "unreported", never the
+    previous reply's verdict. Held/discarded receipts leave the miss ledger alone, as they do the cache clock."""
+    if receipt_route is not None:
+        return
+    from agent.prompt_cache_clock import response_upstream
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+    observe_cache_miss_response(agent, None, upstream=response_upstream(response))
+
+
 def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
     """A response without ``usage``: consume a pending compaction verdict (accepted output only), log
     the call and count it in state.db like the in-memory counter."""
@@ -411,15 +421,18 @@ def _record_cache_event_for_response(
     receipt_route: tuple[str, str, str, str] | None,
     model: str, provider: str, base_url: str, api_mode: str,
 ) -> Any:
-    """Fold live responses into the agent's prompt-cache clock; held/discarded receipts never
-    mutate live cache-clock state (which may belong to a newly switched route or MoA client)."""
+    """Fold live responses into the agent's prompt-cache clock and miss ledger; held/discarded receipts
+    never mutate live cache-clock or miss state (which may belong to a newly switched route or MoA client)."""
     if receipt_route is not None:
         return None
     from agent.prompt_cache_clock import record_cache_response, response_upstream
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
     from agent.prompt_cache_lifecycle.warmer import fold_reply
-    return fold_reply(agent, lambda: record_cache_response(
+    event = fold_reply(agent, lambda: record_cache_response(
         agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
         api_mode=api_mode, upstream=response_upstream(response)))
+    observe_cache_miss_response(agent, aggregator_usage, upstream=response_upstream(response))
+    return event
 
 
 def _pricing_api_key(agent: Any, receipt_route: tuple[str, str, str, str] | None) -> str:
@@ -465,6 +478,7 @@ def record_response_usage(
     agent.session_api_calls += 1
     agent._current_response_anchor = None
     if not (hasattr(response, 'usage') and response.usage):
+        _observe_usage_less_cache_miss(agent, response, receipt_route)
         _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 

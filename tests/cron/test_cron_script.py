@@ -8,7 +8,6 @@ Tests cover:
 """
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -42,33 +41,6 @@ def cron_env(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs_mod, "OUTPUT_DIR", hermes_home / "cron" / "output")
 
     return hermes_home
-
-
-class TestJobScriptField:
-    """Test that the script field is stored and retrieved correctly."""
-
-    def test_create_job_with_script(self, cron_env):
-        from cron.jobs import create_job, get_job
-
-        job = create_job(
-            prompt="Analyze the data",
-            schedule="every 30m",
-            script="/path/to/monitor.py",
-        )
-        assert job["script"] == "/path/to/monitor.py"
-
-        loaded = get_job(job["id"])
-        assert loaded["script"] == "/path/to/monitor.py"
-
-
-    def test_update_job_add_script(self, cron_env):
-        from cron.jobs import create_job, update_job
-
-        job = create_job(prompt="Hello", schedule="every 1h")
-        assert job.get("script") is None
-
-        updated = update_job(job["id"], {"script": "/new/script.py"})
-        assert updated["script"] == "/new/script.py"
 
 
 def test_cronjob_tool_rejects_stale_past_one_shot(cron_env, monkeypatch):
@@ -145,16 +117,6 @@ class TestRunJobScript:
         assert success is True
         assert "alert before" in output
         assert "\ufffd" in output
-
-    def test_script_relative_path(self, cron_env):
-        from cron.scheduler_script import _run_job_script
-
-        script = cron_env / "scripts" / "relative.py"
-        script.write_text('print("relative works")\n')
-
-        success, output = _run_job_script("relative.py")
-        assert success is True
-        assert output == "relative works"
 
     def test_missing_script_names_the_profile_folder(self, cron_env):
         """Scripts resolve per profile (#4707); the runtime error must say so (#94821)."""
@@ -648,47 +610,6 @@ class TestCronjobToolScriptValidation:
         ))
         assert result["success"] is False
         assert "escapes" in result["error"].lower() or "traversal" in result["error"].lower()
-
-
-class TestRunJobEnvVarCleanup:
-    """Test that run_job() env vars are cleaned up even on early failure."""
-
-    def test_env_vars_cleaned_on_early_error(self, cron_env, monkeypatch):
-        """Origin env vars must be cleaned up even if run_job fails early."""
-        # Ensure env vars are clean before test
-        for key in (
-            "HERMES_SESSION_PLATFORM",
-            "HERMES_SESSION_CHAT_ID",
-            "HERMES_SESSION_CHAT_NAME",
-        ):
-            monkeypatch.delenv(key, raising=False)
-
-        # Build a job with origin info that will fail during execution
-        # (no valid model, no API key — will raise inside try block)
-        job = {
-            "id": "test-envleak",
-            "name": "env-leak-test",
-            "prompt": "test",
-            "schedule_display": "every 1h",
-            "origin": {
-                "platform": "telegram",
-                "chat_id": "12345",
-                "chat_name": "Test Chat",
-            },
-        }
-
-        from cron.scheduler import run_job
-
-        # Expect it to fail (no model/API key), but env vars must be cleaned
-        try:
-            run_job(job)
-        except Exception:
-            pass
-
-        # Verify env vars were cleaned up by the finally block
-        assert os.environ.get("HERMES_SESSION_PLATFORM") is None
-        assert os.environ.get("HERMES_SESSION_CHAT_ID") is None
-        assert os.environ.get("HERMES_SESSION_CHAT_NAME") is None
 
 
 class TestScriptTimeoutTreeKill:

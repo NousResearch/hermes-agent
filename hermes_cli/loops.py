@@ -16,6 +16,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple, cast
 
+from hermes_cli.goals.rotation import claimed_write, live_session
 from hermes_cli.heartbeat import interval_seconds as heartbeat_interval_seconds
 from session_rules.automation import LoopState as _StoredLoopState
 
@@ -375,7 +376,9 @@ class LoopManager:
         return self._state
 
     def refresh(self) -> None:
-        """Re-read state from the DB (cross-process safety for the gateway)."""
+        """Re-read state from the DB (cross-process safety for the gateway); a loop a compression moved
+        on is re-read where it now lives, never as the archived parent's ``cleared`` copy."""
+        self.session_id = live_session(_get_session_db(), self.session_id, _meta_key)
         self._state, self._raw = _load_raw(self.session_id)
 
     def is_active(self) -> bool:
@@ -399,8 +402,14 @@ class LoopManager:
         new = self._state.to_json()
         if db is None or self._raw is None:
             return False
-        if _db_op("replace_meta", lambda: db.state_meta.replace(_meta_key(self.session_id), self._raw, new), False):
-            self._raw = new
+        # A manual compress may rotate the conversation while this tick is judged, even between the lookup and
+        # the write: the identical claimed row is followed to the continuation, so the decision lands there
+        # exactly once (or not at all if the row changed).
+        expected = self._raw
+        landed = claimed_write(db, self.session_id, _meta_key, lambda raw: raw == expected, lambda sid, raw: _db_op(
+            "replace_meta", lambda: db.state_meta.replace(_meta_key(sid), raw, new), False))
+        if landed:
+            self.session_id, self._raw = landed, new
             return True
         self.refresh()
         return False
@@ -595,7 +604,7 @@ class LoopManager:
             if verdict == "done":
                 return self._stop("done", f"stop condition met: {reason}",
                                   f"✓ Loop finished after {ticks} — {reason}")
-            if verdict in ("blocked", "needs_user"):
+            if verdict in ("blocked", "needs_user", "needs_external"):
                 # Unachievable (or user-gated) stop condition: pause so the user can re-scope, don't spin.
                 why = f"stop condition judged unachievable: {reason}"
                 return self._stop("paused", why,

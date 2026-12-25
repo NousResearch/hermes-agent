@@ -24,6 +24,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple, TYPE_CHECKING, Union
 from urllib.parse import urlparse, parse_qs, urlunparse
 
+from agent.served_model import install_llm_response_hook
 from agent.conversation_compression_deadline import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
@@ -38,6 +39,7 @@ from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
+from agent.opencode_affinity import layer_caller_headers
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
@@ -202,7 +204,7 @@ def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
     apply_xai_grok_proxy_headers(kwargs, base_url=base_url)
     # Hermes owns aux retry/fallback policy (#54465); disable SDK-internal retries by default.
     kwargs.setdefault("max_retries", 0)
-    return OpenAI(api_key=api_key, base_url=base_url, **kwargs)
+    return install_llm_response_hook(OpenAI(api_key=api_key, base_url=base_url, **kwargs))
 
 
 # Interrupt protection for atomic aux tasks: a compression summary killed by an ordinary
@@ -2573,7 +2575,7 @@ def _relay_sync_completion(
 ) -> Any:
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
+    kwargs = prepare_chat_messages(client, kwargs, provider=provider)
     # The progress hook is installed per TASK, so every attempt (retries, recovery rungs, fallbacks)
     # must stream through _create_with_progress or the compression watchdog sees silence (#98466).
     # Recovery rungs / credential retries keep the task's ``no_progress_timeout`` window; the
@@ -2616,7 +2618,7 @@ async def _relay_async_completion(
 ) -> Any:
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
+    kwargs = prepare_chat_messages(client, kwargs, provider=provider)
     task = (_RELAY_AUX_CALL_CONTEXT.get() or {}).get("task")
     judged: list[_ClassifiedAttempt] = []
     callback = _provider_callback_async(
@@ -2649,7 +2651,7 @@ def _relay_sync_stream(
 ) -> Any:
     from agent.auxiliary_wire import prepare_chat_messages, relay_chat_metadata
 
-    kwargs = prepare_chat_messages(client, kwargs)
+    kwargs = prepare_chat_messages(client, kwargs, provider=provider)
     # The bypass runs inside the provider callback, AFTER Relay has seen (and possibly
     # rewritten) the real conversation; applying it to `kwargs` would hand Relay an empty one.
     create = lambda request: client.chat.completions.create(**bypass_chat_sdk_request_transform(request, client))
@@ -3499,8 +3501,8 @@ def _prepare_same_provider_retry(
     max_tokens: Optional[int], tools: Optional[list], effective_timeout: float,
     effective_extra_body: dict, reasoning_config: Optional[dict], async_mode: bool,
     extra_headers: Optional[dict[str, str]] = None, repairs: tuple = (),
-) -> tuple[Any, dict[str, Any]]:
-    """Rebuild (client, request kwargs) for a same-provider retry after credential recovery. ``repairs``: the
+) -> tuple[Any, dict[str, Any], str]:
+    """Rebuild (client, request kwargs, provider) for a same-provider retry after credential recovery. ``repairs``: the
     parameter rungs' strips the failed request already carried, re-applied so a stripped field stays stripped."""
     if task == "vision":
         effective_provider, retry_client, retry_model = resolve_vision_provider_client(
@@ -3518,20 +3520,19 @@ def _prepare_same_provider_retry(
             f"Auxiliary {task or 'call'}: provider {resolved_provider} could not be rebuilt after recovery"
         )
     retry_base = str(getattr(retry_client, "base_url", "") or "")
+    request_provider = effective_provider or resolved_provider
     retry_kwargs = _build_call_kwargs(
-        effective_provider or resolved_provider, retry_model or final_model, messages,
+        request_provider, retry_model or final_model, messages,
         temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=effective_timeout,
         extra_body=effective_extra_body, reasoning_config=reasoning_config,
         base_url=retry_base or resolved_base_url, task=task,
     )
     # Preserve per-request attribution headers (a profile's ``request_headers``) across the rebuilt-client
     # retry: dropping them would let a recovery retry silently lose capability gating (#60293).
-    if extra_headers:
-        retry_kwargs["extra_headers"] = dict(extra_headers)
+    layer_caller_headers(retry_kwargs, extra_headers)
     retry_kwargs = reapply_repairs(retry_kwargs, repairs)  # a stripped field stays stripped
-    if _is_anthropic_compat_endpoint(resolved_provider, retry_base):
-        retry_kwargs["messages"] = _convert_openai_images_to_anthropic(retry_kwargs["messages"])
-    return retry_client, retry_kwargs
+    _prepare_aux_media(retry_kwargs, request_provider, retry_base)
+    return retry_client, retry_kwargs, request_provider
 
 
 class _ClassifiedAttempt(Exception):
@@ -3545,11 +3546,10 @@ class _ClassifiedAttempt(Exception):
 
 
 def _retry_same_provider_sync(*, resolved_provider: str, resolved_api_mode: Optional[str], task: Optional[str], **prep) -> Any:
-    retry_client, retry_kwargs = _prepare_same_provider_retry(
-        task=task, resolved_provider=resolved_provider, resolved_api_mode=resolved_api_mode, async_mode=False, **prep,
-    )
+    retry_client, retry_kwargs, provider = _prepare_same_provider_retry(
+        task=task, resolved_provider=resolved_provider, resolved_api_mode=resolved_api_mode, async_mode=False, **prep)
     resp, exc = _outcome(lambda: _validate_llm_response(_relay_sync_completion(
-        retry_client, retry_kwargs, provider=resolved_provider, api_mode=resolved_api_mode), task))
+        retry_client, retry_kwargs, provider=provider, api_mode=resolved_api_mode), task))
     if exc is not None:
         raise _ClassifiedAttempt(_classify_failure(exc, resolved_provider, retry_client, retry_kwargs.get("model")))
     return resp
@@ -3557,11 +3557,11 @@ def _retry_same_provider_sync(*, resolved_provider: str, resolved_api_mode: Opti
 
 async def _retry_same_provider_async(*, resolved_provider: str, resolved_api_mode: Optional[str], task: Optional[str], **prep) -> Any:
     import asyncio
-    retry_client, retry_kwargs = _prepare_same_provider_retry(
+    retry_client, retry_kwargs, provider = _prepare_same_provider_retry(
         task=task, resolved_provider=resolved_provider, resolved_api_mode=resolved_api_mode, async_mode=True, **prep,
     )
     async def _send() -> Any:
-        resp = await _relay_async_completion(retry_client, retry_kwargs, provider=resolved_provider, api_mode=resolved_api_mode)
+        resp = await _relay_async_completion(retry_client, retry_kwargs, provider=provider, api_mode=resolved_api_mode)
         return await asyncio.to_thread(_validate_llm_response, resp, task)
     resp, exc = await _aoutcome(_send())
     if exc is not None:
@@ -4495,10 +4495,9 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     _apply_required_codex_headers(async_kwargs, access_token=sync_client.api_key, base_url=sync_base_url)
     apply_xai_grok_proxy_headers(async_kwargs, base_url=sync_base_url)
     async_kwargs = {**_openai_http_client_kwargs(sync_base_url, async_mode=True), **async_kwargs}
-    # Hermes owns the auxiliary retry/timeout budget; disable SDK-internal retries.
-    # See #54465.
+    # Hermes owns the auxiliary retry/timeout budget (#54465); disable SDK retries.
     async_kwargs.setdefault("max_retries", 0)
-    return AsyncOpenAI(**async_kwargs), model
+    return install_llm_response_hook(AsyncOpenAI(**async_kwargs)), model
 
 
 def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
@@ -4560,7 +4559,7 @@ def _build_bedrock_client(provider: str, model: Optional[str], *, raw_codex: boo
             "base_url": bedrock_openai_base_url(region),
         }
         configure_bedrock_openai_client_kwargs(client_kwargs)
-        client = OpenAI(**client_kwargs)
+        client = install_llm_response_hook(OpenAI(**client_kwargs))
         logger.debug("resolve_provider_client: bedrock-openai (%s, %s)", final_model, region)
         return (client if raw_codex else CodexAuxiliaryClient(client, final_model)), final_model
     base_url = f"https://bedrock-runtime.{region}.amazonaws.com"
@@ -4596,7 +4595,7 @@ def _build_vertex_client(provider: str, model: Optional[str]) -> tuple[Optional[
     try:
         # Aliased import: a bare `from openai import OpenAI` would shadow the module-level lazy proxy.
         from openai import OpenAI as _VertexOpenAI
-        client = _VertexOpenAI(api_key=token, base_url=base_url)
+        client = install_llm_response_hook(_VertexOpenAI(api_key=token, base_url=base_url))
     except Exception as exc:
         logger.warning("resolve_provider_client: cannot create Vertex client: %s", exc)
         return None, None
@@ -4848,8 +4847,8 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
         _clean_base, _dq = _extract_url_query_params(custom_base)
         extra = {"default_query": _dq} if _dq else {}
         from hermes_cli.config import get_custom_provider_extra_headers  # this endpoint's entry, as agent_init
-        _custom_headers = {**(_endpoint_default_headers(custom_base, provider, is_vision=req.is_vision) or {}),
-                           **get_custom_provider_extra_headers(custom_base, provider_name=(_hname := route_name or runtime_header_name(main_runtime, req.explicit_base_url or custom_base, custom_key) or custom_header_name(provider, req.original_provider, req.explicit_base_url or custom_base, custom_key)))}
+        _custom_headers = merge_headers_ci(_endpoint_default_headers(custom_base, provider, is_vision=req.is_vision),
+                           get_custom_provider_extra_headers(custom_base, provider_name=(_hname := route_name or runtime_header_name(main_runtime, req.explicit_base_url or custom_base, custom_key) or custom_header_name(provider, req.original_provider, req.explicit_base_url or custom_base, custom_key))))
         if _custom_headers:
             extra["default_headers"] = _custom_headers
         client = _create_openai_client(api_key=custom_key, base_url=_clean_base, **extra)
@@ -4878,9 +4877,7 @@ def _named_custom_openai_wire_client(custom_base: str, custom_key: Any, extra_he
     runtime lifts it onto every request, so aux must too (#109595). SECURITY: never log the values."""
     _clean_base, _dq = _extract_url_query_params(_to_openai_base_url(custom_base))
     _extra = {"default_query": _dq} if _dq else {}
-    _headers = _apply_user_default_headers(None)
-    if extra_headers:
-        _headers = {**(_headers or {}), **extra_headers}
+    _headers = merge_headers_ci(_apply_user_default_headers(None), extra_headers)
     if _headers:
         _extra["default_headers"] = _headers
     return _create_openai_client(api_key=custom_key, base_url=_clean_base, **_extra)
@@ -4997,7 +4994,7 @@ def _api_key_profile_supplied_client(provider: str, *, auxiliary_chain: bool = F
     if auxiliary_chain:
         client_kwargs = {**client_kwargs, "auxiliary_chain": True}
     try:
-        return profile.create_client(**client_kwargs)
+        return install_llm_response_hook(profile.create_client(**client_kwargs))
     except Exception:
         if strict:
             raise
@@ -6229,6 +6226,11 @@ def _is_anthropic_compat_endpoint(provider: str, base_url: str) -> bool:
     return provider in _ANTHROPIC_COMPAT_PROVIDERS or "/anthropic" in (base_url or "").lower()
 
 
+def _prepare_aux_media(kwargs: dict, provider: str, base_url: str) -> None:
+    if _is_anthropic_compat_endpoint(provider, base_url):
+        kwargs["messages"] = _convert_openai_images_to_anthropic(kwargs["messages"])
+
+
 # OpenAI block type → (Anthropic block type, default media type for data: URLs). MiniMax's
 # Anthropic-compatible endpoint wants type="video" (not "video_url"/"input_video") with the same
 # ``source`` shape as "image".
@@ -6992,15 +6994,15 @@ class _ChatStreamAccumulator:
             return False
         made_progress = False
         from session_rules.turns import flatten_message_text
-
-        piece = flatten_message_text(getattr(delta, "content", None), sep="")
-        if piece:
-            self.content_parts.append(piece)
-            made_progress = True
+        from agent.reasoning_carriers import route_google_thought
         reasoning_piece = getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)
         if reasoning_piece is None and isinstance(getattr(delta, "model_extra", None), dict):
             reasoning_piece = delta.model_extra.get("reasoning") or delta.model_extra.get("reasoning_content")
-        reasoning_piece = flatten_message_text(reasoning_piece, sep="")
+        # Vertex/Google OpenAI-compat flags thought summaries on ``content`` (#147482).
+        piece, reasoning_piece = route_google_thought(delta, getattr(delta, "content", None), flatten_message_text(reasoning_piece, sep=""))
+        if piece:
+            self.content_parts.append(piece)
+            made_progress = True
         if reasoning_piece:
             self.reasoning_parts.append(reasoning_piece)
             made_progress = True
@@ -7222,14 +7224,11 @@ def _prepare_aux_request(
         )
     _set_relay_auxiliary_route(request_provider, final_model, resolved_api_mode)
     _record_route_info(route_info, _fallback_provider_from_label(request_provider), final_model)
-    if async_mode:
-        base_info = str(getattr(client, "base_url", "") or "")
-    else:
-        base_info = str(getattr(client, "base_url", resolved_base_url) or "")
-        if task:
-            logger.info("Auxiliary %s: using %s (%s)%s",
-                         task, request_provider or "auto", final_model or "default",
-                         f" at {base_info}" if base_info and "openrouter" not in base_info else "")
+    base_info = str(getattr(client, "base_url", "" if async_mode else resolved_base_url) or "")
+    if task and not async_mode:
+        logger.info("Auxiliary %s: using %s (%s)%s",
+                    task, request_provider or "auto", final_model or "default",
+                    f" at {base_info}" if base_info and "openrouter" not in base_info else "")
     # Client's actual base_url so endpoint-specific temperature overrides work on
     # auto-detected routes (api.moonshot.ai vs api.kimi.com/coding).
     kwargs = _build_call_kwargs(
@@ -7237,12 +7236,10 @@ def _prepare_aux_request(
         tools=tools, timeout=effective_timeout, extra_body=effective_extra_body,
         reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task,
         no_progress_timeout=no_progress_timeout)
-    if extra_headers:
-        kwargs["extra_headers"] = dict(extra_headers)
+    layer_caller_headers(kwargs, extra_headers)
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
     client_base = str(getattr(client, "base_url", "") or "")
-    if _is_anthropic_compat_endpoint(request_provider, client_base):
-        kwargs["messages"] = _convert_openai_images_to_anthropic(kwargs["messages"])
+    _prepare_aux_media(kwargs, request_provider, client_base)
     return _PreparedAuxRequest(
         client, final_model, kwargs, resolved_provider, request_provider, resolved_model,
         resolved_base_url, resolved_api_key, resolved_api_mode, effective_timeout,
@@ -7879,7 +7876,7 @@ def _ladder_step_call(
 ) -> tuple[str, tuple, dict[str, Any]]:
     """Resolve a ladder step into ``(kind, args, kwargs)`` for the sync/async performer."""
     if step.kind == "call":
-        return "call", step.args, dict(provider=req.resolved_provider, api_mode=req.resolved_api_mode)
+        return "call", step.args, dict(provider=req.request_provider, api_mode=req.resolved_api_mode)
     if step.kind == "retry_same_provider":
         retry_provider, retry_model, repairs = step.args
         return "retry", (), dict(retry_kwargs, resolved_provider=retry_provider, resolved_model=retry_model,

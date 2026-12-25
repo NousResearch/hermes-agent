@@ -9,7 +9,7 @@ import { parseArgs } from 'node:util'
 import { mountTypeFor } from '../../../apps/desktop/electron/appimage-payload-shared.mjs'
 import { resolveDesktopHermesHome } from '../../../apps/desktop/electron/data-paths.mjs'
 import { applyBundleEnvironment } from '../../../apps/desktop/scripts/bundle-env.mjs'
-import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForChatReady } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
+import { type ChatIdentity, readChatIdentity, runDesktopChatSmoke, waitForLaunchedChat } from '../../../tests-js/scripts/desktop-chat-smoke.ts'
 import { assertBackendOrigin, localBackendProcess, readBundledBundleEnv, readBundledBundleEnvFromStamp, readInstallationCommit, reusedDesktopBuildCommit } from '../../../tests-js/scripts/desktop-smoke-process.ts'
 import { _electron, type ElectronApplication, type Page, z } from '../../../tests-js/scripts/e2e-driver-deps.ts'
 import { validateMockUrl, writeEnvFile, writeMockProviderConfig } from '../../../tests-js/scripts/mock-provider-config.ts'
@@ -342,9 +342,12 @@ function readyTimeoutMs(options: SmokeOptions): number {
   return options.appimage && options.phase === 'installed' ? 240_000 : 120_000
 }
 
-/** The whole launch-to-ready budget: the chat-ready wait plus a minute for window pick and identity reads. */
-export function launchToReadyMs(options: SmokeOptions): number {
-  return readyTimeoutMs(options) + 60_000
+/** The most a launch may take while its boot progress keeps rising; one that stops gets readyTimeoutMs from there. */
+const ADVANCING_BOOT_MAX_MS = 300_000
+
+/** The whole launch-to-ready budget: the longest chat-ready wait plus a minute for window pick and identity reads. */
+export function launchToReadyMs(): number {
+  return ADVANCING_BOOT_MAX_MS + 60_000
 }
 
 /**
@@ -384,7 +387,7 @@ async function bounded(work: Promise<unknown>, ms: number): Promise<void> {
 export async function runInstalledDesktopSmoke(
   options: SmokeOptions,
   launchApp: LaunchElectron = (launch) => _electron.launch(launch),
-  readyDeadlineMs: number = launchToReadyMs(options),
+  readyDeadlineMs: number = launchToReadyMs(),
 ): Promise<void> {
   const out = options.out
   fs.mkdirSync(out, { recursive: true })
@@ -440,7 +443,7 @@ export async function runInstalledDesktopSmoke(
       stage = 'preparing the window for input'
       await prepareWindowForInput(launched, picked)
       stage = 'waiting for the chat to become ready'
-      await waitForChatReady(picked, readyTimeoutMs(options), {
+      await waitForLaunchedChat(picked, { stallMs: readyTimeoutMs(options), maxMs: ADVANCING_BOOT_MAX_MS }, {
         discoverySplash: options.phase === 'relaunch' ? 'forbid' : 'dismiss',
         onDiscoverySplashDismissed: (kind): void => { discoverySplashDismissed = kind },
       })

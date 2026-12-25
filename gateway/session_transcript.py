@@ -526,6 +526,14 @@ class SessionTranscriptMixin(SessionStoreHost):
             logger.debug("has_platform_message_id lookup failed", exc_info=True)
             return False
 
+    def tool_attempt_counts(self, session_id: str, message_uid: str) -> dict[str, int]:
+        tip = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(tip) if tip else None
+        if not tip or store is None:
+            # No store to ask is "could not read", never "nothing recorded".
+            raise TranscriptReadError(session_id)
+        return store.messages.tool_attempt_counts(tip, message_uid)
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
@@ -547,7 +555,8 @@ class SessionTranscriptMixin(SessionStoreHost):
         reject_active_turn_lease: bool = False) -> bool:
         """Replace a session's transcript (/retry, /compress). DESTRUCTIVE by default:
         ``active_only=False`` DELETEs every row incl. soft-archived compaction history (pass
-        ``active_only=True`` for sessions that may carry archived rows). True when the write lands
+        ``active_only=True`` for sessions that may carry archived rows: the live rows it drops are marked
+        removed, so an archived or parent copy of a retried message is not shown again). True when the write lands
         or there is no DB, False on failure — callers committing a destructive change on top
         (/compress repointing) must check it. ``reject_active_turn_lease`` is for user-initiated
         rewrites that do not own the cross-process turn lease."""
@@ -568,15 +577,17 @@ class SessionTranscriptMixin(SessionStoreHost):
                 # into the destructive replace on any DB error and can race a concurrent archive_and_compact
                 # — the same probe failure mode #80216's /retry fix (gateway/slash_commands.py) deliberately
                 # avoids.
+                from session_rules.recovery import without_projected_orphans
+                durable = without_projected_orphans(messages)
                 replaced = store.messages.replace_transcript(
-                    session_id, [NewMessage.from_live(message) for message in messages],
-                    ReplaceMode.PRESERVE_EXISTING_ARCHIVE if active_only else ReplaceMode.DESTRUCTIVE,
+                    session_id, [NewMessage.from_live(message) for message in durable],
+                    ReplaceMode.ARCHIVE_DROPPED if active_only else ReplaceMode.DESTRUCTIVE,
                     reject_active_turn_lease=reject_active_turn_lease)
             except Exception as e:
                 logger.debug("Failed to rewrite transcript in DB: %s", e)
                 return False
             # Each written row's identity goes back onto its message dict, as a stored insert stamps it.
-            for message, row in zip(messages, replaced.rows):
+            for message, row in zip(durable, replaced.rows):
                 message["message_uid"] = row.message_uid
                 if row.tool_call_uids:
                     message["_tool_call_uids"] = dict(row.tool_call_uids)
@@ -659,10 +670,13 @@ class SessionTranscriptMixin(SessionStoreHost):
         row_id = store.messages.gateway_input_owner_row(current, owner)
         return None if row_id is None else (current, row_id)
 
-    def load_transcript(self, session_id: str) -> list[dict[str, Any]]:
+    def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —
-        otherwise the transcript "vanishes" while every message sits under the child."""
+        otherwise the transcript "vanishes" while every message sits under the child.
+
+        ``repair_alternation`` (default) heals a durable user;user wedge once for live replay. The restart
+        resume note passes False: that repair prunes the unanswered tool calls the note has to name."""
         if not self._persistence_for_session_id(session_id):
             return []
         session_id = self._follow_reroutes(session_id)
@@ -672,10 +686,9 @@ class SessionTranscriptMixin(SessionStoreHost):
             session_id = store.lineage.tip(session_id) or session_id
         try:
             from persistence.conversation.messages import ConversationRequest
-            # repair_alternation: this feeds LIVE REPLAY; heal a durable user;user wedge once here.
             store = self._persistence_for_session_id(session_id)
             return [m.as_openai_message() for m in store.messages.read_conversation(
-                session_id, ConversationRequest(repair_alternation=True))]
+                session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as e:
             # Empty history is valid data; a failed canonical read is not — live-replay callers
             # must fail closed, not start from [].

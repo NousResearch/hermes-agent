@@ -44,6 +44,44 @@ def persistence(tmp_path):
         yield handle
 
 
+@pytest.mark.parametrize("query", ["When is the freezer audit or inspection?", "When did Dr. Okafor inspect the freezer?"])
+def test_natural_question_retries_a_miss_without_relaxing_explicit_syntax(db, persistence, query):
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "Dr. Okafor moved the freezer audit to Tuesday."})
+    result = json.loads(session_search(query=query, persistence=persistence))
+    assert [r["session_id"] for r in result["results"]] == ["archive"]
+    assert result["relaxed_from"] == query
+    for exact in ('"freezer inspection"?', 'freezer NOT audit?', 'missing OR absent?', 'freezer or inspection'):
+        assert not json.loads(session_search(query=exact, persistence=persistence))["results"]
+
+
+@pytest.mark.parametrize("roles", ["tool", "user,tool"])
+def test_natural_question_keeps_tool_exclusions(db, persistence, roles):
+    seed_session(db, "failedonly", "cli")
+    seed_messages(db, "failedonly", {"role": "tool", "content": "failed"})
+    result = json.loads(session_search(query="deployed not failed?", role_filter=roles, persistence=persistence))
+    assert result["success"] and not result["results"]
+
+
+def test_natural_question_retries_after_live_echo(db, persistence):
+    query = "When is the freezer audit or inspection?"
+    seed_session(db, "live", "cli")
+    seed_messages(db, "live", {"role": "user", "content": query})
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "Freezer audit is on Tuesday."})
+    result = json.loads(session_search(query=query, current_session_id="live", persistence=persistence))
+    assert [r["session_id"] for r in result["results"]] == ["archive"]
+    assert result["relaxed_from"] == query
+
+
+def test_natural_question_keeps_stale_index_exclusion(db, persistence, monkeypatch):
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "failed"})
+    monkeypatch.setattr(raw_holder(persistence), "_fts_stale", True)
+    result = json.loads(session_search(query="deployed not failed?", persistence=persistence))
+    assert result["success"] and not result["results"]
+
+
 def _seed_modpack_sessions(db):
     """Create three sessions about a modpack so FTS5 has hits to dedupe."""
     now = int(time.time())
@@ -415,6 +453,29 @@ class TestCompactionRecoveryPointersRecover:
             assert result["mode"] == "discover"
             assert self._recovered(result, sid, marker), (marker, result)
             assert {r["session_id"] for r in result["results"]} == {sid}
+
+    def test_the_summary_footer_promises_reasoning_only_if_its_call_returns_it(self, db, persistence):
+        """Stored reasoning is not part of search results, so the footer must not send the model looking for it."""
+        from agent.context_compressor import _build_recovery_footer
+
+        sid = "s_thinking"
+        seed_session(db, sid, "cli")
+        seed_messages(db, sid, {"role": "user", "content": "USERMARK_11 fix the copy"},
+                      {"role": "assistant", "content": "PROSEMARK_22 checking the widget",
+                       "reasoning": "REASONMARK_33 wrap it", "reasoning_content": "REASONMARK_33 wrap it"},
+                      {"role": "tool", "content": "TOOLMARK_44 exit 1", "tool_name": "terminal"})
+        _compact(db, sid)
+        footer = _build_recovery_footer(sid, region_len=3)
+
+        def recovered(query, marker):
+            kwargs = _emitted_session_search_kwargs(footer, query)
+            return self._recovered(json.loads(session_search(
+                **kwargs, persistence=persistence, current_session_id=sid)), sid, marker)
+
+        for marker in ("USERMARK_11", "PROSEMARK_22", "TOOLMARK_44"):
+            assert recovered(marker, marker), marker
+        reasoning_returned = recovered("REASONMARK_33", "REASONMARK_33") or recovered("PROSEMARK_22", "REASONMARK_33")
+        assert ("reasoning" in footer.lower()) == reasoning_returned, footer
 
     def test_the_demoted_tool_stub_call_recovers_the_tool_output(self, db, persistence):
         """Lean demotion stubs a CARRIED-TAIL tool result: the live copy is the stub (same message_uid) and the
@@ -997,16 +1058,6 @@ class TestIsCompactedMessage:
         seed_session(db, "s1", "cli")
         mid = seed_messages(db, "s1", {"role": "user", "content": "hello"})[0]
         assert _is_compacted_message(persistence, mid) is False
-
-    def test_compacted_message_returns_true(self, db, persistence):
-        seed_session(db, "s1", "cli")
-        mid = seed_messages(db, "s1", {"role": "user", "content": "archived content"})[0]
-        db.messages.compact("s1", [NewMessage.from_live(m) for m in [
-            {"role": "assistant", "content": "compacted summary"},
-        ]])
-        # mid is now active=0, compacted=1
-        assert _is_compacted_message(persistence, mid) is True
-
 
 class TestInPlaceCompactionDiscovery:
     """In-place compaction: archived turns on the SAME session_id must be

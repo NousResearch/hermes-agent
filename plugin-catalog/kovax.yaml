@@ -1,0 +1,43 @@
+name: kovax
+repo: https://github.com/Elshayib/hermes-kovax
+sha: 686f87b8b6f487435c47990d68785e4f26fb172f
+description: >-
+  KovaX — a local-first aim-training game inside Hermes Desktop: 32 original
+  scenarios across 9 simulation archetypes, a 9-task benchmark with nine tiers,
+  six guided routines plus custom routines, Daily Spark, Custom Lab with
+  validated share codes, per-run analytics, an 8-axis skill radar,
+  achievements and rule-based coaching. Unified agent+desktop package: WebGL2
+  arena with canvas HUD, synthesized audio and pointer-lock input with
+  automatic Cursor-mode fallback when a host denies pointer lock, plus a
+  Python half with six stats/routine tools, a /aim command, a bundled
+  aim-training skill and /api/plugins/kovax/* routes. Disclosure — local
+  offline game: run history, custom scenarios, routines and achievements are
+  stored in plugin-data/kovax/kovax.db; UI settings, favorites and one queued
+  unsaved run live in Desktop plugin storage. No network calls, telemetry,
+  accounts, credentials, shell commands or background processes. Independent
+  community project, not affiliated with Nous Research, KovaaK's or Aimlabs.
+maintainer: Elshayib
+tier: community
+category: desktop
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/Elshayib/hermes-kovax
+version: "1.0.0"
+screenshots:
+  - https://raw.githubusercontent.com/Elshayib/hermes-kovax/686f87b8b6f487435c47990d68785e4f26fb172f/docs/screenshots/01-home.png
+  - https://raw.githubusercontent.com/Elshayib/hermes-kovax/686f87b8b6f487435c47990d68785e4f26fb172f/docs/screenshots/04-gameplay.png
+  - https://raw.githubusercontent.com/Elshayib/hermes-kovax/686f87b8b6f487435c47990d68785e4f26fb172f/docs/screenshots/05-results.png
+  - https://raw.githubusercontent.com/Elshayib/hermes-kovax/686f87b8b6f487435c47990d68785e4f26fb172f/docs/screenshots/live/01-live-cursor-mode-gameplay.png
+  - https://raw.githubusercontent.com/Elshayib/hermes-kovax/686f87b8b6f487435c47990d68785e4f26fb172f/docs/screenshots/live/02-live-results-saved.png
+  - https://raw.githubusercontent.com/Elshayib/hermes-kovax/686f87b8b6f487435c47990d68785e4f26fb172f/docs/screenshots/06-benchmark.png
+platforms: [windows, macos, linux]
+capabilities:
+  provides_tools:
+    - kovax_open
+    - kovax_scenarios
+    - kovax_stats
+    - kovax_recommend
+    - kovax_history
+    - kovax_routines
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

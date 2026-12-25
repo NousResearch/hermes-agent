@@ -11,8 +11,9 @@ fence instead of adding the configured limit to the time they started waiting.
 from __future__ import annotations
 
 import contextlib
+import math
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from agent import sleep_clock
 from agent.proxy_bypass import is_loopback_host, split_host_port
@@ -59,6 +60,60 @@ def resolve_context_compression_timeouts(compression_cfg: Optional[dict] = None)
             ceiling = max(ceiling, _aux_budget)
             idle = max(idle, min(_aux_budget, ceiling))
     return idle, ceiling
+
+
+def _prior_timeout_failures(agent: Any) -> int:
+    """Timeout-class failures this session that no healthy summary has cleared yet (type-pinned)."""
+    count = getattr(getattr(agent, "context_compressor", None), "_consecutive_timeout_failures", 0)
+    return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+
+def request_exceeds_model_window(agent: Any, request_tokens: Any) -> Optional[bool]:
+    """Whether a ~``request_tokens`` request cannot be sent at all (above the model's context window).
+    ``None`` when either side is unknown (no compressor / unresolvable window / no estimate), so callers
+    keep their conservative default instead of treating "unknown" as "fits"."""
+    window = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+        return None
+    if isinstance(request_tokens, bool) or not isinstance(request_tokens, int):
+        return None
+    return request_tokens > window
+
+
+def configured_output_reserve(agent: Any) -> int:
+    """Output tokens the agent's configured cap reserves in the window (``0`` when uncapped)."""
+    raw_max = agent.max_tokens
+    if not isinstance(raw_max, int) or isinstance(raw_max, bool) or raw_max <= 0:
+        return 0
+    return raw_max
+
+
+def request_fits_with_output_reserve(agent: Any, request_tokens: Any) -> bool:
+    """Whether a ~``request_tokens`` request plus the configured output cap fits the model window.
+    The admission test for sending without an elective compaction; unknown or negative is not a fit."""
+    if isinstance(request_tokens, bool) or not isinstance(request_tokens, int) or request_tokens < 0:
+        return False
+    return request_exceeds_model_window(agent, request_tokens + configured_output_reserve(agent)) is False
+
+
+def resolve_context_compression_hard_ceiling(compression_cfg: Optional[dict] = None) -> float:
+    """``compression.context_hard_ceiling_seconds``: an opt-in outer limit, counted from the moment
+    compaction is requested, that prompt reading cannot push back. ``0`` (default) = off."""
+    cfg = compression_cfg
+    if cfg is None:
+        cfg = {}
+        with contextlib.suppress(Exception):
+            from hermes_cli.config import load_config
+            raw = load_config()
+            maybe = raw.get("compression", {}) if isinstance(raw, dict) else {}
+            cfg = maybe if isinstance(maybe, dict) else {}
+    raw_val = cfg.get("context_hard_ceiling_seconds") if isinstance(cfg, dict) else None
+    if isinstance(raw_val, bool):
+        return 0.0
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
+        value = float(raw_val or 0)
+        return value if math.isfinite(value) and value > 0 else 0.0
+    return 0.0
 
 
 def effective_ceiling(fence: CompressionCommitFence, ceiling: float, wait_started: float) -> float:

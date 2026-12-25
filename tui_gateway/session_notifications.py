@@ -11,6 +11,9 @@ from .method_ctx import bind_module
 
 # Supplied by server.py when bind_module installs these functions.
 _session_profile_runtime_scope: Any
+_session_db: Any
+_persistence_for: Any
+_launch_home: Any
 logger: Any
 
 
@@ -40,20 +43,86 @@ def _notif_live_session_matches(keys, exclude: dict | None = None) -> bool:
         False)
 
 
-def _notif_resolve_event_key(evt_key: str, session: dict | None = None) -> str:
-    """Resolve a compression-rotated session key to its continuation tip (or itself). Looked up in
-    ``session``'s own store: a named-profile session's lineage lives in ``profiles/<x>/state.db``,
-    where the launch handle cannot see it."""
-    try:
-        with _session_db(session or {}) as db, _persistence_for(db) as persistence:
-            return (persistence.lineage.resolve_resume_target(evt_key) if persistence is not None else evt_key) or evt_key
-    except Exception:
-        return evt_key
+def _notif_lineage_tip(persistence, evt_key: str) -> str | None:
+    """``evt_key``'s continuation tip; None when the store could not be read. ``resolve_resume_target`` returns the
+    key itself when a read fails, which reads as "no continuation" and lets a stale parent tab keep its key, so that
+    answer is confirmed with ``lineage.tip``, which raises."""
+    tip = persistence.lineage.resolve_resume_target(evt_key) or evt_key
+    return None if tip == evt_key and persistence.lineage.tip(evt_key) != evt_key else tip
 
 
-def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict) -> bool:
+def _notif_store_key(session: dict) -> str:
+    from hermes_constants import hermes_home_key  # bodies run on server.py's globals, which lack it
+    return hermes_home_key(session.get("profile_home") or _launch_home())
+
+
+def _notif_shares_store(session: dict) -> bool:
+    """Another live tab uses ``session``'s store, so it could be the continuation of ``session``'s own key (lineage
+    never leaves its store); True when the registry cannot be read."""
+    store = _notif_store_key(session)
+    return _notif_locked_sessions(
+        lambda ss: any(s is not session and not s.get("_finalized") and _notif_store_key(s) == store
+                       for s in ss.values()),
+        True)
+
+
+def _notif_rotated_elsewhere(session: dict, key: str) -> bool:
+    """Another live tab compressed away from ``key`` in this process (``_adopt_continuation_key``): it holds the
+    continuation, whatever the store says or cannot say."""
+    return _notif_locked_sessions(
+        lambda ss: any(s is not session and not s.get("_finalized") and key in s.get("_rotated_from", ())
+                       for s in ss.values()),
+        False)
+
+
+def _notif_unreadable_owns(session: dict, key: str, current_keys) -> bool:
+    """Ownership of ``key`` while ``session``'s store cannot be read: the in-process rotation record decides, then
+    the raw key (a continuation compressed in another process cannot be seen until the store reads)."""
+    return key in session.get("_rotated_from", ()) or (
+        key in current_keys and not _notif_rotated_elsewhere(session, key))
+
+
+class _NotifLineage:
+    """Lineage lookups for ONE judging pass: one lazy store per profile and one lookup per (profile, key), however
+    many queued or parked events share them. A lookup returns None when its store could not be read (unknown, never
+    "no continuation"), and ``failed`` turns True, so the caller does not remember a verdict that rests on it.
+    Without a ``stack`` each lookup closes its store again (a routing pass, which goes on to start turns, holds
+    none), and a failed lookup is not reused: the routing pass has the events off the queue, and one unreadable
+    store must not leave every one of them unowned for the bounded park."""
+
+    def __init__(self, stack: contextlib.ExitStack | None, session: dict) -> None:
+        self._stack, self._session, self._stores, self._tips = stack, session, {}, {}
+        self.failed = False
+
+    def __call__(self, key: str, session: dict | None = None) -> str | None:
+        session = self._session if session is None else session
+        home = str(session.get("profile_home") or "")
+        if (home, key) not in self._tips:
+            try:
+                with contextlib.ExitStack() as own:
+                    stack = self._stack or own
+                    if home not in self._stores:
+                        db = stack.enter_context(_session_db(session))
+                        store = stack.enter_context(_persistence_for(db))
+                        if self._stack is not None:
+                            self._stores[home] = store
+                    else:
+                        store = self._stores[home]
+                    self._tips[home, key] = None if store is None else _notif_lineage_tip(store, key)
+            except Exception:
+                logger.debug("Could not resolve notification lineage", exc_info=True)
+                self._tips[home, key] = None
+        tip = self._tips[home, key]
+        if tip is None and self._stack is None:
+            del self._tips[home, key]
+        self.failed = self.failed or tip is None
+        return tip
+
+
+def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict, *, resolve=None) -> bool:
     """True if ``evt`` is owned by a *different* live session. Background completions carry the ``session_key`` of the
-    session that started the work; async delegation completions also carry ``origin_ui_session_id`` (the live TUI tab)."""
+    session that started the work; async delegation completions also carry ``origin_ui_session_id`` (the live TUI tab).
+    ``resolve`` (a ``_NotifLineage``) shares lineage lookups across one judging pass."""
     evt_ui_sid = str(evt.get("origin_ui_session_id") or "")
     if evt_ui_sid:
         if evt_ui_sid == str(sid or "") and not session.get("_finalized"):
@@ -69,7 +138,13 @@ def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict) ->
     # Compression can rotate AIAgent.session_id while the detached child is still running: map the event's original
     # key to its continuation tip so it reaches the live session instead of becoming an orphan any poller may consume.
     # A live continuation wins over the compressed parent, else a stale parent tab could consume the event first.
-    resolved_key = _notif_resolve_event_key(evt_key, session)
+    resolved_key = (resolve or _NotifLineage(None, session))(evt_key)
+    if resolved_key is None:  # unreadable store: the in-process rotation record, then the raw key
+        if _notif_unreadable_owns(session, evt_key, current_keys):
+            return False
+        if _notif_rotated_elsewhere(session, evt_key):
+            return True
+        resolved_key = evt_key
     if resolved_key != evt_key:
         if resolved_key in current_keys:
             return False
@@ -77,12 +152,14 @@ def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict) ->
             return True
     if evt_key in current_keys:
         return False
-    if resolved_key == evt_key and _notif_other_profile_session_owns(sid, session, evt):
+    # The live registry can prove this event is foreign without opening other profiles'
+    # stores. Resolve our own continuation first so a stale parent cannot outrank its tip.
+    if _notif_live_session_matches({evt_key, resolved_key}, exclude=session):
         return True
-    return _notif_live_session_matches({evt_key, resolved_key}, exclude=session)
+    return resolved_key == evt_key and _notif_other_profile_session_owns(sid, session, evt, resolve=resolve)
 
 
-def _notif_other_profile_session_owns(sid: str, session: dict, evt: dict) -> bool:
+def _notif_other_profile_session_owns(sid: str, session: dict, evt: dict, *, resolve=None) -> bool:
     """True when a live session on ANOTHER profile store provably owns ``evt`` (its compression lineage
     resolves there). Every poller drains one process-wide queue, but lineage is looked up in the
     dequeuer's own store; without this, profile B dequeuing an event keyed on profile A's compressed
@@ -93,12 +170,16 @@ def _notif_other_profile_session_owns(sid: str, session: dict, evt: dict) -> boo
                     if other is not session and not other.get("_finalized")
                     and str(other.get("profile_home") or "") != own_home],
         [])
-    return any(_session_owns_notification_event(other_sid, other, evt) for other_sid, other in candidates)
+    return any(_session_owns_notification_event(
+        other_sid, other, evt, resolve=None if resolve is None else lambda key, other=other: resolve(key, other))
+        for other_sid, other in candidates)
 
 
-def _session_owns_notification_event(sid: str, session: dict, evt: dict) -> bool:
-    """True iff *this* session PROVABLY owns ``evt`` (UI origin is this live session, or ``session_key`` raw/compression-
-    resolved matches) — the fail-closed gate for addressed notifications, without the orphan-adoption fallback."""
+def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, resolve=None) -> bool:
+    """True iff *this* session PROVABLY owns ``evt`` — the fail-closed gate for addressed notifications, without the
+    orphan-adoption fallback: its UI origin, or its ``session_key``'s continuation tip is one of this session's keys,
+    or the raw key is its own and no live tab holds a continuation of it (a stale parent tab never owns its raw key
+    while the live tip does). The sole live tab on its store keeps its own key without a read."""
     if session.get("_finalized"):
         return False
     # A completion replayed at process start has no in-process owner. A matching
@@ -113,8 +194,95 @@ def _session_owns_notification_event(sid: str, session: dict, evt: dict) -> bool
     if str(evt.get("origin_ui_session_id") or "") == str(sid or ""):
         return True
     evt_key = str(evt.get("session_key") or "")
+    if not evt_key:
+        return False
     current_keys = _notif_current_keys(sid, session)
-    return bool(evt_key) and (evt_key in current_keys or _notif_resolve_event_key(evt_key, session) in current_keys)
+    if evt_key in current_keys and not _notif_shares_store(session):
+        return True
+    tip = (resolve or _NotifLineage(None, session))(evt_key)
+    if tip is None:
+        return _notif_unreadable_owns(session, evt_key, current_keys)
+    return tip in current_keys or evt_key in current_keys and (
+        tip == evt_key or not _notif_live_session_matches({tip}, exclude=session))
+
+
+def _notif_busy(session: dict) -> bool:
+    """No notification turn can start: one is running, or the user's Stop holds them (``_notif_claim_turn``)."""
+    return bool(session.get("running") or session.get("_turn_cancel_requested"))
+
+
+def _notif_ownership_scope(sid: str, session: dict) -> tuple:
+    """Every live session and its keys: an ownership verdict holds only while none opens, closes or rotates its key."""
+    live = _notif_locked_sessions(
+        lambda ss: frozenset((other_sid, *sorted(_notif_current_keys(other_sid, other)))
+                             for other_sid, other in ss.items() if not other.get("_finalized")), frozenset())
+    return live, frozenset(_notif_current_keys(sid, session))
+
+
+def _notif_select_queued(sid: str, session: dict, events: list, foreign, waiting) -> list:
+    """The queued ``events`` this poller takes; the rest keep their place, in order. Another live session's go into
+    ``foreign``. Ours go into ``waiting`` while the session is busy and their status rows are already out; a new one
+    takes the waiting ones along, so it cannot start a turn ahead of them."""
+    from terminal_backends.hosted_scope import event_visible
+    from terminal_backends.process_registry import process_registry
+    from tui_gateway import notification_park
+
+    def is_foreign(evt):
+        if evt in foreign:
+            return True
+        if evt in waiting:
+            return False
+        resolve.failed = False
+        try:
+            if event_visible(evt) and not _notification_event_belongs_elsewhere(sid, session, evt, resolve=resolve):
+                return False
+        except Exception:  # take it: routing raises the same way and disposes of it, where leaving it would loop
+            logger.debug("Could not judge a queued notification in place", exc_info=True)
+            return False
+        # A store that could not be read proves nothing: judge it again soon, not after a full recheck period.
+        foreign.add(evt, notification_park.RETRY_SECONDS if resolve.failed else None)
+        return True
+
+    def needs_routing(evt):
+        """Even while busy: its status row is not out yet, or the running turn already read the result (drop it)."""
+        return evt not in waiting and (
+            _notification_event_dedup_key(evt) not in emitted
+            or evt.get("type", "completion") == "completion"
+            and process_registry.is_completion_consumed(evt.get("session_id", "")))
+
+    with contextlib.ExitStack() as stack:
+        resolve = _NotifLineage(stack, session)
+        mine = [evt for evt in events if not is_foreign(evt)]
+    emitted = session.get("_notification_emitted", ())
+    if not _notif_busy(session) or any(needs_routing(evt) for evt in mine):
+        return mine
+    for evt in mine:
+        if evt not in waiting:
+            waiting.add(evt)
+    return []
+
+
+def _notif_claim_parked(sid: str, session: dict, foreign) -> list:
+    """Share one lazy profile handle and one lookup per key within a park snapshot.
+
+    Recheck UI origin and liveness per event. One that is not ours goes into ``foreign``, briefly when the verdict
+    rests on a store that could not be read.
+    """
+    from tui_gateway import notification_park
+
+    with contextlib.ExitStack() as stack:
+        resolve = _NotifLineage(stack, session)
+
+        def owns(evt):
+            if evt in foreign:
+                return False
+            resolve.failed = False
+            if _session_owns_notification_event(sid, session, evt, resolve=resolve):
+                return True
+            foreign.add(evt, notification_park.RETRY_SECONDS if resolve.failed else None)
+            return False
+
+        return notification_park.claim(owns)
 
 
 def _notification_event_requires_owner(evt: dict) -> bool:
@@ -135,7 +303,8 @@ _DEDUP_EXTRA_FIELDS = {
 def _notification_event_dedup_key(evt: dict) -> tuple:
     """UI-emission identity for a process notification event."""
     evt_type = evt.get("type", "completion")
-    if evt_type in {"watch_match", "watch_disabled"} and evt.get("event_id"):
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
+    if evt_type in {"watch_match", "watch_disabled", *WAKE_NOTICE_KINDS} and evt.get("event_id"):
         return (evt.get("session_id", ""), evt_type, evt["event_id"])
     if evt_type == "async_delegation":
         # No process session_id: else every completion keys as ("", "async_delegation") and the second is suppressed forever.
@@ -628,10 +797,11 @@ def _notif_poll_kanban_scoped(sid: str, session: dict) -> None:
         diagnostic = split and isinstance(pending[0], DiagnosticText)
         batch = [text for text in pending if not split or isinstance(text, DiagnosticText) == diagnostic]
         session["_kanban_pending"] = [text for text in pending if split and isinstance(text, DiagnosticText) != diagnostic]
+    from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
     with contextlib.suppress(Exception):
         _notif_submit(f"__notif__{int(time.time() * 1000)}", sid, session, "\n".join(batch),
-                      "kanban notification dispatch failed",
-                      **({"display_metadata": {"notification_category": "diagnostic"}} if diagnostic else {}))
+                      "kanban notification dispatch failed", display_kind=INTERNAL_NOTIFICATION_DISPLAY_KIND,
+                      display_metadata=notice_presentation({"notification_category": "diagnostic"} if diagnostic else None))
 
 
 def _notif_defer_event(evt, claim, put=None):
@@ -654,6 +824,8 @@ def _background_notifications_off(session: dict) -> bool:
 def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None:
     """Run the claimed (running=True) agent turn for one notification event."""
     from agent.subagents.background import claim_event_delivery, complete_event_delivery, release_event_delivery
+    from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
+    from session_rules.display_kinds import INTERNAL_NOTIFICATION_DISPLAY_KIND, notice_presentation
     turn_claim = session.get("_notif_turn_claim")
     try:
         claim = claim_event_delivery(evt, "tui-poller")
@@ -675,7 +847,13 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
         # so the wake never paints as a user bubble (Desktop, TUI and the transcript preview all
         # honour ``hidden``). Only what the agent says about the new output is visible.
         from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND
-        kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND}
+        kwargs = {"display_kind": HEARTBEAT_DISPLAY_KIND, "display_metadata": notice_presentation()}
+    elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:  # the card the gateway gives a local session
+        kwargs = {"display_kind": kind.display_kind, "display_metadata": {"display_text": kind.title(evt)}}
+    else:  # a single watch match, watch notice or completion: a producer's result, never the user's words
+        kwargs = {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND}
+    if kwargs["display_kind"] == INTERNAL_NOTIFICATION_DISPLAY_KIND:
+        kwargs["display_metadata"] = notice_presentation(kwargs.get("display_metadata"))
     from agent.notification_presentation import diagnostic_process_event
     if diagnostic_process_event(evt):
         kwargs.setdefault("display_metadata", {})["notification_category"] = "diagnostic"
@@ -695,24 +873,28 @@ def _notif_dispatch_event(sid: str, session: dict, evt: dict, text: str) -> None
 _TURN_BATCH_TYPES = ("completion", "async_delegation", "watch_match", "watch_disabled")
 
 
-def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, completions=None, *, owned=False) -> bool:
+def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, completions=None, *, owned=False,
+                        resolve=None) -> bool:
     """Route one dequeued event: foreign (another live session owns it) → requeued, or onto ``deferred`` during the
     shutdown drain; unowned (addressed but unprovable — never adopt an orphan) → parked for a bounded window so the
     owner's resume can still claim it (``_notif_unowned_event``); ours (or ownerless legacy,
     kept process-global) → status.update once, then an agent turn if idle. False = the drain must stop (session
     busy). ``owned`` skips the ownership gates for events a caller already drained through
-    ``_session_owns_notification_event`` (the post-turn safety net), so lineage resolves once."""
+    ``_session_owns_notification_event`` (the post-turn safety net), so lineage resolves once. ``resolve`` (a
+    ``_NotifLineage``) shares lineage lookups across the events of one ready snapshot."""
     queue = registry.completion_queue
     evt_type, is_delegation = evt.get("type", "completion"), evt.get("type") == "async_delegation"
     from terminal_backends.hosted_scope import event_visible
-    if not event_visible(evt) or not owned and _notification_event_belongs_elsewhere(sid, session, evt):
+    if not event_visible(evt) or not owned and _notification_event_belongs_elsewhere(sid, session, evt,
+                                                                                         resolve=resolve):
         if deferred is not None:
             deferred.append(evt)
-        else:  # otherwise a process started in session A surfaces in whichever poller wakes first
+        else:  # the poller leaves foreign events queued (_notif_select_queued): its owner changed since that check
             queue.put(evt)
             time.sleep(0.1)
         return True
-    if not owned and _notification_event_requires_owner(evt) and not _session_owns_notification_event(sid, session, evt):
+    if (not owned and _notification_event_requires_owner(evt)
+            and not _session_owns_notification_event(sid, session, evt, resolve=resolve)):
         _notif_unowned_event(sid, evt, deferred)
         return True
     if evt_type == "completion" and registry.is_completion_consumed(evt.get("session_id", "")):
@@ -724,17 +906,21 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     # while distinct watch_match events from one process must stay visible.
     dedup_key = _notification_event_dedup_key(evt)
     if dedup_key not in emitted:
-        from agent.completion_notices.rendering import async_delegation_display_text, process_completion_display_text
+        from agent.completion_notices.rendering import (
+            WAKE_NOTICE_KINDS, async_delegation_display_text, process_completion_display_text)
+        kind = WAKE_NOTICE_KINDS.get(evt_type)
         display_text = (async_delegation_display_text(evt) if is_delegation
-                        else process_completion_display_text([evt]) if evt_type == "completion" else text)
+                        else process_completion_display_text([evt]) if evt_type == "completion"
+                        else kind.title(evt) if kind is not None else text)
         from agent.notification_presentation import diagnostic_process_event
         from gateway.warning_notifications import render_notification
         render_notification(lambda: _emit("status.update", sid, {"kind": "process", "text": display_text}),
                             platform="tui", diagnostic=diagnostic_process_event(evt))
         emitted.add(dedup_key)
-    if evt_type != "async_delegation" and _background_notifications_off(session):
+    from agent.completion_notices.rendering import OPT_IN_WAKE_TYPES
+    if evt_type not in OPT_IN_WAKE_TYPES and _background_notifications_off(session):
         # The user opted out of process-driven agent wakes: the status row above is the whole
-        # delivery. Subagent results are not process notifications and still land.
+        # delivery. Subagent results and async_rewake hook wakes are not process notifications and still land.
         return True
     if completions is not None and evt_type in _TURN_BATCH_TYPES:
         completions.append((evt, text))
@@ -806,13 +992,14 @@ def _notif_handle_ready(sid, session, events, emitted, registry, fmt, deferred, 
     dispatch = dispatch or _notif_dispatch_completions
     completions = []
     hand_back = deferred.append if deferred is not None else registry.completion_queue.put
+    resolve = _NotifLineage(None, session)
     for index, event in enumerate(events):
         if event.get("type", "completion") not in _TURN_BATCH_TYPES:
             dispatch(sid, session, completions, registry, deferred)
             completions = []
         try:
             routed = _notif_handle_event(sid, session, event, emitted, registry, fmt, deferred, completions,
-                                         owned=owned)
+                                         owned=owned, resolve=resolve)
         except Exception:
             # The snapshot is the only in-memory copy of everything after this event: hand it back, and the
             # failed delegation's offer to the ledger, before the caller logs the failure.
@@ -901,6 +1088,9 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
     emitted = session.setdefault("_notification_emitted", set())
     handle = lambda events, deferred: _notif_handle_ready(
         sid, session, events, emitted, process_registry, format_process_notification, deferred)
+    foreign, waiting = notification_park.Passed(), notification_park.Passed()
+    skip = lambda evt: evt in foreign or evt in waiting and _notif_busy(session)
+    select = lambda events: _notif_select_queued(sid, session, events, foreign, waiting)
     last_kanban_poll = last_loop_poll = 0.0
     while not stop_event.is_set() and not session.get("_finalized"):
         now = time.monotonic()
@@ -922,10 +1112,19 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
         # owner session stays protected from the reapers (it is in neither the queue nor ``running`` meanwhile).
         # Addressed events parked while their owner was not live (notification_park): once this session proves it
         # owns one, it is this session's to deliver, ahead of the shared queue.
-        parked = notification_park.claim(lambda evt: _session_owns_notification_event(sid, session, evt))
+        if not queue.empty() or notification_park.parked():
+            scope = _notif_ownership_scope(sid, session)
+            foreign.refresh(scope)
+            waiting.refresh(scope)
+        else:  # nothing left to judge: let go of the events behind expired verdicts
+            foreign.prune()
+            waiting.prune()
+        parked = _notif_claim_parked(sid, session, foreign)
         ready = []
         try:
-            ready = take_ready(queue, 0 if parked else 0.5)
+            # Nothing signals the end of a turn: look again sooner while a result of ours waits for it.
+            timeout = 0 if parked else 0.25 if waiting and _notif_busy(session) else 0.5
+            ready = take_ready(queue, timeout, skip=skip, select=select)
             if not parked and not ready:
                 continue
             handle(parked + ready, None)
@@ -1008,21 +1207,39 @@ def _start_notification_poller(sid: str, session: dict) -> threading.Event:
     return stop
 
 
-def _hud_surface_note(session: dict) -> str:
+def bind_voice_live_turn(session: dict, voice_context: Any, display_metadata: dict | None) -> dict | None:
+    """Bind a live-voice submit's spoken transcript to THIS turn's envelope: its ``display_metadata``,
+    which a queued turn keeps, so a later submit or an internal turn never inherits it. The model gets
+    it in the voice note, the row keeps it for compaction, and display views strip it. The session copy
+    is only the last submit's, for a caller that asks without an envelope; anything else clears it."""
+    from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT, VOICE_TRANSCRIPT_METADATA_KEY
+    live = session.get("client_surface") == "voice-live"
+    session["voice_live_context"] = voice_context[-VOICE_CONTEXT_LIMIT:] if live and isinstance(voice_context, str) else ""
+    if not live:
+        return display_metadata
+    return {**(display_metadata or {}), VOICE_TRANSCRIPT_METADATA_KEY: session["voice_live_context"].strip()}
+
+
+def _hud_surface_note(session: dict, voice_context: Any = ...) -> str:
     """The per-surface note for this turn ("" for the plain app window): HUD -> the read-the-window-below
-    prior; voice-live -> the spoken-delegation contract with the recent transcript."""
+    prior; voice-live -> the spoken-delegation contract with the recent transcript. A running turn passes
+    the transcript bound to ITS envelope (None: no live-voice delegation, whatever the session saw last);
+    without it (``...``) the session's last submit is read."""
     from gateway.session_surface import surface_note
     surface, agent = session.get("client_surface"), session.get("agent")
+    if voice_context is ...:
+        voice_context = session.get("voice_live_context") if surface == "voice-live" else None
+    surface = "voice-live" if voice_context is not None else ("" if surface == "voice-live" else surface)
     direct = getattr(agent, "valid_tool_names", None) or set()
     if surface == "hud":
-        from tools.tool_search_catalog import TOOL_CALL_NAME
+        from session_rules.tool_call_entries import TOOL_CALL_NAME
         if TOOL_CALL_NAME in direct:
             # Tool search defers the desktop tools by default: they stay callable through the
             # tool_call bridge, so the HUD note must count them and name the bridge (main 312f6bc2fd6).
             from agent.prompt_builder import hud_surface_note
             from agent.tool_executor import _tool_search_scoped_names
             return hud_surface_note(direct, _tool_search_scoped_names(agent))
-    committed = {"surface": surface, "voice_context": session.get("voice_live_context")}
+    committed = {"surface": surface, "voice_context": voice_context}
     return surface_note(committed, direct)
 
 

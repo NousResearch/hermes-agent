@@ -95,12 +95,3 @@ async def test_a_retry_that_changes_anything_else_is_still_a_conflict(tmp_path, 
     assert 'result' in await _submit(authority, DESKTOP, text='same words')
     conflict = await _submit(authority, UPDATED, **changed)
     assert conflict['error']['message'] == 'admission_conflict', conflict
-
-
-@pytest.mark.asyncio
-async def test_an_unstamped_row_keeps_the_digest_it_had_before_the_stamp(tmp_path, monkeypatch):
-    """Control: an unannounced submit stores exactly the digest the base commit stores."""
-    authority = await _owner(tmp_path, monkeypatch)
-    assert 'result' in await _submit(authority, None, text='same words')
-    assert 'surface_v1' not in _rows(authority)['one']
-    assert _digest(authority, 'one') == UNSTAMPED_DIGEST

@@ -57,9 +57,11 @@ from hermes_cli.web_models import (
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
 from utils import atomic_write_bytes, atomic_write_text
 
-# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes existed.
+# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
+# credential_locations existed.
 _file_safety = importlib.import_module("agent.file_safety")
 hermes_credential_homes = getattr(_file_safety, "hermes_credential_homes", _file_safety._credential_store_dirs)
+credential_locations = getattr(_file_safety, "credential_locations", resolved_home_credential_stores)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -151,11 +153,12 @@ def _is_sensitive_path(path: PurePath) -> bool:
 
 
 def _local_stores() -> tuple[set[str], list[str], list[str]]:
-    """The resolved home credential stores and, case-folded, the Hermes-home-only store paths
-    (``<home>/backend_migration`` and ``.json``, for the active home, the root and every profile home)."""
-    files, dirs = resolved_home_credential_stores()
-    return files, dirs, [os.path.join(str(home), name).casefold()
-                         for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
+    """The resolved home and Hermes credential stores (``mcp-tokens -> ~/elsewhere`` names no store
+    once resolved) and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
+    and ``.json``, for the active home, the root and every profile home)."""
+    files, dirs = credential_locations()
+    return set(files), list(dirs), [os.path.join(str(home), name).casefold()
+                                    for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
 
 
 def _is_home_only_store(real: str, anchored: list[str]) -> bool:
@@ -618,6 +621,8 @@ _MEDIA_PROXY_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 def _media_proxy_host_allowed(host: str) -> bool:
     host = host.lower().rstrip(".")
+    if "%" in host:  # an IPv6 zone ID ("::1%.fal.media") is free text, not a domain suffix
+        return False
     return any(
         host == allowed.lstrip("*.") or (allowed.startswith("*.") and host.endswith(allowed[1:]))
         for allowed in _MEDIA_PROXY_ALLOWED_HOSTS

@@ -15,6 +15,7 @@ import os
 import unicodedata
 from pathlib import Path
 
+from approval import preapproved
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
@@ -304,6 +305,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     # is registered for this session, or a background child's lease carries one
     # past its parent turn (#133514). One-operation only — no scope buttons.
     session_key = get_current_session_key()
+    if refusal := preapproved.refuse(session_key, kind="write", target=display):
+        return refusal
     notify_cb = _approval._gateway_notify_cb(session_key)
 
     if notify_cb is not None:

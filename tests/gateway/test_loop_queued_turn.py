@@ -246,7 +246,7 @@ def test_a_queued_tick_reaching_its_turn_while_paused_is_dropped_and_stays_due(h
 def test_worker_compression_keeps_the_tick_claim(home):
     """P1-c: the compression migration's codec round-trips the claim (and the heartbeat form's quiet flag)."""
     from hermes_cli.loops import LoopManager, dispatch_loop_command
-    from persistence.sqlite.workers._compression import _migrate_worker_automation
+    from persistence.sqlite.workers._compression import _migrate_rotation_automation
 
     dispatch_loop_command(LoopManager("parent-1"), "1m check CI --later --forever")
     mgr = LoopManager("parent-1")
@@ -255,7 +255,7 @@ def test_worker_compression_keeps_the_tick_claim(home):
     token = mgr.state.queued_turn
     holder = goals._get_session_db()._store.holder()
     with holder._lock:
-        _migrate_worker_automation(holder, holder._conn, "parent-1", "child-1")
+        _migrate_rotation_automation(holder, holder._conn, "parent-1", "child-1")
         holder._conn.commit()
     child = LoopManager("child-1").state
     assert child.awaiting_response and child.queued_turn == token and child.quiet

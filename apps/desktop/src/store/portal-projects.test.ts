@@ -31,6 +31,7 @@ vi.mock('@/store/projects', async importOriginal => ({
 
 import { isDeltaTargetCurrent, nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { resetLiveSync } from '@/store/live-sync'
+import { backendProjectOwnerMapForAgent } from '@/store/portal-project-owner-map'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -40,7 +41,6 @@ import {
   $portalProjectSessions,
   agentPortalProjectsFor,
   armPortalProjectNewChat,
-  backendProjectOwnerMapForAgent,
   claimPendingPortalProjectSession,
   createPortalProject,
   deletePortalProject,
